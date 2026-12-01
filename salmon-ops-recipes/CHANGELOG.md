@@ -1,6 +1,8 @@
 # Revision history for salmon-ops-recipes
 
-## Unreleased
+## 0.4.0.0 -- 2026-12-01
+
+Requires `salmon-ops ^>=0.4.0.0`.
 
 Breaking for code that builds a `SreBox.PostgresPair.Bouncer` with record syntax (two new fields);
 a JSON directive without them reads as before.
