@@ -2917,6 +2917,19 @@ the proxy (one still on the proxy is skipped and said, a `WAITING` line and so `
 brings up. A `ManagedCertificate` keeps its declared name, and one whose domains differ from the declared ones is now
 a `PROBLEM` line (a `Failure`) and a failing `up` instead of nothing; an `ACTIVE` certificate with a `FAILED`
 authorization attempt or a past `expireTime` is a `PROBLEM` too. The proxy's URL map is named at creation only.
+**`AttachedManagedCertificate name`** is a Certificate Manager certificate somebody else made and keeps (a customer's
+host, whose issuance waits on a record in a zone nobody here controls). It has no node: salmon never creates it,
+never writes its description, never deletes it (the leftovers node skips it, having never marked it, and
+`albProblems` refuses one named like a superseded certificate of a declared `DomainSetCertificate` base, since that
+node deletes by name). The HTTPS proxy's `up` and check read each one's `managed.state` and list it only when it is
+`ACTIVE`: one that is not (absent, `PROVISIONING`, `FAILED`) is left off with a line on stderr, without failing and
+without holding up the other certificates or a pending swap, and the check is `Success` for a proxy serving the
+declared certificates plus the attached ones that are `ACTIVE` now. Only a proxy whose certificates are all attached,
+none `ACTIVE`, fails its `up` (a proxy cannot serve none). It mixes with the two managed kinds, not with
+`ComputeCertificate`, and `albProblems` refuses more than 100 certificates in all on one proxy (GCP's limit for
+Certificate Manager certificates attached to a regional proxy). A declaration with none renders what it did.
+**Layer 0 only** (`Test/GcpSpec.hs` against the fake gcloud): never run against GCP; the 100 is from Google's
+documentation, read for buckette's custom domains.
 `albProblems` (undeclared or duplicate service,
 host in two rules, mixed certificate kinds, ...) is a `Failure`/throw before any call. The URL map's check compares
 hosts **as a set** (a declared host the map lacks, and a host of the map no rule declares, so a removed rule is

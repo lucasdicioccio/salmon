@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+`Gcp.LoadBalancing`: `AttachedManagedCertificate name`, a Certificate Manager certificate somebody else made
+and keeps, attached to the HTTPS proxy but never created, marked or deleted. The proxy lists it while it is
+`ACTIVE` and leaves it off (said on stderr) while it is not, without failing the pass or holding up the other
+certificates. It mixes with `ManagedCertificate` and `DomainSetCertificate`; `albProblems` refuses more than 100
+certificates on one proxy and an attached certificate named like a superseded one of a domain set's base. A
+declaration without one renders what it did. Breaking: `Certificate` gained a constructor (a total match on it
+needs the new case).
+
 `Gcp.Compute`: an opt-in to change an existing instance's access scopes. `instanceScopeChange =
 MayStopToChangeScopes` lets `up` stop a running instance, set the declared scopes (and declared
 service account) with `gcloud compute instances set-service-account`, and start it again unless the

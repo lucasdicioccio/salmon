@@ -359,14 +359,29 @@ names both sets cover reuse the authorization (and the published record)
 they already have.
 
 'ComputeCertificate' names a regional @compute ssl-certificates@ resource
-somebody else made (a self-managed one). It does not mix with the other two
-kinds on one proxy.
+somebody else made (a self-managed one). It does not mix with the
+Certificate Manager kinds on one proxy.
+
+'AttachedManagedCertificate' names a Certificate Manager certificate
+somebody else made and keeps (in the balancer's project and location): a
+customer's host, whose issuance waits on a record in a zone nobody here
+controls. salmon never creates it, never writes its @description@ and never
+deletes it: it has no node of its own, and the leftovers node skips it like
+any resource that does not carry 'ownershipMarker'. The HTTPS proxy lists it
+when it is @ACTIVE@ and leaves it off when it is not (absent, @PROVISIONING@,
+@FAILED@), with a line on stderr, without failing and without holding up the
+other certificates: whether one of them is ever issued is not this balancer's
+to decide, so it never fails a pass or freezes the proxy's list. It mixes with
+the other Certificate Manager kinds, and counts towards the 100 certificates
+a proxy takes ('albProblems').
 -}
 data Certificate
     = ManagedCertificate Text [Text]
     | -- | a base name and the domains; the resource is 'certificateResource'
       DomainSetCertificate Text [Text]
     | ComputeCertificate Text
+    | -- | a Certificate Manager certificate by resource name, made and kept by somebody else
+      AttachedManagedCertificate Text
     deriving (Eq, Show)
 
 {- | The name of the resource a certificate is: the declared name, except for
@@ -378,6 +393,7 @@ certificateResource = \case
     ManagedCertificate n _ -> n
     DomainSetCertificate base ds -> base <> "-" <> domainSetTag ds
     ComputeCertificate n -> n
+    AttachedManagedCertificate n -> n
 
 {- | Eight hex digits naming a set of domains: of the SHA-256 of the names,
 lower-cased, sorted and without duplicates. Order and case do not make a new
@@ -407,8 +423,33 @@ managedCertificates alb =
             ManagedCertificate n ds -> [(n, n, ds)]
             DomainSetCertificate base ds -> [(certificateResource c, base, ds)]
             ComputeCertificate _ -> []
+            AttachedManagedCertificate _ -> []
         )
         alb.albCertificates
+
+{- | The Certificate Manager certificates of a declaration that salmon
+attaches but did not make ('AttachedManagedCertificate').
+-}
+attachedCertificates :: ApplicationLoadBalancer -> [Text]
+attachedCertificates alb = [n | AttachedManagedCertificate n <- alb.albCertificates]
+
+-- | How many certificates GCP lets one target HTTPS proxy carry.
+maxCertificatesPerProxy :: Int
+maxCertificatesPerProxy = 100
+
+{- | Whether a certificate of this name would be taken for a superseded one of
+the 'DomainSetCertificate' base (see 'lbParts'): the bare base, or the base
+with another eight-hex tag.
+-}
+supersededName :: Text -> Text -> Bool
+supersededName base n =
+    n == base
+        || ( (base <> "-") `Text.isPrefixOf` n
+                && Text.length t == 8
+                && Text.all (`elem` ("0123456789abcdef" :: String)) t
+           )
+  where
+    t = Text.drop (Text.length base + 1) n
 
 -- | A high-level HTTP(S) load balancer.
 data ApplicationLoadBalancer = ApplicationLoadBalancer
@@ -577,8 +618,9 @@ rule naming a service or a bucket nobody declared, a rule routing to a
 backend bucket at all ('BucketRoutes'), two services or two
 buckets under one name, a redirect that redirects to the request itself, a
 path rule that redirects and rewrites, a rewrite that is no path, an
-HTTP listener option that leaves no listener, a host in two rules, a rule with no host or no path, the two certificate kinds
-mixed, a managed certificate with no domain, a timeout that is not positive,
+HTTP listener option that leaves no listener, a host in two rules, a rule with no host or no path, Certificate Manager
+and compute certificates mixed, more than 100 certificates on the proxy, an
+attached certificate named like a superseded one of a domain set's base, a managed certificate with no domain, a timeout that is not positive,
 one backend service sending to two different ports of one instance group,
 a regional balancer sending to Cloud Run in another region, one backend
 service with two Cloud Run backends in one region, a global balancer naming
@@ -600,7 +642,7 @@ albProblems alb =
            | h <- nub (hosts \\ nub hosts)
            ]
         <> [ "Certificate Manager and compute certificates cannot share a proxy"
-           | not (null (managedCertificates alb))
+           | not (null (managedCertificates alb)) || not (null (attachedCertificates alb))
            , not (null [() | ComputeCertificate{} <- alb.albCertificates])
            ]
         <> [ "managed certificate " <> base <> " names no domain"
@@ -610,6 +652,18 @@ albProblems alb =
         -- of, and names its authorizations after: one declaration each
         <> [ "certificate declared twice: " <> n
            | n <- nub (certNames \\ nub certNames)
+           ]
+        <> [ "more than "
+            <> Text.pack (show maxCertificatesPerProxy)
+            <> " certificates on one proxy: "
+            <> Text.pack (show (length alb.albCertificates))
+           | length alb.albCertificates > maxCertificatesPerProxy
+           ]
+        -- the superseded-certificates node of a base deletes by name
+        <> [ "attached certificate " <> n <> " would be taken for a superseded certificate of " <> base
+           | DomainSetCertificate base _ <- alb.albCertificates
+           , n <- attachedCertificates alb
+           , supersededName base n
            ]
         <> [ "instance group " <> ig <> ": named port " <> n <> " declared on several ports: " <> Text.unwords (map (Text.pack . show) ps)
            | ((ig, _), named) <- groupNamedPorts alb
@@ -704,6 +758,7 @@ albProblems alb =
     certNames =
         [base | (_, base, _) <- managedCertificates alb]
             <> [n | ComputeCertificate n <- alb.albCertificates]
+            <> attachedCertificates alb
     hosts = concatMap hostRuleHosts alb.albHostRules
     pathRules = concatMap hostRulePaths alb.albHostRules
     refs =
@@ -982,6 +1037,7 @@ albNotes alb =
         ManagedCertificate n ds -> "managed certificate " <> n <> " for " <> Text.unwords ds
         c@(DomainSetCertificate _ ds) -> "managed certificate " <> certificateResource c <> " for " <> Text.unwords ds
         ComputeCertificate n -> "certificate " <> n
+        AttachedManagedCertificate n -> "attached certificate " <> n
 
 {- | The address GCP gave the balancer's forwarding rule. 'Nothing' when the
 rule does not exist yet.
@@ -1614,7 +1670,10 @@ served on the old certificate and neither the root nor anything hung on it is
 that is @FAILED@ or absent will never be @ACTIVE@ and still fails the node.
 Without a 'DomainSetCertificate' (a certificate added or renamed under a
 'ManagedCertificate') @up@ fails as it always did, naming the certificate
-that is not @ACTIVE@. That, with a 'DomainSetCertificate' being a new resource whenever its
+that is not @ACTIVE@. An 'AttachedManagedCertificate' is none of this: it is
+read at @up@ and listed only when it is @ACTIVE@, and one that is not is left
+off the list with a line on stderr, never waited for and never failing the
+node (see 'Certificate'). That, with a 'DomainSetCertificate' being a new resource whenever its
 domain set changes, is how a certificate is replaced on a live balancer:
 create beside, wait, move the proxy, and only then delete -- the last by a
 node of its own per base ('SupersededCertificatesPart'), which depends on the
@@ -2219,6 +2278,9 @@ lbParts alb =
             ]
         c@(ManagedCertificate n ds) -> managedParts (certificateResource c) n ds
         c@(DomainSetCertificate base ds) -> managedParts (certificateResource c) base ds
+        -- Somebody else's, and its state is not this balancer's to wait on:
+        -- no node. The HTTPS proxy reads it (see 'httpsProxyPart').
+        AttachedManagedCertificate _ -> []
 
     -- One line per name, lower-cased and sorted, then joined with a space
     -- after each: how a list read back from gcloud is compared with a
@@ -2670,12 +2732,13 @@ lbParts alb =
             { partId = HttpsProxyPart
             , partDeps = UrlMapPart : map CertificatePart declared
             , partHelp = Text.unwords ["HTTPS proxy", httpsProxy]
-            , partNotes = ["certificates " <> Text.unwords declared]
+            , partNotes = ["certificates " <> Text.unwords (declared <> attached)]
             , partUp =
-                [ "if exists " <> describeCompute "target-https-proxies" httpsProxy <> "; then"
-                , "  have=$(" <> proxyCertificates <> ")"
-                , "  if [ \"$have\" != " <> shellQuote (setText declared) <> " ]; then"
-                ]
+                attachedLines True
+                    <> [ "if exists " <> describeCompute "target-https-proxies" httpsProxy <> "; then"
+                       , "  have=$(" <> proxyCertificates <> ")"
+                       , "  if [ \"$have\" != " <> wanted <> " ]; then"
+                       ]
                     <> swap
                     <> [ "  fi"
                        , "else"
@@ -2686,12 +2749,13 @@ lbParts alb =
                        , "fi"
                        ]
             , partCheck =
-                [ need ("target-https-proxies " <> httpsProxy) (describeCompute "target-https-proxies" httpsProxy)
-                , "have=$(" <> proxyCertificates <> ")"
-                , "if exists " <> describeCompute "target-https-proxies" httpsProxy
-                    <> " && [ \"$have\" != " <> shellQuote (setText declared) <> " ]; then"
-                , "  waiting=''"
-                ]
+                [need ("target-https-proxies " <> httpsProxy) (describeCompute "target-https-proxies" httpsProxy)]
+                    <> attachedLines False
+                    <> [ "have=$(" <> proxyCertificates <> ")"
+                       , "if exists " <> describeCompute "target-https-proxies" httpsProxy
+                            <> " && [ \"$have\" != " <> wanted <> " ]; then"
+                       , "  waiting=''"
+                       ]
                     -- not yet swappable is not something up would fix: the
                     -- certificate's state, which reads as Unknown
                     <> concat
@@ -2701,8 +2765,7 @@ lbParts alb =
                         | n <- managed
                         ]
                     <> [ "  [ -n \"$waiting\" ] || echo "
-                            <> shellQuote ("MISSING certificates " <> Text.unwords declared <> " on " <> httpsProxy <> ": it serves")
-                            <> "\" $have\""
+                            <> missingLine
                        , "fi"
                        ]
             , partDown = [deleteCompute "target-https-proxies" httpsProxy]
@@ -2710,7 +2773,64 @@ lbParts alb =
       where
         managed = [n | (n, _, _) <- managedCertificates alb]
         compute = [n | ComputeCertificate n <- alb.albCertificates]
+        -- the certificates the proxy waits for: each has a node it depends on
         declared = managed <> compute
+        -- the certificates it lists only when they are ACTIVE (see
+        -- 'Certificate'). With none, every line renders as it did before
+        -- the kind existed.
+        attached = attachedCertificates alb
+        -- what the proxy should serve, as 'asSet' writes a list
+        wanted
+            | null attached = shellQuote (setText declared)
+            | otherwise = "\"$want\""
+        missingLine
+            | null attached =
+                shellQuote ("MISSING certificates " <> Text.unwords declared <> " on " <> httpsProxy <> ": it serves")
+                    <> "\" $have\""
+            | otherwise =
+                shellQuote "MISSING certificates "
+                    <> "\"$want\""
+                    <> shellQuote ("on " <> httpsProxy <> ": it serves")
+                    <> "\" $have\""
+        -- The list to serve, @certs@ (comma-separated, for the flag) and
+        -- @want@ (as 'asSet'): the declared certificates and each attached
+        -- one that is ACTIVE now. One that is not is said on stderr by @up@
+        -- and left off; a check says nothing of it (the proxy is right to
+        -- serve without it). Only when nothing is left to serve -- every
+        -- certificate is an attached one, and none is ACTIVE -- does @up@
+        -- fail: a proxy cannot serve no certificate.
+        attachedLines :: Bool -> [Text]
+        attachedLines inUp
+            | null attached = []
+            | otherwise =
+                ["certs=" <> shellQuote (Text.intercalate "," managed)]
+                    <> concat
+                        [ [ "st=$(" <> describeLocated "certificates" n <> " --format='value(managed.state)' 2>/dev/null) || st=''"
+                          , "if [ \"$st\" = ACTIVE ]; then certs=\"${certs:+$certs,}\"" <> shellQuote n <> "; "
+                                <> ( if inUp
+                                        then
+                                            "else echo "
+                                                <> shellQuote ("attached certificate " <> n <> " is not ACTIVE:")
+                                                <> "\" ${st:-absent}\""
+                                                <> shellQuote ("; left off " <> httpsProxy <> " for this pass.")
+                                                <> " >&2; "
+                                        else ""
+                                   )
+                                <> "fi"
+                          ]
+                        | n <- attached
+                        ]
+                    <> ["want=$(printf '%s' \"$certs\"" <> asSet <> ")"]
+                    <> [ if inUp
+                            then
+                                "[ -n \"$certs\" ] || { echo "
+                                    <> shellQuote ("no certificate of " <> httpsProxy <> " is ACTIVE: it cannot serve none. Run again once one is.")
+                                    <> " >&2; exit 1; }"
+                            else
+                                "[ -n \"$certs\" ] || echo "
+                                    <> shellQuote ("WAITING an ACTIVE certificate for " <> httpsProxy)
+                       | null managed
+                       ]
         update = "gcloud compute target-https-proxies update " <> shellQuote httpsProxy <> regional <> certificateFlags
         notActive n =
             "echo "
@@ -2755,9 +2875,11 @@ lbParts alb =
                     | n <- managed
                     ]
                     <> ["    " <> update]
-        certificateFlags = case managed of
-            (_ : _) -> " --certificate-manager-certificates=" <> shellQuote (Text.intercalate "," managed)
-            [] -> " --ssl-certificates=" <> shellQuote (Text.intercalate "," compute) <> scopeOf "ssl-certificates"
+        certificateFlags
+            | not (null attached) = " --certificate-manager-certificates=\"$certs\""
+            | otherwise = case managed of
+                (_ : _) -> " --certificate-manager-certificates=" <> shellQuote (Text.intercalate "," managed)
+                [] -> " --ssl-certificates=" <> shellQuote (Text.intercalate "," compute) <> scopeOf "ssl-certificates"
 
     -- a global balancer's rules are in no network ('albProblems' refuses one)
     networkFlag
