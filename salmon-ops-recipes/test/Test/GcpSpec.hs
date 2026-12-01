@@ -3357,6 +3357,90 @@ lbTests =
                     (reverse parts)
                 (_, out, _) <- run "ls \"$FAKE_GCLOUD_STATE\""
                 assertEqual "" "" out
+        , testCase "an attached certificate is listed while ACTIVE, left off otherwise, and never created, marked or deleted" $
+            withFakeGcloud $ \run mutations -> do
+                -- somebody else's, with their own description
+                _ <- run "gcloud certificate-manager certificates create cust-cert --domains=shop.example.com --description=buckette:custom-domain:web"
+                let withCust = full{LoadBalancing.albCertificates = LoadBalancing.albCertificates full <> [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+                let served = (\(_, o, _) -> o) <$> run "cat \"$FAKE_GCLOUD_STATE\"/target-https-proxies.web-https-proxy.certs"
+                start <- length <$> mutations
+                (code, _, err) <- run (createScript withCust)
+                assertEqual err ExitSuccess code
+                served >>= assertEqual "ACTIVE: listed beside the declared one" "web-cert,cust-cert\n"
+                partVerdict run withCust LoadBalancing.HttpsProxyPart >>= assertEqual "" [Success]
+                -- not ACTIVE any more: left off for the pass, said, and the pass succeeds
+                _ <- run "echo PROVISIONING > \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert.state"
+                (code1, _, err1) <- run (createScript withCust)
+                assertEqual err1 ExitSuccess code1
+                assertBool err1 ("attached certificate cust-cert is not ACTIVE: PROVISIONING; left off web-https-proxy for this pass." `isInfixOf` err1)
+                served >>= assertEqual "PROVISIONING: left off" "web-cert\n"
+                partVerdict run withCust LoadBalancing.HttpsProxyPart >>= assertEqual "" [Success]
+                (code1c, out1c, _) <- run (Text.unpack (LoadBalancing.renderLbCheckScript withCust))
+                assertEqual out1c Success (LoadBalancing.interpretLbCheck code1c (Text.pack out1c))
+                -- issued again: listed again
+                _ <- run "echo ACTIVE > \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert.state"
+                partVerdict run withCust LoadBalancing.HttpsProxyPart >>= \v -> assertBool (show v) (all isFailure v)
+                (code2, _, err2) <- run (createScript withCust)
+                assertEqual err2 ExitSuccess code2
+                served >>= assertEqual "ACTIVE again: listed" "web-cert,cust-cert\n"
+                -- no longer declared: off the proxy, and left where it is
+                (code3, _, err3) <- run (createScript full)
+                assertEqual err3 ExitSuccess code3
+                served >>= assertEqual "undeclared: off the proxy" "web-cert\n"
+                (_, left, _) <- run "ls \"$FAKE_GCLOUD_STATE\" | grep -c '^certificates.cust-cert$' || true"
+                assertEqual "the certificate is still there" "1\n" left
+                -- absent: left off too, without failing
+                _ <- run "rm -f \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert*"
+                (code4, _, err4) <- run (createScript withCust)
+                assertEqual err4 ExitSuccess code4
+                assertBool err4 ("attached certificate cust-cert is not ACTIVE: absent" `isInfixOf` err4)
+                served >>= assertEqual "absent: left off" "web-cert\n"
+                touched <- drop start <$> mutations
+                assertBool (unlines touched) (not (any ("certificates create cust-cert" `isInfixOf`) touched))
+                assertBool (unlines touched) (not (any ("certificates update cust-cert" `isInfixOf`) touched))
+                assertBool (unlines touched) (not (any ("certificates delete cust-cert" `isInfixOf`) touched))
+        , testCase "an attached certificate does not hold up a domain-set swap, nor does a swap wait on it" $
+            withFakeGcloud $ \run _ -> do
+                _ <- run "gcloud certificate-manager certificates create cust-cert --domains=shop.example.com --description=buckette:custom-domain:web"
+                _ <- run "echo PROVISIONING > \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert.state"
+                let plus a = a{LoadBalancing.albCertificates = LoadBalancing.albCertificates a <> [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+                (code, _, err) <- run (createScript (plus rotating))
+                assertEqual err ExitSuccess code
+                (code1, _, err1) <- run (createScript (plus rotated))
+                assertEqual err1 ExitSuccess code1
+                (_, out, _) <- run "cat \"$FAKE_GCLOUD_STATE\"/target-https-proxies.web-https-proxy.certs"
+                assertEqual err1 (Text.unpack certV2 <> "\n") out
+        , testCase "a proxy whose certificates are all attached and none ACTIVE fails its up, saying so" $
+            withFakeGcloud $ \run _ -> do
+                let onlyCust = full{LoadBalancing.albCertificates = [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+                (code, _, err) <- run (createScript onlyCust)
+                assertBool err (code /= ExitSuccess)
+                assertBool err ("no certificate of web-https-proxy is ACTIVE" `isInfixOf` err)
+        , testCase "an attached certificate has no node: the proxy and the leftovers do not depend on one" $ do
+            let withCust = full{LoadBalancing.albCertificates = LoadBalancing.albCertificates full <> [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+            assertBool "" (LoadBalancing.CertificatePart "cust-cert" `notElem` map LoadBalancing.partId (LoadBalancing.lbParts withCust))
+            assertBool "" (LoadBalancing.CertificatePart "cust-cert" `notElem` depsOf withCust LoadBalancing.HttpsProxyPart)
+            assertBool "" (LoadBalancing.CertificatePart "web-cert" `elem` depsOf withCust LoadBalancing.HttpsProxyPart)
+            assertEqual "" ["certificates web-cert cust-cert"] (concat [p.partNotes | p <- LoadBalancing.lbParts withCust, p.partId == LoadBalancing.HttpsProxyPart])
+            let scripts = [s' | cmd <- [LoadBalancing.LbCreate withCust, LoadBalancing.LbCheck withCust, LoadBalancing.LbDelete withCust], (_ : s' : _) <- [processArgs (prepare LoadBalancing.loadBalancingCommand cmd)]]
+            mapM_
+                ( \sc -> do
+                    (code, _, err) <- readProcessWithExitCode "bash" ["-n", "-c", sc] ""
+                    assertEqual err ExitSuccess code
+                )
+                scripts
+        , testCase "an attached certificate mixes with the managed kinds, not with compute ones, and counts towards 100 per proxy" $ do
+            let plus a ns = a{LoadBalancing.albCertificates = LoadBalancing.albCertificates a <> map LoadBalancing.AttachedManagedCertificate ns}
+            let problems a = unlines (map Text.unpack (LoadBalancing.albProblems a))
+            assertEqual "" "" (problems (plus full ["cust-cert"]))
+            assertEqual "" "" (problems (plus rotated ["cust-cert", "web-cert-cd-0123456789ab"]))
+            assertBool "" ("cannot share a proxy" `isInfixOf` problems (plus full{LoadBalancing.albCertificates = [LoadBalancing.ComputeCertificate "own"]} ["cust-cert"]))
+            assertBool "" ("certificate declared twice: cust-cert" `isInfixOf` problems (plus full ["cust-cert", "cust-cert"]))
+            assertBool "" ("certificate declared twice: web-cert" `isInfixOf` problems (plus full ["web-cert"]))
+            let names k = ["cust-" <> Text.pack (show i) | i <- [1 .. k :: Int]]
+            assertEqual "one plus 99 is 100" "" (problems (plus full (names 99)))
+            assertBool "" ("more than 100 certificates on one proxy: 101" `isInfixOf` problems (plus full (names 100)))
+            assertBool "" ("attached certificate web-cert-0123abcd would be taken for a superseded certificate of web-cert" `isInfixOf` problems (plus rotated ["web-cert-0123abcd"]))
         , testCase "a certificate that is somebody else's and absent fails its own node's up" $
             withFakeGcloud $ \run _ -> do
                 let own = full{LoadBalancing.albCertificates = [LoadBalancing.ComputeCertificate "own"]}

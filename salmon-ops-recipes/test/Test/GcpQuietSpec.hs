@@ -280,6 +280,7 @@ computeSamples =
         , Compute.InstancesDescribeScopes
         , Compute.InstancesDescribeMachineType
         , Compute.InstancesSetMachineType
+        , Compute.InstancesSetScopes
         , Compute.InstancesDescribeRunLimit
         , Compute.InstancesSetScheduling
         , Compute.InstancesStart
@@ -314,6 +315,7 @@ guardCompute c = case c of
     Compute.InstancesDescribeScopes _ -> "InstancesDescribeScopes"
     Compute.InstancesDescribeMachineType _ -> "InstancesDescribeMachineType"
     Compute.InstancesSetMachineType _ -> "InstancesSetMachineType"
+    Compute.InstancesSetScopes _ -> "InstancesSetScopes"
     Compute.InstancesDescribeRunLimit _ -> "InstancesDescribeRunLimit"
     Compute.InstancesSetScheduling _ -> "InstancesSetScheduling"
     Compute.InstancesStart _ -> "InstancesStart"
