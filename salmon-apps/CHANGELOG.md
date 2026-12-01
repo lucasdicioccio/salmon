@@ -1,5 +1,15 @@
 # Revision history for salmon-apps
 
+## 0.4.0.0 -- 2026-12-01
+
+Requires `salmon-ops ^>=0.4.0.0` and `salmon-ops-recipes ^>=0.4.0.0`.
+
+* `salmon-toy-clickhouse`: Keeper, a replicated cluster, migrations `ON CLUSTER`, backups and a
+  restore drill, under rootless podman.
+* `salmon-gcp-toy`, `salmon-pgpair`, `salmon-pg-backup`, `salmon-toy-qemu-pg-ha`: follow the new
+  fields of `salmon-ops` (`Gcp.Compute.Instance`, `Gcp.LoadBalancing.ApplicationLoadBalancer`) and
+  `salmon-ops-recipes` (`SreBox.PostgresPair.Bouncer`).
+
 ## 0.3.0.0 -- 2026-10-31
 
 No change to the code. Requires `salmon-ops ^>=0.3.0.0` and `salmon-ops-recipes ^>=0.3.0.0`;

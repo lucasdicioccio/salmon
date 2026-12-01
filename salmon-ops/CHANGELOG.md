@@ -1,6 +1,6 @@
 # Revision history for salmon-ops
 
-## Unreleased
+## 0.4.0.0 -- 2026-12-01
 
 `Gcp.LoadBalancing`: `AttachedManagedCertificate name`, a Certificate Manager certificate somebody else made
 and keeps, attached to the HTTPS proxy but never created, marked or deleted. The proxy lists it while it is
