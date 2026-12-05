@@ -368,10 +368,14 @@ customer's host, whose issuance waits on a record in a zone nobody here
 controls. salmon never creates it, never writes its @description@ and never
 deletes it: it has no node of its own, and the leftovers node skips it like
 any resource that does not carry 'ownershipMarker'. The HTTPS proxy lists it
-when it is @ACTIVE@ and leaves it off when it is not (absent, @PROVISIONING@,
-@FAILED@), with a line on stderr, without failing and without holding up the
-other certificates: whether one of them is ever issued is not this balancer's
-to decide, so it never fails a pass or freezes the proxy's list. It mixes with
+when a read shows it @ACTIVE@ and leaves it off when a read shows it is not
+(@PROVISIONING@, @FAILED@), with a line on stderr, without failing and without
+holding up the other certificates: whether one of them is ever issued is not
+this balancer's to decide, so it never fails a pass or freezes the proxy's
+list. A read that fails (an API error, a lost permission, or absent: gcloud
+answers each with an error) says nothing, so the proxy keeps that certificate
+exactly as it is, listed or off, says so on stderr, and the check is
+'Unknown'; only a successful read takes one off. It mixes with
 the other Certificate Manager kinds, and counts towards the 100 certificates
 a proxy takes ('albProblems').
 -}
@@ -1671,9 +1675,9 @@ that is @FAILED@ or absent will never be @ACTIVE@ and still fails the node.
 Without a 'DomainSetCertificate' (a certificate added or renamed under a
 'ManagedCertificate') @up@ fails as it always did, naming the certificate
 that is not @ACTIVE@. An 'AttachedManagedCertificate' is none of this: it is
-read at @up@ and listed only when it is @ACTIVE@, and one that is not is left
-off the list with a line on stderr, never waited for and never failing the
-node (see 'Certificate'). That, with a 'DomainSetCertificate' being a new resource whenever its
+read at @up@ and listed only when it is @ACTIVE@, and one a read shows is not
+is left off the list with a line on stderr, never waited for and never failing
+the node; one whose read fails is kept as it is (see 'Certificate'). That, with a 'DomainSetCertificate' being a new resource whenever its
 domain set changes, is how a certificate is replaced on a live balancer:
 create beside, wait, move the proxy, and only then delete -- the last by a
 node of its own per base ('SupersededCertificatesPart'), which depends on the
@@ -2735,10 +2739,10 @@ lbParts alb =
             , partNotes = ["certificates " <> Text.unwords (declared <> attached)]
             , partUp =
                 attachedLines True
-                    <> [ "if exists " <> describeCompute "target-https-proxies" httpsProxy <> "; then"
-                       , "  have=$(" <> proxyCertificates <> ")"
-                       , "  if [ \"$have\" != " <> wanted <> " ]; then"
-                       ]
+                    <> ["if exists " <> describeCompute "target-https-proxies" httpsProxy <> "; then"]
+                    -- with attached certificates, @have@ was read before them
+                    <> ["  have=$(" <> proxyCertificates <> ")" | null attached]
+                    <> ["  if [ \"$have\" != " <> wanted <> " ]; then"]
                     <> swap
                     <> [ "  fi"
                        , "else"
@@ -2751,8 +2755,8 @@ lbParts alb =
             , partCheck =
                 [need ("target-https-proxies " <> httpsProxy) (describeCompute "target-https-proxies" httpsProxy)]
                     <> attachedLines False
-                    <> [ "have=$(" <> proxyCertificates <> ")"
-                       , "if exists " <> describeCompute "target-https-proxies" httpsProxy
+                    <> ["have=$(" <> proxyCertificates <> ")" | null attached]
+                    <> [ "if exists " <> describeCompute "target-https-proxies" httpsProxy
                             <> " && [ \"$have\" != " <> wanted <> " ]; then"
                        , "  waiting=''"
                        ]
@@ -2794,19 +2798,31 @@ lbParts alb =
                     <> "\" $have\""
         -- The list to serve, @certs@ (comma-separated, for the flag) and
         -- @want@ (as 'asSet'): the declared certificates and each attached
-        -- one that is ACTIVE now. One that is not is said on stderr by @up@
-        -- and left off; a check says nothing of it (the proxy is right to
-        -- serve without it). Only when nothing is left to serve -- every
-        -- certificate is an attached one, and none is ACTIVE -- does @up@
-        -- fail: a proxy cannot serve no certificate.
+        -- one that is ACTIVE now. One that a read shows is not is said on
+        -- stderr by @up@ and left off; a check says nothing of it (the proxy
+        -- is right to serve without it). One whose read fails (an API error,
+        -- a lost permission, or absent: gcloud answers all of them with a
+        -- non-zero exit) is not known to be anything, so the proxy keeps it
+        -- exactly as it is -- listed if it is listed (@have@, read first),
+        -- off if it is off -- @up@ says so on stderr and a check prints a
+        -- @WAITING@ line ('Unknown'). Only when nothing is left to serve --
+        -- every certificate is an attached one, and none is ACTIVE or kept
+        -- -- does @up@ fail: a proxy cannot serve no certificate.
         attachedLines :: Bool -> [Text]
         attachedLines inUp
             | null attached = []
             | otherwise =
-                ["certs=" <> shellQuote (Text.intercalate "," managed)]
+                ( if inUp
+                    then
+                        [ "have=''"
+                        , "if exists " <> describeCompute "target-https-proxies" httpsProxy <> "; then have=$(" <> proxyCertificates <> "); fi"
+                        ]
+                    else ["have=$(" <> proxyCertificates <> ")"]
+                )
+                    <> ["certs=" <> shellQuote (Text.intercalate "," managed)]
                     <> concat
-                        [ [ "st=$(" <> describeLocated "certificates" n <> " --format='value(managed.state)' 2>/dev/null) || st=''"
-                          , "if [ \"$st\" = ACTIVE ]; then certs=\"${certs:+$certs,}\"" <> shellQuote n <> "; "
+                        [ [ "if st=$(" <> describeLocated "certificates" n <> " --format='value(managed.state)' 2>/dev/null); then"
+                          , "  if [ \"$st\" = ACTIVE ]; then certs=\"${certs:+$certs,}\"" <> shellQuote n <> "; "
                                 <> ( if inUp
                                         then
                                             "else echo "
@@ -2817,6 +2833,18 @@ lbParts alb =
                                         else ""
                                    )
                                 <> "fi"
+                          , "else"
+                          , "  case \" $have \" in *" <> shellQuote (" " <> Text.toLower n <> " ") <> "*) certs=\"${certs:+$certs,}\"" <> shellQuote n <> "; kept=listed;; *) kept=off;; esac"
+                          , if inUp
+                                then
+                                    "  echo "
+                                        <> shellQuote ("attached certificate " <> n <> " could not be read; " <> httpsProxy <> " keeps it as it is:")
+                                        <> "\" $kept.\" >&2"
+                                else
+                                    "  echo "
+                                        <> shellQuote ("WAITING a readable state for attached certificate " <> n <> " (kept as it is:")
+                                        <> "\" $kept)\""
+                          , "fi"
                           ]
                         | n <- attached
                         ]
@@ -2824,7 +2852,7 @@ lbParts alb =
                     <> [ if inUp
                             then
                                 "[ -n \"$certs\" ] || { echo "
-                                    <> shellQuote ("no certificate of " <> httpsProxy <> " is ACTIVE: it cannot serve none. Run again once one is.")
+                                    <> shellQuote ("no certificate of " <> httpsProxy <> " is ACTIVE or kept: it cannot serve none. Run again once one is.")
                                     <> " >&2; exit 1; }"
                             else
                                 "[ -n \"$certs\" ] || echo "

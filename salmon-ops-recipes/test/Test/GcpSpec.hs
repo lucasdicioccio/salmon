@@ -3393,12 +3393,84 @@ lbTests =
                 _ <- run "rm -f \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert*"
                 (code4, _, err4) <- run (createScript withCust)
                 assertEqual err4 ExitSuccess code4
-                assertBool err4 ("attached certificate cust-cert is not ACTIVE: absent" `isInfixOf` err4)
+                -- gcloud answers absent with an error, which is no answer: kept as it is, off
+                assertBool err4 ("attached certificate cust-cert could not be read; web-https-proxy keeps it as it is: off." `isInfixOf` err4)
                 served >>= assertEqual "absent: left off" "web-cert\n"
                 touched <- drop start <$> mutations
                 assertBool (unlines touched) (not (any ("certificates create cust-cert" `isInfixOf`) touched))
                 assertBool (unlines touched) (not (any ("certificates update cust-cert" `isInfixOf`) touched))
                 assertBool (unlines touched) (not (any ("certificates delete cust-cert" `isInfixOf`) touched))
+        , testCase "a failed read of an attached certificate never takes it off the proxy, nor puts it on, and is Unknown" $
+            withFakeGcloud $ \run mutations -> do
+                _ <- run "gcloud certificate-manager certificates create cust-cert --domains=shop.example.com --description=buckette:custom-domain:web"
+                let withCust = full{LoadBalancing.albCertificates = LoadBalancing.albCertificates full <> [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+                let served = (\(_, o, _) -> o) <$> run "cat \"$FAKE_GCLOUD_STATE\"/target-https-proxies.web-https-proxy.certs"
+                let failing = "export FAKE_GCLOUD_FAIL='certificates describe cust-cert'\n"
+                let proxyParts a = [p | p <- LoadBalancing.lbParts a, p.partId == LoadBalancing.HttpsProxyPart]
+                let proxyVerdict pre =
+                        mapM
+                            ( \p -> do
+                                (c, o, _) <- run (pre <> Text.unpack (LoadBalancing.renderPartCheckScript withCust p))
+                                pure (LoadBalancing.interpretLbCheck c (Text.pack o))
+                            )
+                            (proxyParts withCust)
+                (code, _, err) <- run (createScript withCust)
+                assertEqual err ExitSuccess code
+                served >>= assertEqual "ACTIVE: listed" "web-cert,cust-cert\n"
+                -- listed, then unreadable: the list is left as it is
+                before <- length <$> mutations
+                (code1, _, err1) <- run (failing <> createScript withCust)
+                assertEqual err1 ExitSuccess code1
+                assertBool err1 ("attached certificate cust-cert could not be read; web-https-proxy keeps it as it is: listed." `isInfixOf` err1)
+                served >>= assertEqual "unreadable: still listed" "web-cert,cust-cert\n"
+                touched <- drop before <$> mutations
+                assertBool (unlines touched) (not (any ("target-https-proxies update" `isInfixOf`) touched))
+                proxyVerdict failing >>= assertEqual "unreadable: Unknown" [Unknown]
+                -- the same through the proxy's own node script
+                mapM_
+                    ( \p -> do
+                        (c, _, e) <- run (failing <> Text.unpack (LoadBalancing.renderPartUpScript withCust p))
+                        assertEqual e ExitSuccess c
+                    )
+                    (proxyParts withCust)
+                served >>= assertEqual "unreadable through the node: still listed" "web-cert,cust-cert\n"
+                -- another change goes through, the unreadable one kept beside it
+                let withOther = withCust{LoadBalancing.albCertificates = LoadBalancing.albCertificates withCust <> [LoadBalancing.AttachedManagedCertificate "other-cert"]}
+                _ <- run "gcloud certificate-manager certificates create other-cert --domains=other.example.com"
+                (code2, _, err2) <- run (failing <> createScript withOther)
+                assertEqual err2 ExitSuccess code2
+                served >>= assertEqual "unreadable kept, readable added" "web-cert,cust-cert,other-cert\n"
+                -- off, then unreadable: not put on either
+                _ <- run "echo PROVISIONING > \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert.state"
+                (code3, _, err3) <- run (createScript withCust)
+                assertEqual err3 ExitSuccess code3
+                served >>= assertEqual "PROVISIONING: left off" "web-cert\n"
+                _ <- run "echo ACTIVE > \"$FAKE_GCLOUD_STATE\"/certificates.cust-cert.state"
+                (code4, _, err4) <- run (failing <> createScript withCust)
+                assertEqual err4 ExitSuccess code4
+                assertBool err4 ("could not be read; web-https-proxy keeps it as it is: off." `isInfixOf` err4)
+                served >>= assertEqual "unreadable: still off" "web-cert\n"
+                proxyVerdict failing >>= assertEqual "unreadable: Unknown" [Unknown]
+                -- readable again and ACTIVE: listed
+                (code5, _, err5) <- run (createScript withCust)
+                assertEqual err5 ExitSuccess code5
+                served >>= assertEqual "readable again: listed" "web-cert,cust-cert\n"
+        , testCase "a proxy whose only certificate is attached and unreadable keeps it, and is not created without it" $
+            withFakeGcloud $ \run _ -> do
+                _ <- run "gcloud certificate-manager certificates create cust-cert --domains=shop.example.com"
+                let onlyCust = full{LoadBalancing.albCertificates = [LoadBalancing.AttachedManagedCertificate "cust-cert"]}
+                let served = (\(_, o, _) -> o) <$> run "cat \"$FAKE_GCLOUD_STATE\"/target-https-proxies.web-https-proxy.certs"
+                let failing = "export FAKE_GCLOUD_FAIL='certificates describe cust-cert'\n"
+                -- no proxy yet: nothing to keep, so nothing to serve, and up fails
+                (code0, _, err0) <- run (failing <> createScript onlyCust)
+                assertBool err0 (code0 /= ExitSuccess)
+                assertBool err0 ("no certificate of web-https-proxy is ACTIVE or kept" `isInfixOf` err0)
+                (code, _, err) <- run (createScript onlyCust)
+                assertEqual err ExitSuccess code
+                served >>= assertEqual "" "cust-cert\n"
+                (code1, _, err1) <- run (failing <> createScript onlyCust)
+                assertEqual err1 ExitSuccess code1
+                served >>= assertEqual "unreadable: kept" "cust-cert\n"
         , testCase "an attached certificate does not hold up a domain-set swap, nor does a swap wait on it" $
             withFakeGcloud $ \run _ -> do
                 _ <- run "gcloud certificate-manager certificates create cust-cert --domains=shop.example.com --description=buckette:custom-domain:web"
@@ -4731,8 +4803,9 @@ fakeGcloud =
         , "mutate() { echo \"$coll $verb $name\" >> \"$FAKE_GCLOUD_LOG\"; }"
         , -- a proxy lists its certificates by path, as (it is assumed) the real one does
           "served() { for p in \"$S\"/target-https-proxies.*.certs; do [ -e \"$p\" ] && tr ',' '\\n' < \"$p\"; done; true; }"
-        , -- a test can have one call fail: FAKE_GCLOUD_FAIL='certificates list'
-          "if [ \"${FAKE_GCLOUD_FAIL:-}\" = \"$coll $verb\" ]; then echo \"FAILED $coll $verb\" >&2; exit 1; fi"
+        , -- a test can have one call fail: FAKE_GCLOUD_FAIL='certificates list',
+          -- or one resource's: FAKE_GCLOUD_FAIL='certificates describe cust-cert'
+          "if [ \"${FAKE_GCLOUD_FAIL:-}\" = \"$coll $verb\" ] || [ \"${FAKE_GCLOUD_FAIL:-}\" = \"$coll $verb $name\" ]; then echo \"FAILED $coll $verb\" >&2; exit 1; fi"
         , "case \"$verb\" in"
         , "  describe)"
         , "    [ \"$coll\" = instance-groups ] && exit 0"

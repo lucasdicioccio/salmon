@@ -2922,14 +2922,23 @@ host, whose issuance waits on a record in a zone nobody here controls). It has n
 never writes its description, never deletes it (the leftovers node skips it, having never marked it, and
 `albProblems` refuses one named like a superseded certificate of a declared `DomainSetCertificate` base, since that
 node deletes by name). The HTTPS proxy's `up` and check read each one's `managed.state` and list it only when it is
-`ACTIVE`: one that is not (absent, `PROVISIONING`, `FAILED`) is left off with a line on stderr, without failing and
+`ACTIVE`: one a read shows is not (`PROVISIONING`, `FAILED`) is left off with a line on stderr, without failing and
 without holding up the other certificates or a pending swap, and the check is `Success` for a proxy serving the
-declared certificates plus the attached ones that are `ACTIVE` now. Only a proxy whose certificates are all attached,
-none `ACTIVE`, fails its `up` (a proxy cannot serve none). It mixes with the two managed kinds, not with
+declared certificates plus the attached ones that are `ACTIVE` now. **A failed read is not "absent"** (it was, in the
+first version: `|| st=''`, so a gcloud/API error or a lost permission took a serving certificate off the proxy). A
+read that exits non-zero is no answer, whatever the cause; gcloud answers an absent certificate that way too, so absent
+is no answer either. The proxy keeps that certificate exactly as it is (listed if `have`, read before the certificates,
+lists it; off if not), `up` says `could not be read; <proxy> keeps it as it is: listed|off` on stderr and goes on with
+the rest of the list, and the check prints a `WAITING` line (`Unknown`). Only a successful read that is not `ACTIVE`
+takes one off. In `up` the proxy's own list is read under `set -e`, so a failed read of the proxy fails the node rather
+than leaving `have` empty. Only a proxy whose certificates are all attached, none `ACTIVE` or kept, fails its `up` (a
+proxy cannot serve none; with no proxy yet an unreadable one is not kept, there being nothing to keep). It mixes with the two managed kinds, not with
 `ComputeCertificate`, and `albProblems` refuses more than 100 certificates in all on one proxy (GCP's limit for
 Certificate Manager certificates attached to a regional proxy). A declaration with none renders what it did.
 **Layer 0 only** (`Test/GcpSpec.hs` against the fake gcloud): never run against GCP; the 100 is from Google's
-documentation, read for buckette's custom domains.
+documentation, read for buckette's custom domains. The failed-read cases are injected with the fake's
+`FAKE_GCLOUD_FAIL='certificates describe cust-cert'` (it now also matches `<collection> <verb> <name>`); real gcloud's
+exit codes for a permission error versus NOT_FOUND were not looked at, which is why no stderr is parsed.
 `albProblems` (undeclared or duplicate service,
 host in two rules, mixed certificate kinds, ...) is a `Failure`/throw before any call. The URL map's check compares
 hosts **as a set** (a declared host the map lacks, and a host of the map no rule declares, so a removed rule is
