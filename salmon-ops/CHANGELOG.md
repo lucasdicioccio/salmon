@@ -1,5 +1,15 @@
 # Revision history for salmon-ops
 
+## 0.4.0.1 -- 2026-12-05
+
+`Gcp.LoadBalancing`: a failed read of an `AttachedManagedCertificate` no longer takes it off the HTTPS
+proxy. A read that exits non-zero (an API error, a lost permission, or absent, which gcloud also
+answers with an error) keeps the certificate exactly as the proxy has it, listed or off, with a line
+on stderr, and the check is `Unknown`; only a successful read showing it is not `ACTIVE` takes it
+off. With attached certificates, `up` reads the proxy's own list first and under `set -e`, so a
+failed read of the proxy fails the node. Only the HTTPS proxy part's scripts change, and only for
+declarations with attached certificates; `help`, `notes` and `ref` are unchanged. No export changed.
+
 ## 0.4.0.0 -- 2026-12-01
 
 `Gcp.LoadBalancing`: `AttachedManagedCertificate name`, a Certificate Manager certificate somebody else made
