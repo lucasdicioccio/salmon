@@ -1,5 +1,12 @@
 # Revision history for salmon-ops-recipes
 
+## 0.4.0.1 -- 2026-12-05
+
+No change to the library's own code. Requires `salmon-ops ^>=0.4.0.1`.
+
+* Tests (Layer 0, fake gcloud) for a failed read of an attached certificate, which need the fix in
+  `salmon-ops` 0.4.0.1.
+
 ## 0.4.0.0 -- 2026-12-01
 
 Requires `salmon-ops ^>=0.4.0.0`.

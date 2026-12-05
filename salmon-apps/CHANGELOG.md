@@ -1,5 +1,10 @@
 # Revision history for salmon-apps
 
+## 0.4.0.1 -- 2026-12-05
+
+No change to the code. Requires `salmon-ops ^>=0.4.0.1` and `salmon-ops-recipes ^>=0.4.0.1`, so
+its binaries get the attached-certificate read fix of `salmon-ops`.
+
 ## 0.4.0.0 -- 2026-12-01
 
 Requires `salmon-ops ^>=0.4.0.0` and `salmon-ops-recipes ^>=0.4.0.0`.
