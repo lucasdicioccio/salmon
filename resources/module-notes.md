@@ -3977,6 +3977,11 @@ nodes is declared by naming them again with one more dependency (same `Ref`, sam
 edges). `validate` collects refusals; a node whose declaration fails it throws. `salmon-toy-qemu-pg-ha` uses it (its
 `inventSecrets` only leaves files); `salmon-pgpair` does not. See `Test/PostgresPairPrereqsSpec.hs`, which runs the
 install and password scripts against stand-ins on `PATH`. Not run: any Layer 3 spec with it.
+Packages (members' and bouncer's, one `packagesFragment`): `dpkg-query` per package, and only if something is missing,
+`apt-get update` once then `apt-get install -y` of the missing ones. The update was a defect first: a GCE Ubuntu 24.04
+image ships stale lists with no `universe` index, so `apt-get install pgbouncer` failed "Unable to locate package" on
+every run. The script is not in `notes`, so no representative changed. Run only against `dpkg-query`/`apt-get`
+stand-ins (Layer 0); not re-run on a fresh image.
 
 `Test.PostgresPairSpec` is the whole table at Layer 0, refusals included;
 `Test.PostgresSwitchoverSpec` moves a real primary between two VMs and back, stops a controller

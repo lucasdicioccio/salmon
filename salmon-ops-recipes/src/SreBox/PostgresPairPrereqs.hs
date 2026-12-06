@@ -64,6 +64,7 @@ module SreBox.PostgresPairPrereqs (
     memberPrereqsScript,
     bouncerPrereqsScript,
     applicationsScript,
+    packagesFragment,
     hbaLines,
 ) where
 
@@ -337,6 +338,12 @@ installFragment s dest =
 {- | Installs what is missing and nothing else: a machine whose packages are
 all there -- baked into an image, say, with no route to a mirror -- never
 reaches @apt-get@.
+
+When something is missing, the package lists are refreshed first, once. An
+image can ship lists that are stale, or lack a component its sources name
+(a GCE Ubuntu 24.04 image had no @universe@ index, where pgbouncer lives),
+and @apt-get install@ alone then answers "Unable to locate package" on every
+run. Only then, so a machine that has everything does no network work.
 -}
 packagesFragment :: [Text] -> [String]
 packagesFragment [] = []
@@ -345,7 +352,10 @@ packagesFragment packages =
     , "for p in " <> unwords (map (shQuote . Text.unpack) packages) <> "; do"
     , "  dpkg-query -W -f='${Status}' \"$p\" 2>/dev/null | grep -q 'install ok installed' || salmon_missing=\"$salmon_missing $p\""
     , "done"
-    , "if [ -n \"$salmon_missing\" ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y $salmon_missing; fi"
+    , "if [ -n \"$salmon_missing\" ]; then"
+    , "  DEBIAN_FRONTEND=noninteractive apt-get update"
+    , "  DEBIAN_FRONTEND=noninteractive apt-get install -y $salmon_missing"
+    , "fi"
     ]
 
 -- | The @pg_hba.conf@ lines the applications need, on either member.
