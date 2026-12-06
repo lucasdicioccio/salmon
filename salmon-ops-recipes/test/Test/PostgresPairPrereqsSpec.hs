@@ -47,6 +47,7 @@ tests =
         [ testGroup "validate" validateTests
         , testGroup "pg_hba lines" hbaTests
         , testGroup "the scripts, as text" scriptTests
+        , testGroup "the packages, run" packageTests
         , testGroup "the auth file and the passfiles, run" installTests
         , testGroup "an application's role, run against stand-ins" applicationTests
         , testGroup "the graph" graphTests
@@ -105,7 +106,8 @@ scriptTests =
     , testCase "packages are installed only if missing" $ do
         let s = Prereqs.memberPrereqsScript pair full Pair.A
         assertBool s ("dpkg-query" `isInfixOf` s)
-        assertBool s (at "dpkg-query" s < at "apt-get install" s)
+        assertBool s (at "dpkg-query" s < at "apt-get update" s)
+        assertBool s (at "apt-get update" s < at "apt-get install" s)
     , testCase "and a machine whose packages are somebody else's is not asked" $ do
         let s = Prereqs.memberPrereqsScript pair full{Prereqs.prereq_member_packages = []} Pair.A
         assertBool s (not ("apt-get" `isInfixOf` s))
@@ -135,6 +137,46 @@ scriptTests =
         assertBool s ("/run/secrets/app.pgpass" `isInfixOf` s)
         assertBool s ("PASSWORD '$salmon_pw'" `isInfixOf` s)
     ]
+
+-------------------------------------------------------------------------------
+-- Run: the packages.
+
+packageTests :: [TestTree]
+packageTests =
+    [ testCase "a missing package refreshes the lists once, then installs only what is missing" $
+        withApt ["postgresql"] $ \run -> do
+            (code, out, err, calls) <- run
+            assertEqual (out <> err) ExitSuccess code
+            assertEqual "" ["update", "install -y pgbouncer"] calls
+    , testCase "a machine that has everything does no apt work at all" $
+        withApt ["postgresql", "pgbouncer"] $ \run -> do
+            (code, out, err, calls) <- run
+            assertEqual (out <> err) ExitSuccess code
+            assertEqual "" [] calls
+    ]
+
+{- | Runs 'Prereqs.packagesFragment' for postgresql and pgbouncer with
+stand-ins for @dpkg-query@ (which knows the given packages as installed) and
+@apt-get@ (which writes down its arguments).
+-}
+withApt :: [String] -> (IO (ExitCode, String, String, [String]) -> IO a) -> IO a
+withApt installed k =
+    withSystemTempDirectory "salmon-pair-prereqs" $ \dir -> do
+        createDirectoryIfMissing True (dir </> "bin")
+        let logFile = dir </> "apt.log"
+        standIn
+            (dir </> "bin/dpkg-query")
+            [ "case \"${!#}\" in"
+            , concat ["  " <> p <> ") printf 'install ok installed' ;;" | p <- installed]
+            , "  *) exit 1 ;;"
+            , "esac"
+            ]
+        standIn (dir </> "bin/apt-get") ["echo \"$@\" >> " <> logFile]
+        k $ do
+            (code, out, err) <- runWith (dir </> "bin") (unlines ("set -e" : Prereqs.packagesFragment ["postgresql", "pgbouncer"]))
+            there <- doesFileExist logFile
+            calls <- if there then lines <$> readFile logFile else pure []
+            pure (code, out, err, calls)
 
 -------------------------------------------------------------------------------
 -- Run: the auth file.
