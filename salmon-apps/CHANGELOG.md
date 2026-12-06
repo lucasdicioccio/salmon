@@ -1,5 +1,10 @@
 # Revision history for salmon-apps
 
+## 0.4.0.2 -- 2026-12-06
+
+No change to the code. Requires `salmon-ops-recipes ^>=0.4.0.2`, so `salmon-pgpair` gets the
+`PostgresPairPrereqs` apt-get update fix.
+
 ## 0.4.0.1 -- 2026-12-05
 
 No change to the code. Requires `salmon-ops ^>=0.4.0.1` and `salmon-ops-recipes ^>=0.4.0.1`, so
