@@ -1,6 +1,6 @@
 cabal-version:      2.4
 name:               salmon-ops-recipes
-version:            0.4.0.1
+version:            0.4.0.2
 synopsis:           Opinionated recipes built from Salmon builtins.
 description:        Higher-level recipes (postgres migrations, postgres primary/standby pairs, micro DNS, ...) composed from salmon-ops builtins.
 homepage:           https://lucasdicioccio.github.io/salmon/
@@ -239,7 +239,7 @@ test-suite salmon-ops-recipes-test
                     , stm ^>=2.5.3.1
                     , salmon-core ^>=0.1.0.0
                     , salmon-ops ^>=0.4.0.1
-                    , salmon-ops-recipes ^>=0.4.0.1
+                    , salmon-ops-recipes ^>=0.4.0.2
                     , tasty ^>=1.5.5
                     , tasty-hunit ^>=0.10.2
                     , tasty-quickcheck ^>=0.11.1
