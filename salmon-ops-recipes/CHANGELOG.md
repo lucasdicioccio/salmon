@@ -1,5 +1,15 @@
 # Revision history for salmon-ops-recipes
 
+## 0.4.0.2 -- 2026-12-06
+
+Requires `salmon-ops ^>=0.4.0.1` (unchanged).
+
+* `SreBox.PostgresPairPrereqs`: when a package is missing, refresh the apt lists once
+  (`apt-get update`) before installing it. A fresh image with stale lists (e.g. GCE Ubuntu 24.04,
+  no universe index) failed "Unable to locate package pgbouncer" on every run. A machine that
+  already has every package still does no apt work. Covers the members' and the bouncer's
+  packages; the rendered prerequisite script changes accordingly.
+
 ## 0.4.0.1 -- 2026-12-05
 
 No change to the library's own code. Requires `salmon-ops ^>=0.4.0.1`.
