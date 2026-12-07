@@ -48,6 +48,7 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     readAddress,
     interpretAddressDescribe,
     interpretAddress,
+    addressPresence,
     FirewallRule (..),
     firewallRule,
     interpretFirewallDescribe,
@@ -75,6 +76,7 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     interpretGroupMembership,
     interpretInstanceStatus,
     interpretInstancePresence,
+    instancePresence,
     InstanceUpPlan (..),
     planInstanceUp,
     Report (..),
@@ -804,7 +806,9 @@ gceInstance r gcloudTrack inst =
                                             , ref = mkRef "gcp-instance" (inst.instanceProject.projectId, inst.instanceZone.zoneName, inst.instanceName)
                                             , up = bringUp create start resume stop setType setScopes setScheduling
                                             , -- presence, not state: a stopped instance is still there to delete
-                                              down = Core.downIfPresent (uncurry interpretInstancePresence <$> describeStatus) (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
+                                              -- and only GCP saying not found skips the delete: a describe that
+                                              -- could not tell fails the down (see 'Core.Presence')
+                                              down = Core.downUnlessAbsent askInstance (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
                                             , check = checkInstance
                                             }
   where
@@ -903,6 +907,14 @@ gceInstance r gcloudTrack inst =
     verb = case inst.instancePower of
         PoweredOn -> "creates"
         PoweredOff -> "creates, stopped,"
+
+    askInstance :: IO Core.Presence
+    askInstance = do
+        (code, _out, err) <-
+            readCreateProcessWithExitCode
+                (prepare computeCommand (InstancesDescribeStatus inst))
+                ""
+        pure (instancePresence code err)
 
     describeStatus :: IO (ExitCode, Text)
     describeStatus = do
@@ -1013,10 +1025,17 @@ interpretInstanceRun power run code status = case (code, run) of
             | otherwise -> Failure ("instance is RUNNING past its run limit (deadline " <> renderDeadline deadline <> ")")
         _ -> asBefore
 
--- | Whether the instance exists at all, whatever it is doing: what @down@ asks.
-interpretInstancePresence :: ExitCode -> Text -> CheckResult
-interpretInstancePresence (ExitFailure n) _ = Failure ("could not describe instance (exit " <> Text.pack (show n) <> ")")
-interpretInstancePresence ExitSuccess _ = Success
+{- | Whether the instance exists at all, whatever it is doing: what @down@
+asks, from @describe@'s exit code and standard error. Absent only when GCP
+said not found, undetermined on any other failure ('Core.describePresence').
+-}
+instancePresence :: ExitCode -> ByteString -> Core.Presence
+instancePresence = Core.describePresence
+
+-- | 'instancePresence' as a 'CheckResult' ('Core.presenceCheck').
+interpretInstancePresence :: ExitCode -> ByteString -> CheckResult
+interpretInstancePresence code err =
+    Core.presenceCheck "instance not found" (instancePresence code err)
 
 -- | What 'gceInstance'\'s 'up' does given the declared power state and the instance's current status.
 data InstanceUpPlan
@@ -1252,7 +1271,16 @@ data AddressKind
       InternalAddress Text (Maybe Text)
     deriving (Eq, Show)
 
--- | Idempotently reserves a regional IP.
+{- | Idempotently reserves a regional IP.
+
+The address's @describe@ is read three ways ('Core.Presence'): only GCP
+saying not found is absent. @up@ reserves only then ('Core.ensurePresent'),
+asking again on a describe that could not tell; an address of that name that
+is there but is not the declared one (no IP, another literal) fails @up@ with
+the check's reason before any create, and is left alone by @down@ (as when
+'Core.downIfPresent' skipped on the check's 'Failure'). @down@ fails rather
+than skipping when the describe could not tell ('Core.downUnlessAbsent').
+-}
 address :: Reporter Report -> Track' (Binary "gcloud") -> Address -> Op
 address r gcloudTrack addr =
     withBinary gcloudTrack computeCommand (AddressesCreate addr) $ \create ->
@@ -1261,9 +1289,9 @@ address r gcloudTrack addr =
                 actions
                     { help = Text.unwords ["reserves", kindWord, "IP", addr.addressName]
                     , ref = mkRef "gcp-address" (addr.addressProject.projectId, addr.addressRegion.regionName, addr.addressName)
-                    , up = Core.retryingIO Core.afterEnableRetries Core.afterEnableDelay (create (rFor' (AddressesCreate addr)))
-                    , down = Core.downIfPresent checkAddress (delete (rFor' (AddressesDelete addr)))
-                    , check = checkAddress
+                    , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askForUp (create (rFor' (AddressesCreate addr)))
+                    , down = Core.downUnlessAbsent askForDown (delete (rFor' (AddressesDelete addr)))
+                    , check = snd <$> readAddressState
                     }
   where
     rFor' cmd = contramap (RunComputeCommand cmd) r
@@ -1273,17 +1301,44 @@ address r gcloudTrack addr =
         InternalAddress _ Nothing -> "internal"
         InternalAddress _ (Just ip) -> "internal (" <> ip <> ")"
 
-    checkAddress :: IO CheckResult
-    checkAddress = do
-        (code, out, _err) <-
+    readAddressState :: IO (Core.Presence, CheckResult)
+    readAddressState = do
+        (code, out, err) <-
             readCreateProcessWithExitCode (prepare computeCommand (AddressesDescribe addr)) ""
-        pure $ interpretAddress addr code (Text.strip (Text.decodeUtf8 out))
+        pure (addressPresence code err, interpretAddress addr code err (Text.strip (Text.decodeUtf8 out)))
 
--- | The verdict drawn from @gcloud compute addresses describe
--- --format=value(address)@, split out for testability.
-interpretAddressDescribe :: Text -> ExitCode -> Text -> CheckResult
-interpretAddressDescribe name (ExitFailure _) _ = Failure ("address not reserved: " <> name)
-interpretAddressDescribe name ExitSuccess out
+    -- an address of that name that is not the declared one is not one to
+    -- create over: fail with the check's reason (as the create's "already
+    -- exists" did)
+    askForUp = do
+        (presence, verdict) <- readAddressState
+        case (presence, verdict) of
+            (Core.Present, Failure why) -> throwIO (userError (Text.unpack why))
+            _ -> pure presence
+
+    -- nor one to release (as before, when 'Core.downIfPresent' skipped on the
+    -- check's 'Failure')
+    askForDown = do
+        (presence, verdict) <- readAddressState
+        pure $ case (presence, verdict) of
+            (Core.Present, Failure _) -> Core.Absent
+            _ -> presence
+
+{- | Whether @gcloud compute addresses describe@ found the address, from its
+exit code and standard error ('Core.describePresence').
+-}
+addressPresence :: ExitCode -> ByteString -> Core.Presence
+addressPresence = Core.describePresence
+
+{- | The verdict drawn from @gcloud compute addresses describe
+--format=value(address)@ (exit code, standard error, output), split out for
+testability. A failed describe is 'Failure' only when GCP says the address
+was not found, 'Unknown' otherwise (see 'Core.Presence').
+-}
+interpretAddressDescribe :: Text -> ExitCode -> ByteString -> Text -> CheckResult
+interpretAddressDescribe name code@(ExitFailure _) err _ =
+    Core.presenceCheck ("address not reserved: " <> name) (addressPresence code err)
+interpretAddressDescribe name ExitSuccess _ out
     | Text.null out = Failure ("address reserved but has no IP: " <> name)
     | otherwise = Success
 
@@ -1293,9 +1348,9 @@ same name on another address is a 'Failure' @up@ cannot repair (@create@
 refuses an existing name), which is the point: the instance pinned to the
 declared literal would otherwise be created on an address nothing reserved.
 -}
-interpretAddress :: Address -> ExitCode -> Text -> CheckResult
-interpretAddress addr code out =
-    case (interpretAddressDescribe addr.addressName code out, addr.addressKind) of
+interpretAddress :: Address -> ExitCode -> ByteString -> Text -> CheckResult
+interpretAddress addr code err out =
+    case (interpretAddressDescribe addr.addressName code err out, addr.addressKind) of
         (Success, InternalAddress _ (Just wanted))
             | out /= wanted ->
                 Failure ("address " <> addr.addressName <> " is reserved as " <> out <> ", declared " <> wanted)

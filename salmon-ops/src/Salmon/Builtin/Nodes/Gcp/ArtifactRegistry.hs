@@ -6,6 +6,7 @@ module Salmon.Builtin.Nodes.Gcp.ArtifactRegistry (
     artifactRepository,
     configureDockerAuth,
     interpretRepoDescribe,
+    repoPresence,
     Report (..),
     ArtifactRegistryCommand (..),
     artifactRegistryCommand,
@@ -27,6 +28,7 @@ module Salmon.Builtin.Nodes.Gcp.ArtifactRegistry (
 import Control.Exception (Exception, throwIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson (parseEither)
+import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -83,7 +85,20 @@ data ArtifactRepo = ArtifactRepo
     }
     deriving (Eq, Show)
 
--- | Idempotently creates an Artifact Registry repository.
+{- | Idempotently creates an Artifact Registry repository.
+
+* 'check': the repository's @describe@. Absent (GCP said not found) is a
+  'Failure'; a describe that failed for a reason of its own (a token being
+  renewed, a network error, a 5xx) is 'Unknown', never "go and create it"
+  (see 'Core.Presence').
+* 'up': creates the repository only when the describe says it is absent
+  ('Core.ensurePresent'): an undecided describe is asked again, and a create
+  that fails (@ALREADY_EXISTS@ after a describe that raced it) is followed by
+  one more describe, so a repository that is there settles as done.
+* 'down': deletes the repository if it is there, skips it if absent, and
+  fails rather than skipping when the describe could not tell
+  ('Core.downUnlessAbsent').
+-}
 artifactRepository :: Reporter Report -> Track' (Binary "gcloud") -> ArtifactRepo -> Op
 artifactRepository r gcloudTrack repo =
     withBinary gcloudTrack artifactRegistryCommand (ReposCreate repo) $ \create ->
@@ -92,25 +107,38 @@ artifactRepository r gcloudTrack repo =
                 actions
                     { help = Text.unwords ["creates Artifact Registry repository", repo.repoName]
                     , ref = mkRef "gcp-artifact-registry" (repo.repoProject.projectId, repo.repoLocation.regionName, repo.repoName)
-                    , up = Core.retryingIO Core.afterEnableRetries Core.afterEnableDelay (create r')
-                    , down = Core.downIfPresent checkRepo (delete r')
-                    , check = checkRepo
+                    , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askRepo (create r')
+                    , down = Core.downUnlessAbsent askRepo (delete r')
+                    , check = (\(code, _out, err) -> interpretRepoDescribe repo.repoName code err) <$> describeRepo
                     }
   where
     r' = contramap (RunArtifactRegistryCommand (ReposCreate repo)) r
-    checkRepo :: IO CheckResult
-    checkRepo = do
-        (code, _out, _err) <-
-            readCreateProcessWithExitCode
-                (prepare artifactRegistryCommand (ReposDescribe repo))
-                ""
-        pure $ interpretRepoDescribe repo.repoName code
 
--- | The verdict drawn from @gcloud artifacts repositories describe@'s exit
--- code, split out for testability.
-interpretRepoDescribe :: Text -> ExitCode -> CheckResult
-interpretRepoDescribe _name ExitSuccess = Success
-interpretRepoDescribe name (ExitFailure _) = Failure ("repository not found: " <> name)
+    describeRepo :: IO (ExitCode, ByteString, ByteString)
+    describeRepo =
+        readCreateProcessWithExitCode
+            (prepare artifactRegistryCommand (ReposDescribe repo))
+            ""
+
+    askRepo :: IO Core.Presence
+    askRepo = (\(code, _out, err) -> repoPresence code err) <$> describeRepo
+
+{- | Whether @gcloud artifacts repositories describe@ found the repository,
+from its exit code and standard error: absent only when GCP said not found
+(@NOT_FOUND: Requested entity was not found.@), undetermined on any other
+failure ('Core.describePresence').
+-}
+repoPresence :: ExitCode -> ByteString -> Core.Presence
+repoPresence = Core.describePresence
+
+{- | The verdict drawn from @gcloud artifacts repositories describe@'s exit
+code and standard error, split out for testability: 'Failure' only when GCP
+says the repository was not found, 'Unknown' when the describe failed for any
+other reason.
+-}
+interpretRepoDescribe :: Text -> ExitCode -> ByteString -> CheckResult
+interpretRepoDescribe name code err =
+    Core.presenceCheck ("repository not found: " <> name) (repoPresence code err)
 
 -- | Configures the local docker client to authenticate with Artifact Registry.
 configureDockerAuth :: Reporter Report -> Track' (Binary "gcloud") -> Project -> Region -> Op

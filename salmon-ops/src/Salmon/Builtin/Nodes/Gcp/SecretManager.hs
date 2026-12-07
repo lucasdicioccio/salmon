@@ -21,6 +21,7 @@ module Salmon.Builtin.Nodes.Gcp.SecretManager (
     Secret (..),
     secret,
     interpretSecretDescribe,
+    secretPresence,
     SecretVersion (..),
     secretVersion,
     interpretSecretContents,
@@ -33,6 +34,7 @@ module Salmon.Builtin.Nodes.Gcp.SecretManager (
 ) where
 
 import Control.Exception (Exception, throwIO)
+import Data.ByteString (ByteString)
 import qualified Data.ByteString as ByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -73,7 +75,17 @@ data Secret = Secret
     }
     deriving (Eq, Show)
 
--- | Idempotently creates a secret. Deleting one destroys every version in it.
+{- | Idempotently creates a secret. Deleting one destroys every version in it.
+
+* 'check': the secret's @describe@. Absent (GCP said not found) is a
+  'Failure'; a describe that failed for a reason of its own (a token being
+  renewed, a network error, a 5xx) is 'Unknown' (see 'Core.Presence').
+* 'up': creates the secret only when the describe says it is absent
+  ('Core.ensurePresent'), so a transient describe failure never ends in a
+  create failing @ALREADY_EXISTS@.
+* 'down': deletes it if it is there, skips it if absent, and fails rather
+  than skipping when the describe could not tell ('Core.downUnlessAbsent').
+-}
 secret :: Reporter Report -> Track' (Binary "gcloud") -> Secret -> Op
 secret r gcloudTrack sec =
     withBinary gcloudTrack secretManagerCommand (SecretsCreate sec) $ \create ->
@@ -83,23 +95,34 @@ secret r gcloudTrack sec =
                     { help = Text.unwords ["creates secret", sec.secretName]
                     , notes = ["down destroys every version of the secret"]
                     , ref = mkRef "gcp-secret" (sec.secretProject.projectId, sec.secretName)
-                    , up = Core.retryingIO Core.afterEnableRetries Core.afterEnableDelay (create (rFor (SecretsCreate sec)))
-                    , down = Core.downIfPresent checkSecret (delete (rFor (SecretsDelete sec)))
-                    , check = checkSecret
+                    , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askSecret (create (rFor (SecretsCreate sec)))
+                    , down = Core.downUnlessAbsent askSecret (delete (rFor (SecretsDelete sec)))
+                    , check = (\(code, _out, err) -> interpretSecretDescribe sec.secretName code err) <$> describeSecret
                     }
   where
     rFor cmd = contramap (RunSecretManagerCommand cmd) r
 
-    checkSecret :: IO CheckResult
-    checkSecret = do
-        (code, _out, _err) <-
-            readCreateProcessWithExitCode (prepare secretManagerCommand (SecretsDescribe sec)) ""
-        pure $ interpretSecretDescribe sec.secretName code
+    describeSecret :: IO (ExitCode, ByteString, ByteString)
+    describeSecret =
+        readCreateProcessWithExitCode (prepare secretManagerCommand (SecretsDescribe sec)) ""
 
--- | The verdict drawn from @gcloud secrets describe@.
-interpretSecretDescribe :: Text -> ExitCode -> CheckResult
-interpretSecretDescribe _name ExitSuccess = Success
-interpretSecretDescribe name (ExitFailure _) = Failure ("secret not found: " <> name)
+    askSecret :: IO Core.Presence
+    askSecret = (\(code, _out, err) -> secretPresence code err) <$> describeSecret
+
+{- | Whether @gcloud secrets describe@ found the secret, from its exit code
+and standard error: absent only when GCP said not found, undetermined on any
+other failure ('Core.describePresence').
+-}
+secretPresence :: ExitCode -> ByteString -> Core.Presence
+secretPresence = Core.describePresence
+
+{- | The verdict drawn from @gcloud secrets describe@'s exit code and standard
+error: 'Failure' only when GCP says the secret was not found, 'Unknown' when
+the describe failed for any other reason.
+-}
+interpretSecretDescribe :: Text -> ExitCode -> ByteString -> CheckResult
+interpretSecretDescribe name code err =
+    Core.presenceCheck ("secret not found: " <> name) (secretPresence code err)
 
 -------------------------------------------------------------------------------
 
