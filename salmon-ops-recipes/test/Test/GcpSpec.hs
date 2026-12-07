@@ -1903,9 +1903,29 @@ repoTests =
                 )
             )
     , testCase "describe succeeding means the repo exists" $
-        assertEqual "" Success (ArtifactRegistry.interpretRepoDescribe "my-repo" ExitSuccess)
-    , testCase "describe failing means the repo is absent" $
-        assertBool "" (isFailure (ArtifactRegistry.interpretRepoDescribe "my-repo" (ExitFailure 1)))
+        assertEqual "" Success (ArtifactRegistry.interpretRepoDescribe "my-repo" ExitSuccess "")
+    , testCase "only GCP saying NOT_FOUND means the repo is absent" $
+        assertBool "" (isFailure (ArtifactRegistry.interpretRepoDescribe "my-repo" (ExitFailure 1) repoNotFound))
+    , testCase "a describe that failed for a reason of its own is Unknown, not absent" $ do
+        -- budgetz drill, 2026-12-07: a transient describe failure made up create again, ALREADY_EXISTS on every retry
+        assertEqual "transient" Unknown (ArtifactRegistry.interpretRepoDescribe "my-repo" (ExitFailure 1) repoTransient)
+        assertEqual "no stderr" Unknown (ArtifactRegistry.interpretRepoDescribe "my-repo" (ExitFailure 1) "")
+    , testCase "up over a transient describe, then ALREADY_EXISTS, settles without looping" $ do
+        -- the node's up is Core.ensurePresent over repoPresence; script the describes it would see
+        describes <- newIORef [(ExitFailure 1, repoTransient), (ExitFailure 1, repoNotFound), (ExitSuccess, "")]
+        creates <- newIORef (0 :: Int)
+        let ask = atomicModifyIORef' describes (\xs -> case xs of (x : rest) -> (rest, uncurry ArtifactRegistry.repoPresence x); [] -> ([], Core.Present))
+            create = modifyIORef' creates (+ 1) >> ioError (userError "ALREADY_EXISTS: the repository already exists")
+        outcome <- try (Core.ensurePresent 3 0 ask create)
+        n <- readIORef creates
+        assertBool "settled as present" (either (\(_ :: SomeException) -> False) (const True) outcome)
+        assertEqual "created at most once, only after NOT_FOUND" 1 n
+    , testCase "up never creates over describes that cannot tell" $ do
+        creates <- newIORef (0 :: Int)
+        outcome <- try (Core.ensurePresent 3 0 (pure (ArtifactRegistry.repoPresence (ExitFailure 1) repoTransient)) (modifyIORef' creates (+ 1)))
+        n <- readIORef creates
+        assertBool "fails" (either (\(_ :: SomeException) -> True) (const False) outcome)
+        assertEqual "no create" 0 n
     , testCase "an image in a docker repository is LOCATION-docker.pkg.dev/PROJECT/REPO/IMAGE:TAG" $
         assertEqual
             ""
@@ -1918,6 +1938,10 @@ repoTests =
     ]
   where
     repoOf = ArtifactRegistry.ArtifactRepo "my-repo" (Core.Project "p") (Core.Region "us-west1")
+    -- the shapes gcloud prints for an Artifact Registry describe (written from
+    -- gcloud's message format, not captured from a run against GCP)
+    repoNotFound = "ERROR: (gcloud.artifacts.repositories.describe) NOT_FOUND: Requested entity was not found.\n"
+    repoTransient = "ERROR: (gcloud.artifacts.repositories.describe) There was a problem refreshing your current auth tokens: Connection reset by peer\n"
 
 -------------------------------------------------------------------------------
 

@@ -2800,8 +2800,20 @@ Changed for callers: the exported `interpret*` functions take stderr (`interpret
 answers). **Not run**: anything against GCP; the not-found stderr in the tests is written from gcloud's message format,
 not captured, and which of the three markers each command really prints was not observed. Not converted (same defect,
 left for their own change): `Compute.address`/`interpretAddressDescribe`, `interpretInstancePresence` (the instance's
-`down`), `CloudDns` zone/record, `ArtifactRegistry`, `SecretManager`, `CloudRun.interpretServicePresence`, and `Iam`'s
+`down`), `CloudDns` zone/record, `SecretManager`, `CloudRun.interpretServicePresence`, and `Iam`'s
 describes; `Core.downIfPresent` itself is unchanged.
+
+**`ArtifactRegistry.artifactRepository` reads its describe the same way** (feature 91543718, from a budgetz drill on
+2026-12-07: a transient `describe` failure right after the repository was created made `up` run `create`, which failed
+`ALREADY_EXISTS` on all six retries and blocked everything after it). Its `check` is now `interpretRepoDescribe name
+code err` (`Core.presenceCheck` over `repoPresence`, which is `Core.describePresence`), `up` is `Core.ensurePresent`
+(it was `retryingIO` over the bare create) and `down` is `Core.downUnlessAbsent` (it was `downIfPresent`, which also
+skipped the delete on any failed describe). Kept: `ref`, `help`, the argv of every command. Changed for callers:
+`interpretRepoDescribe` takes stderr; `repoPresence` is new. Layer 0 only (`Test/GcpSpec.hs`,
+"ArtifactRegistry.interpretRepoDescribe": the verdicts, and `ensurePresent` over `repoPresence` for the drill's
+sequence, transient then `NOT_FOUND` then a create failing `ALREADY_EXISTS` then present, which creates once and
+settles). **Not run**: anything against GCP; the `NOT_FOUND: Requested entity was not found.` stderr in the test is
+written from gcloud's message format, not captured.
 
 **`Compute.firewallRule` compares an existing rule with its declaration** (feature 959a5bb2, filed from a downstream
 stack that kept a separate rule per port and a manual `firewall-rules update` step because of it). The
