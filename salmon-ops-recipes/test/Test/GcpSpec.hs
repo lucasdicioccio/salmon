@@ -92,6 +92,7 @@ tests =
         , testGroup "Compute (tier 2 resources)" vmTests
         , testGroup "Compute (tier 3 resources)" lbBackendTests
         , testGroup "Compute.firewallRule drift" firewallDriftTests
+        , testGroup "describe presence (address, instance down, secret, service account, custom role)" presenceAuditTests
         , testGroup "SecretManager" secretTests
         , testGroup "CloudRun options" cloudRunOptionTests
         , testGroup "Ssh.ClientOpts" clientOptsTests
@@ -215,8 +216,9 @@ instanceTests =
     , testCase "declared stopped: a suspended instance is not stopped blindly" $
         assertBool "" (case Compute.planInstanceUp off ExitSuccess "SUSPENDED" of Compute.CannotActYet _ -> True; _ -> False)
     , testCase "for down, a stopped instance is still present; an absent one is not" $ do
-        assertEqual "" Success (Compute.interpretInstancePresence ExitSuccess "TERMINATED")
-        assertBool "" (isFailure (Compute.interpretInstancePresence (ExitFailure 1) ""))
+        assertEqual "" Success (Compute.interpretInstancePresence ExitSuccess "")
+        assertBool "" (isFailure (Compute.interpretInstancePresence (ExitFailure 1) "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/p/zones/z/instances/toy-vm' was not found\n"))
+        assertEqual "could not tell" Unknown (Compute.interpretInstancePresence (ExitFailure 1) "")
     , testCase "stop is rendered like start" $
         assertEqual
             ""
@@ -2041,9 +2043,11 @@ describeJsonWith annotations image sa env =
 iamTests :: [TestTree]
 iamTests =
     [ testCase "service account describe succeeding means it exists" $
-        assertEqual "" Success (Iam.interpretServiceAccountDescribe "sa-1" ExitSuccess)
-    , testCase "service account describe failing means it is absent" $
-        assertBool "" (isFailure (Iam.interpretServiceAccountDescribe "sa-1" (ExitFailure 1)))
+        assertEqual "" Success (Iam.interpretServiceAccountDescribe "sa-1" ExitSuccess "")
+    , testCase "service account describe saying NOT_FOUND means it is absent" $
+        assertBool "" (isFailure (Iam.interpretServiceAccountDescribe "sa-1" (ExitFailure 1) "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account\n"))
+    , testCase "service account describe failing otherwise is Unknown" $
+        assertEqual "" Unknown (Iam.interpretServiceAccountDescribe "sa-1" (ExitFailure 1) "")
     , testCase "a binding present in the policy is satisfied" $
         assertEqual
             ""
@@ -2091,9 +2095,11 @@ iamTests =
             ["storage", "buckets", "get-iam-policy", "gs://my-bucket", "--quiet"]
             (processArgs (prepare Iam.iamCommand (Iam.IamPolicyGetBinding (binding {Iam.iamResource = "buckets/my-bucket"}))))
     , testCase "role describe succeeding means the custom role exists" $
-        assertEqual "" Success (Iam.interpretRoleDescribe "registryUploader" ExitSuccess)
-    , testCase "role describe failing means the custom role is absent" $
-        assertBool "" (isFailure (Iam.interpretRoleDescribe "registryUploader" (ExitFailure 1)))
+        assertEqual "" Success (Iam.interpretRoleDescribe "registryUploader" ExitSuccess "")
+    , testCase "role describe saying NOT_FOUND means the custom role is absent" $
+        assertBool "" (isFailure (Iam.interpretRoleDescribe "registryUploader" (ExitFailure 1) "ERROR: (gcloud.iam.roles.describe) NOT_FOUND: The role named projects/p/roles/registryUploader was not found.\n"))
+    , testCase "role describe failing otherwise is Unknown" $
+        assertEqual "" Unknown (Iam.interpretRoleDescribe "registryUploader" (ExitFailure 1) "")
     , testCase "a custom role is created from its definition file" $
         assertEqual
             ""
@@ -2207,9 +2213,10 @@ secretTests =
         assertEqual "" Success (SecretManager.interpretSecretContents "s" "abc\n" ExitSuccess "abc\n")
         assertBool "" (isFailure (SecretManager.interpretSecretContents "s" "abc\n" ExitSuccess "abc"))
         assertBool "" (isFailure (SecretManager.interpretSecretContents "s" "abc" (ExitFailure 1) ""))
-    , testCase "a secret that does not describe is absent" $ do
-        assertEqual "" Success (SecretManager.interpretSecretDescribe "s" ExitSuccess)
-        assertBool "" (isFailure (SecretManager.interpretSecretDescribe "s" (ExitFailure 1)))
+    , testCase "a secret GCP does not find is absent; one that could not be described is Unknown" $ do
+        assertEqual "" Success (SecretManager.interpretSecretDescribe "s" ExitSuccess "")
+        assertBool "" (isFailure (SecretManager.interpretSecretDescribe "s" (ExitFailure 1) "ERROR: (gcloud.secrets.describe) NOT_FOUND: Secret [projects/1/secrets/s] not found.\n"))
+        assertEqual "" Unknown (SecretManager.interpretSecretDescribe "s" (ExitFailure 1) "")
     ]
   where
     sec = SecretManager.Secret "db-key" (Core.Project "p") "automatic"
@@ -2356,6 +2363,56 @@ cloudRunOptionTests =
                     , CloudRun.croConcurrency = Just 80
                     }
             }
+
+{- | The nodes moved to 'Core.ensurePresent' / 'Core.downUnlessAbsent' by
+feature 435b83a2: each node's own presence function, over the sequence a
+transient describe failure produces. The stderr is written from gcloud's
+message format, not captured from a run against GCP.
+-}
+presenceAuditTests :: [TestTree]
+presenceAuditTests =
+    concat
+        [ drill "Compute.address" Compute.addressPresence "ERROR: (gcloud.compute.addresses.describe) Could not fetch resource:\n - The resource 'projects/p/regions/r/addresses/a' was not found\n"
+        , drill "Compute.gceInstance (down)" Compute.instancePresence "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/p/zones/z/instances/i' was not found\n"
+        , drill "SecretManager.secret" SecretManager.secretPresence "ERROR: (gcloud.secrets.describe) NOT_FOUND: Secret [projects/1/secrets/s] not found.\n"
+        , drill "Iam.serviceAccount" Iam.serviceAccountPresence "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account\n"
+        , drill "Iam.customRole" Iam.rolePresence "ERROR: (gcloud.iam.roles.describe) NOT_FOUND: The role named projects/p/roles/r was not found.\n"
+        ]
+  where
+    transient = "ERROR: (gcloud) There was a problem refreshing your current auth tokens: Connection reset by peer\n"
+    succeeded :: Either SomeException () -> Bool
+    succeeded = either (const False) (const True)
+    drill name presence notFound =
+        [ testCase (name <> ": not found is absent, any other failure undetermined") $ do
+            assertEqual "present" Core.Present (presence ExitSuccess "")
+            assertEqual "not found" Core.Absent (presence (ExitFailure 1) notFound)
+            assertBool "transient" (case presence (ExitFailure 1) transient of Core.Undetermined _ -> True; _ -> False)
+            assertBool "no stderr" (case presence (ExitFailure 1) "" of Core.Undetermined _ -> True; _ -> False)
+        , testCase (name <> ": up over a transient describe, then ALREADY_EXISTS, creates once and settles") $ do
+            describes <- newIORef [(ExitFailure 1, transient), (ExitFailure 1, notFound), (ExitSuccess, "")]
+            creates <- newIORef (0 :: Int)
+            let ask = atomicModifyIORef' describes (\xs -> case xs of (x : rest) -> (rest, uncurry presence x); [] -> ([], Core.Present))
+                create = modifyIORef' creates (+ 1) >> ioError (userError "ALREADY_EXISTS")
+            outcome <- try (Core.ensurePresent 3 0 ask create)
+            n <- readIORef creates
+            assertBool "settled as present" (succeeded outcome)
+            assertEqual "created once, only after not found" 1 n
+        , testCase (name <> ": up never creates over describes that cannot tell") $ do
+            creates <- newIORef (0 :: Int)
+            outcome <- try (Core.ensurePresent 3 0 (pure (presence (ExitFailure 1) transient)) (modifyIORef' creates (+ 1)))
+            n <- readIORef creates
+            assertBool "fails" (not (succeeded outcome))
+            assertEqual "no create" 0 n
+        , testCase (name <> ": down deletes when present, skips when not found, fails when it cannot tell") $ do
+            deletes <- newIORef (0 :: Int)
+            let del = modifyIORef' deletes (+ 1)
+            Core.downUnlessAbsent (pure (presence ExitSuccess "")) del
+            Core.downUnlessAbsent (pure (presence (ExitFailure 1) notFound)) del
+            undetermined <- try (Core.downUnlessAbsent (pure (presence (ExitFailure 1) transient)) del)
+            n <- readIORef deletes
+            assertEqual "one delete" 1 n
+            assertBool "loud" (not (succeeded undetermined))
+        ]
 
 lbBackendTests :: [TestTree]
 lbBackendTests =
@@ -4954,9 +5011,12 @@ vmTests =
             ["compute", "addresses", "describe", "toy-ip", "--region", "europe-west1", "--format=value(address)", "--project", "p", "--quiet"]
             (processArgs (prepare Compute.computeCommand (Compute.AddressesDescribe addr)))
     , testCase "a reserved address with no IP yet is not satisfied" $
-        assertBool "" (isFailure (Compute.interpretAddressDescribe "toy-ip" ExitSuccess ""))
+        assertBool "" (isFailure (Compute.interpretAddressDescribe "toy-ip" ExitSuccess "" ""))
     , testCase "a reserved address with an IP is satisfied" $
-        assertEqual "" Success (Compute.interpretAddressDescribe "toy-ip" ExitSuccess "34.1.2.3")
+        assertEqual "" Success (Compute.interpretAddressDescribe "toy-ip" ExitSuccess "" "34.1.2.3")
+    , testCase "an address GCP does not find is absent; one that could not be described is Unknown" $ do
+        assertBool "" (isFailure (Compute.interpretAddressDescribe "toy-ip" (ExitFailure 1) "ERROR: (gcloud.compute.addresses.describe) Could not fetch resource:\n - The resource 'projects/p/regions/europe-west1/addresses/toy-ip' was not found\n" ""))
+        assertEqual "" Unknown (Compute.interpretAddressDescribe "toy-ip" (ExitFailure 1) "" "")
     , testCase "a firewall rule carries its allow, ranges and target tags" $
         assertEqual
             ""
@@ -5003,13 +5063,13 @@ vmTests =
             ["compute", "addresses", "create", "toy-int", "--region", "europe-west1", "--project", "p", "--subnet", "default", "--quiet"]
             (processArgs (prepare Compute.computeCommand (Compute.AddressesCreate (internal Nothing))))
     , testCase "an internal address reserved at the declared literal is satisfied" $
-        assertEqual "" Success (Compute.interpretAddress (internal (Just "10.132.0.10")) ExitSuccess "10.132.0.10")
+        assertEqual "" Success (Compute.interpretAddress (internal (Just "10.132.0.10")) ExitSuccess "" "10.132.0.10")
     , testCase "an internal address reserved at another literal is not" $
-        assertBool "" (isFailure (Compute.interpretAddress (internal (Just "10.132.0.10")) ExitSuccess "10.132.0.99"))
+        assertBool "" (isFailure (Compute.interpretAddress (internal (Just "10.132.0.10")) ExitSuccess "" "10.132.0.99"))
     , testCase "an address with no declared literal is satisfied by whatever was reserved" $ do
-        assertEqual "internal" Success (Compute.interpretAddress (internal Nothing) ExitSuccess "10.132.0.99")
-        assertEqual "external" Success (Compute.interpretAddress addr ExitSuccess "34.1.2.3")
-        assertBool "absent" (isFailure (Compute.interpretAddress (internal (Just "10.132.0.10")) (ExitFailure 1) ""))
+        assertEqual "internal" Success (Compute.interpretAddress (internal Nothing) ExitSuccess "" "10.132.0.99")
+        assertEqual "external" Success (Compute.interpretAddress addr ExitSuccess "" "34.1.2.3")
+        assertBool "absent" (isFailure (Compute.interpretAddress (internal (Just "10.132.0.10")) (ExitFailure 1) "The resource 'x' was not found" ""))
     ]
   where
     args = createArgs inst
