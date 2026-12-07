@@ -2798,10 +2798,10 @@ Changed for callers: the exported `interpret*` functions take stderr (`interpret
 (an `add-instances` that keeps failing fails ~50 s later than before). Layer 0 only (`Test/GcpSpec.hs`, "Compute (tier
 3 resources)": the verdicts on not-found and other failures, and `ensurePresent`/`downUnlessAbsent` over scripted
 answers). **Not run**: anything against GCP; the not-found stderr in the tests is written from gcloud's message format,
-not captured, and which of the three markers each command really prints was not observed. Not converted (same defect,
-left for their own change): `Compute.address`/`interpretAddressDescribe`, `interpretInstancePresence` (the instance's
-`down`), `CloudDns` zone/record, `SecretManager`, `CloudRun.interpretServicePresence`, and `Iam`'s
-describes; `Core.downIfPresent` itself is unchanged.
+not captured, and which of the three markers each command really prints was not observed. Converted since:
+`ArtifactRegistry` (feature 91543718) and `Compute.address`, the instance's `down`, `SecretManager.secret`,
+`Iam.serviceAccount` and `Iam.customRole` (feature 435b83a2, below). Still not converted, with the reason, in that
+paragraph; `Core.downIfPresent` itself is unchanged.
 
 **`ArtifactRegistry.artifactRepository` reads its describe the same way** (feature 91543718, from a budgetz drill on
 2026-12-07: a transient `describe` failure right after the repository was created made `up` run `create`, which failed
@@ -2814,6 +2814,47 @@ skipped the delete on any failed describe). Kept: `ref`, `help`, the argv of eve
 sequence, transient then `NOT_FOUND` then a create failing `ALREADY_EXISTS` then present, which creates once and
 settles). **Not run**: anything against GCP; the `NOT_FOUND: Requested entity was not found.` stderr in the test is
 written from gcloud's message format, not captured.
+
+**The audit of the other GCP nodes** (feature 435b83a2, after the ArtifactRegistry drill). Moved to
+`Core.describePresence` / `Core.ensurePresent` / `Core.downUnlessAbsent`, the same three-way reading as the paragraphs
+above:
+- `Compute.address`: `check` is `interpretAddress addr code err out`; `up` is `ensurePresent` (was `retryingIO` over the
+  create), and an address of that name that is there but not the declared one (no IP, another literal) fails `up` with
+  the check's reason before any create (it used to fail with the create's "already exists"); `down` is
+  `downUnlessAbsent`, still leaving such an address alone. `addressPresence` is new; `interpretAddressDescribe` and
+  `interpretAddress` take stderr.
+- `Compute.gceInstance`'s `down` only: `downUnlessAbsent` over `instancePresence` (one more describe of the status,
+  reading stderr). `interpretInstancePresence` now takes stderr (it took the status, unused) and is `Unknown` on an
+  undetermined describe. The instance's **`up` is not converted**: `planInstanceUp` still reads any failed describe as
+  `CreateInstance` (documented there as deliberate), and changing it touches the whole scoped/resize/run-limit plan;
+  a transient describe there still ends in a create failing "already exists" for that pass.
+- `SecretManager.secret`, `Iam.serviceAccount` (`up` is `ensurePresent` then the same `awaitVisible`) and
+  `Iam.customRole`. `customRole`'s `up` was a bare create with no retry: it now asks and retries at the
+  `afterEnableRetries` pace like the others, so a create that keeps failing fails ~50 s later than before. `secretPresence`,
+  `serviceAccountPresence`, `rolePresence` are new; the `interpret*Describe` functions take stderr.
+Kept: `ref`, `help`, `notes` and the argv of every command of every node. Layer 0 only (`Test/GcpSpec.hs`, "describe
+presence (address, instance down, secret, service account, custom role)": per node, the verdicts on not-found, a
+transient failure and no stderr; `ensurePresent` over the node's presence function for transient, then not found, then a
+create failing `ALREADY_EXISTS`, then present (creates once, settles); never a create over describes that cannot tell;
+`downUnlessAbsent` deleting, skipping and failing). **Not run**: anything against GCP; the not-found stderr in the
+tests is written from gcloud's message format, not captured.
+
+Left as they are, and why:
+- `Storage.bucket` (and its binding/lifecycle/website `down`s), `CloudDns` zone and record set, `CloudRun`'s
+  `interpretServicePresence`: from memory, these commands' not-found errors are worded `gs://B not found: 404`,
+  `HTTPError 404: The 'parameters.managedZone' resource named 'Z' does not exist` and `Cannot find service [S]`, none
+  of which carry `Core.isNotFound`'s markers. Converted as is, an absent bucket/zone/service would read as undetermined
+  and `up` would never create it. Each needs its own not-found marker, ideally from captured stderr, before moving.
+  (The record set's `up` reads any failed describe as "create", and its `down` skips on any failure.)
+- `ResourceManager.project`: `gcloud projects describe` answers a project that does not exist and one you may not see
+  with the same error (GCP does not tell them apart on purpose), so there is no "absent" to read; its `up` is a bare
+  create.
+- `Iam.iamBinding` / `iamBindingAtRunTime`, `Storage.bucketIamBinding`: they read a policy, not a resource; a failed
+  `get-iam-policy` is `Failure` and `up` is an add-binding that is idempotent, so a transient read costs a harmless
+  re-add, not an `ALREADY_EXISTS` loop.
+- `LoadBalancing`: the node's check is a script and its `up` an idempotent script; `interpretLbDescribe` is not used by
+  a node. `Logging`, `Monitoring`, `Uptime`, `Dashboard`, `Billing` already separate a failed lookup (`LookupFailed`) or
+  read `NOT_FOUND`.
 
 **`Compute.firewallRule` compares an existing rule with its declaration** (feature 959a5bb2, filed from a downstream
 stack that kept a separate rule per port and a manual `firewall-rules update` step because of it). The

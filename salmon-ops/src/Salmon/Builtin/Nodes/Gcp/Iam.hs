@@ -6,6 +6,7 @@ module Salmon.Builtin.Nodes.Gcp.Iam (
     serviceAccount,
     iamBinding,
     interpretServiceAccountDescribe,
+    serviceAccountPresence,
     interpretBindingPolicy,
 
     -- * Bindings whose principal is known only at run time
@@ -19,6 +20,7 @@ module Salmon.Builtin.Nodes.Gcp.Iam (
     CustomRole (..),
     customRole,
     interpretRoleDescribe,
+    rolePresence,
     ServiceAccountKey (..),
     serviceAccountKey,
     Report (..),
@@ -30,6 +32,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, throwIO, try)
 import Data.Char (isDigit)
 import Control.Monad (when)
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.IO.Exception (ExitCode (..))
@@ -76,7 +79,14 @@ renderPrincipal (ServiceAccount x) = "serviceAccount:" <> x
 renderPrincipal (User x) = "user:" <> x
 renderPrincipal (Group x) = "group:" <> x
 
--- | Creates a service account if it does not exist.
+{- | Creates a service account if it does not exist.
+
+The service account's @describe@ is read three ways ('Core.Presence'): only
+GCP saying not found is absent ('Failure', and @up@ creates); a describe that
+failed for a reason of its own is 'Unknown', and @up@ asks again rather than
+creating ('Core.ensurePresent'). @down@ deletes on present, skips on absent and
+fails on undetermined ('Core.downUnlessAbsent').
+-}
 serviceAccount :: Reporter Report -> Track' (Binary "gcloud") -> Project -> Text -> Op
 serviceAccount r gcloudTrack project accountId =
     withBinary gcloudTrack iamCommand (ServiceAccountsCreate project accountId) $ \create ->
@@ -85,8 +95,8 @@ serviceAccount r gcloudTrack project accountId =
                 actions
                     { help = Text.unwords ["creates service account", accountId]
                     , ref = mkRef "gcp-service-account" (project.projectId, accountId)
-                    , up = retryingIO Core.afterEnableRetries Core.afterEnableDelay (create r') >> awaitVisible 30
-                    , down = Core.downIfPresent checkServiceAccount (delete r')
+                    , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askServiceAccount (create r') >> awaitVisible 30
+                    , down = Core.downUnlessAbsent askServiceAccount (delete r')
                     , check = checkServiceAccount
                     }
   where
@@ -108,19 +118,33 @@ serviceAccount r gcloudTrack project accountId =
                     throwIO (userError ("service account never became visible: " <> Text.unpack accountId))
                 | otherwise -> threadDelay 2000000 >> awaitVisible (remaining - 1)
 
-    checkServiceAccount :: IO CheckResult
-    checkServiceAccount = do
-        (code, _out, _err) <-
-            readCreateProcessWithExitCode
-                (prepare iamCommand (ServiceAccountsDescribe project accountId))
-                ""
-        pure $ interpretServiceAccountDescribe accountId code
+    describeServiceAccount :: IO (ExitCode, ByteString, ByteString)
+    describeServiceAccount =
+        readCreateProcessWithExitCode
+            (prepare iamCommand (ServiceAccountsDescribe project accountId))
+            ""
 
--- | The verdict drawn from @gcloud iam service-accounts describe@'s exit
--- code, split out for testability.
-interpretServiceAccountDescribe :: Text -> ExitCode -> CheckResult
-interpretServiceAccountDescribe _accountId ExitSuccess = Success
-interpretServiceAccountDescribe accountId (ExitFailure _) = Failure ("service account not found: " <> accountId)
+    checkServiceAccount :: IO CheckResult
+    checkServiceAccount =
+        (\(code, _out, err) -> interpretServiceAccountDescribe accountId code err) <$> describeServiceAccount
+
+    askServiceAccount :: IO Core.Presence
+    askServiceAccount =
+        (\(code, _out, err) -> serviceAccountPresence code err) <$> describeServiceAccount
+
+{- | Whether @gcloud iam service-accounts describe@ found the account, from
+its exit code and standard error ('Core.describePresence').
+-}
+serviceAccountPresence :: ExitCode -> ByteString -> Core.Presence
+serviceAccountPresence = Core.describePresence
+
+{- | The verdict drawn from @gcloud iam service-accounts describe@'s exit
+code and standard error, split out for testability: 'Failure' only when GCP
+says the account was not found, 'Unknown' on any other failure.
+-}
+interpretServiceAccountDescribe :: Text -> ExitCode -> ByteString -> CheckResult
+interpretServiceAccountDescribe accountId code err =
+    Core.presenceCheck ("service account not found: " <> accountId) (serviceAccountPresence code err)
 
 -- | Grants a role to a principal on a resource.
 --
@@ -300,6 +324,12 @@ still match 'roleDefinitionFile' -- a changed file after the role's first
 creation needs an explicit @gcloud iam roles update@ run by hand (or a
 future content-aware check, along the lines of
 "Salmon.Builtin.Nodes.Filesystem"'s @checkFileContents@).
+
+The role's @describe@ is read three ways ('Core.Presence'): @up@ creates only
+when GCP said not found, asking again (and retrying a failed create, as a
+freshly enabled API needs) on anything else ('Core.ensurePresent'); @down@
+fails rather than skipping when the describe could not tell
+('Core.downUnlessAbsent').
 -}
 customRole :: Reporter Report -> Track' (Binary "gcloud") -> CustomRole -> Op
 customRole r gcloudTrack role =
@@ -309,26 +339,37 @@ customRole r gcloudTrack role =
                 actions
                     { help = Text.unwords ["creates custom IAM role", role.roleId]
                     , ref = mkRef "gcp-custom-role" (role.roleProject.projectId, role.roleId)
-                    , up = create r'
-                    , down = Core.downIfPresent checkRole (delete r')
-                    , check = checkRole
+                    , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askRole (create r')
+                    , down = Core.downUnlessAbsent askRole (delete r')
+                    , check = (\(code, _out, err) -> interpretRoleDescribe role.roleId code err) <$> describeRole
                     }
   where
     r' = contramap (RunIamCommand (RolesCreate role)) r
 
-    checkRole :: IO CheckResult
-    checkRole = do
-        (code, _out, _err) <-
-            readCreateProcessWithExitCode
-                (prepare iamCommand (RolesDescribe role))
-                ""
-        pure $ interpretRoleDescribe role.roleId code
+    describeRole :: IO (ExitCode, ByteString, ByteString)
+    describeRole =
+        readCreateProcessWithExitCode
+            (prepare iamCommand (RolesDescribe role))
+            ""
 
--- | The verdict drawn from @gcloud iam roles describe@'s exit code, split
--- out for testability.
-interpretRoleDescribe :: Text -> ExitCode -> CheckResult
-interpretRoleDescribe _roleId ExitSuccess = Success
-interpretRoleDescribe roleId (ExitFailure _) = Failure ("custom role not found: " <> roleId)
+    askRole :: IO Core.Presence
+    askRole = (\(code, _out, err) -> rolePresence code err) <$> describeRole
+
+{- | Whether @gcloud iam roles describe@ found the role, from its exit code
+and standard error ('Core.describePresence'). A role deleted within GCP's
+retention period is documented to still describe successfully (with
+@deleted: true@); it reads as present, as it did before (not observed).
+-}
+rolePresence :: ExitCode -> ByteString -> Core.Presence
+rolePresence = Core.describePresence
+
+{- | The verdict drawn from @gcloud iam roles describe@'s exit code and
+standard error, split out for testability: 'Failure' only when GCP says the
+role was not found, 'Unknown' on any other failure.
+-}
+interpretRoleDescribe :: Text -> ExitCode -> ByteString -> CheckResult
+interpretRoleDescribe roleId code err =
+    Core.presenceCheck ("custom role not found: " <> roleId) (rolePresence code err)
 
 -------------------------------------------------------------------------------
 
