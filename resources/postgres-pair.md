@@ -425,6 +425,22 @@ a stranger's is refused by name), clones it again from the primary, drops the
 lost slot and lets the machine make its own. A pass killed half-way is
 finished by the next one.
 
+### Keeping a slot for the member a failover leaves behind
+
+Without a slot for it, a member that was the primary and is rewound after a
+failover can fail to stream: the new primary's first checkpoints recycle the
+WAL from where the two histories parted ("requested WAL segment ... has
+already been removed"). `--keep-lost-member-slot` (`pair_keep_lost_member_slot:
+true`) has the promotion step first give the standby a slot named for the
+other member, reserved while it is still in recovery, so the WAL from before
+the fork is kept until that member comes back. The rejoin then streams with
+that very slot. The same `max_slot_wal_keep_size` bounds it: a member that
+never returns costs at most that much disk, then its slot is lost and the
+paragraph above applies. While the member is away, the check's `Degraded`
+reason names the slot and how many bytes it retains. To give up on the member
+before the cap does, drop the slot by hand (`pg_drop_replication_slot`).
+Off by default; checked at Layer 0 only, not against a live failover.
+
 ## Watching it happen
 
 `salmon-toy-qemu-pg-ha` builds three qemu guests, puts the pair on two of them

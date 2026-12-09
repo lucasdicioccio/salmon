@@ -452,6 +452,7 @@ thePair root =
         , Pair.pair_may_discard = Nothing
         , Pair.pair_reseed = Nothing
         , Pair.pair_conn_security = Nothing
+        , Pair.pair_keep_lost_member_slot = Nothing
         , Pair.pair_bouncers = [theBouncer root]
         }
   where

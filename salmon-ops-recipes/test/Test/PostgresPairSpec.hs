@@ -50,6 +50,7 @@ tests =
         , testGroup "nextStep, with the primary declared on A" mirrorTests
         , testGroup "stepCommand" commandTests
         , testGroup "re-seeding a standby whose slot is lost (pair_reseed)" reseedTests
+        , testGroup "a slot for the member a promotion replaces (pair_keep_lost_member_slot)" lostMemberSlotTests
         , testGroup "a member reached over ssh on another address (member_ssh_host)" sshHostTests
         , testGroup "a machine reached as a login that is not root (member_ssh_user)" sshUserTests
         , testGroup "how the two members talk to each other (pair_conn_security)" securityTests
@@ -326,6 +327,7 @@ pair =
         , Pair.pair_may_discard = Nothing
         , Pair.pair_reseed = Nothing
         , Pair.pair_conn_security = Nothing
+        , Pair.pair_keep_lost_member_slot = Nothing
         , Pair.pair_repl_role = "replicator"
         , Pair.pair_repl_passfile = "/etc/postgresql/repl.pgpass"
         , Pair.pair_rewind_role = "rewinder"
@@ -528,11 +530,15 @@ pointedAt :: Text -> Text -> Pair.Observed
 pointedAt host at = Pair.Standby "7000" 1 Nothing (Just host) (lsn at) (lsn at)
 
 primaryAt :: Text -> Pair.Observed
-primaryAt at = Pair.Primary "7000" 1 (lsn at) [(Pair.slotNameFor pair Pair.A, "reserved")]
+primaryAt at = Pair.Primary "7000" 1 (lsn at) [(oldSlot (Pair.slotNameFor pair Pair.A) "reserved")]
+
+-- | A slot as a probe from before the retained bytes reports it: a name and a status.
+oldSlot :: Text -> Text -> Pair.Slot
+oldSlot n st = Pair.Slot n st Nothing Nothing
 
 -- | A primary whose slot for the peer has fallen off the end of the budget.
 primaryWithLostSlot :: Text -> Pair.Observed
-primaryWithLostSlot at = Pair.Primary "7000" 1 (lsn at) [(Pair.slotNameFor pair Pair.A, "lost")]
+primaryWithLostSlot at = Pair.Primary "7000" 1 (lsn at) [(oldSlot (Pair.slotNameFor pair Pair.A) "lost")]
 
 -- | A cluster that was shut down: its last checkpoint is the end of its WAL.
 stoppedAt :: Text -> Pair.Observed
@@ -694,7 +700,7 @@ observedTests =
       testCase "a primary, with the slots it holds" $
         assertEqual
             ""
-            (Pair.Primary "7412" 3 (lsn "0/3000028") [("salmon_pair_app_a", "lost"), ("other", "reserved")])
+            (Pair.Primary "7412" 3 (lsn "0/3000028") [(oldSlot "salmon_pair_app_a" "lost"), (oldSlot "other" "reserved")])
             (Pair.parseObserved "status=running\nsysid=7412\ntimeline=3\nin_recovery=f\nlsn=0/3000028\nreplayed=\nupstream=\nconfigured=\nslot=salmon_pair_app_a:lost\nslot=other:reserved\n")
     , testCase "a standby, with where it streams from" $
         assertEqual
@@ -792,7 +798,7 @@ stepTests =
         assertEqual
             ""
             (Pair.Rejoin Pair.A)
-            (step (stoppedAt "0/4") (Pair.Primary "7000" 1 (lsn "0/5") [("somebody_elses", "lost")]) settled)
+            (step (stoppedAt "0/4") (Pair.Primary "7000" 1 (lsn "0/5") [(oldSlot "somebody_elses" "lost")]) settled)
     , testCase "the peer streams from the wrong machine: rejoin it" $
         assertEqual "" (Pair.Rejoin Pair.A) (step (streamingFrom "10.0.0.9" "0/5") (primaryAt "0/5") settled)
     , testCase "the peer streams from nobody: rejoin it" $
@@ -948,7 +954,7 @@ reseedTests =
         assertEqual "" (Pair.Rejoin Pair.A) (stepR (Just Pair.A) (stoppedAt "0/4") (primaryAt "0/5"))
         assertEqual "" (Pair.AwaitStreaming Pair.A) (stepR (Just Pair.A) (pointedAt "10.0.0.2" "0/5") (primaryAt "0/5"))
     , testCase "declared, and somebody else's slot is the lost one: nothing to do with this pair" $
-        assertEqual "" (Pair.Rejoin Pair.A) (stepR (Just Pair.A) (stoppedAt "0/4") (Pair.Primary "7000" 1 (lsn "0/5") [("somebody_elses", "lost")]))
+        assertEqual "" (Pair.Rejoin Pair.A) (stepR (Just Pair.A) (stoppedAt "0/4") (Pair.Primary "7000" 1 (lsn "0/5") [(oldSlot "somebody_elses" "lost")]))
     , testCase "declared and healthy: the pair is done" $
         assertEqual "" Pair.Done (stepR (Just Pair.A) (streamingFrom "10.0.0.2" "0/5") (primaryAt "0/5"))
     , testCase "two different clusters are refused before anything is wiped" $
@@ -985,6 +991,125 @@ reseedTests =
     reseedScriptOn side = case Pair.stepCommand pairReseed (Pair.Reseed side) of
         Right [(_, sc)] -> sc
         _ -> ""
+    at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
+    tails' [] = [[]]
+    tails' xs@(_ : rest) = xs : tails' rest
+
+-------------------------------------------------------------------------------
+
+{- | 'Pair.pair_keep_lost_member_slot': the new primary keeps, from before its
+promotion, the WAL the member it replaces needs to be rewound and stream
+again, and says how much of it there is while that member is away.
+
+What is held: a pair that does not opt in promotes with the very script it
+always did, and its role node keeps its representative; the slot is made on
+the standby /before/ @pg_promote@ (a slot reserved in recovery starts at the
+last restartpoint, a slot made after races the promotion's checkpoint); its
+failure does not stop the promotion; it carries the name the rejoin then
+streams with, so a rejoin adopts it rather than needing it dropped; and the
+lost-slot rule still applies to it, so the cap is what bounds it.
+-}
+lostMemberSlotTests :: [TestTree]
+lostMemberSlotTests =
+    [ testCase "a pair that does not opt in promotes exactly as before" $ do
+        assertEqual
+            ""
+            ( unlines
+                [ "set -e"
+                , "sudo -u postgres psql -p 5432 -tAX -d postgres -c 'SELECT CASE WHEN pg_promote(true, 60) THEN '\\''promoted'\\'' ELSE '\\''promotion timed out'\\'' END'"
+                ]
+            )
+            (promoteOn pair Pair.B)
+        assertEqual "" (scriptsOf pair) (scriptsOf pair{Pair.pair_keep_lost_member_slot = Just False})
+        assertBool "" (not (Pair.keepsLostMemberSlot pair))
+    , testCase "and its role node keeps the notes it had" $ do
+        assertEqual "" (roleNotes pair) (roleNotes pair{Pair.pair_keep_lost_member_slot = Just False})
+        assertEqual "" 3 (length (roleNotes pair))
+    , testCase "opting in is a change the role node shows" $
+        assertBool "" ("a promotion keeps a slot for the member it replaces" `elem` roleNotes keeping)
+    , testCase "the slot is the peer's, made on the standby before it is promoted" $ do
+        let s' = promoteOn keeping Pair.B
+        assertBool s' ("pg_create_physical_replication_slot('\\''salmon_pair_app_a'\\'', true)" `isInfixOf` s')
+        assertBool s' (at "pg_create_physical_replication_slot" s' < at "pg_promote" s')
+        -- kept when already there: a pass that died before promoting
+        assertBool s' ("WHERE NOT EXISTS" `isInfixOf` s')
+        -- and the mirror: promoting A keeps B's
+        assertBool "" ("salmon_pair_app_b'\\'', true)" `isInfixOf` promoteOn keeping Pair.A)
+    , testCase "a lost, idle slot of that name is replaced, nothing else is dropped" $ do
+        let s' = promoteOn keeping Pair.B
+        assertBool s' ("wal_status = '\\''lost'\\'' AND NOT active" `isInfixOf` s')
+        assertBool s' (at "pg_drop_replication_slot" s' < at "pg_create_physical_replication_slot" s')
+        assertBool s' (not ("salmon_pair_app_b" `isInfixOf` s'))
+    , testCase "failing to keep the slot does not stop the promotion" $ do
+        let s' = promoteOn keeping Pair.B
+        assertBool s' ("promoting anyway" `isInfixOf` s')
+        assertEqual s' 2 (length (filter ("|| echo" `isInfixOf`) (lines s')))
+    , testCase "the promotion itself is unchanged" $
+        assertEqual "" (last (lines (promoteOn pair Pair.B))) (last (lines (promoteOn keeping Pair.B)))
+    , testCase "a rejoin adopts the kept slot: same name, created only if missing" $ do
+        let s' = stepOn keeping (Pair.Rejoin Pair.A)
+        assertBool s' ("CREATE_REPLICATION_SLOT salmon_pair_app_a PHYSICAL" `isInfixOf` s')
+        assertBool s' ("primary_slot_name = '\\''salmon_pair_app_a'\\''" `isInfixOf` s')
+    , testCase "a returning member with its slot kept is rewound, not re-seeded" $ do
+        assertEqual "" (Pair.Rejoin Pair.A) (step (crashedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "extended" (Just False) (Just 123456))) settled)
+        assertEqual "" (Pair.Rejoin Pair.A) (step (stoppedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "reserved" (Just False) (Just 123456))) settled)
+    , testCase "a kept slot past the cap is the lost-slot case: re-seed, by declaration only" $ do
+        assertBool "" (degraded (step (stoppedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "lost" (Just False) Nothing)) settled))
+        assertEqual
+            ""
+            (Pair.Reseed Pair.A)
+            (Pair.nextStep pair{Pair.pair_reseed = Just Pair.A} (stoppedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "lost" (Just False) Nothing)) settled)
+    , testCase "while the member is away, the pair's state names the slot and what it retains" $
+        case step (Pair.Unreachable "no route to host") (primaryHolding (Pair.Slot "salmon_pair_app_a" "extended" (Just False) (Just 16777216))) settled of
+            Pair.Degraded why -> do
+                assertBool (Text.unpack why) ("no route to host" `Text.isInfixOf` why)
+                assertBool (Text.unpack why) ("slot salmon_pair_app_a retains 16777216 bytes of WAL (wal_status extended, inactive)" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
+    , testCase "and so does a peer with no cluster" $
+        case step Pair.Absent (primaryHolding (Pair.Slot "salmon_pair_app_a" "reserved" (Just False) (Just 42))) settled of
+            Pair.Degraded why -> assertBool (Text.unpack why) ("retains 42 bytes" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
+    , testCase "with no slot held, the reason is what it was" $
+        assertEqual "" (Pair.Degraded "the peer is unreachable: x") (step (Pair.Unreachable "x") (Pair.Primary "7000" 1 (lsn "0/5") []) settled)
+    , testCase "peerSlot reads only the declared primary, and only the peer's name" $ do
+        let s = Pair.Slot "salmon_pair_app_a" "reserved" (Just True) (Just 0)
+        assertEqual "" (Just s) (Pair.peerSlot pair (primaryHolding s))
+        assertEqual "" Nothing (Pair.peerSlot pair (primaryHolding s{Pair.slot_name = "salmon_pair_app_b"}))
+        assertEqual "" Nothing (Pair.peerSlot pair (stoppedAt "0/5"))
+    , testCase "the probe reports each slot's activity and retained WAL" $ do
+        let s' = Pair.probeScript (Pair.memberOn pair Pair.A)
+        assertBool s' ("restart_lsn" `isInfixOf` s')
+        assertBool s' ("pg_wal_lsn_diff" `isInfixOf` s')
+    , testCase "and what it reports is read back" $
+        assertEqual
+            ""
+            ( Pair.Primary
+                "7412"
+                3
+                (lsn "0/3000028")
+                [ Pair.Slot "salmon_pair_app_a" "extended" (Just False) (Just 16777216)
+                , Pair.Slot "other" "" (Just False) Nothing
+                , Pair.Slot "live" "reserved" (Just True) (Just 0)
+                ]
+            )
+            (Pair.parseObserved "status=running\nsysid=7412\ntimeline=3\nin_recovery=f\nlsn=0/3000028\nreplayed=\nupstream=\nconfigured=\nslot=salmon_pair_app_a:extended:f:16777216\nslot=other::f:\nslot=live:reserved:t:0\n")
+    , testCase "a directive written before the field existed still parses, as not keeping" $
+        case Aeson.fromJSON (dropKey "pair_keep_lost_member_slot" (Aeson.toJSON pair)) of
+            Aeson.Success p -> do
+                assertEqual "" pair p
+                assertBool "" (not (Pair.keepsLostMemberSlot p))
+            Aeson.Error why -> assertFailure why
+    ]
+  where
+    keeping = pair{Pair.pair_keep_lost_member_slot = Just True}
+    promoteOn p side = stepOn p (Pair.Promote side)
+    stepOn p st = case Pair.stepCommand p st of
+        Right [(_, sc)] -> sc
+        other -> error (show other)
+    roleNotes p = maybe [] (\a -> a.extension.notes) (opAct (Pair.pairRole silent p))
+    primaryHolding s = Pair.Primary "7000" 1 (lsn "0/5") [s]
+    dropKey k (Aeson.Object o) = Aeson.Object (KeyMap.delete k o)
+    dropKey _ v = v
     at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
     tails' [] = [[]]
     tails' xs@(_ : rest) = xs : tails' rest

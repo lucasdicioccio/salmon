@@ -83,6 +83,7 @@ data Seed
     , seedTlsVerifyFull :: Bool
     , seedTlsServerCert :: Maybe FilePath
     , seedTlsServerKey :: Maybe FilePath
+    , seedKeepLostMemberSlot :: Bool
     }
 
 {- | @--conn-security@'s three words. The weakest is the default and has the
@@ -166,6 +167,7 @@ instance ParseRecord Seed where
                 <*> switch (long "tls-verify-full" <> help "with --tls-ca: also require the other machine's certificate to name the address given as --a/--b")
                 <*> optional (strOption (long "tls-server-cert" <> help "the certificate each machine serves TLS with, pre-provisioned at this path on both; without it the cluster's TLS settings are left as found"))
                 <*> optional (strOption (long "tls-server-key" <> help "its key, readable by postgres alone"))
+                <*> switch (long "keep-lost-member-slot" <> help "when a standby is promoted, first give it a replication slot for the member it replaces, so that member can be rewound and rejoin rather than be re-seeded; bounded by max_slot_wal_keep_size (10GB)")
 
 toPair :: Seed -> Either String Pair.Pair
 toPair seed = do
@@ -234,6 +236,9 @@ plainPair seed =
         , Pair.pair_may_discard = fmap unSide seed.seedMayDiscard
         , Pair.pair_reseed = fmap unSide seed.seedReseed
         , Pair.pair_conn_security = Nothing
+        , -- Nothing rather than Just False, so that a seed without the
+          -- flag configures to the directive it always did
+          Pair.pair_keep_lost_member_slot = if seed.seedKeepLostMemberSlot then Just True else Nothing
         }
   where
     machine identity sshHost host =

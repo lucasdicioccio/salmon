@@ -61,6 +61,7 @@ module SreBox.PostgresPair (
     sshUser,
     remoteCommand,
     slotNameFor,
+    keepsLostMemberSlot,
 
     -- * How the two machines talk to each other
     ConnSecurity (..),
@@ -77,7 +78,10 @@ module SreBox.PostgresPair (
     Lsn (..),
     parseLsn,
     Observed (..),
+    Slot (..),
     sysidOf,
+    peerSlot,
+    describeSlot,
     probeScript,
     parseObserved,
     BouncerState (..),
@@ -398,8 +402,32 @@ data Pair
     -- must be: see 'ConnSecurity'. Absent (also from a directive written
     -- before this field existed) it is 'PlainMd5', which is what every pair
     -- was before there was a choice; read it through 'connSecurity'.
+    , pair_keep_lost_member_slot :: Maybe Bool
+    -- ^ "when a standby is promoted, keep the WAL the member it replaces
+    -- will need to come back".
+    --
+    -- With it, 'Promote' first gives the standby a physical slot named for
+    -- the peer ('slotNameFor' the other side), reserved while it is still
+    -- in recovery, so from its last restartpoint, which is at or before the
+    -- point the two histories part. The slot outlives the promotion, and
+    -- the new primary's checkpoints cannot recycle the WAL a rewound member
+    -- asks for when it starts streaming ("requested WAL segment ... has
+    -- already been removed"). A rejoin adopts the slot as the one it
+    -- streams with (it has that name already), and a re-seed drops it once
+    -- it is lost. What bounds it is the @max_slot_wal_keep_size@
+    -- 'memberScript' sets on both members: past that the slot is
+    -- invalidated and the member must be re-seeded, which is the outcome
+    -- without the slot too, minus the full disk.
+    --
+    -- Absent (or @false@) promotes exactly as before: opt in, because the
+    -- slot pins up to that cap of WAL on the new primary for a machine that
+    -- may never come back. Read it through 'keepsLostMemberSlot'.
     }
     deriving (Eq, Show, Generic)
+
+-- | 'pair_keep_lost_member_slot', absent meaning no.
+keepsLostMemberSlot :: Pair -> Bool
+keepsLostMemberSlot pair = pair.pair_keep_lost_member_slot == Just True
 
 instance FromJSON Pair
 instance ToJSON Pair
@@ -705,7 +733,7 @@ data Observed
         { o_sysid :: Text
         , o_timeline :: Int
         , o_lsn :: Lsn
-        , o_slots :: [(Text, Text)]
+        , o_slots :: [Slot]
         -- ^ the replication slots this machine holds, and what each one's
         -- WAL is worth (@pg_replication_slots.wal_status@). Only a primary
         -- is asked, because only a primary holds the slot its standby
@@ -731,6 +759,50 @@ data Observed
         , o_replayed :: Lsn
         }
     deriving (Eq, Show)
+
+{- | One replication slot, as a primary reports it.
+
+'slot_retained_bytes' is how much WAL the slot holds back (the server's
+write position less the slot's @restart_lsn@), absent for a slot that has
+reserved nothing or that the probe did not say -- a probe from before this
+field reports only a name and a status, and still reads. It is what a fleet
+alerts on: an inactive slot whose number keeps growing is a member that is
+not coming back, on its way to @max_slot_wal_keep_size@.
+-}
+data Slot
+    = Slot
+    { slot_name :: Text
+    , slot_wal_status :: Text
+    -- ^ @pg_replication_slots.wal_status@: @reserved@, @extended@,
+    -- @unreserved@, @lost@, or empty for a slot that reserved nothing.
+    , slot_active :: Maybe Bool
+    -- ^ whether something is streaming with it right now
+    , slot_retained_bytes :: Maybe Integer
+    }
+    deriving (Eq, Show)
+
+{- | The slot the declared primary holds for the peer, if the declared
+primary is a primary and holds one: the slot the peer streams with, or the
+one a promotion kept for it ('pair_keep_lost_member_slot').
+-}
+peerSlot :: Pair -> Observed -> Maybe Slot
+peerSlot pair (Primary _ _ _ slots) =
+    case [s | s <- slots, s.slot_name == slotNameFor pair (other pair.pair_primary)] of
+        (s : _) -> Just s
+        [] -> Nothing
+peerSlot _ _ = Nothing
+
+-- | A slot in one line of a report: its name, what it retains, and its status.
+describeSlot :: Slot -> Text
+describeSlot s =
+    "slot "
+        <> s.slot_name
+        <> " retains "
+        <> maybe "an unknown amount of" (\n -> Text.pack (show n) <> " bytes of") s.slot_retained_bytes
+        <> " WAL (wal_status "
+        <> (if Text.null s.slot_wal_status then "none" else s.slot_wal_status)
+        <> maybe "" (\a -> if a then ", active" else ", inactive") s.slot_active
+        <> ")"
 
 -- | The system identifier, for the machines that have one.
 sysidOf :: Observed -> Maybe Text
@@ -788,7 +860,12 @@ probeScript m =
               -- so that a primary, which has no such setting, reports an
               -- empty value rather than failing the whole probe.
               "SELECT 'configured=' || coalesce((SELECT substring(setting from 'host=([^ ]+)') FROM pg_settings WHERE name = 'primary_conninfo'), '');"
-            , "SELECT 'slot=' || slot_name || ':' || coalesce(wal_status, '') FROM pg_replication_slots;"
+            , -- name:status:active:retained bytes. The position subtracted
+              -- from is the one the lsn= line reports, for the same reason:
+              -- pg_current_wal_lsn() is an error on a standby.
+              "SELECT 'slot=' || slot_name || ':' || coalesce(wal_status, '') || ':' || CASE WHEN active THEN 't' ELSE 'f' END || ':'"
+                <> " || coalesce(pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_lsn() END, restart_lsn)::bigint::text, '')"
+                <> " FROM pg_replication_slots;"
             ]
     controldataFilter =
         unwords
@@ -851,8 +928,21 @@ parseObserved out =
     upstream = host "upstream"
     configured = host "configured"
 
-    -- one line per slot, so this is the one field that is a list
-    slots = [(Text.takeWhile (/= ':') v, Text.drop 1 (Text.dropWhile (/= ':') v)) | (k, v) <- fields, k == "slot"]
+    -- one line per slot, so this is the one field that is a list. A slot
+    -- name has no colon in it (Postgres allows lower-case letters, digits
+    -- and underscores), and the two-field form is what a probe wrote before
+    -- it reported the retained WAL.
+    slots = [slotOf v | (k, v) <- fields, k == "slot"]
+    slotOf v = case Text.splitOn ":" v of
+        (n : st : rest) ->
+            Slot
+                n
+                st
+                (case rest of ("t" : _) -> Just True; ("f" : _) -> Just False; _ -> Nothing)
+                (case rest of
+                    [_, b] | [(x, "")] <- reads (Text.unpack b) -> Just x
+                    _ -> Nothing)
+        _ -> Slot v "" Nothing Nothing
 
     host k = case field k of
         Just u | not (Text.null u) -> Just u
@@ -1018,10 +1108,10 @@ nextStep pair obsA obsB bouncers
         -- yet. Declared and still lost is enough to say "carry on".
         (Primary{}, Absent)
             | reseeding -> Reseed peerSide
-            | otherwise -> Degraded "the peer has no cluster: seed it before it can stream"
+            | otherwise -> Degraded ("the peer has no cluster: seed it before it can stream" <> heldFor)
         (Primary{}, Unreachable why)
             | reseeding -> Reseed peerSide
-            | otherwise -> Degraded ("the peer is unreachable: " <> why)
+            | otherwise -> Degraded ("the peer is unreachable: " <> why <> heldFor)
         (Primary{}, Primary{})
             | discardable peerSide -> StopMember peerSide
             | otherwise -> Refuse "both machines are primaries; say which side's writes may be discarded"
@@ -1088,9 +1178,11 @@ nextStep pair obsA obsB bouncers
 
     -- the slot the peer streams with lives on the declared primary, which is
     -- the only machine that can say what has become of it.
-    peerSlotLost = case p of
-        Primary _ _ _ slots -> lookup (slotNameFor pair peerSide) slots == Just "lost"
-        _ -> False
+    peerSlotLost = fmap (.slot_wal_status) (peerSlot pair p) == Just "lost"
+
+    -- what the primary still holds for a peer that is not there to say so
+    -- itself: the number a fleet watches grow towards the slot budget.
+    heldFor = maybe "" (\s -> "; " <> describeSlot s) (peerSlot pair p)
 
     -- the operator has said this machine may be rebuilt, and the primary says
     -- the standby it has is beyond catching up: both, or nothing.
@@ -1141,8 +1233,10 @@ stepCommand pair = go
     go (StopMember side) = onMember side (stopScript side)
     go (StartMember side) =
         onMember side (pgctl side "status >/dev/null 2>&1 || " <> unwords ["pg_ctlcluster", "\"$version\"", cluster side, "start"])
-    go (Promote side) =
-        onMember side (psql side "SELECT CASE WHEN pg_promote(true, 60) THEN 'promoted' ELSE 'promotion timed out' END")
+    go (Promote side)
+        | keepsLostMemberSlot pair =
+            onMember side (unlines (["set -e"] <> keepSlotFor side <> [psqlCommand side promoteSql]))
+        | otherwise = onMember side (psql side promoteSql)
     go (Rejoin side) = onMember side (rejoinScript side)
     go (Reseed side) = onMember side (reseedScript pair side)
     go Done = Left "nothing to do"
@@ -1190,10 +1284,36 @@ stepCommand pair = go
     versionOf side =
         "version=$(pg_lsclusters --no-header | awk -v c=" <> shQuote (cluster side) <> " '$2==c {print $1}' | head -n1)"
 
-    psql side sql =
-        unlines
-            [ "set -e"
-            , unwords ["sudo", "-u", "postgres", "psql", "-p", port side, "-tAX", "-d", "postgres", "-c", shQuote sql]
+    psql side sql = unlines ["set -e", psqlCommand side sql]
+
+    psqlCommand side sql = unwords ["sudo", "-u", "postgres", "psql", "-p", port side, "-tAX", "-d", "postgres", "-c", shQuote sql]
+
+    promoteSql = "SELECT CASE WHEN pg_promote(true, 60) THEN 'promoted' ELSE 'promotion timed out' END"
+
+    {- 'pair_keep_lost_member_slot': a slot for the peer on the standby about
+    to be promoted, made /before/ the promotion. A physical slot reserved on a
+    server in recovery starts at its last restartpoint's redo position, which
+    is at or before where the histories part; made after, it would race the
+    checkpoint the promotion requests, and that checkpoint is what recycles
+    the WAL a rewound peer asks for first.
+
+    Kept if it is already there (a pass that died between this and the
+    promotion), replaced only if it is lost and idle, since a lost slot would
+    read to 'nextStep' as "this member can only be re-seeded" about WAL that
+    is in fact still here. Neither failure stops the promotion: the slot is
+    for the machine that is gone, and the promotion is for the clients, so it
+    says so on stderr (into the report) and goes on. -}
+    keepSlotFor side =
+        let slot = Text.unpack (slotNameFor pair (other side))
+            named = "slot_name = '" <> slot <> "'"
+         in [ psqlCommand side ("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE " <> named <> " AND wal_status = 'lost' AND NOT active")
+                <> " >/dev/null || echo "
+                <> shQuote ("could not drop the lost slot " <> slot <> " before keeping a new one")
+                <> " >&2"
+            , psqlCommand side ("SELECT pg_create_physical_replication_slot('" <> slot <> "', true) WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE " <> named <> ")")
+                <> " >/dev/null || echo "
+                <> shQuote ("could not keep a replication slot for the member being replaced (" <> slot <> "); promoting anyway")
+                <> " >&2"
             ]
 
     {- An old primary rejoins by being rewound onto the new one's history,
@@ -1935,6 +2055,9 @@ pairRole r pair =
                 , maybe "no side's writes may be discarded" (\s -> "writes may be discarded on " <> Text.pack (show s)) pair.pair_may_discard
                 , maybe "no side may be re-seeded" (\s -> "may be re-seeded, if its slot is lost: " <> Text.pack (show s)) pair.pair_reseed
                 ]
+                    -- only when declared, so a pair that does not opt in
+                    -- keeps the representative it had
+                    <> ["a promotion keeps a slot for the member it replaces" | keepsLostMemberSlot pair]
             , check = verdict <$> decide pair
             , up = refuseBadSecurity pair >> converge r pair
             }
