@@ -4057,6 +4057,31 @@ argument. What follows is the list of things that are load-bearing; each was a d
   pass killed half-way still reads "lost, declared" and resumes. `pair_seed` cannot do this — it
   is the first clone and leaves a same-cluster directory alone. The Layer 3 case for it is
   written (`Test.PostgresSwitchoverSpec`, S6 continued) and has not been run.
+- **A promotion can keep the WAL the member it replaces needs to come back** (opt-in,
+  `pair_keep_lost_member_slot`, `--keep-lost-member-slot` on `salmon-pgpair`; asked for by a
+  user whose failover drills hit "requested WAL segment ... has already been removed" on the
+  rejoin, because the new primary's first checkpoints recycled the WAL from the fork point). The
+  `Promote` script first makes a physical slot named `slotNameFor` the *peer* on the standby,
+  **before** `pg_promote`: a physical slot reserved in recovery starts at the last restartpoint's
+  redo, at or before the fork; made after, it races the checkpoint the promotion requests. It is
+  kept if already there (a pass that died before promoting), replaced only if `lost` and
+  inactive, and neither failure stops the promotion (stderr only: the promotion is for the
+  clients). Because it carries the name the peer streams with, a rejoin *adopts* it
+  (`standbyTail`'s create-if-missing) rather than dropping it, and a re-seed drops it as the
+  lost-slot path always did. Bounded by the `max_slot_wal_keep_size` (10GB) `memberScript`
+  already sets; past it the slot is `lost` and the existing "re-seed by declaration only" rule
+  applies. Absent or `false` renders the exact promote script and role notes of before; `true`
+  adds one role-node notes line. Not done, on purpose: an "explicitly forget this member"
+  declaration (a declared drop would, left declared, also drop a merely partitioned standby's
+  slot; until there is a safe shape for it, forgetting is `pg_drop_replication_slot` by hand or
+  the cap), and a per-pair cap (the GUC is server-wide). The probe now reports each slot's
+  `active` and retained bytes (`Slot`, `slot=name:status:active:bytes`, the old two-field form
+  still parses), and `Degraded` for an unreachable or absent peer appends the primary's slot for
+  it (`describeSlot`: name, retained bytes, status) so `serve`/a fleet can alert on it. Run:
+  Layer 0 only (`Test.PostgresPairSpec`, "a slot for the member a promotion replaces"). **Not
+  run** against a real Postgres: the reserve-in-recovery position, the slot surviving promotion
+  and the rejoin streaming from it are from the PostgreSQL source and docs, not observed; no
+  Layer 3 case covers it.
 
 - **A member has two addresses and only one of them is its name.** `member_host` is how the peer
   and the bouncers reach it (hba lines, `primary_conninfo`, the routing file, what `o_upstream` is
