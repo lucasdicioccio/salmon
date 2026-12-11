@@ -1,0 +1,260 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Layer 0 coverage for "Salmon.Builtin.Nodes.Nginx.Edge" (F4 of
+@specs\/self-hosted-tunnel.md@): the rendered main file, route table and
+unit, the refusals, the route table written whole into a temporary
+directory, and that no node's public text carries a key's bytes. Also pins
+'Nginx.renderVHost', which the edge must not have changed.
+
+Nothing here runs nginx or systemd.
+-}
+module Test.NginxEdgeSpec (tests) where
+
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Char8 as C8
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import qualified Salmon.Builtin.Nodes.Nginx as Nginx
+import qualified Salmon.Builtin.Nodes.Nginx.Edge as Edge
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Track (Track (..))
+import Salmon.Reporter (silent)
+import Test.Harness (runUp, withTempDir)
+
+tests :: TestTree
+tests =
+    testGroup
+        "Salmon.Builtin.Nodes.Nginx.Edge"
+        [ testCase "the main file" $
+            assertEqual "" goldenMain (Edge.renderMain cfg)
+        , testCase "the route table: redirect, default 404, one server per route with websocket headers" $
+            assertEqual "" goldenTable (Edge.renderRouteTable cfg)
+        , testCase "the unit runs nginx on the main file, as root" $
+            assertEqual "" goldenUnit (Systemd.render_config (Edge.systemdConfig cfg))
+        , testCase "the unit watches both files and the certificate and key, each once" $
+            assertEqual
+                ""
+                ["/etc/nginx/salmon-edge/nginx.conf", "/etc/nginx/salmon-edge/routes.conf", "/etc/edge/tls/cert.pem", "/etc/edge/tls/cert.key"]
+                (Edge.watchedFiles cfg)
+        , testCase "a route's own certificate is rendered in its server and watched" $ do
+            let own = Edge.EdgeTls "/etc/edge/tls/blog.pem" "/etc/edge/tls/blog.key"
+                cfg' = cfg{Edge.edge_routes = [blog{Edge.route_tls = Just own}, wiki{Edge.route_tls = Just tls}]}
+                table = Edge.renderRouteTable cfg'
+            assertBool "" ("    server_name blog.tun.example.com;\n    ssl_certificate /etc/edge/tls/blog.pem;\n    ssl_certificate_key /etc/edge/tls/blog.key;\n" `Text.isInfixOf` table)
+            assertEqual
+                ""
+                ["/etc/nginx/salmon-edge/nginx.conf", "/etc/nginx/salmon-edge/routes.conf", "/etc/edge/tls/cert.pem", "/etc/edge/tls/cert.key", "/etc/edge/tls/blog.pem", "/etc/edge/tls/blog.key"]
+                (Edge.watchedFiles cfg')
+        , testCase "IPv6 listeners only when asked for" $ do
+            assertBool "" (not ("[::]" `Text.isInfixOf` Edge.renderRouteTable cfg))
+            let six = Edge.renderRouteTable cfg{Edge.edge_listen_ipv6 = True}
+            assertEqual "one per route" 2 (length (filter (== "    listen [::]:443 ssl;") (Text.lines six)))
+            assertBool "" ("    listen 80 default_server;\n    listen [::]:80 default_server;\n" `Text.isInfixOf` six)
+            assertBool "" ("    listen 443 ssl default_server;\n    listen [::]:443 ssl default_server;\n" `Text.isInfixOf` six)
+        , testCase "an IPv6 upstream is bracketed" $
+            assertBool
+                ""
+                ( "proxy_pass http://[fd00::2]:8080;"
+                    `Text.isInfixOf` Edge.renderRouteTable cfg{Edge.edge_routes = [blog{Edge.route_upstream = Nginx.Upstream "fd00::2" 8080}]}
+                )
+        , testCase "no routes is still an edge: redirect and 404" $
+            assertEqual "" 2 (length (filter (== "server {") (Text.lines (Edge.renderRouteTable cfg{Edge.edge_routes = []}))))
+        , testCase "a sound configuration has nothing said against it" $
+            assertEqual "" [] (Edge.validate cfg)
+        , testCase "objections are collected, not first-found" $
+            assertEqual
+                ""
+                [ "route name \"Blog.tun.example.com\" is not a lowercase DNS name"
+                , "route name \"a;b\" is not a lowercase DNS name"
+                , "route name \"-x.example.com\" is not a lowercase DNS name"
+                , "route name \"*.tun.example.com\" is not a lowercase DNS name"
+                , "route name \"wiki.tun.example.com\" is declared more than once"
+                , "route \"a;b\" has upstream host \"10.0.0.2; x\", which is not a host name or address"
+                , "route \"-x.example.com\" has upstream port 0, which is not a port"
+                , "path \"/etc/edge/tls/my cert.pem\" is not an absolute path nginx can read unquoted"
+                , "path \"relative.key\" is not an absolute path nginx can read unquoted"
+                , "worker user \"www data\" is not a user name"
+                ]
+                ( Edge.validate
+                    cfg
+                        { Edge.edge_worker_user = "www data"
+                        , Edge.edge_tls = Edge.EdgeTls "/etc/edge/tls/my cert.pem" "relative.key"
+                        , Edge.edge_routes =
+                            [ blog{Edge.route_name = "Blog.tun.example.com"}
+                            , wiki
+                            , wiki
+                            , Edge.Route "a;b" (Nginx.Upstream "10.0.0.2; x" 80) Nothing
+                            , Edge.Route "-x.example.com" (Nginx.Upstream "10.0.0.2" 0) Nothing
+                            , Edge.Route "*.tun.example.com" (Nginx.Upstream "10.0.0.2" 80) Nothing
+                            ]
+                        }
+                )
+        , testCase "a dropped route is gone from the file after a plain up" $ withTempDir $ \tmp -> do
+            let at = cfg{Edge.edge_config_dir = tmp </> "edge"}
+            ok1 <- runUp (Edge.configFiles at)
+            assertBool "first up failed" ok1
+            before <- TextIO.readFile (Edge.routeTablePath at)
+            assertBool "" ("wiki.tun.example.com" `Text.isInfixOf` before)
+            ok2 <- runUp (Edge.configFiles at{Edge.edge_routes = [blog]})
+            assertBool "second up failed" ok2
+            after <- TextIO.readFile (Edge.routeTablePath at)
+            assertEqual "" (Edge.renderRouteTable at{Edge.edge_routes = [blog]}) after
+            assertBool "" (not ("wiki" `Text.isInfixOf` after))
+            mainText <- TextIO.readFile (Edge.mainPath at)
+            assertEqual "" (Edge.renderMain at) mainText
+        , testCase "an invalid configuration is not written and fails the up" $ withTempDir $ \tmp -> do
+            let at = cfg{Edge.edge_config_dir = tmp </> "edge", Edge.edge_routes = [blog{Edge.route_name = "a b"}]}
+            ok <- runUp (Edge.configFiles at)
+            assertBool "up succeeded" (not ok)
+            assertBool "the route table was written" . not =<< doesFileExist (Edge.routeTablePath at)
+        , testCase "the unit's watch is keyed, and no node's public text holds the key's bytes" $ withTempDir $ \tmp -> do
+            let sentinel = "SENTINEL-PRIVATE-KEY-BYTES-3f9a"
+                keyFile = tmp </> "cert.key"
+                certFile = tmp </> "cert.pem"
+            ByteString.writeFile keyFile ("-----BEGIN PRIVATE KEY-----\n" <> C8.pack sentinel <> "\n-----END PRIVATE KEY-----\n")
+            ByteString.writeFile certFile "-----BEGIN CERTIFICATE-----\nnot a cert\n-----END CERTIFICATE-----\n"
+            let at = cfg{Edge.edge_tls = Edge.EdgeTls certFile keyFile}
+                node = Edge.setup silent fakeBin fakeBin (Track $ const noop') at
+                acts = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node)))
+                public = Text.unlines (concat [act.shorthand : act.extension.help : act.extension.notes | act <- acts])
+                shorthands = fmap (.shorthand) acts
+            assertBool "no keyed watch key node" ("systemd-unit-watch-key" `elem` shorthands)
+            assertBool "the edge config node is missing" ("nginx-edge-config" `elem` shorthands)
+            assertBool "the key's bytes are in public text" (not (Text.pack sentinel `Text.isInfixOf` public))
+        , testCase "Nginx.renderVHost is unchanged" $
+            assertEqual "" goldenVHost (Nginx.renderVHost (Nginx.VHost "a.example" 80 Nginx.Http [Nginx.Upstream "10.0.0.1" 8080, Nginx.Upstream "10.0.0.2" 8080]))
+        ]
+  where
+    noop' :: Op
+    noop' = op "prereqs" nodeps id
+
+    fakeBin :: Track' (Binary.Binary x)
+    fakeBin = Track $ const noop'
+
+cfg :: Edge.EdgeConfig
+cfg = Edge.edgeConfig tls [blog, wiki]
+
+tls :: Edge.EdgeTls
+tls = Edge.EdgeTls "/etc/edge/tls/cert.pem" "/etc/edge/tls/cert.key"
+
+blog :: Edge.Route
+blog = Edge.Route "blog.tun.example.com" (Nginx.Upstream "10.77.0.2" 8080) Nothing
+
+wiki :: Edge.Route
+wiki = Edge.Route "wiki.tun.example.com" (Nginx.Upstream "10.77.0.3" 3000) Nothing
+
+goldenMain :: Text
+goldenMain =
+    Text.unlines
+        [ "# written by salmon (Salmon.Builtin.Nodes.Nginx.Edge); edits are overwritten"
+        , "daemon off;"
+        , "user www-data;"
+        , "worker_processes auto;"
+        , "pid /run/nginx.pid;"
+        , "error_log stderr;"
+        , ""
+        , "events {"
+        , "    worker_connections 1024;"
+        , "}"
+        , ""
+        , "http {"
+        , "    access_log /dev/stdout;"
+        , "    server_tokens off;"
+        , "    server_names_hash_bucket_size 128;"
+        , ""
+        , "    ssl_protocols TLSv1.2 TLSv1.3;"
+        , "    ssl_certificate /etc/edge/tls/cert.pem;"
+        , "    ssl_certificate_key /etc/edge/tls/cert.key;"
+        , ""
+        , "    map $http_upgrade $connection_upgrade {"
+        , "        default upgrade;"
+        , "        '' close;"
+        , "    }"
+        , ""
+        , "    include /etc/nginx/salmon-edge/routes.conf;"
+        , "}"
+        ]
+
+goldenTable :: Text
+goldenTable =
+    Text.unlines $
+        [ "# written by salmon (Salmon.Builtin.Nodes.Nginx.Edge); edits are overwritten"
+        , ""
+        , "server {"
+        , "    listen 80 default_server;"
+        , "    server_name _;"
+        , "    return 301 https://$host$request_uri;"
+        , "}"
+        , ""
+        , "server {"
+        , "    listen 443 ssl default_server;"
+        , "    server_name _;"
+        , "    return 404;"
+        , "}"
+        ]
+            <> route "blog.tun.example.com" "10.77.0.2:8080"
+            <> route "wiki.tun.example.com" "10.77.0.3:3000"
+  where
+    route name upstream =
+        [ ""
+        , "server {"
+        , "    listen 443 ssl;"
+        , "    server_name " <> name <> ";"
+        , ""
+        , "    location / {"
+        , "        proxy_pass http://" <> upstream <> ";"
+        , "        proxy_http_version 1.1;"
+        , "        proxy_set_header Host $host;"
+        , "        proxy_set_header X-Real-IP $remote_addr;"
+        , "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+        , "        proxy_set_header X-Forwarded-Proto $scheme;"
+        , "        proxy_set_header Upgrade $http_upgrade;"
+        , "        proxy_set_header Connection $connection_upgrade;"
+        , "        proxy_read_timeout 3600s;"
+        , "    }"
+        , "}"
+        ]
+
+goldenUnit :: Text
+goldenUnit =
+    Text.unlines
+        [ "[Unit]\nDescription=nginx TLS edge (from Salmon)\nAfter=network-online.target\n"
+        , ""
+        , "[Service]\nType=simple\nUser=root\nGroup=root\nUMask=0022\nExecStart=/usr/sbin/nginx -c /etc/nginx/salmon-edge/nginx.conf\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/etc/nginx/salmon-edge\n"
+        , ""
+        , "[Install]\nWantedBy=multi-user.target\n"
+        ]
+
+-- | What 'Nginx.renderVHost' rendered before the edge existed (commit 5f0c760).
+goldenVHost :: Text
+goldenVHost =
+    Text.unlines
+        [ "upstream upstream_a_example {"
+        , "    server 10.0.0.1:8080;"
+        , "    server 10.0.0.2:8080;"
+        , "}"
+        , ""
+        , "server {"
+        , "    listen 80;"
+        , "    server_name a.example;"
+        , ""
+        , "    location / {"
+        , "        proxy_pass http://upstream_a_example;"
+        , "        proxy_set_header Host $host;"
+        , "        proxy_set_header X-Real-IP $remote_addr;"
+        , "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+        , "        proxy_set_header X-Forwarded-Proto $scheme;"
+        , "    }"
+        , "}"
+        ]
