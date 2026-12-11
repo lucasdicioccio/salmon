@@ -314,7 +314,14 @@ package depends on a kitchen-sink that needs the older ones. Policy and how to w
 bound are in `RELEASING.md` ("External bounds"). The 0.1.0.0/0.2.0.0 uploads on Hackage predate
 them; 0.3.0.0 is the first to carry them, and `salmon-core` 0.1.0.0 (not re-released) gets them
 only through a Hackage metadata revision. The experimental package has no bounds except
-`acme-not-a-joke ^>=0.2` (its code uses the 0.2 API).
+`acme-not-a-joke ^>=0.2` (its code uses the 0.2 API) and `kitchen-sink ^>=0.2` (2026-12-12,
+feature ec2a3889): `kitchen-sink-0.3.0.0` breaks `SreBox.KitchenSinkMultiSites`, and the owner
+chose to pin below 0.3 for now. The pin is in the experimental package's `.cabal`, not in
+`cabal.perso.project`, because that file is untracked. **Porting `KitchenSinkMultiSites` (and
+checking `KitchenSinkBlog`/`GeneratedSite`) to the 0.3 API is still owed**; lift the bound with it.
+Run with the pin: a `cabal.perso.project` of the four packages plus the experimental one and
+`allow-newer: acme-not-a-joke:filepath` resolved kitchen-sink-0.2.0.0, built the library and its
+tests, and the suite passed (102; the microdns Layer 2 cases skipped, no `microdns` binary).
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
