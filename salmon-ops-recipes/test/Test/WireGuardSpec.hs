@@ -8,13 +8,22 @@ peer line: 8).
 -}
 module Test.WireGuardSpec (tests) where
 
+import Data.Foldable (toList)
+import Data.Functor.Identity (runIdentity)
+import qualified Data.Set as Set
+import Data.Text (Text)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension (Extension (..), Op, opAct, realNoop)
 import Salmon.Builtin.Nodes.Binary (Command (..))
 import Salmon.Builtin.Nodes.WireGuard
+import Salmon.Op.Actions (Act (..))
+import Salmon.Op.Eval (expand)
+import Salmon.Op.Track (Track (..))
+import Salmon.Reporter (silent)
 import System.Process.ListLike (CreateProcess (..), CmdSpec (..))
 
 tests :: TestTree
@@ -64,6 +73,69 @@ tests =
                     (interpretIface "wg0" net upLink "5: wg0    inet 10.0.0.9/24 scope global wg0\\       valid_lft forever\n")
             ]
         , testGroup
+            "planPrune"
+            [ testCase "nothing undeclared, nothing to remove" $
+                assertEqual "" (PruneRemove []) (planPrune dedicated (Set.fromList ["peer1=", "peer2="]) dump addrs)
+            , testCase "an undeclared peer is removed, a declared one kept" $
+                assertEqual "" (PruneRemove ["peer2="]) (planPrune dedicated (Set.fromList ["peer1="]) dump addrs)
+            , testCase "a declared key absent from the interface removes nothing" $
+                assertEqual "" (PruneRemove ["peer2="]) (planPrune dedicated (Set.fromList ["peer1=", "peer3="]) dump addrs)
+            , testCase "no declared peer: every peer goes, in dump order" $
+                assertEqual "" (PruneRemove ["peer1=", "peer2="]) (planPrune dedicated Set.empty dump addrs)
+            , testCase "an interface with no peers has nothing to remove" $
+                assertEqual "" (PruneRemove []) (planPrune dedicated Set.empty "PRIVATEKEY=\tpubself=\t51820\toff\n" addrs)
+            , testCase "another listen port: refused, not pruned" $
+                assertEqual
+                    ""
+                    (PruneRefused "wg0 listens on 51821, not the declared 51820: not the dedicated interface")
+                    (planPrune dedicated Set.empty (Text.replace "\t51820\toff" "\t51821\toff" dump) addrs)
+            , testCase "another address: refused, not pruned" $
+                assertEqual
+                    ""
+                    (PruneRefused "wg0 does not carry the declared address 10.0.0.1/24: not the dedicated interface")
+                    (planPrune dedicated Set.empty dump "5: wg0    inet 10.0.0.9/24 scope global wg0\n")
+            , testCase "a dump without the interface line: refused" $
+                assertEqual "" (PruneRefused "no interface line in the dump of wg0") (planPrune dedicated Set.empty "" addrs)
+            , testCase "check: satisfied when nothing is undeclared" $
+                assertEqual "" Success (pruneCheck (planPrune dedicated (Set.fromList ["peer1=", "peer2="]) dump addrs))
+            , testCase "check: names how many undeclared peers and their public keys" $
+                assertEqual "" (Failure "2 undeclared peer(s): peer1=, peer2=") (pruneCheck (planPrune dedicated Set.empty dump addrs))
+            , testCase "check: a refusal is a failure, so up runs and throws" $
+                assertEqual
+                    ""
+                    (Failure "no interface line in the dump of wg0")
+                    (pruneCheck (planPrune dedicated Set.empty "" addrs))
+            , testCase "no plan or reason quotes the private key" $
+                mapM_
+                    (\p -> assertBool (show p) (not ("PRIVATEKEY" `Text.isInfixOf` Text.pack (show p))))
+                    [ planPrune dedicated Set.empty dump addrs
+                    , planPrune dedicated Set.empty (Text.replace "\t51820\toff" "\t1\toff" dump) addrs
+                    , planPrune dedicated Set.empty dump ""
+                    ]
+            ]
+        , testGroup
+            "peersExactly"
+            [ testCase "help, notes and ref name the interface, its identity and the declared keys" $
+                assertEqual
+                    ""
+                    [
+                        ( "peers of wg0 exactly as declared (2)"
+                        ,
+                            [ "dedicated interface wg0, listen-port 51820, address 10.0.0.1/24"
+                            , "declared peer peer1="
+                            , "declared peer key file /keys/peer2.pub"
+                            ]
+                        )
+                    ]
+                    (pruneNodes (peersExactly silent noBin noBin dedicated [PeerKeyValue "peer1=", PeerKeyFile noFile "/keys/peer2.pub"]))
+            , testCase "a changed declared set changes the notes, so serve sees a new representative" $
+                assertBool
+                    ""
+                    ( pruneNodes (peersExactly silent noBin noBin dedicated [PeerKeyValue "peer1="])
+                        /= pruneNodes (peersExactly silent noBin noBin dedicated [PeerKeyValue "peer1=", PeerKeyValue "peer2="])
+                    )
+            ]
+        , testGroup
             "commands"
             [ testCase "removing a peer removes only that peer" $
                 assertEqual "" (RawCommand "wg" ["set", "wg0", "peer", "abc=", "remove"]) (cmdspec (prepare wgcommand (RemovePeer "wg0" "abc=")))
@@ -78,6 +150,16 @@ tests =
         ]
   where
     net = Ipv4Cidr "10.0.0.1" 24
+    dedicated = DedicatedIface "wg0" 51820 net
+    noBin = Track (const realNoop)
+    noFile = Track (const realNoop)
+    pruneNodes :: Op -> [(Text, [Text])]
+    pruneNodes o =
+        [ (act.extension.help, act.extension.notes)
+        | n <- toList (runIdentity (expand o))
+        , Just act <- [opAct n]
+        , "peers of " `Text.isPrefixOf` act.extension.help
+        ]
     spec = PeerSpec "peer1=" (Just "1.2.3.4:51820") "10.0.0.2/32, 10.1.0.0/24" (Just 25)
     dump =
         "PRIVATEKEY=\tpubself=\t51820\toff\n\
