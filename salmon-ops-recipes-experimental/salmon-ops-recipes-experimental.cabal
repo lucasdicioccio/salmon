@@ -68,9 +68,17 @@ test-suite salmon-ops-recipes-experimental-test
     main-is:          Main.hs
     hs-source-dirs:   test
     other-modules:    Test.PgTurretSpec
+                    , Test.AcmeMicrodnsSpec
                     , Test.GeneratedSiteSpec
                     , Test.NetbirdControlPlaneSpec
     build-depends:    base
+                    , acme-not-a-joke
+                    , aeson
+                    , http-client
+                    , http-client-tls
+                    , network
+                    , salmon-ops-recipes
+                    , time
                     , QuickCheck
                     , base64-bytestring
                     , bytestring

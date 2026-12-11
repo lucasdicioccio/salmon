@@ -62,7 +62,7 @@ WireGuard session itself.
 | Hub/spoke topology, policies, nft input chain | yes | `SreBox.WireGuardMesh`: `MeshSeed` → pure `genHost` → `hostOp`; peers without an endpoint dial out with keepalive; declared addresses, `validate` collects refusals; `hostDocument` for pull mode | described in `specs/wireguard-mesh.md` (F13); no binary; no Layer 2/3 test; two routes over the interface collide in the fold, so an exit node loses one of its split routes (`specs/wireguard-mesh.md` 6.1) |
 | Roaming / NAT-bound peers through a control plane | yes, Layer 0 | `Nodes/Netbird.hs` (enrolment with a setup-key *file*, redaction of the key from error text), `SreBox.NetbirdControlPlane` (experimental) | an alternative, not the design here (section 9, Q6) |
 | microdns server | yes | `SreBox.MicroDNS`: builds microdns from git (`CabalBuilding.microDNS`), uploads binary, self-signed cert, HMAC secret, zone file; systemd unit `systemdServiceWatchingKeyed` (restart on cert/key/secret change, keyed) | checked locally (4.3.1): **no wildcard**, CAA served from the zone file and a clean empty answer elsewhere, two TXT values on one name only from the zone file (the API keeps one), **no loopback-only option** for the API, UDP only, no SOA/NS records |
-| ACME DNS-01 against microdns | yes, experimental package | `Nodes/Acme.hs` (`acmeAccount`, `acmeChallenge_dns01`, `check = checkCertNotExpiringSoon`), `SreBox.CertSigning.acmeSign` (posts the TXT through `microdns_cfg_postTxt`) | stays in `salmon-ops-recipes-experimental` (owner's decision, section 9); with salmon, `acme-not-a-joke` works only over microdns (DNS-01); orders **one** identifier; a wildcard certificate is **untested**; the concrete `postTxt` is in the author's personal apps, not tracked |
+| ACME DNS-01 against microdns | yes, experimental package | `Nodes/Acme.hs` (`acmeAccount`, `acmeChallenge_dns01`, `check = checkCertNotExpiringSoon`), `SreBox.CertSigning.acmeSign` (posts the TXT through `microdns_cfg_postTxt`) | stays in `salmon-ops-recipes-experimental` (owner's decision, section 9); with salmon, `acme-not-a-joke` works only over microdns (DNS-01); orders **one** identifier; a wildcard alone is **issued by pebble** with a SAN CSR (4.4.1), a wildcard plus its apex is not (two TXT values); the concrete `postTxt` is in the author's personal apps, not tracked |
 | Reverse proxy | partly | `Nodes/Nginx.hs`: one `server{}` per name, HTTP upstreams, `restartService`; `Nodes/Haproxy.hs` (TCP, Patroni-shaped) | nginx renders no TLS listener, no wildcard, no websocket headers, no default server; one file per vhost (a dropped route's file stays); no reload on certificate change |
 | Ssh-reachable box: upload self, run a directive there | yes | `Self.uploadAndCallSelfAsSudo` (as `MicroDNS.setupDNS` uses it), `RemoteFile.remoteFile`, `SecretDelivery.uploadSecretFile` | none |
 | A GCP VM from an image, reachable over ssh | yes, Layer 0 + toy | `SreBox.Gcp.VmProvision` (`provisionedVmReadingHost` reads a reserved address), `Compute.address`, `Compute.firewallRule`, `Compute.gceInstance` (boot disk by image or family) | none for the shape; a live run is owed as for the rest of GCP |
@@ -199,11 +199,16 @@ the web port, and orders a certificate with one identifier.
 - The certificate is the wildcard only (`*.tun.example.com`). Adding the apex as a second name
   means two TXT values on `_acme-challenge.tun.example.com` at once, and microdns's API keeps
   only the last one posted (4.3.1), so v1 leaves the apex out.
-- **A wildcard certificate has not been tested** through `acme-not-a-joke` (owner, 2026-12-11).
-  Ordering one is the first thing to try (F2). If it does not work, the fallback is one
-  certificate per route name, each its own one-identifier DNS-01 order (one TXT at a time, which
-  microdns supports); nginx then holds one certificate per `server{}`. The HTTP-01 route belongs
-  to the kitchen-sink proxy (4.5), not to this one.
+- **Tested against pebble (F2, 4.4.1):** the wildcard alone (`*.tun.example.test`, one
+  identifier) is issued through `CertSigning.acmeSignWith` over microdns, provided the CSR
+  carries a `subjectAltName` (`CommonNameAndSAN`; `acmeSign`'s CN-only CSR passes the challenge
+  and is refused at finalize by pebble). The wildcard with its apex fails as expected. The
+  fallback, one certificate per route name, each its own one-identifier DNS-01 order at
+  `_acme-challenge.<route>` (one TXT at a time, which microdns supports), is issued too; nginx
+  then holds one certificate per `server{}`. So the edge (F5) orders the wildcard alone with a
+  SAN CSR; the per-route fallback stays available. Neither has run against Let's Encrypt
+  (staging or production). The HTTP-01 route belongs to the kitchen-sink proxy (4.5), not to
+  this one.
 - Renewal: `acmeChallenge_dns01`'s `check` is `checkCertNotExpiringSoon`, so the edge's tending
   loop renews. The proxy must then **reload**: both `SreBox.MicroDNS` and
   `SreBox.KitchenSinkMultiSites` shipped exactly this defect (renewed cert on disk, old one
@@ -211,6 +216,50 @@ the web port, and orders a certificate with one identifier.
   cert lifetime and restarts)"). The proxy's unit watches cert and key, keyed
   (`systemdServiceWatchingKeyed`), since the key must not have a plain digest in a world-readable
   unit.
+#### 4.4.1 ACME over microdns, tested against pebble (2026-12-11)
+
+What was run: `Test.AcmeMicrodnsSpec` (Layer 2, in `salmon-ops-recipes-experimental`'s test
+suite), on the author's workstation: Let's Encrypt's `pebble` **2.9.0**
+(`ghcr.io/letsencrypt/pebble:2.9.0`) in a disposable rootless podman container (`--network
+host`, listening on loopback only, `PEBBLE_VA_NOSLEEP=1`, `PEBBLE_WFE_NONCEREJECT=0`,
+`PEBBLE_AUTHZREUSE=0`, `-dnsserver` pointed at microdns), and microdns `97d6c41` (the binary built
+for 4.3.1) as a local `plain` process serving `tun.example.test.` on a UDP port, its TXT API on a
+loopback HTTP port with a throwaway HMAC secret. The salmon side is the real recipe:
+`CertSigning.acmeSignWith` with `Acme.acmeAccount` and `Acme.acmeChallenge_dns01` run by
+`upTree`, posting each proof to microdns's `/register/txt/<leaf>/<proof>` with
+`MicroDNS.hmacHeader`. No public CA was contacted.
+
+| Order | Result | What was seen |
+|---|---|---|
+| `*.tun.example.test` alone, SAN CSR | **issued** | one authorization (`tun.example.test`, wildcard), TXT at `_acme-challenge`; the certificate has `DNS:*.tun.example.test`, issuer `Pebble Intermediate CA` |
+| `*.tun.example.test` alone, `acmeSign`'s CN-only CSR | **refused at finalize** | the DNS-01 challenge passes; pebble: `unauthorized: Order includes different number of DNSnames identifiers than CSR specifies` (it reads names from the SAN only). Whether Let's Encrypt accepts the CN-only CSR was not checked here |
+| `*.tun.example.test` + `tun.example.test` in one order | **fails** | two authorizations for `tun.example.test`, two proofs posted to `_acme-challenge` in turn; microdns kept the second: the wildcard's authorization is `invalid` (`Correct value not found for DNS challenge`), the apex's is `valid`, the order is `invalid`. Driven through `acme-not-a-joke`'s dance directly: `acmeChallenge_dns01` orders one identifier only |
+| per-route fallback: `blog.` and `api.tun.example.test`, one order each | **issued** | TXT at `_acme-challenge.blog` and `_acme-challenge.api`; each certificate has its own name |
+| a proof posted at the wrong name | **`up` fails** | pebble: `No TXT records found for DNS challenge`; `upTree` returns `False` and no certificate is written |
+
+Found on the way, and what changed:
+
+- **A failed order left `up` successful.** The dance returns `()` whatever happened and the
+  step handlers do not throw, so an invalid order ended `acmeChallenge_dns01`'s `up` normally
+  with no certificate on disk (found by reading the code while writing the last case; that case
+  only ran with the fix). `up` now throws with the server's reason when the dance ends in
+  `InvalidOrder`, `OtherError` or `AcmeFailure`, or without a certificate.
+- **The order was polled in a tight loop**: `CertSigning`'s handler ignored
+  `WaitingForValidation`. It now sleeps 1 s per poll.
+- **`acme-not-a-joke-0.2` against pebble** (not changed here; its own repository): it fetches
+  `<base>directory` (pebble serves `/dir`), and its `Meta` requires `website`, `caaIdentities` and
+  `termsOfService`, all optional in RFC 8555 (pebble 2.10.3 omits `website`, 2.9.0 also
+  `caaIdentities`). The test serves pebble's directory through a small shim that adds them; every
+  other request goes to pebble. Pebble **2.10.3** also offers a `dns-persist-01` challenge with
+  no `token` in every authorization, and the library requires a token on every challenge, so it
+  cannot read the authorization at all ("could not read authorization"): hence 2.9.0. If Let's
+  Encrypt starts offering a token-less challenge type, salmon's ACME stops working until the
+  library skips unknown challenges.
+
+Not run: Let's Encrypt (staging or production), microdns's `tls` subcommand (the edge's), the
+edge's own `postTxt` (in the author's personal apps), a renewal, the nginx reload on a new
+certificate, CAA (pebble 2.9.0 does not check it), and any of this on a real edge.
+
 - Packaging (decided, section 9): the ACME code **stays experimental**. At this point,
   `acme-not-a-joke` with salmon works only over microdns (DNS-01 via microdns's TXT API); no
   other DNS provider and no HTTP-01 is wired. So `salmon-tunnel`, or at least its ACME part,
@@ -446,7 +495,8 @@ unset.
    pursued.
 2. **ACME stays experimental.** `Nodes/Acme.hs` and `acme-not-a-joke` do not move into the
    default package set. At this point, `acme-not-a-joke` with salmon works only over microdns
-   (DNS-01 via microdns), and a wildcard certificate has not been tested (4.4, F2).
+   (DNS-01 via microdns). A wildcard alone has since been issued by pebble over microdns, a
+   wildcard plus its apex has not (4.4.1, F2).
 3. **microdns.** The owner expected wildcard A, CAA, two TXT values on one name and a
    loopback-only API. Checked locally (4.3.1): CAA works; two TXT values work from the zone file
    but not through the API that ACME uses; wildcard A and a loopback-only API do not exist in
@@ -492,7 +542,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | # | Feature | Size | Depends on |
 |---|---|---|---|
 | F1 | Patch microdns (its own repository) for what 4.3.1 found missing: web and DNS bind-address flags, wildcard lookup, several dynamic TXT values per name with a delete route, HMAC on `/registrations`, the reversed octets of `/register/a`; TCP and SOA/NS if wanted. The verification itself is done (4.3.1). Not needed for v1 | M | – |
-| F2 | Test a wildcard certificate: order `*.<domain>` through `acme-not-a-joke` over microdns (Let's Encrypt staging or pebble), record what ran; if it fails, the per-route-name certificate fallback of 4.4. Packaging is decided: ACME stays experimental | S–M | – |
+| F2 | Test a wildcard certificate: order `*.<domain>` through `acme-not-a-joke` over microdns (Let's Encrypt staging or pebble), record what ran; if it fails, the per-route-name certificate fallback of 4.4. Packaging is decided: ACME stays experimental. Done against pebble (4.4.1) | S–M | – |
 | F3 | `WG` prune node: remove undeclared peers from a dedicated interface, with the identity guard; Layer 0 on `wg show dump` fixtures | S | – |
 | F4 | nginx TLS rendering: wildcard cert, one route-table file, default 404 server, websocket headers, 80→443, reload on cert change (keyed watch); existing rendering pinned unchanged | M | – |
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy) | L | F2, F3, F4 |

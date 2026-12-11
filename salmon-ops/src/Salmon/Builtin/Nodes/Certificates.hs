@@ -131,8 +131,22 @@ keyPath :: Key -> FilePath
 keyPath key = key.keyDir </> Text.unpack key.keyName
 
 signingRequest :: Reporter Report -> Track' (Binary "openssl") -> SigningRequest -> Op
-signingRequest r bin req =
-    withCommand (GenCSR kpath csrpath dom) $ \makeCSR ->
+signingRequest r bin req = signingRequestWith (GenCSR (keyPath req.certKey) (csrPath req) req.certDomain) r bin req
+
+{- | 'signingRequest', with the domain also as the CSR's @subjectAltName@
+(@openssl req -addext@, OpenSSL 1.1.1 or later).
+
+Some CAs read the names of a CSR from its @subjectAltName@ only: pebble
+rejects a CN-only CSR at finalize ("Order includes different number of
+DNSnames identifiers than CSR specifies"). 'signingRequest' keeps its argv
+(CN only) so that existing declarations are unchanged.
+-}
+signingRequestWithSAN :: Reporter Report -> Track' (Binary "openssl") -> SigningRequest -> Op
+signingRequestWithSAN r bin req = signingRequestWith (GenCSRWithSAN (keyPath req.certKey) (csrPath req) req.certDomain [req.certDomain]) r bin req
+
+signingRequestWith :: OpenSSLCommand -> Reporter Report -> Track' (Binary "openssl") -> SigningRequest -> Op
+signingRequestWith genCSR r bin req =
+    withCommand genCSR $ \makeCSR ->
         withCommand (ConvertCSR2DER csrpath derpath) $ \convert ->
             op "certificate-csr" (deps [enclosingdir, tlsKey r bin req.certKey]) $ \actions ->
                 actions
@@ -149,9 +163,6 @@ signingRequest r bin req =
          in
             withBinary bin openssl cmd g
 
-    kpath :: FilePath
-    kpath = keyPath req.certKey
-
     csrpath :: FilePath
     csrpath = csrPath req
 
@@ -163,9 +174,6 @@ signingRequest r bin req =
 
     csrdir :: FilePath
     csrdir = req.certCSRDir
-
-    dom :: Domain
-    dom = req.certDomain
 
 {- | Self-signs with openssl's default validity (@openssl x509 -req@ without
 @-days@: 30 days). Kept as is because changing the argv of an existing
@@ -296,6 +304,8 @@ checkCertNotExpiringSoon path = do
 
 data OpenSSLCommand
     = GenCSR FilePath FilePath Domain
+    | -- | key, output CSR, CN, the DNS names of the subjectAltName
+      GenCSRWithSAN FilePath FilePath Domain [Domain]
     | ConvertCSR2DER FilePath FilePath
     | SignCSR FilePath FilePath FilePath
     | -- | CSR, key, output cert, days
@@ -325,6 +335,20 @@ openssl = Command $ \cmd ->
                 , csrPath
                 , "-subj"
                 , Text.unpack $ "/CN=" <> getDomain dom
+                ]
+        (GenCSRWithSAN keyPath csrPath dom sans) ->
+            proc
+                "openssl"
+                [ "req"
+                , "-new"
+                , "-key"
+                , keyPath
+                , "-out"
+                , csrPath
+                , "-subj"
+                , Text.unpack $ "/CN=" <> getDomain dom
+                , "-addext"
+                , Text.unpack $ "subjectAltName=" <> Text.intercalate "," ["DNS:" <> getDomain d | d <- sans]
                 ]
         (ConvertCSR2DER csrPath derPath) ->
             proc
