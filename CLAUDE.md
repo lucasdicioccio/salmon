@@ -29,7 +29,9 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   restore drill, under rootless podman).
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
-  half of `Client.Http`) and `salmon-gpui` (a gpui-kit window on it). See "`rs/`" in the notes.
+  half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
+  self-hosted tunnel's join kit: user-space WireGuard, inbound TCP spliced to loopback). See
+  "`rs/`" and "`rs/salmon-tunnel-kit`" in the notes.
 
 ## Build and test
 
@@ -38,7 +40,7 @@ cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental salmon-personal-apps
-(cd rs && cargo test)                      # the Rust protocol crate; no windowing libraries needed
+(cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
 (cd rs && cargo test -p salmon-gpui)       # the window, headless; needs a recent Rust and GPUI's system libraries
 ```
 
@@ -185,6 +187,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms` | `specs/qemu-test-vms.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
+| Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

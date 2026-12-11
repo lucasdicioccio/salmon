@@ -1,0 +1,18 @@
+[package]
+name = "salmon-tunnel-kit"
+description = "The self-hosted tunnel's join kit: user-space WireGuard to the edge, inbound TCP spliced to loopback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+# The WireGuard protocol (handshake, transport, timers) without its device:
+# the kit owns the UDP socket, and the packets go to smoltcp, not to a TUN.
+boringtun = { version = "0.7", default-features = false }
+# A user-space TCP/IP stack, so the kit needs no CAP_NET_ADMIN and no /dev/net/tun.
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+base64 = "0.22"
+# kill(2) to pass SIGTERM/SIGINT on to the wrapped service, sigwait(3) to catch them
+libc = "0.2"

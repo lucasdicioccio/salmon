@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "endpoint": "203.0.113.7:51820",
+  "edge_public_key": "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=",
+  "address": "10.77.0.20",
+  "subnet": "10.77.0.0/24",
+  "keepalive_seconds": 25,
+  "ports": [8080]
+}

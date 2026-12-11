@@ -1,0 +1,13 @@
+# The wrapper mode: the kit is the service image's entrypoint and starts the
+# service as its child (stdin from /dev/null), passes SIGTERM/SIGINT/SIGHUP on
+# and exits with the service's status. Build the kit image first (Dockerfile).
+#
+# join.json lists the service's port (80 here); the kit forwards it from the
+# tunnel to 127.0.0.1:80. The key is a file (a secret or a read-only bind),
+# never an argument or an environment variable.
+FROM localhost/salmon-tunnel-kit AS kit
+
+FROM docker.io/library/nginx:alpine
+COPY --from=kit /salmon-tunnel-kit /usr/local/bin/salmon-tunnel-kit
+ENTRYPOINT ["/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel_key", "--"]
+CMD ["nginx", "-g", "daemon off;"]
