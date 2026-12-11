@@ -13,6 +13,7 @@ import Salmon.Reporter
 
 import System.IO (IOMode (ReadMode, WriteMode), withFile)
 
+import Control.Exception (IOException, throwIO, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as ByteString
 import qualified Data.Set as Set
@@ -493,3 +494,146 @@ wgcommand = Command $ \cmd -> case cmd of
         proc "wg" ["set", Text.unpack name, "peer", Text.unpack b64pk, "remove"]
     (ShowDump name) ->
         proc "wg" ["show", Text.unpack name, "dump"]
+
+-------------------------------------------------------------------------------
+
+{- | What makes an interface the one salmon made for a purpose, and so one
+whose whole peer set 'peersExactly' may take over: its name, the listen port
+it was given and the address it carries. A name alone is not enough (an
+operator may have a @wg0@ of their own); the port and the address are what
+salmon set on it.
+-}
+data DedicatedIface = DedicatedIface
+    { dedicatedName :: WgName
+    , dedicatedListenPort :: PortNum
+    , dedicatedAddress :: IpNet
+    }
+    deriving (Show)
+
+{- | The peers of a __dedicated__ interface, exactly: every peer listed by
+@wg show IF dump@ whose public key is not declared here is removed with
+@wg set IF peer KEY remove@. Adding and updating declared peers stays the
+job of 'peerWith'; this node only removes.
+
+It exists because a peer dropped from a declaration is only taken down by
+@run serve@'s ledger or an explicit @run down@ of the old directive: under a
+plain @run up@ of the new one, the peer would stay on the interface.
+
+* __Identity guard.__ Before removing anything, 'check' and 'up' read the
+  interface's listen port (the dump's first line) and its addresses
+  (@ip -o -4 address show dev IF@); unless both are the declared ones, the
+  node refuses ('check' answers 'Failure', 'up' throws) rather than empty a
+  peer set salmon cannot prove it made.
+* 'check': 'Success' when no undeclared peer is there; 'Failure' naming how
+  many and their public keys (public) otherwise; 'Unknown' when the dump or
+  the addresses cannot be read (no interface, no permission) or a declared
+  key file cannot be read yet.
+* 'up' is idempotent: it removes only undeclared peers, so a second run
+  removes nothing. Each removal goes through 'untrackedExec' and throws on a
+  non-zero exit; an unreadable interface or key file throws too.
+* 'down' does nothing: a prune has no inverse, and the peers it removed are
+  not salmon's to put back.
+* @help@, @notes@ and failure text name the interface, port, address and
+  declared public keys (or key file paths), never the dump: its first field
+  is the interface's private key.
+
+The node does not order itself after the interface or the peers; a caller
+that wants the prune after the declared peers are in place adds the edges.
+-}
+peersExactly ::
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' (Binary "ip") ->
+    DedicatedIface ->
+    [PeerKey] ->
+    Op
+peersExactly r wg ip dedicated pkeys =
+    op "wireguard-peers-exactly" (deps (justInstall wg : justInstall ip : fmap keydep pkeys)) $ \actions ->
+        actions
+            { help = "peers of " <> wgname <> " exactly as declared (" <> Text.pack (show (length pkeys)) <> ")"
+            , notes =
+                ( "dedicated interface "
+                    <> wgname
+                    <> ", listen-port "
+                    <> Text.pack (show dedicated.dedicatedListenPort)
+                    <> ", address "
+                    <> nettxt dedicated.dedicatedAddress
+                )
+                    : fmap peerKeyNote pkeys
+            , ref = mkRef "wg-peers-exactly" wgname
+            , check = do
+                observed <- observe
+                pure $ case observed of
+                    Nothing -> Unknown
+                    Just (declared, dump, addrs) -> pruneCheck (planPrune dedicated declared dump addrs)
+            , up = do
+                observed <- observe
+                case observed of
+                    Nothing -> throwIO (userError ("cannot read the peers or addresses of " <> Text.unpack wgname <> ", or a declared key file"))
+                    Just (declared, dump, addrs) ->
+                        case planPrune dedicated declared dump addrs of
+                            PruneRefused why -> throwIO (userError (Text.unpack why))
+                            PruneRemove ks -> mapM_ remove ks
+            }
+  where
+    wgname = dedicated.dedicatedName
+    r' cmd = contramap (RunWg cmd) r
+    remove k = let cmd = RemovePeer wgname k in untrackedExec wgcommand cmd "" (r' cmd)
+    keydep (PeerKeyFile key path) = run key path
+    keydep (PeerKeyValue _) = realNoop
+    peerKeyNote (PeerKeyFile _ path) = "declared peer key file " <> Text.pack path
+    peerKeyNote (PeerKeyValue v) = "declared peer " <> Text.strip v
+    resolveKey (PeerKeyFile _ path) = Text.strip <$> Text.readFile path
+    resolveKey (PeerKeyValue v) = pure (Text.strip v)
+    -- Nothing when anything could not be read. The dump stays in memory,
+    -- never in a reason.
+    observe :: IO (Maybe (Set.Set B64PubKey, Text, Text))
+    observe = do
+        keys <- try (traverse resolveKey pkeys) :: IO (Either IOException [B64PubKey])
+        case keys of
+            Left _ -> pure Nothing
+            Right ks -> do
+                (dcode, dout, _) <- readCreateProcessWithExitCode (prepare wgcommand (ShowDump wgname)) ""
+                (acode, aout, _) <- readCreateProcessWithExitCode (proc "ip" ["-o", "-4", "address", "show", "dev", Text.unpack wgname]) ""
+                pure $ case (dcode, acode) of
+                    (ExitSuccess, ExitSuccess) -> Just (Set.fromList ks, Text.decodeUtf8 dout, Text.decodeUtf8 aout)
+                    _ -> Nothing
+
+-- | What 'peersExactly' would do, from what it read.
+data PrunePlan
+    = -- | The interface is not provably the dedicated one: touch nothing.
+      PruneRefused Text
+    | -- | The undeclared peers' public keys, in dump order (empty: nothing to do).
+      PruneRemove [B64PubKey]
+    deriving (Eq, Show)
+
+{- | The plan from @wg show IF dump@ and @ip -o -4 address show dev IF@ output
+(split out so it can be tested on fixtures). The interface line (4
+tab-separated fields: private key, public key, listen port, fwmark) must
+carry the declared listen port and the addresses must list the declared
+address; peer lines (8 fields) whose public key is not declared are to be
+removed. A reason never quotes the dump beyond the listen port and public
+keys.
+-}
+planPrune :: DedicatedIface -> Set.Set B64PubKey -> Text -> Text -> PrunePlan
+planPrune dedicated declared dump addrs =
+    case [port | [_, _, port, _] <- rows] of
+        [] -> PruneRefused ("no interface line in the dump of " <> wgname)
+        port : _
+            | port /= declaredPort ->
+                PruneRefused (wgname <> " listens on " <> port <> ", not the declared " <> declaredPort <> ": not the dedicated interface")
+            | nettxt dedicated.dedicatedAddress `notElem` concatMap Text.words (Text.lines addrs) ->
+                PruneRefused (wgname <> " does not carry the declared address " <> nettxt dedicated.dedicatedAddress <> ": not the dedicated interface")
+            | otherwise ->
+                PruneRemove [k | [k, _, _, _, _, _, _, _] <- rows, k `Set.notMember` declared]
+  where
+    wgname = dedicated.dedicatedName
+    declaredPort = Text.pack (show dedicated.dedicatedListenPort)
+    rows = Text.splitOn "\t" <$> filter (not . Text.null) (Text.lines dump)
+
+-- | The 'check' verdict for a 'PrunePlan'.
+pruneCheck :: PrunePlan -> CheckResult
+pruneCheck (PruneRefused why) = Failure why
+pruneCheck (PruneRemove []) = Success
+pruneCheck (PruneRemove ks) =
+    Failure (Text.pack (show (length ks)) <> " undeclared peer(s): " <> Text.intercalate ", " ks)

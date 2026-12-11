@@ -194,6 +194,21 @@ its own private key and public keys travel in the seed. Policies are an input ch
 (established, one accept per policy, final drop); an exit router's endpoint must be an IPv4 literal. Not done: the UPnP
 node, a `salmon-apps` binary, a Layer 2/3 test. See `specs/wireguard-mesh.md`.
 
+`WireGuard.peersExactly` (`Nodes/WireGuard.hs`, F3 of `specs/self-hosted-tunnel.md`) takes over the whole peer set of a
+**dedicated** interface: every peer in `wg show IF dump` whose public key is not declared is removed with `wg set IF
+peer K remove`. It only removes; adding/updating stays `peerWith`'s. It exists because under a plain `run up` a peer
+dropped from the declaration stays on the interface (only `serve`'s ledger or a `run down` of the old directive takes
+it off). The identity guard is `DedicatedIface`: name, listen port (the dump's interface line) and address (`ip -o -4
+address show dev IF`); unless both port and address are the declared ones, `check` answers `Failure` and `up` throws,
+so another interface's peers are never emptied. `check` is `Unknown` when the dump, the addresses or a declared key file
+cannot be read; `down` is a no-op. Reasons name the interface, port, address and public keys, never the dump (its first
+field is the private key). `notes` list the declared keys (values, or key file paths) so a changed set changes the
+representative. The node adds no edge to the interface or the peers: a caller wanting the prune after them injects the
+edges. The decision logic is the pure `planPrune`/`pruneCheck`. **Run:** Layer 0 only (`Test.WireGuardSpec`: hand-written
+dump fixtures for keep/remove/empty set/no peers, refusal on another port, another address and a missing interface line,
+no private key in any plan; help/notes of the built node). **Not run:** against a real `wg` interface; not wired into
+`WireGuardMesh` or a tunnel edge yet (F5).
+
 Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-recipes` ←
 `salmon-apps`, with `salmon-ops-recipes-experimental` branching off `salmon-ops-recipes` as an
 alternate, heavier leaf (nothing in the default package set depends on it).
