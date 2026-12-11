@@ -68,6 +68,7 @@ import qualified Test.PeerDBSpec as PeerDBSpec
 import qualified Test.PgBouncerSpec as PgBouncerSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
 import qualified Test.HaproxySpec as HaproxySpec
+import qualified Test.NginxEdgeSpec as NginxEdgeSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
 import qualified Test.PatroniPreferredLeaderSpec as PatroniPreferredLeaderSpec
@@ -245,6 +246,7 @@ main = do
             , PgBouncerSpec.tests
             , ClickHouseMigrationsSpec.tests
             , HaproxySpec.tests
+            , NginxEdgeSpec.tests
             , EtcdSpec.tests
             , PatroniSpec.tests
             , PatroniPreferredLeaderSpec.tests

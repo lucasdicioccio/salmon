@@ -209,6 +209,32 @@ dump fixtures for keep/remove/empty set/no peers, refusal on another port, anoth
 no private key in any plan; help/notes of the built node). **Not run:** against a real `wg` interface; not wired into
 `WireGuardMesh` or a tunnel edge yet (F5).
 
+`Nginx.Edge` (`Nodes/Nginx/Edge.hs`, F4 of `specs/self-hosted-tunnel.md`) is nginx as the tunnel's TLS edge, a new
+renderer beside `Nginx.renderVHost` (which is untouched and now pinned by a golden in `Test.NginxEdgeSpec`). Two files in
+salmon's own directory (`/etc/nginx/salmon-edge` by default), each written whole by `filecontents`: `nginx.conf` (`daemon
+off;`, workers as `www-data`, the edge certificate as the `http`-level default, the `$connection_upgrade` map, an
+`include` of the table) and `routes.conf`, **the whole route table in one file**, so a dropped route disappears under a
+plain `run up` (the per-vhost files of `Nginx.configFiles` leave a dropped route's file behind). The table is a port-80
+default server redirecting every name to https, a `listen 443 ssl default_server` answering 404 for an unknown name, and
+one `server{}` per route with `proxy_pass http://ADDR:PORT` (an IPv6 host bracketed), the usual `Host`/`X-Forwarded-*`,
+`Upgrade`/`Connection` for websockets and `proxy_read_timeout 3600s` (nginx's 60s default would cut a quiet websocket). A
+route may carry its own certificate (`route_tls`, the spec's one-certificate-per-route fallback if no wildcard can be had);
+IPv6 listeners only with `edge_listen_ipv6`. `validate` collects refusals (non-lowercase-DNS or duplicate names, so no
+`*`; hosts and paths that could end a directive; ports; the worker user); `configFiles` then throws instead of writing.
+`setup` replaces the package's `nginx.service` (as `Haproxy.setup` does for haproxy, so Debian's default site, also on
+port 80, is never loaded beside it) with a unit running `nginx -c nginx.conf` as root, through
+`systemdServiceWatchingKeyed` on both files and every certificate and key: a renewed certificate or changed table
+**restarts** nginx (not `nginx -s reload`, so open connections and websockets are cut once per change), and the key has
+no plain digest in the world-readable unit. The caller's `Track' EdgeConfig` carries what must exist first (the ACME
+node, the WireGuard interface). Paths only appear in `help`/`notes`/config; no file is read at graph build. **Run:**
+Layer 0 (`Test.NginxEdgeSpec`: goldens of both files and the unit, watched files, IPv6 and per-route certificate
+variants, every refusal, the table rewritten without a dropped route and an invalid config not written (real file IO in
+a temp dir), the folded `setup` graph holding a keyed-watch key node and no byte of a generated key file in any
+`help`/`notes`); by hand, the rendered files under `nginx:alpine` in podman (`nginx -t` ok; unknown name 404, port 80
+301 to https, a route with its upstream down 502, over IPv4 and IPv6). **Not run:** the systemd unit, the keyed restart on
+a real certificate change, a Debian install with the package's unit replaced, a websocket through it, anything wired into
+`SreBox.TunnelEdge` (F5).
+
 Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-recipes` ←
 `salmon-apps`, with `salmon-ops-recipes-experimental` branching off `salmon-ops-recipes` as an
 alternate, heavier leaf (nothing in the default package set depends on it).

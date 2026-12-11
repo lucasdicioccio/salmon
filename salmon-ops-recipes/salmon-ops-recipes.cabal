@@ -167,6 +167,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PgBouncerSpec
                     , Test.ClickHouseMigrationsSpec
                     , Test.HaproxySpec
+                    , Test.NginxEdgeSpec
                     , Test.EtcdSpec
                     , Test.PatroniSpec
                     , Test.PatroniPreferredLeaderSpec
