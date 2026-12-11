@@ -1,0 +1,432 @@
+//! The kit's loop: one UDP socket to the edge, boringtun for WireGuard,
+//! smoltcp for TCP, and a loopback connection per accepted tunnel connection.
+//!
+//! Single-threaded and poll(2)-driven: it sleeps in `poll` on the UDP socket
+//! and the loopback sockets, at most until the next WireGuard timer tick
+//! (250 ms, as boringtun's own device ticks) or smoltcp's next deadline.
+//!
+//! Inbound only. The kit listens on its tunnel address for the ports in
+//! `join.json` and opens nothing towards the edge but the WireGuard session:
+//! a packet whose source is outside the tunnel's subnet, or that arrives from
+//! anywhere but the edge's endpoint, is dropped.
+
+use crate::join::Join;
+use crate::key::PrivateKey;
+use crate::stack::{random_u64, PacketQueue};
+use boringtun::noise::{Tunn, TunnResult};
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::socket::tcp;
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Concurrent tunnel connections; past this, new ones are refused by the
+/// stack (no listener) until one ends.
+pub const MAX_CONNECTIONS: usize = 256;
+const SOCKET_BUFFER: usize = 64 * 1024;
+const TIMER_TICK: Duration = Duration::from_millis(250);
+const UPSTREAM_CONNECT: Duration = Duration::from_secs(2);
+/// Unacknowledged data older than this aborts a tunnel connection (an edge
+/// gone away for good); an idle connection is never timed out.
+const TCP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Counters a caller (the log line, a test) may read while the kit runs.
+#[derive(Default, Debug)]
+pub struct Stats {
+    /// Tunnel connections spliced to loopback.
+    pub accepted: AtomicU64,
+    /// Tunnel connections reset because nothing answered on loopback.
+    pub refused: AtomicU64,
+    /// Tunnel connections open now.
+    pub open: AtomicU64,
+    /// Milliseconds since the last completed handshake; `u64::MAX` for none.
+    pub handshake_age_ms: AtomicU64,
+    /// Datagrams sent to the edge (handshakes, keepalives, data).
+    pub datagrams_out: AtomicU64,
+}
+
+struct Conn {
+    handle: SocketHandle,
+    upstream: Option<TcpStream>,
+    to_upstream: Vec<u8>,
+    to_tunnel: Vec<u8>,
+    upstream_eof: bool,
+    upstream_shut: bool,
+    tunnel_closed: bool,
+}
+
+pub struct Kit {
+    join: Join,
+    tunn: Tunn,
+    udp: UdpSocket,
+    edge: SocketAddr,
+    device: PacketQueue,
+    iface: Interface,
+    sockets: SocketSet<'static>,
+    listeners: Vec<(u16, Option<SocketHandle>)>,
+    conns: Vec<Conn>,
+    stats: Arc<Stats>,
+    buf: Vec<u8>,
+    out: Vec<u8>,
+    last_tick: Instant,
+}
+
+impl Kit {
+    /// Resolve the edge, bind the UDP socket and send the first handshake
+    /// initiation (the edge has no endpoint for a spoke until it hears one).
+    pub fn new(join: Join, key: &PrivateKey) -> io::Result<Kit> {
+        let edge = join
+            .endpoint
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{}: no address", join.endpoint)))?;
+        let bind: SocketAddr = if edge.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
+        let udp = UdpSocket::bind(bind)?;
+        udp.set_nonblocking(true)?;
+
+        let secret = boringtun::x25519::StaticSecret::from(key.bytes());
+        let peer = boringtun::x25519::PublicKey::from(join.edge_public_key);
+        let tunn = Tunn::new(secret, peer, None, join.keepalive_seconds, random_u64() as u32 >> 8, None);
+
+        let mut device = PacketQueue::default();
+        let mut config = Config::new(HardwareAddress::Ip);
+        config.random_seed = random_u64();
+        let mut iface = Interface::new(config, &mut device, smoltcp::time::Instant::now());
+        iface.update_ip_addrs(|addrs| {
+            let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(join.address), join.subnet.1));
+        });
+
+        let mut kit = Kit {
+            listeners: join.ports.iter().map(|p| (*p, None)).collect(),
+            join,
+            tunn,
+            udp,
+            edge,
+            device,
+            iface,
+            sockets: SocketSet::new(vec![]),
+            conns: vec![],
+            stats: Arc::new(Stats { handshake_age_ms: AtomicU64::new(u64::MAX), ..Default::default() }),
+            buf: vec![0; 65536],
+            out: vec![0; 65536],
+            last_tick: Instant::now(),
+        };
+        kit.refill_listeners();
+        let Kit { tunn, out, udp, edge, stats, .. } = &mut kit;
+        if let TunnResult::WriteToNetwork(p) = tunn.format_handshake_initiation(out, false) {
+            send(udp, *edge, p, stats);
+        }
+        Ok(kit)
+    }
+
+    pub fn stats(&self) -> Arc<Stats> {
+        self.stats.clone()
+    }
+
+    pub fn edge(&self) -> SocketAddr {
+        self.edge
+    }
+
+    /// Run until `stop` is set. Errors are only the UDP socket failing.
+    pub fn run(&mut self, stop: &AtomicBool) -> io::Result<()> {
+        while !stop.load(Ordering::Relaxed) {
+            self.step()?;
+            self.wait()?;
+        }
+        Ok(())
+    }
+
+    /// One pass: datagrams in, the stack, the loopback splices, packets out.
+    pub fn step(&mut self) -> io::Result<()> {
+        self.receive_datagrams()?;
+        if self.last_tick.elapsed() >= TIMER_TICK {
+            self.last_tick = Instant::now();
+            self.tick();
+        }
+        let now = smoltcp::time::Instant::now();
+        self.iface.poll_maintenance(now);
+        // One packet at a time, with a fresh listener after each: a listening
+        // socket takes one SYN, so two SYNs for a port in one batch would
+        // otherwise see the second reset.
+        loop {
+            use smoltcp::iface::PollIngressSingleResult::*;
+            match self.iface.poll_ingress_single(now, &mut self.device, &mut self.sockets) {
+                None => break,
+                PacketProcessed => {}
+                SocketStateChanged => {
+                    self.accept();
+                    self.refill_listeners();
+                }
+            }
+        }
+        self.iface.poll_egress(now, &mut self.device, &mut self.sockets);
+        self.accept();
+        self.splice();
+        self.iface.poll(smoltcp::time::Instant::now(), &mut self.device, &mut self.sockets);
+        self.send_packets();
+        self.refill_listeners();
+        self.stats.open.store(self.conns.len() as u64, Ordering::Relaxed);
+        let age = self.tunn.time_since_last_handshake().map_or(u64::MAX, |d| d.as_millis() as u64);
+        self.stats.handshake_age_ms.store(age, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn receive_datagrams(&mut self) -> io::Result<()> {
+        loop {
+            let (n, from) = match self.udp.recv_from(&mut self.buf) {
+                Ok(x) => x,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                // an ICMP error for an earlier send: the edge is not there yet
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if from != self.edge {
+                continue;
+            }
+            let Kit { tunn, udp, edge, buf, out, device, join, stats, .. } = self;
+            let mut res = tunn.decapsulate(Some(edge.ip()), &buf[..n], out);
+            loop {
+                match res {
+                    TunnResult::WriteToNetwork(p) => {
+                        send(udp, *edge, p, stats);
+                        // flush what boringtun queued behind the handshake
+                        res = tunn.decapsulate(None, &[], out);
+                    }
+                    TunnResult::WriteToTunnelV4(p, src) => {
+                        if join.subnet_contains(src) {
+                            device.rx.push_back(p.to_vec());
+                        }
+                        break;
+                    }
+                    TunnResult::WriteToTunnelV6(..) | TunnResult::Done | TunnResult::Err(_) => break,
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let Kit { tunn, udp, edge, out, stats, .. } = self;
+        if let TunnResult::WriteToNetwork(p) = tunn.update_timers(out) {
+            send(udp, *edge, p, stats);
+        }
+    }
+
+    fn send_packets(&mut self) {
+        let Kit { tunn, udp, edge, out, device, stats, .. } = self;
+        while let Some(packet) = device.tx.pop_front() {
+            if let TunnResult::WriteToNetwork(p) = tunn.encapsulate(&packet, out) {
+                send(udp, *edge, p, stats);
+            }
+        }
+    }
+
+    fn new_listener(&mut self, port: u16) -> SocketHandle {
+        let mut s = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; SOCKET_BUFFER]),
+            tcp::SocketBuffer::new(vec![0; SOCKET_BUFFER]),
+        );
+        s.set_timeout(Some(smoltcp::time::Duration::from_millis(TCP_TIMEOUT.as_millis() as u64)));
+        s.set_nagle_enabled(false);
+        s.listen(port).expect("a nonzero port");
+        self.sockets.add(s)
+    }
+
+    fn refill_listeners(&mut self) {
+        for i in 0..self.listeners.len() {
+            if self.listeners[i].1.is_none() && self.conns.len() < MAX_CONNECTIONS {
+                let h = self.new_listener(self.listeners[i].0);
+                self.listeners[i].1 = Some(h);
+            }
+        }
+    }
+
+    /// A listener that left `Listen` took a connection: splice it to
+    /// loopback (or reset it) and put a fresh listener in its place.
+    fn accept(&mut self) {
+        for i in 0..self.listeners.len() {
+            let (port, Some(h)) = self.listeners[i] else { continue };
+            let state = self.sockets.get::<tcp::Socket>(h).state();
+            if state == tcp::State::Listen {
+                continue;
+            }
+            self.listeners[i].1 = None;
+            if state == tcp::State::Closed {
+                self.sockets.remove(h);
+                continue;
+            }
+            let upstream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), UPSTREAM_CONNECT)
+                .and_then(|s| {
+                    s.set_nonblocking(true)?;
+                    s.set_nodelay(true)?;
+                    Ok(s)
+                });
+            let upstream = match upstream {
+                Ok(s) => {
+                    self.stats.accepted.fetch_add(1, Ordering::Relaxed);
+                    Some(s)
+                }
+                Err(e) => {
+                    self.stats.refused.fetch_add(1, Ordering::Relaxed);
+                    eprintln!("salmon-tunnel-kit: port {port}: nothing answers on 127.0.0.1:{port} ({}), connection reset", e.kind());
+                    self.sockets.get_mut::<tcp::Socket>(h).abort();
+                    None
+                }
+            };
+            self.conns.push(Conn {
+                handle: h,
+                upstream,
+                to_upstream: vec![],
+                to_tunnel: vec![],
+                upstream_eof: false,
+                upstream_shut: false,
+                tunnel_closed: false,
+            });
+        }
+    }
+
+    fn splice(&mut self) {
+        let mut chunk = [0u8; 16 * 1024];
+        let mut i = 0;
+        while i < self.conns.len() {
+            let c = &mut self.conns[i];
+            let sock = self.sockets.get_mut::<tcp::Socket>(c.handle);
+            let mut failed = false;
+            if let Some(up) = c.upstream.as_mut() {
+                // tunnel -> loopback
+                loop {
+                    if c.to_upstream.is_empty() && sock.can_recv() {
+                        let n = sock.recv_slice(&mut chunk).unwrap_or(0);
+                        c.to_upstream.extend_from_slice(&chunk[..n]);
+                    }
+                    if c.to_upstream.is_empty() {
+                        break;
+                    }
+                    match up.write(&c.to_upstream) {
+                        Ok(0) => {
+                            failed = true;
+                            break;
+                        }
+                        Ok(n) => {
+                            c.to_upstream.drain(..n);
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                // the edge sent its FIN and everything before it went out: pass it on
+                let peer_done = matches!(
+                    sock.state(),
+                    tcp::State::CloseWait | tcp::State::LastAck | tcp::State::Closing | tcp::State::TimeWait
+                );
+                if !failed && peer_done && !sock.can_recv() && c.to_upstream.is_empty() && !c.upstream_shut {
+                    let _ = up.shutdown(Shutdown::Write);
+                    c.upstream_shut = true;
+                }
+                // loopback -> tunnel
+                while !failed {
+                    if c.to_tunnel.is_empty() && !c.upstream_eof {
+                        match up.read(&mut chunk) {
+                            Ok(0) => c.upstream_eof = true,
+                            Ok(n) => c.to_tunnel.extend_from_slice(&chunk[..n]),
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => failed = true,
+                        }
+                    }
+                    if c.to_tunnel.is_empty() || !sock.can_send() {
+                        break;
+                    }
+                    match sock.send_slice(&c.to_tunnel) {
+                        Ok(n) if n > 0 => {
+                            c.to_tunnel.drain(..n);
+                        }
+                        _ => break,
+                    }
+                }
+                if !failed && c.upstream_eof && c.to_tunnel.is_empty() && !c.tunnel_closed {
+                    sock.close();
+                    c.tunnel_closed = true;
+                }
+            }
+            if failed {
+                sock.abort();
+                c.upstream = None;
+            }
+            let state = sock.state();
+            if matches!(state, tcp::State::Closed | tcp::State::TimeWait) {
+                let handle = c.handle;
+                self.conns.swap_remove(i);
+                self.sockets.remove(handle);
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    /// Sleep in poll(2) until a datagram, a loopback socket, the next timer
+    /// tick or smoltcp's next deadline.
+    fn wait(&mut self) -> io::Result<()> {
+        let mut timeout = TIMER_TICK.saturating_sub(self.last_tick.elapsed());
+        if let Some(d) = self.iface.poll_delay(smoltcp::time::Instant::now(), &self.sockets) {
+            timeout = timeout.min(Duration::from_micros(d.total_micros()));
+        }
+        if !self.device.rx.is_empty() || !self.device.tx.is_empty() {
+            timeout = Duration::ZERO;
+        }
+        let mut fds = vec![libc::pollfd { fd: self.udp.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        for c in &self.conns {
+            let Some(up) = &c.upstream else { continue };
+            let mut events = 0;
+            if c.to_tunnel.is_empty() && !c.upstream_eof {
+                events |= libc::POLLIN;
+            }
+            if !c.to_upstream.is_empty() {
+                events |= libc::POLLOUT;
+            }
+            if events != 0 {
+                fds.push(libc::pollfd { fd: up.as_raw_fd(), events, revents: 0 });
+            }
+        }
+        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+        // ms rounds down: a deadline under a millisecond away polls without sleeping
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if r < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One line for the log: never the key, never more of `join.json` than the
+/// edge's endpoint.
+pub fn status_line(endpoint: &str, s: &Stats) -> String {
+    let age = match s.handshake_age_ms.load(Ordering::Relaxed) {
+        u64::MAX => "none yet".to_string(),
+        ms => format!("{}s ago", ms / 1000),
+    };
+    format!(
+        "edge {endpoint} handshake {age}; connections open {} accepted {} refused {}",
+        s.open.load(Ordering::Relaxed),
+        s.accepted.load(Ordering::Relaxed),
+        s.refused.load(Ordering::Relaxed),
+    )
+}
+
+fn send(udp: &UdpSocket, to: SocketAddr, p: &[u8], stats: &Stats) {
+    // A lost datagram is WireGuard's to retry; an unreachable edge is not fatal.
+    if udp.send_to(p, to).is_ok() {
+        stats.datagrams_out.fetch_add(1, Ordering::Relaxed);
+    }
+}

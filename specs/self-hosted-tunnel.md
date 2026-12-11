@@ -421,8 +421,8 @@ The owner's answer: **Rust, or another salmon binary**. Go is out.
 - **Rust**, in `rs/` beside `salmon-serve-client` (already outside every default build):
   boringtun for the WireGuard protocol and a user-space TCP/IP stack such as smoltcp, so the kit
   needs no `CAP_NET_ADMIN` and no `/dev/net/tun`. The inbound path (accept TCP on the tunnel
-  address, splice to loopback) has not been tried with these crates; it is the first thing F8
-  checks.
+  address, splice to loopback) works with these crates (boringtun 0.7, smoltcp 0.14): F8's first
+  slice, `rs/salmon-tunnel-kit`, section 7.5.
 - **A salmon binary** (Haskell, in `salmon-apps`): Haskell has no user-space WireGuard, so such
   a kit drives **kernel** WireGuard through the existing `Nodes/WireGuard.hs` nodes inside the
   container. It then needs `NET_ADMIN` and the host's WireGuard module, i.e. the container
@@ -457,6 +457,18 @@ key placed by `SecretDelivery` (or already on the host) and bound read-only, the
 **watching** the key and `join.json` keyed (`Quadlet`'s keyed watch exists), so a rotated key
 restarts the kit. Needs a shared-netns option on `Quadlet.Container` that renders nothing when
 unset.
+
+### 7.5 What F8 built (2026-12-12)
+
+`rs/salmon-tunnel-kit`, the Rust kit: `join.json` (shape in `rs/fixtures/join.json`, which F6's
+`kit-issue` must write: `version`, `endpoint`, `edge_public_key`, `address`, `subnet`,
+`keepalive_seconds`, `ports`, every key required), `--key-file`, the keepalive from `join.json`,
+the inbound splice to `127.0.0.1:<port>`, the wrapper and sidecar modes, and `docker/`
+(`Dockerfile`, `Dockerfile.wrapper`, `compose.yaml`). Tested in process against a boringtun
+stand-in edge, and under rootless podman as a sidecar of an unchanged `nginx:alpine` with every
+capability dropped. **Not** tested against kernel WireGuard, and the images were not built; the
+salmon-binary kit (kernel WireGuard) was not started. What ran and what did not is in
+`resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
 ## 8. Conventions, point by point
 
@@ -548,7 +560,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy) | L | F2, F3, F4 |
 | F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route | M–L | F5 |
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision` | M | F6 |
-| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language | L | – |
+| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |

@@ -1,0 +1,34 @@
+# The sidecar mode (the documented default: the service image is unchanged).
+#
+# `salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel run up`
+# writes kits/blog/{private.key,public.key,join.json}; join.json's "ports"
+# must list the port the service listens on (80 for nginx). The kit shares the
+# service's network namespace and forwards each listed port from the tunnel
+# to 127.0.0.1:<port> there. No port is published: the edge reaches the
+# service through the tunnel the kit dials out.
+services:
+  app:
+    image: docker.io/library/nginx:alpine
+    restart: unless-stopped
+
+  tunnel:
+    image: localhost/salmon-tunnel-kit
+    network_mode: "service:app"
+    command: ["--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel_key"]
+    volumes:
+      - ./kits/blog/join.json:/run/tunnel/join.json:ro
+    secrets:
+      - tunnel_key
+    # The kit needs no capability. Without CAP_DAC_OVERRIDE, the user it runs
+    # as must be able to read the key file: under rootful Docker, set this to
+    # the uid owning kits/blog/private.key (rootless podman maps your uid to
+    # the container's root, so the default works there).
+    # user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: unless-stopped
+
+secrets:
+  tunnel_key:
+    file: ./kits/blog/private.key

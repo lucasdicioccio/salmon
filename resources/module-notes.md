@@ -296,6 +296,9 @@ only through a Hackage metadata revision. The experimental package has no bounds
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
+(The workspace also holds the tunnel's join kit, `rs/salmon-tunnel-kit`: its own section below.
+What follows is about the two client crates.)
+
 A cargo workspace at the top of the tree, **outside `cabal.project`**: no cabal build needs a
 Rust toolchain, and nothing here is built by `cabal build all` or by the release workflow (which
 only runs on a `v*` tag and only runs cabal). `rs/Cargo.lock` is tracked; `rs/target/` is ignored.
@@ -381,6 +384,73 @@ stand a tending machine down.
   they stay on screen until the next declaration. It is a property of `step`'s rule, ported
   as is; not checked in `salmon-tui`, which uses the same rule and re-reads on the same
   occasions (it also has `r` to re-read by hand; the window has no such key).
+
+## `rs/salmon-tunnel-kit`: the self-hosted tunnel's join kit (F8)
+
+The kit of `specs/self-hosted-tunnel.md` section 7, in Rust (the owner's choice, 9.1). A third
+crate of the `rs/` workspace and one of its `default-members` (it needs no system library), so
+`cd rs && cargo test` builds and tests it. It is **not a salmon binary**: no graph, no
+`up`/`down`; salmon's side (writing `join.json`, the key, the edge's peer) is F6's.
+
+- **What it does.** Reads `join.json` and `--key-file`, runs WireGuard in user space
+  (boringtun `0.7`, the `noise::Tunn` alone, no `device` feature) with a user-space TCP/IP stack
+  (smoltcp `0.14`, `medium-ip`, IPv4, TCP only), and accepts TCP on its tunnel address for the
+  listed ports, splicing each connection to `127.0.0.1:<same port>`. No `CAP_NET_ADMIN`, no
+  `/dev/net/tun`. Single-threaded, sleeping in `poll(2)` on the UDP socket and the loopback
+  sockets, at most until boringtun's 250 ms timer tick or smoltcp's next deadline. It sends one
+  handshake initiation at start (the edge has no endpoint for a spoke until it hears one).
+- **`join.json`** (`src/join.rs`, fixture `rs/fixtures/join.json`): `version` (1), `endpoint`
+  (`host:port`, resolved once at start), `edge_public_key`, `address`, `subnet` (CIDR),
+  `keepalive_seconds` (`0` = off), `ports`. Every key is required, an unknown key is refused,
+  and every refusal is collected, like the turnup file. **F6 must write exactly this shape**; the
+  fixture is the contract, and nothing in Haskell reads it yet (no drift guard like
+  `client-model.json`'s).
+- **What it accepts.** Datagrams only from the resolved edge endpoint; decrypted packets only
+  from a source inside `subnet`; TCP only on the listed ports (anything else is reset by the
+  stack). A connection whose loopback port does not answer is reset and counted `refused`. Up to
+  256 connections at once; past that, new ones are reset until one ends. The stack takes ingress
+  one packet at a time and puts a fresh listener back after each SYN: a smoltcp listener takes
+  one SYN, and with a whole batch per `poll` two SYNs for one port in one batch saw the second
+  reset (the concurrent test found it). A connection with unacknowledged data for 120 s is
+  aborted; an idle one is never timed out.
+- **Secrets.** The key is read from a file only; an unknown argument is refused *without being
+  echoed* (a key pasted on the command line stays out of the log); key-file refusals name what is
+  wrong, never the bytes; `PrivateKey`'s `Debug` is redacted and the bytes are zeroed on drop
+  (best effort: boringtun keeps its own copy). The file's **mode is not checked**, unlike
+  `salmon-tui`'s token: Docker/compose secrets are mounted `0444` and refusing them would refuse
+  the documented hand-off. The log line is the edge endpoint, handshake age and connection
+  counts, every 60 s; `--check` and the start line print the kit's *public* key.
+- **Modes.** Sidecar: no command, runs until SIGTERM/SIGINT/SIGHUP (exit 0). Wrapper:
+  `-- COMMAND ARGS`, the child gets `/dev/null` as stdin and an unblocked signal mask, the three
+  signals are passed on to it, and the kit exits with its status (128+N for a signal). If the
+  tunnel's UDP socket fails, the child gets SIGTERM and the kit exits 1. `docker/` has the image
+  (`Dockerfile`, musl on `scratch`), the wrapper (`Dockerfile.wrapper`) and the sidecar
+  (`compose.yaml`, the default shape, `cap_drop: [ALL]`, read-only).
+- **Not done (left for later slices of F8 or for F9/F12):** re-resolving `endpoint` after start
+  (an edge that changes address needs a kit restart); IPv6 inside the tunnel; a forward to a port
+  other than the tunnel port; a health/readiness probe or status endpoint; rate limiting beyond
+  boringtun's handshake limiter; a Haskell-side reader of the fixture. The salmon-binary kit
+  (kernel WireGuard with `NET_ADMIN`, 7.2's other option) was not started.
+- **What was run.** `cargo test -p salmon-tunnel-kit` (Rust 1.99.1, Linux): `tests/inbound.rs`
+  dials the kit from a stand-in edge (boringtun + smoltcp, `tests/common`) over real WireGuard on
+  127.0.0.1 UDP, in-process and unprivileged: 300 kB echoed through a loopback server and the
+  close carried both ways, three concurrent connections on two ports, an undeclared port reset,
+  a declared port with nothing behind it reset, and the keepalive (1 s gives datagrams on an
+  idle tunnel; `0` gives none). `tests/files.rs`: the fixture, every refusal, key parsing and no
+  key bytes in errors. `tests/binary.rs`: argv refusals, `--check`, the wrapper's exit status,
+  stdin not inherited, SIGTERM passed on, the sidecar stopping on SIGTERM, no key in any output.
+  `tests/podman.rs` (Layer 2, rootless podman, skipped loudly without podman or without the
+  images present locally; it pulls nothing): `nginx:alpine` unchanged, the kit in a second
+  container on `--network container:` with `--cap-drop all --read-only`, and the stand-in edge
+  (the test binary itself) in a third in the same namespace; the edge got nginx's page through
+  the tunnel. Run with the default `debian:bookworm-slim` and with
+  `SALMON_KIT_TEST_IMAGE=docker.io/library/node:22-bookworm` (the binaries are built on the host
+  and bind-mounted, so the image needs a glibc at least as old as the build's weak symbols
+  allow; bookworm's 2.36 worked). **Not run:** against **kernel WireGuard** or a real edge (the only peer it has met is
+  boringtun), so interop with the kernel's implementation is untested; the Docker images (the
+  `Dockerfile`s were never built: `rust:1-alpine` was not pulled) and `compose.yaml` (never
+  brought up); the musl build; any network with real loss or a NAT; throughput and CPU at idle
+  were not measured.
 
 ## Build
 
