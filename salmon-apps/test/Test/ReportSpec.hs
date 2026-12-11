@@ -14,6 +14,7 @@ import qualified Data.Aeson as Aeson
 import Data.Bits (shiftR, xor)
 import qualified Data.ByteString as BS
 import Data.Either (isLeft)
+import Data.Functor.Identity (runIdentity)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
@@ -24,6 +25,7 @@ import Network.Socket.ByteString (recvFrom, sendAllTo)
 import Numeric (readHex)
 
 import Report
+import Report.Caa
 import Report.Dns
 import Report.Nmap
 import Report.Stun
@@ -369,7 +371,7 @@ tests =
                 assertEqual "zone holds nothing" "Wrong record" (meaning (Just []) (Just []))
                 assertEqual "zone unreachable" Nothing (jOk (judgeRecord q Nothing (Just ["192.0.2.1"])))
             , testCase "expected servers: declared ones win, and no source is a reason" $ do
-                let d = DomainSpec "example.com" [] Nothing [] Nothing
+                let d = DomainSpec "example.com" [] Nothing [] Nothing []
                 a <- expectedServers d{domNameServers = ["NS-A.zone.example."]}
                 assertEqual "" (Right ["ns-a.zone.example"]) a
                 b <- expectedServers d
@@ -378,10 +380,11 @@ tests =
                 assertEqual "" Nothing (parseZoneRef "example-zone")
             , testCase "a declared domain adds two probes and one per record, with the expectation supplied" $ do
                 c <- newCollector
-                let d = DomainSpec "example.com" [] Nothing ["not a record="] Nothing
+                let d = DomainSpec "example.com" [] Nothing ["not a record="] Nothing []
                     ps = dnsSetupProbes c (pure (Left "none")) d
                 assertEqual "" 3 (length ps)
             ]
+        , caaTests
         , testGroup
             "nmap"
             [ testCase "a target is one host and a bounded port list" $ do
@@ -638,4 +641,124 @@ tests =
                         assertEqual "" [Answered (Refused 401 "Unauthorized")] (obsOutcome <$> obs)
                 ]
             ]
+        ]
+
+-------------------------------------------------------------------------------
+-- CAA
+
+-- | A resolver's CAA answer holding these record data lines, at this owner.
+caaAnswer :: Text.Text -> [Text.Text] -> Text.Text
+caaAnswer owner datas =
+    Text.unlines $
+        [ ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+        , ";; flags: qr rd ra; QUERY: 1, ANSWER: " <> Text.pack (show (length datas)) <> ", AUTHORITY: 0, ADDITIONAL: 1"
+        , ";; ANSWER SECTION:"
+        ]
+            <> [owner <> ".\t300\tIN\tCAA\t" <> d | d <- datas]
+
+-- | A resolver's answer with this status and nothing in it.
+caaStatus :: Text.Text -> Text.Text
+caaStatus st =
+    Text.unlines
+        [ ";; ->>HEADER<<- opcode: QUERY, status: " <> st <> ", id: 1"
+        , ";; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 0, ADDITIONAL: 1"
+        ]
+
+-- | The walk over a table of answers, as dig output; a name absent from it is a timeout.
+walkOver :: [(Text.Text, Text.Text)] -> Text.Text -> CaaRelevant
+walkOver table domain = runIdentity (walkCaa ask (caaNames domain))
+  where
+    ask n = pure (caaStep (Right (parseDig (maybe silent id (lookup n table)))))
+
+caaRecs :: [Text.Text] -> [CaaRecord]
+caaRecs = foldr (\x acc -> maybe acc (: acc) (parseCaaRecord x)) []
+
+caaTests :: TestTree
+caaTests =
+    testGroup
+        "caa"
+        [ testCase "dig: a resolver's CAA answer (captured)" $ do
+            -- dig 9.20.24, `dig +time=2 +tries=1 +noall +comments +answer CAA
+            -- letsencrypt.org @1.1.1.1`, run by hand on 2026-12-11.
+            out <- readFile "test/fixtures/dig-caa-letsencrypt-org.txt"
+            case caaStep (Right (parseDig (Text.pack out))) of
+                StepFound rs [] -> do
+                    assertEqual "records" 12 (length rs)
+                    assertEqual "first" [CaaRecord 0 "issue" "amazon.com"] (take 1 rs)
+                    assertEqual "wild" 6 (length (filter ((== "issuewild") . caaTag) rs))
+                    let j = judgeCaa "letsencrypt.org" "LetsEncrypt.org." (RelevantAt "letsencrypt.org" rs [] [])
+                    assertEqual "named" (Just True) (jOk j)
+                    let other = judgeCaa "letsencrypt.org" "buypass.com" (RelevantAt "letsencrypt.org" rs [] [])
+                    assertEqual "not named" (Just False) (jOk other)
+                    assertEqual
+                        "the fix names both tags"
+                        True
+                        (maybe False (\m -> all (`Text.isInfixOf` m) ["CAA 0 issue \"buypass.com\"", "CAA 0 issuewild \"buypass.com\""]) (jMeaning other))
+                step -> assertEqual "step" "StepFound" (show step)
+        , testCase "records: flags, tag case, quoting, and data that is not CAA" $ do
+            assertEqual "" (Just (CaaRecord 0 "issue" "letsencrypt.org; accounturi=https://acme.example/acct/1")) (parseCaaRecord "0 ISSUE \"letsencrypt.org; accounturi=https://acme.example/acct/1\"")
+            assertEqual "" (Just (CaaRecord 128 "tbs" "x")) (parseCaaRecord "128 tbs \"x\"")
+            assertEqual "generic encoding" Nothing (parseCaaRecord "\\# 22 000569737375656C657473656E63727970742E6F7267")
+            assertEqual "flags out of range" Nothing (parseCaaRecord "256 issue \"x\"")
+            assertEqual "" (Nothing, []) (parseIssueValue ";")
+            assertEqual "" (Nothing, []) (parseIssueValue "")
+            assertEqual "" (Just "letsencrypt.org", ["accounturi=https://acme.example/acct/1", "validationmethods=dns-01"]) (parseIssueValue "LetsEncrypt.org. ; accounturi=https://acme.example/acct/1;validationmethods=dns-01")
+        , testCase "the walk starts at the wildcard's base and stops before the root" $ do
+            assertEqual "" ["tun.example.com", "example.com", "com"] (caaNames "*.Tun.Example.com.")
+            assertEqual "" ["com"] (caaNames "com")
+        , testCase "walk: an empty answer climbs, the first set found is the relevant one" $
+            assertEqual
+                ""
+                (RelevantAt "example.test" (caaRecs ["0 issue \"letsencrypt.org\""]) [] [("tun.example.test", "NOERROR, no CAA record")])
+                ( walkOver
+                    [ ("tun.example.test", caaStatus "NOERROR")
+                    , ("example.test", caaAnswer "example.test" ["0 issue \"letsencrypt.org\""])
+                    , ("test", caaAnswer "test" ["0 issue \"other.example\""])
+                    ]
+                    "*.tun.example.test"
+                )
+        , testCase "walk: NXDOMAIN climbs; nothing up to the TLD, a SERVFAIL, a timeout and a refusing resolver" $ do
+            assertEqual "none" (NoCaa [("tun.example.test", "NXDOMAIN"), ("example.test", "NOERROR, no CAA record"), ("test", "NOERROR, no CAA record")]) (walkOver [("tun.example.test", nxdomain), ("example.test", caaStatus "NOERROR"), ("test", caaStatus "NOERROR")] "tun.example.test")
+            assertEqual "servfail" (WalkFailed "tun.example.test" "SERVFAIL" []) (walkOver [("tun.example.test", caaStatus "SERVFAIL")] "tun.example.test")
+            assertEqual "timeout" (WalkSilent "example.test" "no answer" [("tun.example.test", "NOERROR, no CAA record")]) (walkOver [("tun.example.test", caaStatus "NOERROR")] "tun.example.test")
+            assertEqual "refused" (WalkSilent "tun.example.test" "the resolver answers REFUSED" []) (walkOver [("tun.example.test", refused)] "tun.example.test")
+            assertEqual "a command that could not run" (StepSilent "dig: not found") (caaStep (Left "dig: not found"))
+        , testCase "permission: issuewild counts for the wildcard only, and only when present" $ do
+            let le = "letsencrypt.org"
+                both rs = (permissionFor False le rs, permissionFor True le rs)
+            assertEqual "issue only" (PermittedBy "issue" [], PermittedBy "issue" []) (both (caaRecs ["0 issue \"letsencrypt.org\""]))
+            assertEqual "issuewild forbids every CA" (PermittedBy "issue" [], Forbidden "issuewild") (both (caaRecs ["0 issue \"letsencrypt.org\"", "0 issuewild \";\""]))
+            assertEqual "issuewild ignored for the name" (Unrestricted, PermittedBy "issuewild" []) (both (caaRecs ["0 issuewild \"letsencrypt.org\"", "0 iodef \"mailto:ops@example.test\""]))
+            assertEqual "another CA" (Forbidden "issue", Forbidden "issue") (both (caaRecs ["0 issue \"other.example\""]))
+            assertEqual "parameters kept" (PermittedBy "issue" ["accounturi=https://acme.example/acct/1"]) (permissionFor False le (caaRecs ["0 issue \"letsencrypt.org; accounturi=https://acme.example/acct/1\""]))
+        , testCase "verdicts" $ do
+            let at = RelevantAt "example.test"
+                judge = judgeCaa "tun.example.test" "letsencrypt.org"
+            assertEqual "no record anywhere" (Just True) (jOk (judge (NoCaa [])))
+            assertEqual "and the recommendation names the parent" True (maybe False ("`example.test. CAA 0 issue \"letsencrypt.org\"`" `Text.isInfixOf`) (jMeaning (judge (NoCaa []))))
+            assertEqual "named" (Just True) (jOk (judge (at (caaRecs ["0 issue \"letsencrypt.org\""]) [] [])))
+            let wildNo = judge (at (caaRecs ["0 issue \"letsencrypt.org\"", "0 issuewild \"other.example\""]) [] [])
+            assertEqual "the wildcard left out" (Just False) (jOk wildNo)
+            assertEqual "the fix is the issuewild record only" (Just "The CAA records at example.test leave out letsencrypt.org, so it will refuse to issue. Add `example.test. CAA 0 issuewild \"letsencrypt.org\"` to that zone.") (jMeaning wildNo)
+            assertEqual "critical unknown tag" (Just False) (jOk (judge (at (caaRecs ["0 issue \"letsencrypt.org\"", "128 tbs \"x\""]) [] [])))
+            assertEqual "critical known tag" (Just True) (jOk (judge (at (caaRecs ["128 issue \"letsencrypt.org\""]) [] [])))
+            assertEqual "unread data" Nothing (jOk (judge (at (caaRecs ["0 issue \"letsencrypt.org\""]) ["\\# 3 000000"] [])))
+            assertEqual "a failed lookup is a refusal" (Just False) (jOk (judge (WalkFailed "tun.example.test" "SERVFAIL" [])))
+            assertEqual "no answer is not" Nothing (jOk (judge (WalkSilent "tun.example.test" "no answer" [])))
+            let withParams = judge (at (caaRecs ["0 issue \"letsencrypt.org; accounturi=https://acme.example/acct/1\""]) [] [("tun.example.test", "NOERROR, no CAA record")])
+            assertEqual
+                "evidence: the names climbed, the set, and the parameters"
+                [ "tun.example.test: NOERROR, no CAA record"
+                , "the relevant CAA set is at example.test: 0 issue \"letsencrypt.org; accounturi=https://acme.example/acct/1\""
+                , "for tun.example.test: named by issue, only for requests matching accounturi=https://acme.example/acct/1"
+                , "for *.tun.example.test: named by issue, only for requests matching accounturi=https://acme.example/acct/1"
+                ]
+                (jEvidence withParams)
+        , testCase "a directive from before --caa reads, and each declared CA adds one probe" $ do
+            let old = "{\"domName\":\"example.com\",\"domNameServers\":[],\"domZone\":null,\"domRecords\":[],\"domResolver\":null}"
+            assertEqual "" (Right (DomainSpec "example.com" [] Nothing [] Nothing [])) (Aeson.eitherDecode old)
+            let d = DomainSpec "example.com" [] Nothing [] Nothing ["letsencrypt.org", "LetsEncrypt.org.", "pki.goog"]
+            assertEqual "round trip" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+            c <- newCollector
+            assertEqual "" 4 (length (dnsSetupProbes c (pure (Left "none")) d))
         ]

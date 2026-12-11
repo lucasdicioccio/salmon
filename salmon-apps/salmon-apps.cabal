@@ -38,6 +38,7 @@ library
                     PgVectorDemo
                     DocsSync
                     Report
+                    Report.Caa
                     Report.Dns
                     Report.Hairpin
                     Report.Inbound

@@ -1,0 +1,19 @@
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 6532
+;; flags: qr rd ra; QUERY: 1, ANSWER: 12, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1232
+;; ANSWER SECTION:
+letsencrypt.org.	300	IN	CAA	0 issue "amazon.com"
+letsencrypt.org.	300	IN	CAA	0 issue "letsencrypt.org"
+letsencrypt.org.	300	IN	CAA	0 issue "pki.goog"
+letsencrypt.org.	300	IN	CAA	0 issue "sectigo.com"
+letsencrypt.org.	300	IN	CAA	0 issue "ssl.com"
+letsencrypt.org.	300	IN	CAA	0 issue "www.digicert.com"
+letsencrypt.org.	300	IN	CAA	0 issuewild "amazon.com"
+letsencrypt.org.	300	IN	CAA	0 issuewild "letsencrypt.org"
+letsencrypt.org.	300	IN	CAA	0 issuewild "pki.goog"
+letsencrypt.org.	300	IN	CAA	0 issuewild "sectigo.com"
+letsencrypt.org.	300	IN	CAA	0 issuewild "ssl.com"
+letsencrypt.org.	300	IN	CAA	0 issuewild "www.digicert.com"

@@ -69,7 +69,7 @@ WireGuard session itself.
 | Reading a value produced during the pass | yes | `Nodes/Deferred.hs` (`deferred`) | none |
 | One JSON file → turnup binary | yes, as a pattern | `salmon-apps/src/Cloudrun.hs`: unknown key refused, `turnupProblems` collects refusals, kept nodes on `down` | none (copy the pattern) |
 | Containers as systemd services | yes | `Nodes/Podman/Quadlet.hs` (`quadletContainer`, keyed watch of files, binds) | no pod / shared-netns helper for a sidecar (section 7.4) |
-| DNS preflight | partly | `salmon-report --domain D --ns S` (delegation probe) | no CAA probe |
+| DNS preflight | yes | `salmon-report --domain D --ns S --caa ISSUER` (delegation probe, and the CAA probe of F11: may ISSUER issue for D and `*.D`) | DNSSEC not checked; `accounturi=` reported, not judged |
 | Waiting for a URL to answer | yes | `Nodes/Readiness.hs` | none |
 
 New: the edge recipe, the turnup binary, the join kit binary, a peer-set prune node, nginx TLS

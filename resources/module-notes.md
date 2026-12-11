@@ -76,6 +76,23 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   a resolver (the system's unless `--resolver`), telling "wrong record" from "not propagated". The expected set is
   `--ns`, else `CloudDns.readNameServers` on `--zone` (a `gcloud ... describe`, read once per report), else every
   verdict is `unknown` with the handed-out set as evidence. All of it is `dig`; that gcloud read has not been run.
+  CAA probe (`--domain D --caa ISSUER`, repeatable, the self-hosted tunnel's preflight, F11 of
+  `specs/self-hosted-tunnel.md`; pure half in `Report/Caa.hs`): one finding per declared CA, "may ISSUER issue for D and
+  `*.D`?". It is the RFC 8659 walk a CA does, asked of the resolver (`--resolver`, else the system's), one `dig CAA`
+  per name from D (a `*.` stripped) up to its TLD: an empty NOERROR or NXDOMAIN climbs, the first CAA set found is the
+  relevant one. For D only `issue` counts; for `*.D` `issuewild` when the set has any, else `issue`; no record of the
+  tag that counts is "any CA may". No CAA anywhere is `yes` with the recommendation as meaning; a set that leaves the CA
+  out is `no` with the exact record(s) to add; a critical flag on an unknown tag is `no`; SERVFAIL on a name is `no`
+  (Let's Encrypt refuses on a failed lookup); a timeout, a resolver answering REFUSED, or record data that does not
+  read as CAA (`\#` generic encoding) is `unknown`. `accounturi=`/`validationmethods=` are printed, not judged (the
+  report does not know the account); DNSSEC is not checked; each declared CA walks separately (no `once`).
+  `DomainSpec`'s `FromJSON` is now hand-written so a directive from before `domCaa` still reads; without `--caa` the
+  report has the same probes as before. **Run:** Layer 0 (parser, walk over hand-written answers in `Identity`,
+  permissions, verdicts, old-directive decoding) and one fixture captured by hand
+  (`salmon-apps/test/fixtures/dig-caa-letsencrypt-org.txt`: dig 9.20.24, `CAA letsencrypt.org @1.1.1.1`, 2026-12-11),
+  and the binary end to end (`config ... --caa letsencrypt.org`, `run report`) with a stand-in `dig` on `PATH`.
+  **Not run:** the probe against any real resolver end to end, a SERVFAIL from a real zone, a CNAME'd name, a
+  microdns-served zone, and a CA actually refusing.
   Inbound probes (`--inbound HOST:PORT[@LISTEN]`... `--vantage-ssh [USER@]HOST`... `[--vantage-ssh-config FILE]`, pure
   half and the listener in `Report/Inbound.hs`): each declared second machine is asked, over the operator's own `ssh`,
   to open a TCP connection to each declared external address and port; one finding per (target, vantage). The vantage
