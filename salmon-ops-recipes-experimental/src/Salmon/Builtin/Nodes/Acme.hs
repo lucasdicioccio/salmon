@@ -1,6 +1,8 @@
 module Salmon.Builtin.Nodes.Acme where
 
 import Control.Monad (void)
+import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.FilePath (takeDirectory, (</>))
@@ -8,13 +10,15 @@ import System.FilePath (takeDirectory, (</>))
 import Acme.NotAJoke.Api.Account (createAccount, fetchAccount, postCreateAccount)
 import Acme.NotAJoke.Api.CSR (CSR (..))
 import Acme.NotAJoke.Api.Directory (Directory (..), directory, fetchDirectory)
-import Acme.NotAJoke.Api.Endpoint (AcmeError, BaseUrl)
+import Acme.NotAJoke.Api.Endpoint (AcmeError, BaseUrl, problemDetail, problemType, readProblem)
+import Acme.NotAJoke.Api.Order (OrderInspected (..))
 import Acme.NotAJoke.Api.Nonce (getNonce)
 import Acme.NotAJoke.Api.Order (OrderIdentifier (..), OrderType (..), createOrder)
 import Acme.NotAJoke.CertManagement (loadDER)
-import Acme.NotAJoke.Dancer (AcmeDancer (..), DanceStep, ghciDance, runAcmeDance_dns01)
+import Acme.NotAJoke.Dancer (AcmeDancer (..), DanceStep (..), ghciDance, runAcmeDance_dns01)
 import Acme.NotAJoke.KeyManagement (loadJWKFile)
 import Data.Maybe
+import qualified Network.HTTP.Client as HTTP
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Certificates as Cert
 import Salmon.Builtin.Nodes.Continuation (Continue, withContinuation)
@@ -90,6 +94,7 @@ acmeChallenge_dns01 t chall =
         csr <- CSR <$> loadDER (Cert.derPath chall.challengerRequest)
         let domain = Cert.getDomain chall.challengerRequest.certDomain
         let order = createOrder (Nothing, Nothing) [OrderIdentifier DNSOrder domain]
+        ending <- newIORef Nothing
         runAcmeDance_dns01 $
             AcmeDancer
                 acc.accountBaseUrl
@@ -97,4 +102,37 @@ acmeChallenge_dns01 t chall =
                 (fetchAccount contacts)
                 csr
                 order
-                (stepdance chall.challengerPEMPath)
+                (\step -> do
+                    maybe (pure ()) (writeIORef ending . Just) (danceEnding step)
+                    stepdance chall.challengerPEMPath step)
+        ended <- readIORef ending
+        case ended of
+            Just (Right ()) -> pure ()
+            Just (Left why) -> ioError $ userError $ "acme order for " <> Text.unpack domain <> " failed: " <> why
+            Nothing -> ioError $ userError $ "acme order for " <> Text.unpack domain <> " ended without a certificate"
+
+{- | How a dance ended, when this step ends it: 'Right' once the certificate is
+downloaded, 'Left' with the reason when the order failed.
+
+The dance itself returns @()@ whatever happened (an invalid order, a rejected
+request), and the step handlers of 'acmeChallenge_dns01' (e.g.
+"SreBox.CertSigning"'s) do not throw: without this, an order that failed (a
+challenge whose TXT record was wrong) left 'up' successful and no
+certificate on disk (found while writing the F2 test, specs/self-hosted-tunnel.md 4.4.1).
+The reason is the server's problem document or the order's body: neither
+carries key material (the account key only signs requests; the proofs are
+public DNS values).
+-}
+danceEnding :: DanceStep -> Maybe (Either String ())
+danceEnding step =
+    case step of
+        Done _ _ -> Just (Right ())
+        InvalidOrder (OrderInspected rsp) -> Just (Left $ "invalid order: " <> LBS8.unpack (HTTP.responseBody rsp))
+        OtherError txt -> Just (Left $ Text.unpack txt)
+        AcmeFailure err -> Just (Left $ describe err)
+        _ -> Nothing
+  where
+    describe err =
+        case readProblem err of
+            Just problem -> Text.unpack $ Text.unwords $ catMaybes [problemType problem, problemDetail problem]
+            Nothing -> show err

@@ -24,6 +24,7 @@ import System.FilePath ((</>))
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
+import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Continuation as Continuation
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -57,8 +58,37 @@ data AcmeConfig
     , acme_cfg_dns :: MicroDNSConfig
     }
 
+{- | Signs one certificate for one name with an ACME DNS-01 order, posting
+the proof as a TXT record at @txtrecord@ (a leaf under microdns's apex, e.g.
+@_acme-challenge@ for @*.<apex>@ or @_acme-challenge.blog@ for
+@blog.<apex>@) through 'microdns_cfg_postTxt'.
+
+One identifier per order: a wildcard alone is issued (against pebble, with
+'CommonNameAndSAN', see "Test.AcmeMicrodnsSpec"); a wildcard together with its
+apex needs two TXT values on one name, which microdns's API does not keep, so
+a caller wanting several names makes one 'acmeSign' per name.
+
+The CSR names the domain in its CN only ('CommonNameOnly', unchanged): see
+'acmeSignWith' for a CA that wants a @subjectAltName@.
+-}
 acmeSign :: Reporter Report -> AcmeConfig -> Track' MicroDNSConfig -> (Certs.Domain, Text) -> Op
-acmeSign r cfg mkDNS (domain, txtrecord) =
+acmeSign r = acmeSignWith r Debian.openssl CommonNameOnly
+
+-- | Where the CSR of 'acmeSignWith' names the domain.
+data CsrNames
+    = -- | the CN only, what 'acmeSign' has always rendered; pebble rejects it
+      -- at finalize (not re-checked against Let's Encrypt here)
+      CommonNameOnly
+    | -- | the CN and a @subjectAltName@ ('Certs.signingRequestWithSAN')
+      CommonNameAndSAN
+    deriving (Show, Eq)
+
+{- | 'acmeSign' with the provider of the @openssl@ binary given (e.g.
+'ignoreTrack' where openssl is known to be installed, as in tests; 'acmeSign'
+installs it as a Debian package) and where the CSR names the domain.
+-}
+acmeSignWith :: Reporter Report -> Track' (Binary "openssl") -> CsrNames -> AcmeConfig -> Track' MicroDNSConfig -> (Certs.Domain, Text) -> Op
+acmeSignWith r opensslBin csrNames cfg mkDNS (domain, txtrecord) =
     op "acme-sign" (deps [Acme.acmeChallenge_dns01 chall challenger]) $ \actions ->
         actions
             { ref = mkRef "acme-sign" (Certs.getDomain domain)
@@ -69,7 +99,10 @@ acmeSign r cfg mkDNS (domain, txtrecord) =
 
     adapt c = (Acme.challengerRequest c, (Acme.challengerAccount c, cfg.acme_cfg_dns))
     f1 :: Track' Certs.SigningRequest
-    f1 = Track $ Certs.signingRequest (contramap PrepareCSR r) Debian.openssl
+    f1 = Track $ csrNode (contramap PrepareCSR r) opensslBin
+    csrNode = case csrNames of
+        CommonNameOnly -> Certs.signingRequest
+        CommonNameAndSAN -> Certs.signingRequestWithSAN
     f2 :: Track' Acme.Account
     f2 = Track $ Acme.acmeAccount
 
@@ -89,4 +122,7 @@ acmeSign r cfg mkDNS (domain, txtrecord) =
                     cfg.acme_cfg_dns.microdns_cfg_postTxt txtrecord (showProof sha)
                     threadDelay 1000000
                     pure ()
+                -- the dance does not sleep between polls of the order: without
+                -- this, it polled the CA in a tight loop until the order settled
+                WaitingForValidation _ -> threadDelay 1000000
                 _ -> pure ()

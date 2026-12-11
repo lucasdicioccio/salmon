@@ -27,7 +27,8 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   and `Salmon.Builtin.Nodes.PgTurret` (no heavy dependency: it is here because the extension it
   configures is a 0.0.0, and nothing enables it) and `SreBox.NetbirdControlPlane` (no heavy
   dependency either: it is here by the owner's decision, and nothing has run it). The package has
-  a test suite, Layer 0 only, which runs its tests one at a time (see "`SreBox.NetbirdControlPlane`").
+  a test suite, Layer 0 plus one Layer 2 group (ACME against pebble, see "ACME over microdns, tested
+  against pebble"), which runs its tests one at a time (see "`SreBox.NetbirdControlPlane`").
   Split out of `salmon-ops-recipes` so that package's build stays fast; **not** part of the
   default `cabal.project` package set — it's only built via `cabal.perso.project` (see below).
 - `salmon-apps` — blessed, project-useful binaries built from the above (e.g. `salmon-migrator`,
@@ -4723,3 +4724,56 @@ under `/opt/rundir/ks/services/` but the plain `systemdService` never restarted 
 so dicioccio.fr kept serving the old Let's Encrypt cert. Its unit now watches every stanza's cert and key plus the
 fallback (or last-resort) pair, keyed. A renewal restarts the one process serving every site (a short outage for all of
 them). Run: deployed to the box (2026-11-12); dicioccio.fr then served the renewed cert.
+
+## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
+
+`Test.AcmeMicrodnsSpec` (experimental package's test suite, Layer 2) orders certificates through
+`SreBox.CertSigning.acmeSignWith` (with `Salmon.Builtin.Nodes.Acme`'s `acmeAccount` and
+`acmeChallenge_dns01`, run by `upTree`) from a local pebble in a disposable rootless podman
+container, whose DNS-01 lookups go to a local microdns process; the proofs go to microdns's
+`/register/txt` API with `MicroDNS.hmacHeader`. Results, and the full record, are in
+specs/self-hosted-tunnel.md, 4.4.1: a wildcard alone is issued (with a SAN CSR), a wildcard plus
+its apex is not (microdns's API keeps one TXT per name: the first-posted authorization is
+invalid), and one order per route name is issued.
+
+Changes it brought:
+
+- `Acme.acmeChallenge_dns01`'s `up` **throws when the order fails** (`danceEnding`: an
+  `InvalidOrder`, `OtherError` or `AcmeFailure` step, or a dance that ends without `Done`), with
+  the server's problem or the order's body as the reason (no key material: the account key only
+  signs). Before, the dance returned `()` and the handler did not throw, so a failed order was a
+  successful `up` with no certificate (its `check` would then ask again on the next pass).
+- `CertSigning`'s step handler sleeps 1 s on `WaitingForValidation` (it polled the order in a
+  tight loop).
+- `CertSigning.acmeSignWith r opensslBin csrNames`: the openssl provider (`ignoreTrack` in the
+  test, instead of `Debian.openssl`'s apt node) and `CsrNames`. `CommonNameOnly` is what
+  `acmeSign` renders, unchanged; `CommonNameAndSAN` uses `Certificates.signingRequestWithSAN`
+  (new `GenCSRWithSAN`: the same `openssl req` plus `-addext subjectAltName=DNS:<domain>`).
+  pebble refuses a CN-only CSR at finalize ("Order includes different number of DNSnames
+  identifiers than CSR specifies"); whether Let's Encrypt still accepts one was not checked.
+  `signingRequest` keeps its argv.
+
+How to run it (it skips loudly, as passing, without podman, openssl, the image or microdns; it
+never pulls):
+
+```sh
+podman pull ghcr.io/letsencrypt/pebble:2.9.0
+git clone https://github.com/lucasdicioccio/microdns && (cd microdns && git checkout 97d6c41 && cabal build exe:microdns)
+SALMON_TEST_MICRODNS="$(cd microdns && cabal list-bin microdns)" \
+  cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p ACME'
+```
+
+`SALMON_TEST_PEBBLE_IMAGE` overrides the image. Pebble 2.10.3 does not work with
+`acme-not-a-joke-0.2` (its token-less `dns-persist-01` challenge makes every authorization
+unreadable), and pebble's directory needs the test's shim (the library wants `<base>directory`
+and `meta.website`/`caaIdentities`/`termsOfService`); both are the library's, not fixed here.
+Pebble runs with `--network host` (to reach microdns on loopback) and binds loopback only; the
+shim and microdns bind loopback; ports are picked from the pid and the clock.
+
+What ran (2026-12-11, the author's workstation): the five cases above, all passing, plus the
+whole experimental suite (102 tests) and the skip path (a missing image). The local
+`cabal.perso.project` (untracked) needed `constraints: kitchen-sink ==0.2.0.0`: with Hackage's
+kitchen-sink-0.3.0.0, `SreBox.KitchenSinkMultiSites` does not compile (`SiteStanza` takes a new
+`Maybe ForwardAuthConfig`), on master too. Not run: Let's Encrypt (staging or production), the
+edge's own `postTxt`, microdns's `tls` subcommand, a renewal, CAA checking (pebble does not), any
+of it on a real edge.
