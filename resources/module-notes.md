@@ -209,7 +209,11 @@ into one `HostSpec` per host, which `hostOp` turns into nodes and `hostDocument`
 directive, label = host). Refusals are collected, not first-found (`validate`). It ships no secret: each host generates
 its own private key and public keys travel in the seed. Policies are an input chain on the mesh interface only
 (established, one accept per policy, final drop); an exit router's endpoint must be an IPv4 literal. Not done: the UPnP
-node, a `salmon-apps` binary, a Layer 2/3 test. See `specs/wireguard-mesh.md`.
+node, a `salmon-apps` binary, a Layer 2/3 test. See `specs/wireguard-mesh.md` (written after the fact, F13 of the
+tunnel spec; its section 6 is the run/not-run table). **Known defect, not fixed:** `Routes.route`'s `Ref` is
+`(device, via)` without the destination, so two of a host's `host_routes` collide in the fold; checked in `cabal repl`
+on a host reaching an exit router, `0.0.0.0/1` is dropped (reported `Conflicting`) and only `128.0.0.0/1` is kept.
+`WireGuardVpn`'s full-tunnel client has the same pair (by reading). The fix changes every `ip-route` ref.
 
 `WireGuard.peersExactly` (`Nodes/WireGuard.hs`, F3 of `specs/self-hosted-tunnel.md`) takes over the whole peer set of a
 **dedicated** interface: every peer in `wg show IF dump` whose public key is not declared is removed with `wg set IF

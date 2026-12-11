@@ -59,7 +59,7 @@ WireGuard session itself.
 | Need | Exists | Where | Gap |
 |---|---|---|---|
 | WireGuard interface, peers, keys | yes | `Nodes/WireGuard.hs`: `iface` (idempotent, `check`ed), `peerWith` (`PeerKeyValue`/`PeerKeyFile`, `check` from `wg show dump`, `down` removes the peer), `privateKey`/`publicKey` (generated once, kept) | the interface does not survive a reboot (documented in `iface`); no "remove peers that are not declared" node |
-| Hub/spoke topology, policies, nft input chain | yes | `SreBox.WireGuardMesh`: `MeshSeed` → pure `genHost` → `hostOp`; peers without an endpoint dial out with keepalive; declared addresses, `validate` collects refusals; `hostDocument` for pull mode | `specs/wireguard-mesh.md` is referenced by the module and by CLAUDE.md but **is not in the tree**; no binary; no Layer 2/3 test |
+| Hub/spoke topology, policies, nft input chain | yes | `SreBox.WireGuardMesh`: `MeshSeed` → pure `genHost` → `hostOp`; peers without an endpoint dial out with keepalive; declared addresses, `validate` collects refusals; `hostDocument` for pull mode | described in `specs/wireguard-mesh.md` (F13); no binary; no Layer 2/3 test; two routes over the interface collide in the fold, so an exit node loses one of its split routes (`specs/wireguard-mesh.md` 6.1) |
 | Roaming / NAT-bound peers through a control plane | yes, Layer 0 | `Nodes/Netbird.hs` (enrolment with a setup-key *file*, redaction of the key from error text), `SreBox.NetbirdControlPlane` (experimental) | an alternative, not the design here (section 9, Q6) |
 | microdns server | yes | `SreBox.MicroDNS`: builds microdns from git (`CabalBuilding.microDNS`), uploads binary, self-signed cert, HMAC secret, zone file; systemd unit `systemdServiceWatchingKeyed` (restart on cert/key/secret change, keyed) | checked locally (4.3.1): **no wildcard**, CAA served from the zone file and a clean empty answer elsewhere, two TXT values on one name only from the zone file (the API keeps one), **no loopback-only option** for the API, UDP only, no SOA/NS records |
 | ACME DNS-01 against microdns | yes, experimental package | `Nodes/Acme.hs` (`acmeAccount`, `acmeChallenge_dns01`, `check = checkCertNotExpiringSoon`), `SreBox.CertSigning.acmeSign` (posts the TXT through `microdns_cfg_postTxt`) | stays in `salmon-ops-recipes-experimental` (owner's decision, section 9); with salmon, `acme-not-a-joke` works only over microdns (DNS-01); orders **one** identifier; a wildcard certificate is **untested**; the concrete `postTxt` is in the author's personal apps, not tracked |
@@ -112,7 +112,7 @@ Everything below runs **on the edge**, as one directive.
   peer set, so the interface must be dedicated to the tunnel: the turnup refuses a name it does
   not own (identity, section 8). `wg syncconf` is the obvious set verb but whether a peers-only
   file leaves the interface's private key alone was not checked; the prune node avoids the
-  question.
+  question. Built in F3; what it does is in `specs/wireguard-mesh.md` (section 4).
 - **Reboot.** `WG.iface` does not survive a reboot. Two options (Q5): run the edge's directive
   under `run serve` from a systemd unit (the tending loop re-creates the interface from `check`,
   and also renews the certificate, section 4.4), or a new `systemd-networkd` netdev node. The
@@ -325,8 +325,8 @@ no router. `genHost` gives each host's `HostSpec`; `hostOp` applies it. Delivery
 operator's choice: over ssh like the edge (the file then needs ssh details per host), or
 `hostDocument` for pull mode (the host already runs `serve --follow`). Each host generates its own
 private key, as `WireGuardMesh` already does, and its public key goes in the file. Nothing new
-here beyond the turnup's translation, and the missing `specs/wireguard-mesh.md` should be written
-or its references removed.
+here beyond the turnup's translation. What the mesh renders on a host, and what `down` and a
+dropped peer do under each driver, is in `specs/wireguard-mesh.md` (section 2).
 
 ### 6.1 Keepalive for a service host behind a NAT
 
