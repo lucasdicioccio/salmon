@@ -29,7 +29,10 @@ whether those servers agree, and whether declared names resolve to what the
 zone says. The expected servers come from @--ns@ or, read with @gcloud@, from
 a Cloud DNS zone (@--zone PROJECT\/ZONE@). These probes send DNS queries to
 the parent zone's servers, the expected servers and a resolver: that is their
-subject, not a third-party service.
+subject, not a third-party service. With @--caa ISSUER@ (see "Report.Caa")
+they also ask, through the resolver, whether the CAA records a CA would find
+let that CA issue for the domain and its wildcard: the self-hosted tunnel's
+preflight before the edge orders @*.DOMAIN@.
 
 Port probes (@--nmap HOST:PORTS@, see "Report.Nmap") run @nmap@ against the
 hosts and ports the operator declares and file one finding per port: open,
@@ -147,6 +150,7 @@ import Text.Read (readMaybe)
 
 import Salmon.Actions.UpDown (CheckResult (Failure, Success), expandDag)
 import qualified Salmon.Actions.UpDown as UpDown
+import Report.Caa
 import Report.Dns
 import Report.Hairpin
 import Report.Inbound
@@ -224,11 +228,25 @@ data DomainSpec = DomainSpec
     -- ^ @[TYPE:]NAME[=VALUE,...]@, see 'parseRecordQuery'
     , domResolver :: Maybe Text
     -- ^ the resolver asked for what the world sees; the system's when absent
+    , domCaa :: [Text]
+    -- ^ certificate authorities (their CAA issuer domain, as @letsencrypt.org@) that should be able to issue for the domain and its wildcard, see "Report.Caa"
     }
     deriving (Eq, Show, Generic)
 
 instance ToJSON DomainSpec
-instance FromJSON DomainSpec
+
+{- | Field for field what the generic instance reads, except that a directive
+written before 'domCaa' existed still reads (as no CAA probe).
+-}
+instance FromJSON DomainSpec where
+    parseJSON = withObject "DomainSpec" $ \o ->
+        DomainSpec
+            <$> o .: "domName"
+            <*> o .: "domNameServers"
+            <*> o .:? "domZone"
+            <*> o .: "domRecords"
+            <*> o .:? "domResolver"
+            <*> o .:? "domCaa" .!= []
 
 data Verdict = Yes | No | Unknown
     deriving (Eq, Show, Generic)
@@ -758,13 +776,14 @@ dig flags ty name server = do
     r <- run "dig" (["+time=2", "+tries=1", "+noall", "+comments", "+answer"] <> flags <> [Text.unpack ty, Text.unpack name] <> maybe [] (\s -> ["@" <> Text.unpack s]) server)
     pure (parseDig . snd <$> r)
 
--- | The two DNS setup probes for one domain, plus one per declared record.
+-- | The two DNS setup probes for one domain, plus one per declared record and one per declared CA.
 dnsSetupProbes :: Collector -> IO (Either Text [Text]) -> DomainSpec -> [Op]
 dnsSetupProbes c expected d =
     [ probeOp c delegationQ (delegationProbe delegationQ expected domain)
     , probeOp c zoneQ (zoneProbe zoneQ expected domain)
     ]
         <> [probeOp c (recordQ r) (recordProbe (recordQ r) expected (domResolver d) r) | r <- domRecords d]
+        <> [probeOp c (caaQuestion domain i) (caaProbe (caaQuestion domain i) (domResolver d) domain i) | i <- nub (normalizeName <$> domCaa d)]
   where
     domain = normalizeName (domName d)
     delegationQ = "Is " <> domain <> " delegated to the expected name servers?"
@@ -841,6 +860,18 @@ recordProbe q expected resolver raw = case parseRecordQuery raw of
         pure (mk (verdictOf j) (jEvidence j <> who) (jMeaning j))
   where
     mk v ev m = Finding q v ev ("dig, asked of the zone's servers and of " <> maybe "the system resolver" ("the resolver " <>) resolver) m []
+
+{- | Whether a CA may issue for the domain and its wildcard: the CAA walk
+('walkCaa'), asked of the resolver as a CA's own resolver would be, one
+@dig CAA@ per name climbed. Only queries; nothing is written anywhere.
+-}
+caaProbe :: Text -> Maybe Text -> Text -> Text -> IO Finding
+caaProbe q resolver domain issuer = do
+    relevant <- walkCaa (\n -> caaStep <$> dig [] "CAA" n resolver) (caaNames domain)
+    let j = judgeCaa domain issuer relevant
+    pure (Finding q (verdictOf j) (jEvidence j) method (jMeaning j) [])
+  where
+    method = "dig CAA, from " <> domain <> " up to its TLD, asked of " <> maybe "the system resolver" ("the resolver " <>) resolver
 
 verdictOf :: Judgement -> Verdict
 verdictOf j = case jOk j of
@@ -1079,5 +1110,6 @@ main = do
             <*> O.optional (O.strOption (O.long "zone" <> O.metavar "PROJECT/ZONE" <> O.help "a Cloud DNS zone to read the expected name servers from with gcloud, when no --ns is given"))
             <*> many' (O.strOption (O.long "record" <> O.metavar "[TYPE:]NAME[=VALUE,...]" <> O.help "a name of the domain to compare between the zone's servers and a resolver; TYPE defaults to A (repeatable)"))
             <*> O.optional (O.strOption (O.long "resolver" <> O.metavar "ADDR" <> O.help "the resolver to ask what the world sees; the system's when absent"))
+            <*> many' (O.strOption (O.long "caa" <> O.metavar "ISSUER" <> O.help "a certificate authority, by its CAA issuer domain (as letsencrypt.org), that should be able to issue for DOMAIN and *.DOMAIN: the CAA records from DOMAIN up to its TLD are read through the resolver (repeatable)"))
     many' = O.many
 
