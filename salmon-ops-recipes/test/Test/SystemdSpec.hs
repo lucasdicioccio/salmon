@@ -17,7 +17,7 @@ transition. Both were what made this node worth giving a check at all.
 of the unit file in a temporary directory (no systemd), graph shape, and
 QuickCheck properties that the file node renders what it rendered before.
 -}
-module Test.SystemdSpec (tests, userTests) where
+module Test.SystemdSpec (tests, userTests, authoredServiceNotes) where
 
 import Control.Exception (bracket, try)
 import Control.Monad (forM_, void, when)
@@ -77,6 +77,7 @@ tests =
         , testGroup "restarting a unit a package owns when a file it reads changed" restartWatchingTests
         , testGroup "systemdServiceWatchingFresh: no lag, and no sibling's reload hides a change" freshTests
         , testGroup "disablingOnDown: run down removes the enable link" disablingTests
+        , testGroup "the default down of every authored service (feature 1760ba6f)" defaultDownTests
         ]
 
 {- | The unit file stands on a 'Systemd.unitDirectory', not on
@@ -628,7 +629,7 @@ userTests =
         AllFinish
         [ testCaseSteps "two services changed in one pass both restart in it, an unchanged pass restarts neither" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> samePass step unitDir tmp names
-        , testCaseSteps "disablingOnDown: run down stops, disables and leaves no link; a second run down is clean; an old dangling link is removed" $ \step ->
+        , testCaseSteps "the default down (disablingOnDown's): run down stops, disables and leaves no link; a second run down is clean; the opt-out's dangling link is removed" $ \step ->
             withUserUnits $ \unitDir -> withFreshServices unitDir $ \names -> mapM_ (disablingPass step unitDir) (take 1 names)
         ]
 
@@ -636,8 +637,10 @@ disablingPass :: (String -> IO ()) -> FilePath -> Text -> IO ()
 disablingPass step unitDir name = do
     let cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
         sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/"
-        plain = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
-        disabling = Systemd.disablingOnDown cfg plain
+        -- the default since feature 1760ba6f: no amendment
+        disabling = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
+        -- the opt-out: the plain systemctl stop of before
+        plain = Systemd.stoppingOnDown silent cfg disabling
         link = unitDir </> "default.target.wants" </> Text.unpack name
         linkThere = isRightLink <$> try (getSymbolicLinkTarget link)
         isRightLink :: Either IOError FilePath -> Bool
@@ -656,7 +659,7 @@ disablingPass step unitDir name = do
     assertBool "the unit still runs" . (/= "active") =<< showProperty name "ActiveState"
     step "a second down does nothing and succeeds"
     assertBool "second down failed" =<< runDown disabling
-    step "the plain down (before this) leaves the link dangling; the disabling down removes it"
+    step "the opt-out's plain down leaves the link dangling; the default down removes it"
     assertBool "up again failed" =<< runUp plain
     assertBool "plain down failed" =<< runDown plain
     assertBool "the plain down left no dangling link (the case this pins is gone)" =<< linkThere
@@ -715,21 +718,18 @@ disablingTests =
         assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service"), show (Systemd.RemoveWantsLink "/etc/systemd/system/multi-user.target.wants/a.service")] (shown (Just "/etc/systemd/system/a.service"))
         assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service")] (shown (Just "/usr/lib/systemd/system/a.service"))
         assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service")] (shown Nothing)
-    , testCase "only the service node changes: one more note; help, refs, edges and every other node as before" $ do
+    , testCase "on an authored service it is the default already: it changes nothing; over stoppingOnDown it puts back the default" $ do
         let cfg = service "/etc/systemd/system" "a.service"
             other = Systemd.systemdService silent ignoreTrack ignoreTrack (service "/etc/systemd/system" "b.service")
             plain = Systemd.systemdService silent ignoreTrack (Track (const other)) cfg
             folded g = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
             row :: Act Extension -> (Ref, Text, Text, [Text])
             row act = (act.extension.ref, act.shorthand, act.extension.help, act.extension.notes)
-            before = map row (folded plain)
-            after = map row (folded (Systemd.disablingOnDown cfg plain))
             target = mkRef "systemd-unit" ("a.service" :: Text)
-        assertEqual "" [r | r@(ref, _, _, _) <- before, ref /= target] [r | r@(ref, _, _, _) <- after, ref /= target]
-        assertEqual
-            ""
-            [(ref, sh, h, ns <> [Systemd.disablingNote cfg]) | (ref, sh, h, ns) <- before, ref == target]
-            [r | r@(ref, _, _, _) <- after, ref == target]
+            opted = Systemd.stoppingOnDown silent cfg plain
+        assertEqual "" (map row (folded plain)) (map row (folded (Systemd.disablingOnDown cfg plain)))
+        assertEqual "" (map row (folded plain)) (map row (folded (Systemd.disablingOnDown cfg opted)))
+        assertEqual "stoppingOnDown touches only its own unit's node" [r | r@(ref, _, _, _) <- map row (folded plain), ref /= target] [r | r@(ref, _, _, _) <- map row (folded opted), ref /= target]
         assertBool "the note names no more than the unit and the link" ("multi-user.target.wants/a.service" `Text.isInfixOf` Systemd.disablingNote cfg)
     , testCase "the link removal for real on a temporary directory: the dangling link to this unit goes, another stays" $ withTempDir $ \dir -> do
         let cfg = service dir "salmon-disabling-test-nonexistent.service"
@@ -745,6 +745,92 @@ disablingTests =
     ]
   where
     pathExists p = either (const False) (const True) <$> (try (getSymbolicLinkTarget p) :: IO (Either IOError FilePath))
+
+{- | Every authored service (the four entry points, either scope) has
+'Systemd.disablingOnDown''s @down@ without asking (projectz feature
+1760ba6f, the owner's option A), and the representative changes by exactly
+one note on the service node: its @ref@ and @help@, and its unit file node
+(@ref@, @help@, @notes@, the bytes it writes), are what they were. Pinned
+both ways: against literals for one config, and against
+'Systemd.stoppingOnDown', the opt-out, which renders what the node rendered
+before.
+-}
+defaultDownTests :: [TestTree]
+defaultDownTests =
+    [ testProperty "every entry point, either scope: the service node is as before but for one note, and the opt-out takes it off" $
+        forAll genCase $ \(builder, scope, d, name, watched) ->
+            let cfg = (service d name){Systemd.config_scope = scope}
+                g = build builder watched cfg
+                opted = Systemd.stoppingOnDown silent cfg g
+                target = mkRef "systemd-unit" name
+                rows o = [(act.extension.ref, act.shorthand, act.extension.help, act.extension.notes) | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))]
+                svc o = [(sh, h, ns) | (r, sh, h, ns) <- rows o, r == target]
+             in counterexample (show (builder, scope, d, name, watched)) $
+                    svc g === [("systemd-service", "installs a systemd-unit and up it", [Systemd.disablingNote cfg])]
+                        .&&. svc opted === [("systemd-service", "installs a systemd-unit and up it", [])]
+                        .&&. [r | r@(ref, _, _, _) <- rows g, ref /= target] === [r | r@(ref, _, _, _) <- rows opted, ref /= target]
+    , testCase "pinned: the unit file and the service's ref and help for one config, and its one new note" $ do
+        let cfg = service "/etc/systemd/system" "pinned.service"
+            dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Systemd.systemdService silent ignoreTrack ignoreTrack cfg))
+            nodes = Map.elems (Dag.dagNodes dag)
+            pick sh = [(act.extension.ref, act.extension.help, act.extension.notes) | act <- nodes, act.shorthand == sh]
+        assertEqual
+            "the unit file's bytes"
+            "[Unit]\nDescription=a service\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=nobody\nGroup=nogroup\nUMask=0022\nExecStart=/bin/true\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+            (Systemd.render_config cfg)
+        assertEqual
+            "the unit file node, as filecontents renders it"
+            [ (act.extension.ref, act.extension.help, act.extension.notes)
+            | Just act <- [opAct (FS.filecontents (FS.FileContents "/etc/systemd/system/pinned.service" (Systemd.render_config cfg)))]
+            ]
+            (pick "file-contents")
+        assertEqual
+            "the service node"
+            [
+                ( mkRef "systemd-unit" ("pinned.service" :: Text)
+                , "installs a systemd-unit and up it"
+                , ["run down disables pinned.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/pinned.service does not dangle"]
+                )
+            ]
+            (pick "systemd-service")
+    , testCase "the steps of the default down, either scope, with the file there and gone" $ do
+        let sys = service "/etc/systemd/system" "a.service"
+            usr = (service "/home/u/.config/systemd/user" "a.service"){Systemd.config_scope = Systemd.User, Systemd.config_install = Systemd.Install "default.target"}
+        assertEqual "" [Just ["systemctl", "disable", "--now", "a.service"]] (map Systemd.disableStepArgv (Systemd.disableSteps sys True Nothing))
+        assertEqual "" [Just ["systemctl", "--user", "disable", "--now", "a.service"]] (map Systemd.disableStepArgv (Systemd.disableSteps usr True Nothing))
+        assertEqual
+            ""
+            [show (Systemd.StopIfActive Systemd.User "a.service"), show (Systemd.RemoveWantsLink "/home/u/.config/systemd/user/default.target.wants/a.service")]
+            (map show (Systemd.disableSteps usr False (Just "/home/u/.config/systemd/user/a.service")))
+        assertEqual "" [show (Systemd.StopIfActive Systemd.User "a.service")] (map show (Systemd.disableSteps usr False (Just "/etc/systemd/user/a.service")))
+    , testCase "every authored service in a graph carries the note: two services, two notes, each on its own node" $ do
+        let a = service "/etc/systemd/system" "a.service"
+            b = (service "/home/u/.config/systemd/user" "b.service"){Systemd.config_scope = Systemd.User, Systemd.config_install = Systemd.Install "default.target"}
+            g = op "both" (deps [Systemd.systemdService silent ignoreTrack ignoreTrack a, Systemd.systemdServiceWatchingKeyed ["/etc/b.conf"] silent ignoreTrack ignoreTrack b]) id
+        assertEqual "" (sort [[Systemd.disablingNote a], [Systemd.disablingNote b]]) (sort (authoredServiceNotes g))
+        assertEqual "" "run down disables b.service (systemctl disable --now), so /home/u/.config/systemd/user/default.target.wants/b.service does not dangle" (Systemd.disablingNote b)
+    ]
+  where
+    build :: Int -> [FilePath] -> Systemd.Config -> Op
+    build 0 _ = Systemd.systemdService silent ignoreTrack ignoreTrack
+    build 1 w = Systemd.systemdServiceWatching w silent ignoreTrack ignoreTrack
+    build 2 w = Systemd.systemdServiceWatchingKeyed w silent ignoreTrack ignoreTrack
+    build _ w = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest w silent ignoreTrack ignoreTrack
+    genCase :: Gen (Int, Systemd.Scope, FilePath, Text, [FilePath])
+    genCase = do
+        builder <- elements [0, 1, 2, 3]
+        scope <- elements [Systemd.System, Systemd.User]
+        d <- ("/" <>) . intercalate "/" <$> listOf1 (listOf1 (elements "abcxyz-_."))
+        name <- (\x -> Text.pack x <> ".service") <$> listOf1 (elements "abcxyz0123-_@")
+        watched <- listOf (("/etc/" <>) <$> listOf1 (elements "abc.-"))
+        pure (builder, scope, d, name, watched)
+
+{- | The notes of every @systemd-service@ node of a graph (folded): for a
+recipe's spec to pin which of its nodes carry 'Systemd.disablingNote'.
+-}
+authoredServiceNotes :: Op -> [[Text]]
+authoredServiceNotes g =
+    [act.extension.notes | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g))), act.shorthand == "systemd-service"]
 
 showProperty :: Systemd.UnitTarget -> String -> IO Text
 showProperty target property = do

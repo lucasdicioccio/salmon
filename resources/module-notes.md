@@ -695,8 +695,10 @@ place, and `microdns/` is now kept and its certificate removed; packages are kep
 loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` was `Systemd`'s `stop`, which left the
 `multi-user.target.wants` link dangling once the unit file was removed; since feature `c4633739` it is
 `Systemd.disablingOnDown`'s (`systemctl disable --now`, and on a later `run down` the dangling link of an earlier one is
-removed; see the Systemd notes). Only the serve unit's node changed (one more note); the microdns and nginx units keep
-the plain `down`. **Run:** Layer 0 (`Test.TunnelEdgeSpec`, "installing: run down disables the serve unit …": the note on
+removed; see the Systemd notes). Only the serve unit's node changed (one more note); the microdns and nginx units kept
+the plain `down`. Since feature `1760ba6f` that `down` is every authored service's default, so the serve unit no longer
+applies `disablingOnDown` itself (its node renders the same: the note was already there), and the microdns and nginx
+units have it too (one note each). **Run:** Layer 0 (`Test.TunnelEdgeSpec`, "installing: run down disables the serve unit …": the note on
 that node only, its text, the argv); the `down` itself against a user manager only (Systemd notes). **Not run:** the
 edge's `run down` with it, `Test.TunnelLayer2Spec` was not rerun.
 **Run:** Layer 0, `Test.TunnelEdgeSpec` ("run down keeps", 4 cases, 7 since feature `4f965d58`): the kept note on exactly `keptRefs` in all three
@@ -722,8 +724,11 @@ left and reported (`TeardownLeft`, names and the marker only); a read that fails
 at the bottom of the edge (server, peers, prune, nginx stand on the interface; the chain, the web-port drop,
 microdns, ACME and nginx on the table), so the driver takes their dependants down first. For a second `run down`:
 the peers' `down` (`wg set IFACE peer K remove`) does nothing once the interface is gone, and microdns's and
-nginx's service nodes' `down` is `standDown` (stop only when `is-active` says it runs): the plain `systemctl
-stop` failed with `Unit ... not loaded` (exit 5). Also for it, in `salmon-ops`: `Filesystem.fileCopy`'s `down`
+nginx's service nodes' `down` was `standDown` (stop only when `is-active` says it runs): the plain `systemctl
+stop` failed with `Unit ... not loaded` (exit 5). Since feature `1760ba6f` `tunnelTeardown` no longer touches
+them: their default `down` is `Systemd.disablingOnDown`'s (`disable --now` while the unit file is there, then
+stop-if-active and the own link), and `standDown` (still the serve unit's stop before a `run up` applies a
+node, `standingDown`) is `Systemd.stopIfActive System`, the same code as that default's stop-if-active step. Also for it, in `salmon-ops`: `Filesystem.fileCopy`'s `down`
 is now `removeFileIfPresent` (it failed on an absent copy; `filecontents` and `dir` already tolerated that), a
 change to every caller's `down` from failing to succeeding on an absent target only.
 
@@ -1220,6 +1225,7 @@ keeps"):
   `down` and stays; it matches nothing once the interface is gone. Not decided.
 - The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`"). **Fixed** by
   feature `c4633739` (`Systemd.disablingOnDown`), Layer 0 for the edge, Layer 2 against a user manager; this test was not rerun.
+  Since feature `1760ba6f` it is every authored service's default `down` (see the Systemd notes).
 
 **The spoke as `SreBox.TunnelSidecar`'s quadlets under user systemd (feature `bae678ad`, 2026-12-12).** Where
 podman's user generator and a `systemd --user` manager are there (else said loudly, `F12 SIDECAR NOT AS A QUADLET`,
@@ -5576,9 +5582,8 @@ that node's `down` for `disableSteps` and adds one note (`disablingNote`: the un
 file there: `systemctl [--user] disable --now UNIT` (it runs before the unit file node's own `down`). With it gone (a
 second `run down`, or one from before this): `stop` only when `is-active` says it runs (a `stop` of a unit systemd does
 not know exits non-zero, so the plain `down` fails a second `run down`), and the link is removed when it is a symbolic
-link to exactly `UNIT_DIR/UNIT` (what `enable` writes); a link elsewhere is left. **Opt-in, not the default:** changing
-every caller's `down` is a decision for each, and the note changes the node's representative. Its one caller is
-`SreBox.TunnelEdge`'s serve unit. Not done: a `daemon-reload` after the unit file goes (systemd keeps the unit as
+link to exactly `UNIT_DIR/UNIT` (what `enable` writes); a link elsewhere is left. ~~Opt-in, not the default~~:
+**the default since feature `1760ba6f`** (below). Not done: a `daemon-reload` after the unit file goes (systemd keeps the unit as
 `not-found` until the next one; harmless, not tidied). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "disablingOnDown: …", 4
 cases: the argv in both scopes, the steps with and without the unit file and for each link target, the folded graph
 with one more note on exactly that node, and the link removal on a temporary directory leaving another link); Layer 2
@@ -5586,6 +5591,41 @@ with one more note on exactly that node, and the link removal on a temporary dir
 down` (link and unit file gone, not active after a `daemon-reload`), a second `run down` clean, then the plain graph's
 `up` and `down` leaving the link dangling and the disabling graph's `down` removing it. **Not run:** system scope (the
 tunnel edge's unit is a system unit; only its argv is checked).
+**That `down` is every authored service's default** (feature `1760ba6f`, 2026-12-12, the owner's option A on
+escalation `7a8f9986`). `authoredService` (so `systemdService`, `systemdServiceWatching`, `systemdServiceWatchingKeyed`,
+`systemdServiceWatchingFresh`, and every caller of them) builds the service node with `down = downDisablingUsing
+disable stop cfg` (the node's own `withBinary` `disable --now` and `stop`, so they are reported like its other calls;
+the `is-active` read is unreported) and `notes = [disablingNote cfg]`. `up`, the check, `ref`, `help` and the unit file
+node (bytes, `ref`, `help`, `notes`) are unchanged, so nothing restarts; the representative of each service node
+changes once, by that one note (owner-accepted). The nodes whose notes change: the `systemd-service` node of
+`PgBouncer.setup` (`pgbouncer.service`), `Haproxy.setup` (`haproxy.service`), `Patroni.patroniMember`
+(`patroni.service`), `Etcd.etcdMember`/`etcdJoinMember` (`etcd.service`), `Nginx.Edge.setup` (its `edge_unit`),
+`LlamaServer.llamaServerSystemd`, `Qemu.setup` (`salmon-vm-NAME.service`, user or system scope; its graceful shutdown
+still runs first), `SreBox.Postgrest`, `SreBox.MicroDNS` (`salmon-microdns.service`), and in the experimental package
+`KitchenSinkBlog`, `KitchenSinkEdge`, `KitchenSinkMultiSites` and the tunnel edge's microdns and nginx units. The
+tunnel edge's serve unit already had the note (no change). Not authored services, so untouched: quadlet services
+(generated, no enable link; `NetbirdControlPlane`, `TunnelSidecar`, ClickHouse are quadlets), `Systemd.Job`'s jobs
+(`stopIfKnown`) and timers (`disable` when the file is there; a timer whose file is gone still leaves its link, not
+changed here), `restartService`/`restartServiceWatching`/`maskedUnit` (units salmon does not write).
+**Opt-out:** `Systemd.stoppingOnDown reporter cfg` on the graph puts back the plain `systemctl [--user] stop` (through
+the reporter) and takes the note off, so the node renders what it did before. `disablingOnDown` stays: on an authored
+service it changes nothing (the note is added only when missing), and over `stoppingOnDown` it puts the default back.
+`Systemd.stopIfActive scope unit` (`isActive`, then `stop`, throwing `CommandFailed` when the stop fails) is the step
+the default uses once the file is gone, and what the tunnel edge's `standDown` now is (#296 had its own copy, system
+scope only). The builtin's card and `resources/builtins/systemd-service.md` say the new `down`. **Run:** Layer 0
+(`Test/SystemdSpec.hs`, "the default down of every authored service": a property over the four entry points, both
+scopes, random dirs/names/watched files, that the service node is `("systemd-service", "installs a systemd-unit and
+up it", [disablingNote cfg])` and `[]` notes under `stoppingOnDown`, every other node identical; a pin of one config's
+unit file bytes, its file node against `filecontents`, the service's ref/help/note as literals; the steps and argv in
+both scopes with the file there and gone; two services in one graph each with its own note); one case per recipe
+spec pinning the exact note of its one service node (`PgBouncerSpec`, `HaproxySpec`, `PatroniSpec`, `EtcdSpec`,
+`NginxEdgeSpec`, and `KitchenSinkEdgeSpec` and `TunnelEdgeSpec` in the experimental package, the latter for the serve,
+microdns and nginx units). Layer 2 (`SystemdSpec.userTests`, the case "the default down (disablingOnDown's)"): a
+uniquely named `systemctl --user` service with no amendment, `up`, `down` (link and file gone), a second `down`
+clean, then the opt-out's `up`/`down` leaving the link dangling and the default `down` removing it; cleaned up by
+exact name. **Not run:** system scope for real (argv only), any recipe's `down` against a real systemd (they share
+the code path the Layer 2 case runs), `LlamaServer`/`Qemu`/`Postgrest`/`MicroDNS`/`KitchenSinkBlog`/`MultiSites`
+graphs at Layer 0 (they go through the same `authoredService`; their notes were not pinned one by one).
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`

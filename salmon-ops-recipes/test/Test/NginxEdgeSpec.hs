@@ -31,12 +31,15 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import Test.Harness (runUp, withTempDir)
+import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.Nginx.Edge"
-        [ testCase "the main file" $
+        [ testCase "run down disables nginx.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+            assertEqual "" [["run down disables nginx.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/nginx.service does not dangle"]] (authoredServiceNotes (Edge.setup silent (Track (const (op "prereqs" nodeps id))) (Track (const (op "prereqs" nodeps id))) (Track (const (op "prereqs" nodeps id))) cfg))
+        , testCase "the main file" $
             assertEqual "" goldenMain (Edge.renderMain cfg)
         , testCase "the route table: redirect, default 404, one server per route with websocket headers" $
             assertEqual "" goldenTable (Edge.renderRouteTable cfg)

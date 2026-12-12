@@ -1125,11 +1125,14 @@ the whole graph so every occurrence of a node says the same thing:
 * the edge's peers ('edgePeerRefs'): their @down@ (@wg set IFACE peer K
   remove@) does nothing when the interface is gone, so a second @run down@
   succeeds. Only @down@ changes, not their representatives.
-* microdns's and nginx's units: their @down@ (@systemctl stop@) is
-  'standDown''s, which stops a unit only when @systemctl is-active@ says it
-  runs: the plain stop failed on a second @run down@ (@Unit ... not
-  loaded@, exit 5, seen on a fresh edge container), which blocked the rest.
-  Only @down@ changes.
+
+microdns's and nginx's units need nothing here any more: the plain
+@systemctl stop@ they had as @down@ failed on a second @run down@ (@Unit ...
+not loaded@, exit 5, seen on a fresh edge container), which blocked the
+rest, so this used to give them a stop-if-active @down@. Every authored
+service now has 'Systemd.disablingOnDown''s @down@ by default (projectz
+feature 1760ba6f), which does that once the unit file is gone and
+@disable --now@ while it is there.
 
 Both nodes are at the bottom of the edge: every node using the interface
 (the server, the peers, the prune, nginx) and every node of the table (its
@@ -1167,16 +1170,7 @@ tunnelTeardown r s = fmap (fmap amend)
                 }
         | ext.ref `elem` peers =
             ext{down = WG.linkExists iface >>= \present -> when present ext.down}
-        | Just target <- lookup ext.ref services =
-            ext{down = standDown target}
         | otherwise = ext
-    -- microdns's and nginx's units: a plain systemctl stop fails on a unit
-    -- systemd no longer knows (exit 5, not loaded), which is what a second run
-    -- down finds
-    services =
-        [ (mkRef "systemd-unit" t, t)
-        | t <- [MicroDNS.unitTarget, Systemd.config_target (NginxEdge.systemdConfig (nginxConfig s))]
-        ]
     teardown what name bin showArgv ownership deleteArgv proofName = do
         (code, out, err) <- readCreateProcessWithExitCode (proc bin showArgv) ""
         case ownership marker code out err of
@@ -1285,24 +1279,16 @@ needsApplying = \case
     Unknown -> True
     _ -> False
 
--- | @systemctl stop UNIT@ when @systemctl is-active UNIT@ says @active@ (or @activating@\/@reloading@); throws if the stop fails.
+-- | 'Systemd.stopIfActive' of a system unit: @systemctl stop UNIT@ when @systemctl is-active UNIT@ says it runs; throws if the stop fails.
 standDown :: Systemd.UnitTarget -> IO ()
-standDown target = do
-    (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" ["is-active", Text.unpack target]) ""
-    let st = Text.strip (Text.decodeUtf8With Text.lenientDecode out)
-    when (st `elem` ["active", "activating", "reloading", "deactivating"]) $ do
-        (code, _, err) <- readCreateProcessWithExitCode (proc "systemctl" ["stop", Text.unpack target]) ""
-        case code of
-            ExitSuccess -> pure ()
-            ExitFailure n ->
-                throwIO (userError ("stopping " <> Text.unpack target <> " before applying failed (" <> show n <> "): " <> Text.unpack (Text.decodeUtf8With Text.lenientDecode err)))
+standDown = Systemd.stopIfActive Systemd.System
 
 {- | The installing directive's graph: the edge (already 'standingDown'),
 then the binary's copy and the directive file, then the unit, enabled and
 started, then a restart when the unit file, the directive or the binary
 changed after the unit started ('restartWhenStale'). The unit's @down@ is
-'Systemd.disablingOnDown''s, so @run down@ also removes its
-@multi-user.target.wants@ link.
+an authored service's default ('Systemd.disablingOnDown''s), so @run down@
+also removes its @multi-user.target.wants@ link.
 -}
 served :: Reporter Report -> Binaries -> EdgeSpec -> Op -> Op
 served r bins s edge =
@@ -1330,17 +1316,15 @@ served r bins s edge =
     binary :: Op
     binary = serveBinaryCopy p
 
-    -- 'Systemd.disablingOnDown': the unit's down is disable --now, so run down leaves no
-    -- multi-user.target.wants link to a removed unit file (the Track' is under it, but no
-    -- edge node has this unit's ref)
+    -- the unit's down is an authored service's default (disable --now), so run down
+    -- leaves no multi-user.target.wants link to a removed unit file
     service :: Op
     service =
-        Systemd.disablingOnDown cfg $
-            Systemd.systemdService
-                sysR
-                bins.bin_systemctl
-                (Track $ const (op "tunnel-edge-serve-prerequisites" (deps [edge, serveDir, binary, directive]) id))
-                cfg
+        Systemd.systemdService
+            sysR
+            bins.bin_systemctl
+            (Track $ const (op "tunnel-edge-serve-prerequisites" (deps [edge, serveDir, binary, directive]) id))
+            cfg
 
     fresh :: Op
     fresh =

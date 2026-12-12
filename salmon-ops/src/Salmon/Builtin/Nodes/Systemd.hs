@@ -194,6 +194,14 @@ systemdServiceWatchingFresh digest watched r systemctl t cfg =
 {- | The service node of an authored unit, given its unit file node and its
 check: what 'systemdServiceWatchingWith' and 'systemdServiceWatchingFresh'
 share.
+
+Its @down@ is 'downDisabling''s (projectz feature 1760ba6f, the owner's
+option A): @systemctl disable --now@ while the unit file is there, and once
+it is gone a stop only when the unit is active and the removal of the
+@WantedBy=@ link only when it points at exactly this unit file. So a second
+@run down@ succeeds, and no @.wants@ link is left dangling. The node carries
+one note saying so ('disablingNote'). A caller that wants the old @down@
+(a plain @systemctl stop@, and no note) applies 'stoppingOnDown'.
 -}
 authoredService ::
     Op ->
@@ -208,14 +216,16 @@ authoredService unitFile checking r systemctl t cfg =
         withCommand (Enable cfg.config_scope cfg.config_target) $ \enable ->
             withCommand (Up cfg.config_scope cfg.config_target) $ \up ->
                 withCommand (Stop cfg.config_scope cfg.config_target) $ \stop ->
-                    op "systemd-service" (deps [unitFile, run t cfg]) $ \actions ->
-                        actions
-                            { help = "installs a systemd-unit and up it"
-                            , ref = mkRef "systemd-unit" cfg.config_target
-                            , check = checking
-                            , up = reload >> enable >> up
-                            , down = stop
-                            }
+                    withCommand (Disable cfg.config_scope cfg.config_target) $ \disable ->
+                        op "systemd-service" (deps [unitFile, run t cfg]) $ \actions ->
+                            actions
+                                { help = "installs a systemd-unit and up it"
+                                , notes = [disablingNote cfg]
+                                , ref = mkRef "systemd-unit" cfg.config_target
+                                , check = checking
+                                , up = reload >> enable >> up
+                                , down = downDisablingUsing disable stop cfg
+                                }
   where
     r' cmd = contramap (CallSystemCtl cmd) r
     withCommand cmd f =
@@ -883,28 +893,30 @@ interpretIsEnabled out = case Text.strip (Text.takeWhile (/= '\n') (Text.strip o
     "" -> Unknown
     other -> Failure ("not masked: " <> Text.take 60 other)
 
-{- | Opt-in, for one authored service: its @down@ also removes what
-@systemctl enable@ linked, instead of only stopping the unit.
+{- | The @down@ every authored service has by default ('authoredService'),
+put back on the node with this config's 'Ref' (@systemd-unit@, the target)
+anywhere in the graph: for a caller that applied 'stoppingOnDown' to a graph
+and wants it undone for one unit. On an authored service that has it already
+it changes nothing (the note is added only when missing).
 
-The service node of 'systemdService' and its variants @enable@s on @up@ and
-only @stop@s on @down@; the unit file node under it then removes the unit
-file, so the @WantedBy=@ link (@UNIT_DIR\/TARGET.wants\/UNIT@) is left
-pointing at nothing. This replaces the @down@ of the node with this
-config's 'Ref' (@systemd-unit@, the target) anywhere in the graph, and adds
-one note saying so; nothing else changes (help, refs, edges, every other
-node). The default @down@ of every other caller is unchanged: changing it is
-a decision for each.
+Before projectz feature 1760ba6f this was an opt-in (feature c4633739,
+applied to the tunnel edge's serve unit only); it is now the default.
 
-The new @down@ ('disableSteps', then 'runDisableStep'):
+The service node of 'systemdService' and its variants @enable@s on @up@; the
+unit file node under it removes the unit file on @down@. With a plain
+@systemctl stop@ as the service's @down@, the @WantedBy=@ link
+(@UNIT_DIR\/TARGET.wants\/UNIT@) was left pointing at nothing, and a second
+@run down@ failed (@systemctl stop@ of a unit systemd no longer knows exits
+non-zero). The @down@ ('disableSteps', then 'runDisableStep'):
 
 * the unit file is there: @systemctl disable --now UNIT@ (stops the unit
   and removes its links), before the unit file node's own @down@ removes the
   file (a node goes down before its predecessors);
 * the unit file is gone (a second @run down@, or one from before this
-  existed): @systemctl stop@ only when @is-active@ says it runs (a @stop@ of
-  a unit systemd does not know exits non-zero), and the @WantedBy=@ link is
-  removed when it is a symbolic link to exactly this unit file's path
-  (what @systemctl enable@ writes). A link pointing anywhere else is left.
+  existed): @systemctl stop@ only when @is-active@ says it runs
+  ('stopIfActive'), and the @WantedBy=@ link is removed when it is a
+  symbolic link to exactly this unit file's path (what @systemctl enable@
+  writes). A link pointing anywhere else is left.
 
 So a second @run down@ succeeds and does nothing, and an earlier one's
 dangling link is cleaned by the next.
@@ -913,12 +925,35 @@ disablingOnDown :: Config -> Op -> Op
 disablingOnDown cfg = fmap (fmap amend)
   where
     target = mkRef "systemd-unit" cfg.config_target
+    note = disablingNote cfg
     amend :: Extension -> Extension
     amend ext
-        | ext.ref == target = ext{down = downDisabling cfg, notes = ext.notes <> [disablingNote cfg]}
+        | ext.ref == target = ext{down = downDisabling cfg, notes = ext.notes <> [note | note `notElem` ext.notes]}
         | otherwise = ext
 
--- | The note 'disablingOnDown' adds: paths and the unit's name only.
+{- | The opt-out of the default @down@ of an authored service, for the node
+with this config's 'Ref' anywhere in the graph: its @down@ is a plain
+@systemctl [--user] stop UNIT@ again (reported through the reporter as
+before) and 'disablingNote' is taken off its notes, so the node renders what
+it rendered before projectz feature 1760ba6f. What that brings back: the
+@WantedBy=@ link is left dangling once the unit file node removes the file,
+and a second @run down@ fails on the unit systemd no longer knows.
+-}
+stoppingOnDown :: Reporter Report -> Config -> Op -> Op
+stoppingOnDown r cfg = fmap (fmap amend)
+  where
+    target = mkRef "systemd-unit" cfg.config_target
+    call = Stop cfg.config_scope cfg.config_target
+    amend :: Extension -> Extension
+    amend ext
+        | ext.ref == target =
+            ext
+                { down = Binary.untrackedExec callSystemctl call "" (contramap (CallSystemCtl call) r)
+                , notes = filter (/= disablingNote cfg) ext.notes
+                }
+        | otherwise = ext
+
+-- | The note every authored service carries ('authoredService', 'disablingOnDown'): paths and the unit's name only.
 disablingNote :: Config -> Text
 disablingNote cfg =
     "run down disables " <> cfg.config_target <> " (systemctl disable --now), so " <> Text.pack (wantsLinkPath cfg) <> " does not dangle"
@@ -960,20 +995,56 @@ disableStepArgv (DisableCall call) = Just (argvOf call)
         ShellCommand s -> [s]
 disableStepArgv _ = Nothing
 
+-- | 'disablingOnDown''s @down@, its @systemctl@ calls unreported.
 downDisabling :: Config -> IO ()
 downDisabling cfg = do
+    steps <- currentDisableSteps cfg
+    mapM_ runDisableStep steps
+
+{- | 'downDisabling' with the two calls it may make given as actions (the
+service node's own @disable --now@ and @stop@, so they are reported like its
+other calls): what 'authoredService' uses.
+-}
+downDisablingUsing :: IO () -> IO () -> Config -> IO ()
+downDisablingUsing disable stop cfg = do
+    steps <- currentDisableSteps cfg
+    mapM_ run1 steps
+  where
+    run1 (DisableCall _) = disable
+    run1 (StopIfActive scope unit) = isActive scope unit >>= \active -> when active stop
+    run1 step@(RemoveWantsLink _) = runDisableStep step
+
+-- | 'disableSteps' for what is on disk now.
+currentDisableSteps :: Config -> IO [DisableStep]
+currentDisableSteps cfg = do
     present <- doesFileExist (unitFilePath cfg)
     link <- try (getSymbolicLinkTarget (wantsLinkPath cfg)) :: IO (Either IOException FilePath)
-    mapM_ runDisableStep (disableSteps cfg present (either (const Nothing) Just link))
+    pure (disableSteps cfg present (either (const Nothing) Just link))
 
 runDisableStep :: DisableStep -> IO ()
 runDisableStep (DisableCall call) = void (Binary.execDetached (callSystemctl.prepare call))
-runDisableStep (StopIfActive scope unit) = do
-    (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" (scopeArgs scope <> ["is-active", Text.unpack unit])) ""
-    let st = Text.strip (Text.decodeUtf8With TextError.lenientDecode out)
-    when (st `elem` ["active", "activating", "reloading", "deactivating"]) $
-        void (Binary.execDetached (callSystemctl.prepare (Stop scope unit)))
+runDisableStep (StopIfActive scope unit) = stopIfActive scope unit
 runDisableStep (RemoveWantsLink path) = removeFile path
+
+{- | @systemctl [--user] is-active UNIT@ says the unit runs: @active@, or one
+of the transitional states @activating@, @reloading@, @deactivating@. Its
+exit code carries nothing (it is non-zero for an unknown unit as for a
+stopped one); only the word it prints does.
+-}
+isActive :: Scope -> UnitTarget -> IO Bool
+isActive scope unit = do
+    (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" (scopeArgs scope <> ["is-active", Text.unpack unit])) ""
+    pure (Text.strip (Text.decodeUtf8With TextError.lenientDecode out) `elem` ["active", "activating", "reloading", "deactivating"])
+
+{- | @systemctl [--user] stop UNIT@ when 'isActive' says it runs; throws
+('Binary.CommandFailed') when that stop fails. A @stop@ of a unit systemd
+does not know (its file removed and reloaded) exits non-zero, which this
+never runs.
+-}
+stopIfActive :: Scope -> UnitTarget -> IO ()
+stopIfActive scope unit = do
+    active <- isActive scope unit
+    when active $ void (Binary.execDetached (callSystemctl.prepare (Stop scope unit)))
 
 -------------------------------------------------------------------------------
 

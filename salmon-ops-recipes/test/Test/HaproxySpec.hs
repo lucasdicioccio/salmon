@@ -17,12 +17,17 @@ import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import Test.Harness (runUp)
+import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Reporter (silent)
+import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.Haproxy"
-        [ testCase "the leader port and the replica port, over the same members" $
+        [ testCase "run down disables haproxy.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+            assertEqual "" [["run down disables haproxy.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/haproxy.service does not dangle"]] (authoredServiceNotes (Haproxy.setup silent ignoreTrack ignoreTrack cfg))
+        , testCase "the leader port and the replica port, over the same members" $
             assertEqual "" golden (Haproxy.renderConfig cfg)
         , testCase "each role asks Patroni's own endpoint" $
             assertEqual
