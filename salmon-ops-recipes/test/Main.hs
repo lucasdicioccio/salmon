@@ -150,7 +150,7 @@ qemuTier lease ts =
     [withHeavyLease lease "qemu" (sequentialTestGroup "qemu VMs (heavy-ops lease)" AllFinish ts)]
 
 main :: IO ()
-main = do
+main = JWTSigningSpec.unlessSigningChild $ do
     lease <- leaseConfigFromEnv
     defaultMain $
         testGroup
