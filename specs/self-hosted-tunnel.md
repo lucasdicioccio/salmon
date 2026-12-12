@@ -98,6 +98,15 @@ Everything below runs **on the edge**, as one directive.
 - The edge's private key is generated **on the edge** (`WG.privateKey`), kept, never sent. Its
   public key is read back once and written into every spoke's configuration (it is not a secret).
   Regenerating it would cut every spoke, so `down` keeps it (as `keptNode` in `Cloudrun.hs`).
+- **AppArmor (card `3494b183`, owner's answer on escalation `13cdf1f5`).** Ubuntu 26.04 enforces a
+  `wg` profile letting `/usr/bin/wg` open files under `/etc/wireguard/` only, so `wg set IFACE
+  private-key PATH` fails for the edge's default key path (`/var/lib/salmon-tunnel/NAME/wireguard/`).
+  The key does not move: the edge declares a local override of the `wg` profile
+  (`AppArmor.localOverride`, `/etc/apparmor.d/local/wg`: `PATH r,`), after the `wg` package and
+  before every node that runs `wg`. It does nothing on a host without the profile, is not declared
+  when the key is already under `/etc/wireguard/`, and `edge_wg_apparmor: "none"` turns it off (a
+  host whose `local/wg` holds site rules, which the override refuses to take over). Layer 0 only;
+  what ran is in the module notes ("`SreBox.TunnelEdge`", AppArmor).
 - `WG.iface` for `wg0` with the hub address, and one `WG.peerWith (PeerKeyValue pub)` per spoke
   with allowed-ips `<spoke>/32` and no endpoint (spokes dial in).
 - The nft input chain on `wg0` comes from `WireGuardMesh`'s generator: established/related, then

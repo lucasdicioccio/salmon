@@ -10,6 +10,7 @@ import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Foldable (toList)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
@@ -24,6 +25,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.AppArmor as AA
 import qualified Salmon.Builtin.Nodes.Debian.Package as DebPackage
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
@@ -65,6 +67,7 @@ tests =
         , testGroup "SreBox.MicroDNS unit options" microdnsTests
         , testGroup "under run serve (F10)" serveTests
         , testGroup "run down keeps (escalation 5fed85bb)" downTests
+        , testGroup "AppArmor's wg profile (card 3494b183)" apparmorTests
         ]
 
 refusedWith :: Text -> EdgeSpec -> IO ()
@@ -534,3 +537,83 @@ downTests =
             )
             [Nothing, Just ServeTending, Just ServeInstall]
     ]
+
+-------------------------------------------------------------------------------
+
+apparmorTests :: [TestTree]
+apparmorTests =
+    [ testCase "the default key path gets a local override of the wg profile: r on the key file, skipped where the profile is absent" $ do
+        assertEqual
+            ""
+            (Just (AA.LocalOverride "wg" [AA.Allow "/var/lib/salmon-tunnel/tun/wireguard/private.key" "r"] AA.AbsentSkips))
+            (wgAppArmorOverride base)
+        assertEqual "absent means local-override" (wgAppArmorOverride base) (wgAppArmorOverride base{edge_wg_apparmor = Just WgAppArmorLocalOverride})
+    , testCase "no override with none, or with the key already under /etc/wireguard/" $ do
+        assertEqual "none" Nothing (wgAppArmorOverride base{edge_wg_apparmor = Just WgAppArmorNone})
+        assertEqual "under /etc/wireguard" Nothing (wgAppArmorOverride underEtc)
+        assertBool "a look-alike prefix is not under it" (wgAppArmorOverride base{edge_state_dir = "/etc/wireguard-x/tun"} /= Nothing)
+        assertBool "nor is a .. escaping it" (wgAppArmorOverride base{edge_state_dir = "/etc/wireguard/../tun"} /= Nothing)
+    , testCase "the override folds once, without conflicts, after the wg package and before every node that runs wg" $ do
+        let dag = foldEdge base
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            server = mkRef "wg-server" ("wg-tun" :: Text)
+            prune = mkRef "wg-peers-exactly" ("wg-tun" :: Text)
+            genkey = mkRef "wg-write-pk" ("/var/lib/salmon-tunnel/tun/wireguard/private.key" :: FilePath)
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+        assertBool "the override is a node" (Map.member overrideRef (Dag.dagNodes dag))
+        overrideRef `before` server
+        overrideRef `before` prune
+        overrideRef `before` genkey
+        assertBool "the wg package comes first" (wgPackageRef `Set.member` reachable dag overrideRef)
+        assertBool "its notes carry the rule" ("rule: /var/lib/salmon-tunnel/tun/wireguard/private.key r," `elem` notesOf dag overrideRef)
+    , testCase "nothing existing renders differently: every other node keeps its help and notes, the graph without the override is the old one" $ do
+        let withOverride = foldEdge base
+            without = foldEdge base{edge_wg_apparmor = Just WgAppArmorNone}
+        assertBool "none: no override node" (not (Map.member overrideRef (Dag.dagNodes without)))
+        assertEqual "" (describe without) (Map.delete overrideRef (describe withOverride))
+        assertEqual "under /etc/wireguard: no override node" Nothing (Map.lookup overrideRef (describe (foldEdge underEtc)))
+    , testCase "in every role: installing too has the override, once" $ do
+        let dag = foldEdge base{edge_serve = Just ServeInstall}
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+        assertBool "the override is a node" (Map.member overrideRef (Dag.dagNodes dag))
+    , testCase "edge_wg_apparmor: absent is not written, so the serve unit's directive keeps its bytes; values round-trip" $ do
+        let keys v = case Aeson.decode v of
+                Just (Aeson.Object o) -> KeyMap.keys o
+                _ -> []
+        assertBool "absent: not in the encoded directive" ("edge_wg_apparmor" `notElem` keys (Aeson.encode base))
+        assertBool "absent: not in the serve unit's directive" (not ("edge_wg_apparmor" `ByteString.isInfixOf` LByteString.toStrict (serveDirectiveJson base{edge_serve = Just ServeInstall})))
+        assertEqual "the fields an edge directive had before" oldKeys (keys (Aeson.encode base))
+        let none = base{edge_wg_apparmor = Just WgAppArmorNone}
+            override = base{edge_wg_apparmor = Just WgAppArmorLocalOverride}
+        assertEqual "none" (Just none) (Aeson.decode (Aeson.encode none))
+        assertEqual "local-override" (Just override) (Aeson.decode (Aeson.encode override))
+        assertEqual "spelled" (Just (Aeson.String "none")) (KeyMap.lookup "edge_wg_apparmor" =<< objectOf (Aeson.encode none))
+        assertEqual "anything else is refused" (Nothing :: Maybe WgAppArmor) (Aeson.decode "\"off\"")
+    ]
+  where
+    underEtc = base{edge_state_dir = "/etc/wireguard/salmon-tunnel-tun"}
+    overrideRef = mkRef "apparmor-local-override" ("/etc/apparmor.d/local/wg" :: FilePath)
+    notesOf :: Dag.Dag Extension -> Ref -> [Text]
+    notesOf dag r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+    describe :: Dag.Dag Extension -> Map.Map Ref (Text, [Text])
+    describe dag = Map.map (\a -> (a.extension.help, a.extension.notes)) (Dag.dagNodes dag)
+    wgPackageRef = mkRef "debian-deb" ("wireguard" :: Text)
+    objectOf v = case Aeson.decode v of
+        Just (Aeson.Object o) -> Just o
+        _ -> Nothing
+    oldKeys =
+        [ "edge_acme_directory"
+        , "edge_acme_email"
+        , "edge_address"
+        , "edge_domain"
+        , "edge_microdns_bin"
+        , "edge_microdns_web_port"
+        , "edge_name"
+        , "edge_public_address"
+        , "edge_serve"
+        , "edge_spokes"
+        , "edge_state_dir"
+        , "edge_subnet"
+        , "edge_wg_iface"
+        , "edge_wg_port"
+        ]

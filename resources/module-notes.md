@@ -651,6 +651,43 @@ after it in `Test.TunnelLayer2Spec` (steps 13 and 14); it found the four defects
 Also left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10, first slice below); the GCP address through `Deferred` (F7).
 
+**AppArmor's `wg` profile (card 3494b183, 2026-12-12).** The owner's answer (escalation `13cdf1f5`): the
+edge declares an AppArmor override rather than moving its key. `wgAppArmorOverride` is
+`LocalOverride "wg" [Allow KEY "r"] AbsentSkips` (KEY: `path_wg_private_key`), or nothing when the key is
+already under `/etc/wireguard/` (the stock profile's `@{etc_rw}/wireguard/{,**}`; a `..` component or a
+look-alike prefix such as `/etc/wireguard-x` does not count) or with `edge_wg_apparmor: "none"`. In
+`edgeOp` the mesh's `binWg` track is wrapped so that every node using `wg` (genkey, the server, the
+peers, the prune) stands on the override, which stands on the `wg` package (the package may be what
+brings the profile on some distribution). `bin_apparmor_parser` (new `Binaries` field) is `ignoreTrack` in
+`debianBinaries`: the override acts only where the profile exists, which comes with AppArmor's own
+userspace, so installing AppArmor is not the edge's business. The rule reads the key only: `wg
+genkey`/`pubkey` work on inherited descriptors, and AppArmor does not mediate directory traversal.
+`run down` removes the override (salmon's file) after every `wg` node's `down`; the key itself is kept.
+
+What renders differently, and why it is not opt-in: an existing edge with the default state directory gains
+one node (`apparmor-local-override`, `/etc/apparmor.d/local/wg`) and its `wg` nodes gain that predecessor;
+**no existing node's help, notes or ref changes** (Layer 0 compares them), and the serve unit's directive
+file keeps its bytes (`edge_wg_apparmor` is not written when absent, by a hand `ToJSON` that drops only that
+key), so nothing restarts. Opt-in would leave the default path broken on Ubuntu 26.04, which is the card.
+On a host without the profile the node answers `Success` and does nothing. Risk: a host whose
+`/etc/apparmor.d/local/wg` holds rules salmon did not write now fails the override's `up`
+(`NotSalmons`), which blocks the interface; `edge_wg_apparmor: "none"` is the way out. The turnup file
+(`SreBox.TunnelTurnup`) has no key for it yet. An edge under `/etc/wireguard` (the Layer 2 test's)
+renders exactly as before.
+
+**Run (2026-12-12): Layer 0 only**, `Test.TunnelEdgeSpec` "AppArmor's wg profile" (6 cases; the experimental
+suite 223 passing, 4 Layer 2 ACME cases skipped for want of a microdns binary): the override's value for
+the default path, none, `/etc/wireguard`, a look-alike prefix and `..`; one override node, no conflict, after
+the `wireguard` package and before `wg-server`, `wg-peers-exactly` and `wg-write-pk`, its rule in its notes;
+every other node's help and notes equal to the `none` graph's; the installing role; the JSON (absent not
+written, the key set of an encoded directive equal to before, both values round-trip, others refused).
+**Not run:** the override on a real host: no `apparmor_parser`, no profile loaded or reloaded, no `wg set`
+against the overridden profile (whether `PATH r,` in `local/wg` is enough for `wg`'s `fopen` was not
+checked on a kernel), and `Test.TunnelLayer2Spec` was not rerun (its state directory is under
+`/etc/wireguard`, so its graph is unchanged). With the default path in that container the override could
+not help: the profile that confines `wg` there is the host kernel's, and the image installs no `apparmor`
+package (so `/etc/apparmor.d/wg` is presumably absent and the override skips; not checked).
+
 **Restart guards (F12).** `restartWhenStale` follows each unit (`tunnel-edge-restart-if-stale`, keyed on the unit):
 it restarts the unit when its unit file or a file it reads (nginx: `Nginx.Edge.watchedFiles`; microdns: the zone)
 changed strictly after the unit's current activation began (`systemctl show --timestamp=us+utc` `InactiveExitTimestamp`
@@ -952,6 +989,8 @@ empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also 
   a host. The test sets `state_dir` under `/etc/wireguard`. Moving the edge's (or `WireGuardMesh`'s) default key path
   changes what existing declarations render. `wg genkey`/`wg pubkey` on inherited descriptors are not affected.
   `Nodes/AppArmor.hs` (`localOverride`, below) now gives a declaration a way to allow the key path instead.
+  **Fixed for the edge (card 3494b183)**, see "`SreBox.TunnelEdge`", "AppArmor's `wg` profile"; not for
+  `WireGuardMesh` spokes or other `WG.server` callers.
 - **`Systemd.systemdServiceWatching*` misses changes**, the two reasons in `SreBox.TunnelEdge`'s restart guards: a
   sibling's `daemon-reload` clears `NeedDaemonReload`, and the watch line lags the watched files by one pass. Every
   caller with two services in one graph, or a watched file written in the same pass, is exposed; the edge works
@@ -1147,9 +1186,8 @@ Design decisions, each deliberate:
 - `help` counts allow/deny/raw rules; `notes` list each rendered rule and a `content-hash`, so changing
   a rule is a representative change. Rules are paths and permissions, not secrets.
 
-Nothing existing renders differently: a new module, not used by any recipe yet. The tunnel edge (card
-3494b183) is expected to declare something like `LocalOverride "wg" [Allow keyPath "r"] AbsentSkips`;
-that wiring is the card's, not done here.
+Nothing existing renders differently: a new module. First user: the tunnel edge (card 3494b183) declares
+`LocalOverride "wg" [Allow keyPath "r"] AbsentSkips`, see "`SreBox.TunnelEdge`", "AppArmor's `wg` profile".
 
 **Run (2026-12-12): Layer 0 only, `Test.AppArmorSpec` (17 cases).** Rendered file, argv, paths, `ref`,
 `help`, `notes`, validation, `includeOf`, and the file logic of `check`/`up`/`down` in a temp directory
