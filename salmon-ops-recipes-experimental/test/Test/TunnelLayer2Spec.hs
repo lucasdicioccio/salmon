@@ -37,6 +37,17 @@ starts the loop, which brings the interface and the nft rule back and the
 page is served again; a certificate replaced by one expiring within a day
 is renewed from pebble by the loop and nginx serves the new one.
 
+Then __kit-rotate__ on the control machine: the pair moved aside under one
+stamp, a new one issued, a second run of the same directive moving nothing;
+the edge on the new key prunes the old peer, the kit still on the old key is
+cut off, and restarted on the new key it serves the page again.
+
+Then the edge's __@run down@__ (spec 5.2): the peers, the serve unit and
+the route table go and the page stops (the interface stays, without peers:
+'WG.iface' has no @down@); the WireGuard key and the ACME
+account stay byte for byte. A @run up@ after it gives the edge its old
+public key back, and the kit, untouched, reaches it again.
+
 Then __revoke__: the edge directive of the file without the peer, a plain
 @run up@. The peer leaves the interface, the name leaves the zone, the route
 leaves nginx (404), and the loop, restarted on the new directive, does not
@@ -69,12 +80,12 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Bits ((.&.))
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf, sort)
 import Data.Maybe (isJust)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable)
+import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -128,8 +139,8 @@ tests :: TestTree
 tests =
     withResource acquire release $ \getEnv ->
         testGroup
-            "salmon tunnel end to end (Layer 2: podman edge, pebble, microdns, kit sidecar, revoke)"
-            [ testCase "a page through the edge, kernel WireGuard and the kit; then revoked by removing the peer" $ do
+            "salmon tunnel end to end (Layer 2: podman edge, pebble, microdns, kit sidecar, rotate, run down, revoke)"
+            [ testCase "a page through the edge, kernel WireGuard and the kit; kit-rotate; the edge's run down and up; revoked by removing the peer" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr $ "SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real"
@@ -327,14 +338,7 @@ endToEnd env = do
     step "kit-issue"
     edgePub <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "public-key"]
     writeFile (kits </> "edge.pub") (edgePub <> "\n")
-    issueLog <-
-        podmanOut
-            [ "run", "--rm", "--network", "none"
-            , "-v", work <> ":/work:Z"
-            , "-v", env.envTools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
-            , env.envTools.toolEdgeImage
-            , "sh", "-c", "set -e; salmon-tunnel config kit-issue --file /work/tunnel-blog.json --peer blog > /tmp/directive.json; salmon-tunnel run up < /tmp/directive.json 2>&1"
-            ]
+    issueLog <- control env "salmon-tunnel config kit-issue --file /work/tunnel-blog.json --peer blog > /tmp/directive.json; salmon-tunnel run up < /tmp/directive.json 2>&1"
     privateKey <- ByteString.readFile (kits </> "blog" </> "private.key")
     mode <- fileMode <$> getFileStatus (kits </> "blog" </> "private.key")
     assertEqual "private.key is a WireGuard key (44 base64 characters and a newline)" 45 (ByteString.length privateKey)
@@ -358,15 +362,7 @@ endToEnd env = do
     writeFile (page </> "index.html") (token <> "\n")
     setFileMode (page </> "index.html") 0o644
     podman ["run", "-d", "--name", env.envSvc, "--network", env.envNet, "-v", page <> ":/usr/share/nginx/html:ro,Z", nginxImage]
-    podman
-        [ "run", "-d", "--name", env.envKit, "--network", "container:" <> env.envSvc
-        , "--cap-drop", "all", "--read-only"
-        , "-v", env.envTools.toolKit <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z"
-        , "-v", kits </> "blog" </> "join.json" <> ":/run/tunnel/join.json:ro,Z"
-        , "-v", kits </> "blog" </> "private.key" <> ":/run/secrets/tunnel.key:ro,Z"
-        , env.envTools.toolEdgeImage
-        , "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
-        ]
+    startKit env (kits </> "blog")
 
     -- 5. a client: resolve through microdns, fetch over TLS trusting pebble's root alone
     step "client through the tunnel"
@@ -430,7 +426,105 @@ endToEnd env = do
     assertBool ("the page over the renewed certificate: " <> afterRenewal) (token `isInfixOf` afterRenewal)
     hPutStrLn stderr ("F10 renewal: certificate renewed after " <> show renewed <> " s, served " <> show served <> " s later")
 
-    -- 11. revoke: the peer removed from the file, a plain run up
+    -- 11. kit-rotate on the control machine: the pair moved aside under a stamp, a new one issued
+    step "kit-rotate"
+    let blogDir = kits </> "blog"
+    rotateLog <- control env "salmon-tunnel config kit-rotate --file /work/tunnel-blog.json --peer blog > /work/rotate.json; salmon-tunnel run up < /work/rotate.json 2>&1"
+    rotated <- sort <$> listDirectory blogDir
+    let asideFiles = [f | f <- rotated, f `notElem` ["join.json", "private.key", "public.key"]]
+        stampOf prefix = [drop (length prefix) f | f <- asideFiles, prefix `isPrefixOf` f]
+    assertEqual ("the old pair is moved aside, private and public, under one stamp: " <> show rotated) 2 (length asideFiles)
+    assertBool ("one stamp for both halves: " <> show asideFiles) (stampOf "private.key." == stampOf "public.key." && length (stampOf "private.key.") == 1)
+    oldAside <- ByteString.readFile (blogDir </> ("private.key." <> concat (stampOf "private.key.")))
+    assertBool "the moved-aside private key is the one kit-issue made" (oldAside == privateKey)
+    newPrivate <- ByteString.readFile (blogDir </> "private.key")
+    newMode <- fileMode <$> getFileStatus (blogDir </> "private.key")
+    assertEqual "the new private.key is a WireGuard key" 45 (ByteString.length newPrivate)
+    assertEqual "the new private.key is 0600" 0o600 (newMode .&. 0o777)
+    assertBool "the new private key is not the old one" (newPrivate /= privateKey)
+    newPub <- Text.strip . Text.decodeUtf8 <$> ByteString.readFile (blogDir </> "public.key")
+    assertBool "the new public key is not the old one" (newPub /= kitPub)
+    joinAfter <- readFile (blogDir </> "join.json")
+    assertEqual "join.json does not change on a rotation (it holds no kit key)" joinDoc joinAfter
+    forM_ [privateKey, newPrivate] $ \k ->
+        assertBool "no private key, old or new, is in what kit-rotate printed" (not (ByteString.isInfixOf (ByteString.take 44 k) (Text.encodeUtf8 (Text.pack rotateLog))))
+    -- the same directive again moves nothing: public.key is no longer the key config saw
+    rotateAgain <- control env "salmon-tunnel run up < /work/rotate.json 2>&1"
+    rotatedAgain <- sort <$> listDirectory blogDir
+    pubAgain <- Text.strip . Text.decodeUtf8 <$> ByteString.readFile (blogDir </> "public.key")
+    assertEqual "a second run of the rotation leaves the files as they were" rotated rotatedAgain
+    assertEqual "a second run of the rotation keeps the new key" newPub pubAgain
+    assertBool "no private key in the second run's output" (not (ByteString.isInfixOf (ByteString.take 44 newPrivate) (Text.encodeUtf8 (Text.pack rotateAgain))))
+
+    -- 12. the edge on the rotated key: the peer is replaced; the running kit (old key) is cut off until restarted
+    step "edge, rotated kit key"
+    runEdge env "edge-rotate" (edgeSpecOf blogTunnel [("blog", newPub)])
+    peersRotated <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+    assertEqual "the new key is the interface's one peer, the old one pruned" [Text.unpack newPub] (lines peersRotated)
+    cutOff <- client env "blog"
+    hPutStrLn stderr ("F12 client, old kit after the rotation: " <> cutOff)
+    assertBool ("the kit still on the old key is cut off: " <> cutOff) (not (token `isInfixOf` cutOff))
+    podman ["rm", "-f", "-t", "1", env.envKit]
+    startKit env blogDir
+    restartedIn <- timed $ waitForSecs 120 "the page through the kit restarted on the new key" ((token `isInfixOf`) <$> client env "blog")
+    hPutStrLn stderr ("F12 rotation: page back " <> show restartedIn <> " s after the kit's restart")
+    rotatedKitLog <- podmanOut ["logs", env.envKit]
+    assertBool "the restarted kit logs no key" (not (ByteString.isInfixOf (ByteString.take 44 newPrivate) (Text.encodeUtf8 (Text.pack rotatedKitLog))))
+
+    -- 13. the edge's run down (spec 5.2): routes, proxy, zone, peers, interface and the serve unit go;
+    -- the WireGuard key and the ACME account stay (and the interface, without peers: no down)
+    step "edge run down"
+    let wgKey = stateDir </> "wireguard/private.key"
+        accountKey = stateDir </> "acme/account/account.jwk"
+        blogRotated = edgeSpecOf blogTunnel [("blog", newPub)]
+    -- copies inside the edge, compared with cmp after the run: no key byte or digest leaves the container
+    podman ["exec", env.envEdge, "sh", "-c", "mkdir -p -m 0700 /root/f12-kept && cp " <> wgKey <> " /root/f12-kept/wg && cp " <> accountKey <> " /root/f12-kept/account"]
+    runEdgeVerb "down" env "edge-down" blogRotated
+    -- the interface itself has no down (WG.iface; specs/wireguard-mesh.md section 2: only peers
+    -- do), so it may stay, without peers; recorded, not required either way
+    linkLeft <- succeeds ["exec", env.envEdge, "ip", "link", "show", "wg-tun"]
+    when linkLeft $ do
+        peersDown <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+        assertEqual "no peer is left on the interface run down leaves" [] (lines peersDown)
+    nftLeft <- podmanOut' ["exec", env.envEdge, "nft", "list", "chain", "inet", "tunnel_tun", "microdns-web"]
+    microdnsActive <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", "salmon-microdns.service"]
+    nginxActive <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", "nginx.service"]
+    hPutStrLn stderr $
+        "F12 after run down: wg-tun " <> (if linkLeft then "still present, no peer" else "gone")
+            <> "; microdns " <> takeWhile (/= '\n') microdnsActive
+            <> "; nginx " <> takeWhile (/= '\n') nginxActive
+            <> "; microdns-web chain: " <> (if "drop" `isInfixOf` nftLeft then "still listed" else "gone")
+    serveAfterDown <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
+    assertBool ("the serve unit is stopped: " <> serveAfterDown) (takeWhile (/= '\n') serveAfterDown /= "active")
+    unitFileGone <- not <$> succeeds ["exec", env.envEdge, "test", "-e", "/etc/systemd/system/" <> serveUnit]
+    assertBool "the serve unit's file is gone" unitFileGone
+    routesGone <- not <$> succeeds ["exec", env.envEdge, "test", "-e", "/etc/nginx/salmon-edge/routes.conf"]
+    assertBool "nginx's route table is gone" routesGone
+    keptWg <- succeeds ["exec", env.envEdge, "cmp", "-s", wgKey, "/root/f12-kept/wg"]
+    keptAccount <- succeeds ["exec", env.envEdge, "cmp", "-s", accountKey, "/root/f12-kept/account"]
+    assertBool "the edge's WireGuard private key is kept, unchanged" keptWg
+    assertBool "the ACME account key is kept, unchanged" keptAccount
+    leftInState <- podmanOut' ["exec", env.envEdge, "find", stateDir, "-maxdepth", "3"]
+    hPutStrLn stderr ("F12 after run down, the state directory holds:\n" <> leftInState)
+    downClient <- client env "blog"
+    hPutStrLn stderr ("F12 client, after run down: " <> downClient)
+    assertBool ("the page is not served after run down: " <> downClient) (not (token `isInfixOf` downClient))
+
+    -- 14. run up again: the kept key, so the edge's public key is the one join.json holds and the
+    -- kit, left running untouched, reaches it again
+    step "edge, up again after run down"
+    runEdge env "edge-4" blogRotated
+    edgePubAgain <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "public-key"]
+    assertEqual "the edge's public key survived run down" edgePub edgePubAgain
+    accountStill <- succeeds ["exec", env.envEdge, "cmp", "-s", accountKey, "/root/f12-kept/account"]
+    assertBool "the ACME account key is the same after the next run up" accountStill
+    backIn <- timed $ waitForSecs 300 "the page through the untouched kit after run down and up" ((token `isInfixOf`) <$> client env "blog")
+    hPutStrLn stderr ("F12 after run down and up: page back in " <> show backIn <> " s, the kit not restarted")
+    activeAgain <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
+    assertEqual "the serve unit is active again" "active" (takeWhile (/= '\n') activeAgain)
+    podman ["exec", env.envEdge, "rm", "-rf", "/root/f12-kept"]
+
+    -- 15. revoke: the peer removed from the file, a plain run up
     step "revoke"
     runEdge env "edge-3" (edgeSpecOf emptyTunnel [])
     peersAfter <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
@@ -482,16 +576,52 @@ restartOf l = case breakOn "[\"restart\",\"" l of
 
 -- | @salmon-tunnel run up@ of an edge directive on the edge; the output is kept under the work directory.
 runEdge :: Env -> String -> EdgeSpec -> IO ()
-runEdge env label spec = do
+runEdge = runEdgeVerb "up"
+
+-- | @salmon-tunnel run VERB@ of an edge directive on the edge.
+runEdgeVerb :: String -> Env -> String -> EdgeSpec -> IO ()
+runEdgeVerb verb env label spec = do
     let directive = LBS8.unpack (encode (DirEdge spec))
-    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-i", env.envEdge, "salmon-tunnel", "run", "up"] directive
+    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-i", env.envEdge, "salmon-tunnel", "run", verb] directive
     writeFile (env.envWork </> (label <> ".log")) (out <> err)
     -- what the pass restarted, for the record (the module notes quote it)
     hPutStrLn stderr ("F12 " <> label <> " restarted: " <> show [unit | l <- lines out, "CommandStart" `isInfixOf` l, Just unit <- [restartOf l]])
-    unless (code == ExitSuccess) $
+    unless (code == ExitSuccess) $ do
+        leftInState <- podmanOut' ["exec", env.envEdge, "find", stateDir, "-maxdepth", "3"]
+        hPutStrLn stderr ("F12 " <> label <> " failed; the state directory holds:\n" <> leftInState)
         assertFailure $
-            "the edge's run up (" <> label <> ") failed: "
+            "the edge's run " <> verb <> " (" <> label <> ") failed: "
                 <> unlines [take 600 l | l <- lines (out <> err), any (`isInfixOf` l) ["Failed", "Blocked", "stderr", "error"]]
+
+{- | A shell script on the control machine: a throwaway container of the edge
+image (it needs @wg@), no network, the work directory at @\/work@ and
+@salmon-tunnel@ bind-mounted. Returns what it printed.
+-}
+control :: Env -> String -> IO String
+control env script =
+    podmanOut
+        [ "run", "--rm", "--network", "none"
+        , "-v", env.envWork </> "work" <> ":/work:Z"
+        , "-v", env.envTools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+        , env.envTools.toolEdgeImage
+        , "sh", "-c", "set -e; " <> script
+        ]
+
+{- | The kit as the service's sidecar, on the @join.json@ and @private.key@
+of KITDIR (bound read-only: the bind holds the file the container starts
+with, so a rotated key needs a new container).
+-}
+startKit :: Env -> FilePath -> IO ()
+startKit env kitDir =
+    podman
+        [ "run", "-d", "--name", env.envKit, "--network", "container:" <> env.envSvc
+        , "--cap-drop", "all", "--read-only"
+        , "-v", env.envTools.toolKit <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z"
+        , "-v", kitDir </> "join.json" <> ":/run/tunnel/join.json:ro,Z"
+        , "-v", kitDir </> "private.key" <> ":/run/secrets/tunnel.key:ro,Z"
+        , env.envTools.toolEdgeImage
+        , "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
+        ]
 
 {- | One client request from a fresh container on the network: what microdns
 answers for @LABEL.DOMAIN@ and the status and body of @https:\/\/LABEL.DOMAIN\/@

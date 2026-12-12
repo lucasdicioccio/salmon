@@ -6,7 +6,7 @@ here runs WireGuard, nft, microdns, nginx or an ACME order.
 -}
 module Test.TunnelEdgeSpec (tests) where
 
-import Control.Exception (try)
+import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
@@ -24,6 +24,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Debian.Package as DebPackage
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -465,10 +466,71 @@ downTests =
         createDirectoryIfMissing True p.serve_dir
         ByteString.writeFile p.serve_binary "binary"
         act <- maybe (assertFailure "no binary node") pure (Map.lookup (mkRef "tunnel-edge-serve-binary" p.serve_binary) (Dag.dagNodes dag))
+        -- a stand-in for the socket the stopped loop leaves (doesFileExist holds for both)
+        ByteString.writeFile p.serve_socket ""
         act.extension.down
         gone <- not <$> doesFileExist p.serve_binary
+        sockGone <- not <$> doesFileExist p.serve_socket
         act.extension.down
         removeDirectoryRecursive dir
         assertBool "the copy is still there" gone
+        assertBool "the loop's socket is still there (the serve directory's down would refuse it)" sockGone
         assertBool "its notes say so" (any ("removed by run down" `Text.isInfixOf`) act.extension.notes)
+        assertBool "its notes name the socket" (any (Text.pack p.serve_socket `Text.isInfixOf`) act.extension.notes)
+    , testCase "microdns's directory is kept by down, full (its secret and certificate stay), in every role" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-down-microdns-spec"
+        mapM_
+            ( \role -> do
+                let s = base{edge_state_dir = dir, edge_serve = role}
+                    mdir = (edgePaths s).path_microdns_dir
+                    dag = foldEdge s
+                createDirectoryIfMissing True (mdir </> "key.20261212T000000Z")
+                ByteString.writeFile (mdir </> "hmac.secret") "not-a-secret"
+                act <- maybe (assertFailure "no microdns directory node") pure (Map.lookup (mkRef "directory" mdir) (Dag.dagNodes dag))
+                r <- try act.extension.down
+                still <- doesFileExist (mdir </> "hmac.secret")
+                removeDirectoryRecursive dir
+                case r of
+                    Left e -> assertFailure ("its down threw: " <> show (e :: IOError))
+                    Right () -> assertBool "the directory's contents are gone" still
+                assertBool "its notes say it is kept" (microdnsDirNote `elem` act.extension.notes)
+                assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+            )
+            [Nothing, Just ServeTending, Just ServeInstall]
+    , testCase "microdns's self-signed certificate is removed by down (its key is renamed aside then), in every role" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-down-microdns-cert-spec"
+        mapM_
+            ( \role -> do
+                let s = base{edge_state_dir = dir, edge_serve = role}
+                    pem = (microdnsSetup s).microdns_setup_localPemPath
+                    dag = foldEdge s
+                createDirectoryIfMissing True (edgePaths s).path_microdns_dir
+                ByteString.writeFile pem "not-a-certificate"
+                act <- maybe (assertFailure "no self-signed certificate node") pure (Map.lookup (mkRef "openssl-selfsign" pem) (Dag.dagNodes dag))
+                act.extension.down
+                gone <- not <$> doesFileExist pem
+                act.extension.down
+                removeDirectoryRecursive dir
+                assertBool "the certificate is still there" gone
+                assertBool "its notes say so" (microdnsCertNote `elem` act.extension.notes)
+                assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+            )
+            [Nothing, Just ServeTending, Just ServeInstall]
+    , testCase "package nodes: down removes nothing (a package that does not exist, so a regression fails here, not on the machine), and the root says so" $ do
+        let wrapped = packagesKept (DebPackage.deb (DebPackage.Package "salmon-test-no-such-package"))
+            dag = Dag.foldDag Dag.sameRepresentative (evalDeps wrapped)
+        mapM_
+            ( \a -> do
+                r <- try a.extension.down
+                either (\e -> assertFailure ("a package node's down ran something: " <> show (e :: SomeException))) pure r
+            )
+            (Map.elems (Dag.dagNodes dag))
+        mapM_
+            ( \role -> do
+                let d = foldEdge base{edge_serve = role}
+                assertBool "the root's notes say no package is removed" (any (\a -> edgePackagesNote `elem` a.extension.notes) (Map.elems (Dag.dagNodes d)))
+            )
+            [Nothing, Just ServeTending, Just ServeInstall]
     ]
