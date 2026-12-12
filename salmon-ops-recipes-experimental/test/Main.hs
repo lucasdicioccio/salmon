@@ -5,6 +5,7 @@ import Test.Tasty (defaultMain, testGroup)
 
 import qualified Test.AcmeMicrodnsSpec as AcmeMicrodnsSpec
 import qualified Test.GeneratedSiteSpec as GeneratedSiteSpec
+import qualified Test.KitchenSinkEdgeSpec as KitchenSinkEdgeSpec
 import qualified Test.NetbirdControlPlaneSpec as NetbirdControlPlaneSpec
 import qualified Test.PgTurretSpec as PgTurretSpec
 import qualified Test.TunnelEdgeSpec as TunnelEdgeSpec
@@ -32,4 +33,4 @@ main = do
     case threads of
         Nothing -> setEnv "TASTY_NUM_THREADS" "1"
         Just _ -> pure ()
-    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests])
+    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, KitchenSinkEdgeSpec.tests])

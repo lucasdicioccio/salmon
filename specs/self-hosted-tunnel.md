@@ -280,6 +280,9 @@ Decided (section 9): **nginx** now, extended as below. Later, kitchen-sink with 
 HTTP-01 TLS is a second option; it is filed as its own feature (projectz `6cbf1a36`) and is not
 part of this design's v1. With HTTP-01 each route name gets its own certificate from the proxy,
 so it does not depend on microdns's wildcard or TXT limits.
+First slice (2026-12-12): `SreBox.KitchenSinkEdge` takes the same routes; its ACME mode is
+kitchen-sink's own, **TLS-ALPN-01 on port 443** (kitchen-sink 0.2/0.3 implement no HTTP-01), still
+one certificate per route name. Layer 0 only; module notes, "`SreBox.KitchenSinkEdge`".
 
 - One rendered file holding the whole route table (not one file per route): a route removed from
   the turnup file disappears under plain `run up`, the same set semantics as the prune node.

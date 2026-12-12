@@ -26,6 +26,7 @@ library
     exposed-modules: SreBox.GeneratedSite
                    , SreBox.KitchenSinkBlog
                    , SreBox.KitchenSinkMultiSites
+                   , SreBox.KitchenSinkEdge
                    , SreBox.CertSigning
                    , SreBox.NetbirdControlPlane
                    , SreBox.TunnelEdge
@@ -91,6 +92,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.TunnelEdgeSpec
                     , Test.TunnelTurnupSpec
                     , Test.TunnelLayer2Spec
+                    , Test.KitchenSinkEdgeSpec
     -- puts salmon-tunnel on the PATH of `cabal test` (Test.TunnelLayer2Spec bind-mounts it)
     build-tool-depends: salmon-ops-recipes-experimental:salmon-tunnel
     build-depends:    base
@@ -115,6 +117,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , salmon-core
                     , salmon-ops
                     , salmon-ops-recipes-experimental
+                    , kitchen-sink
                     , tasty
                     , tasty-hunit
                     , tasty-quickcheck

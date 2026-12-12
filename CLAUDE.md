@@ -181,6 +181,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | GCP (compute, DNS, load balancer, storage, secrets) | `Nodes/Gcp/` | `specs/gcloud-support.md`, `resources/gcp-toy-validation.md` |
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
+| kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | NetBird self-hosted control plane (experimental package, Layer 0 only) | `SreBox.NetbirdControlPlane` in `salmon-ops-recipes-experimental` | |
 | Self-hosted tunnel edge: WireGuard hub, prune, microdns, ACME, nginx (experimental package, Layer 0 only) | `SreBox.TunnelEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
