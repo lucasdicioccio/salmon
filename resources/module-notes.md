@@ -252,6 +252,26 @@ the rendered notes for unset/25/0 and for a key-file peer; two peers differing o
 `Dag.sameRepresentative`, same keepalive is, the `Ref` does not move). **Not run:** `wg`, or a `serve` actually
 restarting a peer.
 
+**`WG.privateKey`'s file mode** (projectz feature 0fc8b0da). The key file used to be opened by `withFile ...
+WriteMode`, so it was created 0666 minus the umask: 0644 under umask 022, so every edge and mesh host private key it
+wrote was world-readable. `up` is now `writePrivateKey`: the file is opened by `withOwnerOnlyFile` (`open` with
+`O_CREAT|O_TRUNC|O_CLOEXEC` and mode 0600, then `fchmod` 0600 before the writer starts), so the key bytes are never in a
+wider file whatever the umask, including when a key is regenerated over an existing file. `help`, `ref`, `notes` and
+`check` (`skipIfFileExists`) are unchanged, so no existing declaration renders differently. **Keys already written
+0644 are left as they are**, by the owner's answer to escalation 18897646 ("do not worry about them"): `up` does not
+chmod them (it does not run while the file exists) and no check reports or refuses the mode. Only `kitPrivateKey`
+(experimental) refuses a loose existing key, as before. The same write-then-chmod window was in
+`Follow.Signature.writeKeyPair` (`salmon-fleet keygen`: the JWK was written under the umask, then chmodded 0600); it
+now opens the file 0600 the same way. Other private-key writers checked and left alone: `Certificates` (`openssl
+genrsa -out` and `req -keyout` create their key output 0600 themselves) and `Keys.sshKey` (`ssh-keygen` writes 0600),
+both seen 0600 under umask 022 with OpenSSL 3.5.5 and the local `ssh-keygen` in a temp dir,
+NetBird's `writeOwnerOnly` (`openBinaryTempFile`, 0600), `SecretDelivery` (`createFile tmp 0o600`), the ClickHouse
+toy's secrets (an empty file chmodded before the bytes go in). `WG.publicKey` keeps the umask (public). **Run:** Layer
+0, `Test.WireGuardSpec`'s `privateKey` group (a fake writer, `sh -c printf`, into a temp dir under `withUmask 0o022`:
+new file 0600, an existing 0644 file left 0600 and truncated, a failing writer throws and the file is 0600, a plain
+write under the same umask is 0644, help/ref/notes unchanged) and `Test.FollowSignatureSpec`'s key file modes case.
+**Not run:** a real `wg genkey` (not installed on the machine that ran the tests).
+
 `WireGuard.peersExactly` (`Nodes/WireGuard.hs`, F3 of `specs/self-hosted-tunnel.md`) takes over the whole peer set of a
 **dedicated** interface: every peer in `wg show IF dump` whose public key is not declared is removed with `wg set IF
 peer K remove`. It only removes; adding/updating stays `peerWith`'s. It exists because under a plain `run up` a peer
@@ -769,7 +789,8 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   into `kits_dir/edge.pub`, skipped while that file holds a key) -> each kit's `join.json` and each host's
   `hosts_dir/PEER.json` -> one `Readiness` wait per route with `"probe": true` (default false: a kit just issued is
   not running yet), answering below 500.
-- **Kit keys**: `kitPrivateKey` does not use `WG.privateKey` (which creates the file with the process umask): it
+- **Kit keys**: `kitPrivateKey` does not use `WG.privateKey` (which, until the fix described under
+  "`WG.privateKey`'s file mode", created the file with the process umask): it
   creates the 0700 directory and the file with `O_CREAT|O_EXCL` and mode 0600, lets `wg genkey` (stdin
   `/dev/null`) write into it, and removes it if that fails. A file already there is kept, and refused (naming its
   mode) when group or others may read it. `kit-rotate`'s move aside renames `private.key`/`public.key` to

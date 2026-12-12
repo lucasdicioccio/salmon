@@ -25,6 +25,7 @@ module Test.Harness (
 
     -- * scratch filesystem
     withTempDir,
+    withUmask,
     replaceFile,
     writeExecutable,
     privatePipe,
@@ -65,6 +66,7 @@ module Test.Harness (
 ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (bracket, bracket_, onException)
 import Control.Monad (forM_, unless, void)
 import Control.Monad.Identity (Identity, runIdentity)
@@ -96,6 +98,9 @@ import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (Handle, hPutStrLn, stderr)
 import System.Posix.IO (FdOption (CloseOnExec), createPipe, fdToHandle, setFdOption)
 import System.IO.Temp (withSystemTempDirectory)
+import System.IO.Unsafe (unsafePerformIO)
+import System.Posix.Files (setFileCreationMask)
+import System.Posix.Types (FileMode)
 import System.Posix.User (getEffectiveUserID, getLoginName)
 import System.Process (CmdSpec (..), CreateProcess (cmdspec), readProcessWithExitCode)
 
@@ -165,6 +170,21 @@ privatePipe = do
 -- | A fresh, auto-cleaned-up temp directory for filesystem-touching nodes.
 withTempDir :: (FilePath -> IO a) -> IO a
 withTempDir = withSystemTempDirectory "salmon-ops-recipes-test"
+
+{- | Run with the process umask set to this value, restored afterwards.
+The umask is process-wide and the suite runs groups in parallel, so files
+other tests create meanwhile get it too: use it only with the usual values
+(@0o022@) and only around a short action. Callers are serialised by a lock,
+so two of them never restore each other's value.
+-}
+withUmask :: FileMode -> IO a -> IO a
+withUmask mask act =
+    withMVar umaskLock $ \() ->
+        bracket (setFileCreationMask mask) setFileCreationMask (const act)
+
+umaskLock :: MVar ()
+umaskLock = unsafePerformIO (newMVar ())
+{-# NOINLINE umaskLock #-}
 
 {- | Put these bytes at this path the way a publisher should: written to a
 dot-file beside it and renamed over it. Use it for any file a reader in the

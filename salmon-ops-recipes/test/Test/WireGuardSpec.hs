@@ -27,6 +27,19 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import System.Process.ListLike (CreateProcess (..), CmdSpec (..))
 
+import Control.Exception (SomeException, try)
+import Data.Bits ((.&.))
+import qualified Data.ByteString as ByteString
+import Numeric (showOct)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Op.Ref (mkRef)
+import System.FilePath ((</>))
+import System.IO (Handle)
+import System.Posix.Files (fileMode, getFileStatus, setFileMode)
+import System.Process (ProcessHandle, StdStream (UseHandle), createProcess, proc)
+import Test.Harness (withTempDir, withUmask)
+import Test.Tasty.HUnit (assertFailure)
+
 tests :: TestTree
 tests =
     testGroup
@@ -182,8 +195,59 @@ tests =
                     (RawCommand "ip" ["address", "replace", "dev", "wg0", "10.0.0.1/24"])
                     (cmdspec (prepare ipcommand (SetWgAddr "wg0" net)))
             ]
+        , testGroup
+            "privateKey"
+            [ testCase "a new key file is created 0600 under umask 022, and holds what the writer printed" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "wg0.key"
+                    withUmask 0o022 (writePrivateKey (fakeGenkey 0) path)
+                    mode <- permissions path
+                    assertEqual "mode" "600" (showOct mode "")
+                    bytes <- ByteString.readFile path
+                    assertBool "the writer's output is in the file" (bytes == fakeKey)
+            , testCase "the umask is in force: a plain write under it is 0644 (what the key used to get)" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "plain"
+                    withUmask 0o022 (ByteString.writeFile path "x")
+                    mode <- permissions path
+                    assertEqual "mode" "644" (showOct mode "")
+            , testCase "a key written over an existing 0644 file leaves it 0600, the old bytes gone" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "wg0.key"
+                    ByteString.writeFile path "OLD-BYTES-LONGER-THAN-THE-NEW-ONES-OLD-BYTES\n"
+                    setFileMode path 0o644
+                    withUmask 0o022 (writePrivateKey (fakeGenkey 0) path)
+                    mode <- permissions path
+                    assertEqual "mode" "600" (showOct mode "")
+                    bytes <- ByteString.readFile path
+                    assertBool "truncated, then written" (bytes == fakeKey)
+            , testCase "a writer exiting non-zero fails up, and the file it got is still 0600" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "wg0.key"
+                    r <- try (withUmask 0o022 (writePrivateKey (fakeGenkey 1) path))
+                    case r of
+                        Left (_ :: SomeException) -> pure ()
+                        Right () -> assertFailure "expected up to throw"
+                    mode <- permissions path
+                    assertEqual "mode" "600" (showOct mode "")
+            , testCase "the node's help and ref are what they were" $ do
+                let nodes =
+                        [ act.extension
+                        | n <- toList (runIdentity (expand (privateKey noBin "/etc/wireguard/wg0.key")))
+                        , Just act <- [opAct n]
+                        , act.extension.ref == mkRef "wg-write-pk" ("/etc/wireguard/wg0.key" :: FilePath)
+                        ]
+                assertEqual "one node" 1 (length nodes)
+                assertEqual "help" ["privkey at /etc/wireguard/wg0.key"] (map (.help) nodes)
+                assertEqual "notes" [[]] (map (.notes) nodes)
+            ]
         ]
   where
+    fakeKey = "FAKE-NOT-A-KEY\n" :: ByteString.ByteString
+    fakeGenkey :: Int -> PrivateKeyForWriting -> IO (Maybe Handle, Maybe Handle, Maybe Handle, ProcessHandle)
+    fakeGenkey code (PrivateKeyForWriting h) =
+        Binary.detachedStdin ((proc "sh" ["-c", "printf 'FAKE-NOT-A-KEY\\n'; exit " <> show code]){std_out = UseHandle h}) createProcess
+    permissions path = (.&. 0o777) . fileMode <$> getFileStatus path
     net = Ipv4Cidr "10.0.0.1" 24
     dedicated = DedicatedIface "wg0" 51820 net
     noBin = Track (const realNoop)

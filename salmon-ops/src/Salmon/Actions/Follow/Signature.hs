@@ -104,7 +104,7 @@ module Salmon.Actions.Follow.Signature (
     verifyEnvelopeFor,
 ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, bracket, onException, try)
 import Control.Monad (unless)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), eitherDecode, encode, object, withObject, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -117,7 +117,9 @@ import Data.Functor.Const (Const (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Posix.Files (setFileMode)
+import System.IO (hClose)
+import System.Posix.Files (setFdMode)
+import qualified System.Posix.IO as Posix
 
 import qualified Crypto.JOSE.Error as JOSE
 import qualified Crypto.JOSE.JWA.JWS as JWS
@@ -188,13 +190,24 @@ readKeyFile path = do
             Right k -> Right k
 
 {- | Write a pair as two JWK files: the private key at @path@, mode 0600,
-and its public half at @path.pub@. May throw. -}
+and its public half at @path.pub@. May throw.
+
+The private file is created 0600 by @open@ itself (an existing one is set
+0600 before anything is written), so the key bytes are never in a file
+others may read: writing first and chmodding after left them readable
+under umask 022 in between.
+-}
 writeKeyPair :: FilePath -> PrivateKey -> IO ()
 writeKeyPair path key@(PrivateKey k) = do
-    LByteString.writeFile path (encode k <> "\n")
-    setFileMode path 0o600
+    bracket openOwnerOnly hClose $ \h ->
+        LByteString.hPut h (encode k <> "\n")
     let PublicKey pk = publicKey key
     LByteString.writeFile (path <> ".pub") (encode pk <> "\n")
+  where
+    flags = Posix.defaultFileFlags{Posix.creat = Just 0o600, Posix.trunc = True, Posix.cloexec = True}
+    openOwnerOnly = do
+        fd <- Posix.openFd path Posix.WriteOnly flags
+        (setFdMode fd 0o600 >> Posix.fdToHandle fd) `onException` Posix.closeFd fd
 
 -------------------------------------------------------------------------------
 -- the envelope
