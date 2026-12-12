@@ -239,6 +239,7 @@ test-suite salmon-ops-recipes-test
                     , http-client ^>=0.7.19
                     , http-client-tls >=0.3.6.4 && <0.5
                     , http-types ^>=0.12.6
+                    , jose-jwt >=0.10.0 && <0.12
                     , mtl ^>=2.3.1
                     , network ^>=3.2.9.0
                     , optparse-applicative ^>=0.19.0.0

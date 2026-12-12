@@ -3122,10 +3122,31 @@ the token bytes are as before, and `Report`'s `Sign` carries the `Secret` record
 keyed on `SALMON_TEST_JWT_SIGNING_CHILD`; capturing fd 1/2 in-process would swallow the parallel groups' output)
 with a fresh 32-byte key from `/dev/urandom` per secret type, a reporter printing each `Report` to stdout and
 stderr, and asserting neither stream holds the key file's bytes, the raw key, its `show`, hex or base64, nor its
-SHA-256 in hex or base64. Two things left as they were, on purpose, because changing them changes the token an
-existing declaration writes or whether its `up` fails: a `Secrets.Hex` key is used as its ASCII hex text, not
-decoded; and a `Left` from `Jose.hmacEncode` is dropped by `for_`, so `up` succeeds without writing the token
-(against "`up` must throw to fail"; the error text holds no key byte, so throwing it would be safe).
+SHA-256 in hex or base64. Two more defects were left for an owner decision (escalation 21efb1cb) and settled by
+feature 3349f2f8:
+
+- **Hex keys.** A `Secrets.Hex` key is the file's ASCII hex text, *undecoded*: the HMAC key is the 2N characters,
+  not the N bytes they spell. That is kept exactly, so existing declarations keep writing the same tokens (pinned:
+  a Layer 1 test verifies a `Hex` token under the hex text and not under the bytes, and the `help`, empty `notes`
+  and `Ref` of a `Hex` declaration are asserted). The new `Secrets.HexDecoded` (in `Salmon.Builtin.Nodes.Secrets`;
+  named for what the consumer does with the file, since the file itself is the same `openssl rand -hex` output as
+  `Hex`'s, and `sharedSecretFile` generates it the same way) decodes the hex with `base16-bytestring` after
+  stripping surrounding ASCII whitespace, so the key is the N bytes. New declarations opt in; no existing caller
+  was moved (`Migrator.Ops`, `PostgresMigrations`, `GcpToy` use `Hex` for passwords, not for signing). A file that
+  is not valid hex (a non-hex character, an odd length) fails `up` with
+  `sign-jwt <jwt>: the key file <path> is declared HexDecoded but is not valid hex (<decoder message>)`; the
+  decoder's message is an offset or "invalid bytestring size", never the character.
+- **Errors.** `up` now throws (`userError`) when `hmacKey` or `Jose.hmacEncode` returns a `Left`, instead of
+  dropping it with `for_` and succeeding without a token. The text is `renderSignError`: the token path, the key
+  file's path and the decoder's or jose's error (`show JwtError`, whose constructors carry library texts), no key
+  byte nor digest. HS256 over a `ByteString` key cannot fail in `jose-jwt`, so the jose branch is exercised
+  through `signWith Jose.RS256` (Layer 0); a malformed `HexDecoded` file is exercised through a real `up`
+  (Layer 1: one `Failed` node, no token file, the exception text free of the file's bytes, the key, their hex,
+  base64, `show` and SHA-256).
+
+Run: the Layer 0/1 tests above, including a real signing round trip that verifies a `HexDecoded` token with
+`Jose.hmacDecode` under the decoded bytes and by recomputing HMAC-SHA256 with `cryptohash-sha256`, and the
+no-key-on-output child run for `HexDecoded`. Not run: any downstream consumer verifying a `HexDecoded` token.
 
 `Nodes/RemoteFile.hs` (`remoteFile`) is the same ssh transport for a file that is *not* a secret (a unit file, a
 configuration file), asked for by a downstream stack that shipped its units `0640` through `uploadSecretFile` and
