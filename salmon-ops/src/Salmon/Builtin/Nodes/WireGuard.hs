@@ -365,6 +365,7 @@ peerWith r wg iface endpoint wgname pkey ep ips keepalive =
     op "wireguard-peer" (deps [justInstall wg, pk, netdev, peersetup]) $ \actions ->
         actions
             { help = "wireguard peer on " <> wgname
+            , notes = [keepaliveNote keepalive]
             , ref = case pkey of
                 PeerKeyFile _ path -> mkRef "wg-peer" (wgname, path)
                 PeerKeyValue v -> mkRef "wg-peer-value" (wgname, v)
@@ -394,6 +395,14 @@ peerWith r wg iface endpoint wgname pkey ep ips keepalive =
         PeerKeyValue v -> pure (Text.strip v)
     netdev = run iface wgname
     peersetup = maybe realNoop (run endpoint) ep
+
+{- | The peer node's one note: its persistent-keepalive, always rendered
+(@persistent-keepalive none@ when unset, @persistent-keepalive 0@ when turned
+off), so under @serve@ a changed keepalive is a changed representative rather
+than something only 'check' notices.
+-}
+keepaliveNote :: Maybe KeepaliveSeconds -> Note
+keepaliveNote = ("persistent-keepalive " <>) . maybe "none" (Text.pack . show)
 
 -- | What a peer node declares, for comparison with @wg show ... dump@.
 data PeerSpec = PeerSpec

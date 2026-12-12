@@ -21,6 +21,7 @@ import Salmon.Builtin.Extension (Extension (..), Op, opAct, realNoop)
 import Salmon.Builtin.Nodes.Binary (Command (..))
 import Salmon.Builtin.Nodes.WireGuard
 import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Eval (expand)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
@@ -140,6 +141,22 @@ tests =
                     )
             ]
         , testGroup
+            "peer"
+            [ testCase "help, notes and ref: the keepalive is always in the notes, none when unset" $ do
+                assertEqual "" [("wireguard peer on wg0", ["persistent-keepalive none"])] (peerNodes (valuePeer Nothing))
+                assertEqual "" [("wireguard peer on wg0", ["persistent-keepalive 25"])] (peerNodes (valuePeer (Just 25)))
+                assertEqual "" [("wireguard peer on wg0", ["persistent-keepalive 0"])] (peerNodes (valuePeer (Just 0)))
+                assertEqual "" [("wireguard peer on wg0", ["persistent-keepalive 25"])] (peerNodes (peerKeepalive silent noBin noFile noIface noEndpoint "wg0" "/keys/peer.pub" Nothing "10.0.0.2/32" (Just 25)))
+            , testCase "two peers that differ only in keepalive are different representatives, so serve sees the change" $ do
+                let reps o = [act | n <- toList (runIdentity (expand o)), Just act <- [opAct n], act.extension.help == "wireguard peer on wg0"]
+                    differ a b = and [not (Dag.sameRepresentative x y) | x <- reps (valuePeer a), y <- reps (valuePeer b)]
+                assertBool "unset vs 25" (differ Nothing (Just 25))
+                assertBool "25 vs 60" (differ (Just 25) (Just 60))
+                assertBool "0 vs unset" (differ (Just 0) Nothing)
+                assertBool "same keepalive, same representative" (not (differ (Just 25) (Just 25)))
+                assertEqual "the ref is the same" (refsOf (valuePeer Nothing)) (refsOf (valuePeer (Just 25)))
+            ]
+        , testGroup
             "commands"
             [ testCase "removing a peer removes only that peer" $
                 assertEqual "" (RawCommand "wg" ["set", "wg0", "peer", "abc=", "remove"]) (cmdspec (prepare wgcommand (RemovePeer "wg0" "abc=")))
@@ -171,6 +188,17 @@ tests =
     dedicated = DedicatedIface "wg0" 51820 net
     noBin = Track (const realNoop)
     noFile = Track (const realNoop)
+    noIface = Track (const realNoop)
+    noEndpoint = Track (const realNoop)
+    valuePeer = peerWith silent noBin noIface noEndpoint "wg0" (PeerKeyValue "peer1=") Nothing "10.0.0.2/32"
+    peerNodes :: Op -> [(Text, [Text])]
+    peerNodes o =
+        [ (act.extension.help, act.extension.notes)
+        | n <- toList (runIdentity (expand o))
+        , Just act <- [opAct n]
+        , act.extension.help == "wireguard peer on wg0"
+        ]
+    refsOf o = [act.extension.ref | n <- toList (runIdentity (expand o)), Just act <- [opAct n], act.extension.help == "wireguard peer on wg0"]
     pruneNodes :: Op -> [(Text, [Text])]
     pruneNodes o =
         [ (act.extension.help, act.extension.notes)
