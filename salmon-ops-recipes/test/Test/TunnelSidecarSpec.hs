@@ -72,6 +72,22 @@ tests =
             assertEqual "" ["/srv/kits/blog/join.json", "/srv/kits/blog/private.key"] (Quadlet.watchedFiles k)
             assertEqual "" Systemd.User k.containerScope
             assertEqual "" service.containerUnitDir k.containerUnitDir
+        , testCase "hardened, the kit's quadlet drops every capability, is read-only and gains no privilege; by default it renders as before" $ do
+            let base = kitFor "/srv/kits/blog"
+                plain = Sidecar.kitContainer service base
+                hard = Sidecar.kitContainer service base{Sidecar.sidecarHardened = True}
+                added = ["DropCapability=ALL", "ReadOnly=true", "NoNewPrivileges=true"]
+            assertEqual "hardening is opt-in" False base.sidecarHardened
+            assertEqual "" plain (Sidecar.kitContainer service base{Sidecar.sidecarHardened = False})
+            assertEqual "" (Quadlet.hardened plain) hard
+            assertEqual "" [] (Quadlet.containerProblems hard)
+            assertEqual "" [] (Sidecar.sidecarProblems service base{Sidecar.sidecarHardened = True})
+            -- the three lines after the namespace, nothing else changed
+            let rendered = Text.lines (Quadlet.renderContainer hard)
+            assertEqual "" (Text.lines (Quadlet.renderContainer plain)) (filter (`notElem` added) rendered)
+            assertEqual "" ["Network=container:blog"] (take 1 (dropWhile (/= "Network=container:blog") rendered))
+            assertEqual "" added (take 3 (drop 1 (dropWhile (/= "Network=container:blog") rendered)))
+            assertEqual "" (Quadlet.watchedFiles plain) (Quadlet.watchedFiles hard)
         , testCase "the service is declared as it would be without the kit" $ do
             let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (sidecarOp (kitFor "/srv/kits/blog")))
                 alone = Dag.foldDag Dag.sameRepresentative (evalDeps (Quadlet.quadletContainer silent ignoreTrack ignoreTrack service))

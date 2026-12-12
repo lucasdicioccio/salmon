@@ -509,9 +509,19 @@ unset.
 
 Built by F9 (2026-12-12): `Quadlet.containerNetworkOf` (`Network=container:NAME` plus
 `Requires=`/`After=`/`PartOf=` the service, so a restarted service restarts the kit into its new
-namespace) and `SreBox.TunnelSidecar` (`kitContainer`, `tunnelSidecar`). The kit's capabilities
-are podman's defaults for now (no `DropCapability=`/`ReadOnly=` rendering yet). What ran is in
+namespace) and `SreBox.TunnelSidecar` (`kitContainer`, `tunnelSidecar`). What ran is in
 `resources/module-notes.md` ("`SreBox.TunnelSidecar`").
+
+The kit's hardening (feature `34dfc83e`, 2026-12-12): `Quadlet.Container` renders
+`DropCapability=`, `AddCapability=`, `ReadOnly=true` and `NoNewPrivileges=true` (each renders
+nothing when unset), `Quadlet.hardened` sets the first, third and fourth, and
+`Sidecar.sidecarHardened` gives the kit `compose.yaml`'s shape: every capability dropped, the
+root read-only, no new privileges. It is **opt-in** (`False` in `sidecar`), because turning it on
+changes the kit's quadlet and so restarts every kit already declared. Making it the default is
+the owner's call. Without it the kit runs with podman's default capabilities, as before. Run:
+Layer 0, podman's generator in dry-run, and `Test.TunnelLayer2Spec` with the real kit image,
+hardened, under user systemd (the kernel's view of the running kit checked: no capability in any
+set, `NoNewPrivs`, root `ro`). System scope and rootful podman were not run.
 
 ### 7.5 What F8 built (2026-12-12)
 
@@ -660,6 +670,9 @@ host spokes (a node of its own, kernel WireGuard resolves once).
   one serves; the edge's `run down` keeps the WireGuard key and the ACME account byte for byte, and the `run up` after
   it serves through the untouched kit again. It found four defects in the edge's teardown (fixed) and one decision (the
   interface and nft table have no `down`).
+- **Layer 2, the kit hardened (feature `34dfc83e`, 2026-12-12)**: the same test, the quadlet kit with
+  `sidecarHardened` on the real kit image; every step passed, and the running kit was checked confined (no
+  capabilities, no new privileges, read-only root) after its first start and after its restart on the rotated key.
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
 
@@ -680,7 +693,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
-| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the turnup's ssh path, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
+| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); the turnup's ssh path and host spokes still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
 | F14 | (not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |

@@ -25,10 +25,14 @@ key's bytes are read by @up@ and @check@ only (rendering the quadlet), never
 when the graph is built; its path is in @help@, @notes@ and the kit's argv,
 its contents are not.
 
-What is not done here: the kit's capabilities are podman's defaults (the
-compose example drops them all and mounts the root read-only; the quadlet
-keys for that are not rendered by "Salmon.Builtin.Nodes.Podman.Quadlet"
-yet), and nothing waits for the tunnel's handshake.
+The kit needs no capability and writes nothing: 'sidecarHardened' drops
+every capability, mounts its root read-only and sets no-new-privileges
+('Quadlet.hardened'), the shape of the kit's compose example. It is opt-in,
+'False' in 'sidecar', because it changes the kit's quadlet, and so restarts
+every kit already declared without it; without it the kit runs with podman's
+default capabilities, as it always did.
+
+What is not done here: nothing waits for the tunnel's handshake.
 -}
 module SreBox.TunnelSidecar (
     Sidecar (..),
@@ -72,6 +76,11 @@ data Sidecar
     -- whoever the container's root is (the operator, rootless)
     , sidecarAuthFile :: Maybe Podman.AuthFile
     -- ^ credentials for pulling the kit's image, if it needs any
+    , sidecarHardened :: Bool
+    -- ^ every capability dropped, the root read-only, no new privileges
+    -- ('Quadlet.hardened'). 'False' renders the kit's quadlet as it always
+    -- was (podman's default capabilities); 'True' is one restart of a kit
+    -- already running.
     }
     deriving (Eq, Show)
 
@@ -84,6 +93,7 @@ sidecar service image joinFile keyFile =
         , sidecarJoinFile = joinFile
         , sidecarKeyFile = keyFile
         , sidecarAuthFile = Nothing
+        , sidecarHardened = False
         }
 
 -- | Where the kit reads @join.json@, as in the kit's compose example.
@@ -96,10 +106,12 @@ kitKeyGuestPath = "/run/secrets/tunnel.key"
 
 {- | The kit's quadlet: in the service's scope, directory and network
 namespace, started at boot when the service is, the two files bound
-read-only and watched. The argv carries the guest paths only.
+read-only and watched, and 'Quadlet.hardened' if 'sidecarHardened'. The
+argv carries the guest paths only.
 -}
 kitContainer :: Quadlet.Container -> Sidecar -> Quadlet.Container
 kitContainer service s =
+    (if s.sidecarHardened then Quadlet.hardened else id) $
     (Quadlet.container s.sidecarName s.sidecarImage)
         { Quadlet.containerScope = service.containerScope
         , Quadlet.containerUnitDir = service.containerUnitDir

@@ -592,9 +592,18 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   being the service's own is no longer refused (see "Found by that run" below). A refused
   declaration adds a `tunnel-sidecar-refused` node the kit's file stands on, whose `up` throws
   `InvalidSidecar` with the problems (they are in its `notes` too): only paths, no secret.
-- **Not done:** the kit's hardening (`compose.yaml` drops every capability and mounts the root
-  read-only; the quadlet keys for that, `DropCapability=`/`ReadOnly=`, are not rendered by
-  `Quadlet` yet, so the kit runs with podman's default capabilities); nothing waits for the
+- **Hardening, opt-in** (feature `34dfc83e`): `sidecarHardened = True` makes the kit's quadlet
+  `Quadlet.hardened` (`DropCapability=ALL`, `ReadOnly=true`, `NoNewPrivileges=true`), `compose.yaml`'s
+  shape. `False` in `sidecar`, so an existing declaration renders as it did (podman's default
+  capabilities): turning it on changes the kit's quadlet, one restart of each kit. Whether it should
+  become the default (one restart of every kit already declared) is left to the owner. The kit needs
+  no capability: its UDP socket is unprivileged, it reaches the service on loopback, and rootless
+  podman maps the operator to the container's root, which owns the key, so no `CAP_DAC_OVERRIDE`.
+  Under rootful podman with a key not owned by root that would need checking (not run).
+  **Run:** Layer 0 (`TunnelSidecarSpec` "hardened, …": the three lines after `Network=`, nothing else
+  changed, the default unchanged) and Layer 2 in `Test.TunnelLayer2Spec` with the real kit image (see
+  there, "The kit hardened"). **Not run hardened:** system scope, rootful podman, `compose.yaml` itself.
+- **Not done:** nothing waits for the
   tunnel's handshake (`containerReady` could, with a probe the kit does not offer yet); writing
   `join.json`/the key is F6's `kit-issue`, here they are pre-provisioned paths; no binary or
   directive uses the recipe yet.
@@ -1183,8 +1192,8 @@ alone, 412 s; the whole experimental suite, 223 tests, none skipped, the ACME La
 - 16, after the revoke: the graph's `run down` fails nowhere; both quadlet files, containers and units go
   (`LoadState=not-found`); the kit's key stays (not the recipe's).
 
-No defect found by it. Not run with it: the kit's hardening (still podman's default capabilities, see the
-`SreBox.TunnelSidecar` entry), system scope, a pull of the kit's image, a reboot of the spoke's host.
+No defect found by it. Not run with it: the kit's hardening (run since, below), system scope, a pull of the kit's
+image, a reboot of the spoke's host.
 
 **The real kit image instead of the stand-in (feature `950468e5`, 2026-12-12).** The test now takes the kit as
 `Kit`: the image `SALMON_TEST_TUNNEL_KIT_IMAGE` names (it must be local, else the case is skipped with the build
@@ -1199,10 +1208,24 @@ kit's restart), the edge's `run down`/`run up` (page back after 113 s, the kit n
 spoke's `run down`. The `F12 kit:` line was added after that run (only its build was checked); the run's choice of
 the image is from the absence of the stand-in's line and its build.
 
+**The kit hardened (feature `34dfc83e`, 2026-12-12).** The quadlet spoke's kit is now the recipe's with
+`sidecarHardened = True` (`DropCapability=ALL`, `ReadOnly=true`, `NoNewPrivileges=true`); the unhardened default ran
+in the runs above. After the first pass (step 4) and after the kit's restart on the rotated key (step 12),
+`assertConfined` reads the running kit's process from the host: `CapInh`/`CapPrm`/`CapEff`/`CapBnd`/`CapAmb` all
+zero and `NoNewPrivs: 1` in `/proc/PID/status`, its root mounted `ro` in `/proc/PID/mountinfo`; podman recorded
+`caps=[] ro=true opts=[no-new-privileges]`. Run on the author's workstation (podman 5.7, kernel 7.0) with the real kit
+image built from `docker/Dockerfile` under a tag of this run's own (`localhost/salmon-tunnel-kit-hardening:1`, through
+`SALMON_TEST_TUNNEL_KIT_IMAGE`; never pushed, removed afterwards with the `rust:1-alpine` it pulled) and microdns
+`97d6c41` built into a temporary directory: the whole experimental suite, 237 tests, passed, none skipped, the Layer 2
+case in 405 s with every step unchanged and passing hardened: the page through the tunnel, the second pass applying
+nothing, `kit-rotate` picked up by the keyed watch (page back 0 s after the kit's restart), the edge's `run down`/`run
+up` (page back after 113 s, the kit not restarted), the revoke and the spoke's `run down`. No defect found. The plain
+`podman run` fallback (no user generator) is unchanged (`--cap-drop all --read-only`, without no-new-privileges).
+
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a
-pull-mode document); renewal that comes due by time (step 10 forces it with a one-day certificate); the
-kit's Docker images; port 80's redirect; a websocket; the turnup's `run down` over ssh (the edge's own `run down` ran,
+pull-mode document); renewal that comes due by time (step 10 forces it with a one-day certificate); a pull of the
+kit's image (it is built locally); port 80's redirect; a websocket; the turnup's `run down` over ssh (the edge's own `run down` ran,
 above, through `podman exec`); a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real
 network, NAT or loss.
 
@@ -3544,6 +3567,17 @@ been checked (only `systemctl restart` was). Run: Layer 0 (`QuadletSpec` "networ
 podman 5.7's generator in dry-run (`--network container:app` and the three dependencies kept), and the Layer 2 case `QuadletUserSpec` "a sidecar in the service's namespace…" (user scope, see the
 `SreBox.TunnelSidecar` entry). Seen there: two quadlets of one image reference, one's track holding the other, were a
 cycle through the then shared `imageNode`; it is per container now (see the pull above).
+**Hardening keys (feature `34dfc83e`).** `containerDropCapabilities`/`containerAddCapabilities` (`[Text]`, podman's
+names, `ALL` for every one) render one `DropCapability=`/`AddCapability=` line each, space-separated;
+`containerReadOnly` renders `ReadOnly=true` and `containerNoNewPrivileges` `NoNewPrivileges=true`, all in
+`[Container]` after the `Network=` lines. Empty/`False` renders nothing (text, label, `ref`/`help`/`notes` unchanged,
+pinned by the existing goldens and hashes); setting any is a changed quadlet, so one restart. `hardened` sets
+`DropCapability=ALL`, `ReadOnly=true` and `NoNewPrivileges=true` and keeps what is added. Refused: a capability that is
+empty or holds anything but letters, digits and `_` (a space would be read as two names). Not checked: that a name is
+a capability podman knows (podman refuses it at the start, after the old container was stopped). Run: Layer 0
+(`QuadletSpec` "hardening"), podman 5.7's user generator in dry-run (`--cap-drop all --cap-add net_bind_service
+--read-only --security-opt=no-new-privileges`), and at Layer 2 through `SreBox.TunnelSidecar` (the kit under user
+systemd, `Test.TunnelLayer2Spec`, see there). System scope not run.
 `Test/QuadletSpec.hs` is Layer 0 plus podman's generator in dry-run. `Test/QuadletUserSpec.hs` is Layer 2: the node
 itself through `upTree`/`downTree` in **user scope** (`~/.config/containers/systemd`, `systemctl --user`, rootless
 podman, `nginx:alpine` if already pulled, a local tag of it for the image change), asserting up/skip/restart-on-change/

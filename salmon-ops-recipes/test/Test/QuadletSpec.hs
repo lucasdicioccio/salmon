@@ -18,6 +18,7 @@ module Test.QuadletSpec (tests) where
 import qualified Data.ByteString.Lazy.Char8 as LC8
 import qualified Data.Map.Strict as Map
 import Control.Exception (SomeException, try)
+import Control.Monad (forM_)
 import qualified Data.ByteString as ByteString
 import Data.Bits ((.&.))
 import Data.Foldable (toList)
@@ -65,6 +66,7 @@ tests =
         , testGroup "node" nodeTests
         , testGroup "bind volumes" bindTests
         , testGroup "keep-id" keepIdTests
+        , testGroup "hardening" hardeningTests
         , testGroup "network namespace of another container" networkOfTests
         , testGroup "readiness" readinessTests
         , testGroup "generator" generatorTests
@@ -721,6 +723,63 @@ bindTests =
             [o] -> maybe (assertFailure "the directory node has no actions") pure (opAct o)
             os -> assertFailure ("not exactly one directory node: " <> show (length os))
 
+{- | 'Quadlet.containerDropCapabilities', 'Quadlet.containerAddCapabilities',
+'Quadlet.containerReadOnly', 'Quadlet.containerNoNewPrivileges' and
+'Quadlet.hardened': what is rendered, what is refused, and what a declaration
+that sets none of them is.
+-}
+hardeningTests :: [TestTree]
+hardeningTests =
+    [ testCase "a declaration that sets none of them renders none of their keys" $ do
+        -- "a full container, key by key" pins the text and "a declaration
+        -- that sets no stamp" its hash, help, notes and ref
+        forM_ [app, rootless] $ \c -> do
+            assertEqual "" [] c.containerDropCapabilities
+            assertEqual "" [] c.containerAddCapabilities
+            assertEqual "" False c.containerReadOnly
+            assertEqual "" False c.containerNoNewPrivileges
+            forM_ ["Capability", "ReadOnly", "NoNewPrivileges"] $ \key ->
+                assertBool (Text.unpack key) (not (key `Text.isInfixOf` Quadlet.renderContainer c))
+    , testCase "hardened is three more lines of the [Container] section, and the only difference" $ do
+        let c = Quadlet.hardened rootless
+            added = ["DropCapability=ALL", "ReadOnly=true", "NoNewPrivileges=true"]
+            rendered = Text.lines (Quadlet.renderContainer c)
+        assertEqual "" (Text.lines (Quadlet.renderContainer rootless)) (filter (`notElem` added) rendered)
+        forM_ added $ \line -> do
+            assertEqual (Text.unpack line) 1 (length (filter (== line) rendered))
+            assertBool (Text.unpack line <> " is not in the [Container] section") $
+                "[Container]" `elem` takeWhile (/= line) rendered && "[Service]" `notElem` takeWhile (/= line) rendered
+        assertEqual "" [] (Quadlet.containerProblems c)
+    , testCase "capabilities are one line each way, space-separated, added after dropped" $ do
+        let c = rootless{Quadlet.containerDropCapabilities = ["ALL"], Quadlet.containerAddCapabilities = ["NET_BIND_SERVICE", "CAP_CHOWN"]}
+            rendered = Text.lines (Quadlet.renderContainer c)
+        assertEqual "" ["DropCapability=ALL", "AddCapability=NET_BIND_SERVICE CAP_CHOWN"] (filter ("Capability=" `Text.isInfixOf`) rendered)
+        assertEqual "" [] (Quadlet.containerProblems c)
+        assertEqual "hardened keeps what is added" c.containerAddCapabilities (Quadlet.hardened c).containerAddCapabilities
+    , testCase "setting it is a changed quadlet on the same node" $ do
+        let c = Quadlet.hardened rootless
+        assertEqual "hardening declared a second node" (refOf (node rootless)) (refOf (node c))
+        assertEqual "" (helpOf (node rootless)) (helpOf (node c))
+        assertBool "" (notesOf (node rootless) /= notesOf (node c))
+        before <- Quadlet.quadletFingerprint rootless{Quadlet.containerEnvFile = Nothing}
+        after <- Quadlet.quadletFingerprint c{Quadlet.containerEnvFile = Nothing}
+        assertBool "the running container's label would still read as current" (before /= after)
+    , testCase "a capability that is not a name is refused, dropped or added" $ do
+        let refused c = case Quadlet.containerProblems c of
+                [why] -> assertBool (Text.unpack why) ("capability" `Text.isInfixOf` why)
+                other -> assertFailure ("not exactly one problem: " <> show other)
+        refused rootless{Quadlet.containerDropCapabilities = ["NET_RAW SYS_ADMIN"]}
+        refused rootless{Quadlet.containerDropCapabilities = [""]}
+        refused rootless{Quadlet.containerAddCapabilities = ["NET_ADMIN\nReadOnly=false"]}
+        refused rootless{Quadlet.containerAddCapabilities = ["-NET_ADMIN"]}
+    ]
+  where
+    rootless = app{Quadlet.containerScope = Systemd.User, Quadlet.containerUnitDir = "/home/op/.config/containers/systemd"}
+    node = Quadlet.quadletContainer silent ignoreTrack ignoreTrack
+    refOf o = fmap (\act -> act.extension.ref) (opAct o)
+    notesOf o = fmap (\act -> act.extension.notes) (opAct o)
+    helpOf o = fmap (\act -> act.extension.help) (opAct o)
+
 {- | 'Quadlet.containerKeepId': what is rendered, what is refused, and what
 a declaration that does not set it is.
 -}
@@ -934,6 +993,23 @@ generatorTests =
         assertBool said (not ("unsupported key" `isInfixOf` said))
         assertBool said ("--userns keep-id:uid=70,gid=70" `isInfixOf` said)
         assertBool said (("-v " <> hostPath <> ":/var/lib/postgresql/data:rw,U") `isInfixOf` said)
+    , testCase "podman's own generator takes the hardening keys" $ withGenerator $ withTempDir $ \dir -> do
+        let c = (Quadlet.hardened app{Quadlet.containerUnitDir = dir, Quadlet.containerEnvFile = Nothing}){Quadlet.containerAddCapabilities = ["NET_BIND_SERVICE"]}
+        assertEqual "" [] (Quadlet.containerProblems c)
+        Text.writeFile (Quadlet.quadletPath c) =<< Quadlet.renderQuadlet c
+        environment <- getEnvironment
+        (code, out, err) <-
+            readCreateProcessWithExitCode
+                (proc generatorPath ["--user", "--dryrun"]){env = Just (("QUADLET_UNIT_DIRS", dir) : environment)}
+                ""
+        let said = out <> err
+        case code of
+            ExitSuccess -> pure ()
+            ExitFailure n -> assertFailure ("the generator exited " <> show n <> ": " <> said)
+        assertBool said ("---app.service---" `isInfixOf` said)
+        assertBool said (not ("unsupported key" `isInfixOf` said))
+        forM_ ["--cap-drop all", "--cap-add net_bind_service", "--read-only", "--security-opt=no-new-privileges"] $ \flag ->
+            assertBool (flag <> " in: " <> said) (flag `isInfixOf` said)
     , testCase "podman's own generator joins the other container's namespace and keeps the dependency" $ withGenerator $ withTempDir $ \dir -> do
         let service = app{Quadlet.containerUnitDir = dir, Quadlet.containerEnvFile = Nothing}
             c =

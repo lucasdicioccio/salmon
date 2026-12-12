@@ -186,6 +186,7 @@ module Salmon.Builtin.Nodes.Podman.Quadlet (
     NotReady (..),
     container,
     containerJob,
+    hardened,
     quadletContainer,
     quadletJob,
     containerCompletion,
@@ -536,6 +537,22 @@ data Container
     -- 'containerNetwork' or 'containerPorts', which the other container's
     -- namespace decides. 'Nothing' renders nothing, so a declaration
     -- without it is the file it always was.
+    , containerDropCapabilities :: [Text]
+    -- ^ @DropCapability=@: capabilities taken from the container's default
+    -- set, by podman's names (@NET_RAW@ or @CAP_NET_RAW@); @ALL@ drops every
+    -- one. Empty renders nothing, so a declaration without it is the file it
+    -- always was. 'hardened' sets it with the two below.
+    , containerAddCapabilities :: [Text]
+    -- ^ @AddCapability=@: given back after the drop (with @ALL@ dropped,
+    -- these are the only ones left). Empty renders nothing.
+    , containerReadOnly :: Bool
+    -- ^ @ReadOnly=true@: the image's root is mounted read-only (podman keeps
+    -- its tmpfs on @\/tmp@, @\/run@ and @\/var\/tmp@, and binds stay as
+    -- they are bound). 'False' renders nothing.
+    , containerNoNewPrivileges :: Bool
+    -- ^ @NoNewPrivileges=true@: no process in the container gains a
+    -- privilege by @execve@ (setuid, file capabilities). 'False' renders
+    -- nothing.
     , containerAuthFile :: Maybe Podman.AuthFile
     -- ^ the credentials the start's pull uses, the file 'Podman.login' wrote
     , containerRestart :: RestartPolicy
@@ -595,6 +612,10 @@ container name image =
         , containerKeepId = Nothing
         , containerNetwork = Nothing
         , containerNetworkOf = Nothing
+        , containerDropCapabilities = []
+        , containerAddCapabilities = []
+        , containerReadOnly = False
+        , containerNoNewPrivileges = False
         , containerAuthFile = Nothing
         , containerRestart = RestartOnFailure
         , containerStartTimeout = Nothing
@@ -615,6 +636,20 @@ containerJob name image command =
         , containerDescription = "job " <> Podman.getContainerName name <> " (salmon)"
         , containerRestart = RestartNo
         , containerWantedBy = Nothing
+        }
+
+{- | Every capability dropped, the root read-only and no new privileges: the
+shape for a container that needs no privilege at all and writes nothing
+outside its binds and podman's tmpfs (the tunnel kit's, as in its compose
+example). Capabilities 'containerAddCapabilities' names are kept. It
+changes the rendered file, so on a running container it is one restart.
+-}
+hardened :: Container -> Container
+hardened c =
+    c
+        { containerDropCapabilities = ["ALL"]
+        , containerReadOnly = True
+        , containerNoNewPrivileges = True
         }
 
 -- | The unit the generator makes out of this container's file.
@@ -660,6 +695,10 @@ renderLabelled fingerprint c =
             , ["UserNS=" <> renderKeepId k | k <- maybeToList c.containerKeepId]
             , ["Network=" <> n | n <- maybeToList c.containerNetwork]
             , ["Network=container:" <> Podman.getContainerName n | n <- maybeToList c.containerNetworkOf]
+            , ["DropCapability=" <> Text.unwords c.containerDropCapabilities | not (null c.containerDropCapabilities)]
+            , ["AddCapability=" <> Text.unwords c.containerAddCapabilities | not (null c.containerAddCapabilities)]
+            , ["ReadOnly=true" | c.containerReadOnly]
+            , ["NoNewPrivileges=true" | c.containerNoNewPrivileges]
             , ["PodmanArgs=--authfile=" <> Text.pack (Podman.getAuthFile a) | a <- maybeToList c.containerAuthFile]
             , ["", "[Service]"]
             , ["Type=oneshot" | c.containerLifetime == RunToCompletion]
@@ -861,6 +900,11 @@ containerProblems c =
           ]
         , concat [keepIdProblems c.containerScope k | k <- maybeToList c.containerKeepId]
         , concat [networkOfProblems c n | n <- maybeToList c.containerNetworkOf]
+        , [ "the " <> what <> " capability is not a capability's name: " <> cap
+          | (what, caps) <- [("dropped" :: Text, c.containerDropCapabilities), ("added", c.containerAddCapabilities)]
+          , cap <- caps
+          , Text.null cap || Text.any (\ch -> not (ch == '_' || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) cap
+          ]
         , ["a line break in the " <> what | (what, value) <- fields, Text.any (`elem` ("\n\r" :: String)) value]
         ]
   where
