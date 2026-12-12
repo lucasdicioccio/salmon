@@ -5,13 +5,11 @@
 
 mod common;
 
-use common::{public, random_key, Edge, KIT_ADDR};
+use common::{echo_server, echo_through, public, random_key, Edge, KIT_ADDR};
 use salmon_tunnel_kit::join::Join;
 use salmon_tunnel_kit::key::PrivateKey;
 use salmon_tunnel_kit::kit::{Kit, Stats};
-use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp;
-use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -51,53 +49,6 @@ fn start(ports: Vec<u16>, keepalive: Option<u16>) -> (Edge, Running) {
     let s = stop.clone();
     let thread = std::thread::spawn(move || kit.run(&s).unwrap());
     (edge, Running { stop, stats, thread: Some(thread) })
-}
-
-/// A loopback server that echoes each connection until EOF, then closes.
-fn echo_server() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for c in l.incoming() {
-            let Ok(mut c) = c else { return };
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match c.read(&mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => {
-                            if c.write_all(&buf[..n]).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    port
-}
-
-/// Send `payload` on `h` and read it all back, stepping the edge.
-fn echo_through(edge: &mut Edge, h: SocketHandle, payload: &[u8]) -> Vec<u8> {
-    let mut sent = 0;
-    let mut got = vec![];
-    let start = Instant::now();
-    while got.len() < payload.len() {
-        assert!(start.elapsed() < Duration::from_secs(20), "echo stalled at {} of {} bytes", got.len(), payload.len());
-        edge.step();
-        let s = edge.sock(h);
-        if sent < payload.len() && s.can_send() {
-            sent += s.send_slice(&payload[sent..]).unwrap();
-        }
-        let mut buf = [0u8; 8192];
-        while s.can_recv() {
-            let n = s.recv_slice(&mut buf).unwrap();
-            got.extend_from_slice(&buf[..n]);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    got
 }
 
 #[test]

@@ -36,7 +36,8 @@ const KEYS: [&str; 7] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Join {
-    /// `host:port` of the edge's WireGuard listener, resolved when the kit starts.
+    /// `host:port` of the edge's WireGuard listener, resolved when the kit starts;
+    /// a name (not an address) is looked up again while the session is stale (`kit.rs`).
     pub endpoint: String,
     pub edge_public_key: [u8; 32],
     /// The kit's own address inside the tunnel.

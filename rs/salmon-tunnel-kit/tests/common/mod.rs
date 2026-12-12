@@ -8,7 +8,8 @@ use salmon_tunnel_kit::stack::{random_u64, PacketQueue};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::tcp;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::time::{Duration, Instant};
 
 pub const KIT_ADDR: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 20);
@@ -141,3 +142,49 @@ impl Edge {
     }
 }
 
+/// A loopback server that echoes each connection until EOF, then closes.
+pub fn echo_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { return };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            if c.write_all(&buf[..n]).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Send `payload` on `h` and read it all back, stepping the edge.
+pub fn echo_through(edge: &mut Edge, h: SocketHandle, payload: &[u8]) -> Vec<u8> {
+    let mut sent = 0;
+    let mut got = vec![];
+    let start = Instant::now();
+    while got.len() < payload.len() {
+        assert!(start.elapsed() < Duration::from_secs(20), "echo stalled at {} of {} bytes", got.len(), payload.len());
+        edge.step();
+        let s = edge.sock(h);
+        if sent < payload.len() && s.can_send() {
+            sent += s.send_slice(&payload[sent..]).unwrap();
+        }
+        let mut buf = [0u8; 8192];
+        while s.can_recv() {
+            let n = s.recv_slice(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    got
+}

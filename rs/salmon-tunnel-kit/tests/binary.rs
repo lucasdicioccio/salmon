@@ -18,6 +18,10 @@ struct Files {
 
 impl Files {
     fn new(tag: &str) -> Files {
+        Files::with_endpoint(tag, |edge| edge.local_addr().unwrap().to_string())
+    }
+
+    fn with_endpoint(tag: &str, endpoint: impl Fn(&UdpSocket) -> String) -> Files {
         let dir = std::env::temp_dir().join(format!("salmon-tunnel-kit-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -25,7 +29,7 @@ impl Files {
         let edge = UdpSocket::bind("127.0.0.1:0").unwrap();
         let join = serde_json::json!({
             "version": 1,
-            "endpoint": edge.local_addr().unwrap().to_string(),
+            "endpoint": endpoint(&edge),
             "edge_public_key": base64::engine::general_purpose::STANDARD.encode([1u8; 32]),
             "address": "10.77.0.20",
             "subnet": "10.77.0.0/24",
@@ -183,5 +187,31 @@ fn sidecar_stops_on_sigterm() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(text.contains("signal 15, stopping"), "{text}");
+    assert_no_key(&text);
+}
+
+/// A name in `endpoint` is resolved by the system at start, and the log says
+/// which address it gave (`localhost`: no DNS server is asked).
+#[test]
+fn a_named_endpoint_is_resolved_and_logged() {
+    let f = Files::with_endpoint("named", |edge| format!("localhost:{}", edge.local_addr().unwrap().port()));
+    let mut child = f.kit().stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("the sidecar did not stop on SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("edge localhost:") && text.contains(" resolves to "), "{text}");
+    // the status line names the address beside the name
+    assert!(text.contains("signal 15, stopping; edge localhost:"), "{text}");
+    assert!(text.contains(" (127.0.0.1:") || text.contains(" ([::1]:"), "{text}");
     assert_no_key(&text);
 }
