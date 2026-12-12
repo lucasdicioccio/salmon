@@ -30,9 +30,17 @@ network namespace).
   through microdns (@dig \@EDGE@) and fetching @https:\/\/blog.DOMAIN\/@ with
   pebble's root as its only trust.
 
+Then (F10) the edge under @run serve@: the directive installed an enabled
+unit running it; the interface deleted by hand comes back from the loop's
+tending; after a reboot (@podman restart@ of the systemd container) the unit
+starts the loop, which brings the interface and the nft rule back and the
+page is served again; a certificate replaced by one expiring within a day
+is renewed from pebble by the loop and nginx serves the new one.
+
 Then __revoke__: the edge directive of the file without the peer, a plain
 @run up@. The peer leaves the interface, the name leaves the zone, the route
-leaves nginx (404).
+leaves nginx (404), and the loop, restarted on the new directive, does not
+put the peer back.
 
 The edge's state directory is under @\/etc\/wireguard@: on a host whose
 AppArmor ships a @wg@ profile (Ubuntu 26.04 does, enforced, and it attaches to
@@ -214,8 +222,14 @@ Returns the edge's address on the network.
 setUp :: Tools -> FilePath -> String -> String -> String -> String -> IO String
 setUp tools work net edge pebble shim = do
     podman ["network", "create", net]
+    -- a fixed address for the edge, so that it keeps it across the reboot (F10): podman
+    -- hands a restarted container a new one otherwise, and the zone and join.json carry it
+    subnet <- takeWhile (/= '\n') <$> podmanOut ["network", "inspect", "-f", "{{range .Subnets}}{{.Subnet}}{{end}}", net]
+    staticIp <- case reverse subnet of
+        '4' : '2' : '/' : '0' : '.' : prefix -> pure (reverse prefix <> ".200")
+        _ -> ioError (userError ("the test network's subnet is not a /24: " <> subnet))
     podman
-        [ "run", "-d", "--name", edge, "--network", net, "--cap-add", "NET_ADMIN"
+        [ "run", "-d", "--name", edge, "--network", net, "--ip", staticIp, "--cap-add", "NET_ADMIN"
         , "-v", tools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
         , "-v", tools.toolMicrodns <> ":/usr/local/bin/microdns:ro,Z"
         , tools.toolEdgeImage
@@ -373,11 +387,60 @@ endToEnd env = do
     again <- client env "blog"
     assertBool ("still served after a second pass: " <> again) (token `isInfixOf` again)
 
-    -- 7. revoke: the peer removed from the file, a plain run up
+    -- 7. F10: the directive left the edge under run serve, from an enabled unit
+    step "serve unit"
+    active <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
+    enabled <- podmanOut' ["exec", env.envEdge, "systemctl", "is-enabled", serveUnit]
+    assertEqual "the serve unit is active" "active" (takeWhile (/= '\n') active)
+    assertEqual "the serve unit is enabled" "enabled" (takeWhile (/= '\n') enabled)
+
+    -- 8. F10: the interface deleted behind salmon's back comes back from the loop's tending
+    step "interface deleted, tended back"
+    podman ["exec", env.envEdge, "ip", "link", "del", "wg-tun"]
+    tendedBack <- timed $ waitForSecs 180 "the loop to re-create wg-tun with its peer" (peersAre env [Text.unpack kitPub])
+    waitForSecs 240 "the page through the re-created interface" ((token `isInfixOf`) <$> client env "blog")
+    hPutStrLn stderr ("F10 interface re-created by the loop after " <> show tendedBack <> " s")
+
+    -- 9. F10: a reboot; the unit starts the loop, which brings the interface and the nft rule back
+    step "reboot"
+    podman ["restart", "-t", "20", env.envEdge]
+    waitFor "the edge's systemd after the reboot" $ do
+        (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "systemctl", "is-system-running"] ""
+        pure (takeWhile (/= '\n') out `elem` ["running", "degraded"])
+    ipAfter <- takeWhile (/= '\n') <$> podmanOut ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", env.envEdge]
+    assertEqual "the edge kept its address on the test network across the restart (the zone and join.json carry it)" env.envEdgeIp ipAfter
+    rebootBack <- timed $ waitForSecs 180 "wg-tun with its peer after the reboot" (peersAre env [Text.unpack kitPub])
+    waitForSecs 300 "the page through the tunnel after the reboot" ((token `isInfixOf`) <$> client env "blog")
+    rules <- podmanOut ["exec", env.envEdge, "nft", "list", "chain", "inet", "tunnel_tun", "microdns-web"]
+    assertBool ("microdns's web port is dropped again after the reboot: " <> rules) ("tcp dport 8053 drop" `isInfixOf` rules)
+    hPutStrLn stderr ("F10 after the reboot, wg-tun and its peer back in " <> show rebootBack <> " s")
+
+    -- 10. F10: renewal; a certificate expiring within a day is renewed by the loop and nginx serves the new one
+    step "renewal"
+    let certPath = stateDir </> "acme/cert/wildcard.pem"
+        keyPath = stateDir </> "acme/key/wildcard.key"
+    podman ["exec", env.envEdge, "openssl", "req", "-x509", "-key", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=*." <> domain]
+    fakeSerial <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial"]
+    renewed <- timed $ waitForSecs 240 "the loop to renew the certificate" $ do
+        out <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial", "-issuer"]
+        pure ("Pebble" `isInfixOf` out && not (takeWhile (/= '\n') fakeSerial `isInfixOf` out))
+    newSerial <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial"]
+    served <- timed $ waitForSecs 180 "nginx to serve the renewed certificate" ((== newSerial) <$> servedSerial env "blog")
+    afterRenewal <- client env "blog"
+    assertBool ("the page over the renewed certificate: " <> afterRenewal) (token `isInfixOf` afterRenewal)
+    hPutStrLn stderr ("F10 renewal: certificate renewed after " <> show renewed <> " s, served " <> show served <> " s later")
+
+    -- 11. revoke: the peer removed from the file, a plain run up
     step "revoke"
     runEdge env "edge-3" (edgeSpecOf emptyTunnel [])
     peersAfter <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
     assertEqual "no peer left on the interface" [] (lines peersAfter)
+    -- the loop restarted on the new directive, so it does not put the peer back
+    threadDelay 20000000
+    peersLater <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+    assertEqual "still no peer 20 s later, under the restarted loop" [] (lines peersLater)
+    activeAfter <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
+    assertEqual "the serve unit is active after the revoke" "active" (takeWhile (/= '\n') activeAfter)
     revoked <- client env "blog"
     hPutStrLn stderr ("F12 client, after the revoke: " <> revoked)
     assertBool ("the name is gone from the zone: " <> revoked) (not (("resolved=" <> env.envEdgeIp) `isInfixOf` revoked))
@@ -448,8 +511,38 @@ client env label = do
             ""
     pure (out <> err)
 
+-- | The edge's serve unit (F10).
+serveUnit :: String
+serveUnit = "salmon-tunnel-tun.service"
+
+-- | The interface's peers are exactly these.
+peersAre :: Env -> [String] -> IO Bool
+peersAre env expected = do
+    (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"] ""
+    pure (code == ExitSuccess && lines out == expected)
+
+-- | The serial of the certificate the edge serves for @LABEL.DOMAIN@ (@openssl s_client@ from a fresh container).
+servedSerial :: Env -> String -> IO String
+servedSerial env label = do
+    let name = label <> "." <> domain
+        script = "openssl s_client -connect " <> env.envEdgeIp <> ":443 -servername " <> name <> " </dev/null 2>/dev/null | openssl x509 -noout -serial"
+    (_, out, _) <- readProcessWithExitCode "podman" ["run", "--rm", "--network", env.envNet, env.envTools.toolEdgeImage, "sh", "-c", script] ""
+    pure (takeWhile (/= '\n') out)
+
+-- | Seconds an action took.
+timed :: IO () -> IO Int
+timed act = do
+    t0 <- getPOSIXTime
+    act
+    t1 <- getPOSIXTime
+    pure (round (t1 - t0))
+
 -------------------------------------------------------------------------------
 -- helpers
+
+-- | 'podmanOut' without failing on a non-zero exit (@systemctl is-active@ exits 3 when inactive).
+podmanOut' :: [String] -> IO String
+podmanOut' args = (\(_, out, _) -> out) <$> readProcessWithExitCode "podman" args ""
 
 podman :: [String] -> IO ()
 podman args = void (podmanOut args)
@@ -472,12 +565,19 @@ openssl args = do
     unless (code == ExitSuccess) $ ioError (userError ("openssl " <> unwords args <> ": " <> out <> err))
 
 waitFor :: String -> IO Bool -> IO ()
-waitFor what probe = go (90 :: Int)
-  where
-    go 0 = ioError (userError (what <> " was not ready within 90s"))
-    go n = do
-        ok <- probe
-        unless ok $ threadDelay 1000000 >> go (n - 1)
+waitFor = waitForSecs 90
+
+-- | Probes once a second until it holds or SECS of wall-clock time passed (a probe may itself take seconds).
+waitForSecs :: Int -> String -> IO Bool -> IO ()
+waitForSecs secs what probe = do
+    t0 <- getPOSIXTime
+    let go = do
+            ok <- probe
+            unless ok $ do
+                t <- getPOSIXTime
+                when (t - t0 > fromIntegral secs) $ ioError (userError (what <> " was not ready within " <> show secs <> "s"))
+                threadDelay 1000000 >> go
+    go
 
 tempDir :: IO (FilePath, IO ())
 tempDir = do

@@ -8,6 +8,7 @@ module Test.TunnelEdgeSpec (tests) where
 
 import Control.Exception (try)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import Data.Foldable (toList)
 import Data.List (isInfixOf)
@@ -25,6 +26,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -60,6 +62,7 @@ tests =
         , testGroup "rendering" renderingTests
         , testGroup "graph" graphTests
         , testGroup "SreBox.MicroDNS unit options" microdnsTests
+        , testGroup "under run serve (F10)" serveTests
         ]
 
 refusedWith :: Text -> EdgeSpec -> IO ()
@@ -295,6 +298,100 @@ graphTests =
             Left (InvalidEdge ps) -> assertEqual "" (problems bad) ps
             Right () -> assertFailure "up did not throw"
     ]
+
+serveTests :: [TestTree]
+serveTests =
+    [ testCase "with no role, and as the unit's tending copy, the edge is the same graph: same nodes, help, notes and edges" $ do
+        let plain = foldEdge base
+            tending = foldEdge base{edge_serve = Just ServeTending}
+        assertEqual "" (describe plain) (describe tending)
+        assertEqual "" (Dag.dagDependencies plain) (Dag.dagDependencies tending)
+    , testCase "installing: every node of the edge as it is, then the binary, the directive and the unit, then its staleness guard" $ do
+        let plain = foldEdge base
+            dag = foldEdge installing
+            unit = mkRef "systemd-unit" ("salmon-tunnel-tun.service" :: Text)
+            guard = mkRef "tunnel-edge-restart-if-stale" ("salmon-tunnel-tun.service" :: Text)
+            edgeRoot = mkRef "tunnel-edge" ("tun" :: Text)
+            binary = mkRef "tunnel-edge-serve-binary" ("/var/lib/salmon-tunnel/tun/serve/salmon-tunnel" :: FilePath)
+            directive = mkRef "file-contents" ("/var/lib/salmon-tunnel/tun/serve/edge.json" :: FilePath)
+            root = mkRef "tunnel-edge-served" ("tun" :: Text)
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            notesOf r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+        assertBool "every node of the edge, described as with no role" (describe plain `Map.isSubmapOf` describe dag)
+        mapM_ (\r -> assertBool ("no node " <> show r) (Map.member r (Dag.dagNodes dag))) [unit, guard, binary, directive, root]
+        edgeRoot `before` unit
+        binary `before` unit
+        directive `before` unit
+        unit `before` guard
+        guard `before` root
+        assertBool "the guard watches the unit file, the directive and the binary" $
+            all
+                (`elem` notesOf guard)
+                [ "watches /etc/systemd/system/salmon-tunnel-tun.service"
+                , "watches /var/lib/salmon-tunnel/tun/serve/edge.json"
+                , "watches /var/lib/salmon-tunnel/tun/serve/salmon-tunnel"
+                ]
+    , testCase "the unit runs the copy under run serve on the directive, with a listener, as root, enabled" $ do
+        let rendered = Systemd.render_config (serveUnitConfig installing)
+        assertEqual "" "salmon-tunnel-tun.service" (Systemd.config_target (serveUnitConfig installing))
+        mapM_
+            (\l -> assertBool ("missing " <> show l <> " in\n" <> Text.unpack rendered) (l `elem` Text.lines rendered))
+            [ "ExecStart=/var/lib/salmon-tunnel/tun/serve/salmon-tunnel run serve --up-directive /var/lib/salmon-tunnel/tun/serve/edge.json --listen /var/lib/salmon-tunnel/tun/serve/serve.sock"
+            , "User=root"
+            , "Restart=on-failure"
+            , "After=network-online.target"
+            , "WantedBy=multi-user.target"
+            ]
+    , testCase "the unit's directive is this edge as the tending copy, under the binary's edge key" $ do
+        case Aeson.decode (serveDirectiveJson installing) of
+            Just (Aeson.Object o) -> case Aeson.fromJSON <$> KeyMap.lookup "edge" o of
+                Just (Aeson.Success s) -> assertEqual "" installing{edge_serve = Just ServeTending} s
+                other -> assertFailure ("not an edge directive: " <> show other)
+            other -> assertFailure ("not an object: " <> show other)
+    , testCase "edge_serve: absent decodes as no role, a value other than install or tending is refused" $ do
+        let encoded = Aeson.encode base
+            withoutField = case Aeson.decode encoded of
+                Just (Aeson.Object o) -> Aeson.encode (Aeson.Object (KeyMap.delete "edge_serve" o))
+                _ -> encoded
+        assertEqual "" (Just base) (Aeson.decode withoutField)
+        assertEqual "" (Just installing) (Aeson.decode (Aeson.encode installing))
+        assertEqual "" (Nothing :: Maybe ServeRole) (Aeson.decode "\"forever\"")
+    , testCase "applying is Failure or Unknown; Success, Completed and Immaterial stop nothing" $ do
+        assertBool "failure" (needsApplying (Failure "x"))
+        assertBool "unknown" (needsApplying Unknown)
+        assertBool "success" (not (needsApplying Success))
+        assertBool "completed" (not (needsApplying Completed))
+        assertBool "immaterial" (not (needsApplying Immaterial))
+    , testCase "standing down changes no help, note or ref, and does not touch a check" $ do
+        let edge = edgeOp silent debianBinaries base
+            plain = Dag.foldDag Dag.sameRepresentative (evalDeps edge)
+            wrapped = Dag.foldDag Dag.sameRepresentative (evalDeps (standingDown "salmon-tunnel-tun.service" edge))
+        assertEqual "" (describe plain) (describe wrapped)
+        assertEqual "" (Dag.dagDependencies plain) (Dag.dagDependencies wrapped)
+    , testCase "the hub's wg-server check: the declared port and the key file's public key, else Failure" $ do
+        assertEqual "" Success (serverVerdict 51820 "51820" edgeKey edgeKey)
+        let failing what v = case v of
+                Failure _ -> pure ()
+                other -> assertFailure (what <> ": " <> show other)
+        failing "a re-created interface has no key" (serverVerdict 51820 "34205" "(none)" edgeKey)
+        failing "another port" (serverVerdict 51820 "34205" edgeKey edgeKey)
+        failing "another key" (serverVerdict 51820 "51820" blogKey edgeKey)
+    , testCase "the wg-server node gets a check; its help, notes and every other node are unchanged" $ do
+        let hostOp = edgeOp silent debianBinaries base
+            plain = Dag.foldDag Dag.sameRepresentative (evalDeps hostOp)
+            checked = Dag.foldDag Dag.sameRepresentative (evalDeps (serverChecked base hostOp))
+        assertEqual "" (describe plain) (describe checked)
+        assertBool "the edge has a wg-server node" (Map.member (mkRef "wg-server" ("wg-tun" :: Text)) (Dag.dagNodes plain))
+    , testCase "a state directory too long for the unit's socket is refused when installing only" $ do
+        let deep = "/" <> concat (replicate 30 "abc/") <> "state"
+        refusedWith "unix socket path" installing{edge_state_dir = deep}
+        assertBool "no role: no refusal" (not (any ("unix socket" `Text.isInfixOf`) (problems base{edge_state_dir = deep})))
+    ]
+  where
+    installing = base{edge_serve = Just ServeInstall}
+    describe :: Dag.Dag Extension -> Map.Map Ref (Text, [Text])
+    describe dag = Map.map (\a -> (a.extension.help, a.extension.notes)) (Dag.dagNodes dag)
 
 microdnsTests :: [TestTree]
 microdnsTests =

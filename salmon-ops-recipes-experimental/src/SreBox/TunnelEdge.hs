@@ -1,4 +1,5 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -34,9 +35,19 @@ F4 built.
   after it started, because the service nodes alone missed changes in the
   Layer 2 test (F12; see the module notes).
 
+* __Under @run serve@__ ('edge_serve', F10, optional): with
+  'ServeInstall' the directive also installs a copy of this binary, the
+  directive itself with 'ServeTending', and an enabled system unit running
+  @salmon-tunnel run serve --up-directive@ on it ('serveUnitConfig'). The
+  tending loop re-creates what a reboot loses (the WireGuard interface, the
+  nft rules) and renews the certificate when its check says it expires
+  within a day. A @run up@ of the installing directive stops that unit
+  before the first node it has to apply ('standingDown'), so two processes
+  never act on the edge at once, and starts it again at the end.
+
 What is not here: getting the directive onto the edge (the turnup binary,
-F6), a GCP edge (F7), surviving a reboot (F10), the per-route certificate
-fallback, and what @run down@ keeps (see the module notes).
+F6), a GCP edge (F7), the per-route certificate fallback, and what @run
+down@ keeps (see the module notes).
 -}
 module SreBox.TunnelEdge (
     -- * The directive
@@ -44,6 +55,7 @@ module SreBox.TunnelEdge (
     Spoke (..),
     SpokeRoute (..),
     edgeSpec,
+    ServeRole (..),
 
     -- * Pure parts
     problems,
@@ -62,12 +74,20 @@ module SreBox.TunnelEdge (
     EdgePaths (..),
     edgePaths,
     microdnsSetup,
+    ServePaths (..),
+    servePaths,
+    serveUnitConfig,
+    serveDirectiveJson,
 
     -- * Nodes
     edgeOp,
     port53Free,
     postTxtLoopback,
     restartWhenStale,
+    serverChecked,
+    serverVerdict,
+    standingDown,
+    needsApplying,
     staleVerdict,
     Binaries (..),
     debianBinaries,
@@ -76,10 +96,12 @@ module SreBox.TunnelEdge (
 ) where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON (..), object, withText, (.=))
+import qualified Data.Aeson as Aeson
 import Data.List (group, nub, sort)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -95,9 +117,11 @@ import qualified Network.HTTP.Client.TLS as HTTPS
 import qualified Network.TLS as Tls
 import qualified Network.TLS.Extra as Tls
 import Data.Time.Clock.POSIX (POSIXTime)
+import System.Directory (copyFile, doesFileExist, renameFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute, (</>))
+import System.FilePath (isAbsolute, (<.>), (</>))
+import System.Posix.Files (readSymbolicLink, setFileMode)
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
@@ -106,6 +130,7 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
 import Salmon.Builtin.Nodes.Binary (Binary, withBinary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
@@ -178,8 +203,35 @@ data EdgeSpec = EdgeSpec
     -- ^ the ACME directory URL (Let's Encrypt's, its staging, or a test CA)
     , edge_acme_email :: Text
     , edge_spokes :: [Spoke]
+    , edge_serve :: Maybe ServeRole
+    -- ^ absent (the default): the directive is a one-shot graph, as before
+    -- F10; see 'ServeRole'
     }
     deriving (Eq, Show, Generic)
+
+{- | Whether the edge directive keeps itself running under @run serve@
+(F10, spec 4.2 \"Reboot\" and Q5's recommended option).
+
+* 'ServeInstall' is what the turnup sends: every node of the edge, each
+  one standing the serve unit down before it applies anything
+  ('standingDown'), then the unit's binary, its directive and the unit
+  itself, enabled and started.
+* 'ServeTending' is what that unit runs: the edge's nodes exactly as with
+  no role at all, nothing about the unit (it never stops or rewrites
+  itself).
+-}
+data ServeRole = ServeInstall | ServeTending
+    deriving (Eq, Show, Generic)
+
+instance ToJSON ServeRole where
+    toJSON ServeInstall = Aeson.String "install"
+    toJSON ServeTending = Aeson.String "tending"
+
+instance FromJSON ServeRole where
+    parseJSON = withText "edge_serve" $ \case
+        "install" -> pure ServeInstall
+        "tending" -> pure ServeTending
+        other -> fail ("edge_serve: \"install\" or \"tending\", not " <> show other)
 
 instance FromJSON EdgeSpec
 instance ToJSON EdgeSpec
@@ -205,6 +257,7 @@ edgeSpec name domain publicAddress email =
         , edge_acme_directory = "https://acme-v02.api.letsencrypt.org/directory"
         , edge_acme_email = email
         , edge_spokes = []
+        , edge_serve = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -407,6 +460,11 @@ problems s =
         , ["spoke " <> q sp.spoke_name <> " route " <> q r.route_label <> " has port " <> tshow r.route_port <> ", which is not a port" | sp <- s.edge_spokes, r <- sp.spoke_routes, r.route_port < 1 || r.route_port > 65535]
         , either id (const []) (edgeHost s)
         , NginxEdge.validate (nginxConfig s)
+        , [ "the serve unit's socket " <> q (Text.pack sock) <> " is longer than a unix socket path may be (100 bytes here)"
+          | Just _ <- [s.edge_serve]
+          , let sock = (servePaths s).serve_socket
+          , length sock > 100
+          ]
         ]
   where
     q t = "\"" <> t <> "\""
@@ -485,7 +543,10 @@ them (they are in its @notes@ too: names, addresses, ports and paths only).
 -}
 edgeOp :: Reporter Report -> Binaries -> EdgeSpec -> Op
 edgeOp r bins s = case (problems s, edgeHost s) of
-    ([], Right host) -> build host
+    ([], Right host) -> case s.edge_serve of
+        Just ServeInstall -> served r bins s (standingDown (serveUnit s) (build host))
+        Just ServeTending -> build host
+        Nothing -> build host
     (ps, _) ->
         op "tunnel-edge-refused" nodeps $ \actions ->
             actions
@@ -506,7 +567,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
         meshBins = bins.bin_mesh
 
         hub :: Op
-        hub = Mesh.hostOp (contramap RunMesh r) meshBins host
+        hub = serverChecked s (Mesh.hostOp (contramap RunMesh r) meshBins host)
 
         -- after the hub, so the interface has its port and address (the
         -- prune's identity guard) and the declared peers are in place
@@ -627,6 +688,224 @@ edgeOp r bins s = case (problems s, edgeHost s) of
         restartIfStale :: Systemd.UnitTarget -> [FilePath] -> Op -> Op
         restartIfStale target files service =
             restartWhenStale (contramap RunProxy r) bins.bin_systemctl target files service
+
+-------------------------------------------------------------------------------
+-- under run serve (F10)
+
+-- | Where the serve unit's files live: @STATE_DIR\/serve\/@.
+data ServePaths = ServePaths
+    { serve_dir :: FilePath
+    , serve_binary :: FilePath
+    -- ^ the copy of this binary the unit runs
+    , serve_directive :: FilePath
+    -- ^ the edge directive, with 'ServeTending'
+    , serve_socket :: FilePath
+    -- ^ the loop's @--listen@ socket (created owner-only by @run serve@)
+    }
+    deriving (Eq, Show)
+
+servePaths :: EdgeSpec -> ServePaths
+servePaths s =
+    ServePaths
+        { serve_dir = d
+        , serve_binary = d </> "salmon-tunnel"
+        , serve_directive = d </> "edge.json"
+        , serve_socket = d </> "serve.sock"
+        }
+  where
+    d = s.edge_state_dir </> "serve"
+
+-- | @salmon-tunnel-NAME.service@.
+serveUnit :: EdgeSpec -> Systemd.UnitTarget
+serveUnit s = "salmon-tunnel-" <> s.edge_name <> ".service"
+
+{- | What the serve unit reads: the binary's @edge@ directive (the key
+"SreBox.TunnelTurnup"'s @Directive@ decodes) for this edge with
+'ServeTending'. It holds no secret, like the directive itself.
+-}
+serveDirectiveJson :: EdgeSpec -> LByteString.ByteString
+serveDirectiveJson s = Aeson.encode (object ["edge" .= s{edge_serve = Just ServeTending}])
+
+{- | The unit: @BINARY run serve --up-directive DIRECTIVE --listen SOCKET@,
+as root, enabled for @multi-user.target@. @--listen@ is what keeps the loop
+alive with systemd's @\/dev\/null@ on stdin (with a listener, stdin's end
+is a hang-up, not the end of the loop), and gives the operator the line
+protocol on the socket (@status@, @recheck@, @history@).
+-}
+serveUnitConfig :: EdgeSpec -> Systemd.Config
+serveUnitConfig s = Systemd.Config Systemd.System "/etc/systemd/system" (serveUnit s) unit svc install
+  where
+    p = servePaths s
+    unit = Systemd.Unit ("salmon-tunnel " <> s.edge_name <> ": the edge directive under run serve (from Salmon)") "network-online.target"
+    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process p.serve_dir
+    start = Systemd.Start p.serve_binary ["run", "serve", "--up-directive", Text.pack p.serve_directive, "--listen", Text.pack p.serve_socket]
+    install = Systemd.Install "multi-user.target"
+
+{- | Every node of the edge, with one change to each one's @up@ and
+@down@: before applying, the serve unit is stopped if it is active
+(@systemctl is-active@, then @systemctl stop@), so that the loop and this
+@run up@ never act on the edge at the same time (the loop tends with the
+directive it was started with: left running, it would put back a revoked
+peer, or prune a new one, until restarted). Applying means the node's own
+check, asked again, answers 'Failure' or 'Unknown' ('needsApplying'): a
+node with nothing to do stops nothing, and neither does a node with no
+check ('Immaterial', re-applied on every @run up@ and cheap by convention),
+so an unchanged directive leaves the loop running. Help, notes and refs are
+untouched, so the folded nodes are the ones the loop declares.
+-}
+standingDown :: Systemd.UnitTarget -> Op -> Op
+standingDown target = fmap (fmap guarded)
+  where
+    guarded :: Extension -> Extension
+    guarded ext =
+        ext
+            { up = ext.check >>= \c -> when (needsApplying c) (standDown target) >> ext.up
+            , down = standDown target >> ext.down
+            }
+
+-- | 'Failure' and 'Unknown': what @run up@ applies, 'Immaterial' aside.
+needsApplying :: CheckResult -> Bool
+needsApplying = \case
+    Failure _ -> True
+    Unknown -> True
+    _ -> False
+
+-- | @systemctl stop UNIT@ when @systemctl is-active UNIT@ says @active@ (or @activating@\/@reloading@); throws if the stop fails.
+standDown :: Systemd.UnitTarget -> IO ()
+standDown target = do
+    (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" ["is-active", Text.unpack target]) ""
+    let st = Text.strip (Text.decodeUtf8With Text.lenientDecode out)
+    when (st `elem` ["active", "activating", "reloading", "deactivating"]) $ do
+        (code, _, err) <- readCreateProcessWithExitCode (proc "systemctl" ["stop", Text.unpack target]) ""
+        case code of
+            ExitSuccess -> pure ()
+            ExitFailure n ->
+                throwIO (userError ("stopping " <> Text.unpack target <> " before applying failed (" <> show n <> "): " <> Text.unpack (Text.decodeUtf8With Text.lenientDecode err)))
+
+{- | The installing directive's graph: the edge (already 'standingDown'),
+then the binary's copy and the directive file, then the unit, enabled and
+started, then a restart when the unit file, the directive or the binary
+changed after the unit started ('restartWhenStale').
+-}
+served :: Reporter Report -> Binaries -> EdgeSpec -> Op -> Op
+served r bins s edge =
+    op "tunnel-edge-served" (deps [fresh]) $ \actions ->
+        actions
+            { help = "tunnel edge " <> s.edge_name <> " under run serve (" <> unit <> ")"
+            , notes =
+                [ "a run up of this directive stops " <> unit <> " before the first node it applies, and starts it at the end"
+                , "a run up that fails before the end leaves " <> unit <> " stopped until the next run up that succeeds, or a reboot (the unit is enabled)"
+                ]
+            , ref = mkRef "tunnel-edge-served" s.edge_name
+            }
+  where
+    p = servePaths s
+    unit = serveUnit s
+    cfg = serveUnitConfig s
+    sysR = contramap RunProxy r
+
+    serveDir :: Op
+    serveDir = FS.dir (FS.Directory p.serve_dir)
+
+    directive :: Op
+    directive = FS.filecontents (FS.FileContents p.serve_directive (Text.decodeUtf8 (LByteString.toStrict (serveDirectiveJson s))))
+
+    binary :: Op
+    binary = serveBinaryCopy p
+
+    service :: Op
+    service =
+        Systemd.systemdService
+            sysR
+            bins.bin_systemctl
+            (Track $ const (op "tunnel-edge-serve-prerequisites" (deps [edge, serveDir, binary, directive]) id))
+            cfg
+
+    fresh :: Op
+    fresh =
+        restartWhenStale
+            sysR
+            bins.bin_systemctl
+            unit
+            [Systemd.config_unit_dir cfg </> Text.unpack unit, p.serve_directive, p.serve_binary]
+            service
+
+{- | The binary the serve unit runs: a copy of the running one
+(@\/proc\/self\/exe@: the binary the turnup uploaded), at
+'serve_binary', mode 0755. Checked by comparing the two files' bytes;
+written to a sibling, then renamed, so a loop running the old copy keeps
+its file. No @down@: kept.
+-}
+serveBinaryCopy :: ServePaths -> Op
+serveBinaryCopy p =
+    op "tunnel-edge-serve-binary" (deps [FS.dir (FS.Directory p.serve_dir)]) $ \actions ->
+        actions
+            { help = "the binary the serve unit runs, a copy of this one, at " <> Text.pack p.serve_binary
+            , notes = ["copied from the running binary (/proc/self/exe)", "kept by run down"]
+            , ref = mkRef "tunnel-edge-serve-binary" p.serve_binary
+            , check = do
+                self <- readSymbolicLink "/proc/self/exe"
+                present <- doesFileExist p.serve_binary
+                if not present
+                    then pure (Failure "absent")
+                    else do
+                        same <- (==) <$> LByteString.readFile self <*> LByteString.readFile p.serve_binary
+                        pure (if same then Success else Failure "differs from the running binary")
+            , up = do
+                self <- readSymbolicLink "/proc/self/exe"
+                let tmp = p.serve_binary <.> "new"
+                copyFile self tmp
+                setFileMode tmp 0o755
+                renameFile tmp p.serve_binary
+            }
+
+{- | The hub with a @check@ on its @wg-server@ node (@wg set IFACE
+listen-port P private-key F@), which has none in "Salmon.Builtin.Nodes.WireGuard"
+and so answers 'Immaterial': under @run serve@ such a node parks after its
+first pass. When the interface went away and the loop re-created it (the
+interface's own check), the re-created interface had no private key and a
+random port, and nothing set them again (seen in the Layer 2 test, F10).
+Here, on the edge only, the node asks @wg show IFACE listen-port@ and
+@public-key@ and compares the latter with @wg pubkey@ of the key file, read
+at check time and given on a pipe ('serverVerdict'). Help, notes and refs
+are unchanged; every other node is left as it is.
+-}
+serverChecked :: EdgeSpec -> Op -> Op
+serverChecked s = fmap (fmap withCheck)
+  where
+    target = mkRef "wg-server" s.edge_wg_iface
+    withCheck :: Extension -> Extension
+    withCheck ext
+        | ext.ref == target = ext{check = checkServer}
+        | otherwise = ext
+    iface = Text.unpack s.edge_wg_iface
+    checkServer :: IO CheckResult
+    checkServer = do
+        (pcode, port, _) <- readCreateProcessWithExitCode (proc "wg" ["show", iface, "listen-port"]) ""
+        (kcode, pub, _) <- readCreateProcessWithExitCode (proc "wg" ["show", iface, "public-key"]) ""
+        keyFile <- doesFileExist (edgePaths s).path_wg_private_key
+        case (pcode, kcode, keyFile) of
+            (ExitSuccess, ExitSuccess, True) -> do
+                key <- ByteString.readFile (edgePaths s).path_wg_private_key
+                (dcode, derived, _) <- readCreateProcessWithExitCode (proc "wg" ["pubkey"]) key
+                pure $ case dcode of
+                    ExitSuccess -> serverVerdict s.edge_wg_port (decoded port) (decoded pub) (decoded derived)
+                    ExitFailure _ -> Failure "wg pubkey refused the key file"
+            (_, _, False) -> pure (Failure "the private key file is missing")
+            _ -> pure (Failure ("wg show " <> s.edge_wg_iface <> " failed: no such interface?"))
+    decoded = Text.strip . Text.decodeUtf8With Text.lenientDecode
+
+{- | From @wg show IFACE listen-port@, @wg show IFACE public-key@ and @wg
+pubkey@ of the key file: 'Success' when the port is the declared one and the
+interface's public key is the file's; else 'Failure' saying which (public
+keys only).
+-}
+serverVerdict :: Int -> Text -> Text -> Text -> CheckResult
+serverVerdict port shownPort shownPub derived
+    | shownPub == "(none)" || Text.null shownPub = Failure "the interface has no private key"
+    | shownPort /= tshow port = Failure ("listen-port is " <> shownPort <> ", not " <> tshow port)
+    | shownPub /= derived = Failure ("the interface's public key " <> shownPub <> " is not the key file's " <> derived)
+    | otherwise = Success
 
 {- | Restarts a system unit when a file it reads (its unit file included)
 changed after its current activation began, standing on the node that
