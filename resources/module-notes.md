@@ -233,12 +233,24 @@ is put as is on **every** link of that host, whether it has an endpoint or not; 
 `persistent-keepalive 0`) rather than mapped to unset, because `wg set` without the word leaves a running keepalive in
 place. `validate` refuses a value outside 0 to 65535 (`BadKeepalive`). Alongside, `WG.interpretWgDump` now takes a
 declared `0` as matching the dump's `off` (before, a declared 0 never matched, so its `check` failed on every pass).
-The peer node's `help`/`notes` do not show the keepalive (unchanged: adding it would change every existing peer's
-representative), so under `serve` a changed keepalive is seen only through the node's `check`.
+The peer node's `help`/`notes` did not show the keepalive at first, so under `serve` a changed keepalive was seen only
+through the node's `check`; see the next paragraph.
 **Run:** Layer 0 only (`Test.WireGuardMeshSpec`'s `keepalive` group, 8 cases; `Test.WireGuardSpec`'s argv and dump
 cases, 4; with `WrapperOrderingSpec`, 74 passing).
 **Not run:** `wg` with any of it; whether `wg show dump` prints `off` for 0 is from WireGuard's documentation and
 earlier fixtures, not re-checked here.
+
+**The peer node's notes carry its keepalive, always.** `WireGuard.peerWith` (and so `peer`, `peerKeepalive`, every
+mesh link and the tunnel's hub/spokes) now has one note, `persistent-keepalive N`, or `persistent-keepalive none` when
+unset (`0` renders as `persistent-keepalive 0`, distinct from none), so a changed keepalive is a changed representative
+and `serve` re-applies the peer instead of relying on `check` alone. `help` and `ref` are unchanged. Before, the node had
+no notes at all. **This breaks "do not change what existing declarations render", on purpose:** the owner waived the
+rule for this one change (escalation 27df957d, projectz feature 8dda2cb6) because no WireGuard runs under salmon today,
+so every existing peer node gets a new representative and is re-applied once (`wg set ... peer`, the same command). The
+peer's endpoint and allowed-ips are still not in the notes. **Run:** Layer 0 only (`Test.WireGuardSpec`'s `peer` group:
+the rendered notes for unset/25/0 and for a key-file peer; two peers differing only in keepalive are not
+`Dag.sameRepresentative`, same keepalive is, the `Ref` does not move). **Not run:** `wg`, or a `serve` actually
+restarting a peer.
 
 `WireGuard.peersExactly` (`Nodes/WireGuard.hs`, F3 of `specs/self-hosted-tunnel.md`) takes over the whole peer set of a
 **dedicated** interface: every peer in `wg show IF dump` whose public key is not declared is removed with `wg set IF
