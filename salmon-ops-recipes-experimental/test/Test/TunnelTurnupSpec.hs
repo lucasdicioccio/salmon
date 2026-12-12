@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {- | Layer 0 coverage for "SreBox.TunnelTurnup" (F6 of
 @specs\/self-hosted-tunnel.md@): the file parser and its refusals, the
 seeds, the directive's JSON, the edge directive the turnup renders, the
@@ -8,6 +9,7 @@ Nothing here runs @wg@, ssh, or reaches an edge.
 module Test.TunnelTurnupSpec (tests) where
 
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Foldable (toList)
@@ -21,12 +23,16 @@ import Options.Generic (ParseRecord (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
+import System.Process (CmdSpec (..), cmdspec)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.Follow (Document (..), Entry (..))
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (prepare)
+import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
+import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.Nodes.Self as Self
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -90,6 +96,7 @@ tests =
         , testGroup "rendering" renderingTests
         , testGroup "graph" graphTests
         , testGroup "key files" keyFileTests
+        , testGroup "gcp edge (F7)" gcpTests
         ]
 
 refusedWith :: Text -> Tunnel -> IO ()
@@ -116,11 +123,11 @@ fileTests =
         assertBool (show top) (either ("unknown key peer" `isIn`) (const False) top)
         let inner = edit (replacePeerKey "routes" "route")
         assertBool (show inner) (either ("unknown key route" `isIn`) (const False) inner)
-    , testCase "edge: exactly one of ssh and gcp; gcp is refused by name" $ do
+    , testCase "edge: exactly one of ssh and gcp; gcp takes no public_address" $ do
         let both = parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"ssh\":{\"host\":\"h\",\"user\":\"u\"},\"gcp\":{}}}"
         assertBool (show both) (either ("exactly one of ssh" `isIn`) (const False) both)
-        let gcp = either error withDefaults (parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"gcp\":{\"project\":\"p\"},\"public_address\":\"203.0.113.7\"}}")
-        refusedWith "edge.gcp is not supported yet (F7)" gcp
+        let gcp = either error withDefaults (parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"gcp\":{\"project\":\"p\",\"zone\":\"europe-west1-b\",\"image_family\":\"debian-12\",\"ssh_source_ranges\":[\"198.51.100.4/32\"]},\"public_address\":\"203.0.113.7\"}}")
+        refusedWith "with edge.gcp it is the reserved address" gcp
     , testCase "every refusal is collected" $ do
         let nas = peerNamed "nas" example
             blog = peerNamed "blog" example
@@ -396,3 +403,194 @@ keyFileTests =
     isFailure (Failure _) = True
     isFailure _ = False
     extensionOf o = (Map.elems (Dag.dagNodes (foldOp o)) !! 0).extension
+
+-------------------------------------------------------------------------------
+-- F7: the GCP edge. Layer 0 only: nothing here runs gcloud or reaches GCP.
+
+-- | 'exampleFile' with @edge.gcp@ in place of @edge.ssh@.
+gcpFile :: Aeson.Value
+gcpFile = either error id $ do
+    v <- Aeson.eitherDecode exampleFile
+    pure (setEdge v)
+  where
+    setEdge (Aeson.Object o) = Aeson.Object (adjustKey gcpEdge "edge" o)
+    setEdge v = v
+    gcpEdge (Aeson.Object e) =
+        Aeson.Object
+            ( KeyMap.insert
+                "gcp"
+                ( Aeson.object
+                    [ "project" Aeson..= ("tun-proj" :: Text)
+                    , "zone" Aeson..= ("europe-west1-b" :: Text)
+                    , "image_family" Aeson..= ("debian-12" :: Text)
+                    , "image_project" Aeson..= ("debian-cloud" :: Text)
+                    , "ssh_source_ranges" Aeson..= ["198.51.100.4/32" :: Text]
+                    ]
+                )
+                (KeyMap.delete "ssh" e)
+            )
+    gcpEdge v = v
+
+gcpExample :: Tunnel
+gcpExample = either error withDefaults (Aeson.eitherDecode (Aeson.encode gcpFile))
+
+gcpAnchoredAt :: FilePath -> Tunnel
+gcpAnchoredAt dir =
+    t
+        { tunnelKitsDir = dir </> "kits"
+        , tunnelHostsDir = dir </> "hosts"
+        , tunnelEdge = case t.tunnelEdge.edgeReach of
+            ReachGcp g -> t.tunnelEdge{edgeReach = ReachGcp g{gcpKeysDir = dir </> "gcp"}}
+            ReachSsh _ -> t.tunnelEdge
+        }
+  where
+    t = gcpExample
+
+gcpOf :: Tunnel -> GcpDecl
+gcpOf t = case t.tunnelEdge.edgeReach of
+    ReachGcp g -> g
+    ReachSsh _ -> error "not a gcp edge"
+
+editGcp :: (GcpDecl -> GcpDecl) -> Tunnel
+editGcp f = gcpExample{tunnelEdge = gcpExample.tunnelEdge{edgeReach = ReachGcp (f (gcpOf gcpExample))}}
+
+argv :: Compute.ComputeCommand -> [String]
+argv c = case cmdspec (prepare Compute.computeCommand c) of
+    RawCommand _ args -> args
+    ShellCommand x -> [x]
+
+gcpTests :: [TestTree]
+gcpTests =
+    [ testCase "the gcp example has no problem; defaults written out; no public address" $ do
+        assertEqual "" [] (turnupProblems gcpExample)
+        let g = gcpOf gcpExample
+        assertEqual "address" (Just "salmon-tunnel-tun") g.gcpAddressName
+        assertEqual "subnet" (Just "default") g.gcpSubnet
+        assertEqual "machine type" "e2-small" g.gcpMachineType
+        assertEqual "user" "salmon" g.gcpUser
+        assertEqual "public address" Nothing gcpExample.tunnelEdge.edgePublicAddress
+    , testCase "the directive round-trips, and an unknown key under gcp is refused" $ do
+        assertEqual "" (Right gcpExample) (Aeson.eitherDecode (Aeson.encode gcpExample))
+        let bad = Aeson.eitherDecode (Aeson.encode (addGcpKey gcpFile)) :: Either String Tunnel
+        assertBool (show bad) (either ("unknown key ports" `Text.isInfixOf`) (const False) (either (Left . Text.pack) Right bad))
+    , testCase "keys_dir is made absolute from the file's directory" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-gcp-load"
+        createDirectoryIfMissing True dir
+        LByteString.writeFile (dir </> "tunnel.json") (Aeson.encode gcpFile)
+        loaded <- loadTunnel (dir </> "tunnel.json")
+        removeDirectoryRecursive dir
+        t <- either assertFailure pure loaded
+        assertEqual "" (dir </> "gcp") (gcpOf t).gcpKeysDir
+    , testCase "every gcp refusal is collected" $ do
+        let t =
+                editGcp
+                    ( \g ->
+                        g
+                            { gcpZone = "europe"
+                            , gcpImage = Just "img"
+                            , gcpUser = "root; rm"
+                            , gcpSshSourceRanges = []
+                            , gcpNetwork = "Default"
+                            , gcpDiskGb = 5
+                            }
+                    )
+        mapM_
+            (`refusedWith` t)
+            ["is not a zone", "exactly one of image and image_family", "edge.gcp.user", "ssh_source_ranges is empty", "edge.gcp.network", "disk_gb"]
+        refusedWith "not an IPv4 CIDR" (editGcp (\g -> g{gcpSshSourceRanges = ["10.0.0.0/33"]}))
+        refusedWith "exactly one of image and image_family" (editGcp (\g -> g{gcpImageFamily = Nothing}))
+    , testCase "the firewall rules: the spec's public ports from anywhere, ssh from the declared ranges, the edge's tag only" $ do
+        let t = gcpExample
+            rules = gcpFirewallsOf t (gcpOf t)
+        assertEqual "names" ["salmon-tunnel-tun-public", "salmon-tunnel-tun-ssh"] (map (.firewallName) rules)
+        assertEqual "public allow" "udp:51820,udp:53,tcp:53,tcp:80,tcp:443" (head rules).firewallAllow
+        assertEqual "public ranges" ["0.0.0.0/0"] (head rules).firewallSourceRanges
+        assertEqual "ssh allow" "tcp:22" (rules !! 1).firewallAllow
+        assertEqual "ssh ranges" ["198.51.100.4/32"] (rules !! 1).firewallSourceRanges
+        mapM_ (\r -> assertEqual "tags" ["salmon-tunnel-tun"] r.firewallTargetTags) rules
+        assertBool "microdns's web port is not opened" (not ("8053" `Text.isInfixOf` (head rules).firewallAllow))
+        assertEqual
+            "the public rule's create argv, --quiet included"
+            [ "compute", "firewall-rules", "create", "salmon-tunnel-tun-public", "--network", "default"
+            , "--allow", "udp:51820,udp:53,tcp:53,tcp:80,tcp:443", "--source-ranges", "0.0.0.0/0", "--project", "tun-proj", "--target-tags", "salmon-tunnel-tun", "--quiet" ]
+            (argv (Compute.FirewallCreate (head rules)))
+    , testCase "a declared wg_port is the one opened" $ do
+        let t = gcpExample{tunnelEdge = gcpExample.tunnelEdge{edgeWgPort = 41641}}
+        assertEqual "" "udp:41641,udp:53,tcp:53,tcp:80,tcp:443" (head (gcpFirewallsOf t (gcpOf t))).firewallAllow
+    , testCase "the address is regional, external, in the zone's region; the instance claims it and carries the tag" $ do
+        let t = gcpAnchoredAt "/w"
+            g = gcpOf t
+            addr = gcpAddressOf t g
+            create = argv (Compute.InstancesCreate (gcpInstanceOf t g))
+        assertEqual "region" "europe-west1" (Core.regionName addr.addressRegion)
+        assertEqual "address argv" ["compute", "addresses", "create", "salmon-tunnel-tun", "--region", "europe-west1", "--project", "tun-proj", "--quiet"] (argv (Compute.AddressesCreate addr))
+        mapM_
+            (\(flag, val) -> assertBool (flag <> " " <> val <> " in " <> show create) ([flag, val] `isInfixOfList` create))
+            [ ("--address", "salmon-tunnel-tun")
+            , ("--tags", "salmon-tunnel-tun")
+            , ("--image-family", "debian-12")
+            , ("--image-project", "debian-cloud")
+            , ("--machine-type", "e2-small")
+            , ("--zone", "europe-west1-b")
+            , ("--metadata-from-file", "startup-script=/w/gcp/startup-script.sh")
+            , ("--metadata", "enable-oslogin=FALSE")
+            ]
+        assertBool "no --scopes, --service-account or run limit" (not (any (`elem` create) ["--scopes", "--service-account", "--max-run-duration"]))
+    , testCase "the gcp turnup: key pairs and gcp nodes before the instance, the instance before the edge address, then read-back and join" $ do
+        let t = gcpAnchoredAt "/w"
+            dag = foldOp (turnupOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") t)
+            nodes = Dag.dagNodes dag
+            byHelp needle = [r | (r, a) <- Map.toList nodes, needle `Text.isInfixOf` a.extension.help]
+            one needle = case byHelp needle of
+                [r] -> pure r
+                rs -> assertFailure ("expected one node with help " <> show needle <> ", got " <> show rs)
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            publicKey = mkRef "tunnel-kit-public-key" ("/w/kits/blog/public.key" :: FilePath)
+            edgeAddr = mkRef "tunnel-edge-address" ("/w/kits/edge.address" :: FilePath)
+            readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
+            joinRef = mkRef "tunnel-kit-join" ("/w/kits/blog/join.json" :: FilePath)
+            hostDoc = mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)
+            provision = mkRef "gcp-vm-provision" ("salmon-tunnel-tun" :: Text)
+        assertEqual "conflicts" 0 (length (Dag.dagConflicts dag))
+        instanceRef <- one "GCE instance salmon-tunnel-tun"
+        addressRef <- one "reserves external IP salmon-tunnel-tun"
+        rules <- mapM one ["allows udp:51820,udp:53,tcp:53,tcp:80,tcp:443 to salmon-tunnel-tun", "allows tcp:22 to salmon-tunnel-tun"]
+        mapM_ (`before` instanceRef) (publicKey : addressRef : rules)
+        instanceRef `before` provision
+        provision `before` edgeAddr
+        edgeAddr `before` readback
+        readback `before` joinRef
+        readback `before` hostDoc
+        assertBool "the edge call over ssh is not declared" (mkRef "deferred" ("salmon-tunnel edge tun" :: Text) `Map.notMember` nodes)
+        case Map.lookup provision nodes of
+            Nothing -> assertFailure "no provision node"
+            Just a -> assertBool (show a.extension.notes) (any ("kept by `run down`" `Text.isInfixOf`) a.extension.notes)
+    , testCase "the ssh turnup declares no gcp node" $ do
+        let refs = Map.elems (Dag.dagNodes (foldOp (turnupOp (Self.SelfPath "/x") (anchoredAt "/w"))))
+        assertBool "" (not (any (\a -> any (`Text.isInfixOf` a.extension.help) ["GCE", "external IP", "allows "]) refs))
+    , testCase "join.json and the host document wait for the edge address with gcp, and use it once there" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-gcp-join"
+            t = gcpAnchoredAt dir
+            blog = peerNamed "blog" t
+            node = joinFile t blog
+            ext = (Map.elems (Dag.dagNodes (foldOp node)) !! 0).extension
+        createDirectoryIfMissing True (dir </> "kits")
+        ByteString.writeFile (edgePublicKeyPath t) (Text.encodeUtf8 (edgeKey <> "\n"))
+        missing <- ext.check
+        ByteString.writeFile (edgeAddressPath t) "203.0.113.9\n"
+        ext.up
+        written <- ByteString.readFile (kitPaths t "blog").kit_join
+        removeDirectoryRecursive dir
+        assertBool (show missing) (case missing of Failure why -> "reserved address" `Text.isInfixOf` why; _ -> False)
+        assertBool "endpoint is the address read" ("\"endpoint\": \"203.0.113.9:51820\"" `Text.isInfixOf` Text.decodeUtf8 written)
+        assertBool "notes name the file, not an empty endpoint" (any ("edge.address" `Text.isInfixOf`) ext.notes)
+    ]
+  where
+    addGcpKey (Aeson.Object o) = Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (adjustKey (\case Aeson.Object g -> Aeson.Object (KeyMap.insert "ports" (Aeson.toJSON [22 :: Int]) g); v -> v) "gcp" e); v -> v) "edge" o)
+    addGcpKey v = v
+    isInfixOfList needle hay = any (\i -> take (length needle) (drop i hay) == needle) [0 .. length hay]
+
+adjustKey :: (Aeson.Value -> Aeson.Value) -> Aeson.Key -> KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value
+adjustKey f k m = maybe m (\v -> KeyMap.insert k (f v) m) (KeyMap.lookup k m)

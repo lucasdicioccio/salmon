@@ -25,6 +25,11 @@ absolute from the file's own directory.
    there yet ('kitPrivateKey', 'kitPublicKey'): @private.key@ is created
    0600 and exclusively, never overwritten; one that exists already must not
    be readable by group or others.
+   With @edge.gcp@ (F7), the edge is made first ('gcpEdgeCall'): a reserved
+   static address, two firewall rules and an instance through
+   "SreBox.Gcp.VmProvision"; the address GCP picked goes into
+   @kits_dir\/edge.address@ ('edgeAddressFile'), and steps 2 to 5 reach the
+   edge there. Nothing of it is taken down by @run down@.
 2. The edge call ('edgeCall'): a "Salmon.Builtin.Nodes.Deferred" node that
    reads the kits' public keys at @up@, builds the edge directive
    ("SreBox.TunnelEdge") with every public key inline, uploads this binary
@@ -69,6 +74,7 @@ module SreBox.TunnelTurnup (
     EdgeDecl (..),
     EdgeReach (..),
     SshDecl (..),
+    GcpDecl (..),
     Peer (..),
     PeerKind (..),
     Route (..),
@@ -84,7 +90,13 @@ module SreBox.TunnelTurnup (
     KitPaths (..),
     kitPaths,
     edgePublicKeyPath,
+    edgeAddressPath,
     hostDocumentPath,
+    gcpAddressOf,
+    gcpFirewallsOf,
+    gcpInstanceOf,
+    gcpEdgeTag,
+    gcpPublicAllow,
     JoinDoc (..),
     joinDocOf,
     renderJoin,
@@ -101,6 +113,7 @@ module SreBox.TunnelTurnup (
     kitPublicKey,
     joinFile,
     edgePublicKeyReadback,
+    edgeAddressFile,
     hostDocumentFile,
     routeReadiness,
     keptNote,
@@ -113,6 +126,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, object, with
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.Map as Map
 import Data.Aeson.Types (Object, Pair, Parser)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as ByteString
@@ -152,6 +166,9 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Deferred as Deferred
+import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
+import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
+import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
@@ -161,6 +178,7 @@ import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..), trackedGraph)
 import Salmon.Reporter (reportPrint)
 
+import qualified SreBox.Gcp.VmProvision as VmProvision
 import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
 import qualified SreBox.TunnelEdge as Edge
 import qualified SreBox.WireGuardMesh as Mesh
@@ -321,8 +339,39 @@ data EdgeDecl = EdgeDecl
 
 data EdgeReach
     = ReachSsh SshDecl
-    | -- | accepted by the parser so that it can be refused by name: F7
-      ReachGcp Value
+    | -- | a VM made for the edge (F7): a reserved static address, two
+      -- firewall rules and an instance, through "SreBox.Gcp.VmProvision"
+      ReachGcp GcpDecl
+    deriving (Eq, Show)
+
+{- | @edge.gcp@: where and how the edge's VM is made. The names (instance,
+firewall rules, network tag) all derive from the tunnel's name
+(@salmon-tunnel-NAME@); the address's is 'gcpAddressName'. Local paths
+('gcpKeysDir') are on the control machine.
+-}
+data GcpDecl = GcpDecl
+    { gcpProject :: Text
+    , gcpZone :: Text
+    -- ^ the address is reserved in this zone's region
+    , gcpMachineType :: Text
+    , gcpImage :: Maybe Text
+    -- ^ exactly one of this and 'gcpImageFamily'
+    , gcpImageFamily :: Maybe Text
+    , gcpImageProject :: Maybe Text
+    , gcpAddressName :: Maybe Text
+    -- ^ written out by 'withDefaults': @salmon-tunnel-NAME@
+    , gcpNetwork :: Text
+    , gcpSubnet :: Maybe Text
+    -- ^ written out by 'withDefaults': the network's name
+    , gcpUser :: Text
+    -- ^ the login the ssh CA's certificate names; created by the start-up script
+    , gcpKeysDir :: FilePath
+    -- ^ on the control machine: the ssh CA, the signed client key, its
+    -- known-hosts file and the start-up script
+    , gcpSshSourceRanges :: [Text]
+    -- ^ who may reach the edge's sshd (tcp/22, for the hand-off): no default
+    , gcpDiskGb :: Int
+    }
     deriving (Eq, Show)
 
 data SshDecl = SshDecl
@@ -417,11 +466,11 @@ instance ToJSON AcmeDecl where
 instance FromJSON EdgeDecl where
     parseJSON =
         objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_web_port"] $ \o -> do
-            ssh <- o .:? "ssh"
-            gcp <- o .:? "gcp"
+            ssh <- o .:? "ssh" :: Parser (Maybe Value)
+            gcp <- o .:? "gcp" :: Parser (Maybe Value)
             reach <- case (ssh, gcp) of
-                (Just s, Nothing) -> pure (ReachSsh s)
-                (Nothing, Just g) -> pure (ReachGcp g)
+                (Just _, Nothing) -> ReachSsh <$> o .: "ssh"
+                (Nothing, Just _) -> ReachGcp <$> o .: "gcp"
                 _ -> fail "edge: exactly one of ssh (an existing box) and gcp (a VM made for it)"
             EdgeDecl reach
                 <$> o .:? "public_address"
@@ -465,6 +514,45 @@ instance ToJSON SshDecl where
             , always "user" s.sshUser
             , whenSet "identity" s.sshIdentity
             , whenSet "known_hosts" s.sshKnownHosts
+            ]
+
+instance FromJSON GcpDecl where
+    parseJSON =
+        objectOf
+            "gcp"
+            ["project", "zone", "machine_type", "image", "image_family", "image_project", "address_name", "network", "subnet", "user", "keys_dir", "ssh_source_ranges", "disk_gb"]
+            $ \o ->
+                GcpDecl
+                    <$> o .: "project"
+                    <*> o .: "zone"
+                    <*> o .:? "machine_type" .!= "e2-small"
+                    <*> o .:? "image"
+                    <*> o .:? "image_family"
+                    <*> o .:? "image_project"
+                    <*> o .:? "address_name"
+                    <*> o .:? "network" .!= "default"
+                    <*> o .:? "subnet"
+                    <*> o .:? "user" .!= "salmon"
+                    <*> o .:? "keys_dir" .!= "gcp"
+                    <*> o .:? "ssh_source_ranges" .!= []
+                    <*> o .:? "disk_gb" .!= 10
+
+instance ToJSON GcpDecl where
+    toJSON g =
+        objectWith
+            [ always "project" g.gcpProject
+            , always "zone" g.gcpZone
+            , always "machine_type" g.gcpMachineType
+            , whenSet "image" g.gcpImage
+            , whenSet "image_family" g.gcpImageFamily
+            , whenSet "image_project" g.gcpImageProject
+            , whenSet "address_name" g.gcpAddressName
+            , always "network" g.gcpNetwork
+            , whenSet "subnet" g.gcpSubnet
+            , always "user" g.gcpUser
+            , always "keys_dir" g.gcpKeysDir
+            , always "ssh_source_ranges" g.gcpSshSourceRanges
+            , always "disk_gb" g.gcpDiskGb
             ]
 
 instance FromJSON PeerKind where
@@ -517,9 +605,17 @@ parseTunnel = eitherDecode
 its state directory (@\/var\/lib\/salmon-tunnel\/NAME@).
 -}
 withDefaults :: Tunnel -> Tunnel
-withDefaults t = t{tunnelEdge = e{edgePublicAddress = addr, edgeWgIface = iface, edgeStateDir = state}}
+withDefaults t = t{tunnelEdge = e{edgeReach = reach, edgePublicAddress = addr, edgeWgIface = iface, edgeStateDir = state}}
   where
     e = t.tunnelEdge
+    reach = case e.edgeReach of
+        ReachSsh s -> ReachSsh s
+        ReachGcp g ->
+            ReachGcp
+                g
+                    { gcpAddressName = Just (maybe (gcpBaseName t) id g.gcpAddressName)
+                    , gcpSubnet = Just (maybe g.gcpNetwork id g.gcpSubnet)
+                    }
     probe = Edge.edgeSpec t.tunnelName "" "" ""
     addr = case (e.edgePublicAddress, e.edgeReach) of
         (Just a, _) -> Just a
@@ -547,7 +643,7 @@ loadTunnel path = do
             , tunnelHostsDir = anchor home t.tunnelHostsDir
             , tunnelEdge = case t.tunnelEdge.edgeReach of
                 ReachSsh s -> t.tunnelEdge{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
-                ReachGcp _ -> t.tunnelEdge
+                ReachGcp g -> t.tunnelEdge{edgeReach = ReachGcp g{gcpKeysDir = anchor home g.gcpKeysDir}}
             }
     anchor home f = if isAbsolute f then f else home </> f
 
@@ -625,6 +721,138 @@ kitPaths t p =
 -- | The edge's public key, read back once (a peer name never has a dot).
 edgePublicKeyPath :: Tunnel -> FilePath
 edgePublicKeyPath t = t.tunnelKitsDir </> "edge.pub"
+
+{- | With @edge.gcp@, the reserved address GCP picked, read once the
+address is there (a peer name never has a dot). It is also the address the
+operator's glue record points at.
+-}
+edgeAddressPath :: Tunnel -> FilePath
+edgeAddressPath t = t.tunnelKitsDir </> "edge.address"
+
+-- | @salmon-tunnel-NAME@: the instance, the default address, the firewall rules' prefix and the network tag.
+gcpBaseName :: Tunnel -> Text
+gcpBaseName t = "salmon-tunnel-" <> t.tunnelName
+
+-- | The network tag both firewall rules target and only the edge's instance carries.
+gcpEdgeTag :: Tunnel -> Text
+gcpEdgeTag = gcpBaseName
+
+-- | The zone's region: @europe-west1-b@ is in @europe-west1@.
+gcpRegion :: GcpDecl -> Text
+gcpRegion g = Text.intercalate "-" (dropLast (Text.splitOn "-" g.gcpZone))
+  where
+    dropLast xs = take (length xs - 1) xs
+
+-- | The reserved static address. Kept by @run down@: the delegation's glue record points at it.
+gcpAddressOf :: Tunnel -> GcpDecl -> Compute.Address
+gcpAddressOf t g =
+    Compute.Address
+        (maybe (gcpBaseName t) id g.gcpAddressName)
+        (Core.Project g.gcpProject)
+        (Core.Region (gcpRegion g))
+        Compute.ExternalAddress
+
+{- | What the public rule opens, and nothing more (spec 4.1): the WireGuard
+port over UDP, DNS over UDP and TCP, HTTP and HTTPS. microdns's web port is
+not in it (the edge's nft chain drops it as well).
+-}
+gcpPublicAllow :: Tunnel -> Text
+gcpPublicAllow t = "udp:" <> tshow t.tunnelEdge.edgeWgPort <> ",udp:53,tcp:53,tcp:80,tcp:443"
+
+{- | The two ingress rules, both on the edge's tag only: @-public@ from
+anywhere (browsers, resolvers and spokes are anywhere) for 'gcpPublicAllow',
+and @-ssh@ for tcp/22 from 'gcpSshSourceRanges' only, which the hand-off and
+the public key's read-back need.
+-}
+gcpFirewallsOf :: Tunnel -> GcpDecl -> [Compute.FirewallRule]
+gcpFirewallsOf t g =
+    [ rule "-public" (gcpPublicAllow t) ["0.0.0.0/0"]
+    , rule "-ssh" "tcp:22" g.gcpSshSourceRanges
+    ]
+  where
+    rule suffix allow ranges =
+        Compute.FirewallRule
+            { Compute.firewallName = gcpBaseName t <> suffix
+            , Compute.firewallProject = Core.Project g.gcpProject
+            , Compute.firewallNetwork = g.gcpNetwork
+            , Compute.firewallAllow = allow
+            , Compute.firewallSourceRanges = ranges
+            , Compute.firewallTargetTags = [gcpEdgeTag t]
+            }
+
+-- | The local file the instance's @startup-script@ metadata is read from.
+gcpStartupScriptPath :: GcpDecl -> FilePath
+gcpStartupScriptPath g = g.gcpKeysDir </> "startup-script.sh"
+
+gcpCaKey, gcpClientKey :: GcpDecl -> Keys.SSHKeyPair
+gcpCaKey g = Keys.SSHKeyPair Keys.ED25519 g.gcpKeysDir "ca"
+gcpClientKey g = Keys.SSHKeyPair Keys.ED25519 g.gcpKeysDir "client"
+
+-- | How the control machine reaches the GCP edge: the CA-signed client key, and a known-hosts file beside it (as "SreBox.Gcp.VmProvision" does).
+gcpClientOpts :: GcpDecl -> Ssh.ClientOpts
+gcpClientOpts g =
+    Ssh.noClientOpts
+        { Ssh.optIdentity = Just (Keys.privateKeyPath (gcpClientKey g))
+        , Ssh.optKnownHosts = Just (g.gcpKeysDir </> "known_hosts")
+        }
+
+{- | The edge's instance: on the reserved address, carrying the edge's tag,
+its sshd made to trust the CA by the start-up script. No service account
+choice, scopes, run limit or resize permission: each renders nothing.
+-}
+gcpInstanceOf :: Tunnel -> GcpDecl -> Compute.Instance
+gcpInstanceOf t g =
+    VmProvision.withStartupScriptFile (gcpStartupScriptPath g) $
+        Compute.Instance
+            { Compute.instanceName = gcpBaseName t
+            , Compute.instancePower = Compute.PoweredOn
+            , Compute.instanceProject = Core.Project g.gcpProject
+            , Compute.instanceZone = Core.Zone g.gcpZone
+            , Compute.instanceMachineType = Compute.Custom g.gcpMachineType
+            , Compute.instanceBootDisk =
+                Compute.BootDisk
+                    { Compute.bootDiskSizeGb = g.gcpDiskGb
+                    , Compute.bootDiskImage = g.gcpImage
+                    , Compute.bootDiskImageFamily = g.gcpImageFamily
+                    , Compute.bootDiskImageProject = g.gcpImageProject
+                    }
+            , Compute.instanceNetwork = g.gcpNetwork
+            , Compute.instanceSubnet = maybe g.gcpNetwork id g.gcpSubnet
+            , Compute.instanceServiceAccount = Nothing
+            , Compute.instanceMetadata = Map.fromList [("enable-oslogin", "FALSE")]
+            , Compute.instanceMetadataFiles = Map.empty
+            , Compute.instanceExternalAddress = Compute.ReservedExternal (gcpAddressOf t g).addressName
+            , Compute.instanceInternalAddress = Compute.EphemeralInternal
+            , Compute.instanceTags = [gcpEdgeTag t]
+            , Compute.instanceScopes = Compute.DefaultScopes
+            , Compute.instanceScopeChange = Compute.RefuseScopeChange
+            , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
+            , Compute.instanceRunLimit = Compute.NoRunLimit
+            }
+
+{- | The tunnel with the edge's public address filled in: as declared with
+@edge.ssh@, read from 'edgeAddressPath' with @edge.gcp@ (written by
+'edgeAddressFile' once the address is reserved).
+-}
+resolvedTunnel :: Tunnel -> IO (Either Text Tunnel)
+resolvedTunnel t = case t.tunnelEdge.edgeReach of
+    ReachSsh _ -> pure (Right t)
+    ReachGcp _ -> do
+        present <- doesFileExist (edgeAddressPath t)
+        ip <- if present then Text.strip . Text.decodeUtf8With Text.lenientDecode <$> ByteString.readFile (edgeAddressPath t) else pure ""
+        pure $
+            if isJust (Mesh.parseIpv4 ip)
+                then Right (withPublicAddress ip t)
+                else Left ("the edge's reserved address is not read yet (" <> Text.pack (edgeAddressPath t) <> ")")
+
+withPublicAddress :: Text -> Tunnel -> Tunnel
+withPublicAddress ip t = t{tunnelEdge = t.tunnelEdge{edgePublicAddress = Just ip}}
+
+-- | The edge's ssh login, host and options, for the public key's read-back.
+edgeSshTarget :: Tunnel -> IO (Either Text (Text, Text, Ssh.ClientOpts))
+edgeSshTarget t = case t.tunnelEdge.edgeReach of
+    ReachSsh s -> pure (Right (s.sshUser, s.sshHost, sshClientOpts s))
+    ReachGcp g -> fmap (\r -> (g.gcpUser, maybe "" id r.tunnelEdge.edgePublicAddress, gcpClientOpts g)) <$> resolvedTunnel t
 
 hostDocumentPath :: Tunnel -> Text -> FilePath
 hostDocumentPath t p = t.tunnelHostsDir </> (Text.unpack p <> ".json")
@@ -718,7 +946,7 @@ turnupProblems :: Tunnel -> [Text]
 turnupProblems t =
     mconcat
         [ case e.edgeReach of
-            ReachGcp _ -> ["edge.gcp is not supported yet (F7): use edge.ssh"]
+            ReachGcp g -> gcpProblems t g
             ReachSsh s ->
                 mconcat
                     [ ["edge.ssh.host is empty" | Text.null (Text.strip s.sshHost)]
@@ -726,7 +954,8 @@ turnupProblems t =
                     , ["edge.ssh.port " <> tshow s.sshPort <> " is not a port" | not (port s.sshPort)]
                     , ["edge.ssh." <> what <> " " <> q (Text.pack f) <> " has a comma or whitespace" | (what, Just f) <- [("identity", s.sshIdentity), ("known_hosts", s.sshKnownHosts)], any (\c -> Char.isSpace c || c == ',') f]
                     ]
-        , ["edge.public_address is missing and edge.ssh.host is not an IPv4 address" | e.edgePublicAddress == Nothing]
+        , ["edge.public_address is missing and edge.ssh.host is not an IPv4 address" | e.edgePublicAddress == Nothing, not gcp]
+        , ["edge.public_address is set: with edge.gcp it is the reserved address, read at up" | isJust e.edgePublicAddress, gcp]
         , ["peer name " <> q p.peerName <> " is not 1 to 32 of [a-z0-9-] starting with a letter or digit" | p <- t.tunnelPeers, not (peerName p.peerName)]
         , ["kit peer " <> q p.peerName <> " declares a public_key: a kit's key is issued (kit-issue), not declared" | p <- kitPeers t, isJust p.peerPublicKey]
         , ["host peer " <> q p.peerName <> " has no public_key" | p <- hostPeers t, p.peerPublicKey == Nothing]
@@ -735,10 +964,14 @@ turnupProblems t =
         , ["probe_seconds " <> tshow t.tunnelProbeSeconds <> " is below 1" | t.tunnelProbeSeconds < 1]
         , ["kits_dir and hosts_dir are the same directory" | t.tunnelKitsDir == t.tunnelHostsDir]
         , -- with an empty address the edge would repeat the one above
-          [x | x <- Edge.problems (edgeSpecOf t standIns), not (e.edgePublicAddress == Nothing && "public address" `Text.isPrefixOf` x)]
+          -- with edge.gcp the address is read at up: the edge is judged with a stand-in (TEST-NET-1)
+          [x | x <- Edge.problems (edgeSpecOf (if gcp then withPublicAddress "192.0.2.1" t else t) standIns), not (e.edgePublicAddress == Nothing && not gcp && "public address" `Text.isPrefixOf` x)]
         ]
   where
     e = t.tunnelEdge
+    gcp = case e.edgeReach of
+        ReachGcp _ -> True
+        ReachSsh _ -> False
     q x = "\"" <> x <> "\""
     port n = n >= 1 && n <= 65535
     peerName n =
@@ -748,6 +981,43 @@ turnupProblems t =
             && Text.head n /= '-'
     -- one distinct stand-in per kit, so the mesh does not see them as shared
     standIns = [(p.peerName, "(kit " <> p.peerName <> ": issued)") | p <- kitPeers t]
+
+-- | @edge.gcp@'s refusals.
+gcpProblems :: Tunnel -> GcpDecl -> [Text]
+gcpProblems t g =
+    mconcat
+        [ ["edge.gcp.project is empty" | Text.null (Text.strip g.gcpProject)]
+        , ["edge.gcp.zone " <> q g.gcpZone <> " is not a zone (REGION-LETTER, e.g. europe-west1-b)" | not zoneLike]
+        , ["edge.gcp.machine_type is empty" | Text.null (Text.strip g.gcpMachineType)]
+        , case (g.gcpImage, g.gcpImageFamily) of
+            (Just _, Nothing) -> []
+            (Nothing, Just _) -> []
+            _ -> ["edge.gcp: exactly one of image and image_family"]
+        , ["edge.gcp." <> what <> " " <> q n <> " is not a GCP name (a lowercase letter, then up to 62 of [a-z0-9-], not ending in -)" | (what, Just n) <- [("address_name", g.gcpAddressName), ("network", Just g.gcpNetwork), ("subnet", g.gcpSubnet)], not (gcpName n)]
+        , -- spliced unquoted into the start-up script ('VmProvision.caTrustStartupScript')
+          ["edge.gcp.user " <> q g.gcpUser <> " is not 1 to 32 of [a-z0-9_-] starting with a letter or _" | not (account g.gcpUser)]
+        , ["edge.gcp.ssh_source_ranges is empty: name who may reach the edge's sshd (the hand-off needs tcp/22)" | null g.gcpSshSourceRanges]
+        , ["edge.gcp.ssh_source_ranges: " <> q r <> " is not an IPv4 CIDR" | r <- g.gcpSshSourceRanges, Mesh.parseCidr r == Nothing]
+        , ["edge.gcp.keys_dir " <> q (Text.pack g.gcpKeysDir) <> " has a comma or whitespace" | any (\c -> Char.isSpace c || c == ',') g.gcpKeysDir]
+        , ["edge.gcp.disk_gb " <> tshow g.gcpDiskGb <> " is below 10" | g.gcpDiskGb < 10]
+        , ["edge.gcp.keys_dir is kits_dir or hosts_dir" | g.gcpKeysDir `elem` [t.tunnelKitsDir, t.tunnelHostsDir]]
+        ]
+  where
+    q x = "\"" <> x <> "\""
+    zoneLike = case Text.splitOn "-" g.gcpZone of
+        parts@(_ : _ : _ : _) -> all (not . Text.null) parts && Text.length (last parts) == 1 && Text.all Char.isAsciiLower (last parts)
+        _ -> False
+    gcpName n =
+        not (Text.null n)
+            && Text.length n <= 63
+            && Char.isAsciiLower (Text.head n)
+            && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') n
+            && Text.last n /= '-'
+    account n =
+        not (Text.null n)
+            && Text.length n <= 32
+            && (Char.isAsciiLower (Text.head n) || Text.head n == '_')
+            && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '_' || c == '-') n
 
 newtype InvalidTunnel = InvalidTunnel [Text]
     deriving (Show)
@@ -789,8 +1059,11 @@ turnupOp self t =
                 }
   where
     keyPairs = [kitPublicKey t p.peerName | p <- kitPeers t]
-    call = foldl inject (edgeCall self t) keyPairs
-    edgeKey = edgePublicKeyReadback t `inject` call
+    call = edgeCall self t keyPairs
+    edgeKey = case t.tunnelEdge.edgeReach of
+        ReachSsh _ -> edgePublicKeyReadback t `inject` call
+        -- the read-back reaches the edge at the address the file holds
+        ReachGcp g -> edgePublicKeyReadback t `inject` (edgeAddressFile t g `inject` call)
     joins = [joinFile t p `inject` edgeKey | p <- kitPeers t]
     hostDocs = [hostDocumentFile t p.peerName `inject` edgeKey `inject` call | p <- hostPeers t]
     probes = [foldl inject (routeReadiness t r) (call : joins <> hostDocs) | p <- t.tunnelPeers, r <- p.peerRoutes, r.routeProbe]
@@ -951,32 +1224,127 @@ readKitKeys t = do
 {- | The edge call: built at @up@ from the kits' public keys (read then),
 this binary uploaded to the edge's @~\/tmp@ and run there under sudo with
 the edge directive. It has no @down@: @run down@ does not reach the edge.
+The kits' key pairs are given so that the call waits for them.
 -}
-edgeCall :: Self.SelfPath -> Tunnel -> Op
-edgeCall self t = case t.tunnelEdge.edgeReach of
-    ReachGcp _ -> refused t ["edge.gcp is not supported yet (F7)"]
+edgeCall :: Self.SelfPath -> Tunnel -> [Op] -> Op
+edgeCall self t keyPairs = case t.tunnelEdge.edgeReach of
+    ReachGcp g -> gcpEdgeCall self t g keyPairs
     ReachSsh s ->
-        amendNode (\ext -> ext{notes = ext.notes <> ["`run down` does not reach the edge: the edge's own teardown is not built yet"]}) $
-            Deferred.deferred
+        flip (foldl inject) keyPairs $
+            amendNode (\ext -> ext{notes = ext.notes <> ["`run down` does not reach the edge: the edge's own teardown is not built yet"]}) $
+                Deferred.deferred
+                    reportPrint
+                    Deferred.Deferred
+                        { Deferred.deferredName = "salmon-tunnel edge " <> t.tunnelName
+                        , Deferred.deferredHelp = "tunnel " <> t.tunnelName <> "'s edge directive, over ssh to " <> s.sshUser <> "@" <> s.sshHost
+                        , Deferred.deferredRead = readKitKeys t
+                        , Deferred.deferredGraph = \keys ->
+                            trackedGraph $
+                                Self.uploadAndCallSelfAsSudoWith
+                                    (sshClientOpts s)
+                                    reportPrint
+                                    reportPrint
+                                    "tmp"
+                                    (Self.Remote s.sshUser s.sshHost)
+                                    self
+                                    Ssh.preExistingRemoteMachine
+                                    program
+                                    CLI.Up
+                                    (DirEdge (edgeSpecOf t keys))
+                        }
+
+{- | The GCP edge (F7, spec 4.1): "SreBox.Gcp.VmProvision" with the
+reserved static address, the two firewall rules ('gcpFirewallsOf'), the
+start-up script and the kits' key pairs before the instance; then, once the
+instance is up, a hand-off that reads the address GCP picked and the kits'
+public keys, waits for ssh and runs the edge directive there, as the ssh
+case does.
+
+__Nothing here is taken down.__ The address must outlive the VM (the glue
+record points at it), and "Salmon.Builtin.Nodes.Gcp.Compute" carries no
+ownership marker on an instance or a firewall rule, so nothing proves that
+an instance or rule of that name is this tunnel's: every node of this
+sub-graph, the CA's key and its metadata included, has its @down@ removed,
+and the root says so. A teardown is owed, with markers first.
+-}
+gcpEdgeCall :: Self.SelfPath -> Tunnel -> GcpDecl -> [Op] -> Op
+gcpEdgeCall self t g keyPairs =
+    amendNode (\ext -> ext{notes = ext.notes <> gcpKeptNotes t g}) $
+        fmap (fmap keptDown) $
+            VmProvision.provisionedVmReading
                 reportPrint
-                Deferred.Deferred
-                    { Deferred.deferredName = "salmon-tunnel edge " <> t.tunnelName
-                    , Deferred.deferredHelp = "tunnel " <> t.tunnelName <> "'s edge directive, over ssh to " <> s.sshUser <> "@" <> s.sshHost
-                    , Deferred.deferredRead = readKitKeys t
-                    , Deferred.deferredGraph = \keys ->
-                        trackedGraph $
-                            Self.uploadAndCallSelfAsSudoWith
-                                (sshClientOpts s)
-                                reportPrint
-                                reportPrint
-                                "tmp"
-                                (Self.Remote s.sshUser s.sshHost)
-                                self
-                                Ssh.preExistingRemoteMachine
-                                program
-                                CLI.Up
-                                (DirEdge (edgeSpecOf t keys))
+                Core.gcloud
+                Debian.sshClient
+                readForHandOff
+                fst
+                (\(ip, keys) cfg -> cfg{VmProvision.vmp_directive = DirEdge (edgeSpecOf (withPublicAddress ip t) keys)})
+                VmProvision.VmProvisionConfig
+                    { VmProvision.vmp_name = gcpBaseName t
+                    , VmProvision.vmp_instance = gcpInstanceOf t g
+                    , VmProvision.vmp_ca = gcpCaKey g
+                    , VmProvision.vmp_clientIdentity = gcpClientKey g
+                    , VmProvision.vmp_sshUser = g.gcpUser
+                    , -- overwritten with the address read
+                      VmProvision.vmp_sshHost = ""
+                    , VmProvision.vmp_sshPort = 22
+                    , VmProvision.vmp_prerequisites =
+                        Compute.address reportPrint Core.gcloud (gcpAddressOf t g)
+                            : [Compute.firewallRule reportPrint Core.gcloud fw | fw <- gcpFirewallsOf t g]
+                            <> [VmProvision.caTrustStartupScriptFile (gcpStartupScriptPath g) g.gcpUser]
+                            -- local files the hand-off reads; before the instance so that they are there when it is
+                            <> keyPairs
+                    , VmProvision.vmp_beforeCall = const []
+                    , VmProvision.vmp_remoteDir = "tmp"
+                    , VmProvision.vmp_selfPath = self
+                    , VmProvision.vmp_directiveTrack = program
+                    , -- overwritten with the edge directive, once the address and the kits' keys are read
+                      VmProvision.vmp_directive = DirEdge (edgeSpecOf t [])
                     }
+  where
+    readForHandOff = do
+        ip <- Compute.readAddress (gcpAddressOf t g)
+        keys <- readKitKeys t
+        pure ((,) <$> ip <*> keys)
+    keptDown ext = ext{down = pure ()}
+
+gcpKeptNotes :: Tunnel -> GcpDecl -> [Text]
+gcpKeptNotes t g =
+    [ "edge.gcp: project " <> g.gcpProject <> ", zone " <> g.gcpZone <> ", address " <> (gcpAddressOf t g).addressName <> ", tag " <> gcpEdgeTag t
+    , "opens " <> gcpPublicAllow t <> " from anywhere and tcp:22 from " <> Text.intercalate "," g.gcpSshSourceRanges <> ", to the tag only"
+    , "kept by `run down`, every node below: the static address (the glue record points at it), and the instance and firewall rules, which carry no ownership marker to prove them this tunnel's"
+    ]
+
+{- | With @edge.gcp@, the reserved address GCP picked, written into
+'edgeAddressPath' (the glue record's address, and the endpoint of every
+@join.json@ and host document). Its check compares the file with the
+address. Kept by @run down@.
+-}
+edgeAddressFile :: Tunnel -> GcpDecl -> Op
+edgeAddressFile t g =
+    op "tunnel-edge-address" nodeps $ \actions ->
+        actions
+            { help = "tunnel " <> t.tunnelName <> "'s reserved edge address " <> addr.addressName <> ", into " <> Text.pack path
+            , notes = ["the address the glue record for ns." <> t.tunnelDomain <> " must point at", keptNote]
+            , ref = mkRef "tunnel-edge-address" path
+            , check = do
+                live <- Compute.readAddress addr
+                present <- doesFileExist path
+                have <- if present then Just . Text.strip . Text.decodeUtf8With Text.lenientDecode <$> ByteString.readFile path else pure Nothing
+                pure $ case live of
+                    Nothing -> Failure ("address " <> addr.addressName <> " is not reserved, or gcloud could not tell")
+                    Just ip
+                        | have == Just ip -> Success
+                        | otherwise -> Failure (if present then "differs from the reserved address" else "absent")
+            , up =
+                Compute.readAddress addr >>= \case
+                    Nothing -> throwIO (userError ("salmon-tunnel: address " <> Text.unpack addr.addressName <> " is not reserved, or gcloud could not tell"))
+                    Just ip -> do
+                        createDirectoryIfMissing True (takeDirectory path)
+                        ByteString.writeFile path (Text.encodeUtf8 (ip <> "\n"))
+            }
+  where
+    path = edgeAddressPath t
+    addr = gcpAddressOf t g
 
 {- | The edge's WireGuard public key, read once over ssh (@sudo wg show
 IFACE public-key@; ssh's stdin is a pipe, never ours) into
@@ -991,10 +1359,11 @@ edgePublicKeyReadback t =
             , notes = ["over ssh (BatchMode, no prompt): sudo wg show " <> iface <> " public-key", "skipped while the file holds a key: delete it after rebuilding the edge", keptNote]
             , ref = mkRef "tunnel-edge-public-key" path
             , check = maybe (Failure "absent or not a key") (const Success) <$> readKey path
-            , up = case t.tunnelEdge.edgeReach of
-                ReachGcp _ -> throwIO (userError "edge.gcp is not supported yet (F7)")
-                ReachSsh s -> do
-                    let args = ["-o", "BatchMode=yes"] <> Ssh.clientArgs (sshClientOpts s) <> [Text.unpack (s.sshUser <> "@" <> s.sshHost), "sudo", "wg", "show", Text.unpack iface, "public-key"]
+            , up =
+                edgeSshTarget t >>= \case
+                  Left why -> throwIO (userError ("salmon-tunnel: " <> Text.unpack why))
+                  Right (user, host, opts) -> do
+                    let args = ["-o", "BatchMode=yes"] <> Ssh.clientArgs opts <> [Text.unpack (user <> "@" <> host), "sudo", "wg", "show", Text.unpack iface, "public-key"]
                     (code, out, err) <- readCreateProcessWithExitCode (proc "ssh" args) ""
                     let k = Text.strip (Text.pack out)
                     case code of
@@ -1015,7 +1384,7 @@ joinFile t p =
         actions
             { help = "kit " <> p.peerName <> "'s join.json at " <> Text.pack paths.kit_join
             , notes =
-                [ "endpoint " <> j0.join_endpoint <> ", address " <> j0.join_address <> ", subnet " <> j0.join_subnet <> ", keepalive " <> tshow j0.join_keepalive <> ", ports " <> Text.intercalate "," (tshow <$> j0.join_ports)
+                [ "endpoint " <> endpointNote <> ", address " <> j0.join_address <> ", subnet " <> j0.join_subnet <> ", keepalive " <> tshow j0.join_keepalive <> ", ports " <> Text.intercalate "," (tshow <$> j0.join_ports)
                 , "the edge's public key is read from " <> Text.pack (edgePublicKeyPath t) <> " at up"
                 , keptNote
                 ]
@@ -1024,23 +1393,34 @@ joinFile t p =
                 want <- rendered
                 present <- doesFileExist paths.kit_join
                 case want of
-                    Nothing -> pure (Failure "the edge's public key is not read back yet")
-                    Just w
+                    Left why -> pure (Failure why)
+                    Right w
                         | present -> do
                             have <- ByteString.readFile paths.kit_join
                             pure (if have == Text.encodeUtf8 w then Success else Failure "differs")
                         | otherwise -> pure (Failure "absent")
             , up =
                 rendered >>= \case
-                    Nothing -> throwIO (userError ("salmon-tunnel: no edge public key in " <> edgePublicKeyPath t <> ": run the turnup's run up first"))
-                    Just w -> do
+                    Left why
+                        | isJust t.tunnelEdge.edgePublicAddress -> throwIO (userError ("salmon-tunnel: no edge public key in " <> edgePublicKeyPath t <> ": run the turnup's run up first"))
+                        | otherwise -> throwIO (userError ("salmon-tunnel: " <> Text.unpack why <> ": run the turnup's run up first"))
+                    Right w -> do
                         createDirectoryIfMissing True paths.kit_dir
                         ByteString.writeFile paths.kit_join (Text.encodeUtf8 w)
             }
   where
     paths = kitPaths t p.peerName
     j0 = joinDocOf t p ""
-    rendered = fmap (renderJoin . joinDocOf t p) <$> readKey (edgePublicKeyPath t)
+    -- with edge.gcp the address is GCP's, known at up only
+    endpointNote = case t.tunnelEdge.edgeReach of
+        ReachSsh _ -> j0.join_endpoint
+        ReachGcp _ -> "(the reserved address in " <> Text.pack (edgeAddressPath t) <> "):" <> tshow t.tunnelEdge.edgeWgPort
+    rendered = do
+        resolved <- resolvedTunnel t
+        key <- readKey (edgePublicKeyPath t)
+        pure $ case resolved of
+            Left why -> Left why
+            Right r -> maybe (Left "the edge's public key is not read back yet") (Right . renderJoin . joinDocOf r p) key
 
 -- | A host peer's pull-mode document, rendered at @up@ from the edge's and kits' public keys. Kept by @run down@.
 hostDocumentFile :: Tunnel -> Text -> Op
@@ -1070,12 +1450,14 @@ hostDocumentFile t name =
   where
     path = hostDocumentPath t name
     rendered = do
+        resolved <- resolvedTunnel t
         edgeKey <- readKey (edgePublicKeyPath t)
         kitKeys <- readKitKeys t
-        pure $ case (edgeKey, kitKeys) of
-            (Nothing, _) -> Left "the edge's public key is not read back yet"
-            (_, Nothing) -> Left "a kit's public key is missing"
-            (Just ek, Just ks) -> either (Left . Text.intercalate "; ") (Right . renderHostDocument t) (hostSpecOf t ek ks name)
+        pure $ case (resolved, edgeKey, kitKeys) of
+            (Left why, _, _) -> Left why
+            (_, Nothing, _) -> Left "the edge's public key is not read back yet"
+            (_, _, Nothing) -> Left "a kit's public key is missing"
+            (Right r, Just ek, Just ks) -> either (Left . Text.intercalate "; ") (Right . renderHostDocument r) (hostSpecOf r ek ks name)
 
 {- | Waits, from the control machine, for @https:\/\/LABEL.DOMAIN\/@ to
 answer with a status below 500 (nginx answers 502 while the spoke is down).
