@@ -337,6 +337,19 @@ serveTests =
                 , "watches /var/lib/salmon-tunnel/tun/serve/edge.json"
                 , "watches /var/lib/salmon-tunnel/tun/serve/salmon-tunnel"
                 ]
+    , testCase "installing: run down disables the serve unit (one note on its node only), and the microdns and nginx units are untouched" $ do
+        let dag = foldEdge installing
+            unit = mkRef "systemd-unit" ("salmon-tunnel-tun.service" :: Text)
+            note = Systemd.disablingNote (serveUnitConfig installing)
+            notesOf r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+            carrying = [r | (r, act) <- Map.toList (Dag.dagNodes dag), note `elem` act.extension.notes]
+        assertEqual "" [unit] carrying
+        assertEqual "" "run down disables salmon-tunnel-tun.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/salmon-tunnel-tun.service does not dangle" note
+        assertEqual "the note comes last, after the service's own" (Just note) (if null (notesOf unit) then Nothing else Just (last (notesOf unit)))
+        assertEqual
+            "the serve unit's down with its file there"
+            [Just ["systemctl", "disable", "--now", "salmon-tunnel-tun.service"]]
+            (map Systemd.disableStepArgv (Systemd.disableSteps (serveUnitConfig installing) True Nothing))
     , testCase "the unit runs the copy under run serve on the directive, with a listener, as root, enabled" $ do
         let rendered = Systemd.render_config (serveUnitConfig installing)
         assertEqual "" "salmon-tunnel-tun.service" (Systemd.config_target (serveUnitConfig installing))

@@ -999,7 +999,9 @@ standDown target = do
 {- | The installing directive's graph: the edge (already 'standingDown'),
 then the binary's copy and the directive file, then the unit, enabled and
 started, then a restart when the unit file, the directive or the binary
-changed after the unit started ('restartWhenStale').
+changed after the unit started ('restartWhenStale'). The unit's @down@ is
+'Systemd.disablingOnDown''s, so @run down@ also removes its
+@multi-user.target.wants@ link.
 -}
 served :: Reporter Report -> Binaries -> EdgeSpec -> Op -> Op
 served r bins s edge =
@@ -1027,13 +1029,17 @@ served r bins s edge =
     binary :: Op
     binary = serveBinaryCopy p
 
+    -- 'Systemd.disablingOnDown': the unit's down is disable --now, so run down leaves no
+    -- multi-user.target.wants link to a removed unit file (the Track' is under it, but no
+    -- edge node has this unit's ref)
     service :: Op
     service =
-        Systemd.systemdService
-            sysR
-            bins.bin_systemctl
-            (Track $ const (op "tunnel-edge-serve-prerequisites" (deps [edge, serveDir, binary, directive]) id))
-            cfg
+        Systemd.disablingOnDown cfg $
+            Systemd.systemdService
+                sysR
+                bins.bin_systemctl
+                (Track $ const (op "tunnel-edge-serve-prerequisites" (deps [edge, serveDir, binary, directive]) id))
+                cfg
 
     fresh :: Op
     fresh =
