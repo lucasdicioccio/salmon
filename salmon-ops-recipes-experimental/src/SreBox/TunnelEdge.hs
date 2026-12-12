@@ -12,7 +12,9 @@ F4 built.
   each with no endpoint (they dial in) and a @\/32@. No router, so the edge
   forwards nothing between spokes, and no policy targets the edge, so its
   input chain on the interface is established\/related then drop. The
-  private key is generated on the edge and never leaves it.
+  private key is generated on the edge and never leaves it. Every node
+  running @wg@ stands on a local override of AppArmor's @wg@ profile letting
+  it read that key ('wgAppArmorOverride', 'WgAppArmor'; card 3494b183).
 * __Prune__: 'WG.peersExactly' on the interface, after the hub, so a spoke
   removed from the directive leaves the interface under a plain @run up@.
   Its identity guard is the declared listen port and hub address.
@@ -67,6 +69,7 @@ module SreBox.TunnelEdge (
     SpokeRoute (..),
     edgeSpec,
     ServeRole (..),
+    WgAppArmor (..),
 
     -- * Pure parts
     problems,
@@ -85,6 +88,7 @@ module SreBox.TunnelEdge (
     EdgePaths (..),
     edgePaths,
     microdnsSetup,
+    wgAppArmorOverride,
     ServePaths (..),
     servePaths,
     serveUnitConfig,
@@ -120,6 +124,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withText, (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Dynamic (fromDynamic)
 import Data.List (group, nub, sort)
 import Data.Maybe (isJust)
@@ -140,7 +145,7 @@ import Data.Time.Clock.POSIX (POSIXTime)
 import System.Directory (copyFile, doesFileExist, removeFile, renameFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute, takeDirectory, (<.>), (</>))
+import System.FilePath (isAbsolute, splitDirectories, takeDirectory, (<.>), (</>))
 import System.Posix.Files (readSymbolicLink, setFileMode)
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
@@ -148,6 +153,7 @@ import System.Process.ByteString (readCreateProcessWithExitCode)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
+import qualified Salmon.Builtin.Nodes.AppArmor as AA
 import Salmon.Builtin.Nodes.Binary (Binary, withBinary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -227,8 +233,41 @@ data EdgeSpec = EdgeSpec
     , edge_serve :: Maybe ServeRole
     -- ^ absent (the default): the directive is a one-shot graph, as before
     -- F10; see 'ServeRole'
+    , edge_wg_apparmor :: Maybe WgAppArmor
+    -- ^ absent (the default): 'WgAppArmorLocalOverride'; see 'WgAppArmor'.
+    -- Never written out when absent, so a directive without it encodes to
+    -- the same bytes as before the field existed.
     }
     deriving (Eq, Show, Generic)
+
+{- | Whether the edge lets AppArmor's @wg@ profile read its WireGuard key
+(card 3494b183). Ubuntu 26.04 ships an enforced @wg@ profile that lets
+@\/usr\/bin\/wg@ open files under @\/etc\/wireguard@ only, so @wg set
+IFACE private-key PATH@ fails with @fopen: Permission denied@ for the edge's
+default key path.
+
+* 'WgAppArmorLocalOverride' (the default, also when the field is absent):
+  an "Salmon.Builtin.Nodes.AppArmor" local override of the @wg@ profile
+  allowing @r@ on the key file ('wgAppArmorOverride'), standing on the @wg@
+  package and before every node that runs @wg@. It does nothing on a host
+  without the profile ('AA.AbsentSkips'), and is not declared at all when
+  the key is already under @\/etc\/wireguard\/@, which the stock profile
+  allows.
+* 'WgAppArmorNone': no override, e.g. on a host whose @local\/wg@ holds
+  site rules salmon must not take over (the override refuses such a file).
+-}
+data WgAppArmor = WgAppArmorLocalOverride | WgAppArmorNone
+    deriving (Eq, Show, Generic)
+
+instance ToJSON WgAppArmor where
+    toJSON WgAppArmorLocalOverride = Aeson.String "local-override"
+    toJSON WgAppArmorNone = Aeson.String "none"
+
+instance FromJSON WgAppArmor where
+    parseJSON = withText "edge_wg_apparmor" $ \case
+        "local-override" -> pure WgAppArmorLocalOverride
+        "none" -> pure WgAppArmorNone
+        other -> fail ("edge_wg_apparmor: \"local-override\" or \"none\", not " <> show other)
 
 {- | Whether the edge directive keeps itself running under @run serve@
 (F10, spec 4.2 \"Reboot\" and Q5's recommended option).
@@ -255,7 +294,13 @@ instance FromJSON ServeRole where
         other -> fail ("edge_serve: \"install\" or \"tending\", not " <> show other)
 
 instance FromJSON EdgeSpec
-instance ToJSON EdgeSpec
+
+-- | Generic, minus @edge_wg_apparmor@ when absent: the serve unit's directive
+-- file ('serveDirectiveJson') of an existing edge keeps its bytes.
+instance ToJSON EdgeSpec where
+    toJSON s = case Aeson.genericToJSON Aeson.defaultOptions s of
+        Aeson.Object o | s.edge_wg_apparmor == Nothing -> Aeson.Object (KeyMap.delete "edge_wg_apparmor" o)
+        v -> v
 
 {- | The defaults: interface @wg-NAME@ on udp\/51820, hub @10.77.0.1@ in
 @10.77.0.0\/24@, state in @\/var\/lib\/salmon-tunnel\/NAME@, microdns's
@@ -279,6 +324,7 @@ edgeSpec name domain publicAddress email =
         , edge_acme_email = email
         , edge_spokes = []
         , edge_serve = Nothing
+        , edge_wg_apparmor = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -526,6 +572,7 @@ data Report
     | RunNft !Nft.Report
     | RunAcme !CertSigning.Report
     | RunProxy !Systemd.Report
+    | RunAppArmor !AA.Report
     deriving (Show)
 
 data Binaries = Binaries
@@ -533,6 +580,8 @@ data Binaries = Binaries
     , bin_nginx :: Track' (Binary "nginx")
     , bin_systemctl :: Track' (Binary "systemctl")
     , bin_openssl :: Track' (Binary "openssl")
+    , bin_apparmor_parser :: Track' (Binary "apparmor_parser")
+    -- ^ used only by the @wg@ profile's local override ('wgAppArmorOverride')
     }
 
 -- | Every binary from its Debian package.
@@ -543,7 +592,28 @@ debianBinaries =
         , bin_nginx = Debian.nginx
         , bin_systemctl = Debian.systemctl
         , bin_openssl = Debian.openssl
+        , -- installs nothing: the override acts only where the wg profile
+          -- exists, and the profile comes with AppArmor's own userspace,
+          -- apparmor_parser included; installing AppArmor on a host without
+          -- it is not the edge's business
+          bin_apparmor_parser = ignoreTrack
         }
+
+{- | The local override of AppArmor's @wg@ profile the edge declares (see
+'WgAppArmor'), or 'Nothing': with 'WgAppArmorNone', or when the key is
+already under @\/etc\/wireguard\/@ (the stock profile's
+@\@{etc_rw}\/wireguard\/{,**}@ rule allows it).
+-}
+wgAppArmorOverride :: EdgeSpec -> Maybe AA.LocalOverride
+wgAppArmorOverride s = case s.edge_wg_apparmor of
+    Just WgAppArmorNone -> Nothing
+    _
+        | allowedByStockProfile -> Nothing
+        | otherwise -> Just (AA.LocalOverride "wg" [AA.Allow (Text.pack key) "r"] AA.AbsentSkips)
+  where
+    key = (edgePaths s).path_wg_private_key
+    parts = splitDirectories key
+    allowedByStockProfile = take 3 parts == ["/", "etc", "wireguard"] && length parts > 3 && ".." `notElem` parts
 
 -- | microdns's setup on the edge: every local path is under the state directory.
 microdnsSetup :: EdgeSpec -> MicroDNSSetup
@@ -590,7 +660,16 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 }
       where
         paths = edgePaths s
-        meshBins = bins.bin_mesh
+
+        -- every node that runs wg stands on the wg profile's local override,
+        -- itself standing on the wg package (whose installation may be what
+        -- brings the profile); without an override, the mesh's binaries as given
+        meshBins = case wgAppArmorOverride s of
+            Nothing -> bins.bin_mesh
+            Just o ->
+                let wgOverride = AA.localOverride (contramap RunAppArmor r) bins.bin_apparmor_parser AA.defaultLayout o
+                    plainWg = Mesh.binWg bins.bin_mesh
+                 in bins.bin_mesh{Mesh.binWg = Track $ \b -> wgOverride `inject` run plainWg b}
 
         hub :: Op
         hub = serverChecked s (Mesh.hostOp (contramap RunMesh r) meshBins host)
