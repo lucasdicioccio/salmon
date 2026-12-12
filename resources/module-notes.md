@@ -216,6 +216,21 @@ tunnel spec; its section 6 is the run/not-run table). **Known defect, not fixed:
 on a host reaching an exit router, `0.0.0.0/1` is dropped (reported `Conflicting`) and only `128.0.0.0/1` is kept.
 `WireGuardVpn`'s full-tunnel client has the same pair (by reading). The fix changes every `ip-route` ref.
 
+**Per-peer keepalive (F15 of the tunnel spec).** `PeerDecl.peer_keepalive :: Maybe Int`, last field. Unset, a host's
+links are what they were (25 s on every link when the host has no endpoint, none otherwise), and the field is absent
+from the JSON (hand-written `ToJSON`, same keys in the same order as the generic one; the generic `FromJSON` reads a
+missing field as unset), so existing seeds, their `HostSpec`s and every node they render are unchanged. Set, the value
+is put as is on **every** link of that host, whether it has an endpoint or not; `0` is kept as `Just 0` (rendered
+`persistent-keepalive 0`) rather than mapped to unset, because `wg set` without the word leaves a running keepalive in
+place. `validate` refuses a value outside 0 to 65535 (`BadKeepalive`). Alongside, `WG.interpretWgDump` now takes a
+declared `0` as matching the dump's `off` (before, a declared 0 never matched, so its `check` failed on every pass).
+The peer node's `help`/`notes` do not show the keepalive (unchanged: adding it would change every existing peer's
+representative), so under `serve` a changed keepalive is seen only through the node's `check`.
+**Run:** Layer 0 only (`Test.WireGuardMeshSpec`'s `keepalive` group, 8 cases; `Test.WireGuardSpec`'s argv and dump
+cases, 4; with `WrapperOrderingSpec`, 74 passing).
+**Not run:** `wg` with any of it; whether `wg show dump` prints `off` for 0 is from WireGuard's documentation and
+earlier fixtures, not re-checked here.
+
 `WireGuard.peersExactly` (`Nodes/WireGuard.hs`, F3 of `specs/self-hosted-tunnel.md`) takes over the whole peer set of a
 **dedicated** interface: every peer in `wg show IF dump` whose public key is not declared is removed with `wg set IF
 peer K remove`. It only removes; adding/updating stays `peerWith`'s. It exists because under a plain `run up` a peer
@@ -562,8 +577,8 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   `withDefaults` writes out what depends on other fields (public address = the ssh host when it is an IPv4 literal,
   `wg-NAME`, `/var/lib/salmon-tunnel/NAME`); `loadTunnel` makes `kits_dir`, `hosts_dir`, `identity` and
   `known_hosts` absolute from the file's directory. `turnupProblems` adds the turnup's own refusals (peer names,
-  a kit with a `public_key`, a host without one or with one that is not base64 of 32 bytes, a host's
-  `keepalive_seconds` (F15), ranges, `kits_dir == hosts_dir`) to `TunnelEdge.problems` run on the edge directive with
+  a kit with a `public_key`, a host without one or with one that is not base64 of 32 bytes, ranges,
+  `kits_dir == hosts_dir`) to `TunnelEdge.problems` run on the edge directive with
   one distinct stand-in key per kit.
 - **Seeds**: `config --file F`, `config kit-issue --file F --peer P`, `config kit-rotate --file F --peer P`. The
   directive is one of `turnup` (the file with defaults, plus this binary's path), `kit_issue`, `kit_rotate` (plus
@@ -602,8 +617,19 @@ never ran; no ssh, upload or edge call; the read-back; a host following its docu
 Encrypt.
 
 **Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
-host delivery over ssh; `run down` (with F5's kept nodes); the GCP edge (F7); `keepalive_seconds` on host spokes
-(F15); signing the host documents.
+host delivery over ssh; `run down` (with F5's kept nodes); the GCP edge (F7); signing the host documents.
+
+**Keepalive on host spokes (F15).** A host peer may now set `keepalive_seconds` (the refusal is gone); `keepaliveOf`
+(the peer's, else the file's, default 25) feeds both a kit's `join.json` and a host's link to the edge. `hostSpecOf`
+sets it on the host's own `PeerDecl` only (`peer_keepalive`), after `meshSeedFor`, so the edge directive (`Spoke` has no
+keepalive field) and the edge's own view are the same whatever the value, and the edge sets none (spec 6.1). With the
+default 25 a host's document is byte for byte what it was (the test compares it with the plain mesh view). A file that
+already set a top-level `keepalive_seconds` other than 25 now changes its hosts' links too (before F15 it reached only
+kits); `0` sends `persistent-keepalive 0`, which turns a running keepalive off.
+**Run:** Layer 0 (`Test.TunnelTurnupSpec`, 4 new cases, the whole experimental suite 156 passing with the ACME Layer 2
+cases skipped, built through the same kind of local project file: the parser with top-level and per-host values, range refusal, the host's
+links under file, peer and 0 values, the default against the plain mesh view and its rendered document, the edge
+directive and edge view unchanged). **Not run:** a host applying its document with `wg`; a spoke behind a real NAT.
 
 ## Build
 

@@ -30,8 +30,8 @@ down, which is why "Salmon.Builtin.Nodes.WireGuard"'s @peer@ has a @down@.
 * It ships no secret. Each host generates its own private key where it is
   (@WG.privateKey@, kept, never sent); a public key is not a secret and is
   carried inline in the seed.
-* A peer with no endpoint dials out and sets a persistent keepalive; it is
-  reached only through peers that have one. Two peers that both lack an
+* A peer with no endpoint dials out and sets a persistent keepalive (25 s,
+  or its 'peer_keepalive'); it is reached only through peers that have one. Two peers that both lack an
   endpoint have no link. There is no NAT traversal and no roaming.
 * An endpoint given as a host name is resolved by WireGuard when the peer is
   configured. Following a changed address is left to the peer node's
@@ -76,7 +76,7 @@ module SreBox.WireGuardMesh (
     inSubnet,
 ) where
 
-import Data.Aeson (FromJSON, ToJSON, toJSON)
+import Data.Aeson (FromJSON, ToJSON (..), object, pairs, (.=))
 import Data.Bits (complement, shiftL, (.&.), (.|.))
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as Map
@@ -129,11 +129,39 @@ data PeerDecl = PeerDecl
     , peer_endpoint :: Maybe Text
     -- ^ @host:port@, host a literal or a name
     , peer_groups :: [Text]
+    , peer_keepalive :: Maybe Int
+    -- ^ the persistent keepalive, in seconds, this host sets on __every__ one
+    -- of its links; @0@ turns it off (@wg set ... persistent-keepalive 0@).
+    -- Unset (the default, and absent from the JSON): 25 s on every link when
+    -- the host has no endpoint, none otherwise, as before this field existed
     }
     deriving (Eq, Show, Generic)
 
+-- | A missing @peer_keepalive@ reads as 'Nothing'.
 instance FromJSON PeerDecl
-instance ToJSON PeerDecl
+
+-- | @peer_keepalive@ is written only when set, so a declaration without one
+-- encodes as it did before the field existed.
+instance ToJSON PeerDecl where
+    toJSON p =
+        object
+            ( [ "peer_name" .= p.peer_name
+              , "peer_addr" .= p.peer_addr
+              , "peer_pubkey" .= p.peer_pubkey
+              , "peer_endpoint" .= p.peer_endpoint
+              , "peer_groups" .= p.peer_groups
+              ]
+                <> ["peer_keepalive" .= k | Just k <- [p.peer_keepalive]]
+            )
+    toEncoding p =
+        pairs
+            ( "peer_name" .= p.peer_name
+                <> "peer_addr" .= p.peer_addr
+                <> "peer_pubkey" .= p.peer_pubkey
+                <> "peer_endpoint" .= p.peer_endpoint
+                <> "peer_groups" .= p.peer_groups
+                <> maybe mempty ("peer_keepalive" .=) p.peer_keepalive
+            )
 
 data Proto = Tcp | Udp | Icmp | AnyProto
     deriving (Eq, Show, Generic)
@@ -235,6 +263,7 @@ data MeshError
     | SeveralExitRouters [Text]
     | ExitEndpointNotLiteral Text
     | UnknownHost Text
+    | BadKeepalive Text Int
     deriving (Eq, Show)
 
 renderError :: MeshError -> Text
@@ -254,6 +283,7 @@ renderError e = case e of
     SeveralExitRouters ps -> "several peers are the exit node: " <> Text.intercalate ", " ps
     ExitEndpointNotLiteral p -> "exit router " <> p <> " needs an endpoint that is an IPv4 literal (its route is pinned by address)"
     UnknownHost h -> "no such peer in the seed: " <> h
+    BadKeepalive p k -> "peer " <> p <> " has a keepalive that is not 0 to 65535 seconds: " <> tshow k
 
 tshow :: Show a => a -> Text
 tshow = Text.pack . show
@@ -306,7 +336,7 @@ duplicates xs = Map.keys (Map.filter (> (1 :: Int)) (Map.fromListWith (+) [(x, 1
 
 -- | Every refusal at once; empty when the seed is sound.
 validate :: MeshSeed -> [MeshError]
-validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> policyErrs <> routerErrs
+validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> keepaliveErrs <> policyErrs <> routerErrs
   where
     peers = s.mesh_peers
     msubnet = parseCidr s.mesh_subnet
@@ -322,6 +352,7 @@ validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> po
             <> [DuplicateAddress a [p.peer_name | p <- peers, p.peer_addr == a] | a <- duplicates (peer_addr <$> peers)]
     keyErrs = [DuplicatePubkey [p.peer_name | p <- peers, p.peer_pubkey == k] | k <- duplicates (peer_pubkey <$> peers)]
     endpointErrs = [BadEndpoint p.peer_name ep | p <- peers, Just ep <- [p.peer_endpoint], Nothing <- [parseEndpoint ep]]
+    keepaliveErrs = [BadKeepalive p.peer_name k | p <- peers, Just k <- [p.peer_keepalive], k < 0 || k > 65535]
     groups = nub (concatMap peer_groups peers)
     policyErrs =
         concat
@@ -396,14 +427,18 @@ genChecked s me =
 
     -- a link exists when at least one side has an endpoint to dial
     linked p = me.peer_endpoint /= Nothing || p.peer_endpoint /= Nothing
+    -- whoever has no endpoint is the one dialling, and keeps the path open;
+    -- a declared value, 0 included, is set as is on every link
+    keepalive = case me.peer_keepalive of
+        Just k -> Just k
+        Nothing -> if me.peer_endpoint == Nothing then Just 25 else Nothing
     links =
         [ PeerLink
             { link_name = p.peer_name
             , link_pubkey = p.peer_pubkey
             , link_endpoint = p.peer_endpoint
             , link_allowed_ips = (p.peer_addr <> "/32") : routerNets p
-            , -- whoever has no endpoint is the one dialling, and keeps the path open
-              link_keepalive = if me.peer_endpoint == Nothing then Just 25 else Nothing
+            , link_keepalive = keepalive
             }
         | p <- others
         , linked p

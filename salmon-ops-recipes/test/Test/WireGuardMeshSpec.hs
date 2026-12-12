@@ -6,7 +6,7 @@ the refusals. No Op, no IO.
 -}
 module Test.WireGuardMeshSpec (tests) where
 
-import Data.Aeson (decode, encode)
+import Data.Aeson (decode, encode, toJSON)
 import Data.Either (isLeft)
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
@@ -15,7 +15,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import SreBox.WireGuardMesh
 
 peerD :: Text -> Text -> Maybe Text -> [Text] -> PeerDecl
-peerD n a ep gs = PeerDecl n a (n <> "-key=") ep gs
+peerD n a ep gs = PeerDecl n a (n <> "-key=") ep gs Nothing
 
 seed :: MeshSeed
 seed =
@@ -73,6 +73,40 @@ tests =
             , testCase "adding a peer changes nobody else's address" $ do
                 let s = seed{mesh_peers = mesh_peers seed <> [peerD "d" "10.66.0.9" (Just "d.example:1") []]}
                 assertEqual "" (host_addr (host seed "b")) (host_addr (host s "b"))
+            ]
+        , testGroup
+            "keepalive"
+            [ testCase "unset: every host's links are what they were (25 s when dialling out, none otherwise)" $
+                assertEqual
+                    ""
+                    [ ("a", [("b", Nothing), ("c", Nothing)])
+                    , ("b", [("a", Nothing), ("c", Nothing)])
+                    , ("c", [("a", Just 25), ("b", Just 25)])
+                    ]
+                    (keepalives seed)
+            , testCase "a host's own value is set on all its links, and only on its own" $ do
+                let s = withKeepalive "c" (Just 40) seed
+                assertEqual "" [("a", Just 40), ("b", Just 40)] (lookupKeepalives s "c")
+                assertEqual "" (lookupKeepalives seed "a") (lookupKeepalives s "a")
+                assertEqual "" (lookupKeepalives seed "b") (lookupKeepalives s "b")
+            , testCase "0 is kept as 0, so wg turns a running keepalive off" $
+                assertEqual "" [("a", Just 0), ("b", Just 0)] (lookupKeepalives (withKeepalive "c" (Just 0) seed) "c")
+            , testCase "a host with an endpoint and its own value sets it too" $
+                assertEqual "" [("b", Just 10), ("c", Just 10)] (lookupKeepalives (withKeepalive "a" (Just 10) seed) "a")
+            , testCase "unset is absent from the JSON, which reads back as unset" $ do
+                let old = "{\"peer_name\":\"c\",\"peer_addr\":\"10.66.0.3\",\"peer_pubkey\":\"c-key=\",\"peer_endpoint\":null,\"peer_groups\":[\"web\"]}"
+                    c = peerD "c" "10.66.0.3" Nothing ["web"]
+                assertEqual "" old (encode c)
+                assertEqual "" (Just c) (decode old)
+                assertEqual "" (Just c) (decode (encode (toJSON c)))
+            , testCase "a set value survives JSON" $ do
+                let c = (peerD "c" "10.66.0.3" Nothing ["web"]){peer_keepalive = Just 0}
+                assertEqual "" (Just c) (decode (encode c))
+                assertEqual "" (Just c) (decode (encode (toJSON c)))
+            , refused "a keepalive out of range" (withKeepalive "c" (Just 65536) seed) $ \es ->
+                BadKeepalive "c" 65536 `elem` es
+            , refused "a negative keepalive" (withKeepalive "a" (Just (-1)) seed) $ \es ->
+                BadKeepalive "a" (-1) `elem` es
             ]
         , testGroup
             "routers"
@@ -177,3 +211,6 @@ tests =
     isBadPorts e = case e of BadPorts _ _ -> True; _ -> False
     isSeveralExit e = case e of SeveralExitRouters _ -> True; _ -> False
     isDupKey e = case e of DuplicatePubkey _ -> True; _ -> False
+    withKeepalive n k s = s{mesh_peers = [if peer_name p == n then p{peer_keepalive = k} else p | p <- mesh_peers s]}
+    lookupKeepalives s n = [(link_name l, link_keepalive l) | l <- host_peers (host s n)]
+    keepalives s = [(peer_name p, lookupKeepalives s (peer_name p)) | p <- mesh_peers s]

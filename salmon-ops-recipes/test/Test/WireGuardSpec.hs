@@ -48,6 +48,10 @@ tests =
                 assertEqual "" Success (interpretWgDump spec{specEndpoint = Nothing, specKeepalive = Nothing} dump)
             , testCase "a different keepalive is reported" $
                 assertEqual "" (Failure "persistent-keepalive differs") (interpretWgDump spec{specKeepalive = Just 60} dump)
+            , testCase "a declared keepalive of 0 matches the dump's off" $
+                assertEqual "" Success (interpretWgDump (PeerSpec "peer2=" Nothing "(none)" (Just 0)) dump)
+            , testCase "a declared keepalive of 0 against one that is set is reported" $
+                assertEqual "" (Failure "persistent-keepalive differs") (interpretWgDump spec{specKeepalive = Just 0} dump)
             , testCase "several differences are all named" $
                 assertEqual
                     ""
@@ -139,6 +143,20 @@ tests =
             "commands"
             [ testCase "removing a peer removes only that peer" $
                 assertEqual "" (RawCommand "wg" ["set", "wg0", "peer", "abc=", "remove"]) (cmdspec (prepare wgcommand (RemovePeer "wg0" "abc=")))
+            , testCase "a peer without a keepalive renders no persistent-keepalive" $
+                assertEqual
+                    ""
+                    (RawCommand "wg" ["set", "wg0", "peer", "abc=", "endpoint", "1.2.3.4:51820", "allowed-ips", "10.0.0.2/32"])
+                    (cmdspec (prepare wgcommand (AddPeer "wg0" "abc=" (Just "1.2.3.4:51820") "10.0.0.2/32" Nothing)))
+            , testCase "a keepalive, 0 included, is rendered as given" $ do
+                assertEqual
+                    ""
+                    (RawCommand "wg" ["set", "wg0", "peer", "abc=", "allowed-ips", "10.0.0.2/32", "persistent-keepalive", "25"])
+                    (cmdspec (prepare wgcommand (AddPeer "wg0" "abc=" Nothing "10.0.0.2/32" (Just 25))))
+                assertEqual
+                    ""
+                    (RawCommand "wg" ["set", "wg0", "peer", "abc=", "allowed-ips", "10.0.0.2/32", "persistent-keepalive", "0"])
+                    (cmdspec (prepare wgcommand (AddPeer "wg0" "abc=" Nothing "10.0.0.2/32" (Just 0))))
             , testCase "the dump is read from the named interface" $
                 assertEqual "" (RawCommand "wg" ["show", "wg0", "dump"]) (cmdspec (prepare wgcommand (ShowDump "wg0")))
             , testCase "the address is set, not added, so a second run is a no-op" $
