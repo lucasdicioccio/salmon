@@ -32,8 +32,9 @@ network namespace).
   given the @join.json@ and key @kit-issue@ wrote. Where podman's user
   generator and a user manager are there, both are "SreBox.TunnelSidecar"'s
   quadlets under the user's systemd (@~\/.config\/containers\/systemd@,
-  @systemctl --user@, rootless), run in-process through 'UpDown.upTree'; the
-  kit's image is the real one, built from
+  @systemctl --user@, rootless), run in-process through 'UpDown.upTree', the
+  kit hardened ('TunnelSidecar.sidecarHardened', checked on the running
+  process by 'assertConfined'); the kit's image is the real one, built from
   @rs\/salmon-tunnel-kit\/docker\/Dockerfile@, when it is there ('Kit'),
   else a local stand-in built here from the edge image and the host-built
   kit ('spokeUnits'), said loudly. Otherwise, said loudly, a plain @podman
@@ -545,6 +546,7 @@ endToEnd env = do
             assertEqual "the kit's container is the one the test reads logs from" env.envKit (Text.unpack (Podman.getContainerName kitQuadlet.containerName))
             quadletText <- ByteString.readFile (Quadlet.quadletPath kitQuadlet)
             assertBool "the kit's quadlet holds no key byte" (not (ByteString.isInfixOf (ByteString.take 44 privateKey) quadletText))
+            assertConfined "the kit" kitQuadlet
             ids <- mapM invocation [service, kitQuadlet]
             second <- upCapturing graph
             assertUp "the spoke's second pass" second
@@ -668,6 +670,7 @@ endToEnd env = do
             assertEqual "the service was not restarted by the rotation" serviceBefore =<< invocation service
             kitAfter <- invocation kitQuadlet
             assertBool "the kit was restarted on the rotated key" (kitAfter /= kitBefore)
+            assertConfined "the restarted kit" kitQuadlet
             settled <- upCapturing graph
             assertUp "the spoke's pass after that" settled
             assertEqual "the pass after the kit's restart applied nothing" [] (applied settled)
@@ -867,8 +870,10 @@ service an unchanged @nginx:alpine@ on the test network serving PAGE (not
 started at boot), the kit 'TunnelSidecar.sidecar' of it on KITDIR's
 @join.json@ and @private.key@, its image the real kit image or the local
 stand-in ('spokeUnits').
-The kit's quadlet is the recipe's own, unamended. Returns the two quadlets
-and the graph.
+The kit's quadlet is the recipe's own with 'TunnelSidecar.sidecarHardened'
+set (every capability dropped, the root read-only, no new privileges;
+'assertConfined' checks the running kit). Returns the two quadlets and the
+graph.
 -}
 spokeGraph :: Env -> SpokeUnits -> FilePath -> FilePath -> (Quadlet.Container, Quadlet.Container, Op)
 spokeGraph env units page kitDir =
@@ -882,7 +887,35 @@ spokeGraph env units page kitDir =
             , Quadlet.containerVolumes = [Podman.VolumeMount page "/usr/share/nginx/html" Podman.ReadOnly]
             , Quadlet.containerWantedBy = Nothing
             }
-    kit = TunnelSidecar.sidecar service (Text.pack units.spokeKitImage) (kitDir </> "join.json") (kitDir </> "private.key")
+    kit = (TunnelSidecar.sidecar service (Text.pack units.spokeKitImage) (kitDir </> "join.json") (kitDir </> "private.key")){TunnelSidecar.sidecarHardened = True}
+
+{- | The quadlet's container, running, is confined as 'Quadlet.hardened'
+says, read where the kernel says it: its process's capability sets (all
+empty) and @NoNewPrivs@ in @\/proc\/PID\/status@, and its root mounted
+@ro@ in @\/proc\/PID\/mountinfo@ (a rootless container's process is the
+test user's, so the host reads both). Also what podman recorded, for the
+message.
+-}
+assertConfined :: String -> Quadlet.Container -> IO ()
+assertConfined what c = do
+    let name = Text.unpack (Podman.getContainerName c.containerName)
+    pid <- takeWhile (/= '\n') <$> podmanOut ["inspect", "-f", "{{.State.Pid}}", name]
+    recorded <- takeWhile (/= '\n') <$> podmanOut ["inspect", "-f", "caps={{.EffectiveCaps}} ro={{.HostConfig.ReadonlyRootfs}} opts={{.HostConfig.SecurityOpt}}", name]
+    hPutStrLn stderr ("F12 " <> what <> " confinement, as podman recorded it: " <> recorded)
+    status <- lines <$> readFile ("/proc" </> pid </> "status")
+    let field k = [drop 1 (dropWhile (/= ':') l) | l <- status, (k <> ":") `isPrefixOf` l]
+        trimmed = filter (`notElem` (" \t" :: String))
+    forM_ ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] $ \k ->
+        assertEqual (what <> "'s " <> k <> " is empty") ["0000000000000000"] (map trimmed (field k))
+    assertEqual (what <> " gains no new privileges") ["1"] (map trimmed (field "NoNewPrivs"))
+    mounts <- lines <$> readFile ("/proc" </> pid </> "mountinfo")
+    let rootOptions = [opts | l <- mounts, (_ : _ : _ : _ : "/" : opts : _) <- [words l]]
+    assertBool (what <> "'s root is mounted read-only: " <> show rootOptions) (not (null rootOptions) && all (elem "ro" . splitOn ',') rootOptions)
+  where
+    splitOn :: Char -> String -> [String]
+    splitOn sep str = case break (== sep) str of
+        (a, []) -> [a]
+        (a, _ : rest) -> a : splitOn sep rest
 
 -- | 'UpDown.upTree' with every report kept, a failure's text printed.
 upCapturing :: Op -> IO [UpDown.Report Extension]
