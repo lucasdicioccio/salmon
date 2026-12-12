@@ -98,13 +98,21 @@ tests =
             assertBool "the kit's file does not wait for the refusal" (refusal `Set.member` reachable dag kitFile)
             let good = Dag.foldDag Dag.sameRepresentative (evalDeps (sidecarOp (kitFor "/srv/kits/blog")))
             assertBool "a good declaration has a refusal node" (not (Map.member refusal (Dag.dagNodes good)))
+        , testCase "a kit of the service's own image is no cycle: the kit's pull comes after the service's unit" $ do
+            let s = (kitFor "/srv/kits/blog"){Sidecar.sidecarImage = service.containerImage}
+                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (sidecarOp s))
+                serviceUnit = mkRef "systemd-unit" ("blog.service" :: Text)
+                kitPull = mkRef "podman-quadlet-image" (service.containerImage, Nothing :: Maybe FilePath, "/home/op/.config/containers/systemd/blog-tunnel.container" :: FilePath)
+            assertEqual "the graph has a cycle" [] (toList (Dag.stuck (\d r -> toList (Map.findWithDefault mempty r (Dag.dagDependencies d))) dag))
+            assertBool "the kit's pull is not a node" (Map.member kitPull (Dag.dagNodes dag))
+            assertBool "the kit's pull does not wait for the service's unit" (serviceUnit `Set.member` reachable dag kitPull)
         , testCase "what is refused" $ do
             let problems s = Sidecar.sidecarProblems service s
                 base = kitFor "/srv/kits/blog"
             assertEqual "" 1 (length (problems base{Sidecar.sidecarJoinFile = "join.json"}))
             assertEqual "" 1 (length (problems base{Sidecar.sidecarKeyFile = "/srv/a:b/private.key"}))
             assertEqual "" 1 (length (problems base{Sidecar.sidecarKeyFile = base.sidecarJoinFile}))
-            assertEqual "" 1 (length (problems base{Sidecar.sidecarImage = service.containerImage}))
+            assertEqual "the service's own image is refused" 0 (length (problems base{Sidecar.sidecarImage = service.containerImage}))
             assertEqual "" 1 (length (Sidecar.sidecarProblems (Quadlet.containerJob (Podman.ContainerName "blog") "x:1" ["run"]) base))
         , testCase "the key is watched keyed: its bytes and their plain digests are in nothing written" $ withTempDir $ \tmp -> do
             let s = kitFor tmp

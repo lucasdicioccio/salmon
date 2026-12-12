@@ -942,9 +942,9 @@ running (the generated service is @Type=notify@). The one case with no
 restart is a container started before the watched files' digest was keyed
 and otherwise current ('interpretAdoptable'): the reload is all it needs. The restart stops the old
 container before the start would pull the new image, so the image is pulled
-before any of that, by 'imageNode', which the quadlet file depends on: a pull
-that fails is that node's failed @up@, the file and this node are @Blocked@,
-and whatever was running keeps running from the file it was started from.
+before any of that, by 'imageNode' (one per container, standing on the
+'Track''), which the quadlet file depends on: a pull that fails is that
+node's failed @up@, the file and this node are @Blocked@, and whatever was running keeps running from the file it was started from.
 
 "Running" there means the container exists, not that it works. With
 'containerReady' declared, @up@ goes on to 'awaitReady' and throws 'NotReady'
@@ -1297,10 +1297,15 @@ fails. Like the check on the running container, podman is run as whoever
 runs salmon, whose store is the service's in both scopes. @down@ is nothing:
 the image is left on the machine.
 
-Keyed on the reference and the auth file, and described by nothing else, so
-several containers of one image share the node. It has no dependencies of
-its own; 'quadletContainer' injects what the caller's 'Track'' declares (the
-login the pull reads).
+Keyed on the reference, the auth file and the container's quadlet path: one
+node per container, not per image, so two containers of one image each have
+their own pull. It has no dependencies of its own; 'quadletContainer' injects
+what the caller's 'Track'' declares (the login the pull reads). A node shared
+by image would stand on every such container's track, so a container whose
+track holds another of the same image made a cycle (the other's pull waiting
+on its own unit) and the nodes were @Blocked@; per container, the tracking
+container's pull comes after the other's unit and is a skip, since the image
+is then on the machine.
 
 What it does not cover: a tag that moved at the registry (the image exists,
 nothing is pulled), and an image removed from the machine after the pass.
@@ -1309,9 +1314,11 @@ imageNode :: Container -> Op
 imageNode c =
     op "podman-quadlet-image" nodeps $ \actions ->
         actions
-            { help = "pulls " <> c.containerImage <> " unless it is on the machine"
+            { help = "pulls " <> c.containerImage <> " for " <> serviceTarget c <> " unless it is on the machine"
             , notes = ["auth file: " <> Text.pack (Podman.getAuthFile a) | a <- maybeToList c.containerAuthFile]
-            , ref = mkRef "podman-quadlet-image" (c.containerImage, fmap Podman.getAuthFile c.containerAuthFile)
+            , -- one stage per container (see the haddock): keyed on the image
+              -- alone, a container tracking another of its image made a cycle
+              ref = mkRef "podman-quadlet-image" (c.containerImage, fmap Podman.getAuthFile c.containerAuthFile, quadletPath c)
             , check = do
                 (code, _out, _err) <- readCreateProcessWithExitCode (proc "podman" (imagePresentArgs c)) ""
                 pure (interpretImagePresent c.containerImage code)
