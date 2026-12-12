@@ -518,7 +518,7 @@ are podman's defaults for now (no `DropCapability=`/`ReadOnly=` rendering yet). 
 the inbound splice to `127.0.0.1:<port>`, the wrapper and sidecar modes, and `docker/`
 (`Dockerfile`, `Dockerfile.wrapper`, `compose.yaml`). Tested in process against a boringtun
 stand-in edge, and under rootless podman as a sidecar of an unchanged `nginx:alpine` with every
-capability dropped. Kernel WireGuard interop was tested by F12's Layer 2 test (the edge's `wg-tun`); the images were not built; the
+capability dropped. Kernel WireGuard interop was tested by F12's Layer 2 test (the edge's `wg-tun`); the images were built later (7.7); the
 salmon-binary kit (kernel WireGuard) was not started. What ran and what did not is in
 `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
@@ -547,9 +547,22 @@ restarting every kit, and a name was resolved once at start, so a restart anyway
   far side of a move) is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`",
   "`SreBox.TunnelTurnup`").
 
-Still open from the same card: building the `docker/` images and bringing `compose.yaml` up; IPv6
+### 7.7 The kit's images, built (feature `950468e5`, 2026-12-12)
+
+`docker/Dockerfile` and `docker/Dockerfile.wrapper` were built as written under rootless podman,
+local tags only (`localhost/salmon-tunnel-kit`, 1.4 MB, the static musl binary on `scratch`), and
+nothing was pushed. The kit's own podman test runs the sidecar from that image in `compose.yaml`'s
+shape and the wrapper image alone when they are named, and F12's Layer 2 test uses the image as
+`SreBox.TunnelSidecar`'s kit when it is there instead of its stand-in. Building the wrapper found
+that it inherited `nginx:alpine`'s `STOPSIGNAL SIGQUIT`, which the kit (PID 1) never sees, so a stop
+waited out its timeout and killed it; the wrapper now sets `STOPSIGNAL SIGTERM`. Where and how
+the images are published (registry, tags, architectures) is not decided, and `compose.yaml` was not
+run by a compose tool. What ran is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
+
+Still open from the same card: bringing `compose.yaml` up with a compose tool; IPv6
 **inside** the tunnel (the outer endpoint may now be IPv6); forwarding a tunnel port to a different
-loopback port; the salmon-binary kit (kernel WireGuard, 7.2).
+loopback port; the salmon-binary kit (kernel WireGuard, 7.2); re-resolving the edge's name for
+host spokes (a node of its own, kernel WireGuard resolves once).
 
 ## 8. Conventions, point by point
 
