@@ -25,12 +25,16 @@ key's bytes are read by @up@ and @check@ only (rendering the quadlet), never
 when the graph is built; its path is in @help@, @notes@ and the kit's argv,
 its contents are not.
 
-The kit needs no capability and writes nothing: 'sidecarHardened' drops
-every capability, mounts its root read-only and sets no-new-privileges
-('Quadlet.hardened'), the shape of the kit's compose example. It is opt-in,
-'False' in 'sidecar', because it changes the kit's quadlet, and so restarts
-every kit already declared without it; without it the kit runs with podman's
-default capabilities, as it always did.
+The kit needs no capability and writes nothing: 'sidecarHardened', 'True'
+in 'sidecar', drops every capability, mounts its root read-only and sets
+no-new-privileges ('Quadlet.hardened'), the shape of the kit's compose
+example. It became the default after it shipped opt-in, so a kit declared
+before renders a new quadlet and restarts once at its next @up@. Under
+rootless podman the operator is the container's root and owns the key, so no
+capability is needed to read it. 'False' is the opt-out, for system scope or
+rootful podman, where a key file not owned by the container's user may need
+a capability (or @User=@) to be read; it renders the kit as it was before
+hardening (podman's default capabilities).
 
 What is not done here: nothing waits for the tunnel's handshake.
 -}
@@ -78,13 +82,15 @@ data Sidecar
     -- ^ credentials for pulling the kit's image, if it needs any
     , sidecarHardened :: Bool
     -- ^ every capability dropped, the root read-only, no new privileges
-    -- ('Quadlet.hardened'). 'False' renders the kit's quadlet as it always
-    -- was (podman's default capabilities); 'True' is one restart of a kit
-    -- already running.
+    -- ('Quadlet.hardened'); 'True' in 'sidecar'. 'False' is the opt-out,
+    -- for system scope or rootful podman where a key file not owned by the
+    -- container's user may need a capability or @User=@: it renders the
+    -- kit's quadlet with podman's default capabilities. Changing it is one
+    -- restart of a kit already running.
     }
     deriving (Eq, Show)
 
--- | The kit for this service, named @SERVICE-tunnel@.
+-- | The kit for this service, named @SERVICE-tunnel@, hardened.
 sidecar :: Quadlet.Container -> Text -> FilePath -> FilePath -> Sidecar
 sidecar service image joinFile keyFile =
     Sidecar
@@ -93,7 +99,7 @@ sidecar service image joinFile keyFile =
         , sidecarJoinFile = joinFile
         , sidecarKeyFile = keyFile
         , sidecarAuthFile = Nothing
-        , sidecarHardened = False
+        , sidecarHardened = True
         }
 
 -- | Where the kit reads @join.json@, as in the kit's compose example.

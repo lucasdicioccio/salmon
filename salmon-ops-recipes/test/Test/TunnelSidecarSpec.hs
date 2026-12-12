@@ -60,6 +60,9 @@ tests =
                     , "Volume=/srv/kits/blog/join.json:/run/tunnel/join.json:ro"
                     , "Volume=/srv/kits/blog/private.key:/run/secrets/tunnel.key:ro"
                     , "Network=container:blog"
+                    , "DropCapability=ALL"
+                    , "ReadOnly=true"
+                    , "NoNewPrivileges=true"
                     , ""
                     , "[Service]"
                     , "Restart=on-failure"
@@ -72,16 +75,19 @@ tests =
             assertEqual "" ["/srv/kits/blog/join.json", "/srv/kits/blog/private.key"] (Quadlet.watchedFiles k)
             assertEqual "" Systemd.User k.containerScope
             assertEqual "" service.containerUnitDir k.containerUnitDir
-        , testCase "hardened, the kit's quadlet drops every capability, is read-only and gains no privilege; by default it renders as before" $ do
+        , testCase "by default the kit's quadlet drops every capability, is read-only and gains no privilege; opted out it renders as before hardening" $ do
             let base = kitFor "/srv/kits/blog"
-                plain = Sidecar.kitContainer service base
-                hard = Sidecar.kitContainer service base{Sidecar.sidecarHardened = True}
+                plain = Sidecar.kitContainer service base{Sidecar.sidecarHardened = False}
+                hard = Sidecar.kitContainer service base
                 added = ["DropCapability=ALL", "ReadOnly=true", "NoNewPrivileges=true"]
-            assertEqual "hardening is opt-in" False base.sidecarHardened
-            assertEqual "" plain (Sidecar.kitContainer service base{Sidecar.sidecarHardened = False})
+            assertEqual "hardening is not the default" True base.sidecarHardened
+            assertEqual "" hard (Sidecar.kitContainer service base{Sidecar.sidecarHardened = True})
             assertEqual "" (Quadlet.hardened plain) hard
             assertEqual "" [] (Quadlet.containerProblems hard)
-            assertEqual "" [] (Sidecar.sidecarProblems service base{Sidecar.sidecarHardened = True})
+            assertEqual "" [] (Quadlet.containerProblems plain)
+            assertEqual "" [] (Sidecar.sidecarProblems service base{Sidecar.sidecarHardened = False})
+            -- opted out: nothing of the hardening is rendered
+            assertEqual "" [] (filter (`elem` added) (Text.lines (Quadlet.renderContainer plain)))
             -- the three lines after the namespace, nothing else changed
             let rendered = Text.lines (Quadlet.renderContainer hard)
             assertEqual "" (Text.lines (Quadlet.renderContainer plain)) (filter (`notElem` added) rendered)

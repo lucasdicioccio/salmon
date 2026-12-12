@@ -529,9 +529,11 @@ The kit's hardening (feature `34dfc83e`, 2026-12-12): `Quadlet.Container` render
 `DropCapability=`, `AddCapability=`, `ReadOnly=true` and `NoNewPrivileges=true` (each renders
 nothing when unset), `Quadlet.hardened` sets the first, third and fourth, and
 `Sidecar.sidecarHardened` gives the kit `compose.yaml`'s shape: every capability dropped, the
-root read-only, no new privileges. It is **opt-in** (`False` in `sidecar`), because turning it on
-changes the kit's quadlet and so restarts every kit already declared. Making it the default is
-the owner's call. Without it the kit runs with podman's default capabilities, as before. Run:
+root read-only, no new privileges. It shipped opt-in; since feature `5461e77d` (the owner's
+choice) it is **the default** (`True` in `sidecar`), so every kit declared before renders a new
+quadlet and restarts once at its next `up`. `sidecarHardened = False` is the opt-out, for system
+scope or rootful podman where a key file not owned by the container's user may need a capability
+or `User=`; it renders the kit with podman's default capabilities, as before hardening. Run:
 Layer 0, podman's generator in dry-run, and `Test.TunnelLayer2Spec` with the real kit image,
 hardened, under user systemd (the kernel's view of the running kit checked: no capability in any
 set, `NoNewPrivs`, root `ro`). System scope and rootful podman were not run.

@@ -35,7 +35,7 @@ network namespace).
   generator and a user manager are there, both are "SreBox.TunnelSidecar"'s
   quadlets under the user's systemd (@~\/.config\/containers\/systemd@,
   @systemctl --user@, rootless), run in-process through 'UpDown.upTree', the
-  kit hardened ('TunnelSidecar.sidecarHardened', checked on the running
+  kit hardened by default ('TunnelSidecar.sidecarHardened', checked on the running
   process by 'assertConfined'); the kit's image is the real one, built from
   @rs\/salmon-tunnel-kit\/docker\/Dockerfile@, when it is there ('Kit'),
   else a local stand-in built here from the edge image and the host-built
@@ -963,9 +963,9 @@ service an unchanged @nginx:alpine@ on the test network serving PAGE (not
 started at boot), the kit 'TunnelSidecar.sidecar' of it on KITDIR's
 @join.json@ and @private.key@, its image the real kit image or the local
 stand-in ('spokeUnits').
-The kit's quadlet is the recipe's own with 'TunnelSidecar.sidecarHardened'
-set (every capability dropped, the root read-only, no new privileges;
-'assertConfined' checks the running kit). Returns the two quadlets and the
+The kit's quadlet is the recipe's own, unamended: hardened by default
+('TunnelSidecar.sidecarHardened': every capability dropped, the root
+read-only, no new privileges; 'assertConfined' checks the running kit). Returns the two quadlets and the
 graph.
 -}
 spokeGraph :: Env -> SpokeUnits -> FilePath -> FilePath -> (Quadlet.Container, Quadlet.Container, Op)
@@ -980,7 +980,7 @@ spokeGraph env units page kitDir =
             , Quadlet.containerVolumes = [Podman.VolumeMount page "/usr/share/nginx/html" Podman.ReadOnly]
             , Quadlet.containerWantedBy = Nothing
             }
-    kit = (TunnelSidecar.sidecar service (Text.pack units.spokeKitImage) (kitDir </> "join.json") (kitDir </> "private.key")){TunnelSidecar.sidecarHardened = True}
+    kit = TunnelSidecar.sidecar service (Text.pack units.spokeKitImage) (kitDir </> "join.json") (kitDir </> "private.key")
 
 {- | The quadlet's container, running, is confined as 'Quadlet.hardened'
 says, read where the kernel says it: its process's capability sets (all
