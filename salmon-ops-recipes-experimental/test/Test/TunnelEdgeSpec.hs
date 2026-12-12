@@ -1,0 +1,293 @@
+{- | Layer 0 coverage for "SreBox.TunnelEdge" (F5 of
+@specs\/self-hosted-tunnel.md@): the directive's refusals, the rendered zone,
+the edge's view of the mesh, the proxy's route table, the firewall rule, the
+port-53 verdict on @ss@ fixtures, and the shape of the folded graph. Nothing
+here runs WireGuard, nft, microdns, nginx or an ACME order.
+-}
+module Test.TunnelEdgeSpec (tests) where
+
+import Control.Exception (try)
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as ByteString
+import Data.Foldable (toList)
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
+import System.FilePath ((</>))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Netfilter as Nft
+import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
+import qualified Salmon.Builtin.Nodes.WireGuard as WG
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (Track (..))
+import Salmon.Reporter (silent)
+import qualified SreBox.MicroDNS as MicroDNS
+import SreBox.TunnelEdge
+import qualified SreBox.WireGuardMesh as Mesh
+
+nasKey, blogKey :: Text
+nasKey = "bmFzLXB1YmxpYy1rZXktYnl0ZXMtMDEyMzQ1Njc4OTA="
+blogKey = "YmxvZy1wdWJsaWMta2V5LWJ5dGVzLTAxMjM0NTY3ODk="
+
+-- | The edge's public key, as the turnup would read it back from the edge.
+edgeKey :: Text
+edgeKey = "ZWRnZS1wdWJsaWMta2V5LWJ5dGVzLTAxMjM0NTY3ODk="
+
+base :: EdgeSpec
+base =
+    (edgeSpec "tun" "tun.example.com" "203.0.113.7" "ops@example.com")
+        { edge_spokes =
+            [ Spoke "nas" "10.77.0.10" nasKey [SpokeRoute "photos" 2342]
+            , Spoke "blog" "10.77.0.20" blogKey [SpokeRoute "blog" 8080, SpokeRoute "www" 8080]
+            ]
+        }
+
+tests :: TestTree
+tests =
+    testGroup
+        "SreBox.TunnelEdge"
+        [ testGroup "directive" directiveTests
+        , testGroup "rendering" renderingTests
+        , testGroup "graph" graphTests
+        , testGroup "SreBox.MicroDNS unit options" microdnsTests
+        ]
+
+refusedWith :: Text -> EdgeSpec -> IO ()
+refusedWith needle s =
+    assertBool
+        ("expected a refusal mentioning " <> show needle <> ", got " <> show (problems s))
+        (any (needle `Text.isInfixOf`) (problems s))
+
+directiveTests :: [TestTree]
+directiveTests =
+    [ testCase "the example has no problem" $ assertEqual "" [] (problems base)
+    , testCase "defaults: a dedicated interface named for the tunnel, state under /var/lib" $ do
+        assertEqual "" "wg-tun" base.edge_wg_iface
+        assertEqual "" 51820 base.edge_wg_port
+        assertEqual "" "/var/lib/salmon-tunnel/tun" base.edge_state_dir
+    , testCase "every refusal is collected" $ do
+        let bad =
+                base
+                    { edge_name = "Tun-1"
+                    , edge_domain = "example"
+                    , edge_public_address = "edge.example.com"
+                    , edge_wg_iface = "wg-a-very-long-name"
+                    , edge_microdns_web_port = 443
+                    , edge_state_dir = "var/lib/x"
+                    , edge_acme_directory = "http://acme.example.com/dir"
+                    , edge_acme_email = "ops"
+                    }
+        assertBool ("several refusals: " <> show (problems bad)) (length (problems bad) >= 8)
+    , testCase "a route that is not one lowercase label is refused" $ do
+        refusedWith "not a single lowercase DNS label" (withRoutes [SpokeRoute "a.b" 80])
+        refusedWith "not a single lowercase DNS label" (withRoutes [SpokeRoute "Blog" 80])
+        refusedWith "not a single lowercase DNS label" (withRoutes [SpokeRoute "*" 80])
+    , testCase "ns is the zone's name server, not a route" $ refusedWith "reserved" (withRoutes [SpokeRoute "ns" 80])
+    , testCase "two routes with one name are refused, across spokes too" $ do
+        let s = base{edge_spokes = base.edge_spokes <> [Spoke "other" "10.77.0.30" "b3RoZXI=" [SpokeRoute "blog" 80]]}
+        refusedWith "more than once" s
+    , testCase "a route port out of range is refused" $ refusedWith "not a port" (withRoutes [SpokeRoute "x" 70000])
+    , testCase "the mesh's refusals are the edge's: outside the subnet, the hub's address, a spoke named edge, a shared key" $ do
+        refusedWith "outside the mesh subnet" base{edge_spokes = [Spoke "far" "10.78.0.1" "ZmFy" []]}
+        refusedWith "declared by several peers" base{edge_spokes = [Spoke "hub" "10.77.0.1" "aHVi" []]}
+        refusedWith "two peers are named edge" base{edge_spokes = [Spoke "edge" "10.77.0.9" "ZWRnZQ==" []]}
+        refusedWith "share one public key" base{edge_spokes = [Spoke "a" "10.77.0.2" "c2FtZQ==" [], Spoke "b" "10.77.0.3" "c2FtZQ==" []]}
+    , testCase "the directive round-trips through JSON (what the turnup, F6, hands the edge)" $
+        assertEqual "" (Just base) (Aeson.decode (Aeson.encode base))
+    ]
+  where
+    withRoutes rs = base{edge_spokes = [Spoke "only" "10.77.0.40" "b25seQ==" rs]}
+
+renderingTests :: [TestTree]
+renderingTests =
+    [ testCase "the zone: apex, ns, then one A per route, all to the edge" $
+        assertEqual
+            ""
+            ( Text.unlines
+                [ "A tun.example.com. 203.0.113.7"
+                , "A ns.tun.example.com. 203.0.113.7"
+                , "A photos.tun.example.com. 203.0.113.7"
+                , "A blog.tun.example.com. 203.0.113.7"
+                , "A www.tun.example.com. 203.0.113.7"
+                ]
+            )
+            (renderZone base)
+    , testCase "microdns serves the domain as an absolute apex, with that zone" $ do
+        let setup = microdnsSetup base
+        assertEqual "" "tun.example.com." setup.microdns_setup_apex
+        assertEqual "" 8053 setup.microdns_setup_portnum
+        assertEqual "" (renderZone base) setup.microdns_setup_zoneFileContents
+        assertBool "state under the state dir" ("/var/lib/salmon-tunnel/tun/microdns/" `isInfixOf` setup.microdns_setup_localSecretPath)
+    , testCase "the edge is a hub: every spoke a /32 with no endpoint and no keepalive, no route, no forwarding, no accept rule" $ do
+        host <- either (assertFailure . show) pure (edgeHost base)
+        assertEqual "" "10.77.0.1/24" host.host_addr
+        assertEqual "" "wg-tun" host.host_iface
+        assertEqual "" 51820 host.host_port
+        assertEqual
+            ""
+            [ ("nas", nasKey, ["10.77.0.10/32"], Nothing, Nothing)
+            , ("blog", blogKey, ["10.77.0.20/32"], Nothing, Nothing)
+            ]
+            [(l.link_name, l.link_pubkey, l.link_allowed_ips, l.link_endpoint, l.link_keepalive) | l <- host.host_peers]
+        assertEqual "" [] host.host_routes
+        assertEqual "" Nothing host.host_forwards
+        assertEqual "" [] host.host_input_rules
+    , testCase "a spoke's view: the edge with its endpoint and a keepalive, and only the edge reaching its route ports" $ do
+        spoke <- either (assertFailure . show) pure (Mesh.genHost (meshSeedFor edgeKey base) "blog")
+        assertEqual
+            ""
+            [("edge", edgeKey, Just "203.0.113.7:51820", Just 25, ["10.77.0.1/32"])]
+            [(l.link_name, l.link_pubkey, l.link_endpoint, l.link_keepalive, l.link_allowed_ips) | l <- spoke.host_peers]
+        assertEqual "" [Mesh.NftRuleSpec ["iifname", "\"wg-tun\"", "ip", "saddr", "10.77.0.1", "tcp", "dport", "8080", "accept"]] spoke.host_input_rules
+    , testCase "the prune's identity: the interface, its port and the hub's address" $ do
+        let d = dedicatedIface base
+        assertEqual "" ("wg-tun", 51820, "10.77.0.1/24") (d.dedicatedName, d.dedicatedListenPort, WG.nettxt d.dedicatedAddress)
+    , testCase "the proxy: one server per route to the spoke's address, the wildcard certificate for all" $ do
+        let cfg = nginxConfig base
+            table = NginxEdge.renderRouteTable cfg
+        assertEqual "" [] (NginxEdge.validate cfg)
+        assertEqual "" "/var/lib/salmon-tunnel/tun/acme/cert/wildcard.pem" cfg.edge_tls.tls_cert
+        assertEqual "" "/var/lib/salmon-tunnel/tun/acme/key/wildcard.key" cfg.edge_tls.tls_key
+        mapM_
+            (\(n, up) -> assertBool (show n) (("server_name " <> n <> ";") `Text.isInfixOf` table && ("proxy_pass http://" <> up <> ";") `Text.isInfixOf` table))
+            [("photos.tun.example.com", "10.77.0.10:2342"), ("blog.tun.example.com", "10.77.0.20:8080"), ("www.tun.example.com", "10.77.0.20:8080")]
+        assertEqual "every route uses the edge's certificate" [Nothing, Nothing, Nothing] (fmap (.route_tls) cfg.edge_routes)
+    , testCase "the certificate is the wildcard alone" $ assertEqual "" "*.tun.example.com" (wildcardName base)
+    , testCase "microdns's web port is dropped on every interface but lo, in the tunnel's own table" $ do
+        let Nft.RawRule ws = webPortDropRule base
+        assertEqual "" "iifname != \"lo\" tcp dport 8053 drop" (Text.unwords ws)
+        let c = webPortChain base
+        assertEqual "" ("tunnel_tun", "microdns-web") (c.chainTable.tableName, c.chainName)
+    , testCase "port 53: nothing, or microdns alone, is fine; resolved's stub is refused by name" $ do
+        assertEqual "" Success (port53Verdict (port53Holders ""))
+        assertEqual "" Success (port53Verdict (port53Holders microdnsOnly))
+        assertEqual "" ["systemd-resolve", "microdns"] (port53Holders resolvedAndMicrodns)
+        case port53Verdict (port53Holders resolvedAndMicrodns) of
+            Failure why -> assertBool (show why) ("systemd-resolve" `Text.isInfixOf` why && not ("microdns," `Text.isInfixOf` why))
+            other -> assertFailure (show other)
+        case port53Verdict (port53Holders noOwner) of
+            Failure why -> assertBool (show why) ("?" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
+    ]
+  where
+    microdnsOnly = "UNCONN 0      0            0.0.0.0:53        0.0.0.0:*    users:((\"microdns\",pid=812,fd=11))\n"
+    resolvedAndMicrodns =
+        Text.unlines
+            [ "UNCONN 0      0      127.0.0.53%lo:53        0.0.0.0:*    users:((\"systemd-resolve\",pid=401,fd=13))"
+            , "UNCONN 0      0            0.0.0.0:53        0.0.0.0:*    users:((\"microdns\",pid=812,fd=11))"
+            ]
+    noOwner = "UNCONN 0      0      127.0.0.53%lo:53        0.0.0.0:*\n"
+
+-------------------------------------------------------------------------------
+
+foldEdge :: EdgeSpec -> Dag.Dag Extension
+foldEdge s = Dag.foldDag Dag.sameRepresentative (evalDeps (edgeOp silent debianBinaries s))
+
+-- | Every node this one waits for, transitively.
+reachable :: Dag.Dag Extension -> Ref -> Set.Set Ref
+reachable dag = go Set.empty . pure
+  where
+    go seen [] = seen
+    go seen (r : rest)
+        | r `Set.member` seen = go seen rest
+        | otherwise =
+            let next = toList (Map.findWithDefault mempty r (Dag.dagDependencies dag))
+             in go (Set.insert r seen) (next <> rest)
+
+graphTests :: [TestTree]
+graphTests =
+    [ testCase "folds without conflicts" $ assertEqual "" 0 (length (Dag.dagConflicts (foldEdge base)))
+    , testCase "the order: hub, then prune; microdns after its secret, certificate, firewall rule and port check; ACME after microdns; nginx after ACME and the prune" $ do
+        let dag = foldEdge base
+            nginxUnit = mkRef "systemd-unit" ("nginx.service" :: Text)
+            microdnsUnit = mkRef "systemd-unit" ("salmon-microdns.service" :: Text)
+            prune = mkRef "wg-peers-exactly" ("wg-tun" :: Text)
+            iface = mkRef "wg-iface" ("wg-tun" :: Text)
+            acme = mkRef "acme-sign" ("*.tun.example.com" :: Text)
+            webRule = mkRef "nft-rule" (("tunnel_tun" :: Text), ("microdns-web" :: Text), ("iifname != \"lo\" tcp dport 8053 drop" :: Text))
+            port53 = mkRef "tunnel-edge-port53-free" ("udp/53" :: Text)
+            secret = mkRef "file-copy" ("/var/lib/salmon-tunnel/tun/microdns/hmac.secret" :: FilePath, "/opt/rundir/microdns/microdns.secret" :: FilePath)
+            present r = assertBool ("no node " <> show r) (Map.member r (Dag.dagNodes dag))
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+        mapM_ present [nginxUnit, microdnsUnit, prune, iface, acme, webRule, port53, secret]
+        iface `before` prune
+        prune `before` nginxUnit
+        acme `before` nginxUnit
+        microdnsUnit `before` acme
+        webRule `before` microdnsUnit
+        port53 `before` microdnsUnit
+        -- the copy into microdns's run directory waits for what makes the file
+        webRule `before` secret
+    , testCase "the prune names every spoke's key, its port and the hub address" $ do
+        let dag = foldEdge base
+        act <- maybe (assertFailure "no prune") pure (Map.lookup (mkRef "wg-peers-exactly" ("wg-tun" :: Text)) (Dag.dagNodes dag))
+        let ns = Text.unlines act.extension.notes
+        assertBool "nas" (nasKey `Text.isInfixOf` ns)
+        assertBool "blog" (blogKey `Text.isInfixOf` ns)
+        assertBool "port and address" ("listen-port 51820, address 10.77.0.1/24" `Text.isInfixOf` ns)
+    , testCase "a dropped spoke leaves the graph: its peer node and its route are gone, the prune declares one key fewer" $ do
+        let fewer = base{edge_spokes = take 1 base.edge_spokes}
+            dag = foldEdge fewer
+            peerRefs = [r | (r, a) <- Map.toList (Dag.dagNodes dag), a.extension.help == "wireguard peer on wg-tun"]
+        assertEqual "" 1 (length peerRefs)
+        assertEqual "" [] (problems fewer)
+        assertBool "no blog route" (not ("blog.tun.example.com" `Text.isInfixOf` NginxEdge.renderRouteTable (nginxConfig fewer)))
+    , testCase "no byte of a key file under the state directory is in any help or notes" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-spec"
+            s = base{edge_state_dir = dir}
+            paths = edgePaths s
+        createDirectoryIfMissing True (dir </> "wireguard")
+        -- what wg genkey would have written; the graph is built after it exists
+        let secretKey = "aGVsbG8tdGhpcy1pcy1hLXByaXZhdGUta2V5LWZpeHQ="
+        ByteString.writeFile paths.path_wg_private_key (Text.encodeUtf8 secretKey)
+        let texts = concat [a.extension.help : a.extension.notes | a <- Map.elems (Dag.dagNodes (foldEdge s))]
+        removeDirectoryRecursive dir
+        assertBool "graph has nodes" (length texts > 20)
+        assertBool "key bytes in a help or note" (not (any (secretKey `Text.isInfixOf`) texts))
+    , testCase "an invalid directive is one node that throws every refusal" $ do
+        let bad = base{edge_name = "Bad Name", edge_public_address = "nope"}
+            dag = foldEdge bad
+        assertEqual "" 1 (Map.size (Dag.dagNodes dag))
+        act <- maybe (assertFailure "no refusal node") pure (Map.lookup (mkRef "tunnel-edge-refused" ("Bad Name" :: Text)) (Dag.dagNodes dag))
+        assertEqual "" (problems bad) act.extension.notes
+        r <- try act.extension.up
+        case r of
+            Left (InvalidEdge ps) -> assertEqual "" (problems bad) ps
+            Right () -> assertFailure "up did not throw"
+    ]
+
+microdnsTests :: [TestTree]
+microdnsTests =
+    [ testCase "the default options add nothing: same nodes, same help and notes, same edges as systemdMicroDNS" $ do
+        let setup = microdnsSetup base
+            plain = Dag.foldDag Dag.sameRepresentative (evalDeps (MicroDNS.systemdMicroDNS silent setup))
+            withDefaults = Dag.foldDag Dag.sameRepresentative (evalDeps (MicroDNS.systemdMicroDNSWith silent MicroDNS.defaultUnitOptions setup))
+        assertEqual "" (describeAll plain) (describeAll withDefaults)
+        assertEqual "" (Dag.dagDependencies plain) (Dag.dagDependencies withDefaults)
+    , testCase "the edge's options: the copies into microdns's run directory wait for the prerequisites, the plain ones do not" $ do
+        let setup = microdnsSetup base
+            marker = Track (const (noop "marker"))
+            markerRef = mkRef "noop" ("marker" :: Text)
+            opts = MicroDNS.defaultUnitOptions{MicroDNS.unit_prerequisites = Just marker}
+            withPrereqs = Dag.foldDag Dag.sameRepresentative (evalDeps (MicroDNS.systemdMicroDNSWith silent opts setup))
+            plain = Dag.foldDag Dag.sameRepresentative (evalDeps (MicroDNS.systemdMicroDNS silent setup))
+        assertEqual "four copies" 4 (length (copies withPrereqs))
+        assertBool "every copy waits" (all (\r -> markerRef `Set.member` reachable withPrereqs r) (copies withPrereqs))
+        assertBool "no plain copy waits" (not (any (\r -> markerRef `Set.member` reachable plain r) (copies plain)))
+    ]
+  where
+    describeAll :: Dag.Dag Extension -> Map.Map Ref (Text, [Text])
+    describeAll dag = Map.map (\a -> (a.extension.help, a.extension.notes)) (Dag.dagNodes dag)
+    copies :: Dag.Dag Extension -> [Ref]
+    copies dag = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "copies " `Text.isPrefixOf` a.extension.help]
