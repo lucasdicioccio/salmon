@@ -9,6 +9,14 @@
 //! `join.json` and opens nothing towards the edge but the WireGuard session:
 //! a packet whose source is outside the tunnel's subnet, or that arrives from
 //! anywhere but the edge's endpoint, is dropped.
+//!
+//! An `endpoint` that is a DNS name, not an address, is looked up again while
+//! the session is stale (no handshake for `Reresolve::stale_after`), at most
+//! every `Reresolve::every`, on a helper thread so the loop never blocks on
+//! DNS: what `wireguard-tools`' `reresolve-dns.sh` does for kernel WireGuard.
+//! When the name no longer gives the address in use, the kit sends to the new
+//! one (rebinding its UDP socket if the family changed) and starts a
+//! handshake there at once. A failed or empty lookup keeps the address in use.
 
 use crate::join::Join;
 use crate::key::PrivateKey;
@@ -21,7 +29,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Concurrent tunnel connections; past this, new ones are refused by the
@@ -47,6 +55,64 @@ pub struct Stats {
     pub handshake_age_ms: AtomicU64,
     /// Datagrams sent to the edge (handshakes, keepalives, data).
     pub datagrams_out: AtomicU64,
+    /// Times a lookup of the endpoint's name moved the kit to a new address.
+    pub reresolved: AtomicU64,
+    /// Lookups of the endpoint's name since start (the first one included).
+    pub lookups: AtomicU64,
+    /// The address the kit sends to now.
+    pub edge: Mutex<Option<SocketAddr>>,
+}
+
+/// How a `host:port` endpoint is turned into addresses. The default is the
+/// system's resolver (`getaddrinfo`); tests give their own.
+pub type Resolver = Arc<dyn Fn(&str) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
+
+pub fn system_resolver() -> Resolver {
+    Arc::new(|endpoint: &str| endpoint.to_socket_addrs().map(|a| a.collect()))
+}
+
+/// When an endpoint given by name is looked up again.
+#[derive(Debug, Clone, Copy)]
+pub struct Reresolve {
+    /// The session is stale when its last handshake (or, with none, the
+    /// start or the last move) is older than this. 135 s is
+    /// `reresolve-dns.sh`'s: a live session hands shake every 120 s or so.
+    pub stale_after: Duration,
+    /// At most one lookup this often while stale.
+    pub every: Duration,
+}
+
+impl Default for Reresolve {
+    fn default() -> Reresolve {
+        Reresolve { stale_after: Duration::from_secs(135), every: Duration::from_secs(30) }
+    }
+}
+
+pub struct Options {
+    pub resolver: Resolver,
+    pub reresolve: Reresolve,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { resolver: system_resolver(), reresolve: Reresolve::default() }
+    }
+}
+
+/// The endpoint is an address literal (`203.0.113.7:51820`,
+/// `[2001:db8::1]:51820`): there is nothing to look up again.
+pub fn is_literal(endpoint: &str) -> bool {
+    endpoint.parse::<SocketAddr>().is_ok()
+}
+
+/// The address to move to, from a lookup's answer: none if the one in use is
+/// still among them (a name with several addresses does not flap), else the
+/// first of the same family, else the first.
+pub fn pick(current: SocketAddr, answer: &[SocketAddr]) -> Option<SocketAddr> {
+    if answer.contains(&current) {
+        return None;
+    }
+    answer.iter().find(|a| a.is_ipv4() == current.is_ipv4()).or(answer.first()).copied()
 }
 
 struct Conn {
@@ -73,20 +139,48 @@ pub struct Kit {
     buf: Vec<u8>,
     out: Vec<u8>,
     last_tick: Instant,
+    resolver: Resolver,
+    reresolve: Reresolve,
+    /// `false` for an address literal: never looked up again.
+    by_name: bool,
+    /// The start, or the last move to a new address.
+    since: Instant,
+    last_lookup: Instant,
+    lookup: Option<mpsc::Receiver<io::Result<Vec<SocketAddr>>>>,
+}
+
+fn unspecified(edge: SocketAddr) -> SocketAddr {
+    if edge.is_ipv4() {
+        "0.0.0.0:0".parse().unwrap()
+    } else {
+        "[::]:0".parse().unwrap()
+    }
+}
+
+fn bind_for(edge: SocketAddr) -> io::Result<UdpSocket> {
+    let udp = UdpSocket::bind(unspecified(edge))?;
+    udp.set_nonblocking(true)?;
+    Ok(udp)
 }
 
 impl Kit {
     /// Resolve the edge, bind the UDP socket and send the first handshake
     /// initiation (the edge has no endpoint for a spoke until it hears one).
     pub fn new(join: Join, key: &PrivateKey) -> io::Result<Kit> {
-        let edge = join
-            .endpoint
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{}: no address", join.endpoint)))?;
-        let bind: SocketAddr = if edge.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
-        let udp = UdpSocket::bind(bind)?;
-        udp.set_nonblocking(true)?;
+        Kit::with_options(join, key, Options::default())
+    }
+
+    /// `new`, with the resolver and the re-resolution timings given.
+    pub fn with_options(join: Join, key: &PrivateKey, options: Options) -> io::Result<Kit> {
+        let by_name = !is_literal(&join.endpoint);
+        let edge = match join.endpoint.parse::<SocketAddr>() {
+            Ok(a) => a,
+            Err(_) => (options.resolver)(&join.endpoint)?
+                .first()
+                .copied()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{}: no address", join.endpoint)))?,
+        };
+        let udp = bind_for(edge)?;
 
         let secret = boringtun::x25519::StaticSecret::from(key.bytes());
         let peer = boringtun::x25519::PublicKey::from(join.edge_public_key);
@@ -110,10 +204,21 @@ impl Kit {
             iface,
             sockets: SocketSet::new(vec![]),
             conns: vec![],
-            stats: Arc::new(Stats { handshake_age_ms: AtomicU64::new(u64::MAX), ..Default::default() }),
+            stats: Arc::new(Stats {
+                handshake_age_ms: AtomicU64::new(u64::MAX),
+                lookups: AtomicU64::new(u64::from(by_name)),
+                edge: Mutex::new(Some(edge)),
+                ..Default::default()
+            }),
             buf: vec![0; 65536],
             out: vec![0; 65536],
             last_tick: Instant::now(),
+            resolver: options.resolver,
+            reresolve: options.reresolve,
+            by_name,
+            since: Instant::now(),
+            last_lookup: Instant::now(),
+            lookup: None,
         };
         kit.refill_listeners();
         let Kit { tunn, out, udp, edge, stats, .. } = &mut kit;
@@ -146,6 +251,7 @@ impl Kit {
         if self.last_tick.elapsed() >= TIMER_TICK {
             self.last_tick = Instant::now();
             self.tick();
+            self.reresolve_endpoint()?;
         }
         let now = smoltcp::time::Instant::now();
         self.iface.poll_maintenance(now);
@@ -207,6 +313,79 @@ impl Kit {
                 }
             }
         }
+    }
+
+    /// The session's staleness: since the last handshake, or with none since
+    /// the start or the last move.
+    fn stale_for(&self) -> Duration {
+        match self.tunn.time_since_last_handshake() {
+            Some(d) => d.min(self.since.elapsed()),
+            None => self.since.elapsed(),
+        }
+    }
+
+    /// Start a lookup of the endpoint's name when the session is stale, and
+    /// act on the answer of one that finished. Errors are only the UDP
+    /// socket failing to rebind.
+    fn reresolve_endpoint(&mut self) -> io::Result<()> {
+        if !self.by_name {
+            return Ok(());
+        }
+        if let Some(rx) = &self.lookup {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(mpsc::TryRecvError::Disconnected) => self.lookup = None,
+                Ok(answer) => {
+                    self.lookup = None;
+                    self.on_answer(answer)?;
+                }
+            }
+            return Ok(());
+        }
+        if self.stale_for() < self.reresolve.stale_after || self.last_lookup.elapsed() < self.reresolve.every {
+            return Ok(());
+        }
+        self.last_lookup = Instant::now();
+        self.stats.lookups.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let resolver = self.resolver.clone();
+        let endpoint = self.join.endpoint.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(resolver(&endpoint));
+        });
+        self.lookup = Some(rx);
+        Ok(())
+    }
+
+    fn on_answer(&mut self, answer: io::Result<Vec<SocketAddr>>) -> io::Result<()> {
+        let endpoint = &self.join.endpoint;
+        let next = match answer {
+            Err(e) => {
+                eprintln!("salmon-tunnel-kit: edge {endpoint}: lookup failed ({}), still sending to {}", e.kind(), self.edge);
+                return Ok(());
+            }
+            Ok(a) if a.is_empty() => {
+                eprintln!("salmon-tunnel-kit: edge {endpoint}: lookup gave no address, still sending to {}", self.edge);
+                return Ok(());
+            }
+            Ok(a) => match pick(self.edge, &a) {
+                None => return Ok(()),
+                Some(n) => n,
+            },
+        };
+        eprintln!("salmon-tunnel-kit: edge {endpoint} now resolves to {next} (was {}): handshaking there", self.edge);
+        if next.is_ipv4() != self.edge.is_ipv4() {
+            self.udp = bind_for(next)?;
+        }
+        self.edge = next;
+        self.since = Instant::now();
+        self.stats.reresolved.fetch_add(1, Ordering::Relaxed);
+        *self.stats.edge.lock().unwrap() = Some(next);
+        let Kit { tunn, udp, edge, out, stats, .. } = self;
+        if let TunnResult::WriteToNetwork(p) = tunn.format_handshake_initiation(out, true) {
+            send(udp, *edge, p, stats);
+        }
+        Ok(())
     }
 
     fn tick(&mut self) {
@@ -416,8 +595,13 @@ pub fn status_line(endpoint: &str, s: &Stats) -> String {
         u64::MAX => "none yet".to_string(),
         ms => format!("{}s ago", ms / 1000),
     };
+    // a name: say which address it gave
+    let at = match *s.edge.lock().unwrap() {
+        Some(a) if !is_literal(endpoint) => format!(" ({a})"),
+        _ => String::new(),
+    };
     format!(
-        "edge {endpoint} handshake {age}; connections open {} accepted {} refused {}",
+        "edge {endpoint}{at} handshake {age}; connections open {} accepted {} refused {}",
         s.open.load(Ordering::Relaxed),
         s.accepted.load(Ordering::Relaxed),
         s.refused.load(Ordering::Relaxed),

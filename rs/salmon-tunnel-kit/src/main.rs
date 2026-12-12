@@ -117,7 +117,12 @@ fn main() -> ExitCode {
         }
     };
     drop(key);
-    log(&format!("started: {summary}"));
+    if kit::is_literal(&endpoint) {
+        log(&format!("started: {summary}"));
+    } else {
+        // a name: looked up again while the session is stale (kit.rs)
+        log(&format!("started: {summary}; edge {endpoint} resolves to {}", tunnel.edge()));
+    }
     let stats = tunnel.stats();
     let stop = Arc::new(AtomicBool::new(false));
     let (done_tx, done_rx) = mpsc::channel();

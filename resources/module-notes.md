@@ -450,7 +450,7 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   sockets, at most until boringtun's 250 ms timer tick or smoltcp's next deadline. It sends one
   handshake initiation at start (the edge has no endpoint for a spoke until it hears one).
 - **`join.json`** (`src/join.rs`, fixture `rs/fixtures/join.json`): `version` (1), `endpoint`
-  (`host:port`, resolved once at start), `edge_public_key`, `address`, `subnet` (CIDR),
+  (`host:port`; a name is re-resolved, below), `edge_public_key`, `address`, `subnet` (CIDR),
   `keepalive_seconds` (`0` = off), `ports`. Every key is required, an unknown key is refused,
   and every refusal is collected, like the turnup file. **F6 must write exactly this shape**; the
   fixture is the contract, and nothing in Haskell reads it yet (no drift guard like
@@ -476,8 +476,22 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   tunnel's UDP socket fails, the child gets SIGTERM and the kit exits 1. `docker/` has the image
   (`Dockerfile`, musl on `scratch`), the wrapper (`Dockerfile.wrapper`) and the sidecar
   (`compose.yaml`, the default shape, `cap_drop: [ALL]`, read-only).
-- **Not done (left for later slices of F8 or for F9/F12):** re-resolving `endpoint` after start
-  (an edge that changes address needs a kit restart); IPv6 inside the tunnel; a forward to a port
+- **Endpoint re-resolution** (feature `6020e5cb`, spec 7.6). An `endpoint` whose host is not an
+  address literal is looked up again while the session is **stale**: no handshake for 135 s (with
+  none, since the start or the last move), at most once every 30 s, `reresolve-dns.sh`'s rule for
+  kernel WireGuard. The lookup runs on a helper thread (one at a time) and the loop picks up its
+  answer at the next 250 ms tick, so the data path never waits on DNS. The answer moves the kit
+  only when it no longer holds the address in use (a name with several addresses does not flap);
+  it then takes the first of the same family, else the first, rebinds the UDP socket when the
+  family changes (IPv4 to IPv6 and back), sends a forced handshake initiation there, and logs the
+  move. A failed or empty lookup keeps the address in use and logs it. An idle session with no
+  keepalive is stale after 135 s as well, so such a kit asks its resolver every 30 s; the answer is
+  usually cached, and an unchanged one does nothing. A literal endpoint is never looked up after
+  start; the **first** lookup is still at start and a failure there exits 1 (the container's
+  restart policy retries), as before. `Kit::with_options` takes the resolver and the timings
+  (tests); `Stats` gains `lookups`, `reresolved` and the address in use, which the status line
+  prints beside a name. Datagrams are still accepted only from the address in use.
+- **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a forward to a port
   other than the tunnel port; a health/readiness probe or status endpoint; rate limiting beyond
   boringtun's handshake limiter; a Haskell-side reader of the fixture. The salmon-binary kit
   (kernel WireGuard with `NET_ADMIN`, 7.2's other option) was not started.
@@ -504,6 +518,19 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   `Dockerfile`s were never built: `rust:1-alpine` was not pulled) and `compose.yaml` (never
   brought up); the musl build; any network with real loss or a NAT; throughput and CPU at idle
   were not measured.
+- **Re-resolution, what was run** (`cargo test -p salmon-tunnel-kit`, Rust 1.99.1, Linux):
+  `tests/reresolve.rs`, in process with a test resolver (no DNS server asked) and the timings cut
+  to 500 ms / 100 ms: a kit on a name hands shake with a stand-in edge, serves an echo through it,
+  keeps it while lookups give the same address, then the edge is dropped and a second one (same
+  key) comes up on another port, the resolver gives it, and the kit moves without a restart and
+  serves through it; the same move from `127.0.0.1` to `[::1]` (the socket rebinds; skipped
+  loudly without IPv6 loopback, it ran here); a failed and an empty lookup keep the edge; a
+  literal endpoint is never looked up; `pick` and `is_literal`. `tests/binary.rs`: the binary with
+  `localhost:PORT` (the system resolver, no DNS server) logs the address it resolved and prints
+  it in the status line. **Not run:** a real DNS server or a changing record; the default 135 s /
+  30 s timings (only the shortened ones); kernel WireGuard on the edge side of a move (the edge's
+  roaming is WireGuard's own; the stand-in edge learns the kit's address from the handshake the
+  same way); a real edge that changed address.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 
@@ -713,6 +740,18 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
 - **`join.json`** is rendered by hand (`renderJoin`) in the layout of `rs/fixtures/join.json`; ports are the
   peer's route ports, once each, in declared order; keepalive is the peer's override or the top-level
   `keepalive_seconds` (default 25).
+- **`edge.endpoint_name`** (optional, feature `6020e5cb`): a DNS name written into every `join.json` as
+  `NAME:wg_port` instead of the address (`kitEndpoint`), so a kit follows an edge that changes address (the
+  kit re-resolves it, see "`rs/salmon-tunnel-kit`"). Unset, nothing renders differently (`whenSet`; the join
+  node's notes and file are byte for byte as before). The edge directive and host spokes keep the address:
+  kernel WireGuard looks an endpoint up once. Refused when it is not a host name (labels of `[A-Za-z0-9-]`, 1 to
+  63, no hyphen at either end, 253 in all, a trailing dot allowed) or is all digits and dots. Accepted with
+  `edge.gcp` too (the reserved address does not move, but the operator may move the edge). Nobody here keeps
+  the name's record pointing at the edge: the operator's DNS does. **Run:** Layer 0 (`Test.TunnelTurnupSpec`,
+  6 new cases): unset renders no key and the address; set, the round trip, `join.json`'s endpoint, the edge
+  directive and the host's link unchanged; the join node's notes either way; accepted and refused names; with
+  `edge.gcp`, the join node's `up` writes the name once the address file is there. **Not run:** a kit on a
+  `join.json` this wrote, against a real edge.
 - **Host spokes** are delivered for pull mode only: `hosts_dir/PEER.json` is a `Follow.Document` with one inline
   `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), not signed here. Over ssh is not built.
 - **`run down`** (with `edge.ssh`, F6's second slice below) runs the edge directive's `run down` on the edge; every

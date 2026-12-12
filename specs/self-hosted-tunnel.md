@@ -511,6 +511,35 @@ capability dropped. Kernel WireGuard interop was tested by F12's Layer 2 test (t
 salmon-binary kit (kernel WireGuard) was not started. What ran and what did not is in
 `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
+### 7.6 Following an edge that changes address (feature `6020e5cb`, 2026-12-12)
+
+An edge may come back on another address (a rebuilt box, a provider's new IP). A kit dials what
+`join.json`'s `endpoint` says; before this, a literal address meant reissuing `join.json` and
+restarting every kit, and a name was resolved once at start, so a restart anyway.
+
+- **The turnup**: an optional `edge.endpoint_name` (a DNS name, not an address). When set,
+  `kit-issue` writes `NAME:wg_port` as every kit's `endpoint`; unset, the address as before
+  (nothing renders differently). The edge directive and host spokes keep the address: kernel
+  WireGuard resolves an endpoint once, when it is set, so following a name there would need a
+  re-resolving node of its own (not built). Keeping the record pointing at the edge is the
+  operator's DNS, not salmon's.
+- **The kit**: an endpoint whose host is not an address literal is looked up again while the
+  session is stale, as `wireguard-tools`' `reresolve-dns.sh` does: no handshake for 135 s (a live
+  session rekeys about every 120 s; with none yet, since the start or the last move), at most
+  every 30 s, on a helper thread so traffic never waits on DNS. When the answer no longer holds
+  the address in use, the kit moves to the first address of the same family (else the first),
+  rebinding its UDP socket if the family changed, and starts a handshake there at once; the edge
+  learns the kit's new source from it, as WireGuard always does. A failed or empty answer keeps
+  the address in use. The first lookup is still at start, and its failure still exits the kit.
+- What ran (in-process tests with a test resolver, shortened timings, an IPv4 and an IPv4-to-IPv6
+  move) and what did not (a real DNS record changing, the default timings, kernel WireGuard on the
+  far side of a move) is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`",
+  "`SreBox.TunnelTurnup`").
+
+Still open from the same card: building the `docker/` images and bringing `compose.yaml` up; IPv6
+**inside** the tunnel (the outer endpoint may now be IPv6); forwarding a tunnel port to a different
+loopback port; the salmon-binary kit (kernel WireGuard, 7.2).
+
 ## 8. Conventions, point by point
 
 - **Secrets.** The secrets are: the edge's WireGuard private key, microdns's HMAC secret and TLS
@@ -620,7 +649,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes done in F6's second slice | L | F2, F3, F4 |
 | F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"); second slice: `run down` over ssh with the edge's kept nodes (Layer 0 only); microdns's upload, host delivery over ssh and signed host documents still owed (the GCP edge's `run down` is F7's second slice) | M–L | F5 |
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7); second slice: ownership marks and the guarded teardown on `run down` (Layer 0 only); a live run still owed | M | F6 |
-| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
+| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5); endpoint re-resolution and `edge.endpoint_name` (7.6) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |

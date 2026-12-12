@@ -102,6 +102,7 @@ tests =
         , testGroup "key files" keyFileTests
         , testGroup "gcp edge (F7)" gcpTests
         , testGroup "run down (F6, second slice)" downTests
+        , testGroup "edge.endpoint_name (spec 7.6)" endpointNameTests
         ]
 
 refusedWith :: Text -> Tunnel -> IO ()
@@ -682,3 +683,53 @@ downTests =
     sshOf t = case t.tunnelEdge.edgeReach of
         ReachSsh s -> s
         ReachGcp _ -> error "the example reaches its edge over ssh"
+
+-- | 'example' with @edge.endpoint_name@ set, through the file's JSON.
+withEndpointName :: Text -> Either String Tunnel
+withEndpointName n = edit (\case Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (KeyMap.insert "endpoint_name" (Aeson.toJSON n) e); v -> v) "edge" o); v -> v)
+
+endpointNameTests :: [TestTree]
+endpointNameTests =
+    [ testCase "unset, nothing changes: the directive has no endpoint_name and join.json carries the address" $ do
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirTurnup example (Self.SelfPath "/x"))))
+        assertBool "no endpoint_name key" (not ("endpoint_name" `Text.isInfixOf` v))
+        assertEqual "" Nothing example.tunnelEdge.edgeEndpointName
+        assertEqual "" (Just "203.0.113.7:51820") (kitEndpoint example)
+    , testCase "set: join.json carries the name with the WireGuard port, and nothing else moves" $ do
+        t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
+        assertEqual "" [] (turnupProblems t)
+        assertEqual "the directive round-trips" (Right (DirTurnup t (Self.SelfPath "/x"))) (Aeson.eitherDecode (Aeson.encode (DirTurnup t (Self.SelfPath "/x"))))
+        let j = joinDocOf t (peerNamed "blog" t) edgeKey
+        assertEqual "" "edge.tun.example.com:51820" j.join_endpoint
+        assertBool "" ("\"endpoint\": \"edge.tun.example.com:51820\"," `Text.isInfixOf` renderJoin j)
+        -- the edge directive and a host's spoke keep the address
+        assertEqual "edge directive" (edgeSpecOf example [("blog", blogKey)]) (edgeSpecOf t [("blog", blogKey)])
+        assertEqual "edge endpoint" (Just "203.0.113.7:51820") (edgeEndpoint t)
+        h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+        assertEqual "host spoke" [Just "203.0.113.7:51820"] [l.link_endpoint | l <- h.host_peers]
+    , testCase "the join node's notes say the endpoint is a name; unset, they are as before" $ do
+        t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
+        let notesOf x = (Map.elems (Dag.dagNodes (foldOp (joinFile x (peerNamed "blog" x)))) !! 0).extension.notes
+        assertBool (show (notesOf t)) (any ("endpoint edge.tun.example.com:51820 (a name, looked up again by the kit)" `Text.isPrefixOf`) (notesOf t))
+        assertBool (show (notesOf example)) (any ("endpoint 203.0.113.7:51820, address" `Text.isPrefixOf`) (notesOf example))
+    , testCase "a trailing dot and mixed case are names" $
+        mapM_ (\n -> either assertFailure (assertEqual (Text.unpack n) [] . turnupProblems) (withEndpointName n)) ["edge.tun.example.com.", "Edge.Example.NET", "edge", "a-1.example"]
+    , testCase "an address, an empty name and bad labels are refused" $
+        mapM_
+            (\n -> either assertFailure (refusedWith "edge.endpoint_name") (withEndpointName n))
+            ["203.0.113.7", "", "edge_x.example.com", "-edge.example.com", "edge-.example.com", "edge..example.com", "edge.example.com:51820", "2001:db8::1", Text.replicate 64 "a" <> ".example"]
+    , testCase "with edge.gcp the name is accepted and join.json carries it once the address is read" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-gcp-join-name"
+            t0 = gcpAnchoredAt dir
+            t = t0{tunnelEdge = t0.tunnelEdge{edgeEndpointName = Just "edge.tun.example.com"}}
+            ext = (Map.elems (Dag.dagNodes (foldOp (joinFile t (peerNamed "blog" t)))) !! 0).extension
+        assertEqual "" [] (turnupProblems t)
+        createDirectoryIfMissing True (dir </> "kits")
+        ByteString.writeFile (edgePublicKeyPath t) (Text.encodeUtf8 (edgeKey <> "\n"))
+        ByteString.writeFile (edgeAddressPath t) "203.0.113.9\n"
+        ext.up
+        written <- ByteString.readFile (kitPaths t "blog").kit_join
+        removeDirectoryRecursive dir
+        assertBool (show written) ("\"endpoint\": \"edge.tun.example.com:51820\"" `Text.isInfixOf` Text.decodeUtf8 written)
+    ]

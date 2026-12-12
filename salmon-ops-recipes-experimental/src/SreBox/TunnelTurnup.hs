@@ -96,6 +96,7 @@ module SreBox.TunnelTurnup (
     -- * Pure parts
     edgeSpecOf,
     edgeEndpoint,
+    kitEndpoint,
     sshClientOpts,
     KitPaths (..),
     kitPaths,
@@ -352,6 +353,10 @@ data EdgeDecl = EdgeDecl
     , edgeMicrodnsBin :: FilePath
     -- ^ on the edge, already there: the turnup does not upload it yet
     , edgeMicrodnsWebPort :: Int
+    , edgeEndpointName :: Maybe Text
+    -- ^ a DNS name for the edge, written into every @join.json@ instead of
+    -- its address; the kit looks it up again while its session is stale
+    -- (spec 7.6). Unset, @join.json@ carries the address, as before.
     }
     deriving (Eq, Show)
 
@@ -483,7 +488,7 @@ instance ToJSON AcmeDecl where
 
 instance FromJSON EdgeDecl where
     parseJSON =
-        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_web_port"] $ \o -> do
+        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_web_port", "endpoint_name"] $ \o -> do
             ssh <- o .:? "ssh" :: Parser (Maybe Value)
             gcp <- o .:? "gcp" :: Parser (Maybe Value)
             reach <- case (ssh, gcp) of
@@ -498,6 +503,7 @@ instance FromJSON EdgeDecl where
                 <*> o .:? "state_dir"
                 <*> o .:? "microdns_bin" .!= "/usr/local/bin/microdns"
                 <*> o .:? "microdns_web_port" .!= 8053
+                <*> o .:? "endpoint_name"
 
 instance ToJSON EdgeDecl where
     toJSON e =
@@ -512,6 +518,7 @@ instance ToJSON EdgeDecl where
             , whenSet "state_dir" e.edgeStateDir
             , always "microdns_bin" e.edgeMicrodnsBin
             , always "microdns_web_port" e.edgeMicrodnsWebPort
+            , whenSet "endpoint_name" e.edgeEndpointName
             ]
 
 instance FromJSON SshDecl where
@@ -675,6 +682,16 @@ hostPeers t = [p | p <- t.tunnelPeers, p.peerKind == HostPeer]
 -- | @HOST:PORT@ of the edge's WireGuard listener ('Nothing' without a public address).
 edgeEndpoint :: Tunnel -> Maybe Text
 edgeEndpoint t = (\a -> a <> ":" <> tshow t.tunnelEdge.edgeWgPort) <$> t.tunnelEdge.edgePublicAddress
+
+{- | What a kit dials, in its @join.json@: @edge.endpoint_name@ with the
+WireGuard port when it is set (the kit follows the name, spec 7.6), else
+'edgeEndpoint'. Host spokes are not given the name: kernel WireGuard looks
+an endpoint up once, when it is set.
+-}
+kitEndpoint :: Tunnel -> Maybe Text
+kitEndpoint t = case t.tunnelEdge.edgeEndpointName of
+    Just n -> Just (n <> ":" <> tshow t.tunnelEdge.edgeWgPort)
+    Nothing -> edgeEndpoint t
 
 {- | The edge directive, given each kit's public key by peer name (a kit
 with none gets an empty key, which the mesh then refuses as shared when
@@ -917,7 +934,7 @@ data JoinDoc = JoinDoc
 joinDocOf :: Tunnel -> Peer -> Text -> JoinDoc
 joinDocOf t p edgeKey =
     JoinDoc
-        { join_endpoint = maybe "" id (edgeEndpoint t)
+        { join_endpoint = maybe "" id (kitEndpoint t)
         , join_edge_public_key = edgeKey
         , join_address = p.peerAddress
         , join_subnet = t.tunnelSubnet
@@ -998,6 +1015,7 @@ turnupProblems t =
                     ]
         , ["edge.public_address is missing and edge.ssh.host is not an IPv4 address" | e.edgePublicAddress == Nothing, not gcp]
         , ["edge.public_address is set: with edge.gcp it is the reserved address, read at up" | isJust e.edgePublicAddress, gcp]
+        , ["edge.endpoint_name " <> q n <> " is not a DNS name (letters, digits and hyphens in dot-separated labels, not an address)" | Just n <- [e.edgeEndpointName], not (dnsName n)]
         , ["peer name " <> q p.peerName <> " is not 1 to 32 of [a-z0-9-] starting with a letter or digit" | p <- t.tunnelPeers, not (peerName p.peerName)]
         , ["kit peer " <> q p.peerName <> " declares a public_key: a kit's key is issued (kit-issue), not declared" | p <- kitPeers t, isJust p.peerPublicKey]
         , ["host peer " <> q p.peerName <> " has no public_key" | p <- hostPeers t, p.peerPublicKey == Nothing]
@@ -1021,6 +1039,22 @@ turnupProblems t =
             && Text.length n <= 32
             && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') n
             && Text.head n /= '-'
+    -- a host name a resolver will look up: labels of 1 to 63 of [a-z0-9-],
+    -- not at either end of one, at most 253 in all, a trailing dot allowed,
+    -- and not all digits and dots (that is an address, which needs no name)
+    dnsName n0 =
+        let n = maybe n0 id (Text.stripSuffix "." n0)
+            labels = Text.splitOn "." n
+            label l =
+                not (Text.null l)
+                    && Text.length l <= 63
+                    && Text.all (\c -> Char.isAsciiLower c || Char.isAsciiUpper c || Char.isDigit c || c == '-') l
+                    && Text.head l /= '-'
+                    && Text.last l /= '-'
+         in not (Text.null n)
+                && Text.length n <= 253
+                && all label labels
+                && not (Text.all (\c -> Char.isDigit c || c == '.') n)
     -- one distinct stand-in per kit, so the mesh does not see them as shared
     standIns = [(p.peerName, "(kit " <> p.peerName <> ": issued)") | p <- kitPeers t]
 
@@ -1509,6 +1543,7 @@ joinFile t p =
     j0 = joinDocOf t p ""
     -- with edge.gcp the address is GCP's, known at up only
     endpointNote = case t.tunnelEdge.edgeReach of
+        _ | isJust t.tunnelEdge.edgeEndpointName -> j0.join_endpoint <> " (a name, looked up again by the kit)"
         ReachSsh _ -> j0.join_endpoint
         ReachGcp _ -> "(the reserved address in " <> Text.pack (edgeAddressPath t) <> "):" <> tshow t.tunnelEdge.edgeWgPort
     rendered = do
