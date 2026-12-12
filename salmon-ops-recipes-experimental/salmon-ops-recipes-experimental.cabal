@@ -29,6 +29,7 @@ library
                    , SreBox.CertSigning
                    , SreBox.NetbirdControlPlane
                    , SreBox.TunnelEdge
+                   , SreBox.TunnelTurnup
                    , Salmon.Builtin.Nodes.Acme
                    , Salmon.Builtin.Nodes.PgTurret
     build-depends:    base >=4.16.3.0
@@ -46,13 +47,17 @@ library
                     , filepath
                     , http-client
                     , http-client-tls
+                    , http-types
                     , kitchen-sink
+                    , optparse-applicative
+                    , optparse-generic
                     , process
                     , process-extras
                     , salmon-core
                     , salmon-ops
                     , salmon-ops-recipes
                     , text
+                    , time
                     , tls
                     , unix
     hs-source-dirs:   src
@@ -65,6 +70,16 @@ library
                       , TypeApplications
                       , ScopedTypeVariables
 
+-- The self-hosted tunnel's turnup (specs/self-hosted-tunnel.md, F6). Here
+-- and not in salmon-apps because the edge uses ACME, which stays experimental.
+executable salmon-tunnel
+    main-is:          SalmonTunnel.hs
+    hs-source-dirs:   app
+    build-depends:    base
+                    , salmon-ops-recipes-experimental
+    default-language: Haskell2010
+    ghc-options:      -threaded
+
 test-suite salmon-ops-recipes-experimental-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
@@ -74,12 +89,15 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.GeneratedSiteSpec
                     , Test.NetbirdControlPlaneSpec
                     , Test.TunnelEdgeSpec
+                    , Test.TunnelTurnupSpec
     build-depends:    base
                     , acme-not-a-joke
                     , aeson
                     , http-client
                     , http-client-tls
                     , network
+                    , optparse-applicative
+                    , optparse-generic
                     , salmon-ops-recipes
                     , time
                     , QuickCheck

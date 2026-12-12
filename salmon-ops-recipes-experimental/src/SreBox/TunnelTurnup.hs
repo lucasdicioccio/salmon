@@ -1,0 +1,1071 @@
+{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | The self-hosted tunnel's turnup (@specs\/self-hosted-tunnel.md@,
+section 5, F6): one JSON file, the @salmon-tunnel@ binary's seeds, and the
+graph each directive becomes.
+
+> salmon-tunnel config --file tunnel.json | salmon-tunnel run tree
+> salmon-tunnel config --file tunnel.json | salmon-tunnel run up
+> salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel run up
+> salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel run up
+
+== The file
+
+Parsed by hand: __an unknown key is refused__, and 'turnupProblems' collects
+every refusal before anything is printed. The directive @config@ prints is
+the file with every default written out and every relative path made
+absolute from the file's own directory.
+
+== What @run up@ of the turnup does, on the control machine
+
+1. For each @kit@ peer, its key pair under @kits_dir\/PEER\/@ when it is not
+   there yet ('kitPrivateKey', 'kitPublicKey'): @private.key@ is created
+   0600 and exclusively, never overwritten; one that exists already must not
+   be readable by group or others.
+2. The edge call ('edgeCall'): a "Salmon.Builtin.Nodes.Deferred" node that
+   reads the kits' public keys at @up@, builds the edge directive
+   ("SreBox.TunnelEdge") with every public key inline, uploads this binary
+   over ssh and runs it there under sudo.
+3. The edge's public key, read back once over ssh (@sudo wg show IFACE
+   public-key@) into @kits_dir\/edge.pub@ ('edgePublicKeyReadback').
+4. For each @kit@ peer, @join.json@ beside its keys ('joinFile', the shape
+   of @rs\/fixtures\/join.json@): no secret is in it.
+5. For each @host@ peer, a pull-mode document under @hosts_dir\/PEER.json@
+   ('hostDocumentFile'): the host's view of the hub ("SreBox.WireGuardMesh"),
+   as a @spoke@ directive of this same binary, for the host's
+   @salmon-tunnel run serve --follow@.
+6. For each route with @"probe": true@, a "Salmon.Builtin.Nodes.Readiness"
+   wait for @https:\/\/NAME.DOMAIN\/@ to answer below 500 ('routeReadiness').
+
+== What @run down@ does
+
+Nothing reaches the edge: the edge call has no @down@ (what the edge's own
+@run down@ keeps is an open question, see the module notes). Every local
+file this graph writes is kept, and says so in its notes: the kits' keys
+(an issued kit points at them), @join.json@, @edge.pub@ and the host
+documents.
+
+== Secrets
+
+No secret is in the file, the directive, a @help@, a @notes@, an argv or a
+failure text. A kit's private key is made by @wg genkey@ writing straight
+into its 0600 file and is read only by @wg pubkey@ at @up@; public keys are
+not secrets and are inline in the edge directive.
+-}
+module SreBox.TunnelTurnup (
+    -- * The binary
+    main,
+    Seed (..),
+    configure,
+    program,
+    Directive (..),
+
+    -- * The file
+    Tunnel (..),
+    AcmeDecl (..),
+    EdgeDecl (..),
+    EdgeReach (..),
+    SshDecl (..),
+    Peer (..),
+    PeerKind (..),
+    Route (..),
+    parseTunnel,
+    loadTunnel,
+    withDefaults,
+    turnupProblems,
+
+    -- * Pure parts
+    edgeSpecOf,
+    edgeEndpoint,
+    sshClientOpts,
+    KitPaths (..),
+    kitPaths,
+    edgePublicKeyPath,
+    hostDocumentPath,
+    JoinDoc (..),
+    joinDocOf,
+    renderJoin,
+    hostSpecOf,
+    renderHostDocument,
+    isWireGuardKey,
+    looseMode,
+
+    -- * Nodes
+    turnupOp,
+    kitIssueOp,
+    kitRotateOp,
+    kitPrivateKey,
+    kitPublicKey,
+    joinFile,
+    edgePublicKeyReadback,
+    hostDocumentFile,
+    routeReadiness,
+    keptNote,
+    InvalidTunnel (..),
+) where
+
+import Control.Exception (Exception, SomeException, bracketOnError, throwIO, try)
+import Control.Monad (forM, unless, when)
+import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, object, withObject, withText, (.!=), (.:), (.:?), (.=))
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Aeson.Types (Object, Pair, Parser)
+import Data.Bits ((.&.))
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Lazy as LByteString
+import qualified Data.Char as Char
+import Data.List (nub, (\\))
+import Data.Maybe (catMaybes, isJust)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import qualified Network.HTTP.Client as HTTP
+import qualified Network.HTTP.Client.TLS as HTTPS
+import qualified Network.HTTP.Types.Status as Status
+import Numeric (showOct)
+import Options.Applicative (command, execParser, fullDesc, header, helper, hsubparser, info, long, metavar, progDesc, strOption, (<**>), (<|>))
+import qualified Options.Applicative as Opt
+import Options.Generic (ParseRecord (..))
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removeFile, renameFile)
+import System.Exit (ExitCode (..))
+import System.FilePath (isAbsolute, takeDirectory, (</>))
+import System.IO (Handle, IOMode (..), hClose, withFile)
+import System.Posix.Files (fileMode, getFileStatus)
+import qualified System.Posix.Directory as Posix
+import qualified System.Posix.IO as Posix
+import System.Posix.Types (FileMode)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, waitForProcess)
+
+import qualified Salmon.Actions.Follow as Follow
+import qualified Salmon.Actions.Serve as Serve
+import qualified Salmon.Builtin.CommandLine as CLI
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
+import qualified Salmon.Builtin.Nodes.Deferred as Deferred
+import qualified Salmon.Builtin.Nodes.Readiness as Readiness
+import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import Salmon.Op.Configure (Configure (..))
+import Salmon.Op.OpGraph (inject)
+import Salmon.Op.Ref (mkRef)
+import Salmon.Op.Track (Track (..), trackedGraph)
+import Salmon.Reporter (reportPrint)
+
+import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
+import qualified SreBox.TunnelEdge as Edge
+import qualified SreBox.WireGuardMesh as Mesh
+
+-------------------------------------------------------------------------------
+-- the binary
+
+main :: IO ()
+main = do
+    let desc =
+            fullDesc
+                <> progDesc "a self-hosted tunnel: a WireGuard edge with wildcard HTTPS, its host spokes and join kits, from one file"
+                <> header "salmon-tunnel"
+    cmd <- execParser (info parseRecord desc)
+    CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
+
+-- | What an operator types after @config@.
+data Seed
+    = -- | @--file F@: the whole turnup
+      SeedTurnup FilePath
+    | -- | @kit-issue --file F --peer P@: one kit's key pair and @join.json@
+      SeedKitIssue FilePath Text
+    | -- | @kit-rotate --file F --peer P@: the key moved aside, a new pair issued
+      SeedKitRotate FilePath Text
+
+instance ParseRecord Seed where
+    parseRecord = (kits <|> turnup) <**> helper
+      where
+        file = strOption (long "file" <> metavar "PATH" <> Opt.help "the tunnel's declaration, as JSON")
+        peer = strOption (long "peer" <> metavar "NAME" <> Opt.help "a kit peer of the declaration")
+        turnup = SeedTurnup <$> file
+        kits =
+            hsubparser
+                ( command "kit-issue" (info (SeedKitIssue <$> file <*> peer) (progDesc "issue a kit's key pair (if absent) and write its join.json"))
+                    <> command "kit-rotate" (info (SeedKitRotate <$> file <*> peer) (progDesc "move a kit's key aside and issue a new pair"))
+                )
+
+{- | What @run@ reads. The turnup and the kit seeds run on the control
+machine; @edge@ is what the turnup sends to the edge, and @spoke@ is what a
+host document carries to a host spoke.
+-}
+data Directive
+    = DirTurnup Tunnel Self.SelfPath
+    | DirKitIssue Tunnel Text
+    | -- | the peer, its public key when @config@ ran (what is rotated away),
+      -- and the stamp the old files are moved aside under
+      DirKitRotate Tunnel Text Text Text
+    | DirEdge EdgeSpec
+    | DirSpoke Mesh.HostSpec
+    deriving (Eq, Show)
+
+instance ToJSON Directive where
+    toJSON = \case
+        DirTurnup t self -> object ["turnup" .= object ["tunnel" .= t, "self" .= self]]
+        DirKitIssue t p -> object ["kit_issue" .= object ["tunnel" .= t, "peer" .= p]]
+        DirKitRotate t p prev stamp -> object ["kit_rotate" .= object ["tunnel" .= t, "peer" .= p, "previous_public_key" .= prev, "stamp" .= stamp]]
+        DirEdge s -> object ["edge" .= s]
+        DirSpoke h -> object ["spoke" .= h]
+
+instance FromJSON Directive where
+    parseJSON = withObject "salmon-tunnel directive" $ \o ->
+        case KeyMap.toList o of
+            [("turnup", v)] -> objectOf "turnup" ["tunnel", "self"] (\i -> DirTurnup <$> i .: "tunnel" <*> i .: "self") v
+            [("kit_issue", v)] -> objectOf "kit_issue" ["tunnel", "peer"] (\i -> DirKitIssue <$> i .: "tunnel" <*> i .: "peer") v
+            [("kit_rotate", v)] ->
+                objectOf
+                    "kit_rotate"
+                    ["tunnel", "peer", "previous_public_key", "stamp"]
+                    (\i -> DirKitRotate <$> i .: "tunnel" <*> i .: "peer" <*> i .: "previous_public_key" <*> i .: "stamp")
+                    v
+            [("edge", v)] -> DirEdge <$> parseJSON v
+            [("spoke", v)] -> DirSpoke <$> parseJSON v
+            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke"
+
+program :: Track' Directive
+program = Track $ \case
+    DirTurnup t self -> turnupOp self t
+    DirKitIssue t p -> kitIssueOp t p
+    DirKitRotate t p prev stamp -> kitRotateOp t p prev stamp
+    DirEdge s -> Edge.edgeOp reportPrint Edge.debianBinaries s
+    DirSpoke h -> Mesh.hostOp reportPrint (Edge.debianBinaries.bin_mesh) h
+
+{- | Reads the file, refuses a declaration with anything wrong in it, and for
+the kit seeds refuses a peer that is not a @kit@ peer of it.
+-}
+configure :: Configure IO Seed Directive
+configure = Configure $ \case
+    SeedTurnup path -> do
+        t <- loaded path
+        self <- Self.readSelfPath_linux
+        pure (DirTurnup t self)
+    SeedKitIssue path p -> do
+        t <- loaded path
+        _ <- kitPeer t p
+        pure (DirKitIssue t p)
+    SeedKitRotate path p -> do
+        t <- loaded path
+        _ <- kitPeer t p
+        let paths = kitPaths t p
+        present <- doesFileExist paths.kit_public_key
+        unless present $
+            throwIO (userError ("salmon-tunnel: " <> paths.kit_public_key <> " does not exist: nothing to rotate (kit-issue makes the first pair)"))
+        prev <- Text.strip . Text.decodeUtf8With Text.lenientDecode <$> ByteString.readFile paths.kit_public_key
+        unless (isWireGuardKey prev) $
+            throwIO (userError ("salmon-tunnel: " <> paths.kit_public_key <> " does not hold a WireGuard public key"))
+        stamp <- Text.pack . formatTime defaultTimeLocale "%Y%m%dT%H%M%SZ" <$> getCurrentTime
+        pure (DirKitRotate t p prev stamp)
+  where
+    loaded path = either (throwIO . userError . ("salmon-tunnel: " <>)) pure =<< loadTunnel path
+    kitPeer t p = case [x | x <- t.tunnelPeers, x.peerName == p] of
+        [x] | x.peerKind == KitPeer -> pure x
+        [_] -> throwIO (userError ("salmon-tunnel: peer " <> Text.unpack p <> " is a host peer, not a kit"))
+        _ -> throwIO (userError ("salmon-tunnel: no peer " <> Text.unpack p <> " in the declaration"))
+
+-------------------------------------------------------------------------------
+-- the file
+
+data Tunnel = Tunnel
+    { tunnelName :: Text
+    -- ^ 1 to 12 lowercase letters or digits: names the interface and the nft table
+    , tunnelDomain :: Text
+    , tunnelAcme :: AcmeDecl
+    , tunnelEdge :: EdgeDecl
+    , tunnelSubnet :: Text
+    , tunnelKitsDir :: FilePath
+    -- ^ on the control machine: each kit's keys and @join.json@, and @edge.pub@
+    , tunnelHostsDir :: FilePath
+    -- ^ on the control machine: one pull-mode document per host peer
+    , tunnelKeepalive :: Int
+    -- ^ what a kit's @join.json@ carries unless the peer says otherwise; 0 is off
+    , tunnelProbeSeconds :: Int
+    -- ^ how long a route's probe waits
+    , tunnelPeers :: [Peer]
+    }
+    deriving (Eq, Show)
+
+data AcmeDecl = AcmeDecl
+    { acmeDirectory :: Text
+    , acmeEmail :: Text
+    }
+    deriving (Eq, Show)
+
+data EdgeDecl = EdgeDecl
+    { edgeReach :: EdgeReach
+    , edgePublicAddress :: Maybe Text
+    -- ^ written out by 'withDefaults' (the ssh host, when it is an IPv4 literal)
+    , edgeWgPort :: Int
+    , edgeAddress :: Text
+    , edgeWgIface :: Maybe Text
+    -- ^ written out by 'withDefaults': @wg-NAME@
+    , edgeStateDir :: Maybe FilePath
+    -- ^ on the edge; written out by 'withDefaults': @\/var\/lib\/salmon-tunnel\/NAME@
+    , edgeMicrodnsBin :: FilePath
+    -- ^ on the edge, already there: the turnup does not upload it yet
+    , edgeMicrodnsWebPort :: Int
+    }
+    deriving (Eq, Show)
+
+data EdgeReach
+    = ReachSsh SshDecl
+    | -- | accepted by the parser so that it can be refused by name: F7
+      ReachGcp Value
+    deriving (Eq, Show)
+
+data SshDecl = SshDecl
+    { sshHost :: Text
+    , sshPort :: Int
+    , sshUser :: Text
+    , sshIdentity :: Maybe FilePath
+    , sshKnownHosts :: Maybe FilePath
+    }
+    deriving (Eq, Show)
+
+data PeerKind = HostPeer | KitPeer
+    deriving (Eq, Show)
+
+data Peer = Peer
+    { peerName :: Text
+    , peerKind :: PeerKind
+    , peerAddress :: Text
+    , peerPublicKey :: Maybe Text
+    -- ^ a host's, collected out of band; a kit's is issued, never declared
+    , peerKeepalive :: Maybe Int
+    -- ^ a kit's override of 'tunnelKeepalive'
+    , peerRoutes :: [Route]
+    }
+    deriving (Eq, Show)
+
+data Route = Route
+    { routeLabel :: Text
+    , routePort :: Int
+    , routeProbe :: Bool
+    -- ^ wait for @https:\/\/LABEL.DOMAIN\/@ at the end of @run up@
+    }
+    deriving (Eq, Show)
+
+-- | An object with these keys and no other (a misspelt key is a setting silently not applied).
+objectOf :: String -> [Text] -> (Object -> Parser a) -> Value -> Parser a
+objectOf what allowed f = withObject what $ \o ->
+    case map Key.toText (KeyMap.keys o) \\ allowed of
+        [] -> f o
+        unknown -> fail (what <> ": unknown key " <> Text.unpack (Text.intercalate ", " unknown))
+
+objectWith :: [Maybe Pair] -> Value
+objectWith = object . catMaybes
+
+always :: (ToJSON v) => Text -> v -> Maybe Pair
+always k v = Just (Key.fromText k .= v)
+
+whenSet :: (ToJSON v) => Text -> Maybe v -> Maybe Pair
+whenSet k = fmap (Key.fromText k .=)
+
+instance FromJSON Tunnel where
+    parseJSON =
+        objectOf "tunnel" ["name", "domain", "acme", "edge", "subnet", "kits_dir", "hosts_dir", "keepalive_seconds", "probe_seconds", "peers"] $ \o ->
+            Tunnel
+                <$> o .: "name"
+                <*> o .: "domain"
+                <*> o .: "acme"
+                <*> o .: "edge"
+                <*> o .:? "subnet" .!= "10.77.0.0/24"
+                <*> o .:? "kits_dir" .!= "kits"
+                <*> o .:? "hosts_dir" .!= "hosts"
+                <*> o .:? "keepalive_seconds" .!= 25
+                <*> o .:? "probe_seconds" .!= 60
+                <*> o .:? "peers" .!= []
+
+instance ToJSON Tunnel where
+    toJSON t =
+        objectWith
+            [ always "name" t.tunnelName
+            , always "domain" t.tunnelDomain
+            , always "acme" t.tunnelAcme
+            , always "edge" t.tunnelEdge
+            , always "subnet" t.tunnelSubnet
+            , always "kits_dir" t.tunnelKitsDir
+            , always "hosts_dir" t.tunnelHostsDir
+            , always "keepalive_seconds" t.tunnelKeepalive
+            , always "probe_seconds" t.tunnelProbeSeconds
+            , always "peers" t.tunnelPeers
+            ]
+
+instance FromJSON AcmeDecl where
+    parseJSON =
+        objectOf "acme" ["directory", "email"] $ \o ->
+            AcmeDecl
+                <$> o .:? "directory" .!= "https://acme-v02.api.letsencrypt.org/directory"
+                <*> o .: "email"
+
+instance ToJSON AcmeDecl where
+    toJSON a = object ["directory" .= a.acmeDirectory, "email" .= a.acmeEmail]
+
+instance FromJSON EdgeDecl where
+    parseJSON =
+        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_web_port"] $ \o -> do
+            ssh <- o .:? "ssh"
+            gcp <- o .:? "gcp"
+            reach <- case (ssh, gcp) of
+                (Just s, Nothing) -> pure (ReachSsh s)
+                (Nothing, Just g) -> pure (ReachGcp g)
+                _ -> fail "edge: exactly one of ssh (an existing box) and gcp (a VM made for it)"
+            EdgeDecl reach
+                <$> o .:? "public_address"
+                <*> o .:? "wg_port" .!= 51820
+                <*> o .:? "address" .!= "10.77.0.1"
+                <*> o .:? "wg_iface"
+                <*> o .:? "state_dir"
+                <*> o .:? "microdns_bin" .!= "/usr/local/bin/microdns"
+                <*> o .:? "microdns_web_port" .!= 8053
+
+instance ToJSON EdgeDecl where
+    toJSON e =
+        objectWith
+            [ case e.edgeReach of
+                ReachSsh s -> always "ssh" s
+                ReachGcp g -> always "gcp" g
+            , whenSet "public_address" e.edgePublicAddress
+            , always "wg_port" e.edgeWgPort
+            , always "address" e.edgeAddress
+            , whenSet "wg_iface" e.edgeWgIface
+            , whenSet "state_dir" e.edgeStateDir
+            , always "microdns_bin" e.edgeMicrodnsBin
+            , always "microdns_web_port" e.edgeMicrodnsWebPort
+            ]
+
+instance FromJSON SshDecl where
+    parseJSON =
+        objectOf "ssh" ["host", "port", "user", "identity", "known_hosts"] $ \o ->
+            SshDecl
+                <$> o .: "host"
+                <*> o .:? "port" .!= 22
+                <*> o .: "user"
+                <*> o .:? "identity"
+                <*> o .:? "known_hosts"
+
+instance ToJSON SshDecl where
+    toJSON s =
+        objectWith
+            [ always "host" s.sshHost
+            , always "port" s.sshPort
+            , always "user" s.sshUser
+            , whenSet "identity" s.sshIdentity
+            , whenSet "known_hosts" s.sshKnownHosts
+            ]
+
+instance FromJSON PeerKind where
+    parseJSON = withText "peer kind" $ \case
+        "host" -> pure HostPeer
+        "kit" -> pure KitPeer
+        other -> fail ("peer kind: host or kit, not " <> Text.unpack other)
+
+instance ToJSON PeerKind where
+    toJSON = \case
+        HostPeer -> "host"
+        KitPeer -> "kit"
+
+instance FromJSON Peer where
+    parseJSON =
+        objectOf "peer" ["name", "kind", "address", "public_key", "keepalive_seconds", "routes"] $ \o ->
+            Peer
+                <$> o .: "name"
+                <*> o .: "kind"
+                <*> o .: "address"
+                <*> o .:? "public_key"
+                <*> o .:? "keepalive_seconds"
+                <*> o .:? "routes" .!= []
+
+instance ToJSON Peer where
+    toJSON p =
+        objectWith
+            [ always "name" p.peerName
+            , always "kind" p.peerKind
+            , always "address" p.peerAddress
+            , whenSet "public_key" p.peerPublicKey
+            , whenSet "keepalive_seconds" p.peerKeepalive
+            , always "routes" p.peerRoutes
+            ]
+
+instance FromJSON Route where
+    parseJSON =
+        objectOf "route" ["name", "port", "probe"] $ \o ->
+            Route <$> o .: "name" <*> o .: "port" <*> o .:? "probe" .!= False
+
+instance ToJSON Route where
+    toJSON r = object ["name" .= r.routeLabel, "port" .= r.routePort, "probe" .= r.routeProbe]
+
+-- | The declaration in some JSON, defaults not yet written out.
+parseTunnel :: LByteString.ByteString -> Either String Tunnel
+parseTunnel = eitherDecode
+
+{- | The defaults that depend on other fields: the edge's public address
+(the ssh host, when it is an IPv4 literal), its interface (@wg-NAME@) and
+its state directory (@\/var\/lib\/salmon-tunnel\/NAME@).
+-}
+withDefaults :: Tunnel -> Tunnel
+withDefaults t = t{tunnelEdge = e{edgePublicAddress = addr, edgeWgIface = iface, edgeStateDir = state}}
+  where
+    e = t.tunnelEdge
+    probe = Edge.edgeSpec t.tunnelName "" "" ""
+    addr = case (e.edgePublicAddress, e.edgeReach) of
+        (Just a, _) -> Just a
+        (Nothing, ReachSsh s) | isJust (Mesh.parseIpv4 s.sshHost) -> Just s.sshHost
+        _ -> Nothing
+    iface = Just (maybe probe.edge_wg_iface id e.edgeWgIface)
+    state = Just (maybe probe.edge_state_dir id e.edgeStateDir)
+
+{- | The file, with its defaults written out and its local paths made
+absolute from the file's directory, or every refusal.
+-}
+loadTunnel :: FilePath -> IO (Either String Tunnel)
+loadTunnel path = do
+    bytes <- LByteString.readFile path
+    home <- takeDirectory <$> makeAbsolute path
+    pure $ do
+        t <- anchored home . withDefaults <$> parseTunnel bytes
+        case turnupProblems t of
+            [] -> Right t
+            ps -> Left (Text.unpack (Text.intercalate "; " ps))
+  where
+    anchored home t =
+        t
+            { tunnelKitsDir = anchor home t.tunnelKitsDir
+            , tunnelHostsDir = anchor home t.tunnelHostsDir
+            , tunnelEdge = case t.tunnelEdge.edgeReach of
+                ReachSsh s -> t.tunnelEdge{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
+                ReachGcp _ -> t.tunnelEdge
+            }
+    anchor home f = if isAbsolute f then f else home </> f
+
+-------------------------------------------------------------------------------
+-- pure parts
+
+kitPeers, hostPeers :: Tunnel -> [Peer]
+kitPeers t = [p | p <- t.tunnelPeers, p.peerKind == KitPeer]
+hostPeers t = [p | p <- t.tunnelPeers, p.peerKind == HostPeer]
+
+-- | @HOST:PORT@ of the edge's WireGuard listener ('Nothing' without a public address).
+edgeEndpoint :: Tunnel -> Maybe Text
+edgeEndpoint t = (\a -> a <> ":" <> tshow t.tunnelEdge.edgeWgPort) <$> t.tunnelEdge.edgePublicAddress
+
+{- | The edge directive, given each kit's public key by peer name (a kit
+with none gets an empty key, which the mesh then refuses as shared when
+there are two: only 'turnupProblems' calls it without the keys).
+-}
+edgeSpecOf :: Tunnel -> [(Text, Text)] -> EdgeSpec
+edgeSpecOf t kitKeys =
+    (Edge.edgeSpec t.tunnelName t.tunnelDomain (maybe "" id e.edgePublicAddress) t.tunnelAcme.acmeEmail)
+        { edge_wg_iface = maybe ("wg-" <> t.tunnelName) id e.edgeWgIface
+        , edge_wg_port = e.edgeWgPort
+        , edge_address = e.edgeAddress
+        , edge_subnet = t.tunnelSubnet
+        , edge_state_dir = maybe ("/var/lib/salmon-tunnel" </> Text.unpack t.tunnelName) id e.edgeStateDir
+        , edge_microdns_bin = e.edgeMicrodnsBin
+        , edge_microdns_web_port = e.edgeMicrodnsWebPort
+        , edge_acme_directory = t.tunnelAcme.acmeDirectory
+        , edge_spokes = spoke <$> t.tunnelPeers
+        }
+  where
+    e = t.tunnelEdge
+    spoke p =
+        Spoke
+            { spoke_name = p.peerName
+            , spoke_address = p.peerAddress
+            , spoke_public_key = case p.peerKind of
+                HostPeer -> maybe "" id p.peerPublicKey
+                KitPeer -> maybe "" id (lookup p.peerName kitKeys)
+            , spoke_routes = [SpokeRoute r.routeLabel r.routePort | r <- p.peerRoutes]
+            }
+
+-- | The ssh options for the edge: identity, known hosts, and a port only when it is not 22.
+sshClientOpts :: SshDecl -> Ssh.ClientOpts
+sshClientOpts s =
+    Ssh.noClientOpts
+        { Ssh.optIdentity = s.sshIdentity
+        , Ssh.optKnownHosts = s.sshKnownHosts
+        , Ssh.optExtra = [("Port", show s.sshPort) | s.sshPort /= 22]
+        }
+
+-- | Where a kit's files are, on the control machine.
+data KitPaths = KitPaths
+    { kit_dir :: FilePath
+    , kit_private_key :: FilePath
+    , kit_public_key :: FilePath
+    , kit_join :: FilePath
+    }
+    deriving (Eq, Show)
+
+kitPaths :: Tunnel -> Text -> KitPaths
+kitPaths t p =
+    KitPaths
+        { kit_dir = d
+        , kit_private_key = d </> "private.key"
+        , kit_public_key = d </> "public.key"
+        , kit_join = d </> "join.json"
+        }
+  where
+    d = t.tunnelKitsDir </> Text.unpack p
+
+-- | The edge's public key, read back once (a peer name never has a dot).
+edgePublicKeyPath :: Tunnel -> FilePath
+edgePublicKeyPath t = t.tunnelKitsDir </> "edge.pub"
+
+hostDocumentPath :: Tunnel -> Text -> FilePath
+hostDocumentPath t p = t.tunnelHostsDir </> (Text.unpack p <> ".json")
+
+-- | Base64 of 32 bytes: what @wg genkey@ and @wg pubkey@ print.
+isWireGuardKey :: Text -> Bool
+isWireGuardKey k = Text.length k == 44 && either (const False) ((== 32) . ByteString.length) (Base64.decode (Text.encodeUtf8 k))
+
+-- | The kit's @join.json@ (F8's @rs\/fixtures\/join.json@): no secret in it.
+data JoinDoc = JoinDoc
+    { join_endpoint :: Text
+    , join_edge_public_key :: Text
+    , join_address :: Text
+    , join_subnet :: Text
+    , join_keepalive :: Int
+    , join_ports :: [Int]
+    }
+    deriving (Eq, Show)
+
+joinDocOf :: Tunnel -> Peer -> Text -> JoinDoc
+joinDocOf t p edgeKey =
+    JoinDoc
+        { join_endpoint = maybe "" id (edgeEndpoint t)
+        , join_edge_public_key = edgeKey
+        , join_address = p.peerAddress
+        , join_subnet = t.tunnelSubnet
+        , join_keepalive = maybe t.tunnelKeepalive id p.peerKeepalive
+        , join_ports = nub (routePort <$> p.peerRoutes)
+        }
+
+-- | Byte for byte the layout of @rs\/fixtures\/join.json@.
+renderJoin :: JoinDoc -> Text
+renderJoin j =
+    Text.unlines
+        [ "{"
+        , "  \"version\": 1,"
+        , "  \"endpoint\": " <> str j.join_endpoint <> ","
+        , "  \"edge_public_key\": " <> str j.join_edge_public_key <> ","
+        , "  \"address\": " <> str j.join_address <> ","
+        , "  \"subnet\": " <> str j.join_subnet <> ","
+        , "  \"keepalive_seconds\": " <> tshow j.join_keepalive <> ","
+        , "  \"ports\": [" <> Text.intercalate ", " (tshow <$> j.join_ports) <> "]"
+        , "}"
+        ]
+  where
+    str = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
+
+{- | A host peer's view of the hub, given the edge's and the kits' public
+keys: what its pull-mode document carries.
+-}
+hostSpecOf :: Tunnel -> Text -> [(Text, Text)] -> Text -> Either [Text] Mesh.HostSpec
+hostSpecOf t edgeKey kitKeys p =
+    either (Left . fmap Mesh.renderError) Right (Mesh.genHost (Edge.meshSeedFor edgeKey (edgeSpecOf t kitKeys)) p)
+
+-- | The host's pull-mode document: one inline @spoke@ directive.
+renderHostDocument :: Tunnel -> Mesh.HostSpec -> LByteString.ByteString
+renderHostDocument t h =
+    Aeson.encode
+        Follow.Document
+            { Follow.docId = "salmon-tunnel " <> t.tunnelName <> " " <> h.host_name
+            , Follow.docSeeds = [Follow.SeedDirective (toJSON (DirSpoke h))]
+            , Follow.docPublished = Nothing
+            }
+
+-- | Group or other may read or write the file.
+looseMode :: FileMode -> Bool
+looseMode m = m .&. 0o077 /= 0
+
+-------------------------------------------------------------------------------
+-- validation
+
+{- | Every refusal at once; empty when the file is sound. The edge's own
+('Edge.problems', with a stand-in key per kit) are included.
+-}
+turnupProblems :: Tunnel -> [Text]
+turnupProblems t =
+    mconcat
+        [ case e.edgeReach of
+            ReachGcp _ -> ["edge.gcp is not supported yet (F7): use edge.ssh"]
+            ReachSsh s ->
+                mconcat
+                    [ ["edge.ssh.host is empty" | Text.null (Text.strip s.sshHost)]
+                    , ["edge.ssh.user is empty" | Text.null (Text.strip s.sshUser)]
+                    , ["edge.ssh.port " <> tshow s.sshPort <> " is not a port" | not (port s.sshPort)]
+                    , ["edge.ssh." <> what <> " " <> q (Text.pack f) <> " has a comma or whitespace" | (what, Just f) <- [("identity", s.sshIdentity), ("known_hosts", s.sshKnownHosts)], any (\c -> Char.isSpace c || c == ',') f]
+                    ]
+        , ["edge.public_address is missing and edge.ssh.host is not an IPv4 address" | e.edgePublicAddress == Nothing]
+        , ["peer name " <> q p.peerName <> " is not 1 to 32 of [a-z0-9-] starting with a letter or digit" | p <- t.tunnelPeers, not (peerName p.peerName)]
+        , ["kit peer " <> q p.peerName <> " declares a public_key: a kit's key is issued (kit-issue), not declared" | p <- kitPeers t, isJust p.peerPublicKey]
+        , ["host peer " <> q p.peerName <> " has no public_key" | p <- hostPeers t, p.peerPublicKey == Nothing]
+        , ["host peer " <> q p.peerName <> "'s public_key is not a WireGuard key (base64 of 32 bytes)" | p <- hostPeers t, Just k <- [p.peerPublicKey], not (isWireGuardKey k)]
+        , ["host peer " <> q p.peerName <> " sets keepalive_seconds: a host's keepalive is the mesh's (25) until F15" | p <- hostPeers t, isJust p.peerKeepalive]
+        , ["keepalive_seconds " <> tshow k <> " is not 0 to 65535" | k <- t.tunnelKeepalive : [k | p <- kitPeers t, Just k <- [p.peerKeepalive]], k < 0 || k > 65535]
+        , ["probe_seconds " <> tshow t.tunnelProbeSeconds <> " is below 1" | t.tunnelProbeSeconds < 1]
+        , ["kits_dir and hosts_dir are the same directory" | t.tunnelKitsDir == t.tunnelHostsDir]
+        , -- with an empty address the edge would repeat the one above
+          [x | x <- Edge.problems (edgeSpecOf t standIns), not (e.edgePublicAddress == Nothing && "public address" `Text.isPrefixOf` x)]
+        ]
+  where
+    e = t.tunnelEdge
+    q x = "\"" <> x <> "\""
+    port n = n >= 1 && n <= 65535
+    peerName n =
+        not (Text.null n)
+            && Text.length n <= 32
+            && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') n
+            && Text.head n /= '-'
+    -- one distinct stand-in per kit, so the mesh does not see them as shared
+    standIns = [(p.peerName, "(kit " <> p.peerName <> ": issued)") | p <- kitPeers t]
+
+newtype InvalidTunnel = InvalidTunnel [Text]
+    deriving (Show)
+
+instance Exception InvalidTunnel
+
+tshow :: (Show a) => a -> Text
+tshow = Text.pack . show
+
+-------------------------------------------------------------------------------
+-- graphs
+
+keptNote :: Text
+keptNote = "kept by `run down`: an issued kit, a host spoke or the delegation points at it"
+
+refused :: Tunnel -> [Text] -> Op
+refused t ps =
+    op "salmon-tunnel-refused" nodeps $ \actions ->
+        actions
+            { help = "refuses an invalid tunnel declaration " <> t.tunnelName
+            , notes = ps
+            , ref = mkRef "salmon-tunnel-refused" t.tunnelName
+            , up = throwIO (InvalidTunnel ps)
+            }
+
+guarded :: Tunnel -> Op -> Op
+guarded t ok = case turnupProblems t of
+    [] -> ok
+    ps -> refused t ps
+
+-- | The whole turnup, on the control machine.
+turnupOp :: Self.SelfPath -> Tunnel -> Op
+turnupOp self t =
+    guarded t $
+        op "salmon-tunnel" (deps (edgeKey : joins <> hostDocs <> probes)) $ \actions ->
+            actions
+                { help = "tunnel " <> t.tunnelName <> " for *." <> t.tunnelDomain
+                , ref = mkRef "salmon-tunnel" t.tunnelName
+                }
+  where
+    keyPairs = [kitPublicKey t p.peerName | p <- kitPeers t]
+    call = foldl inject (edgeCall self t) keyPairs
+    edgeKey = edgePublicKeyReadback t `inject` call
+    joins = [joinFile t p `inject` edgeKey | p <- kitPeers t]
+    hostDocs = [hostDocumentFile t p.peerName `inject` edgeKey `inject` call | p <- hostPeers t]
+    probes = [foldl inject (routeReadiness t r) (call : joins <> hostDocs) | p <- t.tunnelPeers, r <- p.peerRoutes, r.routeProbe]
+
+-- | One kit's key pair (if absent) and its @join.json@; the edge is reached only to read its public key once.
+kitIssueOp :: Tunnel -> Text -> Op
+kitIssueOp t name =
+    guarded t $ case [p | p <- kitPeers t, p.peerName == name] of
+        [p] ->
+            op "salmon-tunnel-kit-issue" (deps [kitPublicKey t name, joinFile t p `inject` edgePublicKeyReadback t]) $ \actions ->
+                actions
+                    { help = "kit " <> name <> " of tunnel " <> t.tunnelName
+                    , ref = mkRef "salmon-tunnel-kit-issue" (t.tunnelName, name)
+                    }
+        _ -> refused t ["no kit peer " <> name]
+
+{- | Moves the kit's pair aside (when its public key is still the one
+@config@ saw), then issues a new one. A second @run up@ of the same
+directive finds another key there and moves nothing.
+-}
+kitRotateOp :: Tunnel -> Text -> Text -> Text -> Op
+kitRotateOp t name prev stamp =
+    guarded t $ case [p | p <- kitPeers t, p.peerName == name] of
+        [p] ->
+            op "salmon-tunnel-kit-rotate" (deps [kitPublicKeyAfter t name [aside], joinFile t p `inject` edgePublicKeyReadback t]) $ \actions ->
+                actions
+                    { help = "rotates kit " <> name <> " of tunnel " <> t.tunnelName
+                    , ref = mkRef "salmon-tunnel-kit-rotate" (t.tunnelName, name)
+                    }
+        _ -> refused t ["no kit peer " <> name]
+  where
+    paths = kitPaths t name
+    suffix = "." <> Text.unpack stamp
+    aside =
+        op "tunnel-kit-key-aside" nodeps $ \actions ->
+            actions
+                { help = "moves kit " <> name <> "'s key pair aside"
+                , notes =
+                    [ "moves private.key and public.key to *" <> Text.pack suffix <> " when public.key is still " <> prev
+                    , "a second run finds another key and moves nothing"
+                    , "the container must be restarted with the new key: until then it is cut off"
+                    ]
+                , ref = mkRef "tunnel-kit-key-aside" (paths.kit_dir, prev)
+                , check = do
+                    current <- readKey paths.kit_public_key
+                    pure (if current == Just prev then Failure "the key config saw is still in place" else Success)
+                , up = do
+                    current <- readKey paths.kit_public_key
+                    when (current == Just prev) $ do
+                        clash <- or <$> mapM (doesFileExist . (<> suffix)) [paths.kit_private_key, paths.kit_public_key]
+                        when clash $ throwIO (userError ("salmon-tunnel: a key already moved aside under " <> suffix <> " in " <> paths.kit_dir))
+                        hasPrivate <- doesFileExist paths.kit_private_key
+                        when hasPrivate $ renameFile paths.kit_private_key (paths.kit_private_key <> suffix)
+                        renameFile paths.kit_public_key (paths.kit_public_key <> suffix)
+                }
+
+-- | A WireGuard key in a file, if the file holds one.
+readKey :: FilePath -> IO (Maybe Text)
+readKey path = do
+    present <- doesFileExist path
+    if not present
+        then pure Nothing
+        else do
+            k <- Text.strip . Text.decodeUtf8With Text.lenientDecode <$> ByteString.readFile path
+            pure (if isWireGuardKey k then Just k else Nothing)
+
+{- | A kit's private key: created 0600 and exclusively (@O_EXCL@), then
+@wg genkey@ writes into it. A file already there is kept as it is (a key
+provisioned by hand is fine) but refused if group or others may read it.
+The directory is created 0700 if absent. Kept by @run down@.
+-}
+kitPrivateKey :: Tunnel -> Text -> Op
+kitPrivateKey t name =
+    op "tunnel-kit-private-key" nodeps $ \actions ->
+        actions
+            { help = "kit " <> name <> "'s private key at " <> Text.pack paths.kit_private_key
+            , notes = ["made by wg genkey into a new 0600 file, never overwritten", keptNote]
+            , ref = mkRef "tunnel-kit-private-key" paths.kit_private_key
+            , check = verdict
+            , up = do
+                present <- doesFileExist paths.kit_private_key
+                if present
+                    then
+                        verdict >>= \case
+                            Failure why -> throwIO (userError (Text.unpack why))
+                            _ -> pure ()
+                    else generate
+            }
+  where
+    paths = kitPaths t name
+    verdict = do
+        present <- doesFileExist paths.kit_private_key
+        if not present
+            then pure (Failure "absent")
+            else do
+                m <- fileMode <$> getFileStatus paths.kit_private_key
+                size <- ByteString.length <$> ByteString.readFile paths.kit_private_key
+                pure $
+                    if looseMode m
+                        then Failure (Text.pack (paths.kit_private_key <> " has mode " <> showOct (m .&. 0o777) "" <> ": group or others may read it; chmod 600 it"))
+                        else if size == 0 then Failure (Text.pack (paths.kit_private_key <> " is empty")) else Success
+    generate = do
+        createDirectoryIfMissing True t.tunnelKitsDir
+        dirThere <- doesDirectoryExist paths.kit_dir
+        unless dirThere $ Posix.createDirectory paths.kit_dir 0o700
+        let flags = Posix.defaultFileFlags{Posix.creat = Just 0o600, Posix.exclusive = True}
+        result <-
+            try $
+                bracketOnError
+                    (Posix.openFd paths.kit_private_key Posix.WriteOnly flags >>= Posix.fdToHandle)
+                    hClose
+                    (\h -> genkeyInto h >> hClose h)
+        case result of
+            Right () -> pure ()
+            Left (err :: SomeException) -> do
+                -- an empty or partial file would pass for a key next time
+                _ <- try (removeFile paths.kit_private_key) :: IO (Either SomeException ())
+                throwIO err
+    genkeyInto :: Handle -> IO ()
+    genkeyInto h = do
+        (_, _, _, ph) <- Binary.detachedStdin ((proc "wg" ["genkey"]){std_out = UseHandle h}) createProcess
+        waitForProcess ph >>= Binary.checkExitCode "wg genkey"
+
+-- | A kit's public key, from its private key by @wg pubkey@. Kept by @run down@.
+kitPublicKey :: Tunnel -> Text -> Op
+kitPublicKey t name = kitPublicKeyAfter t name []
+
+-- | 'kitPublicKey', its private key standing on these (the rotation's move aside).
+kitPublicKeyAfter :: Tunnel -> Text -> [Op] -> Op
+kitPublicKeyAfter t name before =
+    op "tunnel-kit-public-key" (deps [foldl inject (kitPrivateKey t name) before]) $ \actions ->
+        actions
+            { help = "kit " <> name <> "'s public key at " <> Text.pack paths.kit_public_key
+            , notes = ["wg pubkey of the private key beside it", keptNote]
+            , ref = mkRef "tunnel-kit-public-key" paths.kit_public_key
+            , check = maybe (Failure "absent or not a key") (const Success) <$> readKey paths.kit_public_key
+            , up =
+                withFile paths.kit_private_key ReadMode $ \hIn ->
+                    withFile paths.kit_public_key WriteMode $ \hOut -> do
+                        (_, _, _, ph) <- createProcess ((proc "wg" ["pubkey"]){std_in = UseHandle hIn, std_out = UseHandle hOut})
+                        waitForProcess ph >>= Binary.checkExitCode "wg pubkey"
+            }
+  where
+    paths = kitPaths t name
+
+-- | Every kit's public key, or 'Nothing' while one is missing.
+readKitKeys :: Tunnel -> IO (Maybe [(Text, Text)])
+readKitKeys t = do
+    keys <- forM (kitPeers t) $ \p -> fmap ((,) p.peerName) <$> readKey (kitPaths t p.peerName).kit_public_key
+    pure (sequence keys)
+
+{- | The edge call: built at @up@ from the kits' public keys (read then),
+this binary uploaded to the edge's @~\/tmp@ and run there under sudo with
+the edge directive. It has no @down@: @run down@ does not reach the edge.
+-}
+edgeCall :: Self.SelfPath -> Tunnel -> Op
+edgeCall self t = case t.tunnelEdge.edgeReach of
+    ReachGcp _ -> refused t ["edge.gcp is not supported yet (F7)"]
+    ReachSsh s ->
+        amendNode (\ext -> ext{notes = ext.notes <> ["`run down` does not reach the edge: the edge's own teardown is not built yet"]}) $
+            Deferred.deferred
+                reportPrint
+                Deferred.Deferred
+                    { Deferred.deferredName = "salmon-tunnel edge " <> t.tunnelName
+                    , Deferred.deferredHelp = "tunnel " <> t.tunnelName <> "'s edge directive, over ssh to " <> s.sshUser <> "@" <> s.sshHost
+                    , Deferred.deferredRead = readKitKeys t
+                    , Deferred.deferredGraph = \keys ->
+                        trackedGraph $
+                            Self.uploadAndCallSelfAsSudoWith
+                                (sshClientOpts s)
+                                reportPrint
+                                reportPrint
+                                "tmp"
+                                (Self.Remote s.sshUser s.sshHost)
+                                self
+                                Ssh.preExistingRemoteMachine
+                                program
+                                CLI.Up
+                                (DirEdge (edgeSpecOf t keys))
+                    }
+
+{- | The edge's WireGuard public key, read once over ssh (@sudo wg show
+IFACE public-key@; ssh's stdin is a pipe, never ours) into
+@kits_dir\/edge.pub@. Skipped while that file holds a key: delete it after
+rebuilding an edge. Kept by @run down@.
+-}
+edgePublicKeyReadback :: Tunnel -> Op
+edgePublicKeyReadback t =
+    op "tunnel-edge-public-key" nodeps $ \actions ->
+        actions
+            { help = "tunnel " <> t.tunnelName <> "'s edge public key, read back into " <> Text.pack path
+            , notes = ["over ssh (BatchMode, no prompt): sudo wg show " <> iface <> " public-key", "skipped while the file holds a key: delete it after rebuilding the edge", keptNote]
+            , ref = mkRef "tunnel-edge-public-key" path
+            , check = maybe (Failure "absent or not a key") (const Success) <$> readKey path
+            , up = case t.tunnelEdge.edgeReach of
+                ReachGcp _ -> throwIO (userError "edge.gcp is not supported yet (F7)")
+                ReachSsh s -> do
+                    let args = ["-o", "BatchMode=yes"] <> Ssh.clientArgs (sshClientOpts s) <> [Text.unpack (s.sshUser <> "@" <> s.sshHost), "sudo", "wg", "show", Text.unpack iface, "public-key"]
+                    (code, out, err) <- readCreateProcessWithExitCode (proc "ssh" args) ""
+                    let k = Text.strip (Text.pack out)
+                    case code of
+                        ExitSuccess | isWireGuardKey k -> do
+                            createDirectoryIfMissing True (takeDirectory path)
+                            ByteString.writeFile path (Text.encodeUtf8 (k <> "\n"))
+                        ExitSuccess -> throwIO (userError "salmon-tunnel: the edge did not print a WireGuard public key")
+                        ExitFailure n -> throwIO (userError ("salmon-tunnel: reading the edge's public key failed (" <> show n <> "): " <> err))
+            }
+  where
+    path = edgePublicKeyPath t
+    iface = maybe ("wg-" <> t.tunnelName) id t.tunnelEdge.edgeWgIface
+
+-- | A kit's @join.json@, rendered at @up@ from the edge's public key. Kept by @run down@.
+joinFile :: Tunnel -> Peer -> Op
+joinFile t p =
+    op "tunnel-kit-join" nodeps $ \actions ->
+        actions
+            { help = "kit " <> p.peerName <> "'s join.json at " <> Text.pack paths.kit_join
+            , notes =
+                [ "endpoint " <> j0.join_endpoint <> ", address " <> j0.join_address <> ", subnet " <> j0.join_subnet <> ", keepalive " <> tshow j0.join_keepalive <> ", ports " <> Text.intercalate "," (tshow <$> j0.join_ports)
+                , "the edge's public key is read from " <> Text.pack (edgePublicKeyPath t) <> " at up"
+                , keptNote
+                ]
+            , ref = mkRef "tunnel-kit-join" paths.kit_join
+            , check = do
+                want <- rendered
+                present <- doesFileExist paths.kit_join
+                case want of
+                    Nothing -> pure (Failure "the edge's public key is not read back yet")
+                    Just w
+                        | present -> do
+                            have <- ByteString.readFile paths.kit_join
+                            pure (if have == Text.encodeUtf8 w then Success else Failure "differs")
+                        | otherwise -> pure (Failure "absent")
+            , up =
+                rendered >>= \case
+                    Nothing -> throwIO (userError ("salmon-tunnel: no edge public key in " <> edgePublicKeyPath t <> ": run the turnup's run up first"))
+                    Just w -> do
+                        createDirectoryIfMissing True paths.kit_dir
+                        ByteString.writeFile paths.kit_join (Text.encodeUtf8 w)
+            }
+  where
+    paths = kitPaths t p.peerName
+    j0 = joinDocOf t p ""
+    rendered = fmap (renderJoin . joinDocOf t p) <$> readKey (edgePublicKeyPath t)
+
+-- | A host peer's pull-mode document, rendered at @up@ from the edge's and kits' public keys. Kept by @run down@.
+hostDocumentFile :: Tunnel -> Text -> Op
+hostDocumentFile t name =
+    op "tunnel-host-document" nodeps $ \actions ->
+        actions
+            { help = "host " <> name <> "'s spoke document at " <> Text.pack path
+            , notes = ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote]
+            , ref = mkRef "tunnel-host-document" path
+            , check = do
+                want <- rendered
+                present <- doesFileExist path
+                case want of
+                    Left why -> pure (Failure why)
+                    Right w
+                        | present -> do
+                            have <- LByteString.readFile path
+                            pure (if have == w then Success else Failure "differs")
+                        | otherwise -> pure (Failure "absent")
+            , up =
+                rendered >>= \case
+                    Left why -> throwIO (userError ("salmon-tunnel: host " <> Text.unpack name <> ": " <> Text.unpack why))
+                    Right w -> do
+                        createDirectoryIfMissing True t.tunnelHostsDir
+                        LByteString.writeFile path w
+            }
+  where
+    path = hostDocumentPath t name
+    rendered = do
+        edgeKey <- readKey (edgePublicKeyPath t)
+        kitKeys <- readKitKeys t
+        pure $ case (edgeKey, kitKeys) of
+            (Nothing, _) -> Left "the edge's public key is not read back yet"
+            (_, Nothing) -> Left "a kit's public key is missing"
+            (Just ek, Just ks) -> either (Left . Text.intercalate "; ") (Right . renderHostDocument t) (hostSpecOf t ek ks name)
+
+{- | Waits, from the control machine, for @https:\/\/LABEL.DOMAIN\/@ to
+answer with a status below 500 (nginx answers 502 while the spoke is down).
+The certificate is verified as any client would.
+-}
+routeReadiness :: Tunnel -> Route -> Op
+routeReadiness t r =
+    Readiness.waitUntil
+        (Readiness.untilIO ("tunnel-route " <> url) ("GET " <> url <> " answers below 500") answers t.tunnelProbeSeconds)
+  where
+    url = "https://" <> r.routeLabel <> "." <> t.tunnelDomain <> "/"
+    answers = do
+        manager <- HTTPS.newTlsManager
+        req <- HTTP.parseRequest (Text.unpack url)
+        rsp <- HTTP.httpNoBody req{HTTP.redirectCount = 0} manager
+        pure (Status.statusCode (HTTP.responseStatus rsp) < 500)
