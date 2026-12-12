@@ -309,4 +309,5 @@ vmConfig host =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }

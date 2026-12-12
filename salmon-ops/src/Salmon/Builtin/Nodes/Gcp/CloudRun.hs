@@ -39,7 +39,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
-import Salmon.Builtin.Nodes.Gcp.Core (Project (..), Region (..), gcloudProc, withProject, withRegion)
+import Salmon.Builtin.Nodes.Gcp.Core (OwnerLabel (..), Project (..), Region (..), gcloudProc, renderOwnerLabel, withProject, withRegion)
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -139,35 +139,8 @@ data CloudRunOptions = CloudRunOptions
     }
     deriving (Eq, Show)
 
-{- | A label proving who made a service: @key=value@ among the service's own
-labels, written by the deploy that creates it (@--update-labels@, so the
-labels somebody else put there are left alone).
-
-A node declared with one treats the service's name as an address rather than
-as proof:
-
-* a service of that name __without__ the label is somebody else's. The
-  @check@ says so, @up@ refuses to deploy over it, and @down@ leaves it
-  where it is;
-* a service __with__ it is deployed to and deleted as usual;
-* when the listing that answers the question fails, @up@ and @down@ both
-  throw rather than guess.
-
-The key and the value are label text, so GCP's rules apply to both
-(lowercase letters, digits, @-@ and @_@, at most 63 characters, the key
-starting with a letter); the caller validates, this module does not. The
-label ends up in argv, in the node's notes and in the service's metadata: it
-is a name, never a credential.
--}
-data OwnerLabel = OwnerLabel
-    { ownerKey :: Text
-    , ownerValue :: Text
-    }
-    deriving (Eq, Show)
-
--- | @key=value@, as @--update-labels@ takes it.
-renderOwnerLabel :: OwnerLabel -> Text
-renderOwnerLabel o = o.ownerKey <> "=" <> o.ownerValue
+-- 'OwnerLabel' and 'renderOwnerLabel' live in "Salmon.Builtin.Nodes.Gcp.Core"
+-- (an instance carries one too) and are re-exported here.
 
 -- | Whose a service of the declared name is, as far as its labels say.
 data Ownership

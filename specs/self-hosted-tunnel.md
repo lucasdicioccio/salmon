@@ -342,7 +342,8 @@ function collects every refusal before anything runs. Sketch:
 `edge.gcp` replaces `edge.ssh` with `project`, `zone`, `machine_type`, `image` or
 `image_family`, `address_name`, `network`. F7's first slice (2026-12-12) adds `image_project`, `subnet`, `user`,
 `keys_dir`, `disk_gb` and a required `ssh_source_ranges` (the hand-off's tcp/22), refuses `public_address` beside
-`gcp`, writes the reserved address into `kits_dir/edge.address`, and deletes nothing on `run down`; Layer 0 only
+`gcp`, writes the reserved address into `kits_dir/edge.address`; its second slice marks the instance and rules and deletes
+them on `run down` under those marks (5.2); Layer 0 only
 (module notes, "`SreBox.TunnelTurnup`", F7). Refusals include: a peer address outside the subnet
 or equal to another's (`WireGuardMesh.validate` already does the address ones), a route name that
 is not a single DNS label, two routes with one name, a route on a peer with no address, a `kit`
@@ -370,7 +371,10 @@ again and runs the edge directive's `run down` there; the edge keeps the WireGua
 ACME account with their directories (`TunnelEdge.keptOnDown`, escalation `5fed85bb`, option b),
 and removes the serve unit's copy of the binary so its directory can go. The certificate, its key
 and microdns's own secret and certificate are renamed aside by their retained directories, not
-kept in place. With `edge.gcp`, `run down` still reaches neither the edge nor GCP. Layer 0 only.
+kept in place. With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
+firewall rules, each only if it carries the tunnel's ownership mark (the label `salmon-tunnel=NAME` on the
+instance, the description `salmon:tunnel:NAME` on a rule; one without it is left), and keeps the address, the CA
+and its metadata; the edge itself is not called. Layer 0 only.
 
 ### 5.3 Issuing, rotating and revoking a kit key
 
@@ -607,8 +611,8 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F3 | `WG` prune node: remove undeclared peers from a dedicated interface, with the identity guard; Layer 0 on `wg show dump` fixtures | S | – |
 | F4 | nginx TLS rendering: wildcard cert, one route-table file, default 404 server, websocket headers, 80→443, reload on cert change (keyed watch); existing rendering pinned unchanged | M | – |
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes done in F6's second slice | L | F2, F3, F4 |
-| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"); second slice: `run down` over ssh with the edge's kept nodes (Layer 0 only); microdns's upload, host delivery over ssh, signed host documents and the GCP edge's `run down` still owed | M–L | F5 |
-| F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7): a GCP teardown (ownership markers first) and a live run still owed | M | F6 |
+| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"); second slice: `run down` over ssh with the edge's kept nodes (Layer 0 only); microdns's upload, host delivery over ssh and signed host documents still owed (the GCP edge's `run down` is F7's second slice) | M–L | F5 |
+| F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7); second slice: ownership marks and the guarded teardown on `run down` (Layer 0 only); a live run still owed | M | F6 |
 | F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |

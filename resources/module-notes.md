@@ -724,7 +724,7 @@ written, and the kit started from them reached the edge. The turnup's own graph 
 `kit-rotate` still have not run.
 
 **Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
-host delivery over ssh; the GCP edge's `run down`; signing the host documents; a real `run up` and `run down`.
+host delivery over ssh; signing the host documents; a real `run up` and `run down`.
 
 **`run down` over ssh (F6's second slice, 2026-12-12).** The ssh edge call's `down` (`edgeTeardown`, replacing the
 `Deferred` node's own) reads the kits' public keys, then walks `sshEdgeCall ... CLI.Down` **up**: the upload, then
@@ -734,7 +734,8 @@ removes peers by public key, so a missing or unreadable `kits_dir/PEER/public.ke
 any ssh (where `Deferred` would have done nothing silently); a turnup that never came up therefore fails its `run
 down` there. The node's notes swap "`run down` does not reach the edge" for `edgeDownNote`. What the edge keeps is
 "`SreBox.TunnelEdge`" (`keptOnDown`). `edge.gcp` is unchanged: `gcpEdgeCall` strips every `down` of its sub-graph,
-the hand-off included, so `run down` reaches neither GCP nor the edge.
+the hand-off included, so `run down` reaches neither GCP nor the edge (until F7's second slice, below: the instance and
+rules are now deleted under their ownership marks; the edge is still not called).
 **Run:** Layer 0, `Test.TunnelTurnupSpec` ("run down", 3 cases): the call's notes; the teardown's walk folded, one ssh
 call with notes `sudo tmp/salmon-tunnel run down` (and `run up` for the up walk); the refusal naming the missing
 key's path, on a temporary directory, reaching nothing. By hand: `salmon-tunnel config --file F | salmon-tunnel run
@@ -776,12 +777,8 @@ to `kits_dir`/`hosts_dir`, `disk_gb < 10`.
   `salmon-tunnel-NAME-ssh` allows `tcp:22` from `ssh_source_ranges`; both target only the tag the edge's instance
   carries. microdns's web port is not opened. tcp/53 is in because spec 4.1 lists it, though microdns answers UDP
   only (4.3.1). The rules go through `Compute.firewallRule`, so a drifted rule is put back by `run up`.
-- **`run down` deletes nothing.** Compute has no ownership marker on an instance or firewall rule (GCP firewall rules
-  have no labels at all), so nothing proves a resource of that name is this tunnel's; and the address must outlive
-  the VM. `gcpEdgeCall` maps `down = pure ()` over the **whole** sub-graph (an `fmap`, deliberately: the CA's key, its
-  project metadata, the instance, the rules and the address), and the root's notes say so. A teardown is owed,
-  markers first. Each of these nodes is declared only inside that sub-graph, so the stripped `down` cannot be lost to
-  another declaration of the same `Ref` in the fold.
+- **`run down` (first slice) deleted nothing**; the second slice below replaces that. The address must outlive the
+  VM, and is still kept.
 - **New options render nothing by default**: with `edge.ssh` the directive, every node and every note are what they
   were (the only code shared with the ssh path that changed is `joinFile`/`hostDocumentFile` going through
   `resolvedTunnel`, which is `Right t` for ssh, and `edgeCall` taking the key pairs it used to have injected).
@@ -799,6 +796,43 @@ script never ran, no ssh, no hand-off, no read-back. Whether the CA-signed login
 `sudo` on a Debian image is as unverified as for `GcpToy`'s tier 2.
 **Left:** a GCP teardown (ownership markers on Compute instances, a description marker on rules, then `down`); a live
 run (spec section 10); uploading microdns's binary is still the ssh path's gap too.
+
+**The GCP edge (F7), second slice: ownership marks and a guarded teardown (projectz `63902201`). Layer 0 only: no
+gcloud ran, no GCP API was called.**
+- **Marks, in `Gcp.Compute`, opt-in.** `Instance.instanceOwner :: Maybe OwnerLabel` (`OwnerLabel` moved from
+  `Gcp.CloudRun` to `Gcp.Core`, re-exported by `CloudRun`, nothing else changed there): `Nothing` renders nothing and
+  asks nothing. With a label, `create` passes `--labels k=v`; an existing instance is read with
+  `describe --format=json(labels)` (`InstancesDescribeLabels`, `interpretInstanceOwnership`), one without the label
+  is a `check` `Failure` and an `up` refusal before any start, stop or resize, and `down` deletes only one carrying
+  it. `FirewallRule.firewallOwner :: Maybe Text` is a **description** marker (GCP firewall rules have no labels):
+  `create` passes `--description M`; `LiveFirewall` now reads `description` (missing, null and `""` are none); a rule
+  whose description is not exactly `M` is `FirewallRefused` (so a `Failure` and an `up` that throws, nothing
+  updated: `update` never touches the description); `down` deletes only a marked rule
+  (`interpretFirewallOwnership`). The guard is `Compute.ownedDown`: ours is deleted, absent is nothing, **a foreign
+  one is left and the `down` succeeds** (as `CloudRun.croOwner` does), a describe that could not tell throws. Both
+  nodes' notes say so when a mark is declared. `instanceRef`/`firewallRuleRef` are the nodes' refs, unchanged.
+  Marking an existing unmarked resource is not done (unlike `LoadBalancing`'s leftovers node): a resource made
+  without the mark is never adopted, it takes a hand `gcloud ... update`.
+- **The tunnel.** The edge's instance carries `salmon-tunnel=NAME` (`gcpOwnerLabel`), both rules the description
+  `salmon:tunnel:NAME` (`gcpOwnerMarker`, the shape of `salmon:lb:NAME`). `gcpEdgeCall` still strips every `down` of
+  its sub-graph **except** the three refs of `gcpOwnedRefs`, which keep their guarded `down`: `run down` deletes the
+  instance, then the rules (they are its prerequisites), each only if marked. Kept: the static address (spec 5.2 and 8: the
+  glue record points at it), the CA's key, its project metadata (project-wide), the client key, the start-up script,
+  the kits' keys and every local file. The edge directive's own `run down` is not called: the VM goes with its state.
+  A new refusal: `salmon-tunnel-NAME-public` must be a GCP name (so NAME is a label value).
+- **Renders differently** (only `edge.gcp`, never run against GCP): the instance's create argv gains
+  `--labels salmon-tunnel=NAME` and its notes one line; each rule's create argv gains `--description
+  salmon:tunnel:NAME` and its notes one line; the provision root's notes changed. `edge.ssh` and every other caller of
+  `Compute` (`GcpToy`, the specs) pass `Nothing` and render as before (`Test/GcpSpec.hs` "the node renders what it
+  rendered before" and the argv pins did not move).
+**Run:** Layer 0. `Test/GcpSpec.hs` "Compute.instanceOwner" (2 cases: argv with and without, the labels describe,
+notes and ref; ownership from JSON written in the API's shape) and one firewall drift case (create/update argv,
+refusal, ownership, notes, ref); `Test/GcpQuietSpec.hs` covers the new command's `--quiet`; `Test.TunnelTurnupSpec`
+(argv pins updated, the owned refs and their notes in the folded graph, the marks and the name refusal, the guard
+over recorded-shape describe output with a counter for the delete). **Not run:** any gcloud call; whether
+`--format=json(labels)` prints `{}` for an unlabelled instance (assumed; `{}` and a missing key both read as
+foreign); a real `run down` of the edge. **Left:** a live run (spec section 10); the microdns upload (not natural
+here: it is the ssh path's gap too, a separate upload node); adopting resources made before the marks.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

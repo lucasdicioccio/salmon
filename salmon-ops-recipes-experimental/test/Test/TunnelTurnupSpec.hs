@@ -9,6 +9,8 @@ Nothing here runs @wg@, ssh, or reaches an edge.
 module Test.TunnelTurnupSpec (tests) where
 
 import Control.Exception (try)
+import Data.IORef (modifyIORef, newIORef, readIORef)
+import System.Exit (ExitCode (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
@@ -516,7 +518,8 @@ gcpTests =
         assertEqual
             "the public rule's create argv, --quiet included"
             [ "compute", "firewall-rules", "create", "salmon-tunnel-tun-public", "--network", "default"
-            , "--allow", "udp:51820,udp:53,tcp:53,tcp:80,tcp:443", "--source-ranges", "0.0.0.0/0", "--project", "tun-proj", "--target-tags", "salmon-tunnel-tun", "--quiet" ]
+            , "--allow", "udp:51820,udp:53,tcp:53,tcp:80,tcp:443", "--source-ranges", "0.0.0.0/0", "--project", "tun-proj", "--target-tags", "salmon-tunnel-tun"
+            , "--description", "salmon:tunnel:tun", "--quiet" ]
             (argv (Compute.FirewallCreate (head rules)))
     , testCase "a declared wg_port is the one opened" $ do
         let t = gcpExample{tunnelEdge = gcpExample.tunnelEdge{edgeWgPort = 41641}}
@@ -538,6 +541,7 @@ gcpTests =
             , ("--zone", "europe-west1-b")
             , ("--metadata-from-file", "startup-script=/w/gcp/startup-script.sh")
             , ("--metadata", "enable-oslogin=FALSE")
+            , ("--labels", "salmon-tunnel=tun")
             ]
         assertBool "no --scopes, --service-account or run limit" (not (any (`elem` create) ["--scopes", "--service-account", "--max-run-duration"]))
     , testCase "the gcp turnup: key pairs and gcp nodes before the instance, the instance before the edge address, then read-back and join" $ do
@@ -568,7 +572,55 @@ gcpTests =
         assertBool "the edge call over ssh is not declared" (mkRef "deferred" ("salmon-tunnel edge tun" :: Text) `Map.notMember` nodes)
         case Map.lookup provision nodes of
             Nothing -> assertFailure "no provision node"
-            Just a -> assertBool (show a.extension.notes) (any ("kept by `run down`" `Text.isInfixOf`) a.extension.notes)
+            Just a -> do
+                assertBool (show a.extension.notes) (any ("kept by `run down`" `Text.isInfixOf`) a.extension.notes)
+                assertBool (show a.extension.notes) (any ("deletes the instance if it carries the label salmon-tunnel=tun" `Text.isInfixOf`) a.extension.notes)
+        -- the three nodes whose down is kept are the ones guarded by a mark, and they say so
+        assertEqual "owned refs" (Set.fromList (instanceRef : rules)) (Set.fromList (gcpOwnedRefs t (gcpOf t)))
+        mapM_
+            ( \r -> case Map.lookup r nodes of
+                Nothing -> assertFailure ("no node " <> show r)
+                Just a -> assertBool (show a.extension.notes) (any ("owned through the " `Text.isPrefixOf`) a.extension.notes)
+            )
+            (instanceRef : rules)
+        assertBool "the address is not one of them" (addressRef `notElem` gcpOwnedRefs t (gcpOf t))
+    , testCase "the ownership marks: the instance's label and the rules' description, and the turnup refuses a name GCP would" $ do
+        let t = gcpAnchoredAt "/w"
+            g = gcpOf t
+        assertEqual "label" (Core.OwnerLabel "salmon-tunnel" "tun") (gcpOwnerLabel t)
+        assertEqual "marker" "salmon:tunnel:tun" (gcpOwnerMarker t)
+        assertEqual "instance owner" (Just (gcpOwnerLabel t)) (gcpInstanceOf t g).instanceOwner
+        mapM_ (\r -> assertEqual "rule owner" (Just "salmon:tunnel:tun") r.firewallOwner) (gcpFirewallsOf t g)
+        refusedWith "is not a GCP name" gcpExample{tunnelName = "Tun"}
+        refusedWith "is not a GCP name" gcpExample{tunnelName = Text.replicate 50 "a"}
+    , testCase "run down of the edge: guarded deletes, from recorded describe output (no gcloud runs)" $ do
+        let t = gcpAnchoredAt "/w"
+            owner = gcpOwnerLabel t
+            marker = gcpOwnerMarker t
+            notFound = "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/tun-proj/zones/europe-west1-b/instances/salmon-tunnel-tun' was not found\n"
+            ours = "{\n  \"labels\": {\n    \"salmon-tunnel\": \"tun\"\n  }\n}\n"
+            other = "{\n  \"labels\": {\n    \"salmon-tunnel\": \"other\"\n  }\n}\n"
+            rule d = Text.encodeUtf8 ("{\"name\": \"salmon-tunnel-tun-ssh\", \"network\": \"https://www.googleapis.com/compute/v1/projects/tun-proj/global/networks/default\", \"direction\": \"INGRESS\", \"allowed\": [{\"IPProtocol\": \"tcp\", \"ports\": [\"22\"]}], \"sourceRanges\": [\"198.51.100.4/32\"], \"targetTags\": [\"salmon-tunnel-tun\"]" <> d <> "}")
+        assertEqual "labelled instance" Compute.OwnedOurs (Compute.interpretInstanceOwnership owner ExitSuccess ours "")
+        assertEqual "another tunnel's" Compute.OwnedForeign (Compute.interpretInstanceOwnership owner ExitSuccess other "")
+        assertEqual "no labels at all" Compute.OwnedForeign (Compute.interpretInstanceOwnership owner ExitSuccess "{}\n" "")
+        assertEqual "not found" Compute.OwnedAbsent (Compute.interpretInstanceOwnership owner (ExitFailure 1) "" notFound)
+        assertBool "a describe that could not tell" (case Compute.interpretInstanceOwnership owner (ExitFailure 1) "" "ERROR: permission denied\n" of Compute.OwnedUndetermined _ -> True; _ -> False)
+        assertEqual "marked rule" Compute.OwnedOurs (Compute.interpretFirewallOwnership marker ExitSuccess (rule ", \"description\": \"salmon:tunnel:tun\"") "")
+        assertEqual "hand-made rule" Compute.OwnedForeign (Compute.interpretFirewallOwnership marker ExitSuccess (rule "") "")
+        assertEqual "someone's description" Compute.OwnedForeign (Compute.interpretFirewallOwnership marker ExitSuccess (rule ", \"description\": \"ssh for the edge\"") "")
+        -- the guard itself, with the delete standing in as a counter
+        deletes <- newIORef (0 :: Int)
+        let del = modifyIORef deletes (+ 1)
+        Compute.ownedDown "instance salmon-tunnel-tun" (pure Compute.OwnedOurs) del
+        Compute.ownedDown "instance salmon-tunnel-tun" (pure Compute.OwnedForeign) del
+        Compute.ownedDown "instance salmon-tunnel-tun" (pure Compute.OwnedAbsent) del
+        r <- try (Compute.ownedDown "instance salmon-tunnel-tun" (pure (Compute.OwnedUndetermined "permission denied")) del)
+        n <- readIORef deletes
+        assertEqual "only ours is deleted" 1 n
+        case r of
+            Left e -> assertBool (show e) ("not deleting" `Text.isInfixOf` Text.pack (show (e :: IOError)))
+            Right () -> assertFailure "an undetermined owner did not fail the down"
     , testCase "the ssh turnup declares no gcp node" $ do
         let refs = Map.elems (Dag.dagNodes (foldOp (turnupOp (Self.SelfPath "/x") (anchoredAt "/w"))))
         assertBool "" (not (any (\a -> any (`Text.isInfixOf` a.extension.help) ["GCE", "external IP", "allows "]) refs))

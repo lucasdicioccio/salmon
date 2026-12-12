@@ -42,6 +42,10 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     scopesReason,
     interpretInstanceScopes,
     gceInstance,
+    instanceRef,
+    interpretInstanceOwnership,
+    Owned (..),
+    ownedDown,
     Address (..),
     AddressKind (..),
     address,
@@ -51,6 +55,8 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     addressPresence,
     FirewallRule (..),
     firewallRule,
+    firewallRuleRef,
+    interpretFirewallOwnership,
     interpretFirewallDescribe,
     FirewallPermit,
     parseFirewallAllow,
@@ -88,6 +94,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.ByteString (ByteString)
 import Data.Map (Map)
@@ -111,7 +118,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
-import Salmon.Builtin.Nodes.Gcp.Core (Project (..), Region (..), Zone (..), gcloudProc, withProject, withZone)
+import Salmon.Builtin.Nodes.Gcp.Core (OwnerLabel (..), Project (..), Region (..), Zone (..), gcloudProc, renderOwnerLabel, withProject, withZone)
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -759,6 +766,13 @@ data Instance = Instance
     -- ^ how long the instance may run before GCP stops it; once that
     -- deadline has passed a stopped instance is the declared state and is
     -- not started ('NoRunLimit' renders nothing and asks nothing)
+    , instanceOwner :: Maybe OwnerLabel
+    -- ^ a label proving this declaration made the instance. 'Nothing'
+    -- renders nothing and asks nothing: the name is the whole identity and
+    -- @down@ deletes whatever instance has it. With a label, @create@ passes
+    -- @--labels key=value@, an instance of the name without it is a
+    -- 'Failure' and an @up@ refusal, and @down@ deletes only one that
+    -- carries it ('OwnerLabel', 'interpretInstanceOwnership', 'ownedDown').
     }
     deriving (Eq, Show)
 
@@ -802,13 +816,16 @@ gceInstance r gcloudTrack inst =
                                     op "gcp-instance" nodeps $ \actions ->
                                         actions
                                             { help = Text.unwords [verb, "GCE instance", inst.instanceName]
-                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes
-                                            , ref = mkRef "gcp-instance" (inst.instanceProject.projectId, inst.instanceZone.zoneName, inst.instanceName)
+                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes <> ownerNotes
+                                            , ref = instanceRef inst
                                             , up = bringUp create start resume stop setType setScopes setScheduling
                                             , -- presence, not state: a stopped instance is still there to delete
                                               -- and only GCP saying not found skips the delete: a describe that
-                                              -- could not tell fails the down (see 'Core.Presence')
-                                              down = Core.downUnlessAbsent askInstance (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
+                                              -- could not tell fails the down (see 'Core.Presence'). With an
+                                              -- owner label, only an instance carrying it is deleted.
+                                              down = case inst.instanceOwner of
+                                                Nothing -> Core.downUnlessAbsent askInstance (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
+                                                Just owner -> ownedDown ("instance " <> inst.instanceName) (readOwnership owner) (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
                                             , check = checkInstance
                                             }
   where
@@ -840,6 +857,35 @@ gceInstance r gcloudTrack inst =
         NoRunLimit -> []
         limit -> ["run limit: " <> renderRunLimit limit]
 
+    -- nothing at all when no owner is declared
+    ownerNotes =
+        [ "owned through the label " <> renderOwnerLabel owner <> ": an instance of this name without it is neither managed nor deleted"
+        | Just owner <- [inst.instanceOwner]
+        ]
+
+    readOwnership :: OwnerLabel -> IO Owned
+    readOwnership owner = do
+        (code, out, err) <-
+            readCreateProcessWithExitCode
+                (prepare computeCommand (InstancesDescribeLabels inst))
+                ""
+        pure (interpretInstanceOwnership owner code out err)
+
+    -- asked of an instance that is there, only when an owner is declared
+    ownershipVerdict :: IO CheckResult
+    ownershipVerdict = case inst.instanceOwner of
+        Nothing -> pure Success
+        Just owner -> do
+            owned <- readOwnership owner
+            pure $ case owned of
+                OwnedOurs -> Success
+                OwnedAbsent -> Success
+                OwnedForeign -> Failure (ownerReason owner)
+                OwnedUndetermined _ -> Unknown
+
+    ownerReason owner =
+        "instance " <> inst.instanceName <> " exists without the label " <> renderOwnerLabel owner <> ": not made by this declaration"
+
     declarationProblems :: [Text]
     declarationProblems =
         ["scopes cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [scopeProblems inst.instanceScopes]]
@@ -868,9 +914,11 @@ gceInstance r gcloudTrack inst =
             case code of
                 ExitFailure _ -> pure (interpretInstanceStatus inst.instancePower code status)
                 ExitSuccess -> do
-                    scopes <- case inst.instanceScopes of
-                        DeclaredScopes _ -> describeScopes
-                        DefaultScopes -> pure Success
+                    owned <- ownershipVerdict
+                    scopes <- case (owned, inst.instanceScopes) of
+                        (Success, DeclaredScopes _) -> describeScopes
+                        (Success, DefaultScopes) -> pure Success
+                        (other, _) -> pure other
                     case scopes of
                         Success -> do
                             (typeCode, typeOut) <- describeMachineType
@@ -934,6 +982,17 @@ gceInstance r gcloudTrack inst =
             problems -> refuse (Text.intercalate "; " problems)
         (code, status) <- describeStatus
         let plan = planInstanceUp inst.instancePower code status
+        -- with an owner declared, an instance that is there and does not
+        -- carry the label is left exactly as it is
+        case (plan, inst.instanceOwner) of
+            (CreateInstance, _) -> pure ()
+            (_, Nothing) -> pure ()
+            (_, Just owner) -> do
+                owned <- readOwnership owner
+                case owned of
+                    OwnedForeign -> refuse (ownerReason owner <> "; refusing to manage it")
+                    OwnedUndetermined why -> refuse ("could not establish whose it is (" <> why <> "); nothing was changed")
+                    _ -> pure ()
         -- without the permission, an instance that exists with other scopes
         -- is left exactly as it is: no start, no stop, and certainly no
         -- re-creation. With it, the verdict goes to the plan below.
@@ -967,6 +1026,60 @@ gceInstance r gcloudTrack inst =
             SetMachineTypeStep -> setType (rFor (InstancesSetMachineType inst))
             SetScopesStep -> setScopes (rFor (InstancesSetScopes inst))
             SetSchedulingStep -> setScheduling (rFor (InstancesSetScheduling inst))
+
+-- | The 'Ref' of 'gceInstance''s node: project, zone and name.
+instanceRef :: Instance -> Ref
+instanceRef inst = mkRef "gcp-instance" (inst.instanceProject.projectId, inst.instanceZone.zoneName, inst.instanceName)
+
+{- | Whose a resource of the declared name is, as far as its ownership mark
+(an instance's 'OwnerLabel', a firewall rule's description) says.
+-}
+data Owned
+    = -- | GCP says there is none
+      OwnedAbsent
+    | -- | there, carrying the mark
+      OwnedOurs
+    | -- | there, without the mark: somebody else's
+      OwnedForeign
+    | -- | the read failed or could not be understood
+      OwnedUndetermined Text
+    deriving (Eq, Show)
+
+{- | A @down@ guarded by an ownership mark: deletes only 'OwnedOurs'. An
+absent resource is nothing to do; a foreign one is not this node's to
+remove and is left where it is (as "Salmon.Builtin.Nodes.Gcp.CloudRun"
+does); a read that could not tell throws rather than guess.
+-}
+ownedDown :: Text -> IO Owned -> IO () -> IO ()
+ownedDown what ask act = do
+    owned <- ask
+    case owned of
+        OwnedOurs -> act
+        OwnedAbsent -> pure ()
+        OwnedForeign -> pure ()
+        OwnedUndetermined why ->
+            throwIO (userError (Text.unpack ("could not establish whose " <> what <> " is (" <> why <> "); not deleting")))
+
+{- | Whose an instance is, from @gcloud compute instances describe
+--format=json(labels)@ (exit code, standard output, standard error): only GCP
+saying not found is absent ('Core.describePresence'); an instance whose
+@labels@ hold the key with exactly the value is ours, one without it (or
+with no labels at all) is foreign.
+-}
+interpretInstanceOwnership :: OwnerLabel -> ExitCode -> ByteString -> ByteString -> Owned
+interpretInstanceOwnership owner code out err =
+    case Core.describePresence code err of
+        Core.Absent -> OwnedAbsent
+        Core.Undetermined why -> OwnedUndetermined why
+        Core.Present -> case Aeson.decodeStrict out of
+            Just (Aeson.Object top) -> case KeyMap.lookup "labels" top of
+                Nothing -> OwnedForeign
+                Just Aeson.Null -> OwnedForeign
+                Just (Aeson.Object labels)
+                    | KeyMap.lookup (Key.fromText owner.ownerKey) labels == Just (Aeson.String owner.ownerValue) -> OwnedOurs
+                    | otherwise -> OwnedForeign
+                Just _ -> OwnedUndetermined "could not read labels"
+            _ -> OwnedUndetermined "the describe did not print a JSON object"
 
 -- | The verdict drawn from @gcloud compute instances describe
 -- --format=value(status)@ against the declared power state, split out for
@@ -1387,6 +1500,14 @@ data FirewallRule = FirewallRule
     -- ^ gcloud's own @--allow@ syntax, e.g. @tcp:22@
     , firewallSourceRanges :: [Text]
     , firewallTargetTags :: [Text]
+    , firewallOwner :: Maybe Text
+    -- ^ a description marker proving this declaration made the rule (GCP
+    -- firewall rules have no labels). 'Nothing' renders nothing and asks
+    -- nothing. With a marker, @create@ passes @--description MARKER@, a rule
+    -- of the name whose description is not exactly the marker is refused
+    -- ('compareFirewall': a 'Failure', an @up@ that throws), and @down@
+    -- deletes only a rule carrying it ('interpretFirewallOwnership',
+    -- 'ownedDown'). A name, never a credential.
     }
     deriving (Eq, Show)
 
@@ -1402,7 +1523,8 @@ data FirewallRule = FirewallRule
   and, when its ports, ranges or tags differ, runs @firewall-rules update@
   with the declared ones ('planFirewallUp'). Another network, an egress rule
   or a deny rule throws, naming both; nothing is deleted to recreate it.
-* 'down': deletes the rule if it is there ('Core.downUnlessAbsent').
+* 'down': deletes the rule if it is there ('Core.downUnlessAbsent'); with
+  a 'firewallOwner' marker, only if it carries it ('ownedDown').
 -}
 firewallRule :: Reporter Report -> Track' (Binary "gcloud") -> FirewallRule -> Op
 firewallRule r gcloudTrack fw =
@@ -1412,14 +1534,25 @@ firewallRule r gcloudTrack fw =
                 op "gcp-firewall-rule" nodeps $ \actions ->
                     actions
                         { help = Text.unwords ["allows", fw.firewallAllow, "to", Text.intercalate "," fw.firewallTargetTags]
-                        , ref = mkRef "gcp-firewall-rule" (fw.firewallProject.projectId, fw.firewallName)
+                        , notes =
+                            actions.notes
+                                <> [ "owned through the description " <> marker <> ": a rule of this name without it is neither updated nor deleted"
+                                   | Just marker <- [fw.firewallOwner]
+                                   ]
+                        , ref = firewallRuleRef fw
                         , up = do
                             Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askFirewall (create (rFor'' (FirewallCreate fw)))
                             step <- readPlan Core.afterEnableRetries
                             case step of
                                 FirewallInPlace -> pure ()
                                 FirewallUpdateStep -> update (rFor'' (FirewallUpdate fw))
-                        , down = Core.downUnlessAbsent askFirewall (delete (rFor'' (FirewallDelete fw)))
+                        , down = case fw.firewallOwner of
+                            Nothing -> Core.downUnlessAbsent askFirewall (delete (rFor'' (FirewallDelete fw)))
+                            Just marker ->
+                                ownedDown
+                                    ("firewall rule " <> fw.firewallName)
+                                    ((\(code, out, err) -> interpretFirewallOwnership marker code out err) <$> describeFirewall)
+                                    (delete (rFor'' (FirewallDelete fw)))
                         , check = (\(code, out, err) -> interpretFirewallRule fw code out err) <$> describeFirewall
                         }
   where
@@ -1440,6 +1573,26 @@ firewallRule r gcloudTrack fw =
             Core.Undetermined _
                 | n > 1 -> threadDelay Core.afterEnableDelay >> readPlan (n - 1)
             _ -> either (throwIO . userError . Text.unpack) pure (planFirewallUp fw code out err)
+
+-- | The 'Ref' of 'firewallRule''s node: project and name.
+firewallRuleRef :: FirewallRule -> Ref
+firewallRuleRef fw = mkRef "gcp-firewall-rule" (fw.firewallProject.projectId, fw.firewallName)
+
+{- | Whose a firewall rule is, from @gcloud compute firewall-rules describe
+--format=json@: only GCP saying not found is absent; a rule whose
+@description@ is exactly the marker is ours, any other (none included) is
+foreign; output that cannot be read is undetermined.
+-}
+interpretFirewallOwnership :: Text -> ExitCode -> ByteString -> ByteString -> Owned
+interpretFirewallOwnership marker code out err =
+    case Core.describePresence code err of
+        Core.Absent -> OwnedAbsent
+        Core.Undetermined why -> OwnedUndetermined why
+        Core.Present -> case parseLiveFirewall out of
+            Left why -> OwnedUndetermined why
+            Right live
+                | live.liveFirewallDescription == Just marker -> OwnedOurs
+                | otherwise -> OwnedForeign
 
 {- | The verdict drawn from @gcloud compute firewall-rules describe@'s exit
 code and standard error alone: 'Failure' only when GCP says the rule was not
@@ -1496,6 +1649,8 @@ data LiveFirewall = LiveFirewall
     -- ^ whether the rule has a non-empty @denied@: a deny rule
     , liveFirewallSourceRanges :: Set Text
     , liveFirewallTargetTags :: Set Text
+    , liveFirewallDescription :: Maybe Text
+    -- ^ @description@; 'Nothing' when missing, null or empty
     }
     deriving (Eq, Show)
 
@@ -1521,6 +1676,12 @@ parseLiveFirewall out =
             denied <- permits "denied" (KeyMap.lookup "denied" top)
             ranges <- texts "sourceRanges" (KeyMap.lookup "sourceRanges" top)
             tags <- texts "targetTags" (KeyMap.lookup "targetTags" top)
+            description <- case KeyMap.lookup "description" top of
+                Nothing -> Right Nothing
+                Just Aeson.Null -> Right Nothing
+                Just (Aeson.String t) | Text.null t -> Right Nothing
+                Just (Aeson.String t) -> Right (Just t)
+                Just v -> unreadable "description" v
             Right
                 LiveFirewall
                     { liveFirewallNetwork = network
@@ -1529,6 +1690,7 @@ parseLiveFirewall out =
                     , liveFirewallDenies = not (Set.null denied)
                     , liveFirewallSourceRanges = Set.fromList ranges
                     , liveFirewallTargetTags = Set.fromList tags
+                    , liveFirewallDescription = description
                     }
         _ -> Left "the describe did not print a JSON object"
   where
@@ -1601,6 +1763,10 @@ compareFirewall fw live
                ]
             <> [ Text.unwords ["firewall rule", name, "is a deny rule where an allow rule is declared"]
                | live.liveFirewallDenies
+               ]
+            <> [ Text.unwords ["firewall rule", name, "does not carry the description", marker <> ":", "not made by this declaration"]
+               | Just marker <- [fw.firewallOwner]
+               , live.liveFirewallDescription /= Just marker
                ]
     declaredAllow = parseFirewallAllow fw.firewallAllow
     declaredRanges = Set.fromList fw.firewallSourceRanges
@@ -1880,6 +2046,7 @@ data ComputeCommand
     | InstancesResume Instance
     | InstancesStop Instance
     | InstancesDelete Instance
+    | InstancesDescribeLabels Instance
     | AddressesCreate Address
     | AddressesDescribe Address
     | AddressesDelete Address
@@ -1940,6 +2107,18 @@ computeCommand = Command $ \cmd -> case cmd of
                         DeclaredScopes scopes -> ["--scopes", Text.unpack (Text.intercalate "," scopes)]
                    )
                 <> runLimitArgs inst.instanceRunLimit
+                <> maybe [] (\owner -> ["--labels", Text.unpack (renderOwnerLabel owner)]) inst.instanceOwner
+    InstancesDescribeLabels inst ->
+        gcloudProc $
+            withProject inst.instanceProject
+                ( withZone inst.instanceZone
+                    [ "compute"
+                    , "instances"
+                    , "describe"
+                    , Text.unpack inst.instanceName
+                    , "--format=json(labels)"
+                    ]
+                )
     InstancesDescribe inst ->
         gcloudProc $
             withProject inst.instanceProject
@@ -2140,7 +2319,8 @@ computeCommand = Command $ \cmd -> case cmd of
                 , "--source-ranges"
                 , Text.unpack (Text.intercalate "," fw.firewallSourceRanges)
                 ]
-                <> if null fw.firewallTargetTags then [] else ["--target-tags", Text.unpack (Text.intercalate "," fw.firewallTargetTags)]
+                <> (if null fw.firewallTargetTags then [] else ["--target-tags", Text.unpack (Text.intercalate "," fw.firewallTargetTags)])
+                <> maybe [] (\marker -> ["--description", Text.unpack marker]) fw.firewallOwner
     FirewallDescribe fw ->
         gcloudProc $
             withProject fw.firewallProject

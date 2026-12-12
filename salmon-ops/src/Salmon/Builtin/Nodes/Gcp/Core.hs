@@ -6,6 +6,10 @@ module Salmon.Builtin.Nodes.Gcp.Core (
     Zone (..),
     Region (..),
 
+    -- * Ownership
+    OwnerLabel (..),
+    renderOwnerLabel,
+
     -- * gcloud binary
     gcloud,
 
@@ -75,6 +79,38 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 -------------------------------------------------------------------------------
+
+{- | A label proving who made a resource: @key=value@ among the resource's own
+labels, written by the call that creates it. A Cloud Run service is given
+it by its deploy (@--update-labels@, so the labels somebody else put there
+are left alone), a Compute instance by its create (@--labels@,
+"Salmon.Builtin.Nodes.Gcp.Compute".@instanceOwner@).
+
+A node declared with one treats the resource's name as an address rather than
+as proof:
+
+* a resource of that name __without__ the label is somebody else's. The
+  @check@ says so, @up@ refuses to act on it, and @down@ leaves it
+  where it is;
+* a resource __with__ it is managed and deleted as usual;
+* when the read that answers the question fails, @up@ and @down@ both
+  throw rather than guess.
+
+The key and the value are label text, so GCP's rules apply to both
+(lowercase letters, digits, @-@ and @_@, at most 63 characters, the key
+starting with a letter); the caller validates, this module does not. The
+label ends up in argv, in the node's notes and in the resource's metadata: it
+is a name, never a credential.
+-}
+data OwnerLabel = OwnerLabel
+    { ownerKey :: Text
+    , ownerValue :: Text
+    }
+    deriving (Eq, Show)
+
+-- | @key=value@, as @--update-labels@ takes it.
+renderOwnerLabel :: OwnerLabel -> Text
+renderOwnerLabel o = o.ownerKey <> "=" <> o.ownerValue
 
 -- | A GCP project identifier.
 newtype Project = Project {projectId :: Text}

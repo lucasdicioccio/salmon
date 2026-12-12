@@ -29,7 +29,10 @@ absolute from the file's own directory.
    static address, two firewall rules and an instance through
    "SreBox.Gcp.VmProvision"; the address GCP picked goes into
    @kits_dir\/edge.address@ ('edgeAddressFile'), and steps 2 to 5 reach the
-   edge there. Nothing of it is taken down by @run down@.
+   edge there. The instance carries the label @salmon-tunnel=NAME@ and both
+   rules the description @salmon:tunnel:NAME@ ('gcpOwnerLabel',
+   'gcpOwnerMarker'): @run down@ deletes those three, and only when they
+   carry that mark.
 2. The edge call ('edgeCall'): a "Salmon.Builtin.Nodes.Deferred" node that
    reads the kits' public keys at @up@, builds the edge directive
    ("SreBox.TunnelEdge") with every public key inline, uploads this binary
@@ -51,7 +54,11 @@ With @edge.ssh@, the edge call uploads this binary again and runs the edge
 directive's @run down@ there ('edgeTeardown'): routes, the proxy, the
 peers, the interface, microdns and the serve unit go; the edge keeps its
 WireGuard key and its ACME account ("SreBox.TunnelEdge".'Edge.keptOnDown').
-With @edge.gcp@ nothing reaches the edge or GCP yet ('gcpEdgeCall'). Every
+With @edge.gcp@ the edge is not called: the instance is deleted, then its two
+firewall rules, each only if it carries this tunnel's ownership mark
+('gcpEdgeCall'); one without it is somebody else's and is left where it is.
+The static address, the CA's key, its project metadata and the client key are
+kept. Every
 local file this graph writes is kept, and says so in its notes: the kits'
 keys (an issued kit points at them), @join.json@, @edge.pub@ and the host
 documents.
@@ -100,6 +107,9 @@ module SreBox.TunnelTurnup (
     gcpInstanceOf,
     gcpEdgeTag,
     gcpPublicAllow,
+    gcpOwnerLabel,
+    gcpOwnerMarker,
+    gcpOwnedRefs,
     JoinDoc (..),
     joinDocOf,
     renderJoin,
@@ -182,7 +192,7 @@ import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (inject)
-import Salmon.Op.Ref (mkRef)
+import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..), trackedGraph)
 import Salmon.Reporter (contramap, reportPrint)
 
@@ -786,7 +796,29 @@ gcpFirewallsOf t g =
             , Compute.firewallAllow = allow
             , Compute.firewallSourceRanges = ranges
             , Compute.firewallTargetTags = [gcpEdgeTag t]
+            , Compute.firewallOwner = Just (gcpOwnerMarker t)
             }
+
+{- | The label the edge's instance is created with, and without which
+@run down@ does not delete an instance of its name: @salmon-tunnel=NAME@
+(the name is a GCP name, so a label value: 'gcpProblems').
+-}
+gcpOwnerLabel :: Tunnel -> Core.OwnerLabel
+gcpOwnerLabel t = Core.OwnerLabel{Core.ownerKey = "salmon-tunnel", Core.ownerValue = t.tunnelName}
+
+{- | The description both firewall rules are created with (GCP firewall
+rules have no labels), and without which @run down@ does not delete a rule
+of their names: @salmon:tunnel:NAME@, as @salmon:lb:NAME@ marks a balancer's.
+-}
+gcpOwnerMarker :: Tunnel -> Text
+gcpOwnerMarker t = "salmon:tunnel:" <> t.tunnelName
+
+{- | The nodes of the GCP edge whose @down@ is kept: the instance and the two
+rules, each guarded by its mark. Every other node of 'gcpEdgeCall''s
+sub-graph has its @down@ removed.
+-}
+gcpOwnedRefs :: Tunnel -> GcpDecl -> [Ref]
+gcpOwnedRefs t g = Compute.instanceRef (gcpInstanceOf t g) : map Compute.firewallRuleRef (gcpFirewallsOf t g)
 
 -- | The local file the instance's @startup-script@ metadata is read from.
 gcpStartupScriptPath :: GcpDecl -> FilePath
@@ -804,9 +836,10 @@ gcpClientOpts g =
         , Ssh.optKnownHosts = Just (g.gcpKeysDir </> "known_hosts")
         }
 
-{- | The edge's instance: on the reserved address, carrying the edge's tag,
-its sshd made to trust the CA by the start-up script. No service account
-choice, scopes, run limit or resize permission: each renders nothing.
+{- | The edge's instance: on the reserved address, carrying the edge's tag
+and 'gcpOwnerLabel', its sshd made to trust the CA by the start-up script.
+No service account choice, scopes, run limit or resize permission: each
+renders nothing.
 -}
 gcpInstanceOf :: Tunnel -> GcpDecl -> Compute.Instance
 gcpInstanceOf t g =
@@ -836,6 +869,7 @@ gcpInstanceOf t g =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Just (gcpOwnerLabel t)
             }
 
 {- | The tunnel with the edge's public address filled in: as declared with
@@ -1009,6 +1043,8 @@ gcpProblems t g =
         , ["edge.gcp.keys_dir " <> q (Text.pack g.gcpKeysDir) <> " has a comma or whitespace" | any (\c -> Char.isSpace c || c == ',') g.gcpKeysDir]
         , ["edge.gcp.disk_gb " <> tshow g.gcpDiskGb <> " is below 10" | g.gcpDiskGb < 10]
         , ["edge.gcp.keys_dir is kits_dir or hosts_dir" | g.gcpKeysDir `elem` [t.tunnelKitsDir, t.tunnelHostsDir]]
+        , -- the instance's and rules' names, and the owner label's value
+          ["name " <> q t.tunnelName <> " makes " <> q (gcpBaseName t) <> ", which is not a GCP name (a lowercase letter, then up to 62 of [a-z0-9-], not ending in -)" | not (gcpName (gcpBaseName t <> "-public"))]
         ]
   where
     q x = "\"" <> x <> "\""
@@ -1313,17 +1349,22 @@ instance is up, a hand-off that reads the address GCP picked and the kits'
 public keys, waits for ssh and runs the edge directive there, as the ssh
 case does.
 
-__Nothing here is taken down.__ The address must outlive the VM (the glue
-record points at it), and "Salmon.Builtin.Nodes.Gcp.Compute" carries no
-ownership marker on an instance or a firewall rule, so nothing proves that
-an instance or rule of that name is this tunnel's: every node of this
-sub-graph, the CA's key and its metadata included, has its @down@ removed,
-and the root says so. A teardown is owed, with markers first.
+__What @run down@ takes down__ is the instance and the two firewall rules
+('gcpOwnedRefs'), each through its own guarded @down@: the instance only if
+it carries 'gcpOwnerLabel', a rule only if its description is
+'gcpOwnerMarker' (a resource of the name without the mark is left, as
+"Salmon.Builtin.Nodes.Gcp.Compute"'s 'Compute.ownedDown' does; a describe
+that could not tell fails the node). The instance goes first (the rules are
+its prerequisites). Every other node of this sub-graph has its @down@
+removed, and the root says so: the address must outlive the VM (the glue
+record points at it); the CA's key, its project metadata (project-wide), the
+client key, the start-up script and the hand-off are kept; the edge is not
+called, since deleting the VM takes its state with it.
 -}
 gcpEdgeCall :: Self.SelfPath -> Tunnel -> GcpDecl -> [Op] -> Op
 gcpEdgeCall self t g keyPairs =
     amendNode (\ext -> ext{notes = ext.notes <> gcpKeptNotes t g}) $
-        fmap (fmap keptDown) $
+        fmap (fmap (\ext -> if ext.ref `elem` owned then ext else keptDown ext)) $
             VmProvision.provisionedVmReading
                 reportPrint
                 Core.gcloud
@@ -1359,12 +1400,14 @@ gcpEdgeCall self t g keyPairs =
         keys <- readKitKeys t
         pure ((,) <$> ip <*> keys)
     keptDown ext = ext{down = pure ()}
+    owned = gcpOwnedRefs t g
 
 gcpKeptNotes :: Tunnel -> GcpDecl -> [Text]
 gcpKeptNotes t g =
     [ "edge.gcp: project " <> g.gcpProject <> ", zone " <> g.gcpZone <> ", address " <> (gcpAddressOf t g).addressName <> ", tag " <> gcpEdgeTag t
     , "opens " <> gcpPublicAllow t <> " from anywhere and tcp:22 from " <> Text.intercalate "," g.gcpSshSourceRanges <> ", to the tag only"
-    , "kept by `run down`, every node below: the static address (the glue record points at it), and the instance and firewall rules, which carry no ownership marker to prove them this tunnel's"
+    , "`run down` deletes the instance if it carries the label " <> Core.renderOwnerLabel (gcpOwnerLabel t) <> " and each firewall rule if its description is " <> gcpOwnerMarker t <> "; one without the mark is left"
+    , "kept by `run down`: the static address (the glue record points at it), the CA's key and its project metadata, the client key and the start-up script"
     ]
 
 {- | With @edge.gcp@, the reserved address GCP picked, written into
