@@ -50,7 +50,10 @@ import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (Reporter)
 
-import Test.Harness (capture, replaceFile, withTempDir)
+import Test.Harness (capture, replaceFile, withTempDir, withUmask)
+import Data.Bits ((.&.))
+import Numeric (showOct)
+import System.Posix.Files (fileMode, getFileStatus)
 
 tests :: TestTree
 tests =
@@ -66,6 +69,7 @@ tests =
             , testCase "an envelope re-serialised with other key order and whitespace still verifies, to the same bytes" reserialised
             , testCase "no signatures, an envelope that does not parse, `none`, and a key file that is not one: each refused with its reason" refusals
             , testCase "the key id is the public key's SHA-256 thumbprint, the same from either half of the pair" keyIds
+            , testCase "the private key file is 0600 under umask 022, the public one is not restricted" keyFileModes
             ]
         , testGroup
             "Layer 0: a signature is worth something only at the address it was signed for"
@@ -243,6 +247,17 @@ refusals = withTempDir $ \dir -> do
     Signature.writeKeyPair (dir </> "k") key
     onlyPublic <- Signature.readPrivateKeyFile (dir </> "k.pub")
     expectLeft "the public half cannot sign" "no private material" (() <$ onlyPublic)
+
+keyFileModes :: IO ()
+keyFileModes = withTempDir $ \dir -> do
+    key <- Signature.generateKeyPair
+    withUmask 0o022 (Signature.writeKeyPair (dir </> "k") key)
+    private <- (.&. 0o777) . fileMode <$> getFileStatus (dir </> "k")
+    public <- (.&. 0o777) . fileMode <$> getFileStatus (dir </> "k.pub")
+    assertEqual "private key mode" "600" (showOct private "")
+    assertEqual "public key mode" "644" (showOct public "")
+    back <- Signature.readPublicKeyFile (dir </> "k")
+    assertEqual "the private file still reads back" (Right (Signature.keyId (Signature.publicKey key))) (Signature.keyId <$> back)
 
 keyIds :: IO ()
 keyIds = withTempDir $ \dir -> do

@@ -11,9 +11,11 @@ import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
 
-import System.IO (IOMode (ReadMode, WriteMode), withFile)
+import System.IO (IOMode (ReadMode, WriteMode), hClose, withFile)
+import qualified System.Posix.Files as Posix (setFdMode)
+import qualified System.Posix.IO as Posix
 
-import Control.Exception (IOException, throwIO, try)
+import Control.Exception (IOException, bracket, onException, throwIO, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as ByteString
 import qualified Data.Set as Set
@@ -25,7 +27,7 @@ import GHC.IO.Handle (Handle)
 
 import System.FilePath (takeDirectory, (</>))
 import GHC.IO.Exception (ExitCode (..))
-import System.Process (StdStream (UseHandle), waitForProcess)
+import System.Process (ProcessHandle, StdStream (UseHandle), waitForProcess)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess (..), proc)
 
@@ -53,13 +55,35 @@ privateKey wg path =
                 { help = "privkey at " <> Text.pack path
                 , ref = mkRef "wg-write-pk" path
                 , check = skipIfFileExists path
-                , up = withFile path WriteMode $ \h -> do
-                    (_, _, _, ph) <- writePK (PrivateKeyForWriting h)
-                    waitForProcess ph >>= checkExitCode "wg genkey"
+                , up = writePrivateKey writePK path
                 }
   where
     enclosingdir :: Op
     enclosingdir = FS.dir (FS.Directory $ takeDirectory path)
+
+{- | 'privateKey''s @up@: runs the key writer with its standard output on
+the key file, opened by 'withOwnerOnlyFile', so the key bytes only ever land
+in a file mode 0600, whatever the umask.
+-}
+writePrivateKey :: (PrivateKeyForWriting -> IO (Maybe Handle, Maybe Handle, Maybe Handle, ProcessHandle)) -> FilePath -> IO ()
+writePrivateKey writePK path =
+    withOwnerOnlyFile path $ \h -> do
+        (_, _, _, ph) <- writePK (PrivateKeyForWriting h)
+        waitForProcess ph >>= checkExitCode "wg genkey"
+
+{- | Opens a file for writing, truncated, owner-only: created 0600 (the
+mode is given to @open@, so there is no moment where a new file is wider),
+and an existing file is set to 0600 after truncation and before anything
+is written. The descriptor is close-on-exec, so no unrelated child started
+meanwhile keeps it; a child handed it as a standard stream gets its own copy.
+-}
+withOwnerOnlyFile :: FilePath -> (Handle -> IO a) -> IO a
+withOwnerOnlyFile path = bracket open hClose
+  where
+    flags = Posix.defaultFileFlags{Posix.creat = Just 0o600, Posix.trunc = True, Posix.cloexec = True}
+    open = do
+        fd <- Posix.openFd path Posix.WriteOnly flags
+        (Posix.setFdMode fd 0o600 >> Posix.fdToHandle fd) `onException` Posix.closeFd fd
 
 publicKey ::
     Track' (Binary "wg") ->
