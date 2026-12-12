@@ -866,6 +866,55 @@ SALMON_TEST_MICRODNS=/path/to/microdns SALMON_TEST_TUNNEL_KIT=$PWD/rs/target/rel
   cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p "/end to end/"'
 ```
 
+## `SreBox.KitchenSinkEdge`: kitchen-sink as the tunnel's edge proxy (feature 6cbf1a36)
+
+The owner's "later" option of `specs/self-hosted-tunnel.md` 4.5/9.1: kitchen-sink in place of
+`Nginx.Edge`, in the experimental package (it needs the `kitchen-sink` library, pinned `^>=0.2`).
+It takes the nginx edge's own `Route`s (`fromNginxEdge` converts a whole `EdgeConfig`) and renders
+one `kitchen-sink multisite` JSON file (`multisite.json` in `/opt/rundir/ks-edge`, written whole, so a
+dropped route is gone under a plain `run up`): one stanza per route, `SlashApiProxy host port`
+(every path to the upstream over plain HTTP), `NoFiles`, and `FallbackWithOminousError` (404) for an
+unknown name. Certificates (`KsEdgeTls`): `KsEdgeTlsFiles` serves files already on the edge (the
+nginx edge's wildcard, as passed to `--tlsCertFile`/`--tlsKeyFile` and every route's stanza);
+`KsEdgeTlsAcme` gives every route without its own `route_tls` an `AcmeCertificate` stanza, and
+kitchen-sink orders, stores (`acme_state_dir`, default `acme-state` under the edge dir, a `FS.dir`
+node, never removed with contents) and renews **one certificate per route name** itself, presenting
+renewals without a restart. **That challenge is TLS-ALPN-01 on the HTTPS port, not HTTP-01**: it is
+all kitchen-sink 0.2 and 0.3 implement (`KitchenSink.Engine.Acme`), so the feature's "HTTP-01" is not
+what this renders; it keeps HTTP-01's property the spec wanted (per-name certificates, nothing from
+microdns's wildcard or TXT API) but needs port 443, not 80, reachable from the CA. Whether HTTP-01
+proper is still wanted (a kitchen-sink change) is for the owner. Differences from the nginx edge:
+**no port 80 by default** (`ks_edge_http_port`; kitchen-sink has no redirect and would proxy the
+routes in clear text there), no IPv6 switch (warp's default bind), and the unit (`salmon-ks-edge.service`,
+root, `UMask=0077` because acme-not-a-joke writes the account and certificate keys with the
+process umask) watches, keyed, the config file and every certificate/key **file**, never the ACME
+state. acme-not-a-joke-warp reloads stored certificates at start, so a restart on a route change
+does not re-order existing names (read in its source, not run). `validate` collects the nginx
+edge's name/host/port refusals plus absolute paths, both ports, an ACME directory that is not
+`letsencrypt`/`letsencrypt-staging`/an http(s) URL, contacts with spaces, ACME with no route;
+`configFile` then throws instead of writing. `installBinary` copies a kitchen-sink executable onto
+`ks_edge_binary`; `setup`'s `Track'` carries the caller's prerequisites. Argv holds paths, ports,
+the ACME directory and contacts only; no file is read at graph build.
+
+**How it plugs into `SreBox.TunnelEdge`** (https://github.com/lucasdicioccio/salmon/pull/268, not
+edited here): replace `NginxEdge.setup ... bin_nginx prereqs (nginxConfig s)` with
+`KsEdge.setup ... prereqs (KsEdge.fromNginxEdge mode (nginxConfig s))` and add the binary to the
+prerequisites. With `mode = Nothing` the DNS-01 wildcard node stays as is; with `Just acme` it can be
+dropped from the proxy's prerequisites (microdns still serves the routes' A records) and the edge's
+443 must be reachable from the CA. A directive field choosing the proxy is left to that PR's owner.
+
+**Run (2026-12-12):** Layer 0 only, `Test.KitchenSinkEdgeSpec` (16 cases): goldens of the JSON in
+both modes, of the argv and of the unit; the JSON decoded by kitchen-sink 0.2's own `FromJSON`; watched
+files per mode and with a route's own certificate; `fromNginxEdge` equal to the direct declaration;
+every refusal; the file rewritten without a dropped route and an invalid one not written (real IO in a
+temp dir); the folded `setup` graph with a keyed-watch key node and no byte of a generated key file in
+any `help`/`notes`. Whole experimental suite: 118 passed (microdns Layer 2 skipped), through a local,
+untracked `cabal.perso.project` (`constraints: kitchen-sink ==0.2.0.0`, `allow-newer:
+acme-not-a-joke:filepath`). **Not run:** kitchen-sink itself on this config, any ACME order (pebble
+would need kitchen-sink to trust its CA and acme-not-a-joke-0.2's directory shim, see F2's notes;
+Let's Encrypt never), a websocket or `X-Forwarded-*` through kitchen-sink's proxy (not checked
+what it forwards), the systemd unit, TunnelEdge wired to it.
+
 ## Build
 
 ```sh
