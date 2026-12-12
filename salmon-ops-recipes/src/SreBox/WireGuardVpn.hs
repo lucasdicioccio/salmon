@@ -216,10 +216,21 @@ clientVpn r bins spec =
     -- classic wg-quick "route all traffic" trick: two more-specific-than-default
     -- routes over the VPN interface, leaving the real default route (and every
     -- other more-specific route, e.g. the LAN) untouched
+    --
+    -- Both halves wait for the pin: the server's address falls in one of them,
+    -- and once that half is in place without the pin the tunnel's own packets
+    -- to the server go into the tunnel. `inject` is left-associative, so
+    -- @a `inject` b `inject` c@ makes @b@ and @c@ siblings under @a@: the
+    -- @0.0.0.0\/1@ route gets the pin injected itself.
     routeAllTraffic :: Op
     routeAllTraffic =
         IpRoute.route ip_r bins.binIp (IpRoute.Route (IpRoute.RawNetwork "128.0.0.0/1") spec.client_wg_iface Nothing)
-            `inject` IpRoute.route ip_r bins.binIp (IpRoute.Route (IpRoute.RawNetwork "0.0.0.0/1") spec.client_wg_iface Nothing)
+            `inject` lowerHalf
+            `inject` pinServerRoute
+
+    lowerHalf :: Op
+    lowerHalf =
+        IpRoute.route ip_r bins.binIp (IpRoute.Route (IpRoute.RawNetwork "0.0.0.0/1") spec.client_wg_iface Nothing)
             `inject` pinServerRoute
 
 {- | Keeps the route to one host off the tunnel: a @\/32@ via the gateway the
