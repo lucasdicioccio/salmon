@@ -29,7 +29,9 @@ network namespace).
   the edge installs it under its state directory (feature 4c244621).
 * __The spoke__: an unchanged @nginx:alpine@ serving a page, and the Rust
   kit (@rs\/salmon-tunnel-kit@, user-space WireGuard) as its sidecar,
-  given the @join.json@ and key @kit-issue@ wrote. Where podman's user
+  given the @join.json@ and key @kit-issue@ wrote. The route is remapped
+  (@"port": 8080, "local_port": 80@): the edge's nginx dials the kit's
+  tunnel port 8080 and the kit forwards it to nginx's @127.0.0.1:80@. Where podman's user
   generator and a user manager are there, both are "SreBox.TunnelSidecar"'s
   quadlets under the user's systemd (@~\/.config\/containers\/systemd@,
   @systemctl --user@, rootless), run in-process through 'UpDown.upTree', the
@@ -491,7 +493,9 @@ endToEnd env = do
     let work = env.envWork </> "work"
         kits = work </> "kits"
         tunnelFile peers = turnupFile env.envEdgeIp peers
-        blogPeer = "{\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"10.77.0.20\", \"routes\": [{\"name\": \"blog\", \"port\": 80}]}"
+        -- the route is remapped: the edge dials the kit's tunnel port 8080, and the kit forwards it
+        -- to nginx's 127.0.0.1:80 (a route's local_port); nothing listens on 8080 beside nginx
+        blogPeer = "{\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"10.77.0.20\", \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"local_port\": 80}]}"
     createDirectoryIfMissing True kits
     writeFile (work </> "tunnel-empty.json") (tunnelFile "")
     writeFile (work </> "tunnel-blog.json") (tunnelFile blogPeer)
@@ -527,6 +531,7 @@ endToEnd env = do
     kitPub <- Text.strip . Text.decodeUtf8 <$> ByteString.readFile (kits </> "blog" </> "public.key")
     joinDoc <- readFile (kits </> "blog" </> "join.json")
     assertBool ("join.json names the edge's endpoint and key: " <> joinDoc) (("\"" <> env.envEdgeIp <> ":51820\"") `isInfixOf` joinDoc && edgePub `isInfixOf` joinDoc)
+    assertBool ("join.json forwards tunnel port 8080 to 80: " <> joinDoc) ("\"ports\": [{\"port\": 8080, \"local_port\": 80}]" `isInfixOf` joinDoc)
     assertBool "the private key is in no line kit-issue printed" (not (ByteString.isInfixOf (ByteString.take 44 privateKey) (Text.encodeUtf8 (Text.pack issueLog))))
 
     -- 3. the edge with the kit as a spoke
@@ -534,6 +539,8 @@ endToEnd env = do
     runEdge env "edge-1" (edgeSpecOf blogTunnel [("blog", kitPub)])
     peers <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
     assertEqual "the kit's key is the interface's one peer" [Text.unpack kitPub] (lines peers)
+    routeTable <- podmanOut ["exec", env.envEdge, "cat", "/etc/nginx/salmon-edge/routes.conf"]
+    assertBool ("nginx dials the route's tunnel port, not the local one: " <> routeTable) ("10.77.0.20:8080" `isInfixOf` routeTable)
 
     -- 4. the service and the kit beside it
     step "service and kit sidecar"

@@ -8,14 +8,18 @@
 //!  "address": "10.77.0.20",
 //!  "subnet": "10.77.0.0/24",
 //!  "keepalive_seconds": 25,
-//!  "ports": [8080]}
+//!  "ports": [8080, {"port": 9000, "local_port": 3000}]}
 //! ```
 //!
 //! Every key is required and an unknown key is refused, as the turnup file
 //! is: a misspelt `keepalive_secnds` must not silently mean "no keepalive".
 //! `keepalive_seconds: 0` turns the keepalive off (a kit with a public
 //! address). The kit forwards each port in `ports` arriving on `address`
-//! through the tunnel to `127.0.0.1:<same port>`.
+//! through the tunnel to `127.0.0.1:<same port>`; an entry
+//! `{"port": P, "local_port": L}` forwards tunnel port P to `127.0.0.1:L`
+//! instead (the service listens on another port than the edge dials). Both
+//! keys of such an entry are required and no other is read. A tunnel port is
+//! listed once; two tunnel ports may go to one local port.
 
 use base64::Engine as _;
 use serde_json::{Map, Value};
@@ -46,7 +50,33 @@ pub struct Join {
     pub subnet: (Ipv4Addr, u8),
     /// `None` for `0`.
     pub keepalive_seconds: Option<u16>,
-    pub ports: Vec<u16>,
+    pub ports: Vec<Forward>,
+}
+
+/// One entry of `ports`: connections to `port` on the tunnel address are
+/// spliced to `127.0.0.1:local_port`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Forward {
+    pub port: u16,
+    pub local_port: u16,
+}
+
+impl Forward {
+    /// A tunnel port forwarded to the same port on loopback (a bare number in `ports`).
+    pub fn same(port: u16) -> Forward {
+        Forward { port, local_port: port }
+    }
+}
+
+impl std::fmt::Display for Forward {
+    /// `8080`, or `9000->3000` when remapped.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.port == self.local_port {
+            write!(f, "{}", self.port)
+        } else {
+            write!(f, "{}->{}", self.port, self.local_port)
+        }
+    }
 }
 
 impl Join {
@@ -128,18 +158,13 @@ pub fn parse(text: &str) -> Result<Join, Vec<String>> {
     };
     let ports = match o.get("ports") {
         Some(Value::Array(xs)) if !xs.is_empty() => {
-            let mut ports = Vec::new();
+            let mut ports: Vec<Forward> = Vec::new();
             for x in xs {
-                match x.as_u64() {
-                    Some(p) if (1..=65535).contains(&p) => {
-                        let p = p as u16;
-                        if ports.contains(&p) {
-                            problems.push(format!("port {p} is listed twice"));
-                        } else {
-                            ports.push(p);
-                        }
-                    }
-                    _ => problems.push(format!("ports: {x} is not a TCP port")),
+                let Some(f) = forward(x, &mut problems) else { continue };
+                if ports.iter().any(|p| p.port == f.port) {
+                    problems.push(format!("port {} is listed twice", f.port));
+                } else {
+                    ports.push(f);
                 }
             }
             Some(ports)
@@ -173,6 +198,43 @@ pub fn parse(text: &str) -> Result<Join, Vec<String>> {
         keepalive_seconds: keepalive_seconds.unwrap(),
         ports: ports.unwrap(),
     })
+}
+
+fn tcp_port(v: Option<&Value>) -> Option<u16> {
+    v.and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)).map(|p| p as u16)
+}
+
+/// One entry of `ports`: a port, or `{"port": P, "local_port": L}`.
+fn forward(x: &Value, problems: &mut Vec<String>) -> Option<Forward> {
+    match x {
+        Value::Object(e) => {
+            let before = problems.len();
+            for k in e.keys() {
+                if k != "port" && k != "local_port" {
+                    problems.push(format!("ports: unknown key {k:?} in {x}"));
+                }
+            }
+            let port = tcp_port(e.get("port"));
+            let local_port = tcp_port(e.get("local_port"));
+            if port.is_none() {
+                problems.push(format!("ports: {x}: port is missing or not a TCP port"));
+            }
+            if local_port.is_none() {
+                problems.push(format!("ports: {x}: local_port is missing or not a TCP port"));
+            }
+            match (port, local_port) {
+                (Some(port), Some(local_port)) if problems.len() == before => Some(Forward { port, local_port }),
+                _ => None,
+            }
+        }
+        _ => match tcp_port(Some(x)) {
+            Some(p) => Some(Forward::same(p)),
+            None => {
+                problems.push(format!("ports: {x} is not a TCP port"));
+                None
+            }
+        },
+    }
 }
 
 fn string<'a>(o: &'a Map<String, Value>, k: &str, problems: &mut Vec<String>) -> Option<&'a str> {

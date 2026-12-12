@@ -4,7 +4,9 @@
 # writes kits/blog/{private.key,public.key,join.json}; join.json's "ports"
 # must list the port the service listens on (80 for nginx). The kit shares the
 # service's network namespace and forwards each listed port from the tunnel
-# to 127.0.0.1:<port> there. No port is published: the edge reaches the
+# to 127.0.0.1:<port> there; an entry {"port": 8080, "local_port": 80}
+# (a route's "local_port" in the turnup file) forwards tunnel port 8080 to
+# 127.0.0.1:80 instead. No port is published: the edge reaches the
 # service through the tunnel the kit dials out.
 services:
   app:

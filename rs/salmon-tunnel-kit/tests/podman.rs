@@ -71,14 +71,26 @@ impl Drop for Dir {
 
 #[test]
 fn layer2_sidecar_in_front_of_nginx() {
+    sidecar_case("layer2_sidecar_in_front_of_nginx", serde_json::json!([80]), 80, "l2");
+}
+
+/// The same, with nginx's port 80 behind tunnel port 8080 (`{"port": 8080,
+/// "local_port": 80}`): the edge dials 8080, the kit splices it to
+/// `127.0.0.1:80`, and nothing listens on 8080 in the namespace.
+#[test]
+fn layer2_sidecar_remapped_port() {
+    sidecar_case("layer2_sidecar_remapped_port", serde_json::json!([{"port": 8080, "local_port": 80}]), 8080, "l2r");
+}
+
+fn sidecar_case(case: &str, ports: serde_json::Value, dial: u16, short: &str) {
     let runner = std::env::var("SALMON_KIT_TEST_IMAGE").unwrap_or_else(|_| "docker.io/library/debian:bookworm-slim".into());
     if Command::new("podman").arg("--version").stdin(Stdio::null()).output().is_err() {
-        eprintln!("SKIPPED layer2_sidecar_in_front_of_nginx: podman is not installed");
+        eprintln!("SKIPPED {case}: podman is not installed");
         return;
     }
     for image in [NGINX, runner.as_str()] {
         if !image_present(image) {
-            eprintln!("SKIPPED layer2_sidecar_in_front_of_nginx: image {image} is not present locally (nothing is pulled; set SALMON_KIT_TEST_IMAGE to a local glibc image)");
+            eprintln!("SKIPPED {case}: image {image} is not present locally (nothing is pulled; set SALMON_KIT_TEST_IMAGE to a local glibc image)");
             return;
         }
     }
@@ -88,18 +100,18 @@ fn layer2_sidecar_in_front_of_nginx() {
         Some(image) if !image_present(image) => {
             panic!("SALMON_KIT_TEST_KIT_IMAGE={image} is not present locally (build docker/Dockerfile; nothing is pulled)")
         }
-        Some(image) => eprintln!("layer2_sidecar_in_front_of_nginx: the sidecar is the image {image}"),
-        None => eprintln!("layer2_sidecar_in_front_of_nginx: the sidecar is the host build in {runner} (SALMON_KIT_TEST_KIT_IMAGE unset)"),
+        Some(image) => eprintln!("{case}: the sidecar is the image {image}"),
+        None => eprintln!("{case}: the sidecar is the host build in {runner} (SALMON_KIT_TEST_KIT_IMAGE unset)"),
     }
 
-    let dir = Dir(std::env::temp_dir().join(format!("salmon-tunnel-kit-l2-{}", std::process::id())));
+    let dir = Dir(std::env::temp_dir().join(format!("salmon-tunnel-kit-{short}-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
-    let kit_key = write_kit_files(&dir.0);
+    let kit_key = write_kit_files(&dir.0, ports);
     // the files are read by the containers' user, mapped from ours
     let mount = format!("{}:/run/tunnel:ro,Z", dir.0.display());
 
-    let tag = format!("salmon-kit-l2-{}", std::process::id());
+    let tag = format!("salmon-kit-{short}-{}", std::process::id());
     let app = format!("{tag}-app");
     let kit = format!("{tag}-kit");
     let mut containers = Containers(vec![]);
@@ -131,18 +143,19 @@ fn layer2_sidecar_in_front_of_nginx() {
     assert!(out.status.success(), "kit: {}", String::from_utf8_lossy(&out.stderr));
     containers.0.push(kit.clone());
 
-    probe_through(&net, &mount, &runner, &kit, &kit_key);
+    probe_through(&net, &mount, &runner, &kit, &kit_key, dial);
 }
 
 /// Run the stand-in edge in NET (a `container:` network) on the files of
-/// MOUNT, and check that it got nginx's page through the kit whose logs are
-/// those of container KIT.
-fn probe_through(net: &str, mount: &str, runner: &str, kit: &str, kit_key: &[u8; 32]) {
+/// MOUNT, and check that it got nginx's page, dialling tunnel port DIAL,
+/// through the kit whose logs are those of container KIT.
+fn probe_through(net: &str, mount: &str, runner: &str, kit: &str, kit_key: &[u8; 32], dial: u16) {
     let me = std::env::current_exe().unwrap();
     let probe_mount = format!("{}:/probe:ro", me.display());
+    let dial_env = format!("SALMON_KIT_EDGE_DIAL={dial}");
     let edge = podman(&[
         "run", "--rm", "--network", net, "--cap-drop", "all", "--security-opt", "no-new-privileges",
-        "-e", "SALMON_KIT_EDGE_DIR=/run/tunnel", "-v", &probe_mount, "-v", mount, runner,
+        "-e", "SALMON_KIT_EDGE_DIR=/run/tunnel", "-e", &dial_env, "-v", &probe_mount, "-v", mount, runner,
         "/probe", "--ignored", "--exact", "edge_probe", "--nocapture",
     ]);
     let edge_out = String::from_utf8_lossy(&edge.stdout).to_string() + &String::from_utf8_lossy(&edge.stderr);
@@ -155,8 +168,9 @@ fn probe_through(net: &str, mount: &str, runner: &str, kit: &str, kit_key: &[u8;
 }
 
 /// The files of one kit and its stand-in edge, in DIR: `join.json`,
-/// `private.key`, `edge.key`, `kit.pub`. Returns the kit's key.
-fn write_kit_files(dir: &Path) -> [u8; 32] {
+/// `private.key`, `edge.key`, `kit.pub`, with PORTS as `join.json`'s `ports`.
+/// Returns the kit's key.
+fn write_kit_files(dir: &Path, ports: serde_json::Value) -> [u8; 32] {
     let kit_key = random_key();
     let edge_key = random_key();
     let join = serde_json::json!({
@@ -166,7 +180,7 @@ fn write_kit_files(dir: &Path) -> [u8; 32] {
         "address": KIT_ADDR.to_string(),
         "subnet": "10.77.0.0/24",
         "keepalive_seconds": 25,
-        "ports": [80]
+        "ports": ports
     });
     let w = |name: &str, s: String| std::fs::write(dir.join(name), s).unwrap();
     w("join.json", join.to_string());
@@ -198,7 +212,7 @@ fn layer2_wrapper_image() {
     let dir = Dir(std::env::temp_dir().join(format!("salmon-tunnel-kit-l2w-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
-    let kit_key = write_kit_files(&dir.0);
+    let kit_key = write_kit_files(&dir.0, serde_json::json!([80]));
     let mount = format!("{}:/run/tunnel:ro,Z", dir.0.display());
     let key_mount = format!("{}:/run/secrets/tunnel_key:ro,Z", dir.0.join("private.key").display());
 
@@ -209,7 +223,7 @@ fn layer2_wrapper_image() {
     assert!(out.status.success(), "wrapper: {}", String::from_utf8_lossy(&out.stderr));
     containers.0.push(app.clone());
 
-    probe_through(&format!("container:{app}"), &mount, &runner, &app, &kit_key);
+    probe_through(&format!("container:{app}"), &mount, &runner, &app, &kit_key, 80);
 
     // SIGTERM goes to the kit, which passes it on to nginx and exits with its status
     let out = podman(&["stop", "-t", "20", &app]);
@@ -234,7 +248,8 @@ fn edge_probe() {
     let mut edge = Edge::bound(read("edge.key"), read("kit.pub"), &format!("127.0.0.1:{EDGE_PORT}"));
     // the kit started first and is retrying its handshake: wait for it
     edge.until(Duration::from_secs(30), "the kit's handshake", |e| e.peer_known());
-    let h = edge.connect(80);
+    let dial: u16 = std::env::var("SALMON_KIT_EDGE_DIAL").ok().and_then(|p| p.parse().ok()).unwrap_or(80);
+    let h = edge.connect(dial);
     edge.until(Duration::from_secs(10), "the connection", |e| e.sock(h).state() == tcp::State::Established);
     let request = b"GET / HTTP/1.0\r\nHost: blog.tun.test\r\n\r\n";
     assert_eq!(edge.sock(h).send_slice(request).unwrap(), request.len());

@@ -105,7 +105,53 @@ tests =
         , testGroup "run down (F6, second slice)" downTests
         , testGroup "edge.endpoint_name (spec 7.6)" endpointNameTests
         , testGroup "edge.microdns_upload (feature 4c244621)" microdnsUploadTests
+        , testGroup "a kit route's local_port (port remapping)" localPortTests
         ]
+
+localPortTests :: [TestTree]
+localPortTests =
+    [ testCase "join.json with a remapped route is rs/fixtures/join-remap.json byte for byte" $ do
+        fixture <- ByteString.readFile (".." </> "rs" </> "fixtures" </> "join-remap.json")
+        let blog = (peerNamed "blog" example){peerRoutes = [Route "blog" 8080 True Nothing, Route "api" 9000 False (Just 3000)]}
+        assertEqual "" fixture (Text.encodeUtf8 (renderJoin (joinDocOf example blog edgeKey)))
+    , testCase "local_port equal to port, or two routes on one forward, render the bare port once" $ do
+        let blog = (peerNamed "blog" example){peerRoutes = [Route "blog" 8080 False (Just 8080), Route "www" 8080 False Nothing, Route "api" 9000 False (Just 3000), Route "api2" 9000 False (Just 3000)]}
+            j = joinDocOf example blog edgeKey
+        assertEqual "" [(8080, 8080), (9000, 3000)] j.join_ports
+        assertBool (Text.unpack (renderJoin j)) ("\"ports\": [8080, {\"port\": 9000, \"local_port\": 3000}]" `Text.isInfixOf` renderJoin j)
+        assertEqual "" [] (turnupProblems (withPeers [peerNamed "nas" example, blog]))
+    , testCase "the file: local_port parses on a route; a route without it renders no local_port key" $ do
+        let withLocal =
+                LByteString.fromStrict . Text.encodeUtf8
+                    . Text.replace "\"port\": 8080, \"probe\": true}" "\"port\": 8080, \"probe\": true, \"local_port\": 3000}"
+                    . Text.decodeUtf8
+                    $ LByteString.toStrict exampleFile
+        t <- either assertFailure (pure . withDefaults) (parseTunnel withLocal)
+        assertEqual "" [Just 3000] [r.routeLocalPort | r <- (peerNamed "blog" t).peerRoutes]
+        assertEqual "" [] (turnupProblems t)
+        assertEqual "" [Nothing] [r.routeLocalPort | r <- (peerNamed "blog" example).peerRoutes]
+        case Aeson.toJSON (head (peerNamed "blog" example).peerRoutes) of
+            Aeson.Object o -> do
+                assertEqual (show o) 3 (KeyMap.size o)
+                assertBool (show o) (not (KeyMap.member "local_port" o))
+            other -> assertFailure (show other)
+        assertEqual "the directive round-trips" (Aeson.Success t) (Aeson.fromJSON (Aeson.toJSON t))
+        let joinNotes x = (Map.elems (Dag.dagNodes (foldOp (joinFile x (peerNamed "blog" x)))) !! 0).extension.notes
+        assertBool (show (joinNotes t)) (any (", ports 8080->3000" `Text.isSuffixOf`) (joinNotes t))
+        assertBool (show (joinNotes example)) (any (", ports 8080" `Text.isSuffixOf`) (joinNotes example))
+    , testCase "refused: local_port on a host's route, out of range, one tunnel port to two local ports" $ do
+        let nas = peerNamed "nas" example
+            blog = peerNamed "blog" example
+        refusedWith "host peer \"nas\"'s route \"photos\" has a local_port" (withPeers [nas{peerRoutes = [Route "photos" 2342 False (Just 2343)]}, blog])
+        refusedWith "route \"api\"'s local_port 0 is not a port" (withPeers [nas, blog{peerRoutes = [Route "api" 9000 False (Just 0)]}])
+        refusedWith "route \"api\"'s local_port 70000 is not a port" (withPeers [nas, blog{peerRoutes = [Route "api" 9000 False (Just 70000)]}])
+        refusedWith "kit peer \"blog\" forwards tunnel port 9000 to 3000 and 9000" (withPeers [nas, blog{peerRoutes = [Route "api" 9000 False (Just 3000), Route "www" 9000 False Nothing]}])
+        refusedWith "kit peer \"blog\" forwards tunnel port 9000 to 3000 and 3001" (withPeers [nas, blog{peerRoutes = [Route "api" 9000 False (Just 3000), Route "www" 9000 False (Just 3001)]}])
+    , testCase "the edge directive does not see local_port: it dials the route's port" $ do
+        let blog = (peerNamed "blog" example){peerRoutes = [Route "blog" 8080 True (Just 3000)]}
+            t = withPeers [peerNamed "nas" example, blog]
+        assertEqual "" (edgeSpecOf (withPeers [peerNamed "nas" example, blog{peerRoutes = [Route "blog" 8080 True Nothing]}]) [("blog", blogKey)]) (edgeSpecOf t [("blog", blogKey)])
+    ]
 
 refusedWith :: Text -> Tunnel -> IO ()
 refusedWith needle t =
@@ -143,7 +189,7 @@ fileTests =
                 withPeers
                     [ nas{peerPublicKey = Nothing}
                     , blog{peerPublicKey = Just blogKey, peerKeepalive = Just 70000}
-                    , nas{peerName = "Bad_Name", peerAddress = "10.99.0.5", peerPublicKey = Just "not-a-key", peerKeepalive = Just 10, peerRoutes = [Route "photos" 1 False, Route "x.y" 80 False]}
+                    , nas{peerName = "Bad_Name", peerAddress = "10.99.0.5", peerPublicKey = Just "not-a-key", peerKeepalive = Just 10, peerRoutes = [Route "photos" 1 False Nothing, Route "x.y" 80 False Nothing]}
                     ]
         mapM_
             (`refusedWith` bad)
@@ -178,7 +224,7 @@ fileTests =
         assertBool "no empty-address echo from the edge" (not (any ("public address \"\"" `Text.isInfixOf`) (turnupProblems t)))
     , testCase "ns is reserved and a route label is a single DNS label (the edge's refusals come through)" $ do
         let blog = peerNamed "blog" example
-        refusedWith "reserved" (withPeers [blog{peerRoutes = [Route "ns" 80 False]}])
+        refusedWith "reserved" (withPeers [blog{peerRoutes = [Route "ns" 80 False Nothing]}])
     , testCase "loadTunnel makes local paths absolute from the file's directory and keeps the edge's" $ do
         tmp <- getTemporaryDirectory
         let dir = tmp </> "salmon-tunnel-turnup-load"
@@ -258,10 +304,10 @@ renderingTests =
         let rendered = Text.encodeUtf8 (renderJoin (joinDocOf example (peerNamed "blog" example) edgeKey))
         assertEqual "" fixture rendered
     , testCase "join.json: a peer's keepalive override, 0, and ports once each in declared order" $ do
-        let blog = (peerNamed "blog" example){peerKeepalive = Just 0, peerRoutes = [Route "blog" 8080 False, Route "www" 8080 False, Route "api" 9000 False]}
+        let blog = (peerNamed "blog" example){peerKeepalive = Just 0, peerRoutes = [Route "blog" 8080 False Nothing, Route "www" 8080 False Nothing, Route "api" 9000 False Nothing]}
             j = joinDocOf example blog edgeKey
         assertEqual "" 0 j.join_keepalive
-        assertEqual "" [8080, 9000] j.join_ports
+        assertEqual "" [(8080, 8080), (9000, 9000)] j.join_ports
         assertBool "" ("\"ports\": [8080, 9000]" `Text.isInfixOf` renderJoin j)
     , testCase "a host's document: one spoke directive, the edge as its only peer, with endpoint and keepalive" $ do
         h <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
