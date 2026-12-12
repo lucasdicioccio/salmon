@@ -912,6 +912,7 @@ empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also 
   `/var/lib/salmon-tunnel/NAME/wireguard/private.key`, and would for any `WG` server node whose key is elsewhere on such
   a host. The test sets `state_dir` under `/etc/wireguard`. Moving the edge's (or `WireGuardMesh`'s) default key path
   changes what existing declarations render. `wg genkey`/`wg pubkey` on inherited descriptors are not affected.
+  `Nodes/AppArmor.hs` (`localOverride`, below) now gives a declaration a way to allow the key path instead.
 - **`Systemd.systemdServiceWatching*` misses changes**, the two reasons in `SreBox.TunnelEdge`'s restart guards: a
   sibling's `daemon-reload` clears `NeedDaemonReload`, and the watch line lags the watched files by one pass. Every
   caller with two services in one graph, or a watched file written in the same pass, is exposed; the edge works
@@ -1059,6 +1060,65 @@ acme-not-a-joke:filepath`). **Not run:** kitchen-sink itself on this config, any
 would need kitchen-sink to trust its CA and acme-not-a-joke-0.2's directory shim, see F2's notes;
 Let's Encrypt never), a websocket or `X-Forwarded-*` through kitchen-sink's proxy (not checked
 what it forwards), the systemd unit, TunnelEdge wired to it.
+
+## `Nodes/AppArmor.hs`: local profile overrides (feature 55db4b4a)
+
+Asked by the owner: nodes to relax or tighten an AppArmor profile. First user: Ubuntu 26.04's enforced
+`wg` profile only lets `wg` open files under `/etc/wireguard`, so the tunnel edge's key path fails
+(card 3494b183, the F12 "found, not fixed" above). One node, `AppArmor.localOverride reporter
+apparmorParser layout LocalOverride{overrideProfile, overrideRules, overrideIfProfileAbsent}`: it writes
+`<layout>/local/<profile>` and reloads with `apparmor_parser -r <layout>/<profile>` (the profile file,
+which includes the local one; `-r` on the local file would load nothing). `layout` is
+`defaultLayout` (`/etc/apparmor.d`) outside tests. Rules: `Allow path access` relaxes, `Deny path
+access` tightens (`deny PATH ACCESS,`), `RawRule line` is written as given for capability/network/owner
+rules. A path with whitespace is quoted.
+
+Design decisions, each deliberate:
+
+- **Local overrides only.** No full-profile node, no `aa-disable`/`aa-complain`: the card says prefer
+  local files and never disable a profile. A full profile needs its own unload (`apparmor_parser -R`,
+  which fails on a profile not loaded) and ownership story; left until a declaration needs one.
+- **Ownership by marker line.** Salmon's file starts with `# salmon apparmor local override for NAME`.
+  A local file holding only blank and comment lines (the stubs older Ubuntu packages ship) is taken
+  over; one holding any rule without the marker is someone's site policy: `up` throws `NotSalmons`,
+  `down` leaves it, `check` says `Failure "not salmon's"`. One node owns one local file: two
+  declarations for one profile share the `Ref` (`"apparmor-local-override"`, the local path) and the
+  fold keeps the last (`Conflicting`), so a recipe merges its rules into one `LocalOverride`.
+- **An override the profile never reads is refused.** `up` throws, and `check` fails, unless the profile
+  holds `include if exists <local/NAME>`, `include <local/NAME>` or `#include <local/NAME>` (`includeOf`;
+  `# include`, with a space, is a comment).
+- **Absent profile**: `AbsentFails` throws; `AbsentSkips` makes `check` answer `Success` and `up` do
+  nothing (not even create `local/`), for a recipe that also runs on hosts without the profile. Under
+  `serve` the check notices a profile installed later.
+- **The reload runs only when the file is not already right**, because `check` gates `up`. `check` reads
+  the two files, never the kernel, so it cannot see a file in place that was never loaded. To keep that
+  case narrow, `up` puts back the previous file (or removes its own) when the reload fails and
+  rethrows; only a crash between the write and the reload, or the same bytes written by hand, leaves an
+  unloaded file reported `Success`. Reading `/sys/kernel/security/apparmor` would need root and a
+  compiled-policy hash to compare against; not attempted.
+- **`down`** removes only a marked file, then reloads (skipped when the profile is gone). When the
+  profile's include is **mandatory**, it writes the file empty instead, since a missing file would make
+  the profile fail to parse. A failed reload puts salmon's file back and rethrows, so the next `down`
+  tries again rather than finding nothing to do with the old rules still loaded.
+- **Validation** (`overrideProblems`): a profile name that is one path component not starting with a
+  dot; paths starting with `/` or `@{` and without quote/newline/NUL; access letters from
+  `rwaxlkmiuUpPcC`; raw rules on one line ending with a comma. Both `check` (`Failure`) and `up`
+  (throws) use it, so a bad rule never reaches `apparmor_parser`, which would reject the whole profile.
+- `help` counts allow/deny/raw rules; `notes` list each rendered rule and a `content-hash`, so changing
+  a rule is a representative change. Rules are paths and permissions, not secrets.
+
+Nothing existing renders differently: a new module, not used by any recipe yet. The tunnel edge (card
+3494b183) is expected to declare something like `LocalOverride "wg" [Allow keyPath "r"] AbsentSkips`;
+that wiring is the card's, not done here.
+
+**Run (2026-12-12): Layer 0 only, `Test.AppArmorSpec` (17 cases).** Rendered file, argv, paths, `ref`,
+`help`, `notes`, validation, `includeOf`, and the file logic of `check`/`up`/`down` in a temp directory
+standing in for `/etc/apparmor.d` with a fake reload (counted, or throwing): skip/fail on an absent
+profile, refusal without the include, takeover of a comment stub, refusal of a foreign file, restore on a
+failed reload in both directions, emptying under a mandatory include. **Not run: anything against a
+real AppArmor.** `apparmor_parser` never ran, no profile was loaded or reloaded, and whether the
+rendered rules parse is not checked by AppArmor itself (it needs root and changes the host's policy; a
+Layer 2 test would need a VM, since a container shares the host kernel's AppArmor).
 
 ## Build
 
