@@ -917,7 +917,8 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   `edge.gcp`, the join node's `up` writes the name once the address file is there. **Not run:** a kit on a
   `join.json` this wrote, against a real edge.
 - **Host spokes** are delivered for pull mode only: `hosts_dir/PEER.json` is a `Follow.Document` with one inline
-  `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), not signed here. Over ssh is not built.
+  `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), signed only with `hosts_signing_key` (part 4,
+  below). Over ssh is not built.
 - **`run down`** (with `edge.ssh`, F6's second slice below) runs the edge directive's `run down` on the edge; every
   local file is kept and says so (`keptNote`). With `edge.gcp` nothing reaches the edge.
 
@@ -940,7 +941,8 @@ the first run left an empty `private.key` and failed at `wg pubkey` (the binary'
 written, and the kit started from them reached the edge. The turnup's own graph (ssh, read-back, probes) and
 `kit-rotate` still have not run.
 
-**Left (F6 is not finished):** host delivery over ssh; signing the host documents; a real `run up` and `run down`.
+**Left (F6 is not finished):** host delivery over ssh; a real `run up` and `run down`. (Signing the host documents is
+built since feature `9ddf2fac`, "Signed host documents" below.)
 (Uploading microdns's binary is built since feature `4c244621`, "microdns upload" below.)
 
 **`run down` over ssh (F6's second slice, 2026-12-12).** The ssh edge call's `down` (`edgeTeardown`, replacing the
@@ -1084,6 +1086,47 @@ copy (and `bin/`) and left the upload; the `run up` after it installed it again.
 passing in 428 s (microdns `97d6c41` built into a temporary directory; the kit from `cargo build --release`, in the
 stand-in image). **Not run:** the rsync upload itself (no ssh to any host), the gcp `vmp_beforeCall` node (inside the
 hand-off's deferred graph, not reachable without gcloud; by reading only), a new upload restarting a running microdns.
+
+**Signed host documents (feature `9ddf2fac`, part 4 of the turnup follow-ups, 2026-12-12).** A top-level
+`hosts_signing_key` (optional; a JWK private key on the control machine, as `salmon-fleet keygen --out F` writes,
+anchored to the file's directory like `identity`) makes every `hosts_dir/PEER.json` a signed envelope of
+`Follow.Signature` (`signDocumentFor` with the label `PEER`, so the `label` member is inside what is signed): no new
+scheme, the host verifies with the `serve` it already runs, `salmon-tunnel run serve --follow HOSTS_REGISTRY --label
+PEER --follow-key PEER=KEY.pub` (a key bound to that label: a document planted at another host's address is refused
+there). Unset, nothing renders differently: the directive has no key (`whenSet`), the node's help, ref and notes are
+as before (pinned), and the document is the same bytes.
+- **The label is the peer's name** (`hostDocumentLabel`), because the directory registry reads `DIR/LABEL.json`,
+  which is where `hosts_dir/PEER.json` already is. A peer name is always a valid label (`[a-z0-9-]`); the refusal
+  for one that is not is there for the day that changes.
+- **The key** is read at `up` and `check` only (`readHostsSigningKey`): missing, readable by group or others
+  (`looseMode`, as a kit's key), or not a JWK with private material, each refused naming the path, never the bytes
+  (`readPrivateKeyFile`'s parse error is not passed on: aeson may quote what it could not parse). The notes name the
+  key's path and the host's command line, nothing else (a public-key thumbprint would be allowed but needs the key
+  read at graph build, so it is not there). Refused at `config`: an empty path, and a key under `hosts_dir`
+  (lexically, after anchoring): that directory is what gets published to a registry.
+- **The check compares what the host would apply**, not the envelope's bytes: the file must verify under the key's
+  public half for the label (`verifyHostDocument`, which is `verifyEnvelopeFor` with `trustsOnly PEER`) and its inner
+  document must be the one just rendered. Ed25519 signatures come out the same twice, but RSA-PSS or ECDSA keys
+  (which `salmon-fleet` also signs with) would not, and a byte comparison would rewrite the file every pass. A new
+  key, an unsigned file and a changed document are each `differs`; `up` signs and writes.
+- **`up` writes beside and renames** (`PEER.json.tmp`, then `rename`), signed or not, so a host following the
+  directory never reads half a document (it would refuse it, unsigned or not; nothing renders differently).
+**Run (2026-12-12, the author's workstation):** Layer 0, `Test.TunnelTurnupSpec` "signed host documents (part 4)"
+(8 cases): unset renders no key and the old notes and help; set, parse, round trip, `loadTunnel` anchoring, the
+notes; refusals (empty, under `hosts_dir`, through `..`); sign then verify for `nas` back to the `spoke` directive
+with the label inside, refused at another label, under another key, unsigned, tampered; the node on a temporary
+directory (`withSystemTempDirectory`, a key from `Signature.generateKeyPair`/`writeKeyPair`): absent, `up`, `Success`,
+no `.tmp` left, then `Follow.directoryRegistry` fetching label `nas` and `Signature.signedVerifier` with `trustsOnly
+nas` handing back the document whose seed is the `spoke` directive, and the same bytes planted at `web.json` refused
+for `web`; an unsigned file, a rotated key, each `differs` until `up`; a 0640 key, a truncated JWK, a JSON with only
+`d`, a missing key, each refused at `check` and thrown by `up` with no byte of the private half in any reason, help or
+note; the turnup's folded graph with a key has the same refs as without. The whole experimental suite: 256 passing
+(the ACME and tunnel Layer 2 cases skipped: no microdns on PATH), built through a local `cabal.perso.project`. By
+hand: `salmon-tunnel config --file F` with `hosts_signing_key` (anchored in the directive), `run tree` (the host
+document's node in its place), and a file with the key under `hosts_dir` refused at `config`. **Not run:** a host's `run serve --follow
+... --follow-key` applying a signed document end to end (the verifier and registry ran in process, the loop did
+not, and applying the `spoke` directive needs `wg`); RSA or EC signing keys (only Ed25519); ssh delivery to a host
+(still not built); any live `run up`.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
