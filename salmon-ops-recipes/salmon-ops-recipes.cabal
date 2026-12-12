@@ -38,6 +38,7 @@ library
                    , SreBox.JWTSigning
                    , SreBox.WireGuardVpn
                    , SreBox.WireGuardMesh
+                   , SreBox.TunnelSidecar
                    , SreBox.Gcp.VmProvision
                    , SreBox.Gcp.CloudRunDeploy
                    , SreBox.Gcp.CloudRunAlerts
@@ -203,6 +204,7 @@ test-suite salmon-ops-recipes-test
                     , Test.StatusSinkSpec
                     , Test.QuadletSpec
                     , Test.QuadletUserSpec
+                    , Test.TunnelSidecarSpec
                     , Test.SharedDirSpec
                     , Test.SystemdJobSpec
                     , Test.SystemdSpec

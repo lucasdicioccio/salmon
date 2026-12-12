@@ -65,6 +65,7 @@ tests =
         , testGroup "node" nodeTests
         , testGroup "bind volumes" bindTests
         , testGroup "keep-id" keepIdTests
+        , testGroup "network namespace of another container" networkOfTests
         , testGroup "readiness" readinessTests
         , testGroup "generator" generatorTests
         , testGroup "instance login" loginTests
@@ -787,6 +788,64 @@ keepIdTests =
     notesOf o = fmap (\act -> act.extension.notes) (opAct o)
     helpOf o = fmap (\act -> act.extension.help) (opAct o)
 
+{- | 'Quadlet.containerNetworkOf': what is rendered, what is refused, and what
+a declaration that does not set it is.
+-}
+networkOfTests :: [TestTree]
+networkOfTests =
+    [ testCase "a declaration that does not set it renders none of it" $ do
+        -- "a full container, key by key" pins the text and "a declaration
+        -- that sets no stamp" its hash, help, notes and ref
+        assertEqual "" Nothing app.containerNetworkOf
+        let rendered = Quadlet.renderContainer app
+        mapM_ (\k -> assertBool (Text.unpack k) (not (k `Text.isInfixOf` rendered))) ["Requires=", "PartOf=", "Network="]
+    , testCase "it joins the namespace and stands on the other service, and that is all it adds" $ do
+        let c = kit{Quadlet.containerNetworkOf = Just (Podman.ContainerName "app")}
+            added = ["Requires=app.service", "After=app.service", "PartOf=app.service", "Network=container:app"]
+            rendered = Text.lines (Quadlet.renderContainer c)
+        assertEqual "" (Text.lines (Quadlet.renderContainer kit)) (filter (`notElem` added) rendered)
+        mapM_ (\l -> assertEqual l 1 (length (filter (== Text.pack l) rendered))) (map Text.unpack added)
+        let unitSection = takeWhile (/= "[Container]") rendered
+            containerSection = takeWhile (/= "[Service]") (dropWhile (/= "[Container]") rendered)
+        mapM_ (\l -> assertBool (Text.unpack l) (l `elem` unitSection)) (take 3 added)
+        assertBool "" ("Network=container:app" `elem` containerSection)
+    , testCase "the caller's After= line stays as it was, the service's comes after it" $ do
+        let c = kit{Quadlet.containerAfter = ["network-online.target"], Quadlet.containerNetworkOf = Just (Podman.ContainerName "app")}
+            rendered = Text.lines (Quadlet.renderContainer c)
+        assertEqual "" ["After=network-online.target", "After=app.service"] (filter ("After=" `Text.isPrefixOf`) rendered)
+    , testCase "setting it is a changed quadlet on the same node" $ do
+        let c = kit{Quadlet.containerNetworkOf = Just (Podman.ContainerName "app")}
+        assertEqual "" (refOf (node kit)) (refOf (node c))
+        assertEqual "" (helpOf (node kit)) (helpOf (node c))
+        assertBool "" (notesOf (node kit) /= notesOf (node c))
+        before <- Quadlet.quadletFingerprint kit
+        after <- Quadlet.quadletFingerprint c
+        assertBool "the running container's label would still read as current" (before /= after)
+    , testCase "a sidecar with nothing else to say has no problem" $
+        assertEqual "" [] (Quadlet.containerProblems kit{Quadlet.containerNetworkOf = Just (Podman.ContainerName "app")})
+    , testCase "its own namespace, a network, a published port or a bad name are refused" $ do
+        let one c = case Quadlet.containerProblems c of
+                [_] -> pure ()
+                other -> assertFailure ("not exactly one problem: " <> show other)
+            joining n = kit{Quadlet.containerNetworkOf = Just (Podman.ContainerName n)}
+        one (joining "kit")
+        one (joining "")
+        one (joining "app/x")
+        one (joining "app")
+            { Quadlet.containerNetwork = Just "salmon-net"
+            }
+        one (joining "app")
+            { Quadlet.containerPorts = [Podman.PortMapping "8080" "80" Podman.TCPPort]
+            }
+        one (joining "app\nExec=evil")
+    ]
+  where
+    kit = (Quadlet.container (Podman.ContainerName "kit") "localhost/salmon-tunnel-kit:1"){Quadlet.containerExec = ["--config", "/run/tunnel/join.json"]}
+    node = Quadlet.quadletContainer silent ignoreTrack ignoreTrack
+    refOf o = fmap (\act -> act.extension.ref) (opAct o)
+    notesOf o = fmap (\act -> act.extension.notes) (opAct o)
+    helpOf o = fmap (\act -> act.extension.help) (opAct o)
+
 generatorPath :: FilePath
 generatorPath = "/usr/libexec/podman/quadlet"
 
@@ -861,6 +920,30 @@ generatorTests =
         assertBool said (not ("unsupported key" `isInfixOf` said))
         assertBool said ("--userns keep-id:uid=70,gid=70" `isInfixOf` said)
         assertBool said (("-v " <> hostPath <> ":/var/lib/postgresql/data:rw,U") `isInfixOf` said)
+    , testCase "podman's own generator joins the other container's namespace and keeps the dependency" $ withGenerator $ withTempDir $ \dir -> do
+        let service = app{Quadlet.containerUnitDir = dir, Quadlet.containerEnvFile = Nothing}
+            c =
+                (Quadlet.container (Podman.ContainerName "app-tunnel") "localhost/salmon-tunnel-kit:1")
+                    { Quadlet.containerUnitDir = dir
+                    , Quadlet.containerExec = ["--config", "/run/tunnel/join.json"]
+                    , Quadlet.containerNetworkOf = Just (Podman.ContainerName "app")
+                    }
+        assertEqual "" [] (Quadlet.containerProblems c)
+        Text.writeFile (Quadlet.quadletPath service) =<< Quadlet.renderQuadlet service
+        Text.writeFile (Quadlet.quadletPath c) =<< Quadlet.renderQuadlet c
+        environment <- getEnvironment
+        (code, out, err) <-
+            readCreateProcessWithExitCode
+                (proc generatorPath ["--user", "--dryrun"]){env = Just (("QUADLET_UNIT_DIRS", dir) : environment)}
+                ""
+        let said = out <> err
+        case code of
+            ExitSuccess -> pure ()
+            ExitFailure n -> assertFailure ("the generator exited " <> show n <> ": " <> said)
+        assertBool said ("---app-tunnel.service---" `isInfixOf` said)
+        assertBool said (not ("unsupported key" `isInfixOf` said))
+        assertBool said ("--network container:app" `isInfixOf` said)
+        mapM_ (\l -> assertBool (l <> " in " <> said) (l `isInfixOf` said)) ["Requires=app.service", "After=app.service", "PartOf=app.service"]
     ]
   where
     withGenerator :: IO () -> IO ()

@@ -37,7 +37,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import Numeric (showHex)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getModificationTime, getXdgDirectory, listDirectory, removeDirectory, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getModificationTime, getXdgDirectory, listDirectory, removeDirectory, removeFile, renameFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -57,6 +57,7 @@ import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
+import qualified SreBox.TunnelSidecar as TunnelSidecar
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
@@ -88,6 +89,9 @@ tests =
             withUserQuadlets $ \unitDir -> withFreshContainer unitDir $ \c -> withTempDir $ \tmp -> completing step tmp c
         , testCaseSteps "under keep-id, what the container writes into a bind is the user's own" $ \step ->
             withUserQuadlets $ \unitDir -> withFreshContainer unitDir $ \c -> withTempDir $ \tmp -> keepingId step tmp c
+        , testCaseSteps "a sidecar in the service's namespace reaches it on loopback, follows its restarts and a rotated key" $ \step ->
+            withUserQuadlets $ \unitDir ->
+                withFreshContainer unitDir $ \a -> withFreshContainer unitDir $ \b -> withTempDir $ \tmp -> sidecarOf step tmp a b
         ]
 
 -- | Small, long-running with no arguments, no published port, no login.
@@ -577,6 +581,111 @@ keepingId step tmp c0 = do
             there <- doesFileExist path
             size <- if there then fileSize <$> getFileStatus path else pure 0
             unless (size > 0) (threadDelay 200000 >> go (n - 1))
+
+{- | The tunnel kit's shape ("SreBox.TunnelSidecar") with a stand-in for the
+kit: 'TunnelSidecar.kitContainer' for the service, with the service's own
+image running @sleep@ in place of the kit, whose image is not built here. What
+is asserted is the podman and systemd half: the sidecar reaches the service on
+@127.0.0.1@ with nothing published, the files are bound read-only, a key
+/rotated/ (a new file put in place, so a new inode the running bind does not
+see) restarts the sidecar and not the service, and a restart of the service by
+salmon restarts the sidecar into the new namespace (@PartOf=@).
+-}
+sidecarOf :: (String -> IO ()) -> FilePath -> Quadlet.Container -> Quadlet.Container -> IO ()
+sidecarOf step tmp service fresh = withSidecarTag $ \sidecarImage -> do
+    let joinFile = tmp </> "join.json"
+        keyFile = tmp </> "private.key"
+        kit =
+            (TunnelSidecar.sidecar service image joinFile keyFile){TunnelSidecar.sidecarName = fresh.containerName}
+        side =
+            (TunnelSidecar.kitContainer service kit)
+                { Quadlet.containerImage = sidecarImage
+                , Quadlet.containerExec = ["sleep", "600"]
+                , Quadlet.containerRestart = Quadlet.RestartNo
+                }
+        graph svc = Quadlet.quadletContainer silent ignoreTrack (TunnelSidecar.withService (node svc) ignoreTrack) side{Quadlet.containerNetworkOf = Just svc.containerName}
+        identity c = (,) <$> showProperty c "InvocationID" <*> containerId c
+        inside cmd = do
+            (code, out, err) <- readProcessWithExitCode "podman" (["exec", Text.unpack (Podman.getContainerName side.containerName)] <> cmd) ""
+            unless (code == ExitSuccess) $ assertFailure (unwords cmd <> " in the sidecar failed: " <> err)
+            pure (Text.pack out)
+        page = do
+            got <- inside ["wget", "-qO-", "http://127.0.0.1:80/"]
+            assertBool ("the sidecar did not get the service's page: " <> Text.unpack got) ("nginx" `Text.isInfixOf` got)
+        awaitChange :: Int -> (Text, Text) -> IO (Text, Text)
+        awaitChange n old = do
+            active <- showProperty side "ActiveState"
+            running <- containerRunning side
+            now <- if active == "active" && running then identity side else pure old
+            if now /= old || n <= 0 then pure now else threadDelay 200000 >> awaitChange (n - 1) old
+        -- what kit-issue's rotation does: a new file put in place
+        rotate bytes = do
+            writeFile (keyFile <> ".new") bytes
+            renameFile (keyFile <> ".new") keyFile
+    writeFile joinFile "{\"version\":1}\n"
+    writeFile keyFile "first-key\n"
+    assertEqual "" [] (Quadlet.containerProblems side)
+
+    step "up: the service, then the sidecar in its namespace"
+    assertUp =<< runUpCapturing (graph service)
+    assertEqual "" "active" =<< showProperty service "ActiveState"
+    assertEqual "" "active" =<< showProperty side "ActiveState"
+    page
+    assertEqual "the key is not bound" "first-key\n" =<< inside ["cat", TunnelSidecar.kitKeyGuestPath]
+    (code, _, _) <- readProcessWithExitCode "podman" ["exec", Text.unpack (Podman.getContainerName side.containerName), "sh", "-c", "echo x > " <> TunnelSidecar.kitKeyGuestPath] ""
+    assertBool "the key is writable from the sidecar" (code /= ExitSuccess)
+    s1 <- identity service
+    k1 <- identity side
+
+    step "second up"
+    again <- runUpCapturing (graph service)
+    assertUp again
+    assertEqual "the second pass applied something" [] [(act.shorthand, act.extension.help) | UpDown.Eval act <- again, act.shorthand /= "podman-quadlet-dir"]
+    assertEqual "" s1 =<< identity service
+    assertEqual "" k1 =<< identity side
+
+    step "a rotated key restarts the sidecar, not the service"
+    rotate "second-key\n"
+    rotated <- runUpCapturing (graph service)
+    assertUp rotated
+    assertEqual "the service was restarted" s1 =<< identity service
+    k2 <- identity side
+    assertBool "the sidecar was not restarted" (k2 /= k1)
+    assertEqual "the sidecar reads the old key" "second-key\n" =<< inside ["cat", TunnelSidecar.kitKeyGuestPath]
+    page
+
+    step "a restarted service restarts the sidecar into its new namespace"
+    let moved = service{Quadlet.containerDescription = "moved (salmon test)"}
+    restarted <- runUpCapturing (graph moved)
+    assertUp restarted
+    s3 <- identity moved
+    assertBool "the service was not restarted" (s3 /= s1)
+    -- systemctl waits for the service's job; the sidecar's is in the same
+    -- transaction and may still be under way
+    k3 <- awaitChange 50 k2
+    assertBool "the sidecar was not restarted with the service" (k3 /= k2)
+    assertEqual "" "active" =<< showProperty side "ActiveState"
+    page
+    settled <- runUpCapturing (graph moved)
+    assertUp settled
+    assertEqual "the pass after the restart applied something" [] [(act.shorthand, act.extension.help) | UpDown.Eval act <- settled, act.shorthand /= "podman-quadlet-dir"]
+
+    step "down"
+    down <- runDownCapturing (graph moved)
+    assertBool ("down failed: " <> show (failures down)) (null (failures down))
+    containerRunning side >>= assertBool "the sidecar is still there" . not
+    containerRunning moved >>= assertBool "the service is still there" . not
+  where
+    -- the sidecar's image under a name of its own: the image node is keyed
+    -- on the reference, so one reference for both would be one node, which
+    -- the sidecar's track (holding the service) would put under the service
+    -- and above it at once, a cycle (a real kit's image is another anyway)
+    withSidecarTag :: (Text -> IO a) -> IO a
+    withSidecarTag act = do
+        let alias = "localhost/" <> Podman.getContainerName fresh.containerName <> ":sidecar"
+        (code, _, err) <- readProcessWithExitCode "podman" ["tag", Text.unpack image, Text.unpack alias] ""
+        unless (code == ExitSuccess) $ assertFailure ("podman tag failed: " <> err)
+        act alias `finally` void (readProcessWithExitCode "podman" ["untag", Text.unpack alias, Text.unpack alias] "")
 
 -------------------------------------------------------------------------------
 
