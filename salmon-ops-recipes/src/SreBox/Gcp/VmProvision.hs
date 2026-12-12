@@ -25,6 +25,7 @@ module SreBox.Gcp.VmProvision (
     VmProvisionConfig (..),
     provisionedVm,
     provisionedVmReadingHost,
+    provisionedVmReading,
     handOff,
     Report (..),
 
@@ -259,7 +260,31 @@ provisionedVmReadingHost ::
     (Text -> VmProvisionConfig directive -> VmProvisionConfig directive) ->
     VmProvisionConfig directive ->
     Op
-provisionedVmReadingHost r gcloudTrack keygenTrack readHost complete cfg =
+provisionedVmReadingHost r gcloudTrack keygenTrack readHost complete =
+    provisionedVmReading r gcloudTrack keygenTrack readHost id complete
+
+{- | 'provisionedVmReadingHost' for a hand-off that needs more than the host
+from the pass: the read returns a value, the host is taken from it, and the
+completion function gets all of it. @salmon-tunnel@'s GCP edge reads the
+reserved address /and/ the kits' public keys, the latter going into the
+directive the edge runs. Everything 'provisionedVmReadingHost' says holds;
+it is this function with @id@ for the host.
+-}
+provisionedVmReading ::
+    forall directive a.
+    (FromJSON directive, ToJSON directive) =>
+    Reporter Report ->
+    Track' (Binary "gcloud") ->
+    Track' (Binary "ssh-keygen") ->
+    -- | what the hand-off needs, once the instance is up; 'Nothing' fails it
+    IO (Maybe a) ->
+    -- | the ssh host in it
+    (a -> Text) ->
+    -- | completes the config with what was read
+    (a -> VmProvisionConfig directive -> VmProvisionConfig directive) ->
+    VmProvisionConfig directive ->
+    Op
+provisionedVmReading r gcloudTrack keygenTrack readIt hostOf complete cfg =
     op "gcp-vm-provision" (deps [late `inject` vm `inject` signedClient]) $ \actions ->
         actions
             { help = provisionHelp cfg
@@ -277,8 +302,8 @@ provisionedVmReadingHost r gcloudTrack keygenTrack readHost complete cfg =
                 { Deferred.deferredName = "gcp-vm-provision:" <> cfg.vmp_name
                 , Deferred.deferredHelp =
                     Text.unwords ["reads the address of", cfg.vmp_instance.instanceName, "then waits for ssh and runs the self binary on it"]
-                , Deferred.deferredRead = readHost
-                , Deferred.deferredGraph = \host -> handOff r (complete host cfg{vmp_sshHost = host}) []
+                , Deferred.deferredRead = readIt
+                , Deferred.deferredGraph = \x -> handOff r (complete x cfg{vmp_sshHost = hostOf x}) []
                 }
 
 provisionHelp :: VmProvisionConfig directive -> Text

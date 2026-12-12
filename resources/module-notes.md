@@ -640,7 +640,7 @@ executable `salmon-tunnel` (`app/SalmonTunnel.hs`) in the same package, so it bu
 lists that package (`cabal.perso.project` or an ad hoc one), never through `cabal.project`.
 
 - **The file** is parsed by hand like `Cloudrun.hs`: an unknown key is refused at every level, `edge` takes exactly
-  one of `ssh` and `gcp`, and `gcp` parses only so that `turnupProblems` can refuse it by name (F7).
+  one of `ssh` and `gcp` (`gcp` is F7's, below).
   `withDefaults` writes out what depends on other fields (public address = the ssh host when it is an IPv4 literal,
   `wg-NAME`, `/var/lib/salmon-tunnel/NAME`); `loadTunnel` makes `kits_dir`, `hosts_dir`, `identity` and
   `known_hosts` absolute from the file's directory. `turnupProblems` adds the turnup's own refusals (peer names,
@@ -703,6 +703,52 @@ kits); `0` sends `persistent-keepalive 0`, which turns a running keepalive off.
 cases skipped, built through the same kind of local project file: the parser with top-level and per-host values, range refusal, the host's
 links under file, peer and 0 values, the default against the plain mesh view and its rendered document, the edge
 directive and edge view unchanged). **Not run:** a host applying its document with `wg`; a spoke behind a real NAT.
+
+**The GCP edge (F7), first slice. Layer 0 only: no gcloud ran, no GCP API was called, no credential was read.**
+`edge.gcp` (spec 4.1, 5.1) takes `project`, `zone`, `image` or `image_family` (exactly one), and optional
+`machine_type` (`e2-small`), `image_project`, `address_name` (`salmon-tunnel-NAME`), `network` (`default`), `subnet`
+(the network), `user` (`salmon`), `keys_dir` (`gcp`, anchored to the file's directory) and `disk_gb` (10), plus
+**`ssh_source_ranges`, required and with no default**: tcp/22 is not in the spec's list, but the hand-off and the key
+read-back need it, so the operator names who may reach sshd. `public_address` is refused with `gcp` (GCP picks the
+address). Refusals (`gcpProblems`): zone shape, image/family, GCP names, the login (spliced unquoted into
+`VmProvision.caTrustStartupScript`, so `[a-z_][a-z0-9_-]*`), CIDRs, `keys_dir` with a comma or whitespace or equal
+to `kits_dir`/`hosts_dir`, `disk_gb < 10`.
+- **The graph** (`gcpEdgeCall`): `VmProvision.provisionedVmReading` (new: `provisionedVmReadingHost` generalised to a
+  read returning more than the host; the old function is the `id` case, same nodes, refs, help and notes) with the
+  regional external address, two firewall rules, the CA start-up script file under `keys_dir` and the kits' key pairs
+  as prerequisites of the instance. The hand-off reads the address (`Compute.readAddress`) **and** the kits' public
+  keys, and runs `DirEdge (edgeSpecOf t{public address = read} keys)` over the CA-signed key. Then
+  `tunnel-edge-address` writes the address into `kits_dir/edge.address` (check: the file against a fresh
+  `readAddress`), which `join.json`, the host documents and the public key's read-back read at `up`
+  (`resolvedTunnel`, `edgeSshTarget`); the ssh path reads nothing new.
+- **Firewall** (`gcpFirewallsOf`): `salmon-tunnel-NAME-public` allows `udp:WG_PORT,udp:53,tcp:53,tcp:80,tcp:443`
+  from `0.0.0.0/0` (the spec gives the ports, not a source range; browsers, resolvers and spokes are anywhere), and
+  `salmon-tunnel-NAME-ssh` allows `tcp:22` from `ssh_source_ranges`; both target only the tag the edge's instance
+  carries. microdns's web port is not opened. tcp/53 is in because spec 4.1 lists it, though microdns answers UDP
+  only (4.3.1). The rules go through `Compute.firewallRule`, so a drifted rule is put back by `run up`.
+- **`run down` deletes nothing.** Compute has no ownership marker on an instance or firewall rule (GCP firewall rules
+  have no labels at all), so nothing proves a resource of that name is this tunnel's; and the address must outlive
+  the VM. `gcpEdgeCall` maps `down = pure ()` over the **whole** sub-graph (an `fmap`, deliberately: the CA's key, its
+  project metadata, the instance, the rules and the address), and the root's notes say so. A teardown is owed,
+  markers first. Each of these nodes is declared only inside that sub-graph, so the stripped `down` cannot be lost to
+  another declaration of the same `Ref` in the fold.
+- **New options render nothing by default**: with `edge.ssh` the directive, every node and every note are what they
+  were (the only code shared with the ssh path that changed is `joinFile`/`hostDocumentFile` going through
+  `resolvedTunnel`, which is `Right t` for ssh, and `edgeCall` taking the key pairs it used to have injected).
+**Run:** Layer 0, `Test.TunnelTurnupSpec` ("gcp edge (F7)", 10 cases, and the old "gcp is refused" case rewritten; the experimental suite 180 passing, the Layer 2 tunnel case skipped for want of the binary on PATH): parse, defaults, round trip, unknown key,
+anchoring, every refusal, both rules' fields and the public rule's create argv (with `--quiet`), the WireGuard port
+followed, the address's create argv and region, the instance's create argv (address, tag, image, start-up script, no
+scopes or service account), the folded graph's order and no conflict, the kept notes, the ssh graph having no GCP
+node, `join.json` failing without `edge.address` and using it once written (temporary directory). Built through a
+local project file (`packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`). By
+hand: `salmon-tunnel config --file F | salmon-tunnel run tree` on a gcp file (the tree above, nothing applied). The
+`salmon-ops-recipes` GCP, `VmProvision` and `Deferred` cases pass (605); `salmon-apps` (`GcpToy`, the other caller) was
+not rebuilt.
+**Not run:** anything against GCP: no address reserved, no rule created or compared, no instance booted, the start-up
+script never ran, no ssh, no hand-off, no read-back. Whether the CA-signed login reaches the edge directive's
+`sudo` on a Debian image is as unverified as for `GcpToy`'s tier 2.
+**Left:** a GCP teardown (ownership markers on Compute instances, a description marker on rules, then `down`); a live
+run (spec section 10); uploading microdns's binary is still the ssh path's gap too.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
@@ -3131,7 +3177,7 @@ the node has no dependencies, so the caller injects the producer; **only what ne
 `down` tears the whole sub-graph down and a node also declared outside (a project, an API, the producer) would go
 with it; the inside is invisible to `run tree`/`dag`/`query`, rewrites and `serve`'s per-node state, and with no
 `check` the node is `Immaterial`, so under `serve` it parks and its inner nodes are not tended.
-`VmProvision.provisionedVmReadingHost` is the one user: `provisionedVm` with the ssh host read
+`VmProvision.provisionedVmReadingHost` (and `provisionedVmReading`, its generalisation to a read returning more than the host, used by `salmon-tunnel`'s GCP edge, F7) is the one user: `provisionedVm` with the ssh host read
 (`Compute.readAddress`) once the instance is up, the instance/CA/signed key ordinary nodes and the ssh probe,
 `vmp_beforeCall` nodes and remote call deferred, so a VM behind a reserved external address is created and provisioned
 in one pass. The GCP toy's tier 2 uses it when `--vm-ip` is absent. `Test/DeferredSpec.hs` is Layer 0 (in-process
