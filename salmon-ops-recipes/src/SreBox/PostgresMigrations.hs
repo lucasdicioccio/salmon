@@ -218,9 +218,8 @@ remoteMigrateOpaqueSetupAfter prerequisites uniquename r simulate selfRemote sel
                     , up = do
                         migrations <- ioMigrations
                         let prepare = remotePrepare (toList migrations)
-                        let uploads = collapse "." uploadmigrationFile (getCofreeGraph migrations)
                         let apply = remoteApply migrations
-                        ok <- UpDown.upTree (contramap Continuation r) (pure . runIdentity) (apply `inject` uploads `inject` prepare)
+                        ok <- UpDown.upTree (contramap Continuation r) (pure . runIdentity) (remoteMigrationWalk prepare uploadmigrationFile apply (getCofreeGraph migrations))
                         -- 'up' has to throw, not just report, to fail loudly: this is a nested
                         -- upTree run from inside another node's 'up', so the only way the outer
                         -- traversal finds out this failed is if this 'up' itself throws.
@@ -314,6 +313,24 @@ remoteMigrateOpaqueSetupAfter prerequisites uniquename r simulate selfRemote sel
                 simulate
                 CLI.Up
                 (toSpec $ Right $ MigrationSetup (remoteMigrationPlan migrations) cfg.cfg_user cfg.cfg_database remotePgSecretPath remoteExtraUsers)
+
+{- | The nested walk 'remoteMigrateOpaqueSetupAfter' runs at @up@: the
+preparation (which creates the remote directories the files go into), every
+file's upload, then the apply.
+
+Each upload is injected the preparation itself. It used to be
+@apply \`inject\` uploads \`inject\` prepare@, which is
+@(apply \`inject\` uploads) \`inject\` prepare@ ('inject' is @infixl 9@):
+the uploads and the preparation were siblings under the apply, and an rsync
+into a directory not made yet only worked because the one-shot walk visits
+siblings in listed order. Injecting onto @uploads@ alone would not do either:
+'collapse' returns the root migration's upload with the others below it,
+so only that one would have waited. The apply keeps its own edge to the
+preparation, as before. Exported for @Test.InjectChainSpec@.
+-}
+remoteMigrationWalk :: Op -> (MigrationFile -> Op) -> Op -> Cofree Graph MigrationFile -> Op
+remoteMigrationWalk prepare upload apply migrations =
+    (apply `inject` collapse "." (\m -> upload m `inject` prepare) migrations) `inject` prepare
 
 data PrepareRemoteMigrationSetup
     = PrepareRemoteMigrationSetup

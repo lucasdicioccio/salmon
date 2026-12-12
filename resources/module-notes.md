@@ -5456,6 +5456,60 @@ and the pin unordered (not a wrapper: two injections onto one node are siblings 
 `DNSRegistration.registerMachine` lists its cron task beside the token and key moves, unordered
 (not looked into).
 
+**Inject fixity: chained infix `inject`/`overlaid` (feature f3d77d77).** Neither has a fixity
+declaration, so both are `infixl 9`: ``a `inject` b `inject` c`` is ``(a `inject` b) `inject` c``,
+`b` and `c` both predecessors of `a` and unordered between themselves, not a chain (PR #284 found
+it in `WireGuardVpn.clientVpn`, which it fixes; not touched here). The audit read every chained
+infix use in `git ls-files '*.hs'` (no operator aliases exist; `foldl inject` is the explicit
+"all siblings" form and was not counted). **Fixed, with parentheses** (edges only, no `ref`/`help`/
+`notes`/`dynamics` changed, so no representative and no rendered file differs):
+`Filesystem.replaceDirectory` (``delete3 `inject` move2 `inject` move1``: the move of `src` onto
+`tgt` did not wait for `tgt`'s move to the trash; now ``delete3 `inject` (move2 `inject` move1)``;
+users: `KitchenSinkBlog`, `KitchenSinkMultiSites`); `PostgresMigrations`' nested walk at `up`
+(``apply `inject` uploads `inject` prepare``: the rsyncs into the directories the preparation makes
+did not wait for it; parenthesizing alone would not do, as `collapse` returns the root migration's
+upload with the others below it, so each upload is now injected the preparation, in the exported
+`remoteMigrationWalk`). Both worked under a one-shot walk only because siblings are visited in
+listed order; now a failed preparation/first move blocks what follows instead of letting it run.
+**Run (Layer 0 only):** `Test.InjectChainSpec` (the parse itself pinned on three `noop`s;
+`replaceDirectory`'s folded graph; `remoteMigrationWalk` with stand-in nodes); the last two fail
+against the previous sources. Not run: a real `replaceDirectory` or remote migration.
+**Checked, siblings intended, left as is:** `Track.using3` (three independent values; a chain
+would put `t3` under `t2`); `TunnelTurnup.turnupOp`'s `hostDocs` (`edgeKey` already stands on
+`call`; the redundant sibling edge is the only form that does not declare `edgeKey` again with an
+extra predecessor); `DNSRegistration.setupRegistration` (the call reads both uploads);
+`VmProvision.provisionedVmReading` (as `provisionedVm`'s `handOff [vm, signedClient]`);
+`PgVectorDemo.pgVectorDemo` and `Test.PgVectorDemoSpec` (the index needs the tables and the
+embedder, which are independent); `PostgresInit.setupPG`'s `pg-basics` (a role after the groups and
+the database, as its haddock says); `Postgrest.postgrestMigratedApi` (the migration already waits
+for the init through `remoteMigrateOpaqueSetupAfter`); `GcpToy` `pagePushed`, the Cloud Run deploy
+(run API, repository, account), `balancerRecord` (zone and balancer, as its haddock says),
+`membership` (group and instance); `QemuPgHaToy.vmUnit` and `trustsTheCa`'s `signed` (client and CA
+keys); `CloudRunDeploy`'s `pushed` (build and login); `WireGuardMesh.hostOp`'s `forwarding` (the
+forward chain and the NAT rule); `Test.ClickHouseClusterSpec` (connected and visible under the
+database); `DotFixture.childO` (two overlays, as its comment says);
+`PostgresReplicationFixture.primaryOp` (the replication user carries its own server track);
+`Nginx.setup` (configuration files, which make their shared directory, and the package). Already
+parenthesized: `Test.ClickHouseSpec`, `Test.PeerDBSpec`. **Ambiguous, not changed:**
+`PostgresReplicationFixture.standbyOp`: the passfile and the package are siblings, but the passfile
+is chowned to `postgres`, a user the package creates, so it may have meant the chain (the Layer 3
+port bakes postgres into the rootfs, which hides it).
+**What a fixity declaration would change (not added; the owner's call).** An explicit `infixl 9`
+changes no parse and only documents this. An `infixr 9` for both would turn every
+unparenthesized chain above into a chain: `Track.using3` would make `t2` depend on `t3`; the
+"siblings intended" sites would each gain one edge between their siblings (`uploadPem` after
+`uploadToken`, `vm` after `signedClient`, `tables` after the embedder, the groups after the
+database, `built` after `loggedIn` in `CloudRunDeploy` and `GcpToy`, the repository after the
+account in the Cloud Run deploy, the zone after the balancer, the group after the instance, the
+CA trust after the bridge address, one key after the other, the forward chain after the NAT rule,
+`commonLeaf` over `realNoop` in `DotFixture`, the configuration after the package in `Nginx`, the
+passfile after the package in `standbyOp`), mostly harmless serialization, but several of those
+nodes are declared elsewhere without that edge (`GcpToy`'s `repository spec`, under the page's login), and
+`hostDocs` would declare `edgeKey` again with `call` injected; `clientVpn` (if #284 has not landed)
+would get the chain it wanted. Precedence below 9 also changes how a chain mixes with other
+operators (``a `inject` b <> c``); none was found. `Test.InjectChainSpec`'s first case pins the
+current parse, so a fixity change fails it on purpose: re-read this list then.
+
 ## The seed → spec → ops CLI protocol
 
 Every salmon binary (see `salmon-apps/src/Migrator.hs` as the worked example) exposes two
