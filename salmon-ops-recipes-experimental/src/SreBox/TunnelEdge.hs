@@ -45,9 +45,17 @@ F4 built.
   before the first node it has to apply ('standingDown'), so two processes
   never act on the edge at once, and starts it again at the end.
 
+* __What @run down@ keeps__ ('keptOnDown', spec 5.2, escalation
+  @5fed85bb@ option b): the WireGuard private key and its directory, and
+  the ACME account key and its directory. Every spoke's configuration and
+  every issued kit carry the edge's public key, and the account is what a
+  CAA @accounturi=@ would pin, so a teardown followed by a turnup must find
+  them again. The rest goes: peers, the interface, routes, the zone,
+  microdns, nginx, the nft rule, and with 'ServeInstall' the unit, its
+  directive and its copy of the binary.
+
 What is not here: getting the directive onto the edge (the turnup binary,
-F6), a GCP edge (F7), the per-route certificate fallback, and what @run
-down@ keeps (see the module notes).
+F6), a GCP edge (F7), and the per-route certificate fallback.
 -}
 module SreBox.TunnelEdge (
     -- * The directive
@@ -81,6 +89,9 @@ module SreBox.TunnelEdge (
 
     -- * Nodes
     edgeOp,
+    keptOnDown,
+    keptRefs,
+    edgeKeptNote,
     port53Free,
     postTxtLoopback,
     restartWhenStale,
@@ -117,10 +128,10 @@ import qualified Network.HTTP.Client.TLS as HTTPS
 import qualified Network.TLS as Tls
 import qualified Network.TLS.Extra as Tls
 import Data.Time.Clock.POSIX (POSIXTime)
-import System.Directory (copyFile, doesFileExist, renameFile)
+import System.Directory (copyFile, doesFileExist, removeFile, renameFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute, (<.>), (</>))
+import System.FilePath (isAbsolute, takeDirectory, (<.>), (</>))
 import System.Posix.Files (readSymbolicLink, setFileMode)
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
@@ -139,7 +150,7 @@ import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.OpGraph (inject)
-import Salmon.Op.Ref (mkRef)
+import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
 
@@ -380,6 +391,10 @@ edgePaths s =
   where
     d = s.edge_state_dir
 
+-- | The ACME account key's file name, in 'path_acme_account_dir'.
+accountKeyName :: Text
+accountKeyName = "account.jwk"
+
 certKey :: EdgeSpec -> Certs.Key
 certKey s = Certs.Key Certs.RSA2048 (edgePaths s).path_cert_key_dir "wildcard.key"
 
@@ -557,7 +572,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 }
   where
     build host =
-        op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
+        keptOnDown s $ op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
             actions
                 { help = "tunnel edge " <> s.edge_name <> " for *." <> s.edge_domain
                 , ref = mkRef "tunnel-edge" s.edge_name
@@ -633,7 +648,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 { acme_cfg_account =
                     Acme.Account
                         { Acme.accountBaseUrl = s.edge_acme_directory
-                        , Acme.accountKey = Keys.JWKKeyPair Keys.RSA2048 paths.path_acme_account_dir "account.jwk"
+                        , Acme.accountKey = Keys.JWKKeyPair Keys.RSA2048 paths.path_acme_account_dir accountKeyName
                         , Acme.accountEmail = Acme.Email s.edge_acme_email
                         }
                 , acme_cfg_pemPath = const paths.path_cert_pem
@@ -688,6 +703,51 @@ edgeOp r bins s = case (problems s, edgeHost s) of
         restartIfStale :: Systemd.UnitTarget -> [FilePath] -> Op -> Op
         restartIfStale target files service =
             restartWhenStale (contramap RunProxy r) bins.bin_systemctl target files service
+
+-------------------------------------------------------------------------------
+-- what run down keeps
+
+-- | Said in the notes of every node 'keptOnDown' keeps.
+edgeKeptNote :: Text
+edgeKeptNote = "kept by `run down`: every spoke and kit holds the edge's public key, and the ACME account is what a CAA accounturi= pins"
+
+{- | The nodes 'keptOnDown' keeps: the WireGuard private key (@wg-write-pk@,
+which has no @down@ already) and its directory, the ACME account key
+(@jwk@, no @down@ either) and its directory. The two directories are plain
+'FS.dir's, whose @down@ refuses a non-empty directory: without this a
+@run down@ of the edge reported both as failed, and a failed @down@ blocks
+the nodes it stands on.
+-}
+keptRefs :: EdgeSpec -> [Ref]
+keptRefs s =
+    [ mkRef "wg-write-pk" p.path_wg_private_key
+    , mkRef "directory" (takeDirectory p.path_wg_private_key)
+    , mkRef "jwk" (p.path_acme_account_dir, accountKeyName)
+    , mkRef "directory" p.path_acme_account_dir
+    ]
+  where
+    p = edgePaths s
+
+{- | The edge's graph with 'keptRefs'' @down@ made a no-op and
+'edgeKeptNote' added to their notes; every other node as it is. An @fmap@
+over the whole graph on purpose: each of these nodes may be declared more
+than once (the key's directory under the key and under the hub), and every
+occurrence must say the same thing, or the fold would see two
+representatives.
+
+What @run down@ still does not keep: the certificate, its key and its CSR,
+under "Salmon.Builtin.Nodes.Certificates"'s retained directories, are
+renamed aside (a later @run up@ orders a new certificate); microdns's HMAC
+secret and its self-signed certificate likewise.
+-}
+keptOnDown :: EdgeSpec -> Op -> Op
+keptOnDown s = fmap (fmap keep)
+  where
+    kept = keptRefs s
+    keep :: Extension -> Extension
+    keep ext
+        | ext.ref `elem` kept = ext{down = pure (), notes = ext.notes <> [edgeKeptNote | edgeKeptNote `notElem` ext.notes]}
+        | otherwise = ext
 
 -------------------------------------------------------------------------------
 -- under run serve (F10)
@@ -834,14 +894,16 @@ served r bins s edge =
 (@\/proc\/self\/exe@: the binary the turnup uploaded), at
 'serve_binary', mode 0755. Checked by comparing the two files' bytes;
 written to a sibling, then renamed, so a loop running the old copy keeps
-its file. No @down@: kept.
+its file. Its @down@ removes the copy (it is this node's own file, at a path
+under the tunnel's state directory), so that the serve directory's own
+@down@ finds it empty; it runs after the unit's, which stops the loop.
 -}
 serveBinaryCopy :: ServePaths -> Op
 serveBinaryCopy p =
     op "tunnel-edge-serve-binary" (deps [FS.dir (FS.Directory p.serve_dir)]) $ \actions ->
         actions
             { help = "the binary the serve unit runs, a copy of this one, at " <> Text.pack p.serve_binary
-            , notes = ["copied from the running binary (/proc/self/exe)", "kept by run down"]
+            , notes = ["copied from the running binary (/proc/self/exe)", "removed by run down, after the unit is stopped"]
             , ref = mkRef "tunnel-edge-serve-binary" p.serve_binary
             , check = do
                 self <- readSymbolicLink "/proc/self/exe"
@@ -857,6 +919,9 @@ serveBinaryCopy p =
                 copyFile self tmp
                 setFileMode tmp 0o755
                 renameFile tmp p.serve_binary
+            , down = do
+                present <- doesFileExist p.serve_binary
+                when present (removeFile p.serve_binary)
             }
 
 {- | The hub with a @check@ on its @wg-server@ node (@wg set IFACE

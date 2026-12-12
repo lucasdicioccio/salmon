@@ -17,7 +17,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -63,6 +63,7 @@ tests =
         , testGroup "graph" graphTests
         , testGroup "SreBox.MicroDNS unit options" microdnsTests
         , testGroup "under run serve (F10)" serveTests
+        , testGroup "run down keeps (escalation 5fed85bb)" downTests
         ]
 
 refusedWith :: Text -> EdgeSpec -> IO ()
@@ -417,3 +418,57 @@ microdnsTests =
     describeAll dag = Map.map (\a -> (a.extension.help, a.extension.notes)) (Dag.dagNodes dag)
     copies :: Dag.Dag Extension -> [Ref]
     copies dag = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "copies " `Text.isPrefixOf` a.extension.help]
+
+downTests :: [TestTree]
+downTests =
+    [ testCase "the WireGuard key, the ACME account key and their two directories carry the kept note, and nothing else does" $
+        mapM_
+            ( \s -> do
+                let dag = foldEdge s
+                    carrying = [r | (r, a) <- Map.toList (Dag.dagNodes dag), edgeKeptNote `elem` a.extension.notes]
+                mapM_ (\r -> assertBool ("no node " <> show r) (Map.member r (Dag.dagNodes dag))) (keptRefs s)
+                assertEqual "" (Set.fromList (keptRefs s)) (Set.fromList carrying)
+                assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+            )
+            [base, base{edge_serve = Just ServeTending}, base{edge_serve = Just ServeInstall}]
+    , testCase "the kept refs are the default paths' key file, account key and directories" $ do
+        let expected =
+                [ mkRef "wg-write-pk" ("/var/lib/salmon-tunnel/tun/wireguard/private.key" :: FilePath)
+                , mkRef "directory" ("/var/lib/salmon-tunnel/tun/wireguard" :: FilePath)
+                , mkRef "jwk" ("/var/lib/salmon-tunnel/tun/acme/account" :: FilePath, "account.jwk" :: Text)
+                , mkRef "directory" ("/var/lib/salmon-tunnel/tun/acme/account" :: FilePath)
+                ]
+        assertEqual "" expected (keptRefs base)
+    , testCase "their down leaves the key files and directories in place (a temporary state directory)" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-down-spec"
+            s = base{edge_state_dir = dir}
+            paths = edgePaths s
+            accountKey = paths.path_acme_account_dir </> "account.jwk"
+        createDirectoryIfMissing True (dir </> "wireguard")
+        createDirectoryIfMissing True paths.path_acme_account_dir
+        ByteString.writeFile paths.path_wg_private_key "not-a-real-key"
+        ByteString.writeFile accountKey "{}"
+        let dag = foldEdge s
+        r <- try (mapM_ (\ref -> maybe (assertFailure ("no node " <> show ref)) (\a -> a.extension.down) (Map.lookup ref (Dag.dagNodes dag))) (keptRefs s))
+        kept <- and <$> sequence [doesFileExist paths.path_wg_private_key, doesFileExist accountKey, doesDirectoryExist (dir </> "wireguard"), doesDirectoryExist paths.path_acme_account_dir]
+        removeDirectoryRecursive dir
+        case r of
+            Left e -> assertFailure ("a kept node's down threw: " <> show (e :: IOError))
+            Right () -> assertBool "a kept file or directory is gone" kept
+    , testCase "the serve unit's copy of the binary is removed by down, and a second down finds nothing to do" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-down-binary-spec"
+            s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
+            p = servePaths s
+            dag = foldEdge s
+        createDirectoryIfMissing True p.serve_dir
+        ByteString.writeFile p.serve_binary "binary"
+        act <- maybe (assertFailure "no binary node") pure (Map.lookup (mkRef "tunnel-edge-serve-binary" p.serve_binary) (Dag.dagNodes dag))
+        act.extension.down
+        gone <- not <$> doesFileExist p.serve_binary
+        act.extension.down
+        removeDirectoryRecursive dir
+        assertBool "the copy is still there" gone
+        assertBool "its notes say so" (any ("removed by run down" `Text.isInfixOf`) act.extension.notes)
+    ]

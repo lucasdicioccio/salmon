@@ -8,6 +8,7 @@ Nothing here runs @wg@, ssh, or reaches an edge.
 -}
 module Test.TunnelTurnupSpec (tests) where
 
+import Control.Exception (try)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
@@ -33,6 +34,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (prepare)
 import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
+import qualified Salmon.Builtin.CommandLine as CLI
 import qualified Salmon.Builtin.Nodes.Self as Self
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -97,6 +99,7 @@ tests =
         , testGroup "graph" graphTests
         , testGroup "key files" keyFileTests
         , testGroup "gcp edge (F7)" gcpTests
+        , testGroup "run down (F6, second slice)" downTests
         ]
 
 refusedWith :: Text -> Tunnel -> IO ()
@@ -594,3 +597,36 @@ gcpTests =
 
 adjustKey :: (Aeson.Value -> Aeson.Value) -> Aeson.Key -> KeyMap.KeyMap Aeson.Value -> KeyMap.KeyMap Aeson.Value
 adjustKey f k m = maybe m (\v -> KeyMap.insert k (f v) m) (KeyMap.lookup k m)
+
+downTests :: [TestTree]
+downTests =
+    [ testCase "the ssh edge call says that run down reaches the edge, and what the edge keeps" $ do
+        let dag = foldOp (turnupOp (Self.SelfPath "/x") (anchoredAt "/w"))
+            call = mkRef "deferred" ("salmon-tunnel edge tun" :: Text)
+        act <- maybe (assertFailure "no edge call") pure (Map.lookup call (Dag.dagNodes dag))
+        assertBool (show act.extension.notes) (edgeDownNote `elem` act.extension.notes)
+        assertBool "the old note is gone" (not (any ("not built yet" `Text.isInfixOf`) act.extension.notes))
+    , testCase "the teardown's walk: the upload, then sudo BINARY run down with the edge directive" $ do
+        let t = anchoredAt "/w"
+            dag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t (sshOf t) CLI.Down [("blog", blogKey)])
+            calls = [a.extension.notes | a <- Map.elems (Dag.dagNodes dag), "calls " `Text.isPrefixOf` a.extension.help]
+        assertEqual "one ssh call" 1 (length calls)
+        assertEqual "" [["sudo", "tmp/salmon-tunnel", "run", "down"]] calls
+        let upDag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t (sshOf t) CLI.Up [("blog", blogKey)])
+        assertEqual "the up walk is the same call with run up" [["sudo", "tmp/salmon-tunnel", "run", "up"]] [a.extension.notes | a <- Map.elems (Dag.dagNodes upDag), "calls " `Text.isPrefixOf` a.extension.help]
+    , testCase "the teardown refuses, naming the path, when a kit's public key is missing (nothing is reached)" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-down-spec"
+            t = anchoredAt dir
+        createDirectoryIfMissing True dir
+        r <- try (edgeTeardown (Self.SelfPath "/x") t (sshOf t))
+        removeDirectoryRecursive dir
+        case r of
+            Left e -> assertBool (show e) (Text.pack (kitPaths t "blog").kit_public_key `Text.isInfixOf` Text.pack (show (e :: IOError)))
+            Right () -> assertFailure "the teardown went on without the kit's key"
+    ]
+  where
+    sshOf :: Tunnel -> SshDecl
+    sshOf t = case t.tunnelEdge.edgeReach of
+        ReachSsh s -> s
+        ReachGcp _ -> error "the example reaches its edge over ssh"

@@ -585,11 +585,24 @@ recipe; the nft rule's listed form is assumed from `nft list`'s usual printing, 
 talked to microdns's `tls` listener (whether its self-signed certificate validates under the pin was not checked);
 `port53Free` against a real resolved; Let's Encrypt.
 
-**Left for later slices (F5 is not finished):** what `run down` of the directive keeps. By reading: `WG.privateKey`
-has no `down` (kept), but its directory node's `down` refuses a non-empty directory (reported `Failed`); the ACME
-account, certificate key and certificate are under `retainedDir`s, so `down` renames them aside, against spec 5.2
-("keeps ... the ACME account"); the microdns copies are removed. The `keptNode` pattern belongs here or in F6. Also
-left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
+**What `run down` keeps (F6's second slice, 2026-12-12; escalation `5fed85bb`, option b).** `keptOnDown` (an `fmap`
+over the whole edge graph, applied in every role) makes `down` a no-op on `keptRefs`: the WireGuard private key
+(`wg-write-pk`, already without a `down`) and its `directory`, the ACME account key (`jwk`, idem) and its `directory`,
+and adds `edgeKeptNote` to their notes (so those four nodes' representatives changed once; nothing else's did). Before,
+both plain `FS.dir`s refused a non-empty directory on `down` (reported `Failed`, which blocks what they stand on). Not
+kept, by reading: the certificate, its key and CSR, and microdns's self-signed key and CSR are under
+`Certificates`' `retainedDir`s, so `down` renames them aside (a later `run up` orders a new certificate); the microdns
+copies, the zone, nginx's files, the nft rule, the peers and the interface go. `tunnel-edge-serve-binary` now has a
+`down` that removes the copy (its notes say so instead of "kept by run down"), after the unit's `down` has stopped the
+loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` is `Systemd`'s `stop`; nothing runs
+`systemctl disable`, so the `multi-user.target.wants` link is left dangling once the unit file is removed (not fixed).
+**Run:** Layer 0, `Test.TunnelEdgeSpec` ("run down keeps", 4 cases): the kept note on exactly `keptRefs` in all three
+roles with no conflict, the refs' default paths, the four nodes' `down` run on a temporary state directory leaving
+every file and directory, the binary copy's `down` removing it and a second `down` doing nothing. **Not run:** the
+edge's `run down` on any machine (no Layer 2: no microdns binary outside the author's scratch directories), so whether
+every other node's `down` succeeds (the retained directories' renames inside `microdns/` and `acme/`, which have no
+directory node of their own; `serve.sock` being gone when `serve/` goes) is by reading only.
+Also left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10, first slice below); the GCP address through `Deferred` (F7).
 
 **Restart guards (F12).** `restartWhenStale` follows each unit (`tunnel-edge-restart-if-stale`, keyed on the unit):
@@ -683,8 +696,8 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   `keepalive_seconds` (default 25).
 - **Host spokes** are delivered for pull mode only: `hosts_dir/PEER.json` is a `Follow.Document` with one inline
   `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), not signed here. Over ssh is not built.
-- **`run down`** reaches nothing: the edge call has no `down`, and every local file is kept and says so
-  (`keptNote`). What the edge's own `run down` keeps is the open escalation on F5's kept nodes.
+- **`run down`** (with `edge.ssh`, F6's second slice below) runs the edge directive's `run down` on the edge; every
+  local file is kept and says so (`keptNote`). With `edge.gcp` nothing reaches the edge.
 
 **Run:** Layer 0, `Test.TunnelTurnupSpec` (24 cases; the whole experimental suite, 152 passing, ACME Layer 2 cases
 skipped for want of microdns): the spec's example file, defaults, unknown keys, every refusal, path anchoring, the
@@ -706,7 +719,23 @@ written, and the kit started from them reached the edge. The turnup's own graph 
 `kit-rotate` still have not run.
 
 **Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
-host delivery over ssh; `run down` (with F5's kept nodes); the GCP edge (F7); signing the host documents.
+host delivery over ssh; the GCP edge's `run down`; signing the host documents; a real `run up` and `run down`.
+
+**`run down` over ssh (F6's second slice, 2026-12-12).** The ssh edge call's `down` (`edgeTeardown`, replacing the
+`Deferred` node's own) reads the kits' public keys, then walks `sshEdgeCall ... CLI.Down` **up**: the upload, then
+`sudo ~/tmp/salmon-tunnel run down` with the same edge directive (`edgeSpecOf`, so `edge_serve: install`) on stdin. A
+`Deferred` `down` would walk the upload's and the call's own `down`s, which upload nothing and call nothing. The edge
+removes peers by public key, so a missing or unreadable `kits_dir/PEER/public.key` is refused naming its path, before
+any ssh (where `Deferred` would have done nothing silently); a turnup that never came up therefore fails its `run
+down` there. The node's notes swap "`run down` does not reach the edge" for `edgeDownNote`. What the edge keeps is
+"`SreBox.TunnelEdge`" (`keptOnDown`). `edge.gcp` is unchanged: `gcpEdgeCall` strips every `down` of its sub-graph,
+the hand-off included, so `run down` reaches neither GCP nor the edge.
+**Run:** Layer 0, `Test.TunnelTurnupSpec` ("run down", 3 cases): the call's notes; the teardown's walk folded, one ssh
+call with notes `sudo tmp/salmon-tunnel run down` (and `run up` for the up walk); the refusal naming the missing
+key's path, on a temporary directory, reaching nothing. By hand: `salmon-tunnel config --file F | salmon-tunnel run
+down` on a file with no kit key: the probes, `join.json`, `edge.pub` were `Done` (kept), the edge call `Failed` with
+the refusal, the kit's keys `Blocked`; no ssh ran. **Not run:** any ssh, upload or remote `run down`; the edge's
+`run down` itself.
 
 **Keepalive on host spokes (F15).** A host peer may now set `keepalive_seconds` (the refusal is gone); `keepaliveOf`
 (the peer's, else the file's, default 25) feeds both a kit's `join.json` and a host's link to the edge. `hostSpecOf`
@@ -862,7 +891,7 @@ because of the watch line's lag; here the loop had already made that restart bet
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); `kit-rotate`; a host spoke (`WireGuardMesh` on kernel WireGuard from a
 pull-mode document); the kit as `SreBox.TunnelSidecar`'s quadlet under user systemd (here plain `podman run`); the
-kit's Docker images; port 80's redirect; a websocket; the edge's `run down` (the open escalation on F5's kept nodes);
+kit's Docker images; port 80's redirect; a websocket; the edge's `run down` (its kept nodes are built since, Layer 0 only: "`SreBox.TunnelEdge`");
 a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real network, NAT or loss.
 
 How to run it:
