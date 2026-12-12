@@ -53,7 +53,9 @@ struct Containers(Vec<String>);
 
 impl Drop for Containers {
     fn drop(&mut self) {
-        for c in &self.0 {
+        // newest first: the kit is on the app's network namespace, and podman refuses
+        // to remove the app while it has a dependent (that left every app running)
+        for c in self.0.iter().rev() {
             let _ = podman(&["rm", "-f", "-t", "0", c]);
         }
     }

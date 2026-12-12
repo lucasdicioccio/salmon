@@ -551,9 +551,10 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   the image inherited it, and the kit as PID 1 handles only SIGTERM/SIGINT/SIGHUP (a PID 1 never sees a signal it
   has no handler for). `Dockerfile.wrapper` now sets `STOPSIGNAL SIGTERM`, which the kit passes on (nginx's fast
   shutdown) and exits 0. A wrapper over another base image must check its `STOPSIGNAL` the same way; the kit was
-  not changed to pass SIGQUIT on. Also seen, not this change's: five `salmon-kit-l2-PID-app` containers from earlier
-  runs of the sidecar case were still up (the `Drop` that removes them does not run when the test process is
-  killed); left alone.
+  not changed to pass SIGQUIT on. **Also found:** every run of the sidecar case left its
+  `salmon-kit-l2-PID-app` container running (five from earlier runs were up here). The `Drop` removed the app before
+  the kit, and podman refuses to remove a container another one depends on (`--network container:`); it now removes
+  newest first. Rerun with the host build: nothing left behind. The five old containers were left alone.
 - **Re-resolution, what was run** (`cargo test -p salmon-tunnel-kit`, Rust 1.99.1, Linux):
   `tests/reresolve.rs`, in process with a test resolver (no DNS server asked) and the timings cut
   to 500 ms / 100 ms: a kit on a name hands shake with a stand-in edge, serves an echo through it,
