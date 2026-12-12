@@ -88,7 +88,9 @@ Pure. For host `me`, the `HostSpec` holds:
   - allowed-ips `addr/32`, plus every network that peer routes;
   - the peer's endpoint, if any;
   - **keepalive 25 s when `me` has no endpoint** (the side that dials out keeps the NAT mapping
-    open), none otherwise. There is no per-peer override (F15 of the tunnel spec adds one).
+    open), none otherwise. `peer_keepalive` (F15 of the tunnel spec) overrides this for every link of
+    the host that declares it, `0` included (sent as `persistent-keepalive 0`); unset, it renders nothing
+    and is absent from the JSON.
 - `host_routes`: every network routed by a linked peer, over the mesh interface; an exit router
   becomes the split pair `0.0.0.0/1` + `128.0.0.0/1` (the real default route is left alone).
 - `host_exit_pins`: the exit router's endpoint address, kept off the tunnel.
@@ -276,6 +278,6 @@ it is filed as its own work.
 
 - Wire `WG.peersExactly` into `hostOp` (opt-in, rendering nothing when off) or leave it to callers.
 - The `ip-route` `Ref` collision (6.1).
-- A per-peer keepalive (F15 of the tunnel spec), a `salmon-apps` binary from seed to documents,
+- A `salmon-apps` binary from seed to documents,
   and a Layer 2 test (two or three network namespaces or containers with kernel WireGuard).
 - NAT-PMP/PCP in `PortMapping`; a NetBird enrolment against a running management server.

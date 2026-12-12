@@ -195,9 +195,9 @@ meshPeersOrder = do
                 , Mesh.mesh_port = 51820
                 , Mesh.mesh_privkey_path = "/etc/wireguard/wg0.key"
                 , Mesh.mesh_peers =
-                    [ Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "a.example:51820") []
-                    , Mesh.PeerDecl "b" "10.66.0.2" "b-key=" (Just "b.example:51820") []
-                    , Mesh.PeerDecl "c" "10.66.0.3" "c-key=" Nothing []
+                    [ Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "a.example:51820") [] Nothing
+                    , Mesh.PeerDecl "b" "10.66.0.2" "b-key=" (Just "b.example:51820") [] Nothing
+                    , Mesh.PeerDecl "c" "10.66.0.3" "c-key=" Nothing [] Nothing
                     ]
                 , Mesh.mesh_policies = []
                 , Mesh.mesh_routers = []

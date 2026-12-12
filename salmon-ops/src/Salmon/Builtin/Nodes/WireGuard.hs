@@ -405,7 +405,8 @@ data PeerSpec = PeerSpec
 
 {- | The verdict from @wg show IF dump@. The interface line has 4 tab-separated
 fields; a peer line has 8: public key, preshared key, endpoint, allowed-ips,
-latest handshake, rx, tx, persistent-keepalive (@off@ or seconds).
+latest handshake, rx, tx, persistent-keepalive (@off@ or seconds). A declared
+keepalive of @0@ matches @off@.
 
 Fields the declaration leaves out are not compared: @wg set@ without an
 endpoint or a keepalive leaves what is there alone, so declaring none of it
@@ -429,8 +430,10 @@ interpretWgDump spec dump =
     comparisons endpoint allowed keepalive =
         [ (normalizeIps allowed == normalizeIps spec.specAllowedIps, "allowed-ips differ")
         , (maybe True (\e -> not (isIpLiteralEndpoint e) || e == endpoint) spec.specEndpoint, "endpoint differs")
-        , (maybe True (\k -> keepalive == Text.pack (show k)) spec.specKeepalive, "persistent-keepalive differs")
+        , (maybe True (sameKeepalive keepalive) spec.specKeepalive, "persistent-keepalive differs")
         ]
+    -- the dump prints a keepalive of 0 (turned off) as @off@
+    sameKeepalive shown k = shown == Text.pack (show k) || (k == 0 && shown == "off")
 
 normalizeIps :: Text -> Set.Set Text
 normalizeIps = Set.fromList . filter (/= "(none)") . fmap norm . Text.splitOn "," . Text.filter (/= ' ')

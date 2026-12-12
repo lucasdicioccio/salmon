@@ -137,11 +137,25 @@ fileTests =
             , "keepalive_seconds 70000"
             , "peer name \"Bad_Name\""
             , "public_key is not a WireGuard key"
-            , "sets keepalive_seconds"
             , "route \"photos\" is declared more than once"
             , "which is not a single lowercase DNS label"
             , "10.99.0.5"
             ]
+    , testCase "keepalive_seconds: top level and per peer, a host's included, parse; out of range is refused" $ do
+        let withKeepalives top nasK =
+                LByteString.fromStrict . Text.encodeUtf8
+                    . Text.replace "\"kits_dir\": \"kits\"," ("\"kits_dir\": \"kits\", \"keepalive_seconds\": " <> top <> ",")
+                    . Text.replace "\"kind\": \"host\"," ("\"kind\": \"host\", \"keepalive_seconds\": " <> nasK <> ",")
+                    . Text.decodeUtf8
+                    $ LByteString.toStrict exampleFile
+        t <- either assertFailure (pure . withDefaults) (parseTunnel (withKeepalives "40" "0"))
+        assertEqual "" 40 t.tunnelKeepalive
+        assertEqual "" (Just 0) (peerNamed "nas" t).peerKeepalive
+        assertEqual "" Nothing (peerNamed "blog" t).peerKeepalive
+        assertEqual "" [] (turnupProblems t)
+        bad <- either assertFailure (pure . withDefaults) (parseTunnel (withKeepalives "25" "70000"))
+        refusedWith "keepalive_seconds 70000" bad
+        assertBool "a string is refused" (either (const True) (const False) (parseTunnel (withKeepalives "\"25\"" "0")))
     , testCase "a host name as the ssh host needs a public address" $ do
         let e = example.tunnelEdge
             t = withDefaults example{tunnelEdge = e{edgeReach = ReachSsh (SshDecl "edge.example.net" 22 "admin" Nothing Nothing), edgePublicAddress = Nothing}}
@@ -239,6 +253,25 @@ renderingTests =
         case doc.docSeeds of
             [SeedDirective v] -> assertEqual "" (Aeson.Success (DirSpoke h)) (Aeson.fromJSON v)
             _ -> assertFailure "one inline directive"
+    , testCase "a host's keepalive left unset is the mesh's own view, byte for byte (nothing new is rendered)" $ do
+        let mesh = either (error . show) id (Mesh.genHost (Edge.meshSeedFor edgeKey (edgeSpecOf example [("blog", blogKey)])) "nas")
+        h <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+        assertEqual "" mesh h
+        assertEqual "" (renderHostDocument example mesh) (renderHostDocument example h)
+    , testCase "a host's keepalive: the peer's override, else the file's, 0 kept as off" $ do
+        let nasKeepalive t = do
+                h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+                pure [l.link_keepalive | l <- h.host_peers]
+            nas = peerNamed "nas" example
+            withNas p = example{tunnelPeers = [if x.peerName == "nas" then p else x | x <- example.tunnelPeers]}
+        assertEqual "file 40" [Just 40] =<< nasKeepalive example{tunnelKeepalive = 40}
+        assertEqual "peer 15" [Just 15] =<< nasKeepalive (withNas nas{peerKeepalive = Just 15})
+        assertEqual "peer 0 over file 40" [Just 0] =<< nasKeepalive ((withNas nas{peerKeepalive = Just 0}){tunnelKeepalive = 40})
+        assertEqual "file 0" [Just 0] =<< nasKeepalive example{tunnelKeepalive = 0}
+    , testCase "a host's keepalive changes neither the edge directive nor the edge's view" $ do
+        let t = example{tunnelKeepalive = 40}
+        assertEqual "" (edgeSpecOf example [("blog", blogKey)]) (edgeSpecOf t [("blog", blogKey)])
+        assertEqual "" (Edge.edgeHost (edgeSpecOf example [("blog", blogKey)])) (Edge.edgeHost (edgeSpecOf t [("blog", blogKey)]))
     , testCase "isWireGuardKey" $ do
         assertBool "" (isWireGuardKey edgeKey)
         assertBool "" (not (isWireGuardKey "not-a-key"))

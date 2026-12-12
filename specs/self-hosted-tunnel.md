@@ -401,6 +401,10 @@ a keepalive toward a roaming endpoint is useless).
   documentation suggests), overridable per peer; `0` turns it off for a peer with a public
   address. The default goes into `WireGuardMesh`'s link only through a new optional field that
   renders nothing when unset, so existing mesh declarations keep their peers' settings.
+- **Built (F15, 2026-12-12):** `WireGuardMesh.PeerDecl.peer_keepalive` (absent from the JSON when unset; when set,
+  on every link of that host, `0` sent as `persistent-keepalive 0`), and the turnup's `keepalive_seconds` on host
+  peers, set only on the host's own mesh peer so the edge directive is unchanged. Layer 0 only; what ran is in
+  `resources/module-notes.md` ("`SreBox.TunnelTurnup`").
 
 ## 7. The join kit
 

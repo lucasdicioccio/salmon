@@ -344,7 +344,8 @@ data Peer = Peer
     , peerPublicKey :: Maybe Text
     -- ^ a host's, collected out of band; a kit's is issued, never declared
     , peerKeepalive :: Maybe Int
-    -- ^ a kit's override of 'tunnelKeepalive'
+    -- ^ this peer's override of 'tunnelKeepalive' (@0@: none), for a kit in
+    -- its @join.json@ and for a host on its link to the edge
     , peerRoutes :: [Route]
     }
     deriving (Eq, Show)
@@ -648,7 +649,7 @@ joinDocOf t p edgeKey =
         , join_edge_public_key = edgeKey
         , join_address = p.peerAddress
         , join_subnet = t.tunnelSubnet
-        , join_keepalive = maybe t.tunnelKeepalive id p.peerKeepalive
+        , join_keepalive = keepaliveOf t p
         , join_ports = nub (routePort <$> p.peerRoutes)
         }
 
@@ -670,11 +671,26 @@ renderJoin j =
     str = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 {- | A host peer's view of the hub, given the edge's and the kits' public
-keys: what its pull-mode document carries.
+keys: what its pull-mode document carries. Its link to the edge keeps alive
+every 'keepaliveOf' seconds (spec 6.1): only the host's own mesh peer
+carries it ('Mesh.peer_keepalive'), so the edge directive and the edge's view
+are the same whatever the keepalive.
 -}
 hostSpecOf :: Tunnel -> Text -> [(Text, Text)] -> Text -> Either [Text] Mesh.HostSpec
 hostSpecOf t edgeKey kitKeys p =
-    either (Left . fmap Mesh.renderError) Right (Mesh.genHost (Edge.meshSeedFor edgeKey (edgeSpecOf t kitKeys)) p)
+    either (Left . fmap Mesh.renderError) Right (Mesh.genHost seed p)
+  where
+    seed0 = Edge.meshSeedFor edgeKey (edgeSpecOf t kitKeys)
+    seed = seed0{Mesh.mesh_peers = [withKeepalive d | d <- seed0.mesh_peers]}
+    withKeepalive d = case [x | x <- hostPeers t, x.peerName == d.peer_name] of
+        (x : _) -> d{Mesh.peer_keepalive = Just (keepaliveOf t x)}
+        [] -> d
+
+{- | A peer's keepalive: its own @keepalive_seconds@, else the file's
+(default 25, which is what the mesh sets on its own; @0@ turns it off).
+-}
+keepaliveOf :: Tunnel -> Peer -> Int
+keepaliveOf t p = maybe t.tunnelKeepalive id p.peerKeepalive
 
 -- | The host's pull-mode document: one inline @spoke@ directive.
 renderHostDocument :: Tunnel -> Mesh.HostSpec -> LByteString.ByteString
@@ -713,8 +729,7 @@ turnupProblems t =
         , ["kit peer " <> q p.peerName <> " declares a public_key: a kit's key is issued (kit-issue), not declared" | p <- kitPeers t, isJust p.peerPublicKey]
         , ["host peer " <> q p.peerName <> " has no public_key" | p <- hostPeers t, p.peerPublicKey == Nothing]
         , ["host peer " <> q p.peerName <> "'s public_key is not a WireGuard key (base64 of 32 bytes)" | p <- hostPeers t, Just k <- [p.peerPublicKey], not (isWireGuardKey k)]
-        , ["host peer " <> q p.peerName <> " sets keepalive_seconds: a host's keepalive is the mesh's (25) until F15" | p <- hostPeers t, isJust p.peerKeepalive]
-        , ["keepalive_seconds " <> tshow k <> " is not 0 to 65535" | k <- t.tunnelKeepalive : [k | p <- kitPeers t, Just k <- [p.peerKeepalive]], k < 0 || k > 65535]
+        , ["keepalive_seconds " <> tshow k <> " is not 0 to 65535" | k <- t.tunnelKeepalive : [k | p <- t.tunnelPeers, Just k <- [p.peerKeepalive]], k < 0 || k > 65535]
         , ["probe_seconds " <> tshow t.tunnelProbeSeconds <> " is below 1" | t.tunnelProbeSeconds < 1]
         , ["kits_dir and hosts_dir are the same directory" | t.tunnelKitsDir == t.tunnelHostsDir]
         , -- with an empty address the edge would repeat the one above

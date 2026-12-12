@@ -248,6 +248,7 @@ meshSeedFor edgePublicKey s =
             , Mesh.peer_pubkey = edgePublicKey
             , Mesh.peer_endpoint = Just (s.edge_public_address <> ":" <> tshow s.edge_wg_port)
             , Mesh.peer_groups = [edgePeerName]
+            , Mesh.peer_keepalive = Nothing
             }
     spokePeer :: Spoke -> Mesh.PeerDecl
     spokePeer sp =
@@ -257,6 +258,7 @@ meshSeedFor edgePublicKey s =
             , Mesh.peer_pubkey = sp.spoke_public_key
             , Mesh.peer_endpoint = Nothing
             , Mesh.peer_groups = [spokeGroup sp]
+            , Mesh.peer_keepalive = Nothing
             }
     spokeGroup :: Spoke -> Text
     spokeGroup sp = "spoke-" <> sp.spoke_name
