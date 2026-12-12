@@ -140,15 +140,79 @@ systemdServiceWatchingWith ::
     Config ->
     Op
 systemdServiceWatchingWith digest watched r systemctl t cfg =
+    authoredService (unitFileNodeWith digest watched cfg) (checkService cfg) r systemctl t cfg
+
+{- | 'systemdServiceWatchingWith' (the digest chosen the same way), without
+its two ways of missing a change. Opt-in: no existing declaration uses it
+until its caller is moved, one caller at a time, each with its own decision
+(projectz feature 29f32ee1, the owner's option b).
+
+What 'systemdServiceWatching' misses:
+
+* __A sibling's @daemon-reload@.__ 'checkService' learns that the unit file
+  changed from @NeedDaemonReload@, and that is cleared for every unit by the
+  first service node of a pass to run @daemon-reload@. Two services whose
+  unit files both changed in one pass: the first is restarted, the second is
+  then skipped and keeps running the old configuration (seen in the tunnel
+  edge's Layer 2 run: microdns restarted, nginx skipped).
+* __One pass of lag.__ The unit file node and the service's 'Track'' are
+  siblings, so the watch line can be computed before the 'Track'' rewrites
+  the watched files: the change reaches the unit file, and so the service, on
+  the next pass.
+
+This variant's unit file node stands on the 'Track'' (an edge, so the
+watched files are written before the line is computed, whatever the
+driver), and its check ('checkServiceFresh') also asks whether the unit
+file's ctime is after the start of the unit's current activation, which no
+other unit's reload can clear. The unit file is rewritten only when its
+bytes change ('Salmon.Builtin.Nodes.Filesystem.filecontents' compares them),
+so its ctime moves when the rendered unit (watch line included) does.
+
+Renders what 'systemdServiceWatchingWith' renders: the same nodes, refs,
+@help@, @notes@ and unit file bytes. Moving a caller here changes no
+representative and so restarts nothing by itself; the first check after the
+move restarts a unit only when its unit file is newer than its start, that
+is when it runs a configuration older than its file. The graph gains one
+edge: the unit file node has the 'Track'''s node as a predecessor, so a
+'Track'' that stands on the unit file itself would be a cycle.
+
+Needs @systemctl show --timestamp=@ (systemd 248 or later); an older
+@systemctl@ refuses it, the check is then 'Unknown', and @run up@ applies
+the node on every pass.
+-}
+systemdServiceWatchingFresh ::
+    WatchDigest ->
+    [FilePath] ->
+    Reporter Report ->
+    Track' (Binary "systemctl") ->
+    Track' Config ->
+    Config ->
+    Op
+systemdServiceWatchingFresh digest watched r systemctl t cfg =
+    authoredService (unitFileNodeStanding digest watched [run t cfg] cfg) (checkServiceFresh cfg) r systemctl t cfg
+
+{- | The service node of an authored unit, given its unit file node and its
+check: what 'systemdServiceWatchingWith' and 'systemdServiceWatchingFresh'
+share.
+-}
+authoredService ::
+    Op ->
+    IO CheckResult ->
+    Reporter Report ->
+    Track' (Binary "systemctl") ->
+    Track' Config ->
+    Config ->
+    Op
+authoredService unitFile checking r systemctl t cfg =
     withCommand (DaemonReload cfg.config_scope) $ \reload ->
         withCommand (Enable cfg.config_scope cfg.config_target) $ \enable ->
             withCommand (Up cfg.config_scope cfg.config_target) $ \up ->
                 withCommand (Stop cfg.config_scope cfg.config_target) $ \stop ->
-                    op "systemd-service" (deps [unitFileNodeWith digest watched cfg, run t cfg]) $ \actions ->
+                    op "systemd-service" (deps [unitFile, run t cfg]) $ \actions ->
                         actions
                             { help = "installs a systemd-unit and up it"
                             , ref = mkRef "systemd-unit" cfg.config_target
-                            , check = checkService cfg
+                            , check = checking
                             , up = reload >> enable >> up
                             , down = stop
                             }
@@ -181,8 +245,16 @@ something also stands on the directory's key ('unitWatchKeyNode'); with
 nothing watched the two digests give the same node.
 -}
 unitFileNodeWith :: WatchDigest -> [FilePath] -> Config -> Op
-unitFileNodeWith digest watched cfg =
-    file{predecessors = deps (unitDirectory unitDir : keyNode)}
+unitFileNodeWith digest watched = unitFileNodeStanding digest watched []
+
+{- | 'unitFileNodeWith', standing on the given nodes as well (after the
+directory and the key). 'systemdServiceWatchingFresh' puts the service's
+'Track'' there, so the watched files are written before the watch line is
+computed.
+-}
+unitFileNodeStanding :: WatchDigest -> [FilePath] -> [Op] -> Config -> Op
+unitFileNodeStanding digest watched extra cfg =
+    file{predecessors = deps (unitDirectory unitDir : keyNode <> extra)}
   where
     file :: Op
     file
@@ -399,6 +471,64 @@ makes it happen again.
 -}
 checkService :: Config -> IO CheckResult
 checkService cfg = checkUnit interpretShow cfg.config_scope cfg.config_target
+
+{- | 'checkService', and also: is the unit file newer than the start of the
+unit's current activation? The check of 'systemdServiceWatchingFresh'.
+
+@NeedDaemonReload@ alone is cleared by any unit's @daemon-reload@, so a unit
+whose file changed in the same pass as another's was read as up to date. The
+file's ctime against @InactiveExitTimestamp@ (at microseconds, under
+@TZ=UTC@) is the unit's own: only a start of this unit moves the timestamp
+past it. One @systemctl show@ and one @stat@, judged by 'interpretShowFresh'.
+-}
+checkServiceFresh :: Config -> IO CheckResult
+checkServiceFresh cfg = do
+    environment <- getEnvironment
+    let utc = ("TZ", "UTC") : ("LC_ALL", "C") : [kv | kv@(k, _) <- environment, k /= "TZ", k /= "LC_ALL"]
+    (code, out, _err) <-
+        readCreateProcessWithExitCode
+            ( ( proc
+                    "systemctl"
+                    ( scopeArgs cfg.config_scope
+                        <> [ "show"
+                           , Text.unpack cfg.config_target
+                           , "--timestamp=us+utc"
+                           , "--property=ActiveState"
+                           , "--property=UnitFileState"
+                           , "--property=NeedDaemonReload"
+                           , "--property=InactiveExitTimestamp"
+                           ]
+                    )
+              )
+                { env = Just utc
+                }
+            )
+            ""
+    case code of
+        ExitFailure _ -> pure Unknown
+        ExitSuccess -> do
+            changes <- watchedChangeTimes [cfg.config_unit_dir </> Text.unpack cfg.config_target]
+            pure (interpretShowFresh (Text.lines (Text.decodeUtf8With TextError.lenientDecode out)) changes)
+
+{- | 'interpretShow', and when that says 'Success', a 'Failure' if the unit
+file (its path and ctime; absent when there is no file) changed strictly
+after @InactiveExitTimestamp@. An active unit whose start cannot be read is
+'Unknown'. Pure.
+-}
+interpretShowFresh :: [Text] -> [(FilePath, POSIXTime)] -> CheckResult
+interpretShowFresh ls changes = case interpretShow ls of
+    Success -> case parseShowTimestamp =<< property "InactiveExitTimestamp" of
+        Nothing -> Unknown
+        Just started -> case [path | (path, ctime) <- changes, ctime > started] of
+            [] -> Success
+            changed -> Failure ("the unit file changed since the unit started: " <> Text.intercalate ", " (map Text.pack changed))
+    other -> other
+  where
+    property :: Text -> Maybe Text
+    property name =
+        case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
+            (x : _) | not (Text.null x) -> Just x
+            _ -> Nothing
 
 {- | 'checkService' for any unit, with the caller's own reading of what
 @systemctl show@ printed: the one @systemctl show@ and its "we could not ask"

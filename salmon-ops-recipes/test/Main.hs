@@ -184,6 +184,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     <> [ -- the user's own systemd manager and podman
                          QuadletUserSpec.tests
                        , SystemdJobSpec.userTests
+                       , SystemdSpec.userTests
                        ]
             , HeavyLeaseSpec.tests
             , CheckSpec.tests

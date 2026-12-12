@@ -17,9 +17,10 @@ transition. Both were what made this node worth giving a check at all.
 of the unit file in a temporary directory (no systemd), graph shape, and
 QuickCheck properties that the file node renders what it rendered before.
 -}
-module Test.SystemdSpec (tests) where
+module Test.SystemdSpec (tests, userTests) where
 
-import Control.Exception (try)
+import Control.Exception (bracket, try)
+import Control.Monad (forM_, void, when)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
@@ -30,13 +31,18 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (doesDirectoryExist, doesFileExist)
+import Numeric (showHex)
+import System.Directory (XdgDirectory (XdgConfig), doesDirectoryExist, doesFileExist, getXdgDirectory, removeFile)
+import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (readFile')
+import System.IO (hPutStrLn, readFile', stderr)
+import System.Posix.Process (getProcessID)
+import System.Posix.User (getRealUserID)
+import System.Process (readProcessWithExitCode)
 import System.Posix.Files (fileMode, getFileStatus, setFileMode, statusChangeTimeHiRes)
 import Test.QuickCheck (Gen, counterexample, elements, forAll, ioProperty, listOf, listOf1, (.&&.), (===), (==>))
-import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (testProperty)
 import Test.Harness (runDown, runDownCapturing, runUp, withTempDir)
 
@@ -51,6 +57,7 @@ import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 
 tests :: TestTree
@@ -68,6 +75,7 @@ tests =
         , testGroup "the watched files' keyed digest" keyedTests
         , testGroup "the unit directory" unitDirTests
         , testGroup "restarting a unit a package owns when a file it reads changed" restartWatchingTests
+        , testGroup "systemdServiceWatchingFresh: no lag, and no sibling's reload hides a change" freshTests
         ]
 
 {- | The unit file stands on a 'Systemd.unitDirectory', not on
@@ -505,3 +513,194 @@ restartWatchingTests =
     started = "Thu 1970-01-01 00:01:40 UTC"
     active :: Text -> [Text]
     active t = ["ActiveState=active", "InactiveExitTimestamp=" <> t]
+
+{- | 'Systemd.systemdServiceWatchingFresh' at Layer 0: the verdict of its
+check on @systemctl show@ lines and the unit file's ctime, that it renders
+what 'Systemd.systemdServiceWatchingWith' renders (so moving a caller changes
+no representative), the one edge it adds, and a real @upTree@ of its unit
+file (no systemd) picking up a watched file written by the 'Track'' in the
+same pass. 'userTests' runs it against a real user manager.
+-}
+freshTests :: [TestTree]
+freshTests =
+    [ testCase "a unit file older than the unit's start is satisfied, a newer one is not (at microseconds)" $ do
+        assertEqual "older" Success (Systemd.interpretShowFresh (shown started) [(path, 100.4)])
+        assertEqual "same instant" Success (Systemd.interpretShowFresh (shown started) [(path, 100.5)])
+        assertEqual
+            "newer, in the same second"
+            (Failure ("the unit file changed since the unit started: " <> Text.pack path))
+            (Systemd.interpretShowFresh (shown started) [(path, 100.500001)])
+        assertEqual "no unit file" Success (Systemd.interpretShowFresh (shown started) [])
+    , testCase "what checkService refuses is still refused, whatever the times" $ do
+        assertBool "needs a reload" (isFailure (Systemd.interpretShowFresh (reloadNeeded : drop 1 (shown started)) [(path, 1)]))
+        assertBool "inactive" (isFailure (Systemd.interpretShowFresh ["ActiveState=inactive", "UnitFileState=enabled", "NeedDaemonReload=no", "InactiveExitTimestamp="] []))
+        assertBool "disabled" (isFailure (Systemd.interpretShowFresh ["ActiveState=active", "UnitFileState=disabled", "NeedDaemonReload=no", "InactiveExitTimestamp=" <> started] []))
+        assertEqual "activating" Unknown (Systemd.interpretShowFresh ["ActiveState=activating", "UnitFileState=enabled", "NeedDaemonReload=no", "InactiveExitTimestamp=" <> started] [(path, 500)])
+    , testCase "an active unit whose start cannot be read is Unknown" $ do
+        assertEqual "empty" Unknown (Systemd.interpretShowFresh (shown "") [(path, 1)])
+        assertEqual "another zone" Unknown (Systemd.interpretShowFresh (shown "Thu 1970-01-01 00:01:40.500000 CET") [(path, 1)])
+    , testProperty "it renders the nodes systemdServiceWatchingWith renders, for either digest" $
+        forAll genCase $ \(digest, d, name, watched) ->
+            let cfg = service d name
+                before = Systemd.systemdServiceWatchingWith digest watched silent ignoreTrack ignoreTrack cfg
+                now = Systemd.systemdServiceWatchingFresh digest watched silent ignoreTrack ignoreTrack cfg
+             in describeFull now === describeFull before
+                    .&&. map describeFull (predecessorsOf now) === map describeFull (predecessorsOf before)
+    , testProperty "its unit file node stands on the Track' as well, and nothing else changes" $
+        forAll genCase $ \(digest, d, name, watched) ->
+            let cfg = service d name
+                prereq = op "prereq" nodeps $ \actions -> actions{ref = mkRef "prereq" name}
+                t = Track (const prereq)
+                fileOf o = [p | p <- predecessorsOf o, fmap (.shorthand) (opAct p) == Just "file-contents"]
+                filePreds o = map (map describeFull . predecessorsOf) (fileOf o)
+                before = Systemd.systemdServiceWatchingWith digest watched silent ignoreTrack t cfg
+                now = Systemd.systemdServiceWatchingFresh digest watched silent ignoreTrack t cfg
+             in filePreds now === map (<> [describeFull prereq]) (filePreds before)
+    , testCase "folded, the two variants' graphs have the same nodes and representatives" $ do
+        let t = Track (\_ -> FS.filecontents (FS.FileContents "/etc/a.conf" ("x" :: Text)))
+            both mk = op "both" (deps [mk n | n <- ["a.service", "b.service"]]) id
+            plain n = Systemd.systemdServiceWatching ["/etc/a.conf"] silent ignoreTrack t (service "/etc/systemd/system" n)
+            fresh n = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest ["/etc/a.conf"] silent ignoreTrack t (service "/etc/systemd/system" n)
+            nodesOf mk = sort [(act.shorthand, act.extension.ref, act.extension.help, act.extension.notes) | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps (both mk))))]
+            conflicts mk = length (Dag.dagConflicts (Dag.foldDag Dag.sameRepresentative (evalDeps (both mk))))
+        assertEqual "" (nodesOf plain) (nodesOf fresh)
+        assertEqual "conflicts" (0, 0) (conflicts plain, conflicts fresh)
+    , testCase "up for real (no systemd): the unit file has the digest of what the Track' wrote in the same pass" $ withTempDir $ \dir -> do
+        let conf = dir </> "app.conf"
+            cfg = service dir "app.service"
+            unitFileOf :: Text -> Op
+            unitFileOf contents =
+                let t = Track (\_ -> FS.filecontents (FS.FileContents conf contents))
+                    svc = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest [conf] silent ignoreTrack t cfg
+                 in case [p | p <- predecessorsOf svc, fmap (.shorthand) (opAct p) == Just "file-contents"] of
+                        (f : _) -> f
+                        [] -> error "no unit file node"
+            expect = do
+                expected <- Systemd.withWatchedFingerprint [conf] (Systemd.render_config cfg)
+                written <- Text.pack <$> readFile' (dir </> "app.service")
+                assertEqual "" expected written
+        assertBool "first up failed" =<< runUp (unitFileOf "v1")
+        expect
+        first <- readFile' (dir </> "app.service")
+        assertBool "second up failed" =<< runUp (unitFileOf "v2")
+        expect
+        second <- readFile' (dir </> "app.service")
+        assertBool "the change waited for another pass" (first /= second)
+    ]
+  where
+    path :: FilePath
+    path = "/etc/systemd/system/app.service"
+    -- 100.5 seconds after the epoch
+    started :: Text
+    started = "Thu 1970-01-01 00:01:40.500000 UTC"
+    shown :: Text -> [Text]
+    shown t = ["NeedDaemonReload=no", "ActiveState=active", "UnitFileState=enabled", "InactiveExitTimestamp=" <> t]
+    reloadNeeded :: Text
+    reloadNeeded = "NeedDaemonReload=yes"
+
+    predecessorsOf :: Op -> [Op]
+    predecessorsOf o = toList (runIdentity o.predecessors)
+
+    describeFull :: Op -> Maybe (Text, Ref, Text, [Text])
+    describeFull o = fmap (\act -> (act.shorthand, act.extension.ref, act.extension.help, act.extension.notes)) (opAct o)
+
+    genCase :: Gen (Systemd.WatchDigest, FilePath, Text, [FilePath])
+    genCase = do
+        digest <- elements [Systemd.PlainDigest, Systemd.KeyedDigest]
+        d <- ("/" <>) . intercalate "/" <$> listOf1 (listOf1 (elements "abcxyz-_."))
+        name <- (\s -> Text.pack s <> ".service") <$> listOf1 (elements "abcxyz0123-_@")
+        watched <- listOf (("/etc/" <>) <$> listOf1 (elements "abc.-"))
+        pure (digest, d, name, watched)
+
+{- | Layer 2: 'Systemd.systemdServiceWatchingFresh' against the user's own
+systemd manager. Two uniquely named user services in one graph, each
+watching its own file written by its 'Track''. Changing both files restarts
+both in the same pass (the first service's @daemon-reload@ clears
+@NeedDaemonReload@ for the second, which 'Systemd.checkService' alone would
+read as up to date), and a pass with nothing changed restarts neither.
+Skipped loudly without a user manager. Cleans up its two units by exact name.
+-}
+userTests :: TestTree
+userTests =
+    sequentialTestGroup
+        "Salmon.Builtin.Nodes.Systemd.systemdServiceWatchingFresh (user scope, Layer 2)"
+        AllFinish
+        [ testCaseSteps "two services changed in one pass both restart in it, an unchanged pass restarts neither" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> samePass step unitDir tmp names
+        ]
+
+samePass :: (String -> IO ()) -> FilePath -> FilePath -> [Text] -> IO ()
+samePass step unitDir tmp names = do
+    let confOf n = tmp </> Text.unpack n <> ".conf"
+        cfgOf n = (service unitDir n){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
+        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/"
+        svc v n =
+            Systemd.systemdServiceWatchingFresh
+                Systemd.PlainDigest
+                [confOf n]
+                silent
+                ignoreTrack
+                (Track (\_ -> FS.filecontents (FS.FileContents (confOf n) v)))
+                (cfgOf n)
+        graph :: Text -> Op
+        graph v = op "both" (deps [svc v n | n <- names]) id
+        starts = traverse (\n -> showProperty n "InactiveExitTimestampMonotonic") names
+        actives = traverse (\n -> showProperty n "ActiveState") names
+    step "first pass: both installed and started"
+    assertBool "first up failed" =<< runUp (graph ("v1" :: Text))
+    assertEqual "" ["active", "active"] =<< actives
+    first <- starts
+    step "second pass, both watched files changed: both restarted in that pass"
+    assertBool "second up failed" =<< runUp (graph "v2")
+    assertEqual "" ["active", "active"] =<< actives
+    second <- starts
+    forM_ (zip3 names first second) $ \(n, a, b) ->
+        assertBool (Text.unpack n <> " was not restarted in the pass its file changed") (a /= b)
+    forM_ names $ \n -> assertEqual "" "no" =<< showProperty n "NeedDaemonReload"
+    step "third pass, nothing changed: neither restarted"
+    assertBool "third up failed" =<< runUp (graph "v2")
+    third <- starts
+    assertEqual "an unchanged pass restarted a unit" second third
+
+showProperty :: Systemd.UnitTarget -> String -> IO Text
+showProperty target property = do
+    (_, out, _) <- readProcessWithExitCode "systemctl" ["--user", "show", Text.unpack target, "--property=" <> property, "--value"] ""
+    pure (Text.strip (Text.pack out))
+
+-- | As in "Test.SystemdJobSpec": the user's unit directory, or a loud skip.
+withUserUnits :: (FilePath -> IO ()) -> IO ()
+withUserUnits act = do
+    uid <- getRealUserID
+    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    let manager = managerCode == ExitSuccess || Text.strip (Text.pack managerOut) `elem` ["degraded", "starting"]
+    dir <- getXdgDirectory XdgConfig ("systemd" </> "user")
+    present <- doesDirectoryExist dir
+    case () of
+        _
+            | uid == 0 -> skip "running as root; this test is the user-scope one"
+            | not manager -> skip "no `systemd --user` manager is answering"
+            | not present -> skip (dir <> " does not exist")
+            | otherwise -> act dir
+  where
+    skip why = hPutStrLn stderr ("SKIPPED: " <> why <> "; systemdServiceWatchingFresh was not run against a real systemd")
+
+{- | Two service names nothing real has, and a cleanup by those exact names
+that does not trust the nodes' own @down@.
+-}
+withFreshServices :: FilePath -> ([Text] -> IO a) -> IO a
+withFreshServices unitDir = bracket fresh cleanup
+  where
+    fresh = do
+        now <- getPOSIXTime
+        pid <- getProcessID
+        let stem = "salmon-watch-fresh-test-" <> showHex (floor (now * 1000000) :: Integer) "" <> "-" <> show pid
+        pure [Text.pack (stem <> "-" <> x <> ".service") | x <- ["a", "b"]]
+    cleanup names = do
+        let quiet cmd args = void (readProcessWithExitCode cmd args "")
+        forM_ names $ \n -> do
+            quiet "systemctl" ["--user", "disable", "--now", Text.unpack n]
+            forM_ [unitDir </> Text.unpack n, unitDir </> "default.target.wants" </> Text.unpack n] $ \p -> do
+                present <- doesFileExist p
+                when present (removeFile p)
+        quiet "systemctl" ["--user", "daemon-reload"]
+        forM_ names $ \n -> quiet "systemctl" ["--user", "reset-failed", Text.unpack n]

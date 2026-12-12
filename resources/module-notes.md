@@ -916,7 +916,8 @@ empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also 
 - **`Systemd.systemdServiceWatching*` misses changes**, the two reasons in `SreBox.TunnelEdge`'s restart guards: a
   sibling's `daemon-reload` clears `NeedDaemonReload`, and the watch line lags the watched files by one pass. Every
   caller with two services in one graph, or a watched file written in the same pass, is exposed; the edge works
-  around both.
+  around both. Since feature `29f32ee1`, `Systemd.systemdServiceWatchingFresh` is the opt-in fix (see Systemd);
+  no caller is moved yet.
 - `Debian.wg` installs `wireguard`, which on Debian trixie pulled a kernel image (`linux-image-rt-amd64`) into the
   first draft of the image; Ubuntu's `wireguard` does not.
 - Loading the `wireguard` module: the first `ip link add ... type wireguard` in a rootless container loaded it on the
@@ -5210,6 +5211,32 @@ So `systemdServiceWatching` (and its four callers: `PgBouncer`, `Haproxy`, `Patr
 renders exactly what it did, pinned in `Test/SystemdSpec.hs`; switching a caller is an owner
 decision (one restart per service). Layer 0 only: the keyed file and key are written by a real
 `upTree` in a temp directory, no systemd has loaded one.
+**`Systemd.systemdServiceWatchingFresh digest` is the opt-in variant without the two misses** (feature `29f32ee1`;
+the owner chose "one per caller": an opt-in variant, callers moved one at a time, each with its own decision about the
+restart). `systemdServiceWatching*` misses a change two ways: (1) `checkService` learns of a changed unit file from
+`NeedDaemonReload`, which the first service node of a pass to `daemon-reload` clears for every unit, so a second unit
+changed in the same pass is skipped and keeps its old configuration; (2) the unit file node and the service's `Track'`
+are siblings, so the watch line can be computed before the `Track'` rewrites the watched files, and the change lands one
+pass late. The variant's unit file node stands on `run t cfg` (`unitFileNodeStanding`, an edge, so any driver writes the
+watched files first), and its check (`checkServiceFresh`, judged by the pure `interpretShowFresh`) is `interpretShow`
+plus, when that says `Success`, the unit file's ctime against `InactiveExitTimestamp` (`systemctl show
+--timestamp=us+utc`, `TZ=UTC`, strictly after is a `Failure` naming the file; an active unit whose start cannot be read
+is `Unknown`). The unit file is rewritten only when its bytes change (`checkFileContents`), so its ctime moves exactly
+when the rendered unit (watch line included) does; watched files are not stat'ed themselves (a `touch` restarts nothing).
+It renders what `systemdServiceWatchingWith` renders (same nodes, refs, help, notes and bytes; the shared part is
+`authoredService`), so **moving a caller changes no representative and restarts nothing by itself**; its first check
+restarts a unit only if its unit file is newer than its start, i.e. it was serving a stale configuration. The only graph
+change is the extra edge (a `Track'` that stands on the unit file would now be a cycle). Needs systemd >= 248 for
+`--timestamp=` (older: the check is `Unknown`, applied every pass). Known edge: a coarse kernel ctime can read a write
+landing within a clock tick after the start as before it. **No caller is moved yet**: `PgBouncer`, `Haproxy`,
+`Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed) are unchanged, and
+`SreBox.TunnelEdge` keeps its `restartWhenStale` guards (moving its two units would make them redundant; a decision
+each). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "systemdServiceWatchingFresh: …": verdicts, same representatives as
+`systemdServiceWatchingWith` for both digests, the one extra edge, folded graphs equal, a real `upTree` of the unit file
+taking the digest of what the `Track'` wrote in the same pass); Layer 2 (`SystemdSpec.userTests`, in the serialized
+heavy group): two uniquely named `systemctl --user` services in one graph, both watched files changed, both restarted in
+that one pass (`InactiveExitTimestampMonotonic` moved for each), and an unchanged third pass restarted neither, against
+this host's systemd user manager. **Not run:** system scope, any real caller, anything under `serve`.
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`
