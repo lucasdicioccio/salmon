@@ -53,6 +53,7 @@ tests =
         , testCase "PostgresTls.postgresClientCertAuth: the TLS settings and the reload wait for the material" serverTlsOrder
         , testCase "WireGuardMesh.hostOp: every peer waits for the interface's key and port" meshPeersOrder
         , testCase "WireGuardVpn.serverVpn: every peer waits for the interface's key and port" vpnPeersOrder
+        , testCase "WireGuardVpn.clientVpn: both full-tunnel routes wait for the server pin" vpnClientRouteOrder
         , testCase "Gcp.PostgrestCloudRun: the build waits for the entrypoint, the deploy for secrets and grants" cloudRunOrder
         ]
 
@@ -222,6 +223,31 @@ vpnPeersOrder = do
                         ]
                     }
     assertAllWaitFor "every peer waits for the interface's key and port" dag (short "wireguard-peer") (short "wireguard-server")
+    assertNoConflicts dag
+
+{- | The pin keeps the tunnel's own packets to the server off the tunnel; a
+full-tunnel half installed before it routes them into the tunnel. The
+@0.0.0.0\/1@ route used to be a sibling of the pin under @128.0.0.0\/1@.
+-}
+vpnClientRouteOrder :: IO ()
+vpnClientRouteOrder = do
+    let dag =
+            dagOf . Vpn.clientVpn silent binaries $
+                Vpn.ClientVpnSpec
+                    { Vpn.client_wg_iface = "wg-client"
+                    , Vpn.client_wg_privkey_path = "/etc/wireguard/client.key"
+                    , Vpn.client_vpn_addr = WG.Ipv4Cidr "10.0.3.2" 24
+                    , Vpn.client_server_endpoint = "203.0.113.7:51820"
+                    , Vpn.client_server_ip = "203.0.113.7"
+                    , Vpn.client_server_pubkey_path = "/etc/wireguard/server.pub"
+                    , Vpn.client_keepalive_seconds = 25
+                    }
+    assertEqual "two full-tunnel routes" 2 (length (picked (short "ip-route") dag))
+    assertAllWaitFor
+        "every full-tunnel route waits for the server pin"
+        dag
+        (short "ip-route")
+        (short "wireguard-vpn-client-pin-server-route")
     assertNoConflicts dag
 
 cloudRunOrder :: IO ()

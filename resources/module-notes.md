@@ -5451,10 +5451,15 @@ node of the six fixtures were compared before and after: identical. Not run: any
 against Postgres, WireGuard or GCP, and `Migrator` has no graph test (its `Spec` is not exported).
 Left as found: `KitchenSinkMultiSites` (experimental, not built here) injects `mkRemoteDir` onto
 the effect-less `uploads-ks-stanza-certs`/`-src` nodes, so the rsyncs do not wait for the
-directory; `WireGuardVpn.clientVpn`'s `128/1 \`inject\` 0/1 \`inject\` pin` leaves the `0/1` route
-and the pin unordered (not a wrapper: two injections onto one node are siblings too);
-`DNSRegistration.registerMachine` lists its cron task beside the token and key moves, unordered
-(not looked into).
+directory; `DNSRegistration.registerMachine` lists its cron task beside the token and key moves, unordered
+(not looked into). `WireGuardVpn.clientVpn`'s `128/1 \`inject\` 0/1 \`inject\` pin` (left as found
+here; `inject` has no fixity declaration, so it is `infixl 9` and both are siblings under `128/1`)
+was fixed later (feature 8d5bfd3c): the `0/1` route now has the pin injected itself, so both halves
+of the full tunnel wait for the host route to the server and the tunnel's own packets cannot be
+routed into it. One edge added, `0/1 -> pin`; the `128/1` node keeps both of its edges; no `ref`,
+`help`, `notes` or `dynamics` changed, so no representative changes. **Run (Layer 0 only):**
+`Test.WrapperOrderingSpec` "WireGuardVpn.clientVpn: both full-tunnel routes wait for the server
+pin" (fails against the previous source). Not run: `ip route` or `wg`.
 
 ## The seed → spec → ops CLI protocol
 
