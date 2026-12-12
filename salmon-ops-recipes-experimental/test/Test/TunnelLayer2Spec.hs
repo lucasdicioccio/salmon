@@ -49,7 +49,11 @@ unit running it; the interface deleted by hand comes back from the loop's
 tending; after a reboot (@podman restart@ of the systemd container) the unit
 starts the loop, which brings the interface and the nft rule back and the
 page is served again; a certificate replaced by one expiring within a day
-is renewed from pebble by the loop and nginx serves the new one.
+is renewed by the loop and nginx serves the new one. That order goes to a
+second pebble whose certificates are valid a day and three minutes, so that
+the renewed certificate then comes due __by time alone__: nothing is
+touched, and once it expires within a day the loop renews it from the first
+pebble and nginx serves that one (10b).
 
 Then __kit-rotate__ on the control machine: the pair moved aside under one
 stamp, a new one issued, a second run of the same directive moving nothing;
@@ -184,6 +188,9 @@ data Env = Env
     , envSpoke :: Maybe SpokeUnits
     -- ^ the spoke as quadlets under user systemd ("SreBox.TunnelSidecar"),
     -- or 'Nothing' for the plain @podman run@ pair (no generator or user manager)
+    , envPebbleShort :: String
+    -- ^ the second pebble, issuing short certificates for the renewal by time
+    -- (step 10b); started at step 10, removed with the rest
     }
 
 -- | What the spoke's quadlets need: the user's quadlet directory and the kit's image.
@@ -281,6 +288,7 @@ acquire = do
                 net = name "net"
                 edge = name "edge"
                 pebble = name "pebble"
+                pebbleShort = name "pebble-short"
                 shim = name "shim"
                 svc = name "svc"
                 -- the name 'TunnelSidecar.sidecar' gives the kit
@@ -289,7 +297,7 @@ acquire = do
             (spoke, cleanSpoke) <- spokeUnits tools work standIn `onException` cleanTmp
             let stop = do
                     cleanSpoke [svc, kit]
-                    forM_ [kit, svc, shim, pebble, edge] $ \c -> do
+                    forM_ [kit, svc, shim, pebbleShort, pebble, edge] $ \c -> do
                         -- a rootless netns teardown has been seen to fail once and pass on retry
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
@@ -306,7 +314,7 @@ acquire = do
                     stop
                     ioError (userError ("setting up the tunnel's Layer 2 test failed: " <> show e <> logs))
                 Right edgeIp ->
-                    pure (Right (Env tools work net edge svc kit edgeIp spoke, stop))
+                    pure (Right (Env tools work net edge svc kit edgeIp spoke pebbleShort, stop))
 
 {- | The spoke as quadlets under the user's systemd, if this machine has
 podman's user generator and a user manager: the user's quadlet directory
@@ -495,6 +503,8 @@ endToEnd env = do
     runEdge env "edge-0" (edgeSpecOf emptyTunnel [])
     cert <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", stateDir </> "acme/cert/wildcard.pem", "-noout", "-issuer", "-ext", "subjectAltName"]
     assertBool ("the edge holds a wildcard from pebble: " <> cert) (("DNS:*." <> domain) `isInfixOf` cert && "Pebble" `isInfixOf` cert)
+    -- the first pebble's issuer, to tell its certificates from the second one's (steps 10 and 10b)
+    pebbleIssuer <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", stateDir </> "acme/cert/wildcard.pem", "-noout", "-issuer"]
     -- the uploaded microdns (feature 4c244621): installed under the state directory, 0755, and the one microdns runs
     installedMode <- podmanOut ["exec", env.envEdge, "stat", "-c", "%a", installedMicrodns]
     assertEqual "the uploaded microdns is installed 0755" "755" (takeWhile (/= '\n') installedMode)
@@ -605,20 +615,63 @@ endToEnd env = do
     assertBool ("the serve unit's directive names no upload: " <> tendingDirective) (not ("edge_microdns_upload" `isInfixOf` tendingDirective) && (installedMicrodns `isInfixOf` tendingDirective))
     hPutStrLn stderr ("F10 after the reboot, wg-tun and its peer back in " <> show rebootBack <> " s")
 
-    -- 10. F10: renewal; a certificate expiring within a day is renewed by the loop and nginx serves the new one
+    -- 10. F10: renewal; a certificate expiring within a day is renewed by the loop and nginx serves the new one.
+    -- The order goes to a second pebble whose certificates are valid a day and 'shortMargin' seconds, so that
+    -- the renewed certificate comes due by time alone (10b); the edge's account is registered there by a pass
     step "renewal"
     let certPath = stateDir </> "acme/cert/wildcard.pem"
         keyPath = stateDir </> "acme/key/wildcard.key"
+    pebbleDirectory <- startShortPebble env
+    runEdge env "edge-short-account" (edgeSpecOf blogTunnel [("blog", kitPub)])
     podman ["exec", env.envEdge, "openssl", "req", "-x509", "-key", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=*." <> domain]
     fakeSerial <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial"]
     renewed <- timed $ waitForSecs 240 "the loop to renew the certificate" $ do
         out <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial", "-issuer"]
         pure ("Pebble" `isInfixOf` out && not (takeWhile (/= '\n') fakeSerial `isInfixOf` out))
+    -- the shim back on the first pebble at once: the next order (10b) goes there
+    LBS.writeFile (env.envWork </> "shim" </> "directory") pebbleDirectory
+    shortIssuer <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-issuer"]
+    assertBool ("the renewed certificate is the second pebble's: " <> shortIssuer) (shortIssuer /= pebbleIssuer)
     newSerial <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial"]
     served <- timed $ waitForSecs 180 "nginx to serve the renewed certificate" ((== newSerial) <$> servedSerial env "blog")
-    afterRenewal <- client env "blog"
+    afterRenewal <- clientTrusting (env.envWork </> "pebble-short-chain.pem") env "blog"
     assertBool ("the page over the renewed certificate: " <> afterRenewal) (token `isInfixOf` afterRenewal)
     hPutStrLn stderr ("F10 renewal: certificate renewed after " <> show renewed <> " s, served " <> show served <> " s later")
+
+    -- 10b. renewal by time: nothing is touched; the short certificate comes due (expiring within a day) and the
+    -- loop renews it from the first pebble, and nginx serves the new one
+    step "renewal by time"
+    (notBefore, notAfter, issuedCheckedAt) <- certTimes env certPath
+    let validity = notAfter - notBefore
+        due = notAfter - 86400
+    assertBool ("the second pebble's certificate is valid a day and " <> show shortMargin <> " s: " <> show validity <> " s") (abs (validity - shortValidity) <= 10)
+    assertBool ("the short certificate is not due when it is checked (" <> show (due - issuedCheckedAt) <> " s to go)") (issuedCheckedAt < due)
+    lastOld <- newIORef issuedCheckedAt
+    renewedAt <- newIORef 0
+    waitForSecs (fromInteger shortMargin + 300) "the loop to renew the certificate when it came due" $ do
+        out <- podmanOut' ["exec", env.envEdge, "sh", "-c", "openssl x509 -in " <> certPath <> " -noout -serial; date +%s"]
+        case lines out of
+            [serial, now] | serial == newSerial -> atomicModifyIORef' lastOld (const (read now, ())) >> pure False
+            [_, now] -> atomicModifyIORef' renewedAt (const (read now, ())) >> pure True
+            _ -> pure False
+    stillOld <- readIORef lastOld
+    seenRenewed <- readIORef renewedAt
+    assertBool ("the short certificate stayed in place until it came due (last seen " <> show (due - stillOld) <> " s before)") (stillOld >= due - 15)
+    assertBool ("the renewal was seen after the certificate came due (" <> show (seenRenewed - due) <> " s after)") (seenRenewed >= due)
+    (timeNotBefore, _, _) <- certTimes env certPath
+    timeIssuer <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-issuer"]
+    assertEqual "the certificate renewed by time is the first pebble's" pebbleIssuer timeIssuer
+    notDue <- succeeds ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-checkend", "86400"]
+    assertBool "the certificate renewed by time is not due" notDue
+    timeSerial <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", certPath, "-noout", "-serial"]
+    servedByTime <- timed $ waitForSecs 180 "nginx to serve the certificate renewed by time" ((== timeSerial) <$> servedSerial env "blog")
+    afterTime <- client env "blog"
+    assertBool ("the page over the certificate renewed by time, trusting the first pebble alone: " <> afterTime) (token `isInfixOf` afterTime)
+    hPutStrLn stderr
+        ( "F10 renewal by time: due " <> show (due - notBefore) <> " s after the short certificate's issue; the new one issued "
+            <> show (timeNotBefore - due) <> " s after it came due, seen " <> show (seenRenewed - due) <> " s after; served "
+            <> show servedByTime <> " s later"
+        )
 
     -- 11. kit-rotate on the control machine: the pair moved aside under a stamp, a new one issued
     step "kit-rotate"
@@ -1002,7 +1055,11 @@ answers for @LABEL.DOMAIN@ and the status and body of @https:\/\/LABEL.DOMAIN\/@
 sent to the edge, trusting pebble's chain alone.
 -}
 client :: Env -> String -> IO String
-client env label = do
+client env = clientTrusting (env.envWork </> "pebble-chain.pem") env
+
+-- | 'client' trusting the certificates of CHAIN instead.
+clientTrusting :: FilePath -> Env -> String -> IO String
+clientTrusting chain env label = do
     let name = label <> "." <> domain
         script =
             "echo \"resolved=$(dig +short +time=2 +tries=1 @" <> env.envEdgeIp <> " " <> name <> ")\"; "
@@ -1011,9 +1068,72 @@ client env label = do
     (_, out, err) <-
         readProcessWithExitCode
             "podman"
-            ["run", "--rm", "--network", env.envNet, "-v", env.envWork </> "pebble-chain.pem" <> ":/ca.pem:ro,Z", env.envTools.toolEdgeImage, "sh", "-c", script]
+            ["run", "--rm", "--network", env.envNet, "-v", chain <> ":/ca.pem:ro,Z", env.envTools.toolEdgeImage, "sh", "-c", script]
             ""
     pure (out <> err)
+
+-- | How long past a day the second pebble's certificates are valid: they come due (expiring within a day) that long after their issue.
+shortMargin :: Integer
+shortMargin = 180
+
+shortValidity :: Integer
+shortValidity = 86400 + shortMargin
+
+{- | The second pebble (10b), @pebble-short@ on the network: its listener's
+certificate from the shim's throwaway CA (the edge trusts it), its default
+profile valid 'shortValidity'. Points the shim's directory at it and writes
+@pebble-short-chain.pem@ (the first pebble's chain and its own). Returns the
+shim's directory as it was, to restore.
+-}
+startShortPebble :: Env -> IO LBS.ByteString
+startShortPebble env = do
+    let dir = env.envWork </> "pebble-short"
+        csr = env.envWork </> "pebble-short.csr"
+        ext = env.envWork </> "pebble-short.ext"
+        shimDirectory = env.envWork </> "shim" </> "directory"
+    createDirectoryIfMissing True dir
+    openssl ["req", "-newkey", "rsa:2048", "-nodes", "-keyout", dir </> "key.pem", "-out", csr, "-subj", "/CN=pebble-short"]
+    writeFile ext "subjectAltName=DNS:pebble-short\n"
+    openssl ["x509", "-req", "-in", csr, "-CA", env.envWork </> "shim-ca.pem", "-CAkey", env.envWork </> "shim-ca.key", "-CAcreateserial", "-out", dir </> "cert.pem", "-days", "2", "-extfile", ext]
+    writeFile (dir </> "pebble-config.json") $
+        unlines
+            [ "{\"pebble\": {"
+            , "  \"listenAddress\": \"0.0.0.0:14000\", \"managementListenAddress\": \"0.0.0.0:15000\","
+            , "  \"certificate\": \"/test/short/cert.pem\", \"privateKey\": \"/test/short/key.pem\","
+            , "  \"httpPort\": 5002, \"tlsPort\": 5001, \"ocspResponderURL\": \"\", \"externalAccountBindingRequired\": false,"
+            , "  \"retryAfter\": {\"authz\": 3, \"order\": 5}, \"keyAlgorithm\": \"ecdsa\","
+            , "  \"profiles\": {\"default\": {\"description\": \"a day and a margin\", \"validityPeriod\": " <> show shortValidity <> "}}"
+            , "}}"
+            ]
+    forM_ ["key.pem", "cert.pem", "pebble-config.json"] $ \f -> setFileMode (dir </> f) 0o644
+    podman
+        [ "run", "-d", "--name", env.envPebbleShort, "--network", env.envNet, "--network-alias", "pebble-short"
+        , "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-e", "PEBBLE_AUTHZREUSE=0"
+        , "-v", dir <> ":/test/short:ro,Z"
+        , env.envTools.toolPebbleImage
+        , "-config", "/test/short/pebble-config.json", "-dnsserver", env.envEdgeIp <> ":53"
+        ]
+    waitFor "the second pebble's directory" (succeeds ["exec", env.envEdge, "curl", "-sSf", "https://pebble-short:14000/dir"])
+    shortDir <- podmanOut ["exec", env.envEdge, "curl", "-sSf", "https://pebble-short:14000/dir"]
+    shortChain <- (<>) <$> podmanOut ["exec", env.envEdge, "curl", "-sSf", "https://pebble-short:15000/roots/0"] <*> podmanOut ["exec", env.envEdge, "curl", "-sSf", "https://pebble-short:15000/intermediates/0"]
+    firstChain <- readFile (env.envWork </> "pebble-chain.pem")
+    writeFile (env.envWork </> "pebble-short-chain.pem") (firstChain <> shortChain)
+    original <- LBS.readFile shimDirectory
+    LBS.length original `seq` LBS.writeFile shimDirectory =<< withRequiredMeta (LBS8.pack shortDir)
+    pure original
+
+-- | The certificate's notBefore and notAfter and the edge's clock, in seconds since the epoch, read on the edge.
+certTimes :: Env -> FilePath -> IO (Integer, Integer, Integer)
+certTimes env path = do
+    out <-
+        podmanOut
+            [ "exec", env.envEdge, "sh", "-c"
+            , "date -d \"$(openssl x509 -in " <> path <> " -noout -startdate | cut -d= -f2)\" +%s; "
+                <> "date -d \"$(openssl x509 -in " <> path <> " -noout -enddate | cut -d= -f2)\" +%s; date +%s"
+            ]
+    case map read (lines out) of
+        [a, b, c] -> pure (a, b, c)
+        _ -> ioError (userError ("cannot read the certificate's dates: " <> out))
 
 -- | The edge's serve unit (F10).
 serveUnit :: String

@@ -273,7 +273,7 @@ Found on the way, and what changed:
 
 Not run: Let's Encrypt (staging or production), microdns's `tls` subcommand (the edge's), the
 edge's own `postTxt` (in the author's personal apps), a renewal, the nginx reload on a new
-certificate, CAA (pebble 2.9.0 does not check it), and any of this on a real edge. (F12's Layer 2 test has since run
+certificate (those two since run by F10's Layer 2 steps, and a renewal that came due by time by feature `5527f284`'s), CAA (pebble 2.9.0 does not check it), and any of this on a real edge. (F12's Layer 2 test has since run
 microdns's `tls` listener and the edge's `postTxtLoopback` against pebble, on an edge container.)
 
 - Packaging (decided, section 9): the ACME code **stays experimental**. At this point,
@@ -681,6 +681,10 @@ host spokes (a node of its own, kernel WireGuard resolves once).
 - **Layer 2, the kit hardened (feature `34dfc83e`, 2026-12-12)**: the same test, the quadlet kit with
   `sidecarHardened` on the real kit image; every step passed, and the running kit was checked confined (no
   capabilities, no new privileges, read-only root) after its first start and after its restart on the rotated key.
+- **Layer 2, renewal by time (feature `5527f284`, 2026-12-12)**: the same test. The forced renewal is ordered from a
+  second pebble issuing certificates valid a day and three minutes; then, untouched, that certificate comes due and
+  the edge's loop renews it from the first pebble, and nginx serves it (step 10b, module notes). Renewal under the
+  one-day `checkend` is shown to come due by time alone; Let's Encrypt's own renewal was not run.
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
 
@@ -699,7 +703,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7); second slice: ownership marks and the guarded teardown on `run down` (Layer 0 only); a live run still owed | M | F6 |
 | F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5); endpoint re-resolution and `edge.endpoint_name` (7.6) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
-| F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |
+| F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10); renewal that comes due by time, Layer 2 (feature `5527f284`) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
 | F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); the turnup's ssh path and host spokes still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |

@@ -832,7 +832,8 @@ of the tending spec). Layer 2, `Test.TunnelLayer2Spec` extended (see there); the
 suites were not rerun. **Not run:** the turnup's ssh path installing the unit (the test runs the edge directive with
 `podman exec`); a real machine's reboot (a systemd container's `podman restart` stands in: same writable layer, new
 network namespace, so no interface and no nft rules); a renewal that came due by time (the test replaces the
-certificate with a one-day one on the same key); Let's Encrypt; `run down` of the installing directive (the unit,
+certificate with a one-day one on the same key; **run since** by feature `5527f284`, step 10b of
+"`Test.TunnelLayer2Spec`"); Let's Encrypt; `run down` of the installing directive (the unit,
 binary and directive have no teardown; the open escalation on F5's kept nodes); an operator on the socket. The edge's
 other `Immaterial` nodes were not audited for `wg-server`'s parking gap beyond what the test exercises. The loop's
 journal is chatty: directory nodes re-apply on the delay ladder (`supReapply`) and each logs `Eval`/`Done`.
@@ -1274,9 +1275,30 @@ nothing, `kit-rotate` picked up by the keyed watch (page back 0 s after the kit'
 up` (page back after 113 s, the kit not restarted), the revoke and the spoke's `run down`. No defect found. The plain
 `podman run` fallback (no user generator) is unchanged (`--cap-drop all --read-only`, without no-new-privileges).
 
+**Renewal that comes due by time (feature `5527f284`, 2026-12-12).** Step 10 forced the loop's renewal with a forged
+one-day certificate; nothing showed that a certificate which is *not* due becomes due on its own and is renewed
+unaided. Now step 10's order goes to a **second pebble** (`salmon-f12-pebble-short-SUFFIX`, alias `pebble-short` on
+the test's network, its listener certificate from the shim's throwaway CA, its default profile's `validityPeriod`
+a day and 180 s; started in step 10, removed by name with the rest): the test points the shim's directory at it,
+runs the unchanged edge directive once (`edge-short-account`: `Acme.acmeAccount` has no check, so the pass registers
+the edge's account there; it restarted nothing), forges the one-day certificate as before, and puts the shim back on
+the first pebble as soon as the renewed file is seen. Step 10's page check trusts both pebbles' chains. Then
+**10b**, with nothing touched: the short certificate's validity is 86 579 s (a day and 179 s), it is not due when
+read (`-checkend 86400` fails only once it expires within a day), it stays in place until 15 s or less before it came due
+(polled with the edge's clock beside the serial), the loop's `acme-challenge` check flips by itself and the loop
+orders from the first pebble, and nginx serves the new serial; the page then verifies against the first pebble's
+chain alone, so the steps after it run on the state they had before. Passing alone (588 s) and in the whole experimental suite (237 tests, none skipped, the ACME Layer 2 cases running; the case 589 s). Seen, both times identically: due 179 s after
+the short certificate's issue, the new one issued (its notBefore) 7 s after it came due, seen 9 s after, served at
+once. Pebble does not backdate notBefore, so that 7 s is the loop's check interval plus the order. Run on the
+author's workstation (podman 5.7, kernel 7.0, pebble 2.9.0, microdns `97d6c41` built into a temporary directory, the
+kit host-built by `cargo build --release` in the stand-in image). No defect found; nothing outside the test changed.
+**Not run:** a renewal by time against Let's Encrypt (its 90-day certificates come due on day 89 under the hard-coded
+one-day `checkend`, which this does not revisit), a renewal window other than one day (`checkCertNotExpiringSoon` is
+fixed at 86400 s), and the edge being down when its certificate comes due.
+
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a
-pull-mode document); renewal that comes due by time (step 10 forces it with a one-day certificate); a pull of the
+pull-mode document); a pull of the
 kit's image (it is built locally); port 80's redirect; a websocket; the turnup's `run down` over ssh (the edge's own `run down` ran,
 above, through `podman exec`); a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real
 network, NAT or loss.
