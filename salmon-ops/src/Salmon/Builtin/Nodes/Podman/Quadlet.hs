@@ -132,6 +132,20 @@ writes is the operator's on the host. It is a user-scope option, refused for
 'Systemd.System' (rootful podman refuses it too), and 'Nothing' renders
 nothing.
 
+= Sharing a network namespace
+
+A sidecar (the tunnel's join kit, "SreBox.TunnelSidecar") reaches the service
+it fronts on @127.0.0.1@, so it runs in that container's network namespace:
+'containerNetworkOf' renders @Network=container:NAME@. That namespace is the
+other container's and goes with it, so the sidecar's unit also says
+@Requires=@, @After=@ and @PartOf=@ the other's service: started after it, and
+stopped or restarted with it (a restart of the service by salmon's @up@ is a
+restart of the sidecar too, into the new namespace). Podman 5's
+@Network=NAME.container@ says the same, but 4.9's generator does not know it,
+so the dependency is spelled out. The graph is the caller's: the sidecar's
+'Track'' should hold the other quadlet's node, so that its unit exists before
+the sidecar's file names it.
+
 Needs podman 4.4 or later (quadlet's first release). Only keys that 4.9
 understands are rendered -- the registry credentials go through
 @PodmanArgs=--authfile=@ rather than the @AuthFile=@ key, which 4.9's
@@ -511,6 +525,17 @@ data Container
     -- always was; setting it on a running container is a changed quadlet,
     -- and so one restart.
     , containerNetwork :: Maybe Text
+    , containerNetworkOf :: Maybe Podman.ContainerName
+    -- ^ joins the network namespace of this other quadlet's container
+    -- (@Network=container:NAME@), and stands on its service: @Requires=@
+    -- and @After=@ it, and @PartOf=@ it, so a stop or restart of that
+    -- service is one of this one too (a container left in the namespace of
+    -- a container that was replaced has no network). For a sidecar that
+    -- reaches the other one on @127.0.0.1@ ('Salmon.Builtin.Nodes.Podman.Quadlet'
+    -- haddock, "Sharing a network namespace"). Refused beside
+    -- 'containerNetwork' or 'containerPorts', which the other container's
+    -- namespace decides. 'Nothing' renders nothing, so a declaration
+    -- without it is the file it always was.
     , containerAuthFile :: Maybe Podman.AuthFile
     -- ^ the credentials the start's pull uses, the file 'Podman.login' wrote
     , containerRestart :: RestartPolicy
@@ -569,6 +594,7 @@ container name image =
         , containerBinds = []
         , containerKeepId = Nothing
         , containerNetwork = Nothing
+        , containerNetworkOf = Nothing
         , containerAuthFile = Nothing
         , containerRestart = RestartOnFailure
         , containerStartTimeout = Nothing
@@ -617,6 +643,11 @@ renderLabelled fingerprint c =
         mconcat
             [ ["[Unit]", "Description=" <> c.containerDescription]
             , ["After=" <> Text.unwords c.containerAfter | not (null c.containerAfter)]
+            , concat
+                [ ["Requires=" <> s, "After=" <> s, "PartOf=" <> s]
+                | n <- maybeToList c.containerNetworkOf
+                , let s = Podman.getContainerName n <> ".service"
+                ]
             , ["", "[Container]"]
             , ["ContainerName=" <> Podman.getContainerName c.containerName]
             , ["Image=" <> c.containerImage]
@@ -628,6 +659,7 @@ renderLabelled fingerprint c =
             , ["Volume=" <> renderBind b | b <- c.containerBinds]
             , ["UserNS=" <> renderKeepId k | k <- maybeToList c.containerKeepId]
             , ["Network=" <> n | n <- maybeToList c.containerNetwork]
+            , ["Network=container:" <> Podman.getContainerName n | n <- maybeToList c.containerNetworkOf]
             , ["PodmanArgs=--authfile=" <> Text.pack (Podman.getAuthFile a) | a <- maybeToList c.containerAuthFile]
             , ["", "[Service]"]
             , ["Type=oneshot" | c.containerLifetime == RunToCompletion]
@@ -828,6 +860,7 @@ containerProblems c =
           , a.bindCreate /= b.bindCreate
           ]
         , concat [keepIdProblems c.containerScope k | k <- maybeToList c.containerKeepId]
+        , concat [networkOfProblems c n | n <- maybeToList c.containerNetworkOf]
         , ["a line break in the " <> what | (what, value) <- fields, Text.any (`elem` ("\n\r" :: String)) value]
         ]
   where
@@ -845,10 +878,32 @@ containerProblems c =
             , [("volume", Text.pack (v.volumeHostPath <> v.volumeGuestPath)) | v <- c.containerVolumes]
             , [("bind", Text.pack (b.bindHostPath <> b.bindGuestPath)) | b <- c.containerBinds]
             , [("network", n) | n <- maybeToList c.containerNetwork]
+            , [("network of", Podman.getContainerName n) | n <- maybeToList c.containerNetworkOf]
             , [("auth file", Text.pack (Podman.getAuthFile a)) | a <- maybeToList c.containerAuthFile]
             , [("wanted-by", w) | w <- maybeToList c.containerWantedBy]
             , [("stamp", Text.pack s) | s <- maybeToList c.containerStamp]
             ]
+
+{- | Why this container cannot join that one's network namespace, if it
+cannot. A container in another's namespace has no network of its own to name
+and no port of its own to publish: podman refuses both at the start, which is
+after the old container was stopped, so they are said here instead.
+-}
+networkOfProblems :: Container -> Podman.ContainerName -> [Text]
+networkOfProblems c other =
+    mconcat
+        [ ["the network namespace to join has no name" | Text.null name]
+        , ["the network namespace to join is not a container name: " <> name | Text.any (`elem` ("/ \t" :: String)) name]
+        , ["a container cannot join its own network namespace" | other == c.containerName]
+        , [ "a container in another's network namespace has no network of its own: drop the network or the namespace to join"
+          | Just _ <- [c.containerNetwork]
+          ]
+        , [ "a container in another's network namespace publishes no port: publish it on " <> name
+          | not (null c.containerPorts)
+          ]
+        ]
+  where
+    name = Podman.getContainerName other
 
 readinessProblems :: Readiness -> [Text]
 readinessProblems rd =

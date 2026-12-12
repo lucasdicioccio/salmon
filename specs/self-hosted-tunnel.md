@@ -458,6 +458,12 @@ key placed by `SecretDelivery` (or already on the host) and bound read-only, the
 restarts the kit. Needs a shared-netns option on `Quadlet.Container` that renders nothing when
 unset.
 
+Built by F9 (2026-12-12): `Quadlet.containerNetworkOf` (`Network=container:NAME` plus
+`Requires=`/`After=`/`PartOf=` the service, so a restarted service restarts the kit into its new
+namespace) and `SreBox.TunnelSidecar` (`kitContainer`, `tunnelSidecar`). The kit's capabilities
+are podman's defaults for now (no `DropCapability=`/`ReadOnly=` rendering yet). What ran is in
+`resources/module-notes.md` ("`SreBox.TunnelSidecar`").
+
 ### 7.5 What F8 built (2026-12-12)
 
 `rs/salmon-tunnel-kit`, the Rust kit: `join.json` (shape in `rs/fixtures/join.json`, which F6's

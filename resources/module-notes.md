@@ -452,6 +452,50 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   brought up); the musl build; any network with real loss or a NAT; throughput and CPU at idle
   were not measured.
 
+## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
+
+The recipe of `specs/self-hosted-tunnel.md` 7.4: a service declared as a `Quadlet.Container`
+(left as it would be without the tunnel) and the kit as a second quadlet in its network namespace
+(`Quadlet.containerNetworkOf`, see the Quadlet entry), so the kit reaches the service on
+`127.0.0.1` and nothing is published. `sidecar SERVICE IMAGE JOIN KEY` names it `SERVICE-tunnel`;
+`kitContainer` is its quadlet (same scope, directory and `WantedBy` as the service; `Exec=` of
+guest paths only, `/run/tunnel/join.json` and `/run/secrets/tunnel.key` as in the kit's
+`compose.yaml`; both host files bound `:ro`); `tunnelSidecar` is the two nodes, the kit's file
+standing on the service's node through the kit's `Track'` (`withService`), so a failed service
+leaves the kit `Blocked` and the service's unit exists before the kit's file names it.
+
+- **The key is watched, keyed** (`containerWatched = [join, key]`, the quadlet's HMAC line).
+  Load-bearing, not a convenience: a file bind holds the inode the container started with, so a
+  rotation that puts a new file in place is not seen by a running kit; the watch makes it a
+  changed quadlet and a restart. Neither the key nor a plain digest is in the quadlet, the label,
+  `help` or `notes` (`TunnelSidecarSpec` checks the base64, base64url and `hashBytes` forms).
+  The key is read only when the quadlet is rendered (the file node's `up`/`check`).
+- **Refusals** (`sidecarProblems`): a relative path or one with a colon (a relative host path
+  is a *named volume* to podman), join file = key file, a service that is a job. A refused
+  declaration adds a `tunnel-sidecar-refused` node the kit's file stands on, whose `up` throws
+  `InvalidSidecar` with the problems (they are in its `notes` too): only paths, no secret.
+- **Not done:** the kit's hardening (`compose.yaml` drops every capability and mounts the root
+  read-only; the quadlet keys for that, `DropCapability=`/`ReadOnly=`, are not rendered by
+  `Quadlet` yet, so the kit runs with podman's default capabilities); nothing waits for the
+  tunnel's handshake (`containerReady` could, with a probe the kit does not offer yet); writing
+  `join.json`/the key is F6's `kit-issue`, here they are pre-provisioned paths; no binary or
+  directive uses the recipe yet.
+- **What was run.** See the Quadlet entry for `containerNetworkOf`. `Test/TunnelSidecarSpec.hs`
+  (Layer 0): the kit's quadlet text pinned, the service's node described as without the kit, the
+  graph's shape (kit file → service node, kit file → watch key), the refusals and the refusal node,
+  and a scratch render of the keyed watch (no key bytes or plain digest; a rotated key changes
+  the fingerprint, the same key does not). `QuadletUserSpec` "a sidecar in the service's
+  namespace…" (Layer 2, user scope, rootless podman, `nginx:alpine` for both, the stand-in kit
+  running `sleep` under a local tag of the image): passed here (podman 5.7, systemd user manager): the sidecar
+  fetched nginx's page from `127.0.0.1:80` with nothing published, the key bound and not writable, a second pass
+  applied nothing, a key rotated by rename restarted the sidecar and not the service and the sidecar then read the
+  new key, a service restarted by salmon (description changed) restarted the sidecar (`PartOf=`) which reached the
+  page again, the next pass applied nothing, `down` removed both. **Found by that run:** with one image for both, the
+  graph had a cycle and five nodes `Blocked`: `imageNode` is keyed on the reference and stands on its container's
+  track, which for the kit holds the service. A real kit has its own image, and `sidecarProblems` now refuses the
+  same reference for both. **Not run:** the real kit image (never built, see above) as the
+  sidecar, so no tunnel was dialled through this recipe; system scope; a pull of the kit's image.
+
 ## Build
 
 ```sh
@@ -2615,6 +2659,22 @@ migration (podman chowns to the container's user, now the operator), so the two 
 into a created bind, the file owned by the host user). The `:U` migration was done by hand with `podman run`, not by a
 test; no real image with a root-needing entrypoint (postgres) has been run under it; the first start under a new
 mapping took about ten seconds here (podman re-maps the image's layers), inside `TimeoutStartSec`.
+`containerNetworkOf` (`Maybe Podman.ContainerName`, for a sidecar: the tunnel kit, `SreBox.TunnelSidecar`) renders
+`Network=container:NAME` and, in `[Unit]` after the caller's own `After=` line, `Requires=`, `After=` and `PartOf=`
+`NAME.service`. Load-bearing: **`PartOf=`**, since the namespace is the other container's and is replaced with it: a
+sidecar left running after the service restarted sits in a namespace nothing else is in. With it, salmon's restart of
+the service (`up`) is a restart of the sidecar too, and the sidecar's next `check` reads its own label, unchanged,
+as satisfied. Podman 5's `Network=NAME.container` would add the dependency itself; 4.9's generator does not know it,
+so the dependency is spelled out. `Nothing` renders nothing (text, label, `ref`/`help`/`notes` unchanged, pinned by
+the existing hashes in `QuadletSpec`); setting it is a changed quadlet. Refused (`networkOfProblems`) beside
+`containerNetwork` or `containerPorts` (podman refuses both at the start, after the old container was stopped), for
+its own name, an empty name or one with `/`/space/tab. Not checked: that the other container is in the same scope
+and directory (the recipe makes it so), and that it is declared at all (the caller's track should hold its node).
+Whether systemd's *own* automatic restart of the service (`Restart=on-failure`) carries the sidecar along has not
+been checked (only `systemctl restart` was). Run: Layer 0 (`QuadletSpec` "network namespace of another container"),
+podman 5.7's generator in dry-run (`--network container:app` and the three dependencies kept), and the Layer 2 case `QuadletUserSpec` "a sidecar in the service's namespace…" (user scope, see the
+`SreBox.TunnelSidecar` entry). Seen there: two quadlets of one image reference, one's track holding the other, are a
+cycle through the shared `imageNode` (keyed on the reference, standing on each container's track).
 `Test/QuadletSpec.hs` is Layer 0 plus podman's generator in dry-run. `Test/QuadletUserSpec.hs` is Layer 2: the node
 itself through `upTree`/`downTree` in **user scope** (`~/.config/containers/systemd`, `systemctl --user`, rootless
 podman, `nginx:alpine` if already pulled, a local tag of it for the image change), asserting up/skip/restart-on-change/
