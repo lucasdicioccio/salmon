@@ -598,8 +598,10 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   the kit's pull now comes after the service's unit and is a skip, and the refusal is gone. Run for that: Layer 0
   only (`TunnelSidecarSpec` "a kit of the service's own image is no cycle", `QuadletSpec` "a container tracking
   another of its image…"); the Layer 2 case above still uses a local tag of the image and was not rerun with one
-  reference for both. **Not run:** the real kit image (never built, see above) as the
-  sidecar, so no tunnel was dialled through this recipe; system scope; a pull of the kit's image.
+  reference for both. **Since feature `bae678ad`** the recipe ran end to end in `Test.TunnelLayer2Spec` (see there): the real kit,
+  in a stand-in image, dialled the edge from the recipe's quadlet under user systemd, and a `kit-rotate` was picked up by
+  the keyed watch (the kit restarted, the service not) with the page back through it. **Not run:** the real kit image
+  (`docker/Dockerfile`, never built) as the sidecar; system scope; a pull of the kit's image.
 
 ## `SreBox.TunnelEdge`: the tunnel's edge directive (F5)
 
@@ -949,7 +951,8 @@ here: it is the ssh path's gap too, a separate upload node); adopting resources 
 
 `specs/self-hosted-tunnel.md` section 10's Layer 2 test, first slice, in the experimental package's suite. One
 podman network of the test's own; every container has its own network namespace; nothing binds a host port and
-nothing touches the host's WireGuard, nginx, routes or nftables. It never pulls or builds: without `podman`,
+nothing touches the host's WireGuard, nginx, routes or nftables. It never pulls, and builds only the kit's stand-in
+image (below, from the local edge image, `--pull=never`): without `podman`,
 `openssl`, the images or the binaries it prints `SKIPPED` and passes.
 
 - **Edge**: `localhost/salmon-tunnel-l2-edge:1`, built from `test/tunnel-l2/Containerfile` (Ubuntu 26.04 with systemd,
@@ -1095,9 +1098,36 @@ keeps"):
   its interface and table on `run down` (an edge-local `down`, like `serverChecked`) is the owner's call.
 - The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`").
 
+**The spoke as `SreBox.TunnelSidecar`'s quadlets under user systemd (feature `bae678ad`, 2026-12-12).** Where
+podman's user generator and a `systemd --user` manager are there (else said loudly, `F12 SIDECAR NOT AS A QUADLET`,
+and the plain `podman run` pair above), steps 4 and 12 and a new last step drive the recipe in-process through
+`UpDown.upTree`/`downTree`: the service an unchanged `nginx:alpine` quadlet (user scope, `~/.config/containers/systemd`,
+`Network=` the test's network, the page bound read-only, no `WantedBy`), the kit `TunnelSidecar.tunnelSidecar`'s own
+quadlet, unamended, on `kit-issue`'s `join.json` and `private.key`. Its image is a stand-in for
+`rs/salmon-tunnel-kit/docker/Dockerfile`'s (whose musl build is not run): `FROM` the edge image (the glibc the host-built
+kit needs), the kit copied in as the entrypoint, built by the test as `localhost/salmon-f12-kit-SUFFIX:1` and removed
+with the rest. Release stops both units, removes both quadlet files, reloads, resets them, removes the quadlet
+directory's watch key only if the test made it and the directories it created if empty. Asserted and passing (the case
+alone, 412 s; the whole experimental suite, 223 tests, none skipped, the ACME Layer 2 cases running), on the author's workstation (podman 5.7, kernel 7.0, microdns
+`97d6c41` built into a temporary directory, the kit from `cargo build --release`):
+
+- 4: the first pass fails nowhere and blocks nothing, both units active, the kit's container the one the test reads logs from,
+  no key byte in the kit's quadlet file; a second pass applies nothing (the quadlet directory aside) and restarts
+  neither unit (`InvocationID` and container id). The page then came through the tunnel as before.
+- 12: after `kit-rotate` and the edge on the new key (the old kit cut off), one pass of the same graph applies exactly
+  the kit's quadlet node: the rotated key is a watched file, so a changed quadlet; the kit's unit restarted, the
+  service's not. The pass after that applies nothing. The page came back 0 s after that pass. This is the first time
+  a tunnel was dialled through the recipe, and the keyed watch's restart on a rotated key carried real traffic.
+- 14 (the edge's `run down` and `run up`): the quadlet kit, not restarted, carried the page again 113 s after the pass.
+- 16, after the revoke: the graph's `run down` fails nowhere; both quadlet files, containers and units go
+  (`LoadState=not-found`); the kit's key stays (not the recipe's).
+
+No defect found by it. Not run with it: the kit's hardening (still podman's default capabilities, see the
+`SreBox.TunnelSidecar` entry), system scope, the real kit image, a pull of it, a reboot of the spoke's host.
+
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a
-pull-mode document); the kit as `SreBox.TunnelSidecar`'s quadlet under user systemd (here plain `podman run`); the
+pull-mode document); renewal that comes due by time (step 10 forces it with a one-day certificate); the
 kit's Docker images; port 80's redirect; a websocket; the turnup's `run down` over ssh (the edge's own `run down` ran,
 above, through `podman exec`); a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real
 network, NAT or loss.

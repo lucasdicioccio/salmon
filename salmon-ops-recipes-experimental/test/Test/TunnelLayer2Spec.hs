@@ -1,3 +1,4 @@
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Layer 2: the self-hosted tunnel end to end, under rootless podman (F12
@@ -23,9 +24,15 @@ network namespace).
   turnup's edge call builds ('edgeSpecOf' on the same file and the kit's
   public key); the ssh upload is not exercised.
 * __The spoke__: an unchanged @nginx:alpine@ serving a page, and the Rust
-  kit (@rs\/salmon-tunnel-kit@, user-space WireGuard) as its sidecar on
-  @--network container:@ with every capability dropped and a read-only root,
-  given the @join.json@ and key @kit-issue@ wrote.
+  kit (@rs\/salmon-tunnel-kit@, user-space WireGuard) as its sidecar,
+  given the @join.json@ and key @kit-issue@ wrote. Where podman's user
+  generator and a user manager are there, both are "SreBox.TunnelSidecar"'s
+  quadlets under the user's systemd (@~\/.config\/containers\/systemd@,
+  @systemctl --user@, rootless), run in-process through 'UpDown.upTree'; the
+  kit's image is a local stand-in built here from the edge image and the
+  host-built kit ('spokeUnits'). Otherwise, said loudly, a plain @podman
+  run@ pair on @--network container:@ with every capability dropped and a
+  read-only root.
 * __The client__: a container on the network resolving @blog.DOMAIN@
   through microdns (@dig \@EDGE@) and fetching @https:\/\/blog.DOMAIN\/@ with
   pebble's root as its only trust.
@@ -40,7 +47,9 @@ is renewed from pebble by the loop and nginx serves the new one.
 Then __kit-rotate__ on the control machine: the pair moved aside under one
 stamp, a new one issued, a second run of the same directive moving nothing;
 the edge on the new key prunes the old peer, the kit still on the old key is
-cut off, and restarted on the new key it serves the page again.
+cut off, and restarted on the new key it serves the page again. With the
+quadlet spoke that restart is the recipe's: the rotated key is a watched file,
+so the next pass restarts the kit and not the service.
 
 Then the edge's __@run down@__ (spec 5.2): the peers, the serve unit and
 the route table go and the page stops (the interface stays, without peers:
@@ -51,7 +60,8 @@ public key back, and the kit, untouched, reaches it again.
 Then __revoke__: the edge directive of the file without the peer, a plain
 @run up@. The peer leaves the interface, the name leaves the zone, the route
 leaves nginx (404), and the loop, restarted on the new directive, does not
-put the peer back.
+put the peer back. Last, the quadlet spoke's @run down@: both units, files
+and containers go, the kit's key stays.
 
 The edge's state directory is under @\/etc\/wireguard@: on a host whose
 AppArmor ships a @wg@ profile (Ubuntu 26.04 does, enforced, and it attaches to
@@ -61,7 +71,8 @@ PATH@ may open nothing outside @\/etc\/wireguard@, and the edge's default
 See the module notes.
 
 Needs, else skipped loudly (reported as passing): @podman@ and @openssl@ on
-the PATH; the images (it never pulls or builds): the edge image
+the PATH; the images (it never pulls; it builds only the kit's stand-in
+image, from the local edge image with @--pull=never@): the edge image
 ('edgeImage', @SALMON_TEST_TUNNEL_EDGE_IMAGE@), pebble ('pebbleImage',
 @SALMON_TEST_PEBBLE_IMAGE@) and @nginx:alpine@; and three binaries built on
 the host and bind-mounted, so linked against a glibc the image has:
@@ -72,9 +83,11 @@ it), @microdns@ (@SALMON_TEST_MICRODNS@, else the PATH) and
 module Test.TunnelLayer2Spec (tests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, onException, try)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson (Value (..), decode, encode)
+import Data.Functor.Identity (Identity, runIdentity)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LBS
@@ -85,10 +98,10 @@ import Data.Maybe (isJust)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory)
+import System.Directory (XdgDirectory (XdgConfig), copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getXdgDirectory, listDirectory, removeDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Posix.Process (getProcessID)
@@ -96,7 +109,15 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
+import qualified Salmon.Actions.UpDown as UpDown
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Podman as Podman
+import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.Actions (Act (..))
+import Salmon.Reporter (ReporterM (..), silent)
 import SreBox.TunnelEdge (EdgeSpec (..))
+import qualified SreBox.TunnelSidecar as TunnelSidecar
 import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, loadTunnel)
 
 -- | Built from @salmon-ops-recipes-experimental\/test\/tunnel-l2\/Containerfile@.
@@ -133,6 +154,15 @@ data Env = Env
     , envSvc :: String
     , envKit :: String
     , envEdgeIp :: String
+    , envSpoke :: Maybe SpokeUnits
+    -- ^ the spoke as quadlets under user systemd ("SreBox.TunnelSidecar"),
+    -- or 'Nothing' for the plain @podman run@ pair (no generator or user manager)
+    }
+
+-- | What the spoke's quadlets need: the user's quadlet directory and the kit's image.
+data SpokeUnits = SpokeUnits
+    { spokeUnitDir :: FilePath
+    , spokeKitImage :: String
     }
 
 tests :: TestTree
@@ -205,13 +235,18 @@ acquire = do
                 pebble = name "pebble"
                 shim = name "shim"
                 svc = name "svc"
-                kit = name "kit"
-                stop = do
+                -- the name 'TunnelSidecar.sidecar' gives the kit
+                kit = svc <> "-tunnel"
+                kitImage = "localhost/" <> name "kit" <> ":1"
+            (spoke, cleanSpoke) <- spokeUnits tools work kitImage `onException` cleanTmp
+            let stop = do
+                    cleanSpoke [svc, kit]
                     forM_ [kit, svc, shim, pebble, edge] $ \c -> do
                         -- a rootless netns teardown has been seen to fail once and pass on retry
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", net] "")
+                    when (isJust spoke) $ void (readProcessWithExitCode "podman" ["rmi", "-f", kitImage] "")
                     cleanTmp
             started <- try (setUp tools work net edge pebble shim)
             case started of
@@ -220,7 +255,77 @@ acquire = do
                     stop
                     ioError (userError ("setting up the tunnel's Layer 2 test failed: " <> show e <> logs))
                 Right edgeIp ->
-                    pure (Right (Env tools work net edge svc kit edgeIp, stop))
+                    pure (Right (Env tools work net edge svc kit edgeIp spoke, stop))
+
+{- | The spoke as quadlets under the user's systemd, if this machine has
+podman's user generator and a user manager: the user's quadlet directory
+(created if missing, and removed again if empty) and the kit's image, a local
+stand-in for @rs\/salmon-tunnel-kit\/docker\/Dockerfile@'s (whose musl build
+is not run here): the edge image, which has the glibc the host-built kit
+links against, with the kit as its entrypoint, built with @--pull=never@.
+Without them, the plain @podman run@ pair, said loudly.
+
+The cleanup takes the two containers' names: it stops their units, removes
+their quadlet files, reloads and resets them, whatever the test did; it
+removes the quadlet directory's watch key only if this test made it.
+-}
+spokeUnits :: Tools -> FilePath -> String -> IO (Maybe SpokeUnits, [String] -> IO ())
+spokeUnits tools work kitImage = do
+    generator <- doesFileExist "/usr/lib/systemd/user-generators/podman-user-generator"
+    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    let manager = managerCode == ExitSuccess || takeWhile (/= '\n') managerOut `elem` ["degraded", "starting"]
+        fallback why = do
+            hPutStrLn stderr ("F12 SIDECAR NOT AS A QUADLET: " <> why <> "; the kit runs as a plain `podman run` sidecar instead")
+            pure (Nothing, \_ -> pure ())
+    if not generator
+        then fallback "no podman-user-generator"
+        else
+            if not manager
+                then fallback "no `systemd --user` manager is answering"
+                else do
+                    dir <- getXdgDirectory XdgConfig ("containers" </> "systemd")
+                    created <- missingAncestors dir
+                    createDirectoryIfMissing True dir
+                    let key = Quadlet.watchKeyPath (Quadlet.container (Podman.ContainerName "any") "any"){Quadlet.containerUnitDir = dir}
+                    keyed <- doesFileExist key
+                    let ctx = work </> "kit-image"
+                    createDirectoryIfMissing True ctx
+                    copyFile tools.toolKit (ctx </> "salmon-tunnel-kit")
+                    setFileMode (ctx </> "salmon-tunnel-kit") 0o755
+                    writeFile (ctx </> "Containerfile") $
+                        unlines
+                            [ "FROM " <> tools.toolEdgeImage
+                            , "COPY salmon-tunnel-kit /salmon-tunnel-kit"
+                            , "STOPSIGNAL SIGTERM"
+                            , "ENTRYPOINT [\"/salmon-tunnel-kit\"]"
+                            ]
+                    podman ["build", "--pull=never", "-q", "-t", kitImage, "-f", ctx </> "Containerfile", ctx]
+                        `onException` mapM_ removeIfEmpty created
+                    let units = SpokeUnits dir kitImage
+                        clean names = do
+                            forM_ names $ \n -> do
+                                void (readProcessWithExitCode "systemctl" ["--user", "stop", n <> ".service"] "")
+                                let file = dir </> n <> ".container"
+                                there <- doesFileExist file
+                                when there (removeFile file)
+                            void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+                            forM_ names $ \n -> void (readProcessWithExitCode "systemctl" ["--user", "reset-failed", n <> ".service"] "")
+                            unless keyed $ do
+                                made <- doesFileExist key
+                                when made (removeFile key)
+                            mapM_ removeIfEmpty created
+                    pure (Just units, clean)
+  where
+    -- the directories `createDirectoryIfMissing` is about to make, deepest first
+    missingAncestors :: FilePath -> IO [FilePath]
+    missingAncestors dir = do
+        exists <- doesDirectoryExist dir
+        if exists then pure [] else (dir :) <$> missingAncestors (takeDirectory dir)
+    removeIfEmpty dir = do
+        exists <- doesDirectoryExist dir
+        when exists $ do
+            entries <- listDirectory dir
+            when (null entries) (removeDirectory dir)
 
 release :: Resource -> IO ()
 release (Left _) = pure ()
@@ -361,8 +466,27 @@ endToEnd env = do
     createDirectoryIfMissing True page
     writeFile (page </> "index.html") (token <> "\n")
     setFileMode (page </> "index.html") 0o644
-    podman ["run", "-d", "--name", env.envSvc, "--network", env.envNet, "-v", page <> ":/usr/share/nginx/html:ro,Z", nginxImage]
-    startKit env (kits </> "blog")
+    let blogDir = kits </> "blog"
+    case env.envSpoke of
+        Nothing -> do
+            podman ["run", "-d", "--name", env.envSvc, "--network", env.envNet, "-v", page <> ":/usr/share/nginx/html:ro,Z", nginxImage]
+            startKit env blogDir
+        Just units -> do
+            -- SreBox.TunnelSidecar under user systemd: the service's quadlet, then the kit's in its namespace
+            let (service, kitQuadlet, graph) = spokeGraph env units page blogDir
+            first <- upCapturing graph
+            assertUp "the spoke's first pass" first
+            forM_ [service, kitQuadlet] $ \c -> do
+                st <- unitProperty c "ActiveState"
+                assertEqual (Text.unpack (Quadlet.serviceTarget c) <> " is active") "active" st
+            assertEqual "the kit's container is the one the test reads logs from" env.envKit (Text.unpack (Podman.getContainerName kitQuadlet.containerName))
+            quadletText <- ByteString.readFile (Quadlet.quadletPath kitQuadlet)
+            assertBool "the kit's quadlet holds no key byte" (not (ByteString.isInfixOf (ByteString.take 44 privateKey) quadletText))
+            ids <- mapM invocation [service, kitQuadlet]
+            second <- upCapturing graph
+            assertUp "the spoke's second pass" second
+            assertEqual "the spoke's second pass applied nothing" [] (applied second)
+            assertEqual "the spoke's second pass restarted nothing" ids =<< mapM invocation [service, kitQuadlet]
 
     -- 5. a client: resolve through microdns, fetch over TLS trusting pebble's root alone
     step "client through the tunnel"
@@ -428,7 +552,6 @@ endToEnd env = do
 
     -- 11. kit-rotate on the control machine: the pair moved aside under a stamp, a new one issued
     step "kit-rotate"
-    let blogDir = kits </> "blog"
     rotateLog <- control env "salmon-tunnel config kit-rotate --file /work/tunnel-blog.json --peer blog > /work/rotate.json; salmon-tunnel run up < /work/rotate.json 2>&1"
     rotated <- sort <$> listDirectory blogDir
     let asideFiles = [f | f <- rotated, f `notElem` ["join.json", "private.key", "public.key"]]
@@ -464,8 +587,24 @@ endToEnd env = do
     cutOff <- client env "blog"
     hPutStrLn stderr ("F12 client, old kit after the rotation: " <> cutOff)
     assertBool ("the kit still on the old key is cut off: " <> cutOff) (not (token `isInfixOf` cutOff))
-    podman ["rm", "-f", "-t", "1", env.envKit]
-    startKit env blogDir
+    case env.envSpoke of
+        Nothing -> do
+            podman ["rm", "-f", "-t", "1", env.envKit]
+            startKit env blogDir
+        Just units -> do
+            -- the recipe's keyed watch: the rotated key is a changed quadlet, so the next pass restarts the kit
+            let (service, kitQuadlet, graph) = spokeGraph env units page blogDir
+            serviceBefore <- invocation service
+            kitBefore <- invocation kitQuadlet
+            rotatedPass <- upCapturing graph
+            assertUp "the spoke's pass after the rotation" rotatedPass
+            assertEqual "the pass after the rotation applied the kit's quadlet only" [quadletHelp kitQuadlet] (appliedQuadlets rotatedPass)
+            assertEqual "the service was not restarted by the rotation" serviceBefore =<< invocation service
+            kitAfter <- invocation kitQuadlet
+            assertBool "the kit was restarted on the rotated key" (kitAfter /= kitBefore)
+            settled <- upCapturing graph
+            assertUp "the spoke's pass after that" settled
+            assertEqual "the pass after the kit's restart applied nothing" [] (applied settled)
     restartedIn <- timed $ waitForSecs 120 "the page through the kit restarted on the new key" ((token `isInfixOf`) <$> client env "blog")
     hPutStrLn stderr ("F12 rotation: page back " <> show restartedIn <> " s after the kit's restart")
     rotatedKitLog <- podmanOut ["logs", env.envKit]
@@ -539,6 +678,22 @@ endToEnd env = do
     hPutStrLn stderr ("F12 client, after the revoke: " <> revoked)
     assertBool ("the name is gone from the zone: " <> revoked) (not (("resolved=" <> env.envEdgeIp) `isInfixOf` revoked))
     assertBool ("the route is gone from nginx (404) and the page is not served: " <> revoked) ("code=404" `isInfixOf` revoked && not (token `isInfixOf` revoked))
+
+    -- 16. the spoke's run down: both units, files and containers go; the kit's files stay (not the recipe's)
+    forM_ env.envSpoke $ \units -> do
+        step "spoke run down"
+        let (service, kitQuadlet, graph) = spokeGraph env units page blogDir
+        downReports <- downCapturing graph
+        assertEqual "the spoke's run down failed nowhere" [] (failures downReports)
+        forM_ [service, kitQuadlet] $ \c -> do
+            fileLeft <- doesFileExist (Quadlet.quadletPath c)
+            assertBool (Quadlet.quadletPath c <> " is gone") (not fileLeft)
+            containerLeft <- succeeds ["container", "exists", Text.unpack (Podman.getContainerName c.containerName)]
+            assertBool (Text.unpack (Podman.getContainerName c.containerName) <> "'s container is gone") (not containerLeft)
+            load <- unitProperty c "LoadState"
+            assertEqual (Text.unpack (Quadlet.serviceTarget c) <> " is unloaded") "not-found" load
+        keyLeft <- doesFileExist (blogDir </> "private.key")
+        assertBool "the kit's key is not the recipe's to remove" keyLeft
   where
     step what = hPutStrLn stderr ("F12 step: " <> what)
     loaded :: FilePath -> IO Tunnel
@@ -622,6 +777,74 @@ startKit env kitDir =
         , env.envTools.toolEdgeImage
         , "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
         ]
+
+{- | The spoke as "SreBox.TunnelSidecar" declares it, in user scope: the
+service an unchanged @nginx:alpine@ on the test network serving PAGE (not
+started at boot), the kit 'TunnelSidecar.sidecar' of it on KITDIR's
+@join.json@ and @private.key@, its image the local stand-in ('spokeUnits').
+The kit's quadlet is the recipe's own, unamended. Returns the two quadlets
+and the graph.
+-}
+spokeGraph :: Env -> SpokeUnits -> FilePath -> FilePath -> (Quadlet.Container, Quadlet.Container, Op)
+spokeGraph env units page kitDir =
+    (service, TunnelSidecar.kitContainer service kit, TunnelSidecar.tunnelSidecar silent ignoreTrack ignoreTrack ignoreTrack service kit)
+  where
+    service =
+        (Quadlet.container (Podman.ContainerName (Text.pack env.envSvc)) (Text.pack nginxImage))
+            { Quadlet.containerScope = Systemd.User
+            , Quadlet.containerUnitDir = units.spokeUnitDir
+            , Quadlet.containerNetwork = Just (Text.pack env.envNet)
+            , Quadlet.containerVolumes = [Podman.VolumeMount page "/usr/share/nginx/html" Podman.ReadOnly]
+            , Quadlet.containerWantedBy = Nothing
+            }
+    kit = TunnelSidecar.sidecar service (Text.pack units.spokeKitImage) (kitDir </> "join.json") (kitDir </> "private.key")
+
+-- | 'UpDown.upTree' with every report kept, a failure's text printed.
+upCapturing :: Op -> IO [UpDown.Report Extension]
+upCapturing = capturing UpDown.upTree
+
+downCapturing :: Op -> IO [UpDown.Report Extension]
+downCapturing = capturing UpDown.downTree
+
+capturing :: (ReporterM IO (UpDown.Report Extension) -> (forall a. Identity a -> IO a) -> Op -> IO Bool) -> Op -> IO [UpDown.Report Extension]
+capturing walk graph = do
+    ref <- newIORef []
+    let r = ReporterM $ \x -> do
+            case x of
+                UpDown.Failed act e -> hPutStrLn stderr ("F12 spoke node failed: " <> Text.unpack act.shorthand <> ": " <> take 1500 (show e))
+                _ -> pure ()
+            atomicModifyIORef' ref (\xs -> (x : xs, ()))
+    _ <- walk r (pure . runIdentity) graph
+    reverse <$> readIORef ref
+
+assertUp :: String -> [UpDown.Report Extension] -> IO ()
+assertUp what reports = do
+    assertEqual (what <> " failed nowhere") [] (failures reports)
+    assertEqual (what <> " blocked nothing") [] [act.shorthand | UpDown.Blocked act <- reports]
+
+failures :: [UpDown.Report Extension] -> [String]
+failures reports = [Text.unpack act.shorthand <> ": " <> show e | UpDown.Failed act e <- reports]
+
+-- | What a pass applied, the quadlet directory aside (no check: created each pass, never removed).
+applied :: [UpDown.Report Extension] -> [(Text.Text, Text.Text)]
+applied reports = [(act.shorthand, act.extension.help) | UpDown.Eval act <- reports, act.shorthand /= "podman-quadlet-dir"]
+
+-- | The quadlet nodes a pass applied (a start or a restart of the unit), by their help.
+appliedQuadlets :: [UpDown.Report Extension] -> [Text.Text]
+appliedQuadlets reports = [act.extension.help | UpDown.Eval act <- reports, act.shorthand == "podman-quadlet"]
+
+quadletHelp :: Quadlet.Container -> Text.Text
+quadletHelp c = "runs " <> c.containerImage <> " as " <> Quadlet.serviceTarget c
+
+-- | A property of the quadlet's generated unit, from the user manager.
+unitProperty :: Quadlet.Container -> String -> IO String
+unitProperty c property = do
+    (_, out, _) <- readProcessWithExitCode "systemctl" ["--user", "show", Text.unpack (Quadlet.serviceTarget c), "--property=" <> property, "--value"] ""
+    pure (takeWhile (/= '\n') out)
+
+-- | The unit's @InvocationID@ and its container's id: both change on a restart.
+invocation :: Quadlet.Container -> IO (String, String)
+invocation c = (,) <$> unitProperty c "InvocationID" <*> podmanOut' ["inspect", "-f", "{{.Id}}", Text.unpack (Podman.getContainerName c.containerName)]
 
 {- | One client request from a fresh container on the network: what microdns
 answers for @LABEL.DOMAIN@ and the status and body of @https:\/\/LABEL.DOMAIN\/@
