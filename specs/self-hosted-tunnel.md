@@ -378,7 +378,9 @@ WireGuard private key, the static address, the ACME account, and the kits' keys,
 Built for `edge.ssh` (2026-12-12, F6's second slice): the turnup's edge call uploads the binary
 again and runs the edge directive's `run down` there; the edge keeps the WireGuard key and the
 ACME account with their directories (`TunnelEdge.keptOnDown`, escalation `5fed85bb`, option b),
-and removes the serve unit's copy of the binary so its directory can go. The certificate and its key
+and removes the serve unit's copy of the binary so its directory can go; the serve unit itself is
+disabled (`systemctl disable --now`, `Systemd.disablingOnDown`, feature `c4633739`: Layer 0 for the edge, Layer 2
+against a user manager), so no `multi-user.target.wants` link is left to a removed unit file. The certificate and its key
 are renamed aside by their retained directories, not kept in place. Since the Layer 2 run (feature
 `4f965d58`, 2026-12-12): no Debian package is removed, microdns's directory (its secret) is kept and
 its self-signed certificate removed, and the interface and the nft table stay, without peers (no

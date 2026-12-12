@@ -662,8 +662,13 @@ copies, the zone, nginx's files and the peers go. (Corrected by the Layer 2 run,
 rule and the interface have no `down` and stay; microdns's secret and certificate were not renamed aside but left in
 place, and `microdns/` is now kept and its certificate removed; packages are kept.) `tunnel-edge-serve-binary` now has a
 `down` that removes the copy (its notes say so instead of "kept by run down"), after the unit's `down` has stopped the
-loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` is `Systemd`'s `stop`; nothing runs
-`systemctl disable`, so the `multi-user.target.wants` link is left dangling once the unit file is removed (not fixed).
+loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` was `Systemd`'s `stop`, which left the
+`multi-user.target.wants` link dangling once the unit file was removed; since feature `c4633739` it is
+`Systemd.disablingOnDown`'s (`systemctl disable --now`, and on a later `run down` the dangling link of an earlier one is
+removed; see the Systemd notes). Only the serve unit's node changed (one more note); the microdns and nginx units keep
+the plain `down`. **Run:** Layer 0 (`Test.TunnelEdgeSpec`, "installing: run down disables the serve unit …": the note on
+that node only, its text, the argv); the `down` itself against a user manager only (Systemd notes). **Not run:** the
+edge's `run down` with it, `Test.TunnelLayer2Spec` was not rerun.
 **Run:** Layer 0, `Test.TunnelEdgeSpec` ("run down keeps", 4 cases, 7 since feature `4f965d58`): the kept note on exactly `keptRefs` in all three
 roles with no conflict, the refs' default paths, the four nodes' `down` run on a temporary state directory leaving
 every file and directory, the binary copy's `down` removing it and the socket and a second `down` doing nothing; since `4f965d58`
@@ -1096,7 +1101,8 @@ keeps"):
   `tunnel_tun` with its `microdns-web` drop: `WG.iface`, `WG.server` and `Nft.rule` have no `down`, as
   `specs/wireguard-mesh.md` section 2 says. Spec 5.2 asks only for the peers, which go. Whether the edge should delete
   its interface and table on `run down` (an edge-local `down`, like `serverChecked`) is the owner's call.
-- The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`").
+- The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`"). **Fixed** by
+  feature `c4633739` (`Systemd.disablingOnDown`), Layer 0 for the edge, Layer 2 against a user manager; this test was not rerun.
 
 **The spoke as `SreBox.TunnelSidecar`'s quadlets under user systemd (feature `bae678ad`, 2026-12-12).** Where
 podman's user generator and a `systemd --user` manager are there (else said loudly, `F12 SIDECAR NOT AS A QUADLET`,
@@ -5365,6 +5371,24 @@ taking the digest of what the `Track'` wrote in the same pass); Layer 2 (`System
 heavy group): two uniquely named `systemctl --user` services in one graph, both watched files changed, both restarted in
 that one pass (`InactiveExitTimestampMonotonic` moved for each), and an unchanged third pass restarted neither, against
 this host's systemd user manager. **Not run:** system scope, any real caller, anything under `serve`.
+**`Systemd.disablingOnDown cfg` makes one authored service's `run down` disable it** (feature `c4633739`,
+2026-12-12). Every `authoredService` `enable`s on `up` and only `stop`s on `down`; the unit file node under it then
+removes the file, so `UNIT_DIR/WANTEDBY.wants/UNIT` is left pointing at nothing. The amendment (an `fmap` matching the
+node whose ref is `systemd-unit` + the target, so it reaches a `Track'` below without touching any other node) swaps
+that node's `down` for `disableSteps` and adds one note (`disablingNote`: the unit and the link's path). With the unit
+file there: `systemctl [--user] disable --now UNIT` (it runs before the unit file node's own `down`). With it gone (a
+second `run down`, or one from before this): `stop` only when `is-active` says it runs (a `stop` of a unit systemd does
+not know exits non-zero, so the plain `down` fails a second `run down`), and the link is removed when it is a symbolic
+link to exactly `UNIT_DIR/UNIT` (what `enable` writes); a link elsewhere is left. **Opt-in, not the default:** changing
+every caller's `down` is a decision for each, and the note changes the node's representative. Its one caller is
+`SreBox.TunnelEdge`'s serve unit. Not done: a `daemon-reload` after the unit file goes (systemd keeps the unit as
+`not-found` until the next one; harmless, not tidied). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "disablingOnDown: …", 4
+cases: the argv in both scopes, the steps with and without the unit file and for each link target, the folded graph
+with one more note on exactly that node, and the link removal on a temporary directory leaving another link); Layer 2
+(`SystemdSpec.userTests`): one uniquely named `systemctl --user` service, `run up` (active, `enabled`, link there), `run
+down` (link and unit file gone, not active after a `daemon-reload`), a second `run down` clean, then the plain graph's
+`up` and `down` leaving the link dangling and the disabling graph's `down` removing it. **Not run:** system scope (the
+tunnel edge's unit is a system unit; only its argv is checked).
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`

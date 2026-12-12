@@ -32,7 +32,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Numeric (showHex)
-import System.Directory (XdgDirectory (XdgConfig), doesDirectoryExist, doesFileExist, getXdgDirectory, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, getSymbolicLinkTarget, getXdgDirectory, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, readFile', stderr)
@@ -76,6 +76,7 @@ tests =
         , testGroup "the unit directory" unitDirTests
         , testGroup "restarting a unit a package owns when a file it reads changed" restartWatchingTests
         , testGroup "systemdServiceWatchingFresh: no lag, and no sibling's reload hides a change" freshTests
+        , testGroup "disablingOnDown: run down removes the enable link" disablingTests
         ]
 
 {- | The unit file stands on a 'Systemd.unitDirectory', not on
@@ -627,7 +628,42 @@ userTests =
         AllFinish
         [ testCaseSteps "two services changed in one pass both restart in it, an unchanged pass restarts neither" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> samePass step unitDir tmp names
+        , testCaseSteps "disablingOnDown: run down stops, disables and leaves no link; a second run down is clean; an old dangling link is removed" $ \step ->
+            withUserUnits $ \unitDir -> withFreshServices unitDir $ \names -> mapM_ (disablingPass step unitDir) (take 1 names)
         ]
+
+disablingPass :: (String -> IO ()) -> FilePath -> Text -> IO ()
+disablingPass step unitDir name = do
+    let cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
+        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/"
+        plain = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
+        disabling = Systemd.disablingOnDown cfg plain
+        link = unitDir </> "default.target.wants" </> Text.unpack name
+        linkThere = isRightLink <$> try (getSymbolicLinkTarget link)
+        isRightLink :: Either IOError FilePath -> Bool
+        isRightLink = either (const False) (const True)
+        enabled = showProperty name "UnitFileState"
+    step "up: installed, enabled and running"
+    assertBool "up failed" =<< runUp disabling
+    assertEqual "" "active" =<< showProperty name "ActiveState"
+    assertEqual "" "enabled" =<< enabled
+    assertBool "no enable link after up" =<< linkThere
+    step "down: stopped, disabled, unit file and link gone"
+    assertBool "down failed" =<< runDown disabling
+    assertBool "the enable link is left after run down" . not =<< linkThere
+    assertBool "the unit file is left after run down" . not =<< doesFileExist (unitDir </> Text.unpack name)
+    void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+    assertBool "the unit still runs" . (/= "active") =<< showProperty name "ActiveState"
+    step "a second down does nothing and succeeds"
+    assertBool "second down failed" =<< runDown disabling
+    step "the plain down (before this) leaves the link dangling; the disabling down removes it"
+    assertBool "up again failed" =<< runUp plain
+    assertBool "plain down failed" =<< runDown plain
+    assertBool "the plain down left no dangling link (the case this pins is gone)" =<< linkThere
+    assertBool "the disabling down over a dangling link failed" =<< runDown disabling
+    assertBool "the dangling link was not removed" . not =<< linkThere
+    void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+    assertBool "the unit still runs after the dangling case" . (/= "active") =<< showProperty name "ActiveState"
 
 samePass :: (String -> IO ()) -> FilePath -> FilePath -> [Text] -> IO ()
 samePass step unitDir tmp names = do
@@ -661,6 +697,54 @@ samePass step unitDir tmp names = do
     assertBool "third up failed" =<< runUp (graph "v2")
     third <- starts
     assertEqual "an unchanged pass restarted a unit" second third
+
+{- | 'Systemd.disablingOnDown' at Layer 0: the steps its @down@ takes, the
+argv, and what the amendment leaves alone. The same @down@ runs against a
+real user manager in 'userTests'.
+-}
+disablingTests :: [TestTree]
+disablingTests =
+    [ testCase "the unit file there: disable --now, scoped" $ do
+        let cfg = service "/etc/systemd/system" "a.service"
+        assertEqual "" [Just ["systemctl", "disable", "--now", "a.service"]] (map Systemd.disableStepArgv (Systemd.disableSteps cfg True Nothing))
+        assertEqual "" [Just ["systemctl", "--user", "disable", "--now", "a.service"]] (map Systemd.disableStepArgv (Systemd.disableSteps cfg{Systemd.config_scope = Systemd.User} True (Just "/elsewhere")))
+    , testCase "the unit file gone: stop if active, and the link only when it points at this unit file" $ do
+        let cfg = service "/etc/systemd/system" "a.service"
+            shown = map show . Systemd.disableSteps cfg False
+        assertEqual "" "/etc/systemd/system/multi-user.target.wants/a.service" (Systemd.wantsLinkPath cfg)
+        assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service"), show (Systemd.RemoveWantsLink "/etc/systemd/system/multi-user.target.wants/a.service")] (shown (Just "/etc/systemd/system/a.service"))
+        assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service")] (shown (Just "/usr/lib/systemd/system/a.service"))
+        assertEqual "" [show (Systemd.StopIfActive Systemd.System "a.service")] (shown Nothing)
+    , testCase "only the service node changes: one more note; help, refs, edges and every other node as before" $ do
+        let cfg = service "/etc/systemd/system" "a.service"
+            other = Systemd.systemdService silent ignoreTrack ignoreTrack (service "/etc/systemd/system" "b.service")
+            plain = Systemd.systemdService silent ignoreTrack (Track (const other)) cfg
+            folded g = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+            row :: Act Extension -> (Ref, Text, Text, [Text])
+            row act = (act.extension.ref, act.shorthand, act.extension.help, act.extension.notes)
+            before = map row (folded plain)
+            after = map row (folded (Systemd.disablingOnDown cfg plain))
+            target = mkRef "systemd-unit" ("a.service" :: Text)
+        assertEqual "" [r | r@(ref, _, _, _) <- before, ref /= target] [r | r@(ref, _, _, _) <- after, ref /= target]
+        assertEqual
+            ""
+            [(ref, sh, h, ns <> [Systemd.disablingNote cfg]) | (ref, sh, h, ns) <- before, ref == target]
+            [r | r@(ref, _, _, _) <- after, ref == target]
+        assertBool "the note names no more than the unit and the link" ("multi-user.target.wants/a.service" `Text.isInfixOf` Systemd.disablingNote cfg)
+    , testCase "the link removal for real on a temporary directory: the dangling link to this unit goes, another stays" $ withTempDir $ \dir -> do
+        let cfg = service dir "salmon-disabling-test-nonexistent.service"
+            wants = dir </> "multi-user.target.wants"
+            mine = Systemd.wantsLinkPath cfg
+            theirs = wants </> "x.service"
+        createDirectoryIfMissing True wants
+        createFileLink (Systemd.unitFilePath cfg) mine
+        createFileLink "/usr/lib/systemd/system/x.service" theirs
+        mapM_ Systemd.runDisableStep [s | s@(Systemd.RemoveWantsLink _) <- Systemd.disableSteps cfg False (Just (Systemd.unitFilePath cfg))]
+        assertBool "our dangling link stayed" . not =<< pathExists mine
+        assertBool "a link not to this unit was removed" =<< pathExists theirs
+    ]
+  where
+    pathExists p = either (const False) (const True) <$> (try (getSymbolicLinkTarget p) :: IO (Either IOError FilePath))
 
 showProperty :: Systemd.UnitTarget -> String -> IO Text
 showProperty target property = do
@@ -699,8 +783,8 @@ withFreshServices unitDir = bracket fresh cleanup
         let quiet cmd args = void (readProcessWithExitCode cmd args "")
         forM_ names $ \n -> do
             quiet "systemctl" ["--user", "disable", "--now", Text.unpack n]
-            forM_ [unitDir </> Text.unpack n, unitDir </> "default.target.wants" </> Text.unpack n] $ \p -> do
-                present <- doesFileExist p
-                when present (removeFile p)
+            -- a dangling link is not a file to doesFileExist, so remove without asking
+            forM_ [unitDir </> Text.unpack n, unitDir </> "default.target.wants" </> Text.unpack n] $ \p ->
+                void (try (removeFile p) :: IO (Either IOError ()))
         quiet "systemctl" ["--user", "daemon-reload"]
         forM_ names $ \n -> quiet "systemctl" ["--user", "reset-failed", Text.unpack n]

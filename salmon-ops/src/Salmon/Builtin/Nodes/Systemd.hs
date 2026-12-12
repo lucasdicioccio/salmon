@@ -2,7 +2,7 @@ module Salmon.Builtin.Nodes.Systemd where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, IOException, finally, throwIO, try)
-import Control.Monad (unless)
+import Control.Monad (unless, void, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Crypto.Random (getRandomBytes)
 import Data.Bits ((.&.))
@@ -15,7 +15,7 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as TextError
 import Data.Time (defaultTimeLocale, parseTimeM)
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, utcTimeToPOSIXSeconds)
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getSymbolicLinkTarget, removeFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
@@ -24,7 +24,7 @@ import System.IO.Error (isAlreadyExistsError)
 import System.Posix.Files (FileStatus, createLink, fileMode, fileSize, getFileStatus, setFileMode, statusChangeTimeHiRes)
 import System.Posix.IO (createFile, fdToHandle)
 import System.Posix.Types (FileMode)
-import System.Process (CreateProcess (env))
+import System.Process (CmdSpec (..), CreateProcess (cmdspec, env))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -882,6 +882,98 @@ interpretIsEnabled out = case Text.strip (Text.takeWhile (/= '\n') (Text.strip o
     "masked" -> Success
     "" -> Unknown
     other -> Failure ("not masked: " <> Text.take 60 other)
+
+{- | Opt-in, for one authored service: its @down@ also removes what
+@systemctl enable@ linked, instead of only stopping the unit.
+
+The service node of 'systemdService' and its variants @enable@s on @up@ and
+only @stop@s on @down@; the unit file node under it then removes the unit
+file, so the @WantedBy=@ link (@UNIT_DIR\/TARGET.wants\/UNIT@) is left
+pointing at nothing. This replaces the @down@ of the node with this
+config's 'Ref' (@systemd-unit@, the target) anywhere in the graph, and adds
+one note saying so; nothing else changes (help, refs, edges, every other
+node). The default @down@ of every other caller is unchanged: changing it is
+a decision for each.
+
+The new @down@ ('disableSteps', then 'runDisableStep'):
+
+* the unit file is there: @systemctl disable --now UNIT@ (stops the unit
+  and removes its links), before the unit file node's own @down@ removes the
+  file (a node goes down before its predecessors);
+* the unit file is gone (a second @run down@, or one from before this
+  existed): @systemctl stop@ only when @is-active@ says it runs (a @stop@ of
+  a unit systemd does not know exits non-zero), and the @WantedBy=@ link is
+  removed when it is a symbolic link to exactly this unit file's path
+  (what @systemctl enable@ writes). A link pointing anywhere else is left.
+
+So a second @run down@ succeeds and does nothing, and an earlier one's
+dangling link is cleaned by the next.
+-}
+disablingOnDown :: Config -> Op -> Op
+disablingOnDown cfg = fmap (fmap amend)
+  where
+    target = mkRef "systemd-unit" cfg.config_target
+    amend :: Extension -> Extension
+    amend ext
+        | ext.ref == target = ext{down = downDisabling cfg, notes = ext.notes <> [disablingNote cfg]}
+        | otherwise = ext
+
+-- | The note 'disablingOnDown' adds: paths and the unit's name only.
+disablingNote :: Config -> Text
+disablingNote cfg =
+    "run down disables " <> cfg.config_target <> " (systemctl disable --now), so " <> Text.pack (wantsLinkPath cfg) <> " does not dangle"
+
+-- | Where @systemctl enable@ links the unit: @UNIT_DIR\/WANTEDBY.wants\/UNIT@.
+wantsLinkPath :: Config -> FilePath
+wantsLinkPath cfg = cfg.config_unit_dir </> Text.unpack (cfg.config_install.install_wantedBy <> ".wants") </> Text.unpack cfg.config_target
+
+-- | @UNIT_DIR\/UNIT@.
+unitFilePath :: Config -> FilePath
+unitFilePath cfg = cfg.config_unit_dir </> Text.unpack cfg.config_target
+
+-- | One step of 'disablingOnDown''s @down@.
+data DisableStep
+    = -- | a @systemctl@ call that must succeed
+      DisableCall SystemCtlCall
+    | -- | @systemctl stop@ when @systemctl is-active@ says the unit runs
+      StopIfActive Scope UnitTarget
+    | -- | remove this symbolic link
+      RemoveWantsLink FilePath
+    deriving (Show)
+
+{- | 'disablingOnDown''s @down@, pure: whether the unit file exists, and the
+target of the @WantedBy=@ link when it is a symbolic link.
+-}
+disableSteps :: Config -> Bool -> Maybe FilePath -> [DisableStep]
+disableSteps cfg unitPresent linkTarget
+    | unitPresent = [DisableCall (Disable cfg.config_scope cfg.config_target)]
+    | otherwise =
+        StopIfActive cfg.config_scope cfg.config_target
+            : [RemoveWantsLink (wantsLinkPath cfg) | linkTarget == Just (unitFilePath cfg)]
+
+-- | The argv of a 'DisableStep''s @systemctl@ call, if it makes one unconditionally.
+disableStepArgv :: DisableStep -> Maybe [String]
+disableStepArgv (DisableCall call) = Just (argvOf call)
+  where
+    argvOf call = case cmdspec (callSystemctl.prepare call) of
+        RawCommand bin args -> bin : args
+        ShellCommand s -> [s]
+disableStepArgv _ = Nothing
+
+downDisabling :: Config -> IO ()
+downDisabling cfg = do
+    present <- doesFileExist (unitFilePath cfg)
+    link <- try (getSymbolicLinkTarget (wantsLinkPath cfg)) :: IO (Either IOException FilePath)
+    mapM_ runDisableStep (disableSteps cfg present (either (const Nothing) Just link))
+
+runDisableStep :: DisableStep -> IO ()
+runDisableStep (DisableCall call) = void (Binary.execDetached (callSystemctl.prepare call))
+runDisableStep (StopIfActive scope unit) = do
+    (_, out, _) <- readCreateProcessWithExitCode (proc "systemctl" (scopeArgs scope <> ["is-active", Text.unpack unit])) ""
+    let st = Text.strip (Text.decodeUtf8With TextError.lenientDecode out)
+    when (st `elem` ["active", "activating", "reloading", "deactivating"]) $
+        void (Binary.execDetached (callSystemctl.prepare (Stop scope unit)))
+runDisableStep (RemoveWantsLink path) = removeFile path
 
 -------------------------------------------------------------------------------
 
