@@ -6,7 +6,7 @@
 mod common;
 
 use common::{echo_server, echo_through, public, random_key, Edge, KIT_ADDR};
-use salmon_tunnel_kit::join::Join;
+use salmon_tunnel_kit::join::{Forward, Join};
 use salmon_tunnel_kit::key::PrivateKey;
 use salmon_tunnel_kit::kit::{Kit, Stats};
 use smoltcp::socket::tcp;
@@ -32,6 +32,10 @@ impl Drop for Running {
 }
 
 fn start(ports: Vec<u16>, keepalive: Option<u16>) -> (Edge, Running) {
+    start_forwards(ports.into_iter().map(Forward::same).collect(), keepalive)
+}
+
+fn start_forwards(ports: Vec<Forward>, keepalive: Option<u16>) -> (Edge, Running) {
     let kit_key = random_key();
     let edge_key = random_key();
     let edge = Edge::new(edge_key, public(&kit_key));
@@ -106,6 +110,47 @@ fn a_declared_port_with_nothing_on_loopback_is_reset() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let (mut edge, kit) = start(vec![port], Some(25));
     let h = edge.connect(port);
+    edge.until(Duration::from_secs(10), "the reset", |e| e.sock(h).state() == tcp::State::Closed);
+    assert_eq!(kit.stats.refused.load(Ordering::Relaxed), 1);
+    assert_eq!(kit.stats.accepted.load(Ordering::Relaxed), 0);
+}
+
+/// A remapped entry: the edge dials tunnel port 8080 and the kit splices it
+/// to the service's own port on loopback. The service's port is not itself
+/// open on the tunnel (it is not listed), and two tunnel ports may share one
+/// local port.
+#[test]
+fn a_remapped_port_reaches_its_local_port() {
+    let local = echo_server();
+    let other = echo_server();
+    let forwards = vec![
+        Forward { port: 8080, local_port: local },
+        Forward { port: 8443, local_port: local },
+        Forward::same(other),
+    ];
+    let (mut edge, kit) = start_forwards(forwards, Some(25));
+    let hs: Vec<_> = [8080, 8443, other].iter().map(|p| edge.connect(*p)).collect();
+    edge.until(Duration::from_secs(10), "three connections", |e| {
+        hs.iter().all(|h| e.sock(*h).state() == tcp::State::Established)
+    });
+    let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 241) as u8).collect();
+    for h in &hs {
+        assert_eq!(echo_through(&mut edge, *h, &payload), payload);
+    }
+    assert_eq!(kit.stats.accepted.load(Ordering::Relaxed), 3);
+
+    // the local port is not on the tunnel: only what join.json lists is
+    let direct = edge.connect(local);
+    edge.until(Duration::from_secs(10), "the reset", |e| e.sock(direct).state() == tcp::State::Closed);
+    assert_eq!(kit.stats.accepted.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn a_remapped_port_with_nothing_on_its_local_port_is_reset() {
+    let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let tunnel_side = echo_server(); // something answers on the tunnel port's own number: it must not be used
+    let (mut edge, kit) = start_forwards(vec![Forward { port: tunnel_side, local_port: free }], Some(25));
+    let h = edge.connect(tunnel_side);
     edge.until(Duration::from_secs(10), "the reset", |e| e.sock(h).state() == tcp::State::Closed);
     assert_eq!(kit.stats.refused.load(Ordering::Relaxed), 1);
     assert_eq!(kit.stats.accepted.load(Ordering::Relaxed), 0);

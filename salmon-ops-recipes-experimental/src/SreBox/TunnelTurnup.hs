@@ -43,7 +43,11 @@ absolute from the file's own directory.
 3. The edge's public key, read back once over ssh (@sudo wg show IFACE
    public-key@) into @kits_dir\/edge.pub@ ('edgePublicKeyReadback').
 4. For each @kit@ peer, @join.json@ beside its keys ('joinFile', the shape
-   of @rs\/fixtures\/join.json@): no secret is in it.
+   of @rs\/fixtures\/join.json@): no secret is in it. A kit route's optional
+   @local_port@ is the port the service listens on beside the kit when it is
+   not the route's @port@ (the one the edge dials on the tunnel): its entry
+   in @ports@ is then @{"port": P, "local_port": L}@
+   (@rs\/fixtures\/join-remap.json@); without it, a bare number, as before.
 5. For each @host@ peer, a pull-mode document under @hosts_dir\/PEER.json@
    ('hostDocumentFile'): the host's view of the hub ("SreBox.WireGuardMesh"),
    as a @spoke@ directive of this same binary, for the host's
@@ -441,6 +445,10 @@ data Route = Route
     , routePort :: Int
     , routeProbe :: Bool
     -- ^ wait for @https:\/\/LABEL.DOMAIN\/@ at the end of @run up@
+    , routeLocalPort :: Maybe Int
+    -- ^ a kit's: the port the service listens on beside the kit, when it
+    -- is not 'routePort' (the kit forwards tunnel port 'routePort' to
+    -- @127.0.0.1:LOCAL@); refused on a host's route
     }
     deriving (Eq, Show)
 
@@ -638,11 +646,12 @@ instance ToJSON Peer where
 
 instance FromJSON Route where
     parseJSON =
-        objectOf "route" ["name", "port", "probe"] $ \o ->
-            Route <$> o .: "name" <*> o .: "port" <*> o .:? "probe" .!= False
+        objectOf "route" ["name", "port", "probe", "local_port"] $ \o ->
+            Route <$> o .: "name" <*> o .: "port" <*> o .:? "probe" .!= False <*> o .:? "local_port"
 
+-- | @local_port@ only when set: a route without it renders as it did.
 instance ToJSON Route where
-    toJSON r = object ["name" .= r.routeLabel, "port" .= r.routePort, "probe" .= r.routeProbe]
+    toJSON r = objectWith [always "name" r.routeLabel, always "port" r.routePort, always "probe" r.routeProbe, whenSet "local_port" r.routeLocalPort]
 
 -- | The declaration in some JSON, defaults not yet written out.
 parseTunnel :: LByteString.ByteString -> Either String Tunnel
@@ -958,7 +967,8 @@ data JoinDoc = JoinDoc
     , join_address :: Text
     , join_subnet :: Text
     , join_keepalive :: Int
-    , join_ports :: [Int]
+    , join_ports :: [(Int, Int)]
+    -- ^ (tunnel port, loopback port), once per tunnel port in declared order
     }
     deriving (Eq, Show)
 
@@ -970,8 +980,23 @@ joinDocOf t p edgeKey =
         , join_address = p.peerAddress
         , join_subnet = t.tunnelSubnet
         , join_keepalive = keepaliveOf t p
-        , join_ports = nub (routePort <$> p.peerRoutes)
+        , join_ports = nub [(r.routePort, maybe r.routePort id r.routeLocalPort) | r <- p.peerRoutes]
         }
+
+{- | One entry of @join.json@'s @ports@: the bare port when the kit forwards
+it to the same port on loopback (what every @join.json@ held before
+@local_port@), else @{"port": P, "local_port": L}@.
+-}
+renderForward :: (Int, Int) -> Text
+renderForward (p, l)
+    | p == l = tshow p
+    | otherwise = "{\"port\": " <> tshow p <> ", \"local_port\": " <> tshow l <> "}"
+
+-- | For notes: @8080@, or @9000->3000@ when remapped (the kit's own status line spells it the same).
+forwardNote :: (Int, Int) -> Text
+forwardNote (p, l)
+    | p == l = tshow p
+    | otherwise = tshow p <> "->" <> tshow l
 
 -- | Byte for byte the layout of @rs\/fixtures\/join.json@.
 renderJoin :: JoinDoc -> Text
@@ -984,7 +1009,7 @@ renderJoin j =
         , "  \"address\": " <> str j.join_address <> ","
         , "  \"subnet\": " <> str j.join_subnet <> ","
         , "  \"keepalive_seconds\": " <> tshow j.join_keepalive <> ","
-        , "  \"ports\": [" <> Text.intercalate ", " (tshow <$> j.join_ports) <> "]"
+        , "  \"ports\": [" <> Text.intercalate ", " (renderForward <$> j.join_ports) <> "]"
         , "}"
         ]
   where
@@ -1053,6 +1078,15 @@ turnupProblems t =
         , ["host peer " <> q p.peerName <> "'s public_key is not a WireGuard key (base64 of 32 bytes)" | p <- hostPeers t, Just k <- [p.peerPublicKey], not (isWireGuardKey k)]
         , ["keepalive_seconds " <> tshow k <> " is not 0 to 65535" | k <- t.tunnelKeepalive : [k | p <- t.tunnelPeers, Just k <- [p.peerKeepalive]], k < 0 || k > 65535]
         , ["probe_seconds " <> tshow t.tunnelProbeSeconds <> " is below 1" | t.tunnelProbeSeconds < 1]
+        , ["host peer " <> q p.peerName <> "'s route " <> q r.routeLabel <> " has a local_port: the edge dials the host's port itself, only a kit forwards" | p <- hostPeers t, r <- p.peerRoutes, isJust r.routeLocalPort]
+        , ["route " <> q r.routeLabel <> "'s local_port " <> tshow l <> " is not a port" | p <- t.tunnelPeers, r <- p.peerRoutes, Just l <- [r.routeLocalPort], not (port l)]
+        , [ "kit peer " <> q p.peerName <> " forwards tunnel port " <> tshow tp <> " to " <> Text.intercalate " and " (tshow <$> ls) <> ": one port goes to one local port"
+          | p <- kitPeers t
+          , let fs = nub [(r.routePort, maybe r.routePort id r.routeLocalPort) | r <- p.peerRoutes]
+          , tp <- nub (fst <$> fs)
+          , let ls = [l | (tp', l) <- fs, tp' == tp]
+          , length ls > 1
+          ]
         , ["kits_dir and hosts_dir are the same directory" | t.tunnelKitsDir == t.tunnelHostsDir]
         , -- with an empty address the edge would repeat the one above
           -- with edge.gcp the address is read at up: the edge is judged with a stand-in (TEST-NET-1)
@@ -1569,7 +1603,7 @@ joinFile t p =
         actions
             { help = "kit " <> p.peerName <> "'s join.json at " <> Text.pack paths.kit_join
             , notes =
-                [ "endpoint " <> endpointNote <> ", address " <> j0.join_address <> ", subnet " <> j0.join_subnet <> ", keepalive " <> tshow j0.join_keepalive <> ", ports " <> Text.intercalate "," (tshow <$> j0.join_ports)
+                [ "endpoint " <> endpointNote <> ", address " <> j0.join_address <> ", subnet " <> j0.join_subnet <> ", keepalive " <> tshow j0.join_keepalive <> ", ports " <> Text.intercalate "," (forwardNote <$> j0.join_ports)
                 , "the edge's public key is read from " <> Text.pack (edgePublicKeyPath t) <> " at up"
                 , keptNote
                 ]

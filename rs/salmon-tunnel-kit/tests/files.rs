@@ -2,6 +2,7 @@
 //! refusal or `Debug` output carries a key's bytes.
 
 use base64::Engine as _;
+use salmon_tunnel_kit::join::Forward;
 use salmon_tunnel_kit::{join, key};
 use std::net::Ipv4Addr;
 
@@ -14,7 +15,7 @@ fn the_fixture_reads() {
     assert_eq!(j.address, Ipv4Addr::new(10, 77, 0, 20));
     assert_eq!(j.subnet, (Ipv4Addr::new(10, 77, 0, 0), 24));
     assert_eq!(j.keepalive_seconds, Some(25));
-    assert_eq!(j.ports, vec![8080]);
+    assert_eq!(j.ports, vec![Forward::same(8080)]);
     assert!(j.subnet_contains(Ipv4Addr::new(10, 77, 0, 1)));
     assert!(!j.subnet_contains(Ipv4Addr::new(10, 78, 0, 1)));
 }
@@ -60,6 +61,66 @@ fn every_refusal_is_collected() {
     ] {
         assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
     }
+}
+
+/// The second fixture is what `kit-issue` writes for a kit with a remapped
+/// route (`local_port` in the turnup file): a bare number where the ports
+/// match, an object where they differ. The Haskell side renders it byte for
+/// byte (`TunnelTurnupSpec`).
+#[test]
+fn the_remapped_fixture_reads() {
+    let j = join::parse(include_str!("../../fixtures/join-remap.json")).unwrap();
+    assert_eq!(j.ports, vec![Forward::same(8080), Forward { port: 9000, local_port: 3000 }]);
+    assert_eq!(j.ports.iter().map(|f| f.to_string()).collect::<Vec<_>>(), ["8080", "9000->3000"]);
+}
+
+#[test]
+fn a_remapped_entry_is_read_and_its_refusals_collected() {
+    let j = with(|o| {
+        o.insert("ports".into(), serde_json::json!([{"port": 8080, "local_port": 3000}, 9000, {"port": 9001, "local_port": 3000}]));
+    })
+    .unwrap();
+    assert_eq!(
+        j.ports,
+        vec![Forward { port: 8080, local_port: 3000 }, Forward::same(9000), Forward { port: 9001, local_port: 3000 }]
+    );
+    // {"port": P, "local_port": P} is the bare number
+    let j = with(|o| {
+        o.insert("ports".into(), serde_json::json!([{"port": 80, "local_port": 80}]));
+    })
+    .unwrap();
+    assert_eq!(j.ports, vec![Forward::same(80)]);
+
+    let problems = with(|o| {
+        o.insert(
+            "ports".into(),
+            serde_json::json!([
+                {"port": 8080, "local_port": 3000},
+                {"port": 8080, "local_port": 3001},
+                8080,
+                {"port": 8081},
+                {"local_port": 3000},
+                {"port": 8082, "local_port": 0},
+                {"port": 8083, "local_port": 3000, "to": 1},
+                {"port": "8084", "local_port": 3000}
+            ]),
+        );
+    })
+    .unwrap_err();
+    let all = problems.join("\n");
+    for expected in [
+        "port 8080 is listed twice",
+        "{\"port\":8081}: local_port is missing",
+        "{\"local_port\":3000}: port is missing",
+        "local_port is missing or not a TCP port",
+        "unknown key \"to\"",
+        "port is missing or not a TCP port",
+    ] {
+        assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
+    }
+    assert_eq!(all.matches("port 8080 is listed twice").count(), 2, "{all}");
+    // a refused entry is not also counted as a duplicate
+    assert!(!all.contains("port 8083 is listed twice"), "{all}");
 }
 
 #[test]

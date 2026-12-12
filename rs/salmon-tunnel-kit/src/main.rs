@@ -90,7 +90,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let ports: Vec<String> = join.ports.iter().map(u16::to_string).collect();
+    let ports: Vec<String> = join.ports.iter().map(|f| f.to_string()).collect();
     let summary = format!(
         "edge {}, tunnel address {}, ports {} to 127.0.0.1, keepalive {}, public key {}",
         join.endpoint,

@@ -18,7 +18,7 @@
 //! one (rebinding its UDP socket if the family changed) and starts a
 //! handshake there at once. A failed or empty lookup keeps the address in use.
 
-use crate::join::Join;
+use crate::join::{Forward, Join};
 use crate::key::PrivateKey;
 use crate::stack::{random_u64, PacketQueue};
 use boringtun::noise::{Tunn, TunnResult};
@@ -133,7 +133,7 @@ pub struct Kit {
     device: PacketQueue,
     iface: Interface,
     sockets: SocketSet<'static>,
-    listeners: Vec<(u16, Option<SocketHandle>)>,
+    listeners: Vec<(Forward, Option<SocketHandle>)>,
     conns: Vec<Conn>,
     stats: Arc<Stats>,
     buf: Vec<u8>,
@@ -195,7 +195,7 @@ impl Kit {
         });
 
         let mut kit = Kit {
-            listeners: join.ports.iter().map(|p| (*p, None)).collect(),
+            listeners: join.ports.iter().map(|f| (*f, None)).collect(),
             join,
             tunn,
             udp,
@@ -418,7 +418,7 @@ impl Kit {
     fn refill_listeners(&mut self) {
         for i in 0..self.listeners.len() {
             if self.listeners[i].1.is_none() && self.conns.len() < MAX_CONNECTIONS {
-                let h = self.new_listener(self.listeners[i].0);
+                let h = self.new_listener(self.listeners[i].0.port);
                 self.listeners[i].1 = Some(h);
             }
         }
@@ -428,7 +428,8 @@ impl Kit {
     /// loopback (or reset it) and put a fresh listener in its place.
     fn accept(&mut self) {
         for i in 0..self.listeners.len() {
-            let (port, Some(h)) = self.listeners[i] else { continue };
+            let (forward, Some(h)) = self.listeners[i] else { continue };
+            let (port, local) = (forward.port, forward.local_port);
             let state = self.sockets.get::<tcp::Socket>(h).state();
             if state == tcp::State::Listen {
                 continue;
@@ -438,7 +439,7 @@ impl Kit {
                 self.sockets.remove(h);
                 continue;
             }
-            let upstream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), UPSTREAM_CONNECT)
+            let upstream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, local)), UPSTREAM_CONNECT)
                 .and_then(|s| {
                     s.set_nonblocking(true)?;
                     s.set_nodelay(true)?;
@@ -451,7 +452,7 @@ impl Kit {
                 }
                 Err(e) => {
                     self.stats.refused.fetch_add(1, Ordering::Relaxed);
-                    eprintln!("salmon-tunnel-kit: port {port}: nothing answers on 127.0.0.1:{port} ({}), connection reset", e.kind());
+                    eprintln!("salmon-tunnel-kit: port {port}: nothing answers on 127.0.0.1:{local} ({}), connection reset", e.kind());
                     self.sockets.get_mut::<tcp::Socket>(h).abort();
                     None
                 }

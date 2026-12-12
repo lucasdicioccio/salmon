@@ -72,7 +72,7 @@ fn start(endpoint: &str, dns: &Dns, kit_key: [u8; 32], edge_key: [u8; 32], ports
         address: KIT_ADDR,
         subnet: (Ipv4Addr::new(10, 77, 0, 0), 24),
         keepalive_seconds: Some(1),
-        ports,
+        ports: ports.into_iter().map(salmon_tunnel_kit::join::Forward::same).collect(),
     };
     let options = Options { resolver: dns.resolver(), reresolve: fast() };
     let mut kit = Kit::with_options(join, &PrivateKey::from_bytes(kit_key), options).unwrap();

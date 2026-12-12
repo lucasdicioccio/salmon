@@ -74,6 +74,19 @@ fn check_prints_the_plan_and_not_the_key() {
 }
 
 #[test]
+fn check_shows_a_remapped_port() {
+    let f = Files::new("check-remap");
+    let path = f.dir.join("join.json");
+    let mut join: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    join["ports"] = serde_json::json!([8080, {"port": 9000, "local_port": 3000}]);
+    std::fs::write(&path, join.to_string()).unwrap();
+    let out = f.kit().arg("--check").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("ports 8080,9000->3000 to 127.0.0.1"), "{text}");
+}
+
+#[test]
 fn a_key_as_an_argument_is_refused_without_echoing_it() {
     let f = Files::new("argv");
     let out = Command::new(KIT)

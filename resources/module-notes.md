@@ -471,7 +471,8 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   handshake initiation at start (the edge has no endpoint for a spoke until it hears one).
 - **`join.json`** (`src/join.rs`, fixture `rs/fixtures/join.json`): `version` (1), `endpoint`
   (`host:port`; a name is re-resolved, below), `edge_public_key`, `address`, `subnet` (CIDR),
-  `keepalive_seconds` (`0` = off), `ports`. Every key is required, an unknown key is refused,
+  `keepalive_seconds` (`0` = off), `ports` (each a port, or since feature `e97a75b0`
+  `{"port": P, "local_port": L}`, below). Every key is required, an unknown key is refused,
   and every refusal is collected, like the turnup file. **F6 must write exactly this shape**; the
   fixture is the contract, and nothing in Haskell reads it yet (no drift guard like
   `client-model.json`'s).
@@ -511,8 +512,7 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   restart policy retries), as before. `Kit::with_options` takes the resolver and the timings
   (tests); `Stats` gains `lookups`, `reresolved` and the address in use, which the status line
   prints beside a name. Datagrams are still accepted only from the address in use.
-- **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a forward to a port
-  other than the tunnel port; a health/readiness probe or status endpoint; rate limiting beyond
+- **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a health/readiness probe or status endpoint; rate limiting beyond
   boringtun's handshake limiter; a Haskell-side reader of the fixture; publishing the images anywhere
   (they are built locally; no registry, tag scheme or multi-arch build is chosen). The salmon-binary kit
   (kernel WireGuard with `NET_ADMIN`, 7.2's other option) was not started.
@@ -568,6 +568,31 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   30 s timings (only the shortened ones); kernel WireGuard on the edge side of a move (the edge's
   roaming is WireGuard's own; the stand-in edge learns the kit's address from the handshake the
   same way); a real edge that changed address.
+
+- **The images' cases rerun after the cleanup-order fix** (feature `e97a75b0`, 2026-12-12). The two image cases of
+  `tests/podman.rs` had run before the newest-first `Drop` and not since. Both images rebuilt from master
+  (`localhost/salmon-tunnel-kit`, and the wrapper under a local tag of this run's own), then `cargo test` of the
+  whole workspace with `SALMON_KIT_TEST_KIT_IMAGE` and `SALMON_KIT_TEST_WRAPPER_IMAGE` set: everything passed (the
+  sidecar case on the image, the wrapper case, `podman stop` of the wrapper exiting 0), and the container list was
+  the same before and after (no `salmon-kit-l2-*` left by it). The images were removed afterwards.
+- **Port remapping** (feature `e97a75b0`, spec 7.8). An entry of `ports` may be `{"port": P, "local_port": L}`:
+  the kit listens on tunnel port P and splices to `127.0.0.1:L` (`join::Forward`; a bare number is
+  `Forward::same`). Both keys are required, nothing else is read in the object, a tunnel port is listed once (an
+  object and a bare number for one port is "listed twice"), and two tunnel ports may share a local port. The
+  local port is not open on the tunnel unless listed. `version` stays 1: a kit from before this refuses an object
+  entry by name and exits 2 rather than forwarding to the wrong port. The start and `--check` lines spell it
+  `9000->3000`; a refused connection names the local port. `rs/fixtures/join-remap.json` is the contract for the
+  remapped form, read by `tests/files.rs` and rendered byte for byte by `TunnelTurnupSpec`, so for that file
+  there is now a drift guard on both sides (the plain fixture already had the Haskell half).
+  **Run:** `tests/files.rs` (the remapped fixture, an object entry, the equal-ports object read as a bare port,
+  every refusal of an entry collected); `tests/inbound.rs` in process (tunnel ports 8080 and 8443 both to one
+  echo server's port and a third same-port entry, 100 kB echoed on each; the local port dialled directly through
+  the tunnel is reset; a remapped port whose local port has nothing behind it is reset and counted `refused`
+  even though something answers on the tunnel port's own number); `tests/binary.rs` (`--check` prints
+  `ports 8080,9000->3000`); `tests/podman.rs` `layer2_sidecar_remapped_port` (rootless podman, `nginx:alpine`
+  unchanged, the edge dials 8080 and gets nginx's page from port 80), passing with the host build and with the
+  kit image rebuilt from this branch; and Layer 2 end to end, `Test.TunnelLayer2Spec` (see there).
+  **Not run:** a real edge over a real network; `compose.yaml` with a remapped `join.json`.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 
@@ -852,6 +877,14 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   a kit with a `public_key`, a host without one or with one that is not base64 of 32 bytes, ranges,
   `kits_dir == hosts_dir`) to `TunnelEdge.problems` run on the edge directive with
   one distinct stand-in key per kit.
+- **A kit route's `local_port`** (feature `e97a75b0`, spec 7.8): optional, rendered only when set (`whenSet`), so a
+  file without it gives the same directive and the same `join.json` bytes. `joinDocOf` keeps (tunnel port, local
+  port) pairs once each in declared order; `renderJoin` writes a bare port when they are equal, else
+  `{"port": P, "local_port": L}`; the join node's notes say `8080->80`. The edge directive never sees it.
+  Refused: on a host's route, outside 1 to 65535, one tunnel port of a kit to two local ports. **Run:** Layer 0,
+  `TunnelTurnupSpec` "a kit route's local_port" (5 cases: `rs/fixtures/join-remap.json` byte for byte, the
+  dedup, parse and render of the file, the refusals, the edge directive unchanged), and Layer 2 through
+  `Test.TunnelLayer2Spec`, whose blog route is now remapped.
 - **Seeds**: `config --file F`, `config kit-issue --file F --peer P`, `config kit-rotate --file F --peer P`. The
   directive is one of `turnup` (the file with defaults, plus this binary's path), `kit_issue`, `kit_rotate` (plus
   the kit's public key when `config` ran and a UTC stamp), `edge` (`TunnelEdge.EdgeSpec`, what the turnup sends) and
@@ -1247,6 +1280,16 @@ alone, 412 s; the whole experimental suite, 223 tests, none skipped, the ACME La
 
 No defect found by it. Not run with it: the kit's hardening (run since, below), system scope, a pull of the kit's
 image, a reboot of the spoke's host.
+
+**The blog route remapped (feature `e97a75b0`, 2026-12-12).** The blog peer's route is now `"port": 8080,
+"local_port": 80`: `kit-issue` writes `{"port": 8080, "local_port": 80}` into `join.json` (asserted), the edge's
+route table dials `10.77.0.20:8080` (asserted on `routes.conf`), and the kit forwards it to nginx's `127.0.0.1:80`.
+So the same-port path is no longer what this test carries; the kit's own `tests/podman.rs` still runs it under
+podman. Run: this case alone (`-p kit-rotate`, which also picks three Layer 0 cases), 4 passing, the Layer 2 case in
+647 s, on the real kit image rebuilt from this branch (`SALMON_TEST_TUNNEL_KIT_IMAGE=localhost/salmon-tunnel-kit`),
+the quadlet spoke hardened under user systemd, microdns `97d6c41` built into a temporary directory: every step
+passed, the page through the remapped route, back 0 s after the rotation's restart and 111 s after the edge's
+`run down`/`run up`; no container, network or quadlet file left behind.
 
 **The real kit image instead of the stand-in (feature `950468e5`, 2026-12-12).** The test now takes the kit as
 `Kit`: the image `SALMON_TEST_TUNNEL_KIT_IMAGE` names (it must be local, else the case is skipped with the build

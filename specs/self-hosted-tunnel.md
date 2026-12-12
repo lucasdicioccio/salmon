@@ -530,7 +530,8 @@ set, `NoNewPrivs`, root `ro`). System scope and rootful podman were not run.
 
 ### 7.5 What F8 built (2026-12-12)
 
-`rs/salmon-tunnel-kit`, the Rust kit: `join.json` (shape in `rs/fixtures/join.json`, which F6's
+`rs/salmon-tunnel-kit`, the Rust kit: `join.json` (shape in `rs/fixtures/join.json`, and since 7.8
+`rs/fixtures/join-remap.json`, which F6's
 `kit-issue` must write: `version`, `endpoint`, `edge_public_key`, `address`, `subnet`,
 `keepalive_seconds`, `ports`, every key required), `--key-file`, the keepalive from `join.json`,
 the inbound splice to `127.0.0.1:<port>`, the wrapper and sidecar modes, and `docker/`
@@ -579,8 +580,36 @@ run by a compose tool. What ran is in `resources/module-notes.md` ("`rs/salmon-t
 
 Still open from the same card: bringing `compose.yaml` up with a compose tool; IPv6
 **inside** the tunnel (the outer endpoint may now be IPv6); forwarding a tunnel port to a different
-loopback port; the salmon-binary kit (kernel WireGuard, 7.2); re-resolving the edge's name for
+loopback port (done since, 7.8); the salmon-binary kit (kernel WireGuard, 7.2); re-resolving the edge's name for
 host spokes (a node of its own, kernel WireGuard resolves once).
+
+### 7.8 A service on another port than the one the edge dials (feature `e97a75b0`, 2026-12-12)
+
+The edge's nginx proxies `NAME.DOMAIN` to `http://<spoke address>:<route port>`. Before this a
+kit forwarded tunnel port P to `127.0.0.1:P` only, so the route's port had to be the port the
+service listens on. Now a **kit** route may say where the service really is:
+
+```json
+{"name": "blog", "kind": "kit", "address": "10.77.0.20",
+ "routes": [{"name": "blog", "port": 8080, "local_port": 80}]}
+```
+
+- **The turnup file**: an optional `local_port` on a route. The edge directive does not see it
+  (the edge dials `port`, as before). Refused: `local_port` on a **host** peer's route (the edge
+  dials the host's port itself; no kit is there to forward), a `local_port` outside 1 to 65535,
+  and one tunnel port of a kit sent to two different local ports by two routes. Unset, nothing
+  renders differently: the directive has no `local_port` key and `join.json` is byte for byte as
+  before.
+- **`join.json`**: an entry of `ports` is a bare port (forward to the same port, what every
+  `join.json` held so far) or `{"port": P, "local_port": L}`; `kit-issue` writes the object only
+  when the two differ (`rs/fixtures/join-remap.json`, which the Haskell renderer and the kit both
+  test against). `version` stays 1: an older kit refuses an object entry by name
+  (`ports: {...} is not a TCP port`) and exits 2, it does not forward to the wrong port. Two tunnel
+  ports may go to one local port. The join node's notes and the kit's start and `--check` lines
+  spell a remapped entry `8080->80`.
+- **The kit**: listens on the tunnel port and splices to `127.0.0.1:local_port`. The local port is
+  not open on the tunnel unless it is listed itself.
+- What ran is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`", "`Test.TunnelLayer2Spec`").
 
 ## 8. Conventions, point by point
 
@@ -701,7 +730,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes done in F6's second slice | L | F2, F3, F4 |
 | F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"); second slice: `run down` over ssh with the edge's kept nodes (Layer 0 only); microdns's upload, host delivery over ssh and signed host documents still owed (the GCP edge's `run down` is F7's second slice) | M–L | F5 |
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7); second slice: ownership marks and the guarded teardown on `run down` (Layer 0 only); a live run still owed | M | F6 |
-| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5); endpoint re-resolution and `edge.endpoint_name` (7.6) | L | – |
+| F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5); endpoint re-resolution and `edge.endpoint_name` (7.6); the images built (7.7); port remapping (7.8) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10); renewal that comes due by time, Layer 2 (feature `5527f284`) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
