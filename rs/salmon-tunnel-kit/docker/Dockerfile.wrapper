@@ -9,5 +9,11 @@ FROM localhost/salmon-tunnel-kit AS kit
 
 FROM docker.io/library/nginx:alpine
 COPY --from=kit /salmon-tunnel-kit /usr/local/bin/salmon-tunnel-kit
+# nginx:alpine stops with SIGQUIT (a graceful shutdown). The kit is PID 1 and
+# passes on only SIGTERM, SIGINT and SIGHUP, and a PID 1 without a handler
+# never sees SIGQUIT, so `podman stop` waited out its timeout and killed the
+# container (137). SIGTERM reaches nginx as a fast shutdown, and the
+# container exits with nginx's status.
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel_key", "--"]
 CMD ["nginx", "-g", "daemon off;"]

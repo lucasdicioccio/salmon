@@ -12,6 +12,17 @@
 //! images present locally (nothing is pulled): `nginx:alpine`, and a glibc
 //! image to run the two Rust binaries in (`SALMON_KIT_TEST_IMAGE`, default
 //! `docker.io/library/debian:bookworm-slim`).
+//!
+//! The images of `docker/`, when built (locally, never pulled or pushed):
+//! with `SALMON_KIT_TEST_KIT_IMAGE` set (e.g. `localhost/salmon-tunnel-kit`,
+//! from `docker/Dockerfile`), the sidecar is that image as `compose.yaml`
+//! runs it (its own entrypoint, every capability dropped, read-only root, no
+//! new privileges, the key at `/run/secrets/tunnel_key`) instead of the host
+//! build bind-mounted into the glibc image. With `SALMON_KIT_TEST_WRAPPER_IMAGE`
+//! set (built from `docker/Dockerfile.wrapper`), a second case runs that one
+//! image, the kit as entrypoint starting nginx as its child, and asks it for
+//! the page the same way. Unset, the first case uses the host build and the
+//! second is skipped loudly.
 
 mod common;
 
@@ -70,25 +81,19 @@ fn layer2_sidecar_in_front_of_nginx() {
         }
     }
 
+    let kit_image = std::env::var("SALMON_KIT_TEST_KIT_IMAGE").ok();
+    match kit_image.as_deref() {
+        Some(image) if !image_present(image) => {
+            panic!("SALMON_KIT_TEST_KIT_IMAGE={image} is not present locally (build docker/Dockerfile; nothing is pulled)")
+        }
+        Some(image) => eprintln!("layer2_sidecar_in_front_of_nginx: the sidecar is the image {image}"),
+        None => eprintln!("layer2_sidecar_in_front_of_nginx: the sidecar is the host build in {runner} (SALMON_KIT_TEST_KIT_IMAGE unset)"),
+    }
+
     let dir = Dir(std::env::temp_dir().join(format!("salmon-tunnel-kit-l2-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
-    let kit_key = random_key();
-    let edge_key = random_key();
-    let join = serde_json::json!({
-        "version": 1,
-        "endpoint": format!("127.0.0.1:{EDGE_PORT}"),
-        "edge_public_key": b64(&public(&edge_key)),
-        "address": KIT_ADDR.to_string(),
-        "subnet": "10.77.0.0/24",
-        "keepalive_seconds": 25,
-        "ports": [80]
-    });
-    let w = |name: &str, s: String| std::fs::write(dir.0.join(name), s).unwrap();
-    w("join.json", join.to_string());
-    w("private.key", b64(&kit_key) + "\n");
-    w("edge.key", b64(&edge_key));
-    w("kit.pub", b64(&public(&kit_key)));
+    let kit_key = write_kit_files(&dir.0);
     // the files are read by the containers' user, mapped from ours
     let mount = format!("{}:/run/tunnel:ro,Z", dir.0.display());
 
@@ -103,29 +108,115 @@ fn layer2_sidecar_in_front_of_nginx() {
 
     let net = format!("container:{app}");
     let kit_mount = format!("{KIT}:/usr/local/bin/salmon-tunnel-kit:ro");
-    let out = podman(&[
+    let key_mount = format!("{}:/run/secrets/tunnel_key:ro,Z", dir.0.join("private.key").display());
+    let join_mount = format!("{}:/run/tunnel/join.json:ro,Z", dir.0.join("join.json").display());
+    let mut kit_args: Vec<&str> = vec![
         "run", "-d", "--name", &kit, "--network", &net, "--cap-drop", "all",
         "--security-opt", "no-new-privileges", "--read-only",
-        "-v", &kit_mount, "-v", &mount, &runner,
-        "salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/tunnel/private.key",
-    ]);
+    ];
+    match kit_image.as_deref() {
+        // compose.yaml's shape: the image's own entrypoint, the key as a secret's path
+        Some(image) => kit_args.extend([
+            "-v", &join_mount, "-v", &key_mount, image,
+            "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel_key",
+        ]),
+        None => kit_args.extend([
+            "-v", &kit_mount, "-v", &mount, &runner,
+            "salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/tunnel/private.key",
+        ]),
+    }
+    let out = podman(&kit_args);
     assert!(out.status.success(), "kit: {}", String::from_utf8_lossy(&out.stderr));
     containers.0.push(kit.clone());
 
+    probe_through(&net, &mount, &runner, &kit, &kit_key);
+}
+
+/// Run the stand-in edge in NET (a `container:` network) on the files of
+/// MOUNT, and check that it got nginx's page through the kit whose logs are
+/// those of container KIT.
+fn probe_through(net: &str, mount: &str, runner: &str, kit: &str, kit_key: &[u8; 32]) {
     let me = std::env::current_exe().unwrap();
     let probe_mount = format!("{}:/probe:ro", me.display());
     let edge = podman(&[
-        "run", "--rm", "--network", &net, "--cap-drop", "all", "--security-opt", "no-new-privileges",
-        "-e", "SALMON_KIT_EDGE_DIR=/run/tunnel", "-v", &probe_mount, "-v", &mount, &runner,
+        "run", "--rm", "--network", net, "--cap-drop", "all", "--security-opt", "no-new-privileges",
+        "-e", "SALMON_KIT_EDGE_DIR=/run/tunnel", "-v", &probe_mount, "-v", mount, runner,
         "/probe", "--ignored", "--exact", "edge_probe", "--nocapture",
     ]);
     let edge_out = String::from_utf8_lossy(&edge.stdout).to_string() + &String::from_utf8_lossy(&edge.stderr);
-    let kit_log = podman(&["logs", &kit]);
+    let kit_log = podman(&["logs", kit]);
     let kit_log = String::from_utf8_lossy(&kit_log.stdout).to_string() + &String::from_utf8_lossy(&kit_log.stderr);
     assert!(edge.status.success(), "edge probe failed:\n{edge_out}\nkit log:\n{kit_log}");
     assert!(edge_out.contains("Welcome to nginx!"), "not nginx's page:\n{edge_out}\nkit log:\n{kit_log}");
     assert!(kit_log.contains("started: edge 127.0.0.1:51820"), "{kit_log}");
-    assert!(!kit_log.contains(&b64(&kit_key)[..12]), "the key is in the kit's log");
+    assert!(!kit_log.contains(&b64(kit_key)[..12]), "the key is in the kit's log");
+}
+
+/// The files of one kit and its stand-in edge, in DIR: `join.json`,
+/// `private.key`, `edge.key`, `kit.pub`. Returns the kit's key.
+fn write_kit_files(dir: &Path) -> [u8; 32] {
+    let kit_key = random_key();
+    let edge_key = random_key();
+    let join = serde_json::json!({
+        "version": 1,
+        "endpoint": format!("127.0.0.1:{EDGE_PORT}"),
+        "edge_public_key": b64(&public(&edge_key)),
+        "address": KIT_ADDR.to_string(),
+        "subnet": "10.77.0.0/24",
+        "keepalive_seconds": 25,
+        "ports": [80]
+    });
+    let w = |name: &str, s: String| std::fs::write(dir.join(name), s).unwrap();
+    w("join.json", join.to_string());
+    w("private.key", b64(&kit_key) + "\n");
+    w("edge.key", b64(&edge_key));
+    w("kit.pub", b64(&public(&kit_key)));
+    kit_key
+}
+
+/// `docker/Dockerfile.wrapper`'s image: one container, the kit its
+/// entrypoint and nginx its child. The stand-in edge joins its namespace.
+#[test]
+fn layer2_wrapper_image() {
+    let Ok(wrapper) = std::env::var("SALMON_KIT_TEST_WRAPPER_IMAGE") else {
+        eprintln!("SKIPPED layer2_wrapper_image: SALMON_KIT_TEST_WRAPPER_IMAGE is not set (build docker/Dockerfile.wrapper locally and name it)");
+        return;
+    };
+    let runner = std::env::var("SALMON_KIT_TEST_IMAGE").unwrap_or_else(|_| "docker.io/library/debian:bookworm-slim".into());
+    if Command::new("podman").arg("--version").stdin(Stdio::null()).output().is_err() {
+        eprintln!("SKIPPED layer2_wrapper_image: podman is not installed");
+        return;
+    }
+    for image in [wrapper.as_str(), runner.as_str()] {
+        if !image_present(image) {
+            eprintln!("SKIPPED layer2_wrapper_image: image {image} is not present locally (nothing is pulled)");
+            return;
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("salmon-tunnel-kit-l2w-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let kit_key = write_kit_files(&dir.0);
+    let mount = format!("{}:/run/tunnel:ro,Z", dir.0.display());
+    let key_mount = format!("{}:/run/secrets/tunnel_key:ro,Z", dir.0.join("private.key").display());
+
+    let app = format!("salmon-kit-l2w-{}-app", std::process::id());
+    let mut containers = Containers(vec![]);
+    // nginx's master needs its usual capabilities (it binds :80 and drops to `nginx`)
+    let out = podman(&["run", "-d", "--name", &app, "-v", &mount, "-v", &key_mount, &wrapper]);
+    assert!(out.status.success(), "wrapper: {}", String::from_utf8_lossy(&out.stderr));
+    containers.0.push(app.clone());
+
+    probe_through(&format!("container:{app}"), &mount, &runner, &app, &kit_key);
+
+    // SIGTERM goes to the kit, which passes it on to nginx and exits with its status
+    let out = podman(&["stop", "-t", "20", &app]);
+    assert!(out.status.success(), "stop: {}", String::from_utf8_lossy(&out.stderr));
+    let code = podman(&["inspect", "-f", "{{.State.ExitCode}}", &app]);
+    let code = String::from_utf8_lossy(&code.stdout).trim().to_string();
+    let log = podman(&["logs", &app]);
+    let log = String::from_utf8_lossy(&log.stdout).to_string() + &String::from_utf8_lossy(&log.stderr);
+    assert_eq!(code, "0", "the wrapper's exit status after SIGTERM:\n{log}");
 }
 
 /// The edge stand-in, run inside the shared namespace by the case above.

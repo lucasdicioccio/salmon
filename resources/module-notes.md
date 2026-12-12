@@ -513,7 +513,8 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   prints beside a name. Datagrams are still accepted only from the address in use.
 - **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a forward to a port
   other than the tunnel port; a health/readiness probe or status endpoint; rate limiting beyond
-  boringtun's handshake limiter; a Haskell-side reader of the fixture. The salmon-binary kit
+  boringtun's handshake limiter; a Haskell-side reader of the fixture; publishing the images anywhere
+  (they are built locally; no registry, tag scheme or multi-arch build is chosen). The salmon-binary kit
   (kernel WireGuard with `NET_ADMIN`, 7.2's other option) was not started.
 - **What was run.** `cargo test -p salmon-tunnel-kit` (Rust 1.99.1, Linux): `tests/inbound.rs`
   dials the kit from a stand-in edge (boringtun + smoltcp, `tests/common`) over real WireGuard on
@@ -534,10 +535,25 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   `nginx:alpine` with every capability dropped, handshook with **kernel WireGuard** (the edge container's `wg-tun`, set up
   by the edge directive) and carried an HTTPS request's proxied leg to the page, from a `join.json` and key written by
   `kit-issue`; the keepalive, the 120 s abort and the connection limit were not exercised there. **Not run:** a real
-  edge over a real network; the Docker images (the
-  `Dockerfile`s were never built: `rust:1-alpine` was not pulled) and `compose.yaml` (never
-  brought up); the musl build; any network with real loss or a NAT; throughput and CPU at idle
-  were not measured.
+  edge over a real network; `compose.yaml` (never brought up by a compose tool: none is installed here; its shape
+  was run by hand, below); any network with real loss or a NAT; throughput and CPU at idle were not measured.
+- **The images, built and run** (feature `950468e5`, 2026-12-12; rootless podman 5.7, local tags only, nothing
+  pushed). `podman build -f salmon-tunnel-kit/docker/Dockerfile -t localhost/salmon-tunnel-kit rs/` built as
+  written (`rust:1-alpine` pulled, rustc 1.100.1, `--locked`, 44 s): a 1.4 MB image, the static musl binary alone
+  on `scratch`, entrypoint `/salmon-tunnel-kit`. `Dockerfile.wrapper` built on it (`--pull=never`). `tests/podman.rs`
+  takes them when named: `SALMON_KIT_TEST_KIT_IMAGE` runs the sidecar case on the image in `compose.yaml`'s shape
+  (its own entrypoint, `--cap-drop all`, `--read-only`, `no-new-privileges`, the key bound at
+  `/run/secrets/tunnel_key`) instead of the host build in a glibc image; `SALMON_KIT_TEST_WRAPPER_IMAGE` runs a new
+  case, `layer2_wrapper_image`: the wrapper alone (nginx the kit's child, its default capabilities), the stand-in
+  edge in its namespace gets nginx's page, then `podman stop` must exit 0. Both passed with the images; unset, the
+  sidecar case runs the host build as before and the wrapper case is skipped loudly. **Found by that run:**
+  `podman stop` of the wrapper waited out its timeout and killed it (137): `nginx:alpine` sets `STOPSIGNAL SIGQUIT`,
+  the image inherited it, and the kit as PID 1 handles only SIGTERM/SIGINT/SIGHUP (a PID 1 never sees a signal it
+  has no handler for). `Dockerfile.wrapper` now sets `STOPSIGNAL SIGTERM`, which the kit passes on (nginx's fast
+  shutdown) and exits 0. A wrapper over another base image must check its `STOPSIGNAL` the same way; the kit was
+  not changed to pass SIGQUIT on. Also seen, not this change's: five `salmon-kit-l2-PID-app` containers from earlier
+  runs of the sidecar case were still up (the `Drop` that removes them does not run when the test process is
+  killed); left alone.
 - **Re-resolution, what was run** (`cargo test -p salmon-tunnel-kit`, Rust 1.99.1, Linux):
   `tests/reresolve.rs`, in process with a test resolver (no DNS server asked) and the timings cut
   to 500 ms / 100 ms: a kit on a name hands shake with a stand-in edge, serves an echo through it,
@@ -600,8 +616,10 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   another of its image…"); the Layer 2 case above still uses a local tag of the image and was not rerun with one
   reference for both. **Since feature `bae678ad`** the recipe ran end to end in `Test.TunnelLayer2Spec` (see there): the real kit,
   in a stand-in image, dialled the edge from the recipe's quadlet under user systemd, and a `kit-rotate` was picked up by
-  the keyed watch (the kit restarted, the service not) with the page back through it. **Not run:** the real kit image
-  (`docker/Dockerfile`, never built) as the sidecar; system scope; a pull of the kit's image.
+  the keyed watch (the kit restarted, the service not) with the page back through it. **Since feature `950468e5`** the
+  kit there is the real image (`localhost/salmon-tunnel-kit`, `docker/Dockerfile`'s static binary on `scratch`)
+  when it is built: the recipe's quadlet, unamended, ran it end to end (see `Test.TunnelLayer2Spec`). **Not run:**
+  system scope; a pull of the kit's image (it is only ever built locally).
 
 ## `SreBox.TunnelEdge`: the tunnel's edge directive (F5)
 
@@ -1129,7 +1147,20 @@ alone, 412 s; the whole experimental suite, 223 tests, none skipped, the ACME La
   (`LoadState=not-found`); the kit's key stays (not the recipe's).
 
 No defect found by it. Not run with it: the kit's hardening (still podman's default capabilities, see the
-`SreBox.TunnelSidecar` entry), system scope, the real kit image, a pull of it, a reboot of the spoke's host.
+`SreBox.TunnelSidecar` entry), system scope, a pull of the kit's image, a reboot of the spoke's host.
+
+**The real kit image instead of the stand-in (feature `950468e5`, 2026-12-12).** The test now takes the kit as
+`Kit`: the image `SALMON_TEST_TUNNEL_KIT_IMAGE` names (it must be local, else the case is skipped with the build
+command), else `localhost/salmon-tunnel-kit` if it is local (`podman build -f salmon-tunnel-kit/docker/Dockerfile -t
+localhost/salmon-tunnel-kit rs/`; it says `F12 kit: the image ...`), else the host-built binary in the stand-in, said
+loudly (`F12 KIT IMAGE IS A STAND-IN`). The quadlet spoke and the plain `podman run` pair both use the image's own
+entrypoint; the test never builds, pulls or removes the real image (only its own stand-in). Run here with the image
+built from `docker/Dockerfile` (rustc 1.100.1, musl, 1.4 MB): the whole experimental suite, 224 tests, passed, the
+Layer 2 case in 464 s with every step above unchanged and passing on the real image: the first pass and the second
+applying nothing, the page through the tunnel, `kit-rotate` picked up by the keyed watch (page back 0 s after the
+kit's restart), the edge's `run down`/`run up` (page back after 113 s, the kit not restarted), the revoke and the
+spoke's `run down`. The `F12 kit:` line was added after that run (only its build was checked); the run's choice of
+the image is from the absence of the stand-in's line and its build.
 
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a

@@ -29,8 +29,10 @@ network namespace).
   generator and a user manager are there, both are "SreBox.TunnelSidecar"'s
   quadlets under the user's systemd (@~\/.config\/containers\/systemd@,
   @systemctl --user@, rootless), run in-process through 'UpDown.upTree'; the
-  kit's image is a local stand-in built here from the edge image and the
-  host-built kit ('spokeUnits'). Otherwise, said loudly, a plain @podman
+  kit's image is the real one, built from
+  @rs\/salmon-tunnel-kit\/docker\/Dockerfile@, when it is there ('Kit'),
+  else a local stand-in built here from the edge image and the host-built
+  kit ('spokeUnits'), said loudly. Otherwise, said loudly, a plain @podman
   run@ pair on @--network container:@ with every capability dropped and a
   read-only root.
 * __The client__: a container on the network resolving @blog.DOMAIN@
@@ -74,11 +76,16 @@ Needs, else skipped loudly (reported as passing): @podman@ and @openssl@ on
 the PATH; the images (it never pulls; it builds only the kit's stand-in
 image, from the local edge image with @--pull=never@): the edge image
 ('edgeImage', @SALMON_TEST_TUNNEL_EDGE_IMAGE@), pebble ('pebbleImage',
-@SALMON_TEST_PEBBLE_IMAGE@) and @nginx:alpine@; and three binaries built on
+@SALMON_TEST_PEBBLE_IMAGE@) and @nginx:alpine@; two binaries built on
 the host and bind-mounted, so linked against a glibc the image has:
 @salmon-tunnel@ (@SALMON_TEST_TUNNEL_BIN@, else the PATH, where cabal puts
-it), @microdns@ (@SALMON_TEST_MICRODNS@, else the PATH) and
-@salmon-tunnel-kit@ (@SALMON_TEST_TUNNEL_KIT@, else the PATH).
+it) and @microdns@ (@SALMON_TEST_MICRODNS@, else the PATH); and the kit:
+the image @SALMON_TEST_TUNNEL_KIT_IMAGE@ names (which must be local), else
+'kitImage' if it is local (@podman build -f
+salmon-tunnel-kit\/docker\/Dockerfile -t localhost\/salmon-tunnel-kit rs\/@),
+else a host-built @salmon-tunnel-kit@ (@SALMON_TEST_TUNNEL_KIT@, else the
+PATH) in a stand-in image, said loudly. The real image is never removed by
+the test.
 -}
 module Test.TunnelLayer2Spec (tests) where
 
@@ -143,8 +150,21 @@ data Tools = Tools
     , toolPebbleImage :: String
     , toolTunnel :: FilePath
     , toolMicrodns :: FilePath
-    , toolKit :: FilePath
+    , toolKit :: Kit
     }
+
+{- | Where the spoke's kit comes from: the real image built from
+@rs\/salmon-tunnel-kit\/docker\/Dockerfile@ (static musl on @scratch@, its
+entrypoint the kit), or a host-built binary, which the quadlet spoke wraps in
+a local stand-in image ('spokeUnits') and the plain pair bind-mounts.
+-}
+data Kit
+    = KitImage String
+    | KitBinary FilePath
+
+-- | The tag @rs\/salmon-tunnel-kit\/docker\/Dockerfile@ documents, used when it is there.
+kitImage :: String
+kitImage = "localhost/salmon-tunnel-kit"
 
 data Env = Env
     { envTools :: Tools
@@ -190,7 +210,7 @@ prerequisites = do
     pebble <- maybe pebbleImage id <$> lookupEnv "SALMON_TEST_PEBBLE_IMAGE"
     tunnel <- binary "SALMON_TEST_TUNNEL_BIN" "salmon-tunnel"
     microdns <- binary "SALMON_TEST_MICRODNS" "microdns"
-    kit <- binary "SALMON_TEST_TUNNEL_KIT" "salmon-tunnel-kit"
+    kit <- kitSource
     if not hasPodman
         then pure (Left "`podman` not found on PATH")
         else
@@ -207,6 +227,27 @@ prerequisites = do
                         (_, _, _, Left why) -> Left why
                         ([], Right t, Right m, Right k) -> Right (Tools edge pebble t m k)
   where
+    -- SALMON_TEST_TUNNEL_KIT_IMAGE must name a local image; else the documented tag
+    -- if it is there; else the host-built binary in a stand-in image, said loudly
+    kitSource :: IO (Either String Kit)
+    kitSource = do
+        named <- lookupEnv "SALMON_TEST_TUNNEL_KIT_IMAGE"
+        case named of
+            Just img -> do
+                there <- imageExists img
+                pure $
+                    if there
+                        then Right (KitImage img)
+                        else Left ("SALMON_TEST_TUNNEL_KIT_IMAGE=" <> img <> " is not a local image (podman build -f salmon-tunnel-kit/docker/Dockerfile -t " <> img <> " rs/)")
+            Nothing -> do
+                there <- imageExists kitImage
+                if there
+                    then do
+                        hPutStrLn stderr ("F12 kit: the image " <> kitImage)
+                        pure (Right (KitImage kitImage))
+                    else do
+                        hPutStrLn stderr ("F12 KIT IMAGE IS A STAND-IN: no " <> kitImage <> " (podman build -f salmon-tunnel-kit/docker/Dockerfile -t " <> kitImage <> " rs/); the host-built kit runs in a local image instead")
+                        fmap KitBinary <$> binary "SALMON_TEST_TUNNEL_KIT" "salmon-tunnel-kit"
     binary :: String -> String -> IO (Either String FilePath)
     binary var name = do
         fromEnv <- lookupEnv var
@@ -237,8 +278,8 @@ acquire = do
                 svc = name "svc"
                 -- the name 'TunnelSidecar.sidecar' gives the kit
                 kit = svc <> "-tunnel"
-                kitImage = "localhost/" <> name "kit" <> ":1"
-            (spoke, cleanSpoke) <- spokeUnits tools work kitImage `onException` cleanTmp
+                standIn = "localhost/" <> name "kit" <> ":1"
+            (spoke, cleanSpoke) <- spokeUnits tools work standIn `onException` cleanTmp
             let stop = do
                     cleanSpoke [svc, kit]
                     forM_ [kit, svc, shim, pebble, edge] $ \c -> do
@@ -246,7 +287,10 @@ acquire = do
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", net] "")
-                    when (isJust spoke) $ void (readProcessWithExitCode "podman" ["rmi", "-f", kitImage] "")
+                    -- only the stand-in this test built; a real kit image is not the test's
+                    case (spoke, tools.toolKit) of
+                        (Just _, KitBinary _) -> void (readProcessWithExitCode "podman" ["rmi", "-f", standIn] "")
+                        _ -> pure ()
                     cleanTmp
             started <- try (setUp tools work net edge pebble shim)
             case started of
@@ -259,18 +303,18 @@ acquire = do
 
 {- | The spoke as quadlets under the user's systemd, if this machine has
 podman's user generator and a user manager: the user's quadlet directory
-(created if missing, and removed again if empty) and the kit's image, a local
-stand-in for @rs\/salmon-tunnel-kit\/docker\/Dockerfile@'s (whose musl build
-is not run here): the edge image, which has the glibc the host-built kit
-links against, with the kit as its entrypoint, built with @--pull=never@.
-Without them, the plain @podman run@ pair, said loudly.
+(created if missing, and removed again if empty) and the kit's image. That is
+the real one ('KitImage', from @rs\/salmon-tunnel-kit\/docker\/Dockerfile@)
+when there is one; else STANDIN, built here with @--pull=never@: the edge
+image, which has the glibc the host-built kit links against, with the kit as
+its entrypoint. Without them, the plain @podman run@ pair, said loudly.
 
 The cleanup takes the two containers' names: it stops their units, removes
 their quadlet files, reloads and resets them, whatever the test did; it
 removes the quadlet directory's watch key only if this test made it.
 -}
 spokeUnits :: Tools -> FilePath -> String -> IO (Maybe SpokeUnits, [String] -> IO ())
-spokeUnits tools work kitImage = do
+spokeUnits tools work standIn = do
     generator <- doesFileExist "/usr/lib/systemd/user-generators/podman-user-generator"
     (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
     let manager = managerCode == ExitSuccess || takeWhile (/= '\n') managerOut `elem` ["degraded", "starting"]
@@ -288,20 +332,24 @@ spokeUnits tools work kitImage = do
                     createDirectoryIfMissing True dir
                     let key = Quadlet.watchKeyPath (Quadlet.container (Podman.ContainerName "any") "any"){Quadlet.containerUnitDir = dir}
                     keyed <- doesFileExist key
-                    let ctx = work </> "kit-image"
-                    createDirectoryIfMissing True ctx
-                    copyFile tools.toolKit (ctx </> "salmon-tunnel-kit")
-                    setFileMode (ctx </> "salmon-tunnel-kit") 0o755
-                    writeFile (ctx </> "Containerfile") $
-                        unlines
-                            [ "FROM " <> tools.toolEdgeImage
-                            , "COPY salmon-tunnel-kit /salmon-tunnel-kit"
-                            , "STOPSIGNAL SIGTERM"
-                            , "ENTRYPOINT [\"/salmon-tunnel-kit\"]"
-                            ]
-                    podman ["build", "--pull=never", "-q", "-t", kitImage, "-f", ctx </> "Containerfile", ctx]
-                        `onException` mapM_ removeIfEmpty created
-                    let units = SpokeUnits dir kitImage
+                    image <- case tools.toolKit of
+                        KitImage img -> pure img
+                        KitBinary bin -> do
+                            let ctx = work </> "kit-image"
+                            createDirectoryIfMissing True ctx
+                            copyFile bin (ctx </> "salmon-tunnel-kit")
+                            setFileMode (ctx </> "salmon-tunnel-kit") 0o755
+                            writeFile (ctx </> "Containerfile") $
+                                unlines
+                                    [ "FROM " <> tools.toolEdgeImage
+                                    , "COPY salmon-tunnel-kit /salmon-tunnel-kit"
+                                    , "STOPSIGNAL SIGTERM"
+                                    , "ENTRYPOINT [\"/salmon-tunnel-kit\"]"
+                                    ]
+                            podman ["build", "--pull=never", "-q", "-t", standIn, "-f", ctx </> "Containerfile", ctx]
+                                `onException` mapM_ removeIfEmpty created
+                            pure standIn
+                    let units = SpokeUnits dir image
                         clean names = do
                             forM_ names $ \n -> do
                                 void (readProcessWithExitCode "systemctl" ["--user", "stop", n <> ".service"] "")
@@ -768,20 +816,24 @@ with, so a rotated key needs a new container).
 -}
 startKit :: Env -> FilePath -> IO ()
 startKit env kitDir =
-    podman
+    podman $
         [ "run", "-d", "--name", env.envKit, "--network", "container:" <> env.envSvc
         , "--cap-drop", "all", "--read-only"
-        , "-v", env.envTools.toolKit <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z"
         , "-v", kitDir </> "join.json" <> ":/run/tunnel/join.json:ro,Z"
         , "-v", kitDir </> "private.key" <> ":/run/secrets/tunnel.key:ro,Z"
-        , env.envTools.toolEdgeImage
-        , "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
         ]
+            <> image
+            <> ["--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"]
+  where
+    image = case env.envTools.toolKit of
+        KitImage img -> [img]
+        KitBinary bin -> ["-v", bin <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z", env.envTools.toolEdgeImage, "/usr/local/bin/salmon-tunnel-kit"]
 
 {- | The spoke as "SreBox.TunnelSidecar" declares it, in user scope: the
 service an unchanged @nginx:alpine@ on the test network serving PAGE (not
 started at boot), the kit 'TunnelSidecar.sidecar' of it on KITDIR's
-@join.json@ and @private.key@, its image the local stand-in ('spokeUnits').
+@join.json@ and @private.key@, its image the real kit image or the local
+stand-in ('spokeUnits').
 The kit's quadlet is the recipe's own, unamended. Returns the two quadlets
 and the graph.
 -}
