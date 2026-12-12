@@ -69,6 +69,7 @@ tests =
             "down tolerates an effect that was never created"
             [ testCase "a file already gone is not a teardown failure" downOfAbsentFileSucceeds
             , testCase "a directory already gone is not a teardown failure" downOfAbsentDirSucceeds
+            , testCase "a copy already gone is not a teardown failure, and a present one is removed" downOfFileCopy
             , testCase "a file's down still takes the enclosing directory with it" downRemovesBoth
             , testCase "but a directory holding something undeclared still fails" downOfNonEmptyDirFails
             ]
@@ -230,6 +231,20 @@ downOfAbsentDirSucceeds :: IO ()
 downOfAbsentDirSucceeds = withTempDir $ \d -> do
     let path = d </> "never-created"
     assertBool "tearing down a directory that was never created succeeds" =<< runDown (FS.dir (FS.Directory path))
+
+-- | 'FS.fileCopy' (feature fbe643eb): a second run down of the tunnel edge failed on it.
+downOfFileCopy :: IO ()
+downOfFileCopy = withTempDir $ \d -> do
+    let src = d </> "source"
+        tgt = d </> "copies" </> "target"
+    C8.writeFile src "body\n"
+    assertBool "tearing down a copy that was never made succeeds" =<< runDown (FS.fileCopy src tgt)
+    assertBool "the copy went up" =<< runUp (FS.fileCopy src tgt)
+    assertBool "the copy is there" =<< doesFileExist tgt
+    assertBool "teardown succeeded" =<< runDown (FS.fileCopy src tgt)
+    assertEqual "the copy is gone" False =<< doesFileExist tgt
+    assertBool "the source is left" =<< doesFileExist src
+    assertBool "a second teardown succeeds" =<< runDown (FS.fileCopy src tgt)
 
 -- | Tolerating absence must not turn `down` into a no-op.
 downRemovesBoth :: IO ()

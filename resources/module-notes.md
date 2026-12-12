@@ -708,6 +708,41 @@ after it in `Test.TunnelLayer2Spec` (steps 13 and 14); it found the four defects
 Also left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10, first slice below); the GCP address through `Deferred` (F7).
 
+**What `run down` deletes last (feature `fbe643eb`, escalation `3ca836a5` option B, 2026-12-12).**
+`tunnelTeardown` (an `fmap` over the whole edge, every role) gives the WireGuard interface (`wg-iface`) and the
+`tunnel_NAME` nft table (`nft-table`) a `down`, guarded by identity: the marker `edgeMarker` = `salmon:tunnel:NAME`
+(the GCP rules' description), set **only by the `up` that creates the thing**: the interface's `up` asks
+`WG.linkExists` first and, when it was absent, runs `ip link set dev IFACE alias MARK` after the plain `up`; the
+table's `up` runs `nft -j list table inet TABLE` and, when absent, `nft add table inet TABLE { comment "MARK" ; }`
+(else the plain `nft add table`; `add table` with a comment on an existing table changes nothing anyway, checked
+with nftables 1.1.6 on kernel 7.0). The `down` reads `ip -j link show dev IFACE` / `nft -j list table inet TABLE`
+(`ifaceOwnership`/`tableOwnership`, pure): absent is nothing to do; the alias/comment exactly the marker deletes
+(`ip link del dev IFACE`, `nft delete table inet TABLE`, the table's chains and rules with it); anything else is
+left and reported (`TeardownLeft`, names and the marker only); a read that fails otherwise throws. Both nodes are
+at the bottom of the edge (server, peers, prune, nginx stand on the interface; the chain, the web-port drop,
+microdns, ACME and nginx on the table), so the driver takes their dependants down first. For a second `run down`:
+the peers' `down` (`wg set IFACE peer K remove`) does nothing once the interface is gone, and microdns's and
+nginx's service nodes' `down` is `standDown` (stop only when `is-active` says it runs): the plain `systemctl
+stop` failed with `Unit ... not loaded` (exit 5). Also for it, in `salmon-ops`: `Filesystem.fileCopy`'s `down`
+is now `removeFileIfPresent` (it failed on an absent copy; `filecontents` and `dir` already tolerated that), a
+change to every caller's `down` from failing to succeeding on an absent target only.
+
+What renders differently (a one-time representative change, nothing restarts: these nodes are not units and the
+serve directive's bytes are unchanged): the interface's notes gain `ifaceTeardownNote` (which says taking the
+edge down cuts every live spoke), the table's `tableTeardownNote`, the root's `edgeTeardownNote` and its help a
+`; run down cuts every live spoke` suffix. No other node's help, notes or ref changes; the peers, units and
+file copies change only `down`. An edge whose interface or table was made before this (no marker) keeps them on
+`run down` and reports so; the serve loop re-creating them after a reboot marks them.
+
+**Run:** Layer 0, `Test.TunnelEdgeSpec` "run down deletes the interface and the nft table" (6 cases: the argv,
+ownership on `ip -j`/`nft -j` fixtures, the notes in every role and only those three nodes naming the marker, the
+order on the way down, the peer refs covering every peer node) and `Test.FilesystemSpec` (a `fileCopy` down
+absent, present, twice). By hand in a throwaway edge-image container (`--network none`, its own namespace): a
+`run down` of the installing directive on a fresh edge (what a second one finds) exits 0; a marked `wg-tun` and
+`tunnel_tun` are deleted; unmarked ones are left with both `TeardownLeft` lines. Layer 2, `Test.TunnelLayer2Spec`
+step 13 extended (see there). **Not run:** an upgrade of an edge deployed before the marker; `standDown` on a
+unit that is `failed`.
+
 **AppArmor's `wg` profile (card 3494b183, 2026-12-12).** The owner's answer (escalation `13cdf1f5`): the
 edge declares an AppArmor override rather than moving its key. `wgAppArmorOverride` is
 `LocalOverride "wg" [Allow KEY "r"] AbsentSkips` (KEY: `path_wg_private_key`), or nothing when the key is
@@ -1130,12 +1165,26 @@ into a temporary directory, the kit from `cargo build --release`:
     answering, no page; `wireguard/private.key` and `acme/account/account.jwk` byte for byte what they were (`cmp`
     against copies inside the container; nothing leaves it). Left in the state directory: those two, microdns's
     `hmac.secret`, the renamed-aside `key.STAMP`/`csr.STAMP` under `microdns/` and `acme/`, `acme/cert.STAMP`. Left
-    outside it: `wg-tun` (no peer) and the nft chain `microdns-web` (neither has a `down`, below).
+    outside it: `wg-tun` (no peer) and the nft chain `microdns-web` (neither has a `down`, below). **Since feature
+    `fbe643eb`** both go (`TunnelEdge.tunnelTeardown`, below), and the step asserts it.
 14. `run up` of the same directive again: the edge's public key is the one before `run down`, the account file is
     unchanged, a new wildcard was ordered from pebble, the serve unit is active, and the kit, **not restarted**, carried
     the page again 194 s after the pass (its own handshake retry; a restart would have been immediate).
 
 Passing alone (547 s), and in the whole experimental suite (211 tests, the ACME Layer 2 cases running, none skipped); the kit came back 194 s after step 14 both times.
+
+**The interface and table teardown (feature `fbe643eb`, 2026-12-12)**, the author's workstation (podman 5.7, kernel
+7.0), microdns `97d6c41` and the kit from `cargo build --release`, the case alone, passing (410 s; a first attempt
+failed at step 1's ACME order with an HTTP exception from the client and passed unchanged on the rerun, not
+investigated). Step 13 now asserts, before the `run down`, that `wg-tun`'s `ifalias` and `tunnel_tun`'s comment are
+`salmon:tunnel:tun` (the interface was re-created by the loop in steps 8 and 9, so the tending path marks it too),
+and after it that both are gone (it ran with no `Failed`, no `Blocked`). Then a second `run down` of the same
+directive: exit 0, nothing failed. Then `ip link add wg-tun type wireguard` and `nft add table inet tunnel_tun` by
+hand and a third `run down`: exit 0, both left, and its output holds the two `TeardownLeft` lines; the test deletes
+them by name. Step 14 (the `run up` after) asserts both are marked again; the untouched kit carried the page again
+110 s after it.
+Then the whole experimental suite, 243 tests, passing (the tunnel and ACME Layer 2 cases running); `salmon-ops-recipes`'s
+suite without `/containers and VMs/`, 3076, failed only the known `SystemdJobSpec` generator case.
 
 **Found by that run and fixed** (all in `SreBox.TunnelEdge`, Layer 0 cases added in `Test.TunnelEdgeSpec` "run down
 keeps"):
@@ -1165,6 +1214,9 @@ keeps"):
   `tunnel_tun` with its `microdns-web` drop: `WG.iface`, `WG.server` and `Nft.rule` have no `down`, as
   `specs/wireguard-mesh.md` section 2 says. Spec 5.2 asks only for the peers, which go. Whether the edge should delete
   its interface and table on `run down` (an edge-local `down`, like `serverChecked`) is the owner's call.
+  **Decided (escalation `3ca836a5`, option B) and done in feature `fbe643eb`**: see "`SreBox.TunnelEdge`", "What
+  `run down` deletes last". The mesh's own table `mesh_wg-tun` (its input chain on the interface) still has no
+  `down` and stays; it matches nothing once the interface is gone. Not decided.
 - The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`"). **Fixed** by
   feature `c4633739` (`Systemd.disablingOnDown`), Layer 0 for the edge, Layer 2 against a user manager; this test was not rerun.
 

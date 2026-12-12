@@ -59,9 +59,11 @@ quadlet spoke that restart is the recipe's: the rotated key is a watched file,
 so the next pass restarts the kit and not the service.
 
 Then the edge's __@run down@__ (spec 5.2): the peers, the serve unit and
-the route table go and the page stops (the interface stays, without peers:
-'WG.iface' has no @down@); the WireGuard key and the ACME
-account stay byte for byte. A @run up@ after it gives the edge its old
+the route table go and the page stops, and last the interface @wg-tun@ and
+the nft table @tunnel_tun@, both carrying salmon's marker (feature
+@fbe643eb@); the WireGuard key and the ACME account stay byte for byte. A
+second @run down@ succeeds, and a third, over a hand-made @wg-tun@ and
+@tunnel_tun@ without the marker, leaves both and reports them. A @run up@ after it gives the edge its old
 public key back, and the kit, untouched, reaches it again.
 
 Then __revoke__: the edge directive of the file without the peer, a plain
@@ -679,29 +681,30 @@ endToEnd env = do
     rotatedKitLog <- podmanOut ["logs", env.envKit]
     assertBool "the restarted kit logs no key" (not (ByteString.isInfixOf (ByteString.take 44 newPrivate) (Text.encodeUtf8 (Text.pack rotatedKitLog))))
 
-    -- 13. the edge's run down (spec 5.2): routes, proxy, zone, peers, interface and the serve unit go;
-    -- the WireGuard key and the ACME account stay (and the interface, without peers: no down)
+    -- 13. the edge's run down (spec 5.2): routes, proxy, zone, peers, the serve unit, and last the
+    -- interface and the nft table (feature fbe643eb: each only with salmon's marker) go;
+    -- the WireGuard key and the ACME account stay
     step "edge run down"
     let wgKey = stateDir </> "wireguard/private.key"
         accountKey = stateDir </> "acme/account/account.jwk"
         blogRotated = edgeSpecOf blogTunnel [("blog", newPub)]
+    -- the markers the run up set when it created them (the loop re-created the interface after
+    -- step 8 and both after the reboot): the interface's alias, the table's comment
+    assertMarked env "before run down"
     -- copies inside the edge, compared with cmp after the run: no key byte or digest leaves the container
     podman ["exec", env.envEdge, "sh", "-c", "mkdir -p -m 0700 /root/f12-kept && cp " <> wgKey <> " /root/f12-kept/wg && cp " <> accountKey <> " /root/f12-kept/account"]
     runEdgeVerb "down" env "edge-down" blogRotated
-    -- the interface itself has no down (WG.iface; specs/wireguard-mesh.md section 2: only peers
-    -- do), so it may stay, without peers; recorded, not required either way
     linkLeft <- succeeds ["exec", env.envEdge, "ip", "link", "show", "wg-tun"]
-    when linkLeft $ do
-        peersDown <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
-        assertEqual "no peer is left on the interface run down leaves" [] (lines peersDown)
-    nftLeft <- podmanOut' ["exec", env.envEdge, "nft", "list", "chain", "inet", "tunnel_tun", "microdns-web"]
+    tableLeft <- succeeds ["exec", env.envEdge, "nft", "list", "table", "inet", "tunnel_tun"]
     microdnsActive <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", "salmon-microdns.service"]
     nginxActive <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", "nginx.service"]
     hPutStrLn stderr $
-        "F12 after run down: wg-tun " <> (if linkLeft then "still present, no peer" else "gone")
+        "F12 after run down: wg-tun " <> (if linkLeft then "still present" else "gone")
+            <> "; tunnel_tun " <> (if tableLeft then "still present" else "gone")
             <> "; microdns " <> takeWhile (/= '\n') microdnsActive
             <> "; nginx " <> takeWhile (/= '\n') nginxActive
-            <> "; microdns-web chain: " <> (if "drop" `isInfixOf` nftLeft then "still listed" else "gone")
+    assertBool "run down deleted wg-tun (it carried the marker)" (not linkLeft)
+    assertBool "run down deleted the nft table tunnel_tun (it carried the marker)" (not tableLeft)
     serveAfterDown <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
     assertBool ("the serve unit is stopped: " <> serveAfterDown) (takeWhile (/= '\n') serveAfterDown /= "active")
     unitFileGone <- not <$> succeeds ["exec", env.envEdge, "test", "-e", "/etc/systemd/system/" <> serveUnit]
@@ -721,6 +724,27 @@ endToEnd env = do
     downClient <- client env "blog"
     hPutStrLn stderr ("F12 client, after run down: " <> downClient)
     assertBool ("the page is not served after run down: " <> downClient) (not (token `isInfixOf` downClient))
+    -- a second run down, with both already gone: nothing to delete, exit 0
+    step "edge run down again"
+    runEdgeVerb "down" env "edge-down-again" blogRotated
+    -- an interface and a table of the same names that salmon did not make (no marker): run down
+    -- leaves both and says so in its report
+    step "edge run down, a hand-made wg-tun and tunnel_tun"
+    podman ["exec", env.envEdge, "ip", "link", "add", "wg-tun", "type", "wireguard"]
+    podman ["exec", env.envEdge, "nft", "add", "table", "inet", "tunnel_tun"]
+    runEdgeVerb "down" env "edge-down-foreign" blogRotated
+    foreignLink <- succeeds ["exec", env.envEdge, "ip", "link", "show", "wg-tun"]
+    foreignTable <- succeeds ["exec", env.envEdge, "nft", "list", "table", "inet", "tunnel_tun"]
+    assertBool "run down left the hand-made wg-tun" foreignLink
+    assertBool "run down left the hand-made tunnel_tun" foreignTable
+    foreignLog <- readFile (env.envWork </> "edge-down-foreign.log")
+    let leftLines = [l | l <- lines foreignLog, "TeardownLeft" `isInfixOf` l]
+    hPutStrLn stderr ("F12 run down over hand-made ones reported:\n" <> unlines leftLines)
+    assertBool ("the report says the interface was left: " <> unlines leftLines) (any ("wg-tun" `isInfixOf`) leftLines)
+    assertBool ("the report says the table was left: " <> unlines leftLines) (any ("tunnel_tun" `isInfixOf`) leftLines)
+    -- the test's own, by exact name
+    podman ["exec", env.envEdge, "ip", "link", "del", "wg-tun"]
+    podman ["exec", env.envEdge, "nft", "delete", "table", "inet", "tunnel_tun"]
 
     -- 14. run up again: the kept key, so the edge's public key is the one join.json holds and the
     -- kit, left running untouched, reaches it again
@@ -728,6 +752,7 @@ endToEnd env = do
     runEdge env "edge-4" blogRotated
     edgePubAgain <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "public-key"]
     assertEqual "the edge's public key survived run down" edgePub edgePubAgain
+    assertMarked env "after the run up after run down"
     accountStill <- succeeds ["exec", env.envEdge, "cmp", "-s", accountKey, "/root/f12-kept/account"]
     assertBool "the ACME account key is the same after the next run up" accountStill
     backIn <- timed $ waitForSecs 300 "the page through the untouched kit after run down and up" ((token `isInfixOf`) <$> client env "blog")
@@ -811,6 +836,14 @@ restartOf l = case breakOn "[\"restart\",\"" l of
         | pat `isPrefixOfS` str = Just (drop (length pat) str)
         | otherwise = breakOn pat (drop 1 str)
     isPrefixOfS a b = take (length a) b == a
+
+-- | The interface's alias and the nft table's comment are salmon's marker ('Edge.edgeMarker').
+assertMarked :: Env -> String -> IO ()
+assertMarked env when_ = do
+    link <- podmanOut ["exec", env.envEdge, "ip", "-j", "link", "show", "dev", "wg-tun"]
+    table <- podmanOut ["exec", env.envEdge, "nft", "-j", "list", "table", "inet", "tunnel_tun"]
+    assertBool ("wg-tun carries the marker " <> when_ <> ": " <> link) ("\"ifalias\":\"salmon:tunnel:tun\"" `isInfixOf` link)
+    assertBool ("tunnel_tun carries the marker " <> when_ <> ": " <> take 300 table) ("\"comment\": \"salmon:tunnel:tun\"" `isInfixOf` table)
 
 -- | @salmon-tunnel run up@ of an edge directive on the edge; the output is kept under the work directory.
 runEdge :: Env -> String -> EdgeSpec -> IO ()
