@@ -574,7 +574,7 @@ has no `down` (kept), but its directory node's `down` refuses a non-empty direct
 account, certificate key and certificate are under `retainedDir`s, so `down` renames them aside, against spec 5.2
 ("keeps ... the ACME account"); the microdns copies are removed. The `keptNode` pattern belongs here or in F6. Also
 left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
-reboot (F10); the GCP address through `Deferred` (F7).
+reboot (F10, first slice below); the GCP address through `Deferred` (F7).
 
 **Restart guards (F12).** `restartWhenStale` follows each unit (`tunnel-edge-restart-if-stale`, keyed on the unit):
 it restarts the unit when its unit file or a file it reads (nginx: `Nginx.Edge.watchedFiles`; microdns: the zone)
@@ -589,6 +589,49 @@ file node does not stand on the service's `Track'`), so a changed table or zone 
 next, unchanged pass restarts both services once more. A first version used `Systemd.restartServiceWatching`, whose
 whole-second comparison restarted a unit a second time right after its service node had, and four passes in ~8 s ran
 `salmon-microdns.service` into systemd's start limit (`restart` exited 1): hence microseconds.
+
+**Under `run serve` (F10).** `EdgeSpec.edge_serve :: Maybe ServeRole` (absent decodes as `Nothing`; JSON
+`"install"`/`"tending"`). `Nothing` and `ServeTending` build the edge exactly as before (Layer 0 compares the folded
+graphs). `ServeInstall`, what `TunnelTurnup.edgeSpecOf` now always sends, adds above the edge's root:
+`STATE_DIR/serve/salmon-tunnel` (`tunnel-edge-serve-binary`, a copy of `/proc/self/exe`, checked by comparing bytes,
+written to `.new` then renamed, no `down`), `STATE_DIR/serve/edge.json` (`serveDirectiveJson`: `{"edge": SPEC}` with
+`ServeTending`, the key `TunnelTurnup.Directive` decodes; no secret in it), the system unit `salmon-tunnel-NAME.service`
+(`serveUnitConfig`: `BIN run serve --up-directive edge.json --listen STATE_DIR/serve/serve.sock`, root,
+`Restart=on-failure`, `WantedBy=multi-user.target`; `--listen` is what keeps the loop alive with systemd's `/dev/null`
+stdin), then `restartWhenStale` on the unit file, the directive and the binary, then `tunnel-edge-served`. Every node of
+the edge is wrapped by `standingDown` (an `fmap` over the graph; help, notes and refs unchanged): its `up`/`down` first
+stop the serve unit when it is active, `up` only when the node's own check, asked again, says `Failure`/`Unknown`
+(`needsApplying`). So an unchanged directive leaves the loop running, and a changing one never has two processes acting
+on the edge (the loop, left running on its old directive, would put a revoked peer back or prune a new one until
+restarted). A `run up` that fails before the end leaves the unit stopped until a later successful `run up` or a reboot
+(said in the root's notes). `problems` refuses a state directory whose socket path passes 100 bytes, installing only.
+The turnup file has no key to turn it off.
+
+**`wg-server` gets a check, on the edge only (`serverChecked`).** `WG.server` has no check (`Immaterial`), so under
+`run serve` it parks after its first pass. The first Layer 2 run of F10 showed the consequence: after `ip link del
+wg-tun` the loop re-created the interface (its check) and re-added the peer (its check), but the interface had no
+private key and a random listen port, and the kit never handshook again. `serverChecked` replaces that one node's check
+(ref `wg-server IFACE`) with `wg show IFACE listen-port`/`public-key` against the declared port and `wg pubkey` of the
+key file (read at check time, given on a pipe; `serverVerdict` is the pure part; public keys only in its reasons). It
+also changes the edge's `run up`: a satisfied `wg set` is no longer re-run each pass. **Not fixed in `WG.server`
+itself** (adding a check changes every caller's `run up`, a decision): every other `WG.server` caller under `run serve`
+(`WireGuardMesh.hostOp` on a host spoke) has the same gap.
+
+**Run (F10, 2026-12-12, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelEdgeSpec` (10 new
+cases: no role and tending fold the same; installing keeps every edge node's description and orders edge root, binary
+and directive before the unit and the guard; the unit's lines; the directive file decodes back to the tending spec; the
+field's JSON; `needsApplying`; `standingDown` and `serverChecked` change no help/notes/edges; the socket refusal;
+`serverVerdict`) and `Test.TunnelTurnupSpec` (1: the turnup sends `install`, and its unit's file decodes as `DirEdge`
+of the tending spec). Layer 2, `Test.TunnelLayer2Spec` extended (see there); the whole experimental suite, 170 tests, passing with the ACME and tunnel Layer 2 cases running. Built through a local project file
+(`packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`, `constraints: kitchen-sink
+==0.2.0.0`, `allow-newer: acme-not-a-joke:filepath`). `salmon-ops` and `salmon-ops-recipes` are unchanged and their
+suites were not rerun. **Not run:** the turnup's ssh path installing the unit (the test runs the edge directive with
+`podman exec`); a real machine's reboot (a systemd container's `podman restart` stands in: same writable layer, new
+network namespace, so no interface and no nft rules); a renewal that came due by time (the test replaces the
+certificate with a one-day one on the same key); Let's Encrypt; `run down` of the installing directive (the unit,
+binary and directive have no teardown; the open escalation on F5's kept nodes); an operator on the socket. The edge's
+other `Immaterial` nodes were not audited for `wg-server`'s parking gap beyond what the test exercises. The loop's
+journal is chatty: directory nodes re-apply on the delay ladder (`supReapply`) and each logs `Eval`/`Done`.
 
 ## `SreBox.TunnelTurnup` and `salmon-tunnel`: the tunnel's turnup (F6)
 
@@ -734,12 +777,31 @@ empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also 
 - Loading the `wireguard` module: the first `ip link add ... type wireguard` in a rootless container loaded it on the
   host (it was not loaded before this work).
 
+**F10 steps (2026-12-12), between the second pass and the revoke**, passing alone and with the whole suite. The edge
+now has a fixed address on the test network (`--ip`, `.200` of the network's /24): a restarted container got a new
+address otherwise (seen: `.2`, then `.105`), and the zone and `join.json` carry it.
+
+7. The serve unit is active and enabled after the passes (each pass that changed something restarted it: `edge-0` and
+   `edge-1` list `salmon-tunnel-tun.service` among their restarts).
+8. `ip link del wg-tun`: the loop re-created it with its key, port and peer in 6 s, and the page came back through it.
+   Before `serverChecked` the interface came back keyless on a random port and the page never did.
+9. `podman restart` of the edge (systemd halts and boots again, the container's layer kept): the unit started the
+   loop, which had `wg-tun` and its peer back before the test looked (0 s after `is-system-running`); the nft drop of
+   microdns's web port was listed again; the page came back once the kit handshook again.
+10. Renewal: `wildcard.pem` replaced by a one-day certificate on the same key; the loop's ACME check (expiring within
+    a day) ordered a new one from pebble in 7 s, and nginx served the new serial 4 s later (`openssl s_client` from a
+    client container), with the page over it.
+11. The revoke as before, plus: 20 s later the interface still has no peer (the loop was restarted on the new
+    directive) and the unit is active.
+
+With the loop running, the unchanged pass (`edge-2`) restarted nothing: before F10 it restarted microdns and nginx
+because of the watch line's lag; here the loop had already made that restart between the passes.
+
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); `kit-rotate`; a host spoke (`WireGuardMesh` on kernel WireGuard from a
 pull-mode document); the kit as `SreBox.TunnelSidecar`'s quadlet under user systemd (here plain `podman run`); the
-kit's Docker images; a certificate renewal and the restart it should cause; port 80's redirect; a websocket; the
-edge's `run down` (the open escalation on F5's kept nodes); a reboot (F10); microdns over TCP, SOA/NS; CAA; Let's
-Encrypt; any real network, NAT or loss.
+kit's Docker images; port 80's redirect; a websocket; the edge's `run down` (the open escalation on F5's kept nodes);
+a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real network, NAT or loss.
 
 How to run it:
 

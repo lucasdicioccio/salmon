@@ -578,6 +578,8 @@ edgeSpecOf t kitKeys =
         , edge_microdns_web_port = e.edgeMicrodnsWebPort
         , edge_acme_directory = t.tunnelAcme.acmeDirectory
         , edge_spokes = spoke <$> t.tunnelPeers
+        , -- F10: the edge keeps itself running under @run serve@ (reboots, renewal)
+          edge_serve = Just Edge.ServeInstall
         }
   where
     e = t.tunnelEdge

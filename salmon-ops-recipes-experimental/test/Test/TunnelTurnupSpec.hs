@@ -234,6 +234,10 @@ renderingTests =
         assertEqual "" "https://acme-staging-v02.api.letsencrypt.org/directory" s.edge_acme_directory
         assertEqual "" "203.0.113.7" s.edge_public_address
         assertEqual "" "wg-tun" s.edge_wg_iface
+    , testCase "the edge directive installs the serve unit (F10), whose directive this binary reads back as the tending edge" $ do
+        let s = edgeSpecOf example [("blog", blogKey)]
+        assertEqual "" (Just Edge.ServeInstall) s.edge_serve
+        assertEqual "" (Right (DirEdge s{Edge.edge_serve = Just Edge.ServeTending})) (Aeson.eitherDecode (Edge.serveDirectiveJson s))
     , testCase "join.json is rs/fixtures/join.json byte for byte" $ do
         fixture <- ByteString.readFile (".." </> "rs" </> "fixtures" </> "join.json")
         let rendered = Text.encodeUtf8 (renderJoin (joinDocOf example (peerNamed "blog" example) edgeKey))

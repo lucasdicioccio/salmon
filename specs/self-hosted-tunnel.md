@@ -117,6 +117,12 @@ Everything below runs **on the edge**, as one directive.
   under `run serve` from a systemd unit (the tending loop re-creates the interface from `check`,
   and also renews the certificate, section 4.4), or a new `systemd-networkd` netdev node. The
   first reuses what exists and gives renewal for free; the recommendation is that.
+  **F10 (2026-12-12) built the recommended option**: the turnup's edge directive carries
+  `edge_serve: "install"`, which adds a copy of the binary, the directive itself (as
+  `"tending"`) and an enabled unit `salmon-tunnel-NAME.service` running `run serve
+  --up-directive ... --listen ...` on it. A `run up` of the installing directive stops that
+  unit before the first node it applies and starts it at the end, so the loop and the `run up`
+  never act at once. What ran is in the module notes ("`SreBox.TunnelEdge`", F10).
 
 ### 4.3 DNS on microdns
 
@@ -538,6 +544,8 @@ salmon-binary kit (kernel WireGuard) was not started. What ran and what did not 
 
 5. **Edge reboot.** Run the edge directive under `run serve` from a systemd unit (recommended:
    also gives certificate renewal), or a `systemd-networkd` netdev node and a renewal timer?
+   F10 built the recommended option (4.2); the networkd alternative is not built. Still the
+   owner's to confirm.
 6. **How join keys are issued and revoked.** This design: issued by the operator on the control
    machine, revoked by removal from the file, no server on the edge. The alternative is a
    registration endpoint on the edge accepting a single-use join token (NetBird's setup-key
@@ -586,7 +594,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision` | M | F6 |
 | F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
-| F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node) | S–M | F5, Q5 |
+| F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
 | F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; the turnup's ssh path, `kit-rotate`, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
