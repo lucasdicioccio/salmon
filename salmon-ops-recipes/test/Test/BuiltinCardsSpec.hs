@@ -129,7 +129,7 @@ gcpCases =
   where
     addr = Compute.Address "demo-ip" project (Core.Region "europe-west1") Compute.ExternalAddress
     addrIn = Compute.Address "demo-ip-in" project (Core.Region "europe-west1") (Compute.InternalAddress "demo-subnet" (Just "10.0.0.5"))
-    fw = Compute.FirewallRule "demo-ssh" project "default" "tcp:22" ["203.0.113.0/24"] ["demo-ssh"]
+    fw = Compute.FirewallRule "demo-ssh" project "default" "tcp:22" ["203.0.113.0/24"] ["demo-ssh"] Nothing
     net = Compute.Subnet "demo-subnet" project (Core.Region "europe-west1") "default" "10.0.0.0/24" Compute.PrivateSubnet
     zone = Dns.ManagedZone "demo-zone" project "example.org" "a demo zone"
     rs = Dns.RecordSet zone "www.example.org" Dns.A 300 ["203.0.113.7"]
@@ -159,6 +159,7 @@ demoInstance =
         , Compute.instanceScopeChange = Compute.RefuseScopeChange
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
+        , Compute.instanceOwner = Nothing
         }
 
 pgCases :: [Case]

@@ -79,6 +79,7 @@ tests =
         , testGroup "Compute.instanceMachineType" instanceMachineTypeTests
         , testGroup "Compute.instanceScopeChange" instanceScopeChangeTests
         , testGroup "Compute.instanceRunLimit" instanceRunLimitTests
+        , testGroup "Compute.instanceOwner" instanceOwnerTests
         , testGroup "Storage.interpretBucketDescribe" bucketTests
         , testGroup "Storage bucket settings" bucketSettingsTests
         , testGroup "Storage bucket contents" bucketContentsTests
@@ -248,6 +249,7 @@ instanceTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 -------------------------------------------------------------------------------
@@ -368,6 +370,7 @@ instanceScopeTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 -------------------------------------------------------------------------------
@@ -653,6 +656,7 @@ instanceMachineTypeTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 -------------------------------------------------------------------------------
@@ -865,6 +869,7 @@ instanceScopeChangeTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 -------------------------------------------------------------------------------
@@ -1360,6 +1365,7 @@ instanceRunLimitTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 bucketTests :: [TestTree]
@@ -2583,6 +2589,25 @@ firewallDriftTests =
         assertEqual "notes" [] node.extension.notes
         assertEqual "ref" (mkRef "gcp-firewall-rule" ("p" :: Text.Text, "web-in" :: Text.Text)) node.extension.ref
         assertEqual "create argv unchanged" createArgv (processArgs (prepare Compute.computeCommand (Compute.FirewallCreate fw)))
+    , testCase "a description marker: created with it, a rule without it is refused, down deletes only a marked rule" $ do
+        let owned = fw{Compute.firewallOwner = Just "salmon:test:web"}
+            live = rule [allow "tcp" ["22", "443"]] ["203.0.113.0/24"] ["web"]
+            marked = withField "description" (String "salmon:test:web") live
+            node = only (Compute.firewallRule silent ignoreTrack owned)
+        assertEqual "create argv" (init createArgv <> ["--description", "salmon:test:web", "--quiet"]) (processArgs (prepare Compute.computeCommand (Compute.FirewallCreate owned)))
+        assertEqual "update argv leaves the description alone" (processArgs (prepare Compute.computeCommand (Compute.FirewallUpdate fw))) (processArgs (prepare Compute.computeCommand (Compute.FirewallUpdate owned)))
+        assertEqual "marked rule is in place" Success (Compute.interpretFirewallRule owned ExitSuccess marked "")
+        assertBool "unmarked rule is a Failure" (isFailure (Compute.interpretFirewallRule owned ExitSuccess live ""))
+        assertBool "unmarked rule: up throws" (either (const True) (const False) (Compute.planFirewallUp owned ExitSuccess live ""))
+        assertEqual "without a marker, the description is not compared" Success (Compute.interpretFirewallRule fw ExitSuccess (withField "description" (String "anything") live) "")
+        assertEqual "ours" Compute.OwnedOurs (Compute.interpretFirewallOwnership "salmon:test:web" ExitSuccess marked "")
+        assertEqual "foreign" Compute.OwnedForeign (Compute.interpretFirewallOwnership "salmon:test:web" ExitSuccess live "")
+        assertEqual "empty description is none" Compute.OwnedForeign (Compute.interpretFirewallOwnership "salmon:test:web" ExitSuccess (withField "description" (String "") live) "")
+        assertEqual "absent" Compute.OwnedAbsent (Compute.interpretFirewallOwnership "salmon:test:web" (ExitFailure 1) "" "ERROR: (gcloud.compute.firewall-rules.describe) Could not fetch resource:\n - The resource 'projects/p/global/firewalls/web-in' was not found\n")
+        assertBool "unreadable" (case Compute.interpretFirewallOwnership "salmon:test:web" ExitSuccess "name: web-in\n" "" of Compute.OwnedUndetermined _ -> True; _ -> False)
+        assertEqual "notes say so" ["owned through the description salmon:test:web: a rule of this name without it is neither updated nor deleted"] node.extension.notes
+        assertEqual "ref unchanged" (mkRef "gcp-firewall-rule" ("p" :: Text.Text, "web-in" :: Text.Text)) node.extension.ref
+        assertEqual "firewallRuleRef is the node's ref" node.extension.ref (Compute.firewallRuleRef owned)
     , testProperty "a rule printed from the declaration is in place, in any order" $
         forAll (listOf1 (elements ["22", "80", "443", "8000-8100", "53"])) $ \ports ->
             forAll (listOf (elements ["a", "b", "c"])) $ \tags ->
@@ -2606,6 +2631,7 @@ firewallDriftTests =
             , Compute.firewallAllow = "tcp:443,tcp:22"
             , Compute.firewallSourceRanges = ["203.0.113.0/24"]
             , Compute.firewallTargetTags = ["web"]
+            , Compute.firewallOwner = Nothing
             }
     createArgv =
         [ "compute", "firewall-rules", "create", "web-in"
@@ -2639,6 +2665,61 @@ firewallDriftTests =
         acts -> error ("expected one node, got " <> show (length acts))
 
 -------------------------------------------------------------------------------
+
+instanceOwnerTests :: [TestTree]
+instanceOwnerTests =
+    [ testCase "no owner renders what it rendered before; an owner adds --labels and a note, nothing else" $ do
+        let plain = processArgs (prepare Compute.computeCommand (Compute.InstancesCreate inst))
+            labelled = processArgs (prepare Compute.computeCommand (Compute.InstancesCreate owned))
+        assertBool "no --labels by default" ("--labels" `notElem` plain)
+        assertEqual "the label before --quiet" (init plain <> ["--labels", "salmon-tunnel=tun", "--quiet"]) labelled
+        assertEqual "delete argv unchanged" (processArgs (prepare Compute.computeCommand (Compute.InstancesDelete inst))) (processArgs (prepare Compute.computeCommand (Compute.InstancesDelete owned)))
+        assertEqual
+            "the labels describe"
+            ["compute", "instances", "describe", "vm", "--format=json(labels)", "--zone", "europe-west1-b", "--project", "p", "--quiet"]
+            (processArgs (prepare Compute.computeCommand (Compute.InstancesDescribeLabels owned)))
+        let plainNode = only (Compute.gceInstance silent ignoreTrack inst)
+            ownedNode = only (Compute.gceInstance silent ignoreTrack owned)
+        assertEqual "no notes by default" [] plainNode.extension.notes
+        assertEqual "same ref" plainNode.extension.ref ownedNode.extension.ref
+        assertEqual "instanceRef is the node's ref" plainNode.extension.ref (Compute.instanceRef inst)
+        assertEqual "the note" ["owned through the label salmon-tunnel=tun: an instance of this name without it is neither managed nor deleted"] ownedNode.extension.notes
+    , testCase "whose an instance is, from describe --format=json(labels)" $ do
+        let label = Core.OwnerLabel "salmon-tunnel" "tun"
+        assertEqual "ours" Compute.OwnedOurs (Compute.interpretInstanceOwnership label ExitSuccess "{\"labels\": {\"salmon-tunnel\": \"tun\", \"env\": \"x\"}}" "")
+        assertEqual "another value" Compute.OwnedForeign (Compute.interpretInstanceOwnership label ExitSuccess "{\"labels\": {\"salmon-tunnel\": \"tun2\"}}" "")
+        assertEqual "no labels" Compute.OwnedForeign (Compute.interpretInstanceOwnership label ExitSuccess "{}" "")
+        assertEqual "absent" Compute.OwnedAbsent (Compute.interpretInstanceOwnership label (ExitFailure 1) "" "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:\n - The resource 'projects/p/zones/z/instances/vm' was not found\n")
+        assertBool "a failed describe" (case Compute.interpretInstanceOwnership label (ExitFailure 1) "" "ERROR: (gcloud) backendError\n" of Compute.OwnedUndetermined _ -> True; _ -> False)
+        assertBool "not JSON" (case Compute.interpretInstanceOwnership label ExitSuccess "labels: x\n" "" of Compute.OwnedUndetermined _ -> True; _ -> False)
+    ]
+  where
+    inst =
+        Compute.Instance
+            { Compute.instanceName = "vm"
+            , Compute.instancePower = Compute.PoweredOn
+            , Compute.instanceProject = Core.Project "p"
+            , Compute.instanceZone = Core.Zone "europe-west1-b"
+            , Compute.instanceMachineType = Compute.E2Medium
+            , Compute.instanceBootDisk = Compute.BootDisk 10 Nothing (Just "debian-12") (Just "debian-cloud")
+            , Compute.instanceNetwork = "default"
+            , Compute.instanceSubnet = "default"
+            , Compute.instanceServiceAccount = Nothing
+            , Compute.instanceMetadata = Map.empty
+            , Compute.instanceMetadataFiles = Map.empty
+            , Compute.instanceExternalAddress = Compute.EphemeralExternal
+            , Compute.instanceInternalAddress = Compute.EphemeralInternal
+            , Compute.instanceTags = []
+            , Compute.instanceScopes = Compute.DefaultScopes
+            , Compute.instanceScopeChange = Compute.RefuseScopeChange
+            , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
+            , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
+            }
+    owned = inst{Compute.instanceOwner = Just (Core.OwnerLabel "salmon-tunnel" "tun")}
+    only o = case Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o))) of
+        [act] -> act
+        acts -> error ("expected one node, got " <> show (length acts))
 
 lbTests :: [TestTree]
 lbTests =
@@ -5084,6 +5165,7 @@ vmTests =
             , Compute.firewallAllow = "tcp:22"
             , Compute.firewallSourceRanges = ["0.0.0.0/0"]
             , Compute.firewallTargetTags = ["toy-ssh"]
+            , Compute.firewallOwner = Nothing
             }
     inst =
         Compute.Instance
@@ -5105,6 +5187,7 @@ vmTests =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 -------------------------------------------------------------------------------

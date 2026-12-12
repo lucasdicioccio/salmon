@@ -116,6 +116,7 @@ instance_ =
         , Compute.instanceScopes = Compute.DefaultScopes
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
+        , Compute.instanceOwner = Nothing
         }
 
 cloudRunService :: CloudRun.CloudRunService
@@ -287,6 +288,7 @@ computeSamples =
         , Compute.InstancesResume
         , Compute.InstancesStop
         , Compute.InstancesDelete
+        , Compute.InstancesDescribeLabels
         ]
         <> concat [[Compute.AddressesCreate a, Compute.AddressesDescribe a, Compute.AddressesDelete a] | a <- addresses]
         <> map ($ firewall) [Compute.FirewallCreate, Compute.FirewallDescribe, Compute.FirewallUpdate, Compute.FirewallDelete]
@@ -303,7 +305,7 @@ computeSamples =
         [ Compute.Address "toy-ip" proj region Compute.ExternalAddress
         , Compute.Address "toy-int" proj region (Compute.InternalAddress "default" (Just "10.0.0.5"))
         ]
-    firewall = Compute.FirewallRule "allow-ssh" proj "default" "tcp:22" ["0.0.0.0/0"] ["toy-ssh"]
+    firewall = Compute.FirewallRule "allow-ssh" proj "default" "tcp:22" ["0.0.0.0/0"] ["toy-ssh"] Nothing
     subnet = Compute.Subnet "proxy-only" proj region "default" "10.129.0.0/23" Compute.RegionalManagedProxy
     group' = Compute.InstanceGroup "ig" proj zone
 
@@ -322,6 +324,7 @@ guardCompute c = case c of
     Compute.InstancesResume _ -> "InstancesResume"
     Compute.InstancesStop _ -> "InstancesStop"
     Compute.InstancesDelete _ -> "InstancesDelete"
+    Compute.InstancesDescribeLabels _ -> "InstancesDescribeLabels"
     Compute.AddressesCreate a -> "AddressesCreate " <> show a.addressKind
     Compute.AddressesDescribe a -> "AddressesDescribe " <> show a.addressKind
     Compute.AddressesDelete a -> "AddressesDelete " <> show a.addressKind

@@ -957,6 +957,7 @@ vmPrerequisites spec vm =
             , Compute.firewallAllow = "tcp:22"
             , Compute.firewallSourceRanges = [vm.vmSshSourceRange]
             , Compute.firewallTargetTags = [sshTag spec]
+            , Compute.firewallOwner = Nothing
             }
         `inject` computeApi
     , VmProvision.caTrustStartupScriptFile (startupScriptPath spec) vm.vmUser
@@ -1028,6 +1029,7 @@ peerInstance spec vm peer =
                 , Compute.firewallAllow = "tcp:" <> Text.pack (show peer.peerPort)
                 , Compute.firewallSourceRanges = [peer.peerVmInternalIp <> "/32"]
                 , Compute.firewallTargetTags = [peerTag spec]
+                , Compute.firewallOwner = Nothing
                 }
             `inject` computeApi
         , FS.filecontents (FS.FileContents (peerStartupScriptPath spec) (peerStartupScript spec peer))
@@ -1047,6 +1049,7 @@ peerInstance spec vm peer =
             , Compute.instanceScopeChange = Compute.RefuseScopeChange
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
+            , Compute.instanceOwner = Nothing
             }
 
 {- | Serves one page naming the project, under a transient systemd unit so it
@@ -1108,6 +1111,7 @@ gceInstance spec vm =
         , Compute.instanceScopeChange = Compute.RefuseScopeChange
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
+        , Compute.instanceOwner = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -1346,6 +1350,7 @@ balancerPrerequisites spec vm lb =
                 , Compute.firewallAllow = "tcp:" <> Text.pack (show lb.lbPort)
                 , Compute.firewallSourceRanges = [lb.lbProxyRange, "35.191.0.0/16", "130.211.0.0/22"]
                 , Compute.firewallTargetTags = [lbTag spec]
+                , Compute.firewallOwner = Nothing
                 }
             `inject` computeApi
 
