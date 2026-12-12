@@ -2756,6 +2756,19 @@ teardown of the machine the file is on. `salmon-gcp-toy` tier 2 uses the upload 
 `Test/SecretDeliverySpec.hs` runs the remote scripts under a local `sh`; neither transport has been run against a
 real machine.
 
+`SreBox.JWTSigning.signHmac` (an HS256 token from a key file, `Ref` `("sign-jwt", jwtPath)`) was a defect first:
+its `up` did `print key`, writing the decoded signing key to stdout on every signing run (under `serve`, onto the
+process's log). Fixed by deleting the `print` (feature 3ccf6812); nothing else changed: `help`, `ref`, `check` and
+the token bytes are as before, and `Report`'s `Sign` carries the `Secret` record (type, size, path), never bytes.
+`Test/JWTSigningSpec.hs` proves it by re-executing the test binary as a child (`unlessSigningChild` in `Main`,
+keyed on `SALMON_TEST_JWT_SIGNING_CHILD`; capturing fd 1/2 in-process would swallow the parallel groups' output)
+with a fresh 32-byte key from `/dev/urandom` per secret type, a reporter printing each `Report` to stdout and
+stderr, and asserting neither stream holds the key file's bytes, the raw key, its `show`, hex or base64, nor its
+SHA-256 in hex or base64. Two things left as they were, on purpose, because changing them changes the token an
+existing declaration writes or whether its `up` fails: a `Secrets.Hex` key is used as its ASCII hex text, not
+decoded; and a `Left` from `Jose.hmacEncode` is dropped by `for_`, so `up` succeeds without writing the token
+(against "`up` must throw to fail"; the error text holds no key byte, so throwing it would be safe).
+
 `Nodes/RemoteFile.hs` (`remoteFile`) is the same ssh transport for a file that is *not* a secret (a unit file, a
 configuration file), asked for by a downstream stack that shipped its units `0640` through `uploadSecretFile` and
 hand-wrote `ssh` for the rest. It reuses `SecretDelivery`'s `Placement`, `Elevation`, `DeliveryCommand`,

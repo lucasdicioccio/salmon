@@ -26,6 +26,11 @@ import Salmon.Op.Track (using)
 import Salmon.Reporter
 
 -------------------------------------------------------------------------------
+
+{- | What 'signHmac' reports. The 'Secrets.Secret' carries the key's type,
+size and path only: the key bytes are read inside 'up' and never reach a
+report, stdout, stderr, @help@ or @notes@ (CLAUDE.md, "Secrets").
+-}
 data Report
     = Sign !Secrets.Secret FilePath
     deriving (Show)
@@ -48,7 +53,6 @@ signHmac r secret jwtPayload jwtPath =
                 Secrets.Base64 -> B64.decodeLenient keytxt
                 Secrets.Base64SafeUrl -> B64Url.decodeLenient keytxt
                 Secrets.Hex -> keytxt
-        print key
         let jwt = Jose.hmacEncode Jose.HS256 key jwtPayload
         for_ jwt $ \blob ->
             LByteString.writeFile jwtPath (Aeson.encode blob)
