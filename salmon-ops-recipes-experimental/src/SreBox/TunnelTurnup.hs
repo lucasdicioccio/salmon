@@ -51,7 +51,12 @@ absolute from the file's own directory.
 5. For each @host@ peer, a pull-mode document under @hosts_dir\/PEER.json@
    ('hostDocumentFile'): the host's view of the hub ("SreBox.WireGuardMesh"),
    as a @spoke@ directive of this same binary, for the host's
-   @salmon-tunnel run serve --follow@.
+   @salmon-tunnel run serve --follow@. With @hosts_signing_key@ (a JWK
+   private key, as @salmon-fleet keygen@ writes), the document is a signed
+   envelope ("Salmon.Actions.Follow.Signature") naming the peer as its
+   label ('signHostDocument'), and the host verifies it before applying
+   anything with @--follow-key PEER=KEY.pub@ ('verifyHostDocument' is that
+   check); unset, it is unsigned, as before.
 6. For each route with @"probe": true@, a "Salmon.Builtin.Nodes.Readiness"
    wait for @https:\/\/NAME.DOMAIN\/@ to answer below 500 ('routeReadiness').
 
@@ -75,7 +80,9 @@ documents.
 No secret is in the file, the directive, a @help@, a @notes@, an argv or a
 failure text. A kit's private key is made by @wg genkey@ writing straight
 into its 0600 file and is read only by @wg pubkey@ at @up@; public keys are
-not secrets and are inline in the edge directive.
+not secrets and are inline in the edge directive. @hosts_signing_key@ is read
+at @up@ and @check@ only, refused when group or others may read it, and must
+not be under @hosts_dir@ (what is published); the notes name its path only.
 -}
 module SreBox.TunnelTurnup (
     -- * The binary
@@ -123,6 +130,11 @@ module SreBox.TunnelTurnup (
     renderJoin,
     hostSpecOf,
     renderHostDocument,
+    hostDocumentLabel,
+    readHostsSigningKey,
+    signHostDocument,
+    verifyHostDocument,
+    hostDocumentNotes,
     isWireGuardKey,
     looseMode,
 
@@ -159,7 +171,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
-import Data.List (nub, (\\))
+import Data.List (isPrefixOf, nub, (\\))
 import Data.Functor.Identity (runIdentity)
 import Data.Maybe (catMaybes, isJust)
 import Data.Text (Text)
@@ -178,6 +190,7 @@ import Options.Generic (ParseRecord (..))
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removeFile, renameFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
+import qualified System.FilePath as FilePath
 import System.IO (Handle, IOMode (..), hClose, withFile)
 import System.Posix.Files (fileMode, fileSize, getFileStatus)
 import qualified System.Posix.Directory as Posix
@@ -186,6 +199,7 @@ import System.Posix.Types (FileMode)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, waitForProcess)
 
 import qualified Salmon.Actions.Follow as Follow
+import qualified Salmon.Actions.Follow.Signature as Signature
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -342,6 +356,10 @@ data Tunnel = Tunnel
     , tunnelProbeSeconds :: Int
     -- ^ how long a route's probe waits
     , tunnelPeers :: [Peer]
+    , tunnelHostsSigningKey :: Maybe FilePath
+    -- ^ on the control machine: a JWK private key (@salmon-fleet keygen@)
+    -- that signs every host document for its peer's label
+    -- ('signHostDocument'). Unset, host documents are unsigned, as before.
     }
     deriving (Eq, Show)
 
@@ -470,7 +488,7 @@ whenSet k = fmap (Key.fromText k .=)
 
 instance FromJSON Tunnel where
     parseJSON =
-        objectOf "tunnel" ["name", "domain", "acme", "edge", "subnet", "kits_dir", "hosts_dir", "keepalive_seconds", "probe_seconds", "peers"] $ \o ->
+        objectOf "tunnel" ["name", "domain", "acme", "edge", "subnet", "kits_dir", "hosts_dir", "keepalive_seconds", "probe_seconds", "peers", "hosts_signing_key"] $ \o ->
             Tunnel
                 <$> o .: "name"
                 <*> o .: "domain"
@@ -482,6 +500,7 @@ instance FromJSON Tunnel where
                 <*> o .:? "keepalive_seconds" .!= 25
                 <*> o .:? "probe_seconds" .!= 60
                 <*> o .:? "peers" .!= []
+                <*> o .:? "hosts_signing_key"
 
 instance ToJSON Tunnel where
     toJSON t =
@@ -496,6 +515,7 @@ instance ToJSON Tunnel where
             , always "keepalive_seconds" t.tunnelKeepalive
             , always "probe_seconds" t.tunnelProbeSeconds
             , always "peers" t.tunnelPeers
+            , whenSet "hosts_signing_key" t.tunnelHostsSigningKey
             ]
 
 instance FromJSON AcmeDecl where
@@ -698,6 +718,7 @@ loadTunnel path = do
         t
             { tunnelKitsDir = anchor home t.tunnelKitsDir
             , tunnelHostsDir = anchor home t.tunnelHostsDir
+            , tunnelHostsSigningKey = anchor home <$> t.tunnelHostsSigningKey
             , tunnelEdge = case t.tunnelEdge.edgeReach of
                 ReachSsh s -> edgeAnchored{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
                 ReachGcp g -> edgeAnchored{edgeReach = ReachGcp g{gcpKeysDir = anchor home g.gcpKeysDir}}
@@ -1047,6 +1068,61 @@ renderHostDocument t h =
             , Follow.docPublished = Nothing
             }
 
+{- | The label a host's document is signed for and followed under: the
+peer's name, so that @hosts_dir\/PEER.json@ is that label's address in a
+directory registry (@--follow hosts_dir --label PEER@).
+-}
+hostDocumentLabel :: Text -> Either Text Follow.Label
+hostDocumentLabel = Follow.mkLabel
+
+{- | @hosts_signing_key@, read at @up@ or @check@: the key, or why it cannot
+be used. A key group or others may read is refused, as a kit's is. No byte
+of the file is in a reason ('Signature.readPrivateKeyFile''s parse errors
+may quote what they could not parse, so they are not passed on).
+-}
+readHostsSigningKey :: FilePath -> IO (Either Text Signature.PrivateKey)
+readHostsSigningKey path = do
+    present <- doesFileExist path
+    if not present
+        then pure (Left (Text.pack path <> " does not exist (salmon-fleet keygen --out " <> Text.pack path <> " writes a pair)"))
+        else do
+            m <- fileMode <$> getFileStatus path
+            if looseMode m
+                then pure (Left (Text.pack (path <> " has mode " <> showOct (m .&. 0o777) "" <> ": group or others may read the signing key; chmod 600 it")))
+                else either (const (Left (Text.pack path <> " is not a JWK private key (salmon-fleet keygen writes one)"))) Right <$> Signature.readPrivateKeyFile path
+
+{- | A host document in a signed envelope ("Salmon.Actions.Follow.Signature"),
+for the peer's label ('hostDocumentLabel'): the @label@ member is inside
+what is signed, so the document is refused at any other address.
+-}
+signHostDocument :: Signature.PrivateKey -> Text -> LByteString.ByteString -> IO (Either Text LByteString.ByteString)
+signHostDocument key peer doc = case hostDocumentLabel peer of
+    Left why -> pure (Left why)
+    Right lbl -> Signature.signDocumentFor key (Just lbl) doc
+
+{- | What the host's @run serve --follow ... --follow-key PEER=KEY.pub@
+does with what it fetched for label @PEER@: the inner document (canonical
+bytes) when a signature by the key verifies and the document names that
+label, else why not.
+-}
+verifyHostDocument :: Signature.PublicKey -> Text -> LByteString.ByteString -> Either Text LByteString.ByteString
+verifyHostDocument pub peer bytes = do
+    lbl <- hostDocumentLabel peer
+    Signature.verifyEnvelopeFor Signature.RefuseUnlabelled [Signature.trustsOnly lbl pub] lbl bytes
+
+{- | The host document node's notes. Unsigned, what they always were; signed,
+the label, where the key is, and what the host runs to verify it (paths,
+never key material).
+-}
+hostDocumentNotes :: Tunnel -> Text -> [Text]
+hostDocumentNotes t name = case t.tunnelHostsSigningKey of
+    Nothing -> ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote]
+    Just k ->
+        [ "a pull-mode document with one spoke directive, signed for label " <> name <> " with the key at " <> Text.pack k
+        , "on the host: salmon-tunnel run serve --follow REGISTRY --label " <> name <> " --follow-key " <> name <> "=" <> Text.pack k <> ".pub"
+        , keptNote
+        ]
+
 -- | Group or other may read or write the file.
 looseMode :: FileMode -> Bool
 looseMode m = m .&. 0o077 /= 0
@@ -1088,6 +1164,13 @@ turnupProblems t =
           , length ls > 1
           ]
         , ["kits_dir and hosts_dir are the same directory" | t.tunnelKitsDir == t.tunnelHostsDir]
+        , ["hosts_signing_key is empty" | Just k <- [t.tunnelHostsSigningKey], null k]
+        , [ "hosts_signing_key " <> q (Text.pack k) <> " is under hosts_dir: the host documents are what gets published, the private key must not be beside them"
+          | Just k <- [t.tunnelHostsSigningKey]
+          , not (null k)
+          , under t.tunnelHostsDir k
+          ]
+        , ["host peer " <> q p.peerName <> " is not a follow label: " <> why | isJust t.tunnelHostsSigningKey, p <- hostPeers t, Left why <- [Follow.mkLabel p.peerName]]
         , -- with an empty address the edge would repeat the one above
           -- with edge.gcp the address is read at up: the edge is judged with a stand-in (TEST-NET-1)
           [x | x <- Edge.problems (edgeSpecOf (if gcp then withPublicAddress "192.0.2.1" t else t) standIns), not (e.edgePublicAddress == Nothing && not gcp && "public address" `Text.isPrefixOf` x)]
@@ -1099,6 +1182,13 @@ turnupProblems t =
         ReachSsh _ -> False
     q x = "\"" <> x <> "\""
     port n = n >= 1 && n <= 65535
+    -- lexically (both are absolute after 'loadTunnel'), with @..@ taken
+    -- back, so @hosts\/..\/hosts\/k@ is under and @hosts\/..\/k@ is not
+    under dir f = lexical dir `isPrefixOf` lexical f
+    lexical = reverse . foldl step [] . FilePath.splitDirectories . FilePath.normalise
+    step (x : acc) ".." | x /= "/" = acc
+    step acc "." = acc
+    step acc c = c : acc
     peerName n =
         not (Text.null n)
             && Text.length n <= 32
@@ -1648,7 +1738,7 @@ hostDocumentFile t name =
     op "tunnel-host-document" nodeps $ \actions ->
         actions
             { help = "host " <> name <> "'s spoke document at " <> Text.pack path
-            , notes = ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote]
+            , notes = hostDocumentNotes t name
             , ref = mkRef "tunnel-host-document" path
             , check = do
                 want <- rendered
@@ -1657,19 +1747,43 @@ hostDocumentFile t name =
                     Left why -> pure (Failure why)
                     Right w
                         | present -> do
-                            have <- LByteString.readFile path
-                            pure (if have == w then Success else Failure "differs")
+                            have <- LByteString.fromStrict <$> ByteString.readFile path
+                            pure (if same w have then Success else Failure "differs")
                         | otherwise -> pure (Failure "absent")
             , up =
                 rendered >>= \case
                     Left why -> throwIO (userError ("salmon-tunnel: host " <> Text.unpack name <> ": " <> Text.unpack why))
                     Right w -> do
                         createDirectoryIfMissing True t.tunnelHostsDir
-                        LByteString.writeFile path w
+                        -- beside it, then renamed: a host following the
+                        -- directory never reads half a document
+                        LByteString.writeFile (path <> ".tmp") (fst w)
+                        renameFile (path <> ".tmp") path
             }
   where
     path = hostDocumentPath t name
+    -- the bytes to write, and what a host verifying them would apply
+    -- (Nothing when unsigned: the bytes themselves). Signed, the check
+    -- compares what the host would apply, not the envelope's bytes: a
+    -- signature need not come out the same twice (only Ed25519's does).
+    same (w, Nothing) have = have == w
+    same (_, Just (pub, inner)) have = verifyHostDocument pub name have == Right inner
     rendered = do
+        doc <- renderedDocument
+        case (doc, t.tunnelHostsSigningKey) of
+            (Left why, _) -> pure (Left why)
+            (Right d, Nothing) -> pure (Right (d, Nothing))
+            (Right d, Just keyPath) ->
+                readHostsSigningKey keyPath >>= \case
+                    Left why -> pure (Left ("hosts_signing_key: " <> why))
+                    Right key -> do
+                        signed <- signHostDocument key name d
+                        let pub = Signature.publicKey key
+                        pure $ do
+                            s <- either (Left . ("cannot sign: " <>)) Right signed
+                            inner <- either (Left . ("the document just signed does not verify: " <>)) Right (verifyHostDocument pub name s)
+                            Right (s, Just (pub, inner))
+    renderedDocument = do
         resolved <- resolvedTunnel t
         edgeKey <- readKey (edgePublicKeyPath t)
         kitKeys <- readKitKeys t

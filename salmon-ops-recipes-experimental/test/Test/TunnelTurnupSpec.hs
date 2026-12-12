@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {- | Layer 0 coverage for "SreBox.TunnelTurnup" (F6 of
 @specs\/self-hosted-tunnel.md@): the file parser and its refusals, the
 seeds, the directive's JSON, the edge directive the turnup renders, the
@@ -23,7 +24,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
-import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath ((</>))
 import System.Posix.Files (setFileMode)
 import System.Process (CmdSpec (..), cmdspec)
@@ -31,6 +32,9 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.Follow (Document (..), Entry (..))
+import qualified Salmon.Actions.Follow as Follow
+import qualified Salmon.Actions.Follow.Signature as Signature
+import System.IO.Temp (withSystemTempDirectory)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (prepare)
@@ -106,6 +110,7 @@ tests =
         , testGroup "edge.endpoint_name (spec 7.6)" endpointNameTests
         , testGroup "edge.microdns_upload (feature 4c244621)" microdnsUploadTests
         , testGroup "a kit route's local_port (port remapping)" localPortTests
+        , testGroup "signed host documents (part 4)" signedHostTests
         ]
 
 localPortTests :: [TestTree]
@@ -866,3 +871,187 @@ microdnsUploadTests =
     rsyncArgv c = case cmdspec (prepare Rsync.rsyncRun c) of
         RawCommand _ args -> args
         ShellCommand x -> [x]
+
+-------------------------------------------------------------------------------
+-- part 4: signed host documents. Layer 0 and a directory registry read in
+-- process; no host runs serve here, nothing applies a spoke.
+
+withSigningKey :: Aeson.Value -> Either String Tunnel
+withSigningKey v = edit (\case Aeson.Object o -> Aeson.Object (KeyMap.insert "hosts_signing_key" v o); x -> x)
+
+-- | The node for host @nas@, its key file, and a tunnel that signs with it, on a temporary directory.
+withSignedNas :: (FilePath -> Tunnel -> Signature.PrivateKey -> IO a) -> IO a
+withSignedNas body =
+    withSystemTempDirectory "salmon-tunnel-signed-hosts" $ \dir -> do
+        let keyPath = dir </> "signing" </> "hosts.jwk"
+            t = (anchoredAt dir){tunnelHostsSigningKey = Just keyPath}
+        createDirectoryIfMissing True (dir </> "signing")
+        createDirectoryIfMissing True (kitPaths t "blog").kit_dir
+        ByteString.writeFile (edgePublicKeyPath t) (Text.encodeUtf8 (edgeKey <> "\n"))
+        ByteString.writeFile (kitPaths t "blog").kit_public_key (Text.encodeUtf8 (blogKey <> "\n"))
+        key <- Signature.generateKeyPair
+        Signature.writeKeyPair keyPath key
+        body keyPath t key
+
+hostNode :: Tunnel -> Extension
+hostNode t = (Map.elems (Dag.dagNodes (foldOp (hostDocumentFile t "nas"))) !! 0).extension
+
+-- | The private half's @d@ member, to look for in texts.
+privateMaterial :: FilePath -> IO Text
+privateMaterial keyPath = do
+    v <- either fail pure . Aeson.eitherDecode =<< LByteString.readFile keyPath
+    case v of
+        Aeson.Object o | Just (Aeson.String d) <- KeyMap.lookup "d" o -> pure d
+        _ -> assertFailure "the JWK has no d member"
+
+signedHostTests :: [TestTree]
+signedHostTests =
+    [ testCase "unset, nothing renders differently: no key in the directive, the node's notes as before" $ do
+        assertEqual "" Nothing example.tunnelHostsSigningKey
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirTurnup example (Self.SelfPath "/x"))))
+        assertBool "no hosts_signing_key" (not ("hosts_signing_key" `Text.isInfixOf` v))
+        assertEqual
+            ""
+            ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote]
+            (hostNode (anchoredAt "/w")).notes
+        assertEqual "" "host nas's spoke document at /w/hosts/nas.json" (hostNode (anchoredAt "/w")).help
+    , testCase "set: parsed, round-tripped, anchored by loadTunnel; the notes name the label and the paths, the help and ref unchanged" $ do
+        t <- either assertFailure pure (withSigningKey (Aeson.String "keys/hosts.jwk"))
+        assertEqual "" (Just "keys/hosts.jwk") t.tunnelHostsSigningKey
+        assertEqual "" [] (turnupProblems t)
+        let d = DirTurnup t (Self.SelfPath "/x")
+        assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+        withSystemTempDirectory "salmon-tunnel-signed-load" $ \dir -> do
+            v <- either assertFailure pure (Aeson.eitherDecode exampleFile :: Either String Aeson.Value)
+            let withKey = case v of
+                    Aeson.Object o -> Aeson.Object (KeyMap.insert "hosts_signing_key" "keys/hosts.jwk" o)
+                    x -> x
+            LByteString.writeFile (dir </> "tunnel.json") (Aeson.encode withKey)
+            loaded <- either assertFailure pure =<< loadTunnel (dir </> "tunnel.json")
+            assertEqual "" (Just (dir </> "keys/hosts.jwk")) loaded.tunnelHostsSigningKey
+        let signedAt = (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/keys/hosts.jwk"}
+            dag = foldOp (hostDocumentFile signedAt "nas")
+        assertEqual "" [mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)] (Map.keys (Dag.dagNodes dag))
+        assertEqual "" (hostNode (anchoredAt "/w")).help (hostNode signedAt).help
+        assertEqual
+            ""
+            [ "a pull-mode document with one spoke directive, signed for label nas with the key at /w/keys/hosts.jwk"
+            , "on the host: salmon-tunnel run serve --follow REGISTRY --label nas --follow-key nas=/w/keys/hosts.jwk.pub"
+            , keptNote
+            ]
+            (hostNode signedAt).notes
+    , testCase "refused: an empty path, a key under hosts_dir (what gets published)" $ do
+        let empty = withSigningKey (Aeson.String "")
+        assertBool (show empty) (either (const False) (any ("hosts_signing_key is empty" `Text.isInfixOf`) . turnupProblems) empty)
+        let t = (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/hosts/keys/../hosts.jwk"}
+        assertBool (show (turnupProblems t)) (any ("is under hosts_dir" `Text.isInfixOf`) (turnupProblems t))
+        let viaDotDot = (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/kits/../hosts/hosts.jwk"}
+        assertBool (show (turnupProblems viaDotDot)) (any ("is under hosts_dir" `Text.isInfixOf`) (turnupProblems viaDotDot))
+        assertEqual "out of hosts_dir through .." [] (turnupProblems (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/hosts/../hosts.jwk"})
+        assertEqual "beside hosts_dir is fine" [] (turnupProblems (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/hosts-keys/hosts.jwk"})
+        assertEqual "kits_dir is fine" [] (turnupProblems (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/kits/hosts.jwk"})
+    , testCase "sign then verify for the peer's label: the spoke directive comes back; another label, another key, a tampered or unsigned document are refused" $ do
+        key <- Signature.generateKeyPair
+        other <- Signature.generateKeyPair
+        h <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+        let doc = renderHostDocument example h
+            pub = Signature.publicKey key
+        signed <- either (assertFailure . Text.unpack) pure =<< signHostDocument key "nas" doc
+        inner <- either (assertFailure . Text.unpack) pure (verifyHostDocument pub "nas" signed)
+        d <- either assertFailure pure (Aeson.eitherDecode inner :: Either String Document)
+        case d.docSeeds of
+            [SeedDirective v] -> assertEqual "" (Aeson.Success (DirSpoke h)) (Aeson.fromJSON v)
+            _ -> assertFailure "one inline directive"
+        case Aeson.eitherDecode inner :: Either String Aeson.Value of
+            Right (Aeson.Object o) -> assertEqual "the label is inside" (Just (Aeson.String "nas")) (KeyMap.lookup "label" o)
+            other' -> assertFailure (show other')
+        let refusedWith' what = either (\why -> assertBool (Text.unpack why) (what `Text.isInfixOf` why)) (const (assertFailure ("accepted, expected " <> Text.unpack what)))
+        refusedWith' "signed for label nas but was fetched for label web" (verifyHostDocument pub "web" signed)
+        refusedWith' "names no configured key" (verifyHostDocument (Signature.publicKey other) "nas" signed)
+        refusedWith' "unsigned document" (verifyHostDocument pub "nas" doc)
+        let tampered = LByteString.fromStrict (Text.encodeUtf8 (Text.replace "203.0.113.7" "198.51.100.9" (Text.decodeUtf8 (LByteString.toStrict signed))))
+        assertBool "the tampering changed something" (tampered /= signed)
+        refusedWith' "does not verify" (verifyHostDocument pub "nas" tampered)
+    , testCase "the node on a temporary directory: absent, then up signs; the host's directory registry and verifier apply it, and refuse it at another label" $
+        withSignedNas $ \_ t key -> do
+            let node = hostNode t
+                path = hostDocumentPath t "nas"
+                nas = either (error . Text.unpack) id (Follow.mkLabel "nas")
+                web = either (error . Text.unpack) id (Follow.mkLabel "web")
+                verifier = Signature.signedVerifier Signature.RefuseUnlabelled [Signature.trustsOnly nas (Signature.publicKey key)]
+                registry = Follow.directoryRegistry t.tunnelHostsDir
+            absent <- node.check
+            assertEqual "" (Failure "absent") absent
+            node.up
+            assertEqual "" Success =<< node.check
+            assertBool "no temporary file left" . not =<< doesFileExist (path <> ".tmp")
+            fetched <- Follow.registryFetch registry nas Nothing
+            bytes <- case fetched of
+                Follow.Found _ _ b -> pure b
+                other -> assertFailure (show other)
+            inner <- either (assertFailure . Text.unpack) pure =<< verifier nas (Follow.digestOf bytes) bytes
+            h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+            d <- either assertFailure pure (Aeson.eitherDecode inner :: Either String Document)
+            assertEqual "" [SeedDirective (Aeson.toJSON (DirSpoke h))] d.docSeeds
+            -- planted at another label's address: refused there
+            LByteString.writeFile (t.tunnelHostsDir </> "web.json") bytes
+            planted <- Follow.registryFetch registry web Nothing
+            case planted of
+                Follow.Found _ dg b -> do
+                    r <- verifier web dg b
+                    either (\why -> assertBool (Text.unpack why) ("may not speak for label web" `Text.isInfixOf` why)) (const (assertFailure "accepted at web")) r
+                other -> assertFailure (show other)
+            -- a second run up rewrites nothing: the check holds
+            assertEqual "" Success =<< node.check
+    , testCase "the node: an unsigned document on disk differs; a new key makes the old one differ; up puts it right" $
+        withSignedNas $ \keyPath t _ -> do
+            let unsignedNode = hostNode t{tunnelHostsSigningKey = Nothing}
+                node = hostNode t
+            unsignedNode.up
+            assertEqual "" Success =<< unsignedNode.check
+            assertEqual "" (Failure "differs") =<< node.check
+            node.up
+            assertEqual "" Success =<< node.check
+            assertEqual "the unsigned node sees an envelope" (Failure "differs") =<< unsignedNode.check
+            Signature.writeKeyPair keyPath =<< Signature.generateKeyPair
+            assertEqual "signed by the old key" (Failure "differs") =<< node.check
+            node.up
+            assertEqual "" Success =<< node.check
+    , testCase "the node: a key group or others may read, a missing key, a file that is not a JWK, each refused at check and up, with no key byte in any reason" $
+        withSignedNas $ \keyPath t _ -> do
+            secret <- privateMaterial keyPath
+            let node = hostNode t
+                noSecret why = assertBool "a key byte in the reason" (not (secret `Text.isInfixOf` why))
+                failsWith what = do
+                    r <- node.check
+                    case r of
+                        Failure why -> assertBool (Text.unpack why) (what `Text.isInfixOf` why) >> noSecret why
+                        other -> assertFailure (show other)
+                    thrown <- try node.up
+                    case thrown of
+                        Left (e :: IOError) -> assertBool (show e) (what `Text.isInfixOf` Text.pack (show e)) >> noSecret (Text.pack (show e))
+                        Right () -> assertFailure "up did not throw"
+            setFileMode keyPath 0o640
+            failsWith "has mode 640"
+            -- a JWK with its private half cut short: not a key, and no byte of it in the reason
+            setFileMode keyPath 0o600
+            whole <- ByteString.readFile keyPath
+            ByteString.writeFile keyPath (ByteString.take (ByteString.length whole - 5) whole)
+            failsWith "is not a JWK private key"
+            ByteString.writeFile keyPath (Text.encodeUtf8 ("{\"d\": \"" <> secret <> "\"}"))
+            failsWith "is not a JWK private key"
+            mapM_ noSecret (node.help : node.notes)
+            removeFile keyPath
+            failsWith "does not exist"
+            assertBool "nothing written" . not =<< doesFileExist (hostDocumentPath t "nas")
+    , testCase "the turnup's folded graph with a signing key: the same refs and order as without" $ do
+        let t = anchoredAt "/w"
+            refsOf x = Map.keys (Dag.dagNodes (foldOp (turnupOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") x)))
+            signedT = t{tunnelHostsSigningKey = Just "/w/keys/hosts.jwk"}
+            dag = foldOp (turnupOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") signedT)
+        assertEqual "" (refsOf t) (refsOf signedT)
+        assertEqual "conflicts" 0 (length (Dag.dagConflicts dag))
+        let hostDoc = mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)
+            readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
+        assertBool "" (readback `Set.member` reachable dag hostDoc)
+    ]
