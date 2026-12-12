@@ -272,12 +272,13 @@ and `route 0.0.0.0/1 dev wg0` dropped, so half of the default traffic would not 
 `WireGuardVpn`'s client (`routeAllTraffic`, the same split pair) has the same collision by
 reading (not checked in the repl). It is not fixed here: fixing it
 changes the `ref` of every existing `ip-route` node, which CLAUDE.md asks to do deliberately, so
-it is filed as its own work.
+it was filed as its own work. **Fixed since:** the owner chose new refs everywhere; the `Ref` is
+now `(destination, device, via)`, `Test.RoutesSpec` covers the exit host and the VPN client, and
+existing hosts see each route re-applied once (see `resources/module-notes.md`).
 
 ## 7. Open work
 
 - Wire `WG.peersExactly` into `hostOp` (opt-in, rendering nothing when off) or leave it to callers.
-- The `ip-route` `Ref` collision (6.1).
 - A `salmon-apps` binary from seed to documents,
   and a Layer 2 test (two or three network namespaces or containers with kernel WireGuard).
 - NAT-PMP/PCP in `PortMapping`; a NetBird enrolment against a running management server.

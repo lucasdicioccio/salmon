@@ -211,10 +211,19 @@ directive, label = host). Refusals are collected, not first-found (`validate`). 
 its own private key and public keys travel in the seed. Policies are an input chain on the mesh interface only
 (established, one accept per policy, final drop); an exit router's endpoint must be an IPv4 literal. Not done: the UPnP
 node, a `salmon-apps` binary, a Layer 2/3 test. See `specs/wireguard-mesh.md` (written after the fact, F13 of the
-tunnel spec; its section 6 is the run/not-run table). **Known defect, not fixed:** `Routes.route`'s `Ref` is
-`(device, via)` without the destination, so two of a host's `host_routes` collide in the fold; checked in `cabal repl`
-on a host reaching an exit router, `0.0.0.0/1` is dropped (reported `Conflicting`) and only `128.0.0.0/1` is kept.
-`WireGuardVpn`'s full-tunnel client has the same pair (by reading). The fix changes every `ip-route` ref.
+tunnel spec; its section 6 is the run/not-run table).
+
+**`Routes.route`'s `Ref` is `(destination, device, via)`** (the destination as rendered: `default` or the raw
+network, so `Default` and `RawNetwork "default"` are one site). It used to be `(device, via)`, so two routes over one
+device and gateway collided in the fold: a mesh host reaching an exit router kept `128.0.0.0/1` and dropped `0.0.0.0/1`
+(reported `Conflicting`, checked in `cabal repl`), and `WireGuardVpn.clientVpn`'s full tunnel kept `0.0.0.0/1` and
+dropped `128.0.0.0/1` (seen in the test below, run against the old ref). The
+owner chose new refs everywhere over an opt-in: **every existing `ip-route` node gets a new `Ref`**, so a host already
+converged sees each of its routes as a new node once (`ip route replace`, the same command, so the kernel table ends
+the same) and, under `serve`, the old ref retired (its `down` is a no-op: `route` has none). `help` is unchanged.
+Layer 0 only, `Test.RoutesSpec`: two routes over one device and gateway stay two nodes, the mesh exit host and the
+VPN client each fold to both halves with no conflict; three of its four cases fail against the old ref (the fourth,
+one route declared twice stays one node, passes on both). No hash-pinned spec changed. No `ip` command was run.
 
 **Per-peer keepalive (F15 of the tunnel spec).** `PeerDecl.peer_keepalive :: Maybe Int`, last field. Unset, a host's
 links are what they were (25 s on every link when the host has no endpoint, none otherwise), and the field is absent
