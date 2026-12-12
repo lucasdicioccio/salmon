@@ -597,16 +597,18 @@ and adds `edgeKeptNote` to their notes (so those four nodes' representatives cha
 both plain `FS.dir`s refused a non-empty directory on `down` (reported `Failed`, which blocks what they stand on). Not
 kept, by reading: the certificate, its key and CSR, and microdns's self-signed key and CSR are under
 `Certificates`' `retainedDir`s, so `down` renames them aside (a later `run up` orders a new certificate); the microdns
-copies, the zone, nginx's files, the nft rule, the peers and the interface go. `tunnel-edge-serve-binary` now has a
+copies, the zone, nginx's files and the peers go. (Corrected by the Layer 2 run, "`Test.TunnelLayer2Spec`": the nft
+rule and the interface have no `down` and stay; microdns's secret and certificate were not renamed aside but left in
+place, and `microdns/` is now kept and its certificate removed; packages are kept.) `tunnel-edge-serve-binary` now has a
 `down` that removes the copy (its notes say so instead of "kept by run down"), after the unit's `down` has stopped the
 loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` is `Systemd`'s `stop`; nothing runs
 `systemctl disable`, so the `multi-user.target.wants` link is left dangling once the unit file is removed (not fixed).
-**Run:** Layer 0, `Test.TunnelEdgeSpec` ("run down keeps", 4 cases): the kept note on exactly `keptRefs` in all three
+**Run:** Layer 0, `Test.TunnelEdgeSpec` ("run down keeps", 4 cases, 7 since feature `4f965d58`): the kept note on exactly `keptRefs` in all three
 roles with no conflict, the refs' default paths, the four nodes' `down` run on a temporary state directory leaving
-every file and directory, the binary copy's `down` removing it and a second `down` doing nothing. **Not run:** the
-edge's `run down` on any machine (no Layer 2: no microdns binary outside the author's scratch directories), so whether
-every other node's `down` succeeds (the retained directories' renames inside `microdns/` and `acme/`, which have no
-directory node of their own; `serve.sock` being gone when `serve/` goes) is by reading only.
+every file and directory, the binary copy's `down` removing it and the socket and a second `down` doing nothing; since `4f965d58`
+also `microdns/` kept full, its certificate removed, and `packagesKept` on a package that does not exist (a regression
+fails there, not on the machine). **Run since (Layer 2, feature `4f965d58`):** the edge's `run down` and the `run up`
+after it in `Test.TunnelLayer2Spec` (steps 13 and 14); it found the four defects listed there, fixed.
 Also left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10, first slice below); the GCP address through `Deferred` (F7).
 
@@ -927,11 +929,65 @@ address otherwise (seen: `.2`, then `.105`), and the zone and `join.json` carry 
 With the loop running, the unchanged pass (`edge-2`) restarted nothing: before F10 it restarted microdns and nginx
 because of the watch line's lag; here the loop had already made that restart between the passes.
 
+**`kit-rotate` and the edge's `run down` (feature `4f965d58`, 2026-12-12)**, between the renewal and the revoke, which
+is now step 15. Run on the author's workstation (podman 5.7, kernel 7.0), microdns `97d6c41` built from its repository
+into a temporary directory, the kit from `cargo build --release`:
+
+11. `config kit-rotate --file F --peer blog | run up` in the control container: `private.key`/`public.key` moved to
+    `*.STAMP` (one stamp for both; the aside private key is the one `kit-issue` made), a new pair (45 bytes, 0600,
+    another key), `join.json` unchanged, no private-key byte (old or new) in the output. The same directive run again
+    moved nothing (same files, same new key).
+12. The edge directive on the new key: the new key is the interface's one peer, the old one pruned; the kit still
+    running on the old key is cut off (nginx 502); started again on the new key (a new container: the bind holds the
+    old inode) the page came back at once; no key byte in its log.
+13. `run down` of the installing edge directive (the rotated peer still in it), exit 0: no peer on the interface, the
+    serve unit stopped and its file gone, nginx's route table gone, microdns and nginx inactive, microdns not
+    answering, no page; `wireguard/private.key` and `acme/account/account.jwk` byte for byte what they were (`cmp`
+    against copies inside the container; nothing leaves it). Left in the state directory: those two, microdns's
+    `hmac.secret`, the renamed-aside `key.STAMP`/`csr.STAMP` under `microdns/` and `acme/`, `acme/cert.STAMP`. Left
+    outside it: `wg-tun` (no peer) and the nft chain `microdns-web` (neither has a `down`, below).
+14. `run up` of the same directive again: the edge's public key is the one before `run down`, the account file is
+    unchanged, a new wildcard was ordered from pebble, the serve unit is active, and the kit, **not restarted**, carried
+    the page again 194 s after the pass (its own handshake retry; a restart would have been immediate).
+
+Passing alone (547 s), and in the whole experimental suite (211 tests, the ACME Layer 2 cases running, none skipped); the kit came back 194 s after step 14 both times.
+
+**Found by that run and fixed** (all in `SreBox.TunnelEdge`, Layer 0 cases added in `Test.TunnelEdgeSpec` "run down
+keeps"):
+
+- **The edge's `run down` ran `apt-get remove` on every package it declares** (`systemd`, `iproute2`, `openssl`,
+  `nftables`, `wireguard`, `nginx`): `Debian.deb`'s `down`. It failed only because apt asks for confirmation (and
+  refuses `systemd` as protected), and the failures blocked the rest of the teardown. `packagesKept` now makes every
+  package node's `down` a no-op over the whole edge graph, the serve layer included (which declares `systemd` itself);
+  the root's notes carry `edgePackagesNote`. Only `down` changes on the package nodes, so their representatives do
+  not; the root's does (a note).
+- **`serve/` refused its `down`**: the stopped loop leaves `serve.sock`. `tunnel-edge-serve-binary`'s `down` removes it
+  after the copy (its notes name the socket).
+- **`microdns/` refused its `down`**: nothing removes `hmac.secret` or `cert.pem` (no `down`), and the retained key and
+  CSR directories are renamed aside inside it. `keptOnDown` now keeps that directory too, with `microdnsDirNote`
+  (`keptRefs` and `edgeKeptNote` are unchanged). The module notes above said microdns's secret and certificate are
+  renamed aside; they are not, they stay in place.
+- **After `run down`, `run up` failed at the ACME order** (`cannot verify CertificateVerify`): microdns's self-signed
+  certificate (`Certificates.selfSign`, check = expiry only, no `down`) survived while its key was renamed aside and
+  regenerated, so microdns served a mismatched pair and the pinned loopback TLS call failed. `keptOnDown` gives that
+  one node a `down` removing `cert.pem` (public), with `microdnsCertNote`; the next `run up` signs for the new key.
+  `selfSign` itself still does not compare the certificate with its key (every caller with a retained key directory
+  has the same trap after a `down`); not changed there, since adding a check changes every caller's `run up`.
+
+**Found, not fixed (a decision each):**
+
+- `run down` leaves the interface `wg-tun` (with its private key, listening, no peer) and the nft table
+  `tunnel_tun` with its `microdns-web` drop: `WG.iface`, `WG.server` and `Nft.rule` have no `down`, as
+  `specs/wireguard-mesh.md` section 2 says. Spec 5.2 asks only for the peers, which go. Whether the edge should delete
+  its interface and table on `run down` (an edge-local `down`, like `serverChecked`) is the owner's call.
+- The serve unit's `multi-user.target.wants` link is left dangling (known, "`SreBox.TunnelEdge`").
+
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
-the read-back over ssh, `Readiness` probes); `kit-rotate`; a host spoke (`WireGuardMesh` on kernel WireGuard from a
+the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a
 pull-mode document); the kit as `SreBox.TunnelSidecar`'s quadlet under user systemd (here plain `podman run`); the
-kit's Docker images; port 80's redirect; a websocket; the edge's `run down` (its kept nodes are built since, Layer 0 only: "`SreBox.TunnelEdge`");
-a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real network, NAT or loss.
+kit's Docker images; port 80's redirect; a websocket; the turnup's `run down` over ssh (the edge's own `run down` ran,
+above, through `podman exec`); a real machine's reboot; microdns over TCP, SOA/NS; CAA; Let's Encrypt; any real
+network, NAT or loss.
 
 How to run it:
 

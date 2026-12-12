@@ -369,9 +369,11 @@ WireGuard private key, the static address, the ACME account, and the kits' keys,
 Built for `edge.ssh` (2026-12-12, F6's second slice): the turnup's edge call uploads the binary
 again and runs the edge directive's `run down` there; the edge keeps the WireGuard key and the
 ACME account with their directories (`TunnelEdge.keptOnDown`, escalation `5fed85bb`, option b),
-and removes the serve unit's copy of the binary so its directory can go. The certificate, its key
-and microdns's own secret and certificate are renamed aside by their retained directories, not
-kept in place. With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
+and removes the serve unit's copy of the binary so its directory can go. The certificate and its key
+are renamed aside by their retained directories, not kept in place. Since the Layer 2 run (feature
+`4f965d58`, 2026-12-12): no Debian package is removed, microdns's directory (its secret) is kept and
+its self-signed certificate removed, and the interface and the nft table stay, without peers (no
+`down`; open, module notes "`Test.TunnelLayer2Spec`"). With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
 firewall rules, each only if it carries the tunnel's ownership mark (the label `salmon-tunnel=NAME` on the
 instance, the description `salmon:tunnel:NAME` on a rule; one without it is left), and keeps the address, the CA
 and its metadata; the edge itself is not called. Layer 0 only.
@@ -597,6 +599,11 @@ salmon-binary kit (kernel WireGuard) was not started. What ran and what did not 
   microdns and the proxy; removing the peer and running up again stops it (no peer, no record, 404). It found four
   defects (fixed) and two that need a decision (AppArmor's `wg` profile and `Systemd`'s missed restarts); what ran and
   what did not is in `resources/module-notes.md` ("`Test.TunnelLayer2Spec`").
+- **Layer 2, `kit-rotate` and the edge's `run down` (feature `4f965d58`, 2026-12-12)**: the same test, extended. The
+  rotation moves the pair aside and issues a new one, the edge swaps the peer, the old kit is cut off and the restarted
+  one serves; the edge's `run down` keeps the WireGuard key and the ACME account byte for byte, and the `run up` after
+  it serves through the untouched kit again. It found four defects in the edge's teardown (fixed) and one decision (the
+  interface and nft table have no `down`).
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
 
@@ -617,7 +624,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
-| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; the turnup's ssh path, `kit-rotate`, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
+| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the turnup's ssh path, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
 | F14 | (not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |

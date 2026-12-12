@@ -50,9 +50,12 @@ F4 built.
   the ACME account key and its directory. Every spoke's configuration and
   every issued kit carry the edge's public key, and the account is what a
   CAA @accounturi=@ would pin, so a teardown followed by a turnup must find
-  them again. The rest goes: peers, the interface, routes, the zone,
-  microdns, nginx, the nft rule, and with 'ServeInstall' the unit, its
-  directive and its copy of the binary.
+  them again. Also kept: microdns's directory (its secret), and every
+  Debian package ('packagesKept'). The rest goes: peers, routes, the zone,
+  microdns, nginx, microdns's self-signed certificate, and with
+  'ServeInstall' the unit, its directive, its copy of the binary and the
+  loop's socket. The interface and the nft table have no @down@ and stay,
+  without peers (seen in the Layer 2 run).
 
 What is not here: getting the directive onto the edge (the turnup binary,
 F6), a GCP edge (F7), and the per-route certificate fallback.
@@ -92,6 +95,10 @@ module SreBox.TunnelEdge (
     keptOnDown,
     keptRefs,
     edgeKeptNote,
+    edgePackagesNote,
+    microdnsDirNote,
+    microdnsCertNote,
+    packagesKept,
     port53Free,
     postTxtLoopback,
     restartWhenStale,
@@ -113,7 +120,9 @@ import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withText, (.=))
 import qualified Data.Aeson as Aeson
+import Data.Dynamic (fromDynamic)
 import Data.List (group, nub, sort)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -143,6 +152,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, withBinary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
+import qualified Salmon.Builtin.Nodes.Debian.Package as DebPackage
 import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import Salmon.Builtin.Nodes.Nginx (Upstream (..))
@@ -559,7 +569,7 @@ them (they are in its @notes@ too: names, addresses, ports and paths only).
 edgeOp :: Reporter Report -> Binaries -> EdgeSpec -> Op
 edgeOp r bins s = case (problems s, edgeHost s) of
     ([], Right host) -> case s.edge_serve of
-        Just ServeInstall -> served r bins s (standingDown (serveUnit s) (build host))
+        Just ServeInstall -> packagesKept (served r bins s (standingDown (serveUnit s) (build host)))
         Just ServeTending -> build host
         Nothing -> build host
     (ps, _) ->
@@ -572,9 +582,10 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 }
   where
     build host =
-        keptOnDown s $ op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
+        packagesKept $ keptOnDown s $ op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
             actions
                 { help = "tunnel edge " <> s.edge_name <> " for *." <> s.edge_domain
+                , notes = [edgePackagesNote]
                 , ref = mkRef "tunnel-edge" s.edge_name
                 }
       where
@@ -747,7 +758,71 @@ keptOnDown s = fmap (fmap keep)
     keep :: Extension -> Extension
     keep ext
         | ext.ref `elem` kept = ext{down = pure (), notes = ext.notes <> [edgeKeptNote | edgeKeptNote `notElem` ext.notes]}
+        | ext.ref == microdnsDirRef = ext{down = pure (), notes = ext.notes <> [microdnsDirNote | microdnsDirNote `notElem` ext.notes]}
+        | ext.ref == microdnsCertRef =
+            ext
+                { down = do
+                    present <- doesFileExist microdnsPem
+                    when present (removeFile microdnsPem)
+                , notes = ext.notes <> [microdnsCertNote | microdnsCertNote `notElem` ext.notes]
+                }
         | otherwise = ext
+    microdnsDirRef = mkRef "directory" (edgePaths s).path_microdns_dir
+    microdnsPem = (microdnsSetup s).microdns_setup_localPemPath
+    microdnsCertRef = mkRef "openssl-selfsign" microdnsPem
+
+{- | Said on microdns's self-signed certificate, whose @down@ 'keptOnDown'
+makes remove the file. "Salmon.Builtin.Nodes.Certificates"'s @selfSign@
+has no @down@ and checks only the expiry, while its key's retained
+directory is renamed aside on @down@: after a @run down@ the next @run up@
+made a new key and kept the old certificate, microdns served a key and a
+certificate that do not match, and the ACME node's pinned TLS call to it
+failed (@cannot verify CertificateVerify@), seen in the Layer 2 run. The
+certificate is public; removing it makes the next @run up@ sign one for the
+new key.
+-}
+microdnsCertNote :: Text
+microdnsCertNote = "removed by `run down`: its key is renamed aside then, and the next run up signs a certificate for the new key"
+
+{- | Said on microdns's state directory, which 'keptOnDown' keeps: no node
+removes microdns's HMAC secret or its self-signed certificate (the
+secret file and the certificate have no @down@, and the certificate's key
+and CSR are renamed aside inside it by their retained directories), so the
+directory is never empty on the way down and its plain 'FS.dir' @down@
+failed (seen in the Layer 2 run). Kept like @acme\/@, which has no
+directory node and holds the same kind of renamed-aside files.
+-}
+microdnsDirNote :: Text
+microdnsDirNote = "kept by `run down`: microdns's secret and certificate stay in it, and the retained key and CSR are renamed aside inside it"
+
+{- | Every Debian package node's @down@ made a no-op ('isPackageNode');
+applied over the whole edge, the serve layer included (which declares
+@systemd@ itself).
+-}
+packagesKept :: Op -> Op
+packagesKept = fmap (fmap keep)
+  where
+    keep ext
+        | isPackageNode ext = ext{down = pure ()}
+        | otherwise = ext
+
+{- | A Debian package node ('Debian.Package.deb', which carries its
+'Debian.Package' on @dynamics@). The edge keeps every package on @run
+down@: its packages are the machine's (@systemd@, @iproute2@, @openssl@ are
+among them), not the tunnel's, and spec 5.2 lists what @run down@ removes
+(routes, proxy configuration, peers), not packages. Found by the Layer 2
+run: each @deb@ node's @down@ ran @apt-get remove -q PKG@, which failed
+only because apt asks for confirmation (and refuses @systemd@ as
+protected), and the failures blocked the rest of the teardown. Only
+@down@ changes, so no package node's representative does;
+'edgePackagesNote' on the edge's root says so ('packagesKept').
+-}
+isPackageNode :: Extension -> Bool
+isPackageNode ext = any (\d -> isJust (fromDynamic d :: Maybe DebPackage.Package)) ext.dynamics
+
+-- | Said on the edge's root: what 'keptOnDown' does to package nodes.
+edgePackagesNote :: Text
+edgePackagesNote = "run down removes no Debian package: they are the machine's, not the tunnel's"
 
 -------------------------------------------------------------------------------
 -- under run serve (F10)
@@ -895,15 +970,16 @@ served r bins s edge =
 'serve_binary', mode 0755. Checked by comparing the two files' bytes;
 written to a sibling, then renamed, so a loop running the old copy keeps
 its file. Its @down@ removes the copy (it is this node's own file, at a path
-under the tunnel's state directory), so that the serve directory's own
-@down@ finds it empty; it runs after the unit's, which stops the loop.
+under the tunnel's state directory) and the loop's socket, which a stopped
+loop leaves behind, so that the serve directory's own @down@ finds it
+empty; it runs after the unit's, which stops the loop.
 -}
 serveBinaryCopy :: ServePaths -> Op
 serveBinaryCopy p =
     op "tunnel-edge-serve-binary" (deps [FS.dir (FS.Directory p.serve_dir)]) $ \actions ->
         actions
             { help = "the binary the serve unit runs, a copy of this one, at " <> Text.pack p.serve_binary
-            , notes = ["copied from the running binary (/proc/self/exe)", "removed by run down, after the unit is stopped"]
+            , notes = ["copied from the running binary (/proc/self/exe)", "removed by run down, after the unit is stopped, with the loop's socket " <> Text.pack p.serve_socket <> " (a stopped loop leaves it)"]
             , ref = mkRef "tunnel-edge-serve-binary" p.serve_binary
             , check = do
                 self <- readSymbolicLink "/proc/self/exe"
@@ -922,6 +998,10 @@ serveBinaryCopy p =
             , down = do
                 present <- doesFileExist p.serve_binary
                 when present (removeFile p.serve_binary)
+                -- the loop does not unlink its socket when systemd stops it, and the serve
+                -- directory's own down refuses a non-empty directory (seen in the Layer 2 run)
+                sock <- doesFileExist p.serve_socket
+                when sock (removeFile p.serve_socket)
             }
 
 {- | The hub with a @check@ on its @wg-server@ node (@wg set IFACE
