@@ -176,6 +176,13 @@ data UnitOptions
 defaultUnitOptions :: UnitOptions
 defaultUnitOptions = UnitOptions{unit_watch_zone = False, unit_prerequisites = Nothing}
 
+-- | The unit 'systemdMicroDNS' writes, in @\/etc\/systemd\/system@ ('unitFilePath').
+unitTarget :: Systemd.UnitTarget
+unitTarget = "salmon-microdns.service"
+
+unitFilePath :: FilePath
+unitFilePath = "/etc/systemd/system" </> Text.unpack unitTarget
+
 -- | Where 'systemdMicroDNS' writes the zone file microdns reads.
 zoneFilePath :: FilePath
 zoneFilePath = "/opt/rundir/microdns/microdns.zone"
@@ -219,7 +226,7 @@ systemdMicroDNSWith r opts arg =
     config = Systemd.Config Systemd.System "/etc/systemd/system" tgt unit service install
 
     tgt :: Systemd.UnitTarget
-    tgt = "salmon-microdns.service"
+    tgt = unitTarget
 
     hmacSecretFile, zoneFile, keyPath, pemPath :: FilePath
     hmacSecretFile = "/opt/rundir/microdns/microdns.secret"

@@ -90,6 +90,9 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.NetbirdControlPlaneSpec
                     , Test.TunnelEdgeSpec
                     , Test.TunnelTurnupSpec
+                    , Test.TunnelLayer2Spec
+    -- puts salmon-tunnel on the PATH of `cabal test` (Test.TunnelLayer2Spec bind-mounts it)
+    build-tool-depends: salmon-ops-recipes-experimental:salmon-tunnel
     build-depends:    base
                     , acme-not-a-joke
                     , aeson

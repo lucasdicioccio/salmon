@@ -79,8 +79,12 @@ capsh = installWith "libcap2-bin"
 wg :: Installer "wg"
 wg = installWith "wireguard"
 
+{- | Debian's and Ubuntu's package is @nftables@. This read @netfilter@, a
+package neither distribution has, until the tunnel's Layer 2 test (F12) ran
+the edge: @apt-get install netfilter@ failed and blocked every nft node.
+-}
 nft :: Installer "nft"
-nft = installWith "netfilter"
+nft = installWith "nftables"
 
 sysctl :: Installer "sysctl"
 sysctl = installWith "procps"

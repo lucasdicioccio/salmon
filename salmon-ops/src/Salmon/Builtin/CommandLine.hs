@@ -27,6 +27,7 @@ import Options.Generic
 import System.Exit (exitFailure)
 import Control.Exception (IOException, try)
 import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, openFile, stderr, stdin, stdout)
+import qualified System.Posix.IO as Posix
 
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Concurrency as Concurrency
@@ -1365,12 +1366,30 @@ execCommandOrSeedWithRewrites serveR r rewrites0 genBase traceBase cmd = do
     withGraphAndBytes :: (LBysteString.ByteString -> Op -> IO a) -> IO (Maybe a)
     withGraphAndBytes cont = do
         jsonbody <- LBysteString.getContents
+        _ <- pure $! LBysteString.length jsonbody
+        stdinOnDevNull
         case eitherDecode jsonbody of
             Left err -> do
                 putStrLn ("failed to json-parse graph: " <> err)
                 pure Nothing
             Right a -> do
                 Just <$> cont jsonbody (run traceBase a)
+
+{- | Points descriptor 0 at @\/dev\/null@ once the directive has been read.
+The lazy read closes standard input at its end, and a closed descriptor 0 is
+handed to the next file this process opens: a node that then gives that file
+to a child as its standard output, with the child's standard input replaced
+('Salmon.Builtin.Nodes.Binary.detachedStdin'), has the child's @dup2@ onto 0
+overwrite it first. Seen with the tunnel's kit key (Layer 2, F12): @wg
+genkey@ wrote its key to a descriptor that was @\/dev\/null@ read-only, got
+@EBADF@, exited 0, and left an empty @private.key@.
+-}
+stdinOnDevNull :: IO ()
+stdinOnDevNull = do
+    fd <- Posix.openFd "/dev/null" Posix.ReadOnly Posix.defaultFileFlags
+    when (fd /= Posix.stdInput) $ do
+        _ <- Posix.dupTo fd Posix.stdInput
+        Posix.closeFd fd
 
 {- | What @run up --phase build@ runs ("Salmon.Op.PassPhase"): the build
 nodes and their dependencies, and a 'UpDown.Gate' skipping every other node.

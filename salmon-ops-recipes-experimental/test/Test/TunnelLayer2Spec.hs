@@ -1,0 +1,494 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
+{- | Layer 2: the self-hosted tunnel end to end, under rootless podman (F12
+of specs/self-hosted-tunnel.md). Everything runs in containers on one podman
+network of the test's own; nothing binds a host port, and nothing touches the
+host's WireGuard, nginx, routes or nftables (each container has its own
+network namespace).
+
+* __The edge__: an Ubuntu 26.04 container booted with systemd and
+  @NET_ADMIN@ (in its own user namespace), from the image built from
+  @test\/tunnel-l2\/Containerfile@. The real @salmon-tunnel@ binary runs the
+  real @edge@ directive there (@podman exec -i ... salmon-tunnel run up@):
+  kernel WireGuard (@wg-tun@, in the container's namespace), the prune, nft,
+  microdns under systemd, the ACME order, nginx under systemd.
+* __The CA__: Let's Encrypt's pebble 2.9.0, its DNS-01 lookups sent to
+  microdns on the edge. @acme-not-a-joke-0.2@ needs a directory shim (see
+  "Test.AcmeMicrodnsSpec"): here an @nginx:alpine@ container serving
+  pebble's own directory, with the meta fields the library requires, over TLS
+  from a throwaway CA the edge trusts, as @https:\/\/acmeshim\/@.
+* __The control machine__: @salmon-tunnel config kit-issue ... | salmon-tunnel
+  run up@ in a throwaway container of the same image (it needs @wg@), on a
+  bind-mounted turnup file and kits directory. The edge directive is what the
+  turnup's edge call builds ('edgeSpecOf' on the same file and the kit's
+  public key); the ssh upload is not exercised.
+* __The spoke__: an unchanged @nginx:alpine@ serving a page, and the Rust
+  kit (@rs\/salmon-tunnel-kit@, user-space WireGuard) as its sidecar on
+  @--network container:@ with every capability dropped and a read-only root,
+  given the @join.json@ and key @kit-issue@ wrote.
+* __The client__: a container on the network resolving @blog.DOMAIN@
+  through microdns (@dig \@EDGE@) and fetching @https:\/\/blog.DOMAIN\/@ with
+  pebble's root as its only trust.
+
+Then __revoke__: the edge directive of the file without the peer, a plain
+@run up@. The peer leaves the interface, the name leaves the zone, the route
+leaves nginx (404).
+
+The edge's state directory is under @\/etc\/wireguard@: on a host whose
+AppArmor ships a @wg@ profile (Ubuntu 26.04 does, enforced, and it attaches to
+@\/usr\/bin\/wg@ inside an unconfined container too), @wg set ... private-key
+PATH@ may open nothing outside @\/etc\/wireguard@, and the edge's default
+(@\/var\/lib\/salmon-tunnel\/NAME@) fails with @fopen: Permission denied@.
+See the module notes.
+
+Needs, else skipped loudly (reported as passing): @podman@ and @openssl@ on
+the PATH; the images (it never pulls or builds): the edge image
+('edgeImage', @SALMON_TEST_TUNNEL_EDGE_IMAGE@), pebble ('pebbleImage',
+@SALMON_TEST_PEBBLE_IMAGE@) and @nginx:alpine@; and three binaries built on
+the host and bind-mounted, so linked against a glibc the image has:
+@salmon-tunnel@ (@SALMON_TEST_TUNNEL_BIN@, else the PATH, where cabal puts
+it), @microdns@ (@SALMON_TEST_MICRODNS@, else the PATH) and
+@salmon-tunnel-kit@ (@SALMON_TEST_TUNNEL_KIT@, else the PATH).
+-}
+module Test.TunnelLayer2Spec (tests) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, try)
+import Control.Monad (forM_, unless, void, when)
+import Data.Aeson (Value (..), decode, encode)
+import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LBS
+import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.Bits ((.&.))
+import Data.List (isInfixOf)
+import Data.Maybe (isJust)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable)
+import System.Environment (lookupEnv)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
+import System.Posix.Files (fileMode, getFileStatus, setFileMode)
+import System.Posix.Process (getProcessID)
+import System.Process (readProcessWithExitCode)
+import Test.Tasty (TestTree, testGroup, withResource)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import SreBox.TunnelEdge (EdgeSpec (..))
+import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, loadTunnel)
+
+-- | Built from @salmon-ops-recipes-experimental\/test\/tunnel-l2\/Containerfile@.
+edgeImage :: String
+edgeImage = "localhost/salmon-tunnel-l2-edge:1"
+
+-- | Not 2.10: see "Test.AcmeMicrodnsSpec".
+pebbleImage :: String
+pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
+
+nginxImage :: String
+nginxImage = "docker.io/library/nginx:alpine"
+
+domain :: String
+domain = "tun.example.test"
+
+-- | Under @\/etc\/wireguard@ for the host's AppArmor @wg@ profile (module header).
+stateDir :: String
+stateDir = "/etc/wireguard/salmon-tunnel-tun"
+
+data Tools = Tools
+    { toolEdgeImage :: String
+    , toolPebbleImage :: String
+    , toolTunnel :: FilePath
+    , toolMicrodns :: FilePath
+    , toolKit :: FilePath
+    }
+
+data Env = Env
+    { envTools :: Tools
+    , envWork :: FilePath
+    , envNet :: String
+    , envEdge :: String
+    , envSvc :: String
+    , envKit :: String
+    , envEdgeIp :: String
+    }
+
+tests :: TestTree
+tests =
+    withResource acquire release $ \getEnv ->
+        testGroup
+            "salmon tunnel end to end (Layer 2: podman edge, pebble, microdns, kit sidecar, revoke)"
+            [ testCase "a page through the edge, kernel WireGuard and the kit; then revoked by removing the peer" $ do
+                r <- getEnv
+                case r of
+                    Left why -> hPutStrLn stderr $ "SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real"
+                    Right (env, _) -> endToEnd env
+            ]
+
+-------------------------------------------------------------------------------
+-- set-up
+
+type Resource = Either String (Env, IO ())
+
+prerequisites :: IO (Either String Tools)
+prerequisites = do
+    hasPodman <- isJust <$> findExecutable "podman"
+    hasOpenssl <- isJust <$> findExecutable "openssl"
+    edge <- maybe edgeImage id <$> lookupEnv "SALMON_TEST_TUNNEL_EDGE_IMAGE"
+    pebble <- maybe pebbleImage id <$> lookupEnv "SALMON_TEST_PEBBLE_IMAGE"
+    tunnel <- binary "SALMON_TEST_TUNNEL_BIN" "salmon-tunnel"
+    microdns <- binary "SALMON_TEST_MICRODNS" "microdns"
+    kit <- binary "SALMON_TEST_TUNNEL_KIT" "salmon-tunnel-kit"
+    if not hasPodman
+        then pure (Left "`podman` not found on PATH")
+        else
+            if not hasOpenssl
+                then pure (Left "`openssl` not found on PATH")
+                else do
+                    missingImages <- filterM' (fmap not . imageExists) [edge, pebble, nginxImage]
+                    pure $ case (missingImages, tunnel, microdns, kit) of
+                        (img : _, _, _, _)
+                            | img == edge -> Left ("the edge image " <> edge <> " is not built (podman build -t " <> edgeImage <> " salmon-ops-recipes-experimental/test/tunnel-l2)")
+                            | otherwise -> Left ("the image " <> img <> " is not pulled (podman pull " <> img <> ")")
+                        (_, Left why, _, _) -> Left why
+                        (_, _, Left why, _) -> Left why
+                        (_, _, _, Left why) -> Left why
+                        ([], Right t, Right m, Right k) -> Right (Tools edge pebble t m k)
+  where
+    binary :: String -> String -> IO (Either String FilePath)
+    binary var name = do
+        fromEnv <- lookupEnv var
+        found <- maybe (findExecutable name) (pure . Just) fromEnv
+        case found of
+            Nothing -> pure (Left ("no " <> name <> " binary (" <> var <> " or `" <> name <> "` on PATH)"))
+            Just path -> do
+                ok <- doesFileExist path
+                pure $ if ok then Right path else Left (var <> "=" <> path <> " does not exist")
+    imageExists img = do
+        (code, _, _) <- readProcessWithExitCode "podman" ["image", "exists", img] ""
+        pure (code == ExitSuccess)
+    filterM' p = fmap concat . mapM (\x -> (\b -> [x | b]) <$> p x)
+
+acquire :: IO Resource
+acquire = do
+    found <- prerequisites
+    case found of
+        Left why -> pure (Left why)
+        Right tools -> do
+            (work, cleanTmp) <- tempDir
+            suffix <- uniqueSuffix
+            let name what = "salmon-f12-" <> what <> "-" <> suffix
+                net = name "net"
+                edge = name "edge"
+                pebble = name "pebble"
+                shim = name "shim"
+                svc = name "svc"
+                kit = name "kit"
+                stop = do
+                    forM_ [kit, svc, shim, pebble, edge] $ \c -> do
+                        -- a rootless netns teardown has been seen to fail once and pass on retry
+                        (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
+                        when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
+                    void (readProcessWithExitCode "podman" ["network", "rm", "-f", net] "")
+                    cleanTmp
+            started <- try (setUp tools work net edge pebble shim)
+            case started of
+                Left (e :: SomeException) -> do
+                    logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "40", c] "") [pebble, shim, edge]
+                    stop
+                    ioError (userError ("setting up the tunnel's Layer 2 test failed: " <> show e <> logs))
+                Right edgeIp ->
+                    pure (Right (Env tools work net edge svc kit edgeIp, stop))
+
+release :: Resource -> IO ()
+release (Left _) = pure ()
+release (Right (_, stop)) = stop
+
+{- | The network, the edge (booted), pebble pointed at the edge's microdns, the
+edge trusting pebble and the shim, and the shim serving pebble's directory.
+Returns the edge's address on the network.
+-}
+setUp :: Tools -> FilePath -> String -> String -> String -> String -> IO String
+setUp tools work net edge pebble shim = do
+    podman ["network", "create", net]
+    podman
+        [ "run", "-d", "--name", edge, "--network", net, "--cap-add", "NET_ADMIN"
+        , "-v", tools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+        , "-v", tools.toolMicrodns <> ":/usr/local/bin/microdns:ro,Z"
+        , tools.toolEdgeImage
+        ]
+    waitFor "the edge's systemd" $ do
+        (_, out, _) <- readProcessWithExitCode "podman" ["exec", edge, "systemctl", "is-system-running"] ""
+        pure (takeWhile (/= '\n') out `elem` ["running", "degraded"])
+    edgeIp <- takeWhile (/= '\n') <$> podmanOut ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", edge]
+    when (null edgeIp) $ ioError (userError "the edge has no address on the test network")
+    podman
+        [ "run", "-d", "--name", pebble, "--network", net, "--network-alias", "pebble"
+        , "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-e", "PEBBLE_AUTHZREUSE=0"
+        , tools.toolPebbleImage
+        , "-config", "/test/config/pebble-config.json", "-dnsserver", edgeIp <> ":53"
+        ]
+    -- the shim's throwaway CA and certificate, made on the host
+    let ca = work </> "shim-ca.pem"
+        caKey = work </> "shim-ca.key"
+        shimDir = work </> "shim"
+        minica = work </> "pebble-minica.pem"
+    createDirectoryIfMissing True shimDir
+    openssl ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", ca, "-days", "2", "-subj", "/CN=salmon-f12-test-ca"]
+    openssl ["req", "-newkey", "rsa:2048", "-nodes", "-keyout", shimDir </> "shim.key", "-out", work </> "shim.csr", "-subj", "/CN=acmeshim"]
+    writeFile (work </> "shim.ext") "subjectAltName=DNS:acmeshim\n"
+    openssl ["x509", "-req", "-in", work </> "shim.csr", "-CA", ca, "-CAkey", caKey, "-CAcreateserial", "-out", shimDir </> "shim.pem", "-days", "2", "-extfile", work </> "shim.ext"]
+    podman ["cp", pebble <> ":/test/certs/pebble.minica.pem", minica]
+    podman ["cp", minica, edge <> ":/usr/local/share/ca-certificates/salmon-f12-pebble-minica.crt"]
+    podman ["cp", ca, edge <> ":/usr/local/share/ca-certificates/salmon-f12-shim-ca.crt"]
+    podman ["exec", edge, "update-ca-certificates"]
+    waitFor "pebble's directory" (succeeds ["exec", edge, "curl", "-sSf", "https://pebble:14000/dir"])
+    dir <- podmanOut ["exec", edge, "curl", "-sSf", "https://pebble:14000/dir"]
+    LBS.writeFile (shimDir </> "directory") =<< withRequiredMeta (LBS8.pack dir)
+    writeFile (work </> "shim.conf") $
+        unlines
+            [ "server {"
+            , "  listen 443 ssl;"
+            , "  server_name acmeshim;"
+            , "  ssl_certificate /etc/shim/shim.pem;"
+            , "  ssl_certificate_key /etc/shim/shim.key;"
+            , "  root /etc/shim;"
+            , "  location / { default_type application/json; try_files /directory =404; }"
+            , "}"
+            ]
+    forM_ ["shim.key", "shim.pem", "directory"] $ \f -> setFileMode (shimDir </> f) 0o644
+    podman
+        [ "run", "-d", "--name", shim, "--network", net, "--network-alias", "acmeshim"
+        , "-v", shimDir <> ":/etc/shim:ro,Z"
+        , "-v", work </> "shim.conf" <> ":/etc/nginx/conf.d/default.conf:ro,Z"
+        , nginxImage
+        ]
+    waitFor "the directory shim" (succeeds ["exec", edge, "curl", "-sSf", "https://acmeshim/directory"])
+    pure edgeIp
+
+-- | Pebble's directory with the @meta@ fields @acme-not-a-joke-0.2@ requires (see "Test.AcmeMicrodnsSpec").
+withRequiredMeta :: LBS.ByteString -> IO LBS.ByteString
+withRequiredMeta body = case decode body of
+    Just (Object dir) -> pure $ encode $ Object $ maybe dir (\meta -> KeyMap.insert "meta" (addRequired meta) dir) (KeyMap.lookup "meta" dir)
+    _ -> ioError (userError ("pebble's directory is not an object: " <> LBS8.unpack body))
+  where
+    addRequired (Object meta) =
+        Object $
+            KeyMap.unionWith
+                const
+                meta
+                ( KeyMap.fromList
+                    [ ("website", String "https://github.com/letsencrypt/pebble")
+                    , ("caaIdentities", Array mempty)
+                    , ("termsOfService", String "data:text/plain,none")
+                    ]
+                )
+    addRequired other = other
+
+-------------------------------------------------------------------------------
+-- the run
+
+endToEnd :: Env -> IO ()
+endToEnd env = do
+    let work = env.envWork </> "work"
+        kits = work </> "kits"
+        tunnelFile peers = turnupFile env.envEdgeIp peers
+        blogPeer = "{\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"10.77.0.20\", \"routes\": [{\"name\": \"blog\", \"port\": 80}]}"
+    createDirectoryIfMissing True kits
+    writeFile (work </> "tunnel-empty.json") (tunnelFile "")
+    writeFile (work </> "tunnel-blog.json") (tunnelFile blogPeer)
+    emptyTunnel <- loaded (work </> "tunnel-empty.json")
+    blogTunnel <- loaded (work </> "tunnel-blog.json")
+
+    -- 1. the edge with no spoke: WireGuard, microdns, the wildcard from pebble, nginx
+    step "edge, no spoke"
+    runEdge env "edge-0" (edgeSpecOf emptyTunnel [])
+    cert <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", stateDir </> "acme/cert/wildcard.pem", "-noout", "-issuer", "-ext", "subjectAltName"]
+    assertBool ("the edge holds a wildcard from pebble: " <> cert) (("DNS:*." <> domain) `isInfixOf` cert && "Pebble" `isInfixOf` cert)
+
+    -- 2. the edge's public key read back (the turnup does it over ssh), then kit-issue on a control container
+    step "kit-issue"
+    edgePub <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "public-key"]
+    writeFile (kits </> "edge.pub") (edgePub <> "\n")
+    issueLog <-
+        podmanOut
+            [ "run", "--rm", "--network", "none"
+            , "-v", work <> ":/work:Z"
+            , "-v", env.envTools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+            , env.envTools.toolEdgeImage
+            , "sh", "-c", "set -e; salmon-tunnel config kit-issue --file /work/tunnel-blog.json --peer blog > /tmp/directive.json; salmon-tunnel run up < /tmp/directive.json 2>&1"
+            ]
+    privateKey <- ByteString.readFile (kits </> "blog" </> "private.key")
+    mode <- fileMode <$> getFileStatus (kits </> "blog" </> "private.key")
+    assertEqual "private.key is a WireGuard key (44 base64 characters and a newline)" 45 (ByteString.length privateKey)
+    assertEqual "private.key is 0600" 0o600 (mode .&. 0o777)
+    kitPub <- Text.strip . Text.decodeUtf8 <$> ByteString.readFile (kits </> "blog" </> "public.key")
+    joinDoc <- readFile (kits </> "blog" </> "join.json")
+    assertBool ("join.json names the edge's endpoint and key: " <> joinDoc) (("\"" <> env.envEdgeIp <> ":51820\"") `isInfixOf` joinDoc && edgePub `isInfixOf` joinDoc)
+    assertBool "the private key is in no line kit-issue printed" (not (ByteString.isInfixOf (ByteString.take 44 privateKey) (Text.encodeUtf8 (Text.pack issueLog))))
+
+    -- 3. the edge with the kit as a spoke
+    step "edge, with the blog spoke"
+    runEdge env "edge-1" (edgeSpecOf blogTunnel [("blog", kitPub)])
+    peers <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+    assertEqual "the kit's key is the interface's one peer" [Text.unpack kitPub] (lines peers)
+
+    -- 4. the service and the kit beside it
+    step "service and kit sidecar"
+    token <- ("salmon-f12-page-" <>) <$> uniqueSuffix
+    let page = env.envWork </> "page"
+    createDirectoryIfMissing True page
+    writeFile (page </> "index.html") (token <> "\n")
+    setFileMode (page </> "index.html") 0o644
+    podman ["run", "-d", "--name", env.envSvc, "--network", env.envNet, "-v", page <> ":/usr/share/nginx/html:ro,Z", nginxImage]
+    podman
+        [ "run", "-d", "--name", env.envKit, "--network", "container:" <> env.envSvc
+        , "--cap-drop", "all", "--read-only"
+        , "-v", env.envTools.toolKit <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z"
+        , "-v", kits </> "blog" </> "join.json" <> ":/run/tunnel/join.json:ro,Z"
+        , "-v", kits </> "blog" </> "private.key" <> ":/run/secrets/tunnel.key:ro,Z"
+        , env.envTools.toolEdgeImage
+        , "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
+        ]
+
+    -- 5. a client: resolve through microdns, fetch over TLS trusting pebble's root alone
+    step "client through the tunnel"
+    chain <- (<>) <$> podmanOut ["exec", env.envEdge, "curl", "-sSf", "https://pebble:15000/roots/0"] <*> podmanOut ["exec", env.envEdge, "curl", "-sSf", "https://pebble:15000/intermediates/0"]
+    writeFile (env.envWork </> "pebble-chain.pem") chain
+    waitFor "the page through the tunnel" $ (token `isInfixOf`) <$> client env "blog"
+    seen <- client env "blog"
+    hPutStrLn stderr ("F12 client, through the tunnel: " <> seen)
+    assertBool ("blog." <> domain <> " resolves to the edge and serves the page") (("resolved=" <> env.envEdgeIp) `isInfixOf` seen && token `isInfixOf` seen)
+    unknown <- client env "nope"
+    assertBool ("an unknown name is 404: " <> unknown) ("code=404" `isInfixOf` unknown)
+    kitLog <- podmanOut ["logs", env.envKit]
+    assertBool "the kit logs no key" (not (ByteString.isInfixOf (ByteString.take 44 privateKey) (Text.encodeUtf8 (Text.pack kitLog))))
+
+    -- 6. the same directive again changes nothing visible
+    step "edge, the same directive again"
+    runEdge env "edge-2" (edgeSpecOf blogTunnel [("blog", kitPub)])
+    again <- client env "blog"
+    assertBool ("still served after a second pass: " <> again) (token `isInfixOf` again)
+
+    -- 7. revoke: the peer removed from the file, a plain run up
+    step "revoke"
+    runEdge env "edge-3" (edgeSpecOf emptyTunnel [])
+    peersAfter <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+    assertEqual "no peer left on the interface" [] (lines peersAfter)
+    revoked <- client env "blog"
+    hPutStrLn stderr ("F12 client, after the revoke: " <> revoked)
+    assertBool ("the name is gone from the zone: " <> revoked) (not (("resolved=" <> env.envEdgeIp) `isInfixOf` revoked))
+    assertBool ("the route is gone from nginx (404) and the page is not served: " <> revoked) ("code=404" `isInfixOf` revoked && not (token `isInfixOf` revoked))
+  where
+    step what = hPutStrLn stderr ("F12 step: " <> what)
+    loaded :: FilePath -> IO Tunnel
+    loaded path = loadTunnel path >>= either (\e -> assertFailure ("the turnup file is refused: " <> e) >> error "unreachable") pure
+
+{- | The turnup file (spec 5.1): the edge reached over "ssh" at its address
+on the test network (the address the zone and @join.json@ carry; no ssh is
+made), the ACME directory the shim's, the state under @\/etc\/wireguard@.
+-}
+turnupFile :: String -> String -> String
+turnupFile edgeIp peers =
+    unlines
+        [ "{"
+        , "  \"name\": \"tun\","
+        , "  \"domain\": \"" <> domain <> "\","
+        , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\"},"
+        , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\"},"
+        , "  \"subnet\": \"10.77.0.0/24\","
+        , "  \"kits_dir\": \"kits\","
+        , "  \"peers\": [" <> peers <> "]"
+        , "}"
+        ]
+
+-- | The unit of a @systemctl restart UNIT@ in a reporter line.
+restartOf :: String -> Maybe String
+restartOf l = case breakOn "[\"restart\",\"" l of
+    Just rest -> Just (takeWhile (/= '"') rest)
+    Nothing -> Nothing
+  where
+    breakOn pat str
+        | null str = Nothing
+        | pat `isPrefixOfS` str = Just (drop (length pat) str)
+        | otherwise = breakOn pat (drop 1 str)
+    isPrefixOfS a b = take (length a) b == a
+
+-- | @salmon-tunnel run up@ of an edge directive on the edge; the output is kept under the work directory.
+runEdge :: Env -> String -> EdgeSpec -> IO ()
+runEdge env label spec = do
+    let directive = LBS8.unpack (encode (DirEdge spec))
+    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-i", env.envEdge, "salmon-tunnel", "run", "up"] directive
+    writeFile (env.envWork </> (label <> ".log")) (out <> err)
+    -- what the pass restarted, for the record (the module notes quote it)
+    hPutStrLn stderr ("F12 " <> label <> " restarted: " <> show [unit | l <- lines out, "CommandStart" `isInfixOf` l, Just unit <- [restartOf l]])
+    unless (code == ExitSuccess) $
+        assertFailure $
+            "the edge's run up (" <> label <> ") failed: "
+                <> unlines [take 600 l | l <- lines (out <> err), any (`isInfixOf` l) ["Failed", "Blocked", "stderr", "error"]]
+
+{- | One client request from a fresh container on the network: what microdns
+answers for @LABEL.DOMAIN@ and the status and body of @https:\/\/LABEL.DOMAIN\/@
+sent to the edge, trusting pebble's chain alone.
+-}
+client :: Env -> String -> IO String
+client env label = do
+    let name = label <> "." <> domain
+        script =
+            "echo \"resolved=$(dig +short +time=2 +tries=1 @" <> env.envEdgeIp <> " " <> name <> ")\"; "
+                <> "curl -sS --max-time 10 -w '\\ncode=%{http_code}\\n' --cacert /ca.pem --resolve "
+                <> name <> ":443:" <> env.envEdgeIp <> " https://" <> name <> "/ 2>&1"
+    (_, out, err) <-
+        readProcessWithExitCode
+            "podman"
+            ["run", "--rm", "--network", env.envNet, "-v", env.envWork </> "pebble-chain.pem" <> ":/ca.pem:ro,Z", env.envTools.toolEdgeImage, "sh", "-c", script]
+            ""
+    pure (out <> err)
+
+-------------------------------------------------------------------------------
+-- helpers
+
+podman :: [String] -> IO ()
+podman args = void (podmanOut args)
+
+podmanOut :: [String] -> IO String
+podmanOut args = do
+    (code, out, err) <- readProcessWithExitCode "podman" args ""
+    unless (code == ExitSuccess) $
+        ioError (userError ("podman " <> unwords args <> " exited " <> show code <> ": " <> out <> err))
+    pure out
+
+succeeds :: [String] -> IO Bool
+succeeds args = do
+    (code, _, _) <- readProcessWithExitCode "podman" args ""
+    pure (code == ExitSuccess)
+
+openssl :: [String] -> IO ()
+openssl args = do
+    (code, out, err) <- readProcessWithExitCode "openssl" args ""
+    unless (code == ExitSuccess) $ ioError (userError ("openssl " <> unwords args <> ": " <> out <> err))
+
+waitFor :: String -> IO Bool -> IO ()
+waitFor what probe = go (90 :: Int)
+  where
+    go 0 = ioError (userError (what <> " was not ready within 90s"))
+    go n = do
+        ok <- probe
+        unless ok $ threadDelay 1000000 >> go (n - 1)
+
+tempDir :: IO (FilePath, IO ())
+tempDir = do
+    (code, out, err) <- readProcessWithExitCode "mktemp" ["-d", "-t", "salmon-tunnel-f12.XXXXXX"] ""
+    unless (code == ExitSuccess) $ ioError (userError ("mktemp: " <> err))
+    let dir = takeWhile (/= '\n') out
+    createDirectoryIfMissing True (dir </> "work")
+    pure (dir, void (readProcessWithExitCode "rm" ["-rf", dir] ""))
+
+uniqueSuffix :: IO String
+uniqueSuffix = do
+    pid <- getProcessID
+    t <- getPOSIXTime
+    pure (show pid <> "-" <> show (floor (t * 1000) `mod` (100000000 :: Integer)))

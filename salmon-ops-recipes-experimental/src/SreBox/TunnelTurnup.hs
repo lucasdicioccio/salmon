@@ -138,7 +138,7 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.IO (Handle, IOMode (..), hClose, withFile)
-import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.Files (fileMode, fileSize, getFileStatus)
 import qualified System.Posix.Directory as Posix
 import qualified System.Posix.IO as Posix
 import System.Posix.Types (FileMode)
@@ -900,13 +900,19 @@ kitPrivateKey t name =
                 bracketOnError
                     (Posix.openFd paths.kit_private_key Posix.WriteOnly flags >>= Posix.fdToHandle)
                     hClose
-                    (\h -> genkeyInto h >> hClose h)
+                    (\h -> genkeyInto h >> hClose h >> nonEmpty)
         case result of
             Right () -> pure ()
             Left (err :: SomeException) -> do
                 -- an empty or partial file would pass for a key next time
                 _ <- try (removeFile paths.kit_private_key) :: IO (Either SomeException ())
                 throwIO err
+    -- wg genkey exits 0 when it cannot write its key (Layer 2 saw EBADF),
+    -- so an empty file is a failure here, not a key
+    nonEmpty :: IO ()
+    nonEmpty = do
+        size <- fileSize <$> getFileStatus paths.kit_private_key
+        when (size == 0) $ throwIO (userError (paths.kit_private_key <> ": wg genkey wrote nothing"))
     genkeyInto :: Handle -> IO ()
     genkeyInto h = do
         (_, _, _, ph) <- Binary.detachedStdin ((proc "wg" ["genkey"]){std_out = UseHandle h}) createProcess

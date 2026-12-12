@@ -268,9 +268,16 @@ Layer 0 (`Test.NginxEdgeSpec`: goldens of both files and the unit, watched files
 variants, every refusal, the table rewritten without a dropped route and an invalid config not written (real file IO in
 a temp dir), the folded `setup` graph holding a keyed-watch key node and no byte of a generated key file in any
 `help`/`notes`); by hand, the rendered files under `nginx:alpine` in podman (`nginx -t` ok; unknown name 404, port 80
-301 to https, a route with its upstream down 502, over IPv4 and IPv6). **Not run:** the systemd unit, the keyed restart on
-a real certificate change, a Debian install with the package's unit replaced, a websocket through it. Used by `SreBox.TunnelEdge` (F5),
-Layer 0 only.
+301 to https, a route with its upstream down 502, over IPv4 and IPv6). **Run under systemd by the tunnel's Layer 2 test
+(F12, `Test.TunnelLayer2Spec`)**, on Ubuntu 26.04 with the package's nginx installed and running: the unit never started
+before, because `access_log /dev/stdout` cannot be opened when stdout is the journal's socket (`open() "/dev/stdout"
+failed (6: No such device or address)`); it is now `access_log syslog:server=unix:/dev/log,tag=nginx_edge` (the golden
+changed; nothing had deployed it). The package's nginx, already active under the name the unit replaces, was left
+running on its default site: the service node's check saw active, enabled and no `NeedDaemonReload` (another unit's
+`daemon-reload` earlier in the pass had cleared it, see `SreBox.TunnelEdge`'s restart guards). Through that test: a route
+added and one removed are served after one pass (with the edge's guard), an unknown name is 404, the wildcard from
+pebble verifies against pebble's root. **Not run:** the keyed restart on a real certificate renewal, port 80's redirect,
+a websocket through it, IPv6.
 
 Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-recipes` ←
 `salmon-apps`, with `salmon-ops-recipes-experimental` branching off `salmon-ops-recipes` as an
@@ -461,8 +468,11 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   the tunnel. Run with the default `debian:bookworm-slim` and with
   `SALMON_KIT_TEST_IMAGE=docker.io/library/node:22-bookworm` (the binaries are built on the host
   and bind-mounted, so the image needs a glibc at least as old as the build's weak symbols
-  allow; bookworm's 2.36 worked). **Not run:** against **kernel WireGuard** or a real edge (the only peer it has met is
-  boringtun), so interop with the kernel's implementation is untested; the Docker images (the
+  allow; bookworm's 2.36 worked). **Since F12** (`Test.TunnelLayer2Spec`): the release build, as a sidecar of
+  `nginx:alpine` with every capability dropped, handshook with **kernel WireGuard** (the edge container's `wg-tun`, set up
+  by the edge directive) and carried an HTTPS request's proxied leg to the page, from a `join.json` and key written by
+  `kit-issue`; the keepalive, the 120 s abort and the connection limit were not exercised there. **Not run:** a real
+  edge over a real network; the Docker images (the
   `Dockerfile`s were never built: `rust:1-alpine` was not pulled) and `compose.yaml` (never
   brought up); the musl build; any network with real loss or a NAT; throughput and CPU at idle
   were not measured.
@@ -547,7 +557,7 @@ of the four file copies, not under the unit, so the copies wait for the files th
 file are siblings under `systemdServiceWatchingWith`: whether a changed zone restarts microdns in the same pass or the
 next depends on the order the driver takes them in, which was not checked.
 
-**Run:** Layer 0 only, `Test.TunnelEdgeSpec` (26 cases, with the whole experimental suite, 128 passing, the ACME Layer 2
+**Run:** Layer 0 (since F12 also Layer 2, see "`Test.TunnelLayer2Spec`"; two Layer 0 cases added there for the guards), `Test.TunnelEdgeSpec` (26 cases, with the whole experimental suite, 128 passing, the ACME Layer 2
 cases skipped for want of a microdns binary): refusals, the zone, the edge's and a spoke's mesh views, the prune's
 identity, the route table, the nft rule's text, the port-53 verdict on `ss` fixtures, the folded graph's order (hub ->
 prune -> nginx; secret, certificate, nft rule and port check -> microdns unit -> ACME -> nginx), a dropped spoke gone
@@ -565,6 +575,20 @@ account, certificate key and certificate are under `retainedDir`s, so `down` ren
 ("keeps ... the ACME account"); the microdns copies are removed. The `keptNode` pattern belongs here or in F6. Also
 left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10); the GCP address through `Deferred` (F7).
+
+**Restart guards (F12).** `restartWhenStale` follows each unit (`tunnel-edge-restart-if-stale`, keyed on the unit):
+it restarts the unit when its unit file or a file it reads (nginx: `Nginx.Edge.watchedFiles`; microdns: the zone)
+changed strictly after the unit's current activation began (`systemctl show --timestamp=us+utc` `InactiveExitTimestamp`
+against each file's ctime; `staleVerdict` is the pure part). The ACME node stands on microdns's guard, the edge's root
+on nginx's. Added because the Layer 2 run showed the service nodes alone leave a changed edge serving the old
+configuration, for two reasons that are `Systemd`'s, not the edge's, and are **not fixed there** (a decision for every
+caller; see "`Test.TunnelLayer2Spec`"): (1) `checkService` relies on `NeedDaemonReload`, and the first service node of a
+pass to `daemon-reload` clears it for every other unit, so nginx's rewritten unit was skipped after microdns's
+restart; (2) the unit file's watch line is computed before the watched files are rewritten in the same pass (the unit
+file node does not stand on the service's `Track'`), so a changed table or zone reaches the unit one pass late, and the
+next, unchanged pass restarts both services once more. A first version used `Systemd.restartServiceWatching`, whose
+whole-second comparison restarted a unit a second time right after its service node had, and four passes in ~8 s ran
+`salmon-microdns.service` into systemd's start limit (`restart` exited 1): hence microseconds.
 
 ## `SreBox.TunnelTurnup` and `salmon-tunnel`: the tunnel's turnup (F6)
 
@@ -616,6 +640,12 @@ salmon-ops-recipes salmon-ops-recipes-experimental`, `constraints: kitchen-sink 
 never ran; no ssh, upload or edge call; the read-back; a host following its document; a route probe; Let's
 Encrypt.
 
+**`kit-issue` under `run up` (F12).** `Test.TunnelLayer2Spec` ran `config kit-issue | run up` in a container with `wg`:
+the first run left an empty `private.key` and failed at `wg pubkey` (the binary's closed descriptor 0, fixed in
+`CommandLine`; `kitPrivateKey` now also refuses an empty file after `wg genkey`); then the pair and `join.json` were
+written, and the kit started from them reached the edge. The turnup's own graph (ssh, read-back, probes) and
+`kit-rotate` still have not run.
+
 **Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
 host delivery over ssh; `run down` (with F5's kept nodes); the GCP edge (F7); signing the host documents.
 
@@ -630,6 +660,96 @@ kits); `0` sends `persistent-keepalive 0`, which turns a running keepalive off.
 cases skipped, built through the same kind of local project file: the parser with top-level and per-host values, range refusal, the host's
 links under file, peer and 0 values, the default against the plain mesh view and its rendered document, the edge
 directive and edge view unchanged). **Not run:** a host applying its document with `wg`; a spoke behind a real NAT.
+
+## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
+
+`specs/self-hosted-tunnel.md` section 10's Layer 2 test, first slice, in the experimental package's suite. One
+podman network of the test's own; every container has its own network namespace; nothing binds a host port and
+nothing touches the host's WireGuard, nginx, routes or nftables. It never pulls or builds: without `podman`,
+`openssl`, the images or the binaries it prints `SKIPPED` and passes.
+
+- **Edge**: `localhost/salmon-tunnel-l2-edge:1`, built from `test/tunnel-l2/Containerfile` (Ubuntu 26.04 with systemd,
+  `wireguard`, `nftables`, `iproute2`, `procps`, `nginx`, `openssl`, `curl`, `bind9-dnsutils`), booted with `/sbin/init`
+  and `--cap-add NET_ADMIN` (in the container's user namespace). Ubuntu and not Debian because `salmon-tunnel`,
+  microdns and the kit are built on the host and bind-mounted, and GHC's binaries need the host's glibc (2.43;
+  trixie has 2.41). The real `salmon-tunnel run up` of the real `edge` directive runs there (`podman exec -i`), every
+  package already installed, so no `apt-get` runs. The directive is `edgeSpecOf` on the turnup file and the kit's
+  public key: what the turnup's edge call builds, without the ssh upload.
+- **CA**: pebble 2.9.0 with `-dnsserver EDGE:53` (microdns). `acme-not-a-joke-0.2`'s directory needs
+  `Test.AcmeMicrodnsSpec`'s shim; here an `nginx:alpine` container serves pebble's directory with the meta fields
+  added, as `https://acmeshim/`, with a certificate from a throwaway CA. The edge trusts that CA and pebble's minica
+  (`update-ca-certificates`); the client trusts pebble's root and intermediate only.
+- **Control machine**: `salmon-tunnel config kit-issue ... ; salmon-tunnel run up` in a throwaway container of the same
+  image (`--network none`, it needs `wg`) on the bind-mounted turnup file; `kits_dir/edge.pub` is written by the test
+  from `wg show wg-tun public-key` (the turnup reads it over ssh).
+- **Spoke**: `nginx:alpine` unchanged, serving a page with a fresh token; the Rust kit as a sidecar (`--network
+  container:`, `--cap-drop all --read-only`) with `kit-issue`'s `join.json` and `private.key` bound read-only.
+- **Client**: a fresh container per request: `dig @EDGE blog.tun.example.test`, then `curl --cacert pebble-chain
+  --resolve blog...:443:EDGE https://blog.tun.example.test/`.
+
+**What ran (2026-12-12, the author's workstation, Ubuntu 26.04, podman 5.7, kernel 7.0)**, all passing, the whole
+experimental suite (159 tests, the ACME Layer 2 cases of F2 included; `SALMON_TEST_MICRODNS` = microdns `97d6c41`, `SALMON_TEST_TUNNEL_KIT` = `cargo build
+--release -p salmon-tunnel-kit`; `salmon-tunnel` from the PATH, which the test suite's `build-tool-depends` sets), twice, and
+the case alone twice; `salmon-ops-recipes`'s suite (3040, `NginxEdgeSpec`'s new golden included) failed only the known
+`SystemdJobSpec` generator case:
+
+1. The edge with no spoke: the interface, the prune, the nft rule (its listed form matched, so a second pass leaves
+   it), the port-53 check (nothing else on 53 in the container), microdns under systemd with the edge-made secret and
+   certificate, the wildcard `*.tun.example.test` ordered from pebble through `postTxtLoopback` (so microdns's `tls`
+   listener and the certificate pin work), nginx under systemd. The certificate's SAN and issuer are checked.
+2. `kit-issue` in the control container: `private.key` 45 bytes and 0600, `join.json` naming the edge's endpoint and
+   key, no private-key byte in what it printed.
+3. The edge with the kit as a spoke: its key is the interface's one peer.
+4. The kit's handshake with **kernel WireGuard** (the edge's `wg-tun`) and a request through it: the client resolved
+   `blog.tun.example.test` to the edge through microdns and got the page over TLS verified against pebble's root;
+   an unknown name answered 404; the kit's log holds no key byte.
+5. The same directive again: exit 0, the page still served.
+6. **Revoke**, the edge directive of the file without the peer under a plain `run up`: no peer left on the
+   interface, no answer for the name from microdns, 404 for it from nginx.
+
+Restarts per pass, as the test prints them: each of the four passes restarted `salmon-microdns.service` and
+`nginx.service` once. Passes 1, 2 and 4 are changes; pass 3 is the unchanged directive restarting both because their
+unit files' watch lines lag one pass (`SreBox.TunnelEdge`, restart guards).
+
+**Found and fixed on the way:** `Debian.nft` installed `netfilter`, a package neither Debian nor Ubuntu has (now
+`nftables`; `apt-get install netfilter` failed and blocked every nft node, after an `apt-get update` the edge did not
+need); `Nginx.Edge`'s `access_log /dev/stdout` (above); the binary's closed descriptor 0 that left `kit-issue` with an
+empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also refuses an empty file after `wg genkey`
+(which exits 0 when it cannot write); the edge's restart guards.
+
+**Found, not fixed (a decision each):**
+
+- **AppArmor confines `wg` to `/etc/wireguard`.** Ubuntu 26.04 ships an enforced `wg` profile (`/etc/apparmor.d/wg`)
+  allowing files under `/etc/wireguard/` only; it attaches to `/usr/bin/wg` even in an unconfined container. `wg set
+  IFACE private-key PATH` failed with `fopen: Permission denied` for the edge's default
+  `/var/lib/salmon-tunnel/NAME/wireguard/private.key`, and would for any `WG` server node whose key is elsewhere on such
+  a host. The test sets `state_dir` under `/etc/wireguard`. Moving the edge's (or `WireGuardMesh`'s) default key path
+  changes what existing declarations render. `wg genkey`/`wg pubkey` on inherited descriptors are not affected.
+- **`Systemd.systemdServiceWatching*` misses changes**, the two reasons in `SreBox.TunnelEdge`'s restart guards: a
+  sibling's `daemon-reload` clears `NeedDaemonReload`, and the watch line lags the watched files by one pass. Every
+  caller with two services in one graph, or a watched file written in the same pass, is exposed; the edge works
+  around both.
+- `Debian.wg` installs `wireguard`, which on Debian trixie pulled a kernel image (`linux-image-rt-amd64`) into the
+  first draft of the image; Ubuntu's `wireguard` does not.
+- Loading the `wireguard` module: the first `ip link add ... type wireguard` in a rootless container loaded it on the
+  host (it was not loaded before this work).
+
+**Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
+the read-back over ssh, `Readiness` probes); `kit-rotate`; a host spoke (`WireGuardMesh` on kernel WireGuard from a
+pull-mode document); the kit as `SreBox.TunnelSidecar`'s quadlet under user systemd (here plain `podman run`); the
+kit's Docker images; a certificate renewal and the restart it should cause; port 80's redirect; a websocket; the
+edge's `run down` (the open escalation on F5's kept nodes); a reboot (F10); microdns over TCP, SOA/NS; CAA; Let's
+Encrypt; any real network, NAT or loss.
+
+How to run it:
+
+```sh
+podman pull ghcr.io/letsencrypt/pebble:2.9.0 docker.io/library/nginx:alpine docker.io/library/ubuntu:26.04
+podman build -t localhost/salmon-tunnel-l2-edge:1 salmon-ops-recipes-experimental/test/tunnel-l2
+(cd rs && cargo build --release -p salmon-tunnel-kit)
+SALMON_TEST_MICRODNS=/path/to/microdns SALMON_TEST_TUNNEL_KIT=$PWD/rs/target/release/salmon-tunnel-kit \
+  cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p "/end to end/"'
+```
 
 ## Build
 
@@ -4728,7 +4848,15 @@ The two paths that called a bare `createProcess` did inherit, and now go through
 `System.Process.callProcess`, which inherits. With no input to read, a prompt can only fail, so
 `Gcp.Core.gcloudProc` appends `--quiet` to every invocation (`quietly`, before any `--`) and the
 load-balancer scripts, which call `gcloud` from bash, start with `CLOUDSDK_CORE_DISABLE_PROMPTS=1`.
-`Test/BinarySpec.hs` and `Test/DaemonSpec.hs` ask real children what their descriptor 0 is. Nothing
+`Test/BinarySpec.hs` and `Test/DaemonSpec.hs` ask real children what their descriptor 0 is.
+**The binary's own descriptor 0** was the gap: `run up|down|tree|dag|query` read the directive
+lazily, which closes standard input at its end, so the next file the process opened got
+descriptor 0, and a node handing that file to a child as `UseHandle` stdout, with `detachedStdin`
+replacing the child's input, had the child's `dup2(/dev/null, 0)` overwrite it before `dup2(0, 1)`.
+Seen in the tunnel's Layer 2 test (F12): `kit-issue`'s `wg genkey` wrote its key into a read-only
+`/dev/null` (`EBADF`), exited 0, and left an empty `private.key`. `CommandLine.stdinOnDevNull` now
+points descriptor 0 at `/dev/null` once the directive is read (`withGraphAndBytes`; `serve` keeps
+its stdin). Run: through that Layer 2 test only; no Layer 0 case asks a binary's descriptor 0. Nothing
 else in the four packages starts a process another way (no `callProcess`, no other `createProcess`).
 `Test/GcpQuietSpec.hs` prepares one sample of every constructor of every `Command "gcloud"` type
 under `Nodes/Gcp/` (both load-balancer scopes, every part) and asserts `--quiet` before any `--`, or,

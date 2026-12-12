@@ -169,7 +169,7 @@ goldenMain =
         , "}"
         , ""
         , "http {"
-        , "    access_log /dev/stdout;"
+        , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
         , "    server_tokens off;"
         , "    server_names_hash_bucket_size 128;"
         , ""

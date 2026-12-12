@@ -1,0 +1,22 @@
+# The edge (and control/client) image of Test.TunnelLayer2Spec: an Ubuntu
+# machine booted with systemd inside a rootless podman container, with every
+# package the edge directive asks for already installed, so that the run
+# installs nothing and needs no network beyond the test's own podman network.
+#
+#   podman build -t localhost/salmon-tunnel-l2-edge:1 \
+#       salmon-ops-recipes-experimental/test/tunnel-l2
+#
+# The salmon-tunnel, microdns and salmon-tunnel-kit binaries are not in the
+# image: the test bind-mounts the ones built on the host.
+# Ubuntu 26.04 and not Debian: the binaries are bind-mounted from a host build,
+# and GHC's links against the build machine's glibc (2.43 here; trixie has 2.41).
+FROM docker.io/library/ubuntu:26.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus \
+      wireguard wireguard-tools iproute2 nftables procps \
+      nginx openssl ca-certificates curl bind9-dnsutils \
+      libgmp10 libffi8 zlib1g libnuma1 \
+ && rm -rf /var/lib/apt/lists/*
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

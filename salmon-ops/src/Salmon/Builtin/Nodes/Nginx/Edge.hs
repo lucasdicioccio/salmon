@@ -198,6 +198,11 @@ tshow = Text.pack . show
 {- | The main file nginx is started with (@-c@). It holds nothing that
 changes with the routes: the process settings, the edge's certificate as the
 @http@-level default, the websocket @map@, and the route table included.
+
+The access log goes to the journal through @\/dev\/log@. It was
+@\/dev\/stdout@, which nginx cannot open under systemd (stdout is the
+journal's socket: @open() "\/dev\/stdout" failed (6: No such device or
+address)@), so the unit never started; found by the tunnel's Layer 2 test.
 -}
 renderMain :: EdgeConfig -> Text
 renderMain cfg =
@@ -214,7 +219,7 @@ renderMain cfg =
         , "}"
         , ""
         , "http {"
-        , "    access_log /dev/stdout;"
+        , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
         , "    server_tokens off;"
         , "    server_names_hash_bucket_size 128;"
         , ""
