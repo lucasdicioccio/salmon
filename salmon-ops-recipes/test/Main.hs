@@ -114,6 +114,7 @@ import qualified Test.UpkeepRetentionSpec as UpkeepRetentionSpec
 import qualified Test.UpkeepSpec as UpkeepSpec
 import qualified Test.WindowSpec as WindowSpec
 import qualified Test.WrapperOrderingSpec as WrapperOrderingSpec
+import qualified Test.RoutesSpec as RoutesSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
@@ -288,4 +289,5 @@ main = do
             , UpkeepRetentionSpec.tests
             , WindowSpec.tests
             , WrapperOrderingSpec.tests
+            , RoutesSpec.tests
             ]

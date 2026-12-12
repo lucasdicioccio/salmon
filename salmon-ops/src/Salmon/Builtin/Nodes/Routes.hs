@@ -39,6 +39,11 @@ data DestinationNetwork
 
 {- | Idempotently sets a route (uses @ip route replace@, which unlike @ip route add@
 does not fail when the route already exists).
+
+The 'Ref' is (destination, device, gateway): two routes over the same device
+and gateway to different destinations (the @0.0.0.0\/1@ + @128.0.0.0\/1@ pair
+of a full tunnel) are two effect sites. 'Default' and @RawNetwork "default"@
+are the same site, as they are for the kernel.
 -}
 route ::
     Reporter Report ->
@@ -50,7 +55,7 @@ route r ip netroute =
         op "ip-route" nodeps $ \actions ->
             actions
                 { help = mconcat ["route ", dst, " dev ", netroute.routeDevice, via]
-                , ref = mkRef "ip-route" (netroute.routeDevice, netroute.routeVia)
+                , ref = mkRef "ip-route" (dst, netroute.routeDevice, netroute.routeVia)
                 , up = addroute r'
                 }
   where
