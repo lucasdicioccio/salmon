@@ -22,7 +22,11 @@ network namespace).
   run up@ in a throwaway container of the same image (it needs @wg@), on a
   bind-mounted turnup file and kits directory. The edge directive is what the
   turnup's edge call builds ('edgeSpecOf' on the same file and the kit's
-  public key); the ssh upload is not exercised.
+  public key); the ssh upload is not exercised. The file sets
+  @edge.microdns_upload@, so microdns is bind-mounted where that upload
+  would put it (@\/root\/tmp\/microdns@, each run on the edge has
+  @\/root@ as its working directory, as the ssh login's home would be) and
+  the edge installs it under its state directory (feature 4c244621).
 * __The spoke__: an unchanged @nginx:alpine@ serving a page, and the Rust
   kit (@rs\/salmon-tunnel-kit@, user-space WireGuard) as its sidecar,
   given the @join.json@ and key @kit-issue@ wrote. Where podman's user
@@ -395,7 +399,9 @@ setUp tools work net edge pebble shim = do
     podman
         [ "run", "-d", "--name", edge, "--network", net, "--ip", staticIp, "--cap-add", "NET_ADMIN"
         , "-v", tools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
-        , "-v", tools.toolMicrodns <> ":/usr/local/bin/microdns:ro,Z"
+        -- where the turnup's upload puts it (feature 4c244621): tmp/microdns under the
+        -- login's home, which every run on the edge has as its working directory
+        , "-v", tools.toolMicrodns <> ":" <> uploadedMicrodns <> ":ro,Z"
         , tools.toolEdgeImage
         ]
     waitFor "the edge's systemd" $ do
@@ -486,6 +492,15 @@ endToEnd env = do
     runEdge env "edge-0" (edgeSpecOf emptyTunnel [])
     cert <- podmanOut ["exec", env.envEdge, "openssl", "x509", "-in", stateDir </> "acme/cert/wildcard.pem", "-noout", "-issuer", "-ext", "subjectAltName"]
     assertBool ("the edge holds a wildcard from pebble: " <> cert) (("DNS:*." <> domain) `isInfixOf` cert && "Pebble" `isInfixOf` cert)
+    -- the uploaded microdns (feature 4c244621): installed under the state directory, 0755, and the one microdns runs
+    installedMode <- podmanOut ["exec", env.envEdge, "stat", "-c", "%a", installedMicrodns]
+    assertEqual "the uploaded microdns is installed 0755" "755" (takeWhile (/= '\n') installedMode)
+    sameAsUpload <- succeeds ["exec", env.envEdge, "cmp", "-s", uploadedMicrodns, installedMicrodns]
+    assertBool "the installed microdns is the upload, byte for byte" sameAsUpload
+    runningFromCopy <- succeeds ["exec", env.envEdge, "cmp", "-s", installedMicrodns, "/opt/rundir/microdns/bin/microdns"]
+    assertBool "microdns's unit runs a copy of the installed binary" runningFromCopy
+    noUsrLocal <- not <$> succeeds ["exec", env.envEdge, "test", "-e", "/usr/local/bin/microdns"]
+    assertBool "nothing is put at /usr/local/bin/microdns" noUsrLocal
 
     -- 2. the edge's public key read back (the turnup does it over ssh), then kit-issue on a control container
     step "kit-issue"
@@ -581,6 +596,9 @@ endToEnd env = do
     waitForSecs 300 "the page through the tunnel after the reboot" ((token `isInfixOf`) <$> client env "blog")
     rules <- podmanOut ["exec", env.envEdge, "nft", "list", "chain", "inet", "tunnel_tun", "microdns-web"]
     assertBool ("microdns's web port is dropped again after the reboot: " <> rules) ("tcp dport 8053 drop" `isInfixOf` rules)
+    -- the loop's directive names the installed microdns, not the upload (feature 4c244621)
+    tendingDirective <- podmanOut ["exec", env.envEdge, "cat", stateDir </> "serve/edge.json"]
+    assertBool ("the serve unit's directive names no upload: " <> tendingDirective) (not ("edge_microdns_upload" `isInfixOf` tendingDirective) && (installedMicrodns `isInfixOf` tendingDirective))
     hPutStrLn stderr ("F10 after the reboot, wg-tun and its peer back in " <> show rebootBack <> " s")
 
     -- 10. F10: renewal; a certificate expiring within a day is renewed by the loop and nginx serves the new one
@@ -693,6 +711,10 @@ endToEnd env = do
     assertBool "the ACME account key is kept, unchanged" keptAccount
     leftInState <- podmanOut' ["exec", env.envEdge, "find", stateDir, "-maxdepth", "3"]
     hPutStrLn stderr ("F12 after run down, the state directory holds:\n" <> leftInState)
+    installedGone <- not <$> succeeds ["exec", env.envEdge, "test", "-e", installedMicrodns]
+    assertBool "run down removed the installed microdns" installedGone
+    uploadLeft <- succeeds ["exec", env.envEdge, "test", "-e", uploadedMicrodns]
+    assertBool "run down left the upload where it was" uploadLeft
     downClient <- client env "blog"
     hPutStrLn stderr ("F12 client, after run down: " <> downClient)
     assertBool ("the page is not served after run down: " <> downClient) (not (token `isInfixOf` downClient))
@@ -709,6 +731,8 @@ endToEnd env = do
     hPutStrLn stderr ("F12 after run down and up: page back in " <> show backIn <> " s, the kit not restarted")
     activeAgain <- podmanOut' ["exec", env.envEdge, "systemctl", "is-active", serveUnit]
     assertEqual "the serve unit is active again" "active" (takeWhile (/= '\n') activeAgain)
+    reinstalled <- succeeds ["exec", env.envEdge, "cmp", "-s", uploadedMicrodns, installedMicrodns]
+    assertBool "the uploaded microdns is installed again by the run up after run down" reinstalled
     podman ["exec", env.envEdge, "rm", "-rf", "/root/f12-kept"]
 
     -- 15. revoke: the peer removed from the file, a plain run up
@@ -758,12 +782,20 @@ turnupFile edgeIp peers =
         , "  \"name\": \"tun\","
         , "  \"domain\": \"" <> domain <> "\","
         , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\"},"
-        , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\"},"
+        , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"microdns\"},"
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
         , "  \"peers\": [" <> peers <> "]"
         , "}"
         ]
+
+-- | Where the edge finds the turnup's upload: @tmp\/microdns@ in root's home ('runEdgeVerb' runs there).
+uploadedMicrodns :: FilePath
+uploadedMicrodns = "/root/tmp/microdns"
+
+-- | Where the edge installs it ('Edge.microdnsInstallPath').
+installedMicrodns :: FilePath
+installedMicrodns = stateDir </> "bin/microdns"
 
 -- | The unit of a @systemctl restart UNIT@ in a reporter line.
 restartOf :: String -> Maybe String
@@ -785,7 +817,8 @@ runEdge = runEdgeVerb "up"
 runEdgeVerb :: String -> Env -> String -> EdgeSpec -> IO ()
 runEdgeVerb verb env label spec = do
     let directive = LBS8.unpack (encode (DirEdge spec))
-    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-i", env.envEdge, "salmon-tunnel", "run", verb] directive
+    -- in root's home, as the turnup's ssh call runs it, so that the upload's relative path resolves
+    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-i", "-w", "/root", env.envEdge, "salmon-tunnel", "run", verb] directive
     writeFile (env.envWork </> (label <> ".log")) (out <> err)
     -- what the pass restarted, for the record (the module notes quote it)
     hPutStrLn stderr ("F12 " <> label <> " restarted: " <> show [unit | l <- lines out, "CommandStart" `isInfixOf` l, Just unit <- [restartOf l]])

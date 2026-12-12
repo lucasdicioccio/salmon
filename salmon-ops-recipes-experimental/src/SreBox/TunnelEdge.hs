@@ -26,6 +26,9 @@ F4 built.
   web port on every interface but @lo@ ('webPortDropRule', microdns has no
   bind-address flag) and a refusal if anything but microdns holds UDP port 53
   ('port53Free', e.g. systemd-resolved's stub; salmon does not disable it).
+  The binary is at 'edge_microdns_bin' already, or, with
+  'edge_microdns_upload', installed there from what the turnup uploaded
+  ('microdnsBinaryInstall'), and microdns restarts when that copy changes.
 * __ACME__: the wildcard alone (@*.DOMAIN@, one identifier) through
   'CertSigning.acmeSignWith' with a SAN CSR, the proof posted to microdns on
   loopback ('postTxtLoopback', TLS pinned to microdns's own certificate).
@@ -88,6 +91,7 @@ module SreBox.TunnelEdge (
     EdgePaths (..),
     edgePaths,
     microdnsSetup,
+    microdnsInstallPath,
     wgAppArmorOverride,
     ServePaths (..),
     servePaths,
@@ -104,6 +108,7 @@ module SreBox.TunnelEdge (
     microdnsCertNote,
     packagesKept,
     port53Free,
+    microdnsBinaryInstall,
     postTxtLoopback,
     restartWhenStale,
     serverChecked,
@@ -224,7 +229,9 @@ data EdgeSpec = EdgeSpec
     -- ^ where the edge keeps what it makes: WireGuard key, ACME account and
     -- certificate, microdns's secret and certificate
     , edge_microdns_bin :: FilePath
-    -- ^ microdns's binary, already on the edge (the turnup uploads it)
+    -- ^ microdns's binary on the edge: already there, or, with
+    -- 'edge_microdns_upload', where the edge installs the uploaded one
+    -- ('microdnsInstallPath', the only path allowed then)
     , edge_microdns_web_port :: Int
     , edge_acme_directory :: Text
     -- ^ the ACME directory URL (Let's Encrypt's, its staging, or a test CA)
@@ -237,6 +244,15 @@ data EdgeSpec = EdgeSpec
     -- ^ absent (the default): 'WgAppArmorLocalOverride'; see 'WgAppArmor'.
     -- Never written out when absent, so a directive without it encodes to
     -- the same bytes as before the field existed.
+    , edge_microdns_upload :: Maybe FilePath
+    -- ^ absent (the default): microdns is already at 'edge_microdns_bin'.
+    -- Set, a microdns binary the turnup uploaded, at this path (a relative
+    -- one is from the working directory of the @run@, the ssh login's home
+    -- for the turnup's call): the edge installs a copy at
+    -- 'edge_microdns_bin', which must then be 'microdnsInstallPath'
+    -- ('microdnsBinaryInstall'). Never written out when absent, and dropped
+    -- from the serve unit's directive ('serveDirectiveJson'): the loop
+    -- runs the installed copy.
     }
     deriving (Eq, Show, Generic)
 
@@ -295,11 +311,16 @@ instance FromJSON ServeRole where
 
 instance FromJSON EdgeSpec
 
--- | Generic, minus @edge_wg_apparmor@ when absent: the serve unit's directive
--- file ('serveDirectiveJson') of an existing edge keeps its bytes.
+-- | Generic, minus @edge_wg_apparmor@ and @edge_microdns_upload@ when
+-- absent: the serve unit's directive file ('serveDirectiveJson') of an
+-- existing edge keeps its bytes.
 instance ToJSON EdgeSpec where
     toJSON s = case Aeson.genericToJSON Aeson.defaultOptions s of
-        Aeson.Object o | s.edge_wg_apparmor == Nothing -> Aeson.Object (KeyMap.delete "edge_wg_apparmor" o)
+        Aeson.Object o ->
+            Aeson.Object
+                ( (if s.edge_wg_apparmor == Nothing then KeyMap.delete "edge_wg_apparmor" else id)
+                    ((if s.edge_microdns_upload == Nothing then KeyMap.delete "edge_microdns_upload" else id) o)
+                )
         v -> v
 
 {- | The defaults: interface @wg-NAME@ on udp\/51820, hub @10.77.0.1@ in
@@ -325,6 +346,7 @@ edgeSpec name domain publicAddress email =
         , edge_spokes = []
         , edge_serve = Nothing
         , edge_wg_apparmor = Nothing
+        , edge_microdns_upload = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -447,6 +469,13 @@ edgePaths s =
   where
     d = s.edge_state_dir
 
+{- | Where the edge installs an uploaded microdns ('edge_microdns_upload'):
+@STATE_DIR\/bin\/microdns@, a file of the edge's own, so its @run down@
+may remove it.
+-}
+microdnsInstallPath :: EdgeSpec -> FilePath
+microdnsInstallPath s = s.edge_state_dir </> "bin" </> "microdns"
+
 -- | The ACME account key's file name, in 'path_acme_account_dir'.
 accountKeyName :: Text
 accountKeyName = "account.jwk"
@@ -523,6 +552,11 @@ problems s =
         , [what <> " " <> tshow p <> " is not a port" | (what, p) <- [("wireguard port", s.edge_wg_port), ("microdns web port", s.edge_microdns_web_port)], p < 1 || p > 65535]
         , ["microdns web port " <> tshow s.edge_microdns_web_port <> " collides with 53, 80 or 443" | s.edge_microdns_web_port `elem` [53, 80, 443]]
         , ["path " <> q (Text.pack p) <> " is not absolute" | p <- [s.edge_state_dir, s.edge_microdns_bin], not (isAbsolute p)]
+        , ["edge_microdns_upload is empty" | Just u <- [s.edge_microdns_upload], null u]
+        , [ "edge_microdns_bin " <> q (Text.pack s.edge_microdns_bin) <> " is not " <> q (Text.pack (microdnsInstallPath s)) <> ": with edge_microdns_upload the edge installs microdns there, and only there"
+          | Just _ <- [s.edge_microdns_upload]
+          , s.edge_microdns_bin /= microdnsInstallPath s
+          ]
         , ["acme directory " <> q s.edge_acme_directory <> " is not an https:// URL" | not ("https://" `Text.isPrefixOf` s.edge_acme_directory)]
         , ["acme email " <> q s.edge_acme_email <> " is not an address" | not (email s.edge_acme_email)]
         , ["spoke " <> q sp.spoke_name <> " has route " <> q r.route_label <> ", which is not a single lowercase DNS label" | sp <- s.edge_spokes, r <- sp.spoke_routes, not (dnsLabel r.route_label)]
@@ -710,9 +744,13 @@ edgeOp r bins s = case (problems s, edgeHost s) of
         webDrop :: Op
         webDrop = Nft.rule (contramap RunNft r) meshBins.binNft (webPortChain s) (webPortDropRule s)
 
+        -- only with an uploaded binary: its copy at the install path
+        microdnsBinary :: [Op]
+        microdnsBinary = [microdnsBinaryInstall u s.edge_microdns_bin | Just u <- [s.edge_microdns_upload]]
+
         microdnsPrereqs :: Track' MicroDNSSetup
         microdnsPrereqs = Track $ \_ ->
-            op "tunnel-edge-microdns-prerequisites" (deps [secret, selfCert, webDrop, port53Free]) id
+            op "tunnel-edge-microdns-prerequisites" (deps ([secret, selfCert, webDrop, port53Free] <> microdnsBinary)) id
 
         microdns :: Op
         microdns =
@@ -788,7 +826,13 @@ edgeOp r bins s = case (problems s, edgeHost s) of
              in restartIfStale target ((Systemd.config_unit_dir cfg </> Text.unpack target) : NginxEdge.watchedFiles ncfg) proxy
 
         microdnsFresh :: Op
-        microdnsFresh = restartIfStale MicroDNS.unitTarget [MicroDNS.unitFilePath, MicroDNS.zoneFilePath] microdns
+        -- the installed binary too, when there is one (in both the installing
+        -- and the tending directive): it is rewritten only when an upload differs
+        microdnsFresh =
+            restartIfStale
+                MicroDNS.unitTarget
+                ([MicroDNS.unitFilePath, MicroDNS.zoneFilePath] <> [s.edge_microdns_bin | s.edge_microdns_bin == microdnsInstallPath s])
+                microdns
 
         restartIfStale :: Systemd.UnitTarget -> [FilePath] -> Op -> Op
         restartIfStale target files service =
@@ -938,7 +982,7 @@ serveUnit s = "salmon-tunnel-" <> s.edge_name <> ".service"
 'ServeTending'. It holds no secret, like the directive itself.
 -}
 serveDirectiveJson :: EdgeSpec -> LByteString.ByteString
-serveDirectiveJson s = Aeson.encode (object ["edge" .= s{edge_serve = Just ServeTending}])
+serveDirectiveJson s = Aeson.encode (object ["edge" .= s{edge_serve = Just ServeTending, edge_microdns_upload = Nothing}])
 
 {- | The unit: @BINARY run serve --up-directive DIRECTIVE --listen SOCKET@,
 as root, enabled for @multi-user.target@. @--listen@ is what keeps the loop
@@ -1087,6 +1131,47 @@ serveBinaryCopy p =
                 -- directory's own down refuses a non-empty directory (seen in the Layer 2 run)
                 sock <- doesFileExist p.serve_socket
                 when sock (removeFile p.serve_socket)
+            }
+
+{- | An uploaded microdns ('edge_microdns_upload') installed at the path
+microdns's unit copies from ('microdnsInstallPath'), mode 0755. Checked by
+comparing the two files' bytes, so a new upload is installed once and an
+unchanged one is left alone (and the restart guard, which watches the
+installed file, restarts microdns only then). Written to a sibling, then
+renamed. Its @down@ removes the copy, a file at a path of the edge's own;
+the upload itself, in the caller's directory, is left. A relative upload
+path is taken from the working directory at @check@\/@up@ time.
+-}
+microdnsBinaryInstall :: FilePath -> FilePath -> Op
+microdnsBinaryInstall upload target =
+    op "tunnel-edge-microdns-binary" (deps [FS.dir (FS.Directory (takeDirectory target))]) $ \actions ->
+        actions
+            { help = "microdns's binary, installed from the upload " <> Text.pack upload <> " at " <> Text.pack target
+            , notes =
+                [ "copied from the uploaded binary when the bytes differ, mode 0755"
+                , "removed by run down; the upload is left where it is"
+                ]
+            , ref = mkRef "tunnel-edge-microdns-binary" target
+            , check = do
+                uploaded <- doesFileExist upload
+                present <- doesFileExist target
+                if not uploaded
+                    then pure (Failure ("the upload " <> Text.pack upload <> " is absent"))
+                    else
+                        if not present
+                            then pure (Failure "absent")
+                            else do
+                                -- strict: a lazy read left half-consumed (the bytes differ early) keeps its handle open
+                                same <- (==) <$> ByteString.readFile upload <*> ByteString.readFile target
+                                pure (if same then Success else Failure "differs from the upload")
+            , up = do
+                let tmp = target <.> "new"
+                copyFile upload tmp
+                setFileMode tmp 0o755
+                renameFile tmp target
+            , down = do
+                present <- doesFileExist target
+                when present (removeFile target)
             }
 
 {- | The hub with a @check@ on its @wg-server@ node (@wg set IFACE

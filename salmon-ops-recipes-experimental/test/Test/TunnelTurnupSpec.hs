@@ -34,6 +34,7 @@ import Salmon.Actions.Follow (Document (..), Entry (..))
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (prepare)
+import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -103,6 +104,7 @@ tests =
         , testGroup "gcp edge (F7)" gcpTests
         , testGroup "run down (F6, second slice)" downTests
         , testGroup "edge.endpoint_name (spec 7.6)" endpointNameTests
+        , testGroup "edge.microdns_upload (feature 4c244621)" microdnsUploadTests
         ]
 
 refusedWith :: Text -> Tunnel -> IO ()
@@ -733,3 +735,88 @@ endpointNameTests =
         removeDirectoryRecursive dir
         assertBool (show written) ("\"endpoint\": \"edge.tun.example.com:51820\"" `Text.isInfixOf` Text.decodeUtf8 written)
     ]
+
+-- | 'example' with @edge.microdns_upload@ set, through the file's JSON.
+withMicrodnsUpload :: Aeson.Value -> Either String Tunnel
+withMicrodnsUpload v = edit (\case Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (KeyMap.insert "microdns_upload" v e); x -> x) "edge" o); x -> x)
+
+microdnsUploadTests :: [TestTree]
+microdnsUploadTests =
+    [ testCase "unset, nothing changes: microdns_bin written out, the edge directive with no upload" $ do
+        assertEqual "" Nothing example.tunnelEdge.edgeMicrodnsUpload
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirTurnup example (Self.SelfPath "/x"))))
+        assertBool "microdns_bin" ("\"microdns_bin\":\"/usr/local/bin/microdns\"" `Text.isInfixOf` v)
+        assertBool "no microdns_upload" (not ("microdns_upload" `Text.isInfixOf` v))
+        let e = edgeSpecOf example [("blog", blogKey)]
+        assertEqual "" "/usr/local/bin/microdns" e.edge_microdns_bin
+        assertEqual "" Nothing e.edge_microdns_upload
+    , testCase "set: the edge directive installs it under the state directory from tmp/microdns, and has no problem" $ do
+        t <- either assertFailure pure (withMicrodnsUpload (Aeson.String "bin/microdns"))
+        assertEqual "" (Just "bin/microdns") t.tunnelEdge.edgeMicrodnsUpload
+        assertEqual "" [] (turnupProblems t)
+        let e = edgeSpecOf t [("blog", blogKey)]
+        assertEqual "" "/var/lib/salmon-tunnel/tun/bin/microdns" e.edge_microdns_bin
+        assertEqual "" (Just "tmp/microdns") e.edge_microdns_upload
+        assertEqual "" microdnsRemotePath "tmp/microdns"
+        assertEqual "" [] (Edge.problems e)
+        -- a state_dir of the file's own moves the install path with it
+        let moved = t{tunnelEdge = t.tunnelEdge{edgeStateDir = Just "/srv/tun"}}
+        assertEqual "" "/srv/tun/bin/microdns" (edgeSpecOf moved []).edge_microdns_bin
+    , testCase "the directive round-trips, without microdns_bin; both keys, or an empty upload, are refused" $ do
+        t <- either assertFailure pure (withMicrodnsUpload (Aeson.String "bin/microdns"))
+        let d = DirTurnup t (Self.SelfPath "/x")
+            v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode d))
+        assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+        assertBool "no microdns_bin" (not ("microdns_bin" `Text.isInfixOf` v))
+        let both = edit (\case Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (KeyMap.insert "microdns_bin" "/opt/microdns" (KeyMap.insert "microdns_upload" "bin/microdns" e)); x -> x) "edge" o); x -> x)
+        assertBool (show both) (either (("not both" `Text.isInfixOf`) . Text.pack) (const False) both)
+        let empty = withMicrodnsUpload (Aeson.String "")
+        assertBool (show empty) (either (("microdns_upload is empty" `Text.isInfixOf`) . Text.pack) (const False) empty)
+    , testCase "loadTunnel anchors the upload to the file's directory" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-load-microdns"
+        v <- either assertFailure pure (Aeson.eitherDecode exampleFile :: Either String Aeson.Value)
+        let withUpload = case v of
+                Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object e -> Aeson.Object (KeyMap.insert "microdns_upload" "bin/microdns" e); x -> x) "edge" o)
+                x -> x
+        createDirectoryIfMissing True dir
+        LByteString.writeFile (dir </> "tunnel.json") (Aeson.encode withUpload)
+        loaded <- loadTunnel (dir </> "tunnel.json")
+        removeDirectoryRecursive dir
+        t <- either assertFailure pure loaded
+        assertEqual "" (Just (dir </> "bin/microdns")) t.tunnelEdge.edgeMicrodnsUpload
+    , testCase "the ssh edge call's up walk: the upload over rsync, with the edge's ssh options, before the call; down uploads no microdns" $ do
+        t0 <- either assertFailure pure (withMicrodnsUpload (Aeson.String "/w/bin/microdns"))
+        let t = t0{tunnelKitsDir = "/w/kits", tunnelHostsDir = "/w/hosts"}
+            s = sshOf t
+            upDag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t s CLI.Up [("blog", blogKey)])
+            downDag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t s CLI.Down [("blog", blogKey)])
+            upload = mkRef "rsync-sendfile" ("/w/bin/microdns" :: FilePath, "tmp/microdns" :: FilePath, "admin" :: Text, "203.0.113.7" :: Text)
+            callOf :: Dag.Dag Extension -> [Ref]
+            callOf dag = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "calls " `Text.isPrefixOf` a.extension.help]
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts upDag))
+        call <- case callOf upDag of
+            [c] -> pure c
+            cs -> assertFailure ("one call expected: " <> show cs)
+        assertBool "the upload is a node" (Map.member upload (Dag.dagNodes upDag))
+        assertBool "the call waits for the upload" (upload `Set.member` reachable upDag call)
+        assertBool "down: no microdns upload" (Map.notMember upload (Dag.dagNodes downDag))
+        let noUpload = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") (anchoredAt "/w") s CLI.Up [("blog", blogKey)])
+        assertEqual "unset: only this binary is uploaded" 1 (length [() | a <- Map.elems (Dag.dagNodes noUpload), "over rsync" `Text.isInfixOf` a.extension.help])
+        assertEqual
+            "the rsync argv: the edge's identity and known hosts through --rsh"
+            ["--copy-links", "--rsh", "ssh -i keys/edge -o IdentitiesOnly=yes -o UserKnownHostsFile=keys/edge.known_hosts -o StrictHostKeyChecking=accept-new", "/w/bin/microdns", "admin@203.0.113.7:tmp/microdns"]
+            (rsyncArgv (Rsync.SendFile "/w/bin/microdns" (Rsync.Remote "admin" "203.0.113.7") microdnsRemotePath (sshClientOpts s)))
+    , testCase "the upload's node says what it copies where" $ do
+        t <- either assertFailure pure (withMicrodnsUpload (Aeson.String "/w/bin/microdns"))
+        let dag = foldOp (microdnsUpload (sshClientOpts (sshOf t)) "admin" "203.0.113.7" "/w/bin/microdns")
+        assertEqual "" ["copies /w/bin/microdns to tmp/microdns over rsync"] [a.extension.help | a <- Map.elems (Dag.dagNodes dag), "over rsync" `Text.isInfixOf` a.extension.help]
+    ]
+  where
+    sshOf :: Tunnel -> SshDecl
+    sshOf t = case t.tunnelEdge.edgeReach of
+        ReachSsh s -> s
+        ReachGcp _ -> error "the example reaches its edge over ssh"
+    rsyncArgv c = case cmdspec (prepare Rsync.rsyncRun c) of
+        RawCommand _ args -> args
+        ShellCommand x -> [x]

@@ -641,7 +641,9 @@ paths, spokes' public keys. `edgeOp` composes existing builtins and adds no new 
   interface but `lo` (`iifname != "lo" tcp dport PORT drop`); and `port53Free`, which changes nothing and refuses while
   anything but `microdns` holds UDP port 53 (`ss -H -lunp`; resolved's stub is named, salmon does not disable it).
   The zone (`renderZone`) is apex, `ns`, then one `A` per route, all to the public address; `ns` is refused as a route
-  label. The binary is a path already on the edge (`edge_microdns_bin`): uploading it is F6's.
+  label. The binary is a path already on the edge (`edge_microdns_bin`), or, since feature `4c244621`, a copy the
+  edge installs there from the turnup's upload (`edge_microdns_upload`; see "`SreBox.TunnelTurnup`", "microdns
+  upload").
 - **ACME**: `CertSigning.acmeSignWith` with `CommonNameAndSAN` for `*.DOMAIN` alone at `_acme-challenge`, standing on
   the microdns unit. `postTxtLoopback` posts to `https://127.0.0.1:PORT/register/txt/LEAF/VALUE` with the HMAC header;
   TLS trusts only microdns's own certificate (`checkFQHN` off: the pin is the check); the secret is read at call time.
@@ -860,8 +862,8 @@ the first run left an empty `private.key` and failed at `wg pubkey` (the binary'
 written, and the kit started from them reached the edge. The turnup's own graph (ssh, read-back, probes) and
 `kit-rotate` still have not run.
 
-**Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
-host delivery over ssh; signing the host documents; a real `run up` and `run down`.
+**Left (F6 is not finished):** host delivery over ssh; signing the host documents; a real `run up` and `run down`.
+(Uploading microdns's binary is built since feature `4c244621`, "microdns upload" below.)
 
 **`run down` over ssh (F6's second slice, 2026-12-12).** The ssh edge call's `down` (`edgeTeardown`, replacing the
 `Deferred` node's own) reads the kits' public keys, then walks `sshEdgeCall ... CLI.Down` **up**: the upload, then
@@ -970,6 +972,40 @@ over recorded-shape describe output with a counter for the delete). **Not run:**
 `--format=json(labels)` prints `{}` for an unlabelled instance (assumed; `{}` and a missing key both read as
 foreign); a real `run down` of the edge. **Left:** a live run (spec section 10); the microdns upload (not natural
 here: it is the ssh path's gap too, a separate upload node); adopting resources made before the marks.
+
+**microdns upload (feature `4c244621`, 2026-12-12).** `edge.microdns_upload` (optional, a path on the control
+machine, anchored to the file's directory like `identity`) and `edge.microdns_bin` are exclusive (the parser refuses
+both, and an empty upload); with an upload the turnup directive does not write `microdns_bin` out. Unset, nothing
+renders differently (the directive, the edge directive and every node are as before; the edge's `ToJSON` drops a
+`Nothing` `edge_microdns_upload` like `edge_wg_apparmor`).
+- **Turnup**: `microdnsUpload` is `Rsync.sendFileWith` with the edge's ssh options to `tmp/microdns`
+  (`microdnsRemotePath`, beside this binary's own upload), injected under the ssh call in `sshEdgeCall ... CLI.Up`
+  only (the `run down` walk uploads no microdns). With `edge.gcp` it is a `vmp_beforeCall` node of the hand-off (after
+  the ssh probe, with the CA-signed key). `edgeSpecOf` sends `edge_microdns_upload = "tmp/microdns"` and
+  `edge_microdns_bin = Edge.microdnsInstallPath` (`STATE_DIR/bin/microdns`).
+- **Edge**: `EdgeSpec.edge_microdns_upload`. With it, `problems` requires `edge_microdns_bin` to be exactly
+  `microdnsInstallPath` (so the `down` that removes it removes a file of the edge's own, never an operator's
+  `/usr/local/bin/microdns`). `microdnsBinaryInstall` (`tunnel-edge-microdns-binary`, under microdns's
+  prerequisites, so before the four copies into `/opt/rundir/microdns`) copies the upload (a relative path is from
+  the run's working directory: the ssh login's home) to a sibling, chmod 0755, rename; `check` compares bytes (strict
+  reads: a half-consumed lazy read kept the upload's handle open and locked it, seen in the Layer 0 case); `down`
+  removes the copy and leaves the upload. `serveDirectiveJson` drops the upload, so the tending loop names only the
+  installed copy and declares no install node. microdns's restart guard also watches `edge_microdns_bin` when it is
+  the install path (in both directives): a new upload restarts microdns once; the `/opt/rundir` copy (an
+  `Immaterial` `file-copy`, rewritten every pass) is not watched, or every pass would restart it.
+**Run (2026-12-12, the author's workstation, podman 5.7):** Layer 0, `Test.TunnelEdgeSpec` "an uploaded microdns" (7
+cases: install path, round trip, refusals, the unit's directive, the graph's order and the guard's notes, the
+tending graph, nothing new without an upload; the install node's check/up/down on a temporary directory) and
+`Test.TunnelTurnupSpec` "edge.microdns_upload" (6 cases: unset unchanged, the edge directive, round trip and
+refusals, `loadTunnel` anchoring, the up walk's rsync node before the call and none in the down walk, the rsync argv
+with `--rsh`). Layer 2, `Test.TunnelLayer2Spec` with the file setting `microdns_upload` and microdns bind-mounted at
+`/root/tmp/microdns` (every `run` on the edge now in `/root`, as the ssh home would be): installed 0755, the same
+bytes, the unit's `/opt/rundir` copy the same, nothing at `/usr/local/bin/microdns`; after the reboot the serve
+unit's `edge.json` names the installed copy and no upload and microdns served the zone again; `run down` removed the
+copy (and `bin/`) and left the upload; the `run up` after it installed it again. The whole experimental suite: 237
+passing in 428 s (microdns `97d6c41` built into a temporary directory; the kit from `cargo build --release`, in the
+stand-in image). **Not run:** the rsync upload itself (no ssh to any host), the gcp `vmp_beforeCall` node (inside the
+hand-off's deferred graph, not reachable without gcloud; by reading only), a new upload restarting a running microdns.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

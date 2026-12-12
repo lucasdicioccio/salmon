@@ -19,7 +19,9 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import Data.Bits ((.&.))
 import System.FilePath ((</>))
+import System.Posix.Files (fileMode, getFileStatus)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -68,6 +70,7 @@ tests =
         , testGroup "under run serve (F10)" serveTests
         , testGroup "run down keeps (escalation 5fed85bb)" downTests
         , testGroup "AppArmor's wg profile (card 3494b183)" apparmorTests
+        , testGroup "an uploaded microdns (feature 4c244621)" microdnsUploadTests
         ]
 
 refusedWith :: Text -> EdgeSpec -> IO ()
@@ -630,3 +633,92 @@ apparmorTests =
         , "edge_wg_iface"
         , "edge_wg_port"
         ]
+
+-- | 'base' with an uploaded microdns, as the turnup sends it.
+uploaded :: EdgeSpec
+uploaded = base{edge_microdns_upload = Just "tmp/microdns", edge_microdns_bin = microdnsInstallPath base}
+
+microdnsUploadTests :: [TestTree]
+microdnsUploadTests =
+    [ testCase "the install path is under the state directory; the directive with an upload has no problem and round-trips" $ do
+        assertEqual "" "/var/lib/salmon-tunnel/tun/bin/microdns" (microdnsInstallPath base)
+        assertEqual "" [] (problems uploaded)
+        assertEqual "" (Just uploaded) (Aeson.decode (Aeson.encode uploaded))
+        assertBool "absent: not written" (not ("edge_microdns_upload" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode base)))
+    , testCase "refused: an upload installed anywhere but the install path, an empty upload" $ do
+        refusedWith "with edge_microdns_upload the edge installs microdns there" uploaded{edge_microdns_bin = "/usr/local/bin/microdns"}
+        refusedWith "edge_microdns_upload is empty" uploaded{edge_microdns_upload = Just ""}
+        assertEqual "the install path without an upload is fine (the tending directive)" [] (problems base{edge_microdns_bin = microdnsInstallPath base})
+    , testCase "the serve unit's directive drops the upload and keeps the installed binary" $ do
+        let installing = uploaded{edge_serve = Just ServeInstall}
+            tending = (Aeson.decode (serveDirectiveJson installing) :: Maybe (Map.Map Text EdgeSpec)) >>= Map.lookup "edge"
+        assertEqual "" (Just uploaded{edge_serve = Just ServeTending, edge_microdns_upload = Nothing}) tending
+        assertBool "no upload path in the unit's directive" (not ("tmp/microdns" `ByteString.isInfixOf` LByteString.toStrict (serveDirectiveJson installing)))
+    , testCase "the graph: the install node before microdns's unit and its binary's copy; the guard watches the installed binary" $ do
+        let dag = foldEdge uploaded
+            install = mkRef "tunnel-edge-microdns-binary" (microdnsInstallPath base)
+            unit = mkRef "systemd-unit" ("salmon-microdns.service" :: Text)
+            copy = mkRef "file-copy" (microdnsInstallPath base, "/opt/rundir/microdns/bin/microdns" :: FilePath)
+            guard = mkRef "tunnel-edge-restart-if-stale" ("salmon-microdns.service" :: Text)
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            notesOf r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+        assertBool "the install node" (Map.member install (Dag.dagNodes dag))
+        install `before` copy
+        install `before` unit
+        assertBool "the guard watches the installed binary" ("watches /var/lib/salmon-tunnel/tun/bin/microdns" `elem` notesOf guard)
+        let installing = foldEdge uploaded{edge_serve = Just ServeInstall}
+        assertEqual "installing: no conflict" 0 (length (Dag.dagConflicts installing))
+        assertBool "installing: the install node" (Map.member install (Dag.dagNodes installing))
+    , testCase "the tending directive: no install node, the guard still watches the installed binary" $ do
+        let tending = uploaded{edge_serve = Just ServeTending, edge_microdns_upload = Nothing}
+            dag = foldEdge tending
+            guard = mkRef "tunnel-edge-restart-if-stale" ("salmon-microdns.service" :: Text)
+        assertBool "no install node" (not (any (\a -> "installed from the upload" `Text.isInfixOf` a.extension.help) (Map.elems (Dag.dagNodes dag))))
+        assertBool "" ("watches /var/lib/salmon-tunnel/tun/bin/microdns" `elem` maybe [] (\act -> act.extension.notes) (Map.lookup guard (Dag.dagNodes dag)))
+    , testCase "without an upload nothing renders differently: no install node, the guard's notes as before" $ do
+        let dag = foldEdge base
+            guard = mkRef "tunnel-edge-restart-if-stale" ("salmon-microdns.service" :: Text)
+        assertBool "no install node" (not (any (\a -> "installed from the upload" `Text.isInfixOf` a.extension.help) (Map.elems (Dag.dagNodes dag))))
+        assertEqual
+            ""
+            ["watches " <> Text.pack MicroDNS.unitFilePath, "watches " <> Text.pack MicroDNS.zoneFilePath]
+            (maybe [] (\act -> act.extension.notes) (Map.lookup guard (Dag.dagNodes dag)))
+    , testCase "the install node on a temporary directory: absent, installed 0755, unchanged, a new upload, removed by down" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-microdns-install"
+            upload = dir </> "tmp" </> "microdns"
+            target = dir </> "state" </> "bin" </> "microdns"
+            node = microdnsBinaryInstall upload target
+            ext = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node))), r == mkRef "tunnel-edge-microdns-binary" target]
+            dirNode = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node))), r == mkRef "directory" (dir </> "state" </> "bin")]
+        exists <- doesDirectoryExist dir
+        if exists then removeDirectoryRecursive dir else pure ()
+        createDirectoryIfMissing True (dir </> "tmp")
+        noUpload <- ext.check
+        ByteString.writeFile upload "microdns v1"
+        absent <- ext.check
+        dirNode.up
+        ext.up
+        mode <- fileMode <$> getFileStatus target
+        installed <- ByteString.readFile target
+        same <- ext.check
+        ByteString.writeFile upload "microdns v2"
+        differs <- ext.check
+        ext.up
+        reinstalled <- ByteString.readFile target
+        ext.down
+        gone <- not <$> doesFileExist target
+        ext.down
+        uploadKept <- doesFileExist upload
+        removeDirectoryRecursive dir
+        assertBool (show noUpload) (case noUpload of Failure why -> "is absent" `Text.isInfixOf` why; _ -> False)
+        assertEqual "absent" (Failure "absent") absent
+        assertEqual "mode" 0o755 (mode .&. 0o777)
+        assertEqual "bytes" "microdns v1" installed
+        assertEqual "unchanged" Success same
+        assertEqual "a new upload" (Failure "differs from the upload") differs
+        assertEqual "reinstalled" "microdns v2" reinstalled
+        assertBool "down removed the copy" gone
+        assertBool "down left the upload" uploadKept
+    ]
