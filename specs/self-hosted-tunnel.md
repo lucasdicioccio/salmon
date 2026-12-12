@@ -317,7 +317,10 @@ salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel r
 
 F6's first slice (2026-12-12) is `SreBox.TunnelTurnup` and the `salmon-tunnel` executable, both in
 `salmon-ops-recipes-experimental`. Differences from the sketch below: `edge.microdns_bin` names a binary already on
-the edge (the turnup does not upload it yet), host spokes get a pull-mode document under `hosts_dir` (no ssh
+the edge, or, since feature `4c244621`, `edge.microdns_upload` names one on the control machine that the turnup uploads
+beside itself (`~/tmp/microdns`, over rsync with the edge's ssh options) and the edge installs as
+`STATE_DIR/bin/microdns` (0755, compared by bytes, removed by the edge's `run down`; the two keys are exclusive; Layer
+0, and Layer 2 for the edge's half, module notes), host spokes get a pull-mode document under `hosts_dir` (no ssh
 delivery), a route's `probe` defaults to false, the edge's public key is read back into `kits_dir/edge.pub`, and
 `edge.gcp` was refused by name until F7. What ran is in `resources/module-notes.md` ("`SreBox.TunnelTurnup`").
 

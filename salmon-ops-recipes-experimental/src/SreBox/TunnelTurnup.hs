@@ -36,7 +36,10 @@ absolute from the file's own directory.
 2. The edge call ('edgeCall'): a "Salmon.Builtin.Nodes.Deferred" node that
    reads the kits' public keys at @up@, builds the edge directive
    ("SreBox.TunnelEdge") with every public key inline, uploads this binary
-   over ssh and runs it there under sudo.
+   over ssh and runs it there under sudo. With @edge.microdns_upload@, a
+   microdns binary from the control machine is uploaded first, beside this
+   one ('microdnsUpload'), and the edge installs it under its state
+   directory; without it, microdns must already be at @edge.microdns_bin@.
 3. The edge's public key, read back once over ssh (@sudo wg show IFACE
    public-key@) into @kits_dir\/edge.pub@ ('edgePublicKeyReadback').
 4. For each @kit@ peer, @join.json@ beside its keys ('joinFile', the shape
@@ -133,6 +136,8 @@ module SreBox.TunnelTurnup (
     keptNote,
     edgeDownNote,
     sshEdgeCall,
+    microdnsUpload,
+    microdnsRemotePath,
     edgeTeardown,
     InvalidTunnel (..),
 ) where
@@ -188,7 +193,9 @@ import qualified Salmon.Builtin.Nodes.Deferred as Deferred
 import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.Nodes.Keys as Keys
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
+import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.Configure (Configure (..))
@@ -351,12 +358,19 @@ data EdgeDecl = EdgeDecl
     , edgeStateDir :: Maybe FilePath
     -- ^ on the edge; written out by 'withDefaults': @\/var\/lib\/salmon-tunnel\/NAME@
     , edgeMicrodnsBin :: FilePath
-    -- ^ on the edge, already there: the turnup does not upload it yet
+    -- ^ on the edge, already there; not used (nor written out) with
+    -- 'edgeMicrodnsUpload'
     , edgeMicrodnsWebPort :: Int
     , edgeEndpointName :: Maybe Text
     -- ^ a DNS name for the edge, written into every @join.json@ instead of
     -- its address; the kit looks it up again while its session is stale
     -- (spec 7.6). Unset, @join.json@ carries the address, as before.
+    , edgeMicrodnsUpload :: Maybe FilePath
+    -- ^ a microdns binary on the control machine (anchored to the file's
+    -- directory by 'loadTunnel'), which the turnup uploads to the edge's
+    -- @~\/tmp\/microdns@ before the edge call, and the edge installs
+    -- under its state directory ('Edge.microdnsInstallPath'). Unset, the
+    -- binary must already be at 'edgeMicrodnsBin', as before.
     }
     deriving (Eq, Show)
 
@@ -488,22 +502,29 @@ instance ToJSON AcmeDecl where
 
 instance FromJSON EdgeDecl where
     parseJSON =
-        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_web_port", "endpoint_name"] $ \o -> do
+        objectOf "edge" ["ssh", "gcp", "public_address", "wg_port", "address", "wg_iface", "state_dir", "microdns_bin", "microdns_upload", "microdns_web_port", "endpoint_name"] $ \o -> do
             ssh <- o .:? "ssh" :: Parser (Maybe Value)
             gcp <- o .:? "gcp" :: Parser (Maybe Value)
             reach <- case (ssh, gcp) of
                 (Just _, Nothing) -> ReachSsh <$> o .: "ssh"
                 (Nothing, Just _) -> ReachGcp <$> o .: "gcp"
                 _ -> fail "edge: exactly one of ssh (an existing box) and gcp (a VM made for it)"
+            bin <- o .:? "microdns_bin" :: Parser (Maybe FilePath)
+            upload <- o .:? "microdns_upload" :: Parser (Maybe FilePath)
+            case (bin, upload) of
+                (Just _, Just _) -> fail "edge: microdns_bin names a binary already on the edge, microdns_upload one the turnup uploads: not both"
+                (_, Just "") -> fail "edge: microdns_upload is empty"
+                _ -> pure ()
             EdgeDecl reach
                 <$> o .:? "public_address"
                 <*> o .:? "wg_port" .!= 51820
                 <*> o .:? "address" .!= "10.77.0.1"
                 <*> o .:? "wg_iface"
                 <*> o .:? "state_dir"
-                <*> o .:? "microdns_bin" .!= "/usr/local/bin/microdns"
+                <*> pure (maybe "/usr/local/bin/microdns" id bin)
                 <*> o .:? "microdns_web_port" .!= 8053
                 <*> o .:? "endpoint_name"
+                <*> pure upload
 
 instance ToJSON EdgeDecl where
     toJSON e =
@@ -516,7 +537,9 @@ instance ToJSON EdgeDecl where
             , always "address" e.edgeAddress
             , whenSet "wg_iface" e.edgeWgIface
             , whenSet "state_dir" e.edgeStateDir
-            , always "microdns_bin" e.edgeMicrodnsBin
+            , -- with an upload, the binary is the edge's own copy: microdns_bin is not used
+              if isJust e.edgeMicrodnsUpload then Nothing else always "microdns_bin" e.edgeMicrodnsBin
+            , whenSet "microdns_upload" e.edgeMicrodnsUpload
             , always "microdns_web_port" e.edgeMicrodnsWebPort
             , whenSet "endpoint_name" e.edgeEndpointName
             ]
@@ -667,9 +690,11 @@ loadTunnel path = do
             { tunnelKitsDir = anchor home t.tunnelKitsDir
             , tunnelHostsDir = anchor home t.tunnelHostsDir
             , tunnelEdge = case t.tunnelEdge.edgeReach of
-                ReachSsh s -> t.tunnelEdge{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
-                ReachGcp g -> t.tunnelEdge{edgeReach = ReachGcp g{gcpKeysDir = anchor home g.gcpKeysDir}}
+                ReachSsh s -> edgeAnchored{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
+                ReachGcp g -> edgeAnchored{edgeReach = ReachGcp g{gcpKeysDir = anchor home g.gcpKeysDir}}
             }
+      where
+        edgeAnchored = t.tunnelEdge{edgeMicrodnsUpload = anchor home <$> t.tunnelEdge.edgeMicrodnsUpload}
     anchor home f = if isAbsolute f then f else home </> f
 
 -------------------------------------------------------------------------------
@@ -699,13 +724,15 @@ there are two: only 'turnupProblems' calls it without the keys).
 -}
 edgeSpecOf :: Tunnel -> [(Text, Text)] -> EdgeSpec
 edgeSpecOf t kitKeys =
-    (Edge.edgeSpec t.tunnelName t.tunnelDomain (maybe "" id e.edgePublicAddress) t.tunnelAcme.acmeEmail)
+    base
         { edge_wg_iface = maybe ("wg-" <> t.tunnelName) id e.edgeWgIface
         , edge_wg_port = e.edgeWgPort
         , edge_address = e.edgeAddress
         , edge_subnet = t.tunnelSubnet
-        , edge_state_dir = maybe ("/var/lib/salmon-tunnel" </> Text.unpack t.tunnelName) id e.edgeStateDir
-        , edge_microdns_bin = e.edgeMicrodnsBin
+        , edge_microdns_bin = case e.edgeMicrodnsUpload of
+            Nothing -> e.edgeMicrodnsBin
+            Just _ -> Edge.microdnsInstallPath base
+        , edge_microdns_upload = microdnsRemotePath <$ e.edgeMicrodnsUpload
         , edge_microdns_web_port = e.edgeMicrodnsWebPort
         , edge_acme_directory = t.tunnelAcme.acmeDirectory
         , edge_spokes = spoke <$> t.tunnelPeers
@@ -714,6 +741,10 @@ edgeSpecOf t kitKeys =
         }
   where
     e = t.tunnelEdge
+    base =
+        (Edge.edgeSpec t.tunnelName t.tunnelDomain (maybe "" id e.edgePublicAddress) t.tunnelAcme.acmeEmail)
+            { edge_state_dir = maybe ("/var/lib/salmon-tunnel" </> Text.unpack t.tunnelName) id e.edgeStateDir
+            }
     spoke p =
         Spoke
             { spoke_name = p.peerName
@@ -1337,7 +1368,8 @@ built from the kits' public keys on its standard input.
 -}
 sshEdgeCall :: Self.SelfPath -> Tunnel -> SshDecl -> CLI.BaseCommand -> [(Text, Text)] -> Op
 sshEdgeCall self t s base keys =
-    trackedGraph $
+    flip (foldl inject) [microdnsUpload (sshClientOpts s) s.sshUser s.sshHost f | CLI.Up <- [base], Just f <- [t.tunnelEdge.edgeMicrodnsUpload]] $
+      trackedGraph $
         Self.uploadAndCallSelfAsSudoWith
             (sshClientOpts s)
             reportPrint
@@ -1349,6 +1381,24 @@ sshEdgeCall self t s base keys =
             program
             base
             (DirEdge (edgeSpecOf t keys))
+
+{- | Where the turnup uploads @edge.microdns_upload@ on the edge: beside
+this binary, relative to the ssh login's home, as the edge directive's
+@edge_microdns_upload@ names it.
+-}
+microdnsRemotePath :: FilePath
+microdnsRemotePath = "tmp/microdns"
+
+{- | @edge.microdns_upload@ copied over rsync to 'microdnsRemotePath' on the
+edge, with the edge's ssh options; the edge call stands on it, so the edge
+directive finds the file when it runs. Declared only on the way up: the
+edge's @run down@ removes its installed copy and needs no upload. No
+@check@ (rsync itself sends only what differs), as for this binary's own
+upload. A binary is not a secret.
+-}
+microdnsUpload :: Ssh.ClientOpts -> Text -> Text -> FilePath -> Op
+microdnsUpload opts user host local =
+    Rsync.sendFileWith opts reportPrint Debian.rsync (FS.PreExisting local) (Rsync.Remote user host) microdnsRemotePath
 
 {- | The edge call's @down@: reads the kits' public keys, then walks
 'sshEdgeCall' with 'CLI.Down' __up__ (the upload must happen, and the
@@ -1405,7 +1455,12 @@ gcpEdgeCall self t g keyPairs =
                 Debian.sshClient
                 readForHandOff
                 fst
-                (\(ip, keys) cfg -> cfg{VmProvision.vmp_directive = DirEdge (edgeSpecOf (withPublicAddress ip t) keys)})
+                ( \(ip, keys) cfg ->
+                    cfg
+                        { VmProvision.vmp_directive = DirEdge (edgeSpecOf (withPublicAddress ip t) keys)
+                        , VmProvision.vmp_beforeCall = \opts -> [microdnsUpload opts g.gcpUser ip f | Just f <- [t.tunnelEdge.edgeMicrodnsUpload]]
+                        }
+                )
                 VmProvision.VmProvisionConfig
                     { VmProvision.vmp_name = gcpBaseName t
                     , VmProvision.vmp_instance = gcpInstanceOf t g
