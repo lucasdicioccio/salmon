@@ -228,8 +228,8 @@ field is the private key). `notes` list the declared keys (values, or key file p
 representative. The node adds no edge to the interface or the peers: a caller wanting the prune after them injects the
 edges. The decision logic is the pure `planPrune`/`pruneCheck`. **Run:** Layer 0 only (`Test.WireGuardSpec`: hand-written
 dump fixtures for keep/remove/empty set/no peers, refusal on another port, another address and a missing interface line,
-no private key in any plan; help/notes of the built node). **Not run:** against a real `wg` interface; not wired into
-`WireGuardMesh` or a tunnel edge yet (F5).
+no private key in any plan; help/notes of the built node). **Not run:** against a real `wg` interface. Wired into the tunnel
+edge (`SreBox.TunnelEdge`, F5) after the hub, Layer 0 only.
 
 `Nginx.Edge` (`Nodes/Nginx/Edge.hs`, F4 of `specs/self-hosted-tunnel.md`) is nginx as the tunnel's TLS edge, a new
 renderer beside `Nginx.renderVHost` (which is untouched and now pinned by a golden in `Test.NginxEdgeSpec`). Two files in
@@ -254,8 +254,8 @@ variants, every refusal, the table rewritten without a dropped route and an inva
 a temp dir), the folded `setup` graph holding a keyed-watch key node and no byte of a generated key file in any
 `help`/`notes`); by hand, the rendered files under `nginx:alpine` in podman (`nginx -t` ok; unknown name 404, port 80
 301 to https, a route with its upstream down 502, over IPv4 and IPv6). **Not run:** the systemd unit, the keyed restart on
-a real certificate change, a Debian install with the package's unit replaced, a websocket through it, anything wired into
-`SreBox.TunnelEdge` (F5).
+a real certificate change, a Debian install with the package's unit replaced, a websocket through it. Used by `SreBox.TunnelEdge` (F5),
+Layer 0 only.
 
 Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-recipes` ←
 `salmon-apps`, with `salmon-ops-recipes-experimental` branching off `salmon-ops-recipes` as an
@@ -495,6 +495,61 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   track, which for the kit holds the service. A real kit has its own image, and `sidecarProblems` now refuses the
   same reference for both. **Not run:** the real kit image (never built, see above) as the
   sidecar, so no tunnel was dialled through this recipe; system scope; a pull of the kit's image.
+
+## `SreBox.TunnelEdge`: the tunnel's edge directive (F5)
+
+`specs/self-hosted-tunnel.md` section 4, in `salmon-ops-recipes-experimental` (it uses ACME). `EdgeSpec` is the
+directive the turnup (F6) will hand the edge, JSON through `Generic`, with no secret in it: names, addresses, ports,
+paths, spokes' public keys. `edgeOp` composes existing builtins and adds no new kind of effect except one check:
+
+- **Hub**: the edge is one peer of a `WireGuardMesh` seed (`meshSeedFor`): the edge with an endpoint, each spoke
+  without one and a `/32`, one `edge -> spoke-NAME` TCP policy per spoke on its route ports, no router.
+  `edgeHost` (`genHost` for the edge) has no keepalive, no route, no forwarding and no accept rule, so `hostOp` renders
+  an input chain of established/related then drop. The seed's first argument is the edge's public key, used only in a
+  spoke's view (F6 reads it back from the edge); the edge's own view passes a placeholder.
+- **Prune**: `WG.peersExactly` with `DedicatedIface` (interface, port, hub address with the subnet's prefix) and every
+  spoke's key, injected after the hub.
+- **microdns**: `MicroDNS.systemdMicroDNSWith` (new, below) with the zone watched and prerequisites: `dnsSecretFile`, a
+  365-day self-signed certificate for `127.0.0.1`, both made on the edge under `edge_state_dir/microdns`; an nft rule in
+  a table of the tunnel's own (`tunnel_NAME`, input chain `microdns-web`, policy accept) dropping the web port on every
+  interface but `lo` (`iifname != "lo" tcp dport PORT drop`); and `port53Free`, which changes nothing and refuses while
+  anything but `microdns` holds UDP port 53 (`ss -H -lunp`; resolved's stub is named, salmon does not disable it).
+  The zone (`renderZone`) is apex, `ns`, then one `A` per route, all to the public address; `ns` is refused as a route
+  label. The binary is a path already on the edge (`edge_microdns_bin`): uploading it is F6's.
+- **ACME**: `CertSigning.acmeSignWith` with `CommonNameAndSAN` for `*.DOMAIN` alone at `_acme-challenge`, standing on
+  the microdns unit. `postTxtLoopback` posts to `https://127.0.0.1:PORT/register/txt/LEAF/VALUE` with the HMAC header;
+  TLS trusts only microdns's own certificate (`checkFQHN` off: the pin is the check); the secret is read at call time.
+- **Proxy**: `Nginx.Edge.setup` with `nginxConfig` (every route on the wildcard certificate), standing on the ACME node
+  and the pruned hub.
+- `problems` collects every refusal (name, domain, public address, interface name, ports, paths, `https://` directory,
+  email, route labels, duplicates across spokes, the mesh's and `Nginx.Edge.validate`'s); a refused directive is one
+  `tunnel-edge-refused` node whose `up` throws `InvalidEdge` (paths, names and addresses only).
+
+`SreBox.MicroDNS.systemdMicroDNSWith` / `UnitOptions` (`unit_watch_zone`, `unit_prerequisites`):
+`defaultUnitOptions` adds nothing, and `systemdMicroDNS` is `systemdMicroDNSWith defaultUnitOptions` (same nodes,
+notes, edges and watched files; `Test.TunnelEdgeSpec` compares the folded graphs). Prerequisites are injected under each
+of the four file copies, not under the unit, so the copies wait for the files they copy. The zone file and the unit
+file are siblings under `systemdServiceWatchingWith`: whether a changed zone restarts microdns in the same pass or the
+next depends on the order the driver takes them in, which was not checked.
+
+**Run:** Layer 0 only, `Test.TunnelEdgeSpec` (26 cases, with the whole experimental suite, 128 passing, the ACME Layer 2
+cases skipped for want of a microdns binary): refusals, the zone, the edge's and a spoke's mesh views, the prune's
+identity, the route table, the nft rule's text, the port-53 verdict on `ss` fixtures, the folded graph's order (hub ->
+prune -> nginx; secret, certificate, nft rule and port check -> microdns unit -> ACME -> nginx), a dropped spoke gone
+from the peers and the table, no byte of a key file under the state directory in any `help`/`notes`, the refusal
+node, the JSON round trip, and the `UnitOptions` default. Built through a local project file with
+`packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental` and `constraints: kitchen-sink
+==0.2.0.0`. **Not run:** any of it on a machine: no `wg`, `nft`, `ss`, microdns, nginx or ACME order was executed by this
+recipe; the nft rule's listed form is assumed from `nft list`'s usual printing, not checked; `postTxtLoopback` never
+talked to microdns's `tls` listener (whether its self-signed certificate validates under the pin was not checked);
+`port53Free` against a real resolved; Let's Encrypt.
+
+**Left for later slices (F5 is not finished):** what `run down` of the directive keeps. By reading: `WG.privateKey`
+has no `down` (kept), but its directory node's `down` refuses a non-empty directory (reported `Failed`); the ACME
+account, certificate key and certificate are under `retainedDir`s, so `down` renames them aside, against spec 5.2
+("keeps ... the ACME account"); the microdns copies are removed. The `keptNode` pattern belongs here or in F6. Also
+left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
+reboot (F10); the GCP address through `Deferred` (F7).
 
 ## Build
 

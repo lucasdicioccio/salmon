@@ -36,7 +36,7 @@ import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
-import Salmon.Op.Track (Track (..), trackedGraph, using, (>*<))
+import Salmon.Op.Track (Track (..), run, trackedGraph, using, (>*<))
 import Salmon.Reporter
 
 import SreBox.CabalBuilding (cabalBinUpload, microDNS, optBuildsBindir)
@@ -154,22 +154,58 @@ dnsSecretFile r path =
         (Secrets.Secret Secrets.Base64 16 path)
 
 systemdMicroDNS :: Reporter Report -> MicroDNSSetup -> Op
-systemdMicroDNS r arg =
+systemdMicroDNS r = systemdMicroDNSWith r defaultUnitOptions
+
+{- | What a caller may add to 'systemdMicroDNS''s unit. 'defaultUnitOptions'
+adds nothing: the unit file, the watched files and the graph are exactly
+'systemdMicroDNS''s.
+-}
+data UnitOptions
+    = UnitOptions
+    { unit_watch_zone :: Bool
+    -- ^ also restart microdns when the zone file changes (it reads the zone
+    -- once, at start). Off by default: turning it on rewrites the unit's
+    -- watch line, so a running microdns restarts once.
+    , unit_prerequisites :: Maybe (Track' MicroDNSSetup)
+    -- ^ what must exist before the local files are copied into microdns's
+    -- run directory: for a setup whose binary, cert, key and secret are made
+    -- on the same machine (the tunnel edge), the nodes making them, and any
+    -- firewall rule that must be in place before microdns listens.
+    }
+
+defaultUnitOptions :: UnitOptions
+defaultUnitOptions = UnitOptions{unit_watch_zone = False, unit_prerequisites = Nothing}
+
+-- | Where 'systemdMicroDNS' writes the zone file microdns reads.
+zoneFilePath :: FilePath
+zoneFilePath = "/opt/rundir/microdns/microdns.zone"
+
+-- | 'systemdMicroDNS' with 'UnitOptions'.
+systemdMicroDNSWith :: Reporter Report -> UnitOptions -> MicroDNSSetup -> Op
+systemdMicroDNSWith r opts arg =
     -- microdns reads its cert, key and HMAC secret once, at start: watch them so
     -- a renewed self-signed cert (30 days) restarts the service instead of the
     -- box serving the expired one until someone restarts it by hand. Keyed,
     -- because the key and the secret must not have a plain digest in a
     -- world-readable unit file.
-    Systemd.systemdServiceWatchingKeyed [pemPath, keyPath, hmacSecretFile] (contramap SetupSystemd r) Debian.systemctl trackConfig config
+    Systemd.systemdServiceWatchingKeyed watched (contramap SetupSystemd r) Debian.systemctl trackConfig config
   where
+    watched :: [FilePath]
+    watched = [pemPath, keyPath, hmacSecretFile] <> [zoneFile | opts.unit_watch_zone]
+
+    afterPrerequisites :: Op -> Op
+    afterPrerequisites o = case opts.unit_prerequisites of
+        Nothing -> o
+        Just t -> o `inject` run t arg
+
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \cfg ->
         let
             execPath = Systemd.start_path $ Systemd.service_execStart $ Systemd.config_service $ cfg
-            copybin = FS.fileCopy (microdns_setup_localBinPath arg) execPath
-            copypem = FS.fileCopy (microdns_setup_localPemPath arg) pemPath
-            copykey = FS.fileCopy (microdns_setup_localKeyPath arg) keyPath
-            copySecret = FS.fileCopy (microdns_setup_localSecretPath arg) hmacSecretFile
+            copybin = afterPrerequisites $ FS.fileCopy (microdns_setup_localBinPath arg) execPath
+            copypem = afterPrerequisites $ FS.fileCopy (microdns_setup_localPemPath arg) pemPath
+            copykey = afterPrerequisites $ FS.fileCopy (microdns_setup_localKeyPath arg) keyPath
+            copySecret = afterPrerequisites $ FS.fileCopy (microdns_setup_localSecretPath arg) hmacSecretFile
          in
             op "setup-systemd-for-microdns" (deps [copybin, copypem, copykey, copySecret, localDnsSetup]) id
 
@@ -187,7 +223,7 @@ systemdMicroDNS r arg =
 
     hmacSecretFile, zoneFile, keyPath, pemPath :: FilePath
     hmacSecretFile = "/opt/rundir/microdns/microdns.secret"
-    zoneFile = "/opt/rundir/microdns/microdns.zone"
+    zoneFile = zoneFilePath
     pemPath = "/opt/rundir/microdns/cert.pem"
     keyPath = "/opt/rundir/microdns/cert.key"
 

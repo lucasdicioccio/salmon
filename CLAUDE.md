@@ -182,6 +182,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
 | NetBird self-hosted control plane (experimental package, Layer 0 only) | `SreBox.NetbirdControlPlane` in `salmon-ops-recipes-experimental` | |
+| Self-hosted tunnel edge: WireGuard hub, prune, microdns, ACME, nginx (experimental package, Layer 0 only) | `SreBox.TunnelEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
