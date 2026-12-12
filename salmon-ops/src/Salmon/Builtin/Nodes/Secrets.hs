@@ -24,10 +24,26 @@ data Report
 
 -------------------------------------------------------------------------------
 
+{- | How a secret file spells its bytes. 'sharedSecretFile' generates
+@secret_bytes@ random bytes in that spelling; a consumer decides what key the
+file's contents stand for.
+-}
 data SecretType
     = Base64
     | Base64SafeUrl
-    | Hex
+    | {- | Lowercase hex text. Consumers that predate 'HexDecoded' use the hex
+      /text itself/ as the key, undecoded (e.g. "SreBox.JWTSigning" signs with
+      the ASCII hex characters as the HMAC key). That is kept as it is so
+      existing declarations keep their tokens; a new declaration that wants
+      the bytes the hex spells should say 'HexDecoded'.
+      -}
+      Hex
+    | {- | The same file as 'Hex' (@openssl rand -hex@, newlines removed), but
+      a consumer decodes the hex to the bytes it spells and uses those as the
+      key, the way 'Base64' is decoded. A file that is not valid hex is an
+      error at use time, not a key.
+      -}
+      HexDecoded
     deriving (Show)
 
 data Secret
@@ -57,6 +73,7 @@ sharedSecretFile r bin sec =
             Base64SafeUrl -> chompNewLines path >> safeUrlizeB64 path
             Base64 -> chompNewLines path
             Hex -> chompNewLines path
+            HexDecoded -> chompNewLines path
 
 data GenRandom
     = GenRandom Secret
@@ -65,6 +82,7 @@ openssl :: Command "openssl" GenRandom
 openssl = Command $ \(GenRandom s) ->
     case s.secret_type of
         Hex -> proc "openssl" ["rand", "-hex", "-out", s.secret_path, show s.secret_bytes]
+        HexDecoded -> proc "openssl" ["rand", "-hex", "-out", s.secret_path, show s.secret_bytes]
         Base64 -> proc "openssl" ["rand", "-base64", "-out", s.secret_path, show s.secret_bytes]
         Base64SafeUrl -> proc "openssl" ["rand", "-base64", "-out", s.secret_path, show s.secret_bytes]
 
