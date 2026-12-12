@@ -8,6 +8,7 @@ import Data.Foldable (traverse_)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import Control.Monad (when)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.Process.ListLike (CreateProcess, cwd, proc)
@@ -25,6 +26,7 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 import qualified SreBox.CabalBuilding as CabalBuilding
+import SreBox.KitchenSinkRefresh (RefreshHook, firePendingRefresh, markRefreshPending, refreshHookNote)
 
 -------------------------------------------------------------------------------
 data Report
@@ -183,6 +185,13 @@ a single @check@ can stand for all of them:
   shows a change, and pushes only when the output's local head is not the
   remote's. The branch push is not forced; only the moved tag is. The stamp
   is written last, so a failed push is retried on the next pass.
+* With 'autoPublishRefreshHooks' (none by default), a push also calls each
+  served site's kitchen-sink refresh hook ("SreBox.KitchenSinkRefresh"), so
+  it pulls what was pushed without a restart. A marker file is written before
+  the push and removed once every hook answered 2xx; @up@ calls the hooks
+  only while it is there, so they fire when the output moved and not on a
+  pass that pushed nothing, and a refused call fails @up@ (no stamp is
+  written) and is retried on the next pass.
 
 Nothing here discards the output repository's history: a remote that moved
 under it makes the pull or the push fail, which is reported and retried.
@@ -193,6 +202,7 @@ data Report_Publish
     | PublishGit !SiteName !Binary.Report
     | PublishProduce !SiteName !Binary.Report
     | PublishOutcome !SiteName !PublishOutcome
+    | PublishRefresh !SiteName !Binary.Report
     deriving (Show)
 
 data PublishOutcome
@@ -204,6 +214,8 @@ data PublishOutcome
       OutputPushed !Text
     | -- | the output remote already had this head
       OutputAlreadyPushed !Text
+    | -- | the refresh hooks answered, for the pushed head the marker held
+      OutputRefreshed !Text
     deriving (Show, Eq)
 
 data AutoPublish
@@ -221,11 +233,21 @@ data AutoPublish
     -- ^ what the producer needs in place first (e.g. its binary built)
     , autoPublishProduce :: FilePath -> FilePath -> CreateProcess
     -- ^ given the source clone and the output clone, writes the site
+    , autoPublishRefreshHooks :: [RefreshHook]
+    -- ^ kitchen-sink refresh hooks to call after a push ('[]': none, and
+    -- the node renders as it did without them). They need @curl@: put its
+    -- installation in 'autoPublishPrereqs'.
     }
 
 -- | Where 'autoPublishSite' records the source revision it last published.
 autoPublishStampFile :: AutoPublish -> FilePath
 autoPublishStampFile ap = ap.autoPublishStateDir </> (Text.unpack ap.autoPublishName <> ".published-source")
+
+{- | Where 'autoPublishSite' marks a push whose refresh hooks have not all
+answered yet.
+-}
+autoPublishRefreshPendingFile :: AutoPublish -> FilePath
+autoPublishRefreshPendingFile ap = ap.autoPublishStateDir </> (Text.unpack ap.autoPublishName <> ".refresh-pending")
 
 autoPublishSite :: Reporter Report_Publish -> AutoPublish -> Op
 autoPublishSite r ap =
@@ -237,6 +259,7 @@ autoPublishSite r ap =
                 , "output clone: " <> Text.pack outdir
                 , "stamp: " <> Text.pack stamp
                 ]
+                    <> fmap refreshHookNote hooks
             , ref = mkRef "auto-publish-site" (ap.autoPublishName, outdir)
             , check = checkFresh
             , up = publish
@@ -254,6 +277,12 @@ autoPublishSite r ap =
     srcdir = Git.clonedir srcrepo
     outdir = Git.clonedir outrepo
     stamp = autoPublishStampFile ap
+
+    hooks :: [RefreshHook]
+    hooks = ap.autoPublishRefreshHooks
+
+    pendingRefresh :: FilePath
+    pendingRefresh = autoPublishRefreshPendingFile ap
 
     prereqs :: [Op]
     prereqs =
@@ -300,10 +329,13 @@ autoPublishSite r ap =
         upstream <- remoteHead outrepo
         if needsPush local upstream
             then do
+                when (not (null hooks)) $ markRefreshPending pendingRefresh local
                 git (PushBranch outdir outrepo.repoRemote outrepo.repoBranch)
                 traverse_ (git . PushTag outdir outrepo.repoRemote) ap.autoPublishTagName
                 outcome (OutputPushed local)
             else outcome (OutputAlreadyPushed local)
+        refreshed <- firePendingRefresh (contramap (PublishRefresh name) r) pendingRefresh hooks
+        when refreshed $ outcome (OutputRefreshed local)
         writeFile stamp (Text.unpack rev <> "\n")
 
 {- | 'autoPublishSite' for a kitchen-sink site: builds kitchen-sink as
@@ -311,7 +343,13 @@ autoPublishSite r ap =
 @site-src@ into the output clone.
 -}
 autoPublishKitchenSinkSite :: Reporter Report_KS -> Reporter Report_Publish -> GenKitchenSinkSite -> Op
-autoPublishKitchenSinkSite rks r base =
+autoPublishKitchenSinkSite rks r = autoPublishKitchenSinkSiteRefreshing rks r []
+
+{- | 'autoPublishKitchenSinkSite', also calling these refresh hooks (the sites
+serving the output) after each push.
+-}
+autoPublishKitchenSinkSiteRefreshing :: Reporter Report_KS -> Reporter Report_Publish -> [RefreshHook] -> GenKitchenSinkSite -> Op
+autoPublishKitchenSinkSiteRefreshing rks r refreshHooks base =
     autoPublishSite r $
         AutoPublish
             { autoPublishName = base.genKitchenSinkSiteName
@@ -322,9 +360,10 @@ autoPublishKitchenSinkSite rks r base =
             , autoPublishAuthor = base.genKitchenSinkSiteAuthor
             , autoPublishCommitMessage = base.genKitchenSinkSiteCommitMessage
             , autoPublishTagName = Just base.genKitchenSinkSiteTagName
-            , autoPublishPrereqs = [run ksTrack kspath]
+            , autoPublishPrereqs = [run ksTrack kspath] <> [Binary.justInstall Debian.curl | not (null refreshHooks)]
             , autoPublishProduce = \src out ->
                 (proc kspath ["produce", "--outDir", out, "--srcDir", src </> "site-src"]){cwd = Just src}
+            , autoPublishRefreshHooks = refreshHooks
             }
   where
     ks :: Tracked' FilePath

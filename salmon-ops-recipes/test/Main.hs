@@ -25,6 +25,7 @@ import qualified Test.ListedPathsSpec as ListedPathsSpec
 import qualified Test.DebianPackageSpec as DebianPackageSpec
 import qualified Test.ClipCppSpec as ClipCppSpec
 import qualified Test.LlamaServerSpec as LlamaServerSpec
+import qualified Test.KitchenSinkRefreshSpec as KitchenSinkRefreshSpec
 import qualified Test.ServeApiSpec as ServeApiSpec
 import qualified Test.PgTextSearchSpec as PgTextSearchSpec
 import qualified Test.PgVectorSpec as PgVectorSpec
@@ -209,6 +210,7 @@ main = do
             , DebianPackageSpec.tests
             , ClipCppSpec.tests
             , LlamaServerSpec.tests
+            , KitchenSinkRefreshSpec.tests
             , ServeApiSpec.tests
             , UiTailTemplateSpec.tests
             , PgVectorSpec.tests

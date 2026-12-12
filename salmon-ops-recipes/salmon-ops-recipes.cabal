@@ -39,6 +39,7 @@ library
                    , SreBox.WireGuardVpn
                    , SreBox.WireGuardMesh
                    , SreBox.TunnelSidecar
+                   , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision
                    , SreBox.Gcp.CloudRunDeploy
                    , SreBox.Gcp.CloudRunAlerts
@@ -106,6 +107,7 @@ test-suite salmon-ops-recipes-test
                     , Test.DebianPackageSpec
                     , Test.ClipCppSpec
                     , Test.LlamaServerSpec
+                    , Test.KitchenSinkRefreshSpec
                     , Test.ServeApi
                     , Test.ServeApiSpec
                     , Test.PgVectorSpec

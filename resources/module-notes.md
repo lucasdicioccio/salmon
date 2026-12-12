@@ -3880,6 +3880,40 @@ may hold a token). `generateSite`/`generateKitchenSinkSite` are untouched and re
 with `cp` as producer (publish, fresh skip, forced `up` with nothing to commit, source moves, republish).
 Not run: kitchen-sink's `produce` through this node, a remote over the network, or `run serve` itself.
 
+**Refresh hooks** (feature e749521d): `SreBox.KitchenSinkRefresh` (in `salmon-ops-recipes`, no new dependency) calls a
+kitchen-sink site's refresh hook, whose contract was read in kitchen-sink's `KitchenSink.Engine.RefreshHook`
+(kitchensink-tech/kitchensink PR 61, merge 99d23345): `POST` on `--refreshPath` (default `/_kitchen-sink/refresh`,
+`defaultRefreshPath`), `Authorization: Bearer <token>` compared with the trimmed content of the site's
+`--refreshTokenFile`, 202 when scheduled, 401/405 otherwise. salmon's side of it: the token file is a
+pre-provisioned path in the declaration (`refreshTokenFile`, the same bytes as the site's `--refreshTokenFile`;
+salmon neither generates nor ships it), read at call time; first line, trimmed, refused when empty or holding a
+control character (the refusal names the path only). It goes to `curl -K - URL` in the stdin configuration
+(`fail`, `request = POST`, `max-time = 30`, the header, an optional `cacert`), the LlamaServer precedent: argv,
+reports and `CommandFailed` carry the URL and curl's status line, never the token; output stays captured; no
+digest of it anywhere. A non-2xx makes curl exit 22 and `untrackedExec` throw. **What triggers it**:
+`AutoPublish.autoPublishRefreshHooks` (default `[]`) on `autoPublishSite`; `autoPublishKitchenSinkSiteRefreshing`
+is `autoPublishKitchenSinkSite` with hooks (and `curl`'s install in the prerequisites only when there are hooks).
+`up` writes `<stateDir>/<name>.refresh-pending` (the output head) before a push, and after the push stage calls
+every hook, in order, only while that marker is there, then removes it; so a pass that pushes nothing calls
+nothing, a refused call fails `up` before the stamp is written (the check keeps failing) and the next pass calls
+the hooks again although it has nothing to push. Hooks added to a deployment whose output is already pushed fire
+at the next push, not before. With no hooks nothing changes: same notes, ref, dependencies and no file touched
+(`Test/GeneratedSiteSpec.hs` pins the notes and the dependency count); with hooks, `notes` gain one line per hook
+(URL and token path) and the `ref` is unchanged. Not done: `SreBox.KitchenSinkMultiSites` (it runs kitchen-sink's
+`multisite`, which has no refresh hook; it replaces files and restarts the unit), the GitHub-signature trigger,
+generating or delivering the token. **Run (Layer 0, 2026-12-12):** `Test/KitchenSinkRefreshSpec.hs` (5 cases: the
+rendered configuration with a quote and a backslash in the token, argv holding only the URL, the token checks, and
+calls over the real `curl` to a loopback warp server answering as kitchen-sink's hook does: nothing pending calls
+nothing, pending calls once and clears, a 401 throws, keeps the marker and leaks the token into neither the
+exception nor any `Binary.Report`, the retry, an empty token file refused before any call); `Test/GeneratedSiteSpec.hs`
+(3 new cases, the experimental suite built through a local, uncommitted project file with `constraints: kitchen-sink
+==0.2.0.0`, only `-p GeneratedSite` run: 13 passing): no hooks renders the same notes and dependency count, a hook adds
+one note line and keeps the ref, and `autoPublishSite` against local bare git repositories plus that fake hook (first
+push calls, a fresh pass and a forced `up` call nothing, a moved source calls, a wrong token fails the pass after the
+push and leaves the check failing, the next pass calls again with nothing to push). **Not run:** a real kitchen-sink
+`serve` with `--refreshTokenFile` (no Layer 2: no kitchen-sink image was built here), TLS (`cacert`) against anything,
+`run serve`, `autoPublishKitchenSinkSiteRefreshing` itself (it needs kitchen-sink built), the full test suites.
+
 `SreBox.NetbirdControlPlane` (in `salmon-ops-recipes-experimental`, used by no app) is a self-hosted NetBird control
 plane over two quadlets, what a `Netbird.peer` enrols against (`managementUrl`). **It is not the "management, signal,
 relay, coturn" of its filing**: read in `netbirdio/netbird` at tag `v0.80.0` (`infrastructure_files/getting-started.sh`,
