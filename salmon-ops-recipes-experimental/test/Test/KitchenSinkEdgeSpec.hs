@@ -166,6 +166,15 @@ tests =
             assertBool "no keyed watch key node" ("systemd-unit-watch-key" `elem` shorthands)
             assertBool "the edge config node is missing" ("ks-edge-config" `elem` shorthands)
             assertBool "the key's bytes are in public text" (not (Text.pack sentinel `Text.isInfixOf` public))
+        , testCase "run down disables the edge's unit: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $ do
+            let node = Ks.setup silent fakeBin (Track $ const noop') filesCfg
+                acts = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node)))
+                unit = Systemd.config_target (Ks.systemdConfig filesCfg)
+            assertEqual
+                ""
+                [["run down disables " <> unit <> " (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/" <> unit <> " does not dangle"]]
+                [act.extension.notes | act <- acts, act.shorthand == "systemd-service"]
+            assertEqual "" [Just ["systemctl", "disable", "--now", Text.unpack unit]] (map Systemd.disableStepArgv (Systemd.disableSteps (Ks.systemdConfig filesCfg) True Nothing))
         ]
   where
     noop' :: Op

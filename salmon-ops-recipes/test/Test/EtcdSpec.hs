@@ -14,12 +14,17 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Etcd
+import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Reporter (silent)
+import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.Etcd"
-        [ testCase "the config seeds with state new and lists every member" $ do
+        [ testCase "run down disables etcd.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+            assertEqual "" [["run down disables etcd.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/etcd.service does not dangle"]] (authoredServiceNotes (etcdMember silent ignoreTrack ignoreTrack ignoreTrack cfg))
+        , testCase "the config seeds with state new and lists every member" $ do
             assertBool cfgText ("initial-cluster-state: new" `isInfixOf` cfgText)
             assertBool cfgText ("initial-cluster: a=https://10.0.0.1:2380,b=https://10.0.0.2:2380,c=https://10.0.0.3:2380" `isInfixOf` cfgText)
             assertBool cfgText ("name: b" `isInfixOf` cfgText)

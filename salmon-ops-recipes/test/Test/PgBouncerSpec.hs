@@ -17,12 +17,17 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Reporter (silent)
+import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.PgBouncer"
-        [ testCase "a database line says where its upstream is" $
+        [ testCase "run down disables pgbouncer.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+            assertEqual "" [["run down disables pgbouncer.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/pgbouncer.service does not dangle"]] (authoredServiceNotes (PgBouncer.setup silent ignoreTrack ignoreTrack cfg))
+        , testCase "a database line says where its upstream is" $
             assertBool ini ("app = host=10.0.0.1 port=5432 dbname=app" `isInfixOf` ini)
         , testCase "the admin console is opened to the users named, and nobody else" $ do
             assertBool ini ("admin_users = router" `isInfixOf` ini)

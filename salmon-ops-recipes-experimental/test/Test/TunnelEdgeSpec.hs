@@ -342,7 +342,7 @@ serveTests =
                 , "watches /var/lib/salmon-tunnel/tun/serve/edge.json"
                 , "watches /var/lib/salmon-tunnel/tun/serve/salmon-tunnel"
                 ]
-    , testCase "installing: run down disables the serve unit (one note on its node only), and the microdns and nginx units are untouched" $ do
+    , testCase "installing: run down disables the serve unit (its note on its node only); microdns and nginx carry their own (feature 1760ba6f)" $ do
         let dag = foldEdge installing
             unit = mkRef "systemd-unit" ("salmon-tunnel-tun.service" :: Text)
             note = Systemd.disablingNote (serveUnitConfig installing)
@@ -351,6 +351,12 @@ serveTests =
         assertEqual "" [unit] carrying
         assertEqual "" "run down disables salmon-tunnel-tun.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/salmon-tunnel-tun.service does not dangle" note
         assertEqual "the note comes last, after the service's own" (Just note) (if null (notesOf unit) then Nothing else Just (last (notesOf unit)))
+        let microdns = mkRef "systemd-unit" MicroDNS.unitTarget
+            nginx = mkRef "systemd-unit" ("nginx.service" :: Text)
+            disabling r = [n | n <- notesOf r, "run down disables " `Text.isPrefixOf` n]
+        assertEqual "" ["run down disables salmon-microdns.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/salmon-microdns.service does not dangle"] (disabling microdns)
+        assertEqual "" ["run down disables nginx.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/nginx.service does not dangle"] (disabling nginx)
+        assertEqual "the serve unit carries its note once" [note] (disabling unit)
         assertEqual
             "the serve unit's down with its file there"
             [Just ["systemctl", "disable", "--now", "salmon-tunnel-tun.service"]]

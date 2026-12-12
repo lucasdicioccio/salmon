@@ -22,7 +22,9 @@ Asks systemd whether the unit is active, enabled and loaded as written. Not as d
 
 ## down
 
-`systemctl stop`. The unit file is its own node.
+While the unit file is there: `systemctl [--user] disable --now`, which stops the unit and removes its enable link. Once the file is gone (a second `run down`): `systemctl stop` only if the unit is active, and the `WANTEDBY.wants/UNIT` link removed only when it points at exactly this unit file. So a second `run down` succeeds and no enable link is left dangling. The unit file is its own node.
+
+The node carries one note saying so. `stoppingOnDown reporter cfg` puts back the old `down` (a plain `systemctl stop`) and takes the note off.
 
 ## What it never shows
 

@@ -21,12 +21,15 @@ import Salmon.Builtin.Nodes.Systemd (interpretIsEnabled)
 import Salmon.Builtin.Extension (ignoreTrack)
 import Salmon.Reporter (silent)
 import Test.SharedDirSpec (assertOnSharedDir)
+import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.Patroni"
-        [ testCase "the config declares the scope, the member and the common layout" $ do
+        [ testCase "run down disables patroni.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+            assertEqual "" [["run down disables patroni.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/patroni.service does not dangle"]] (authoredServiceNotes (patroniMember silent ignoreTrack ignoreTrack cfg))
+        , testCase "the config declares the scope, the member and the common layout" $ do
             has "scope: \"demo\""
             has "name: \"n2\""
             has "data_dir: \"/var/lib/postgresql/16/main\""
