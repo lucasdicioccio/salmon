@@ -47,10 +47,13 @@ absolute from the file's own directory.
 
 == What @run down@ does
 
-Nothing reaches the edge: the edge call has no @down@ (what the edge's own
-@run down@ keeps is an open question, see the module notes). Every local
-file this graph writes is kept, and says so in its notes: the kits' keys
-(an issued kit points at them), @join.json@, @edge.pub@ and the host
+With @edge.ssh@, the edge call uploads this binary again and runs the edge
+directive's @run down@ there ('edgeTeardown'): routes, the proxy, the
+peers, the interface, microdns and the serve unit go; the edge keeps its
+WireGuard key and its ACME account ("SreBox.TunnelEdge".'Edge.keptOnDown').
+With @edge.gcp@ nothing reaches the edge or GCP yet ('gcpEdgeCall'). Every
+local file this graph writes is kept, and says so in its notes: the kits'
+keys (an issued kit points at them), @join.json@, @edge.pub@ and the host
 documents.
 
 == Secrets
@@ -117,11 +120,14 @@ module SreBox.TunnelTurnup (
     hostDocumentFile,
     routeReadiness,
     keptNote,
+    edgeDownNote,
+    sshEdgeCall,
+    edgeTeardown,
     InvalidTunnel (..),
 ) where
 
 import Control.Exception (Exception, SomeException, bracketOnError, throwIO, try)
-import Control.Monad (forM, unless, when)
+import Control.Monad (filterM, forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, object, withObject, withText, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -134,6 +140,7 @@ import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.List (nub, (\\))
+import Data.Functor.Identity (runIdentity)
 import Data.Maybe (catMaybes, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -159,6 +166,7 @@ import System.Posix.Types (FileMode)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, waitForProcess)
 
 import qualified Salmon.Actions.Follow as Follow
+import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -176,7 +184,7 @@ import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..), trackedGraph)
-import Salmon.Reporter (reportPrint)
+import Salmon.Reporter (contramap, reportPrint)
 
 import qualified SreBox.Gcp.VmProvision as VmProvision
 import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
@@ -1223,35 +1231,80 @@ readKitKeys t = do
 
 {- | The edge call: built at @up@ from the kits' public keys (read then),
 this binary uploaded to the edge's @~\/tmp@ and run there under sudo with
-the edge directive. It has no @down@: @run down@ does not reach the edge.
-The kits' key pairs are given so that the call waits for them.
+the edge directive. The kits' key pairs are given so that the call waits
+for them.
+
+Its @down@ ('edgeTeardown') uploads the binary again and runs the same
+directive there under @run down@: the edge removes its peers, interface,
+routes, zone, microdns, nginx, nft rule and serve unit, and keeps its
+WireGuard key and ACME account ('Edge.keptOnDown').
 -}
 edgeCall :: Self.SelfPath -> Tunnel -> [Op] -> Op
 edgeCall self t keyPairs = case t.tunnelEdge.edgeReach of
     ReachGcp g -> gcpEdgeCall self t g keyPairs
     ReachSsh s ->
         flip (foldl inject) keyPairs $
-            amendNode (\ext -> ext{notes = ext.notes <> ["`run down` does not reach the edge: the edge's own teardown is not built yet"]}) $
+            amendNode (\ext -> ext{notes = ext.notes <> [edgeDownNote], down = edgeTeardown self t s}) $
                 Deferred.deferred
                     reportPrint
                     Deferred.Deferred
-                        { Deferred.deferredName = "salmon-tunnel edge " <> t.tunnelName
+                        { Deferred.deferredName = edgeCallName t
                         , Deferred.deferredHelp = "tunnel " <> t.tunnelName <> "'s edge directive, over ssh to " <> s.sshUser <> "@" <> s.sshHost
                         , Deferred.deferredRead = readKitKeys t
-                        , Deferred.deferredGraph = \keys ->
-                            trackedGraph $
-                                Self.uploadAndCallSelfAsSudoWith
-                                    (sshClientOpts s)
-                                    reportPrint
-                                    reportPrint
-                                    "tmp"
-                                    (Self.Remote s.sshUser s.sshHost)
-                                    self
-                                    Ssh.preExistingRemoteMachine
-                                    program
-                                    CLI.Up
-                                    (DirEdge (edgeSpecOf t keys))
+                        , Deferred.deferredGraph = sshEdgeCall self t s CLI.Up
                         }
+
+-- | Said in the ssh edge call's notes.
+edgeDownNote :: Text
+edgeDownNote = "`run down` runs the edge directive's `run down` on the edge: the edge keeps its WireGuard key and ACME account"
+
+edgeCallName :: Tunnel -> Text
+edgeCallName t = "salmon-tunnel edge " <> t.tunnelName
+
+{- | What the ssh edge call walks: this binary uploaded to the edge's
+@~\/tmp@, then @sudo BINARY run up@ (or @run down@) with the edge directive
+built from the kits' public keys on its standard input.
+-}
+sshEdgeCall :: Self.SelfPath -> Tunnel -> SshDecl -> CLI.BaseCommand -> [(Text, Text)] -> Op
+sshEdgeCall self t s base keys =
+    trackedGraph $
+        Self.uploadAndCallSelfAsSudoWith
+            (sshClientOpts s)
+            reportPrint
+            reportPrint
+            "tmp"
+            (Self.Remote s.sshUser s.sshHost)
+            self
+            Ssh.preExistingRemoteMachine
+            program
+            base
+            (DirEdge (edgeSpecOf t keys))
+
+{- | The edge call's @down@: reads the kits' public keys, then walks
+'sshEdgeCall' with 'CLI.Down' __up__ (the upload must happen, and the
+remote's teardown is the call's effect). The edge's peers are removed by
+public key, so every kit's @public.key@ must still be there (@run down@
+keeps them): a missing one is refused, naming its path, rather than leave a
+peer on the edge that nothing names any more. Throws when the walk fails.
+-}
+edgeTeardown :: Self.SelfPath -> Tunnel -> SshDecl -> IO ()
+edgeTeardown self t s = do
+    found <- readKitKeys t
+    case found of
+        Just keys -> do
+            ok <- UpDown.upTree (contramap (Deferred.Nested name) reportPrint) (pure . runIdentity) (sshEdgeCall self t s CLI.Down keys)
+            unless ok (throwIO (Deferred.NestedWalkFailed name "down"))
+        Nothing -> do
+            missing <- filterM (fmap not . hasKey) [(kitPaths t p.peerName).kit_public_key | p <- kitPeers t]
+            throwIO
+                ( userError
+                    ( "salmon-tunnel: the edge's run down needs every kit's public key to remove its peer; missing or unreadable: "
+                        <> unwords missing
+                    )
+                )
+  where
+    name = edgeCallName t
+    hasKey path = isJust <$> readKey path
 
 {- | The GCP edge (F7, spec 4.1): "SreBox.Gcp.VmProvision" with the
 reserved static address, the two firewall rules ('gcpFirewallsOf'), the

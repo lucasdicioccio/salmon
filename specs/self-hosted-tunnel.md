@@ -365,6 +365,12 @@ The directive is the file with defaults written out. `run up` on the control mac
 `run down` removes the routes, the proxy configuration and the peers. It **keeps** the edge's
 WireGuard private key, the static address, the ACME account, and the kits' keys, and says so in
 `notes` (the `keptNode` pattern): the delegation and every issued kit point at them.
+Built for `edge.ssh` (2026-12-12, F6's second slice): the turnup's edge call uploads the binary
+again and runs the edge directive's `run down` there; the edge keeps the WireGuard key and the
+ACME account with their directories (`TunnelEdge.keptOnDown`, escalation `5fed85bb`, option b),
+and removes the serve unit's copy of the binary so its directory can go. The certificate, its key
+and microdns's own secret and certificate are renamed aside by their retained directories, not
+kept in place. With `edge.gcp`, `run down` still reaches neither the edge nor GCP. Layer 0 only.
 
 ### 5.3 Issuing, rotating and revoking a kit key
 
@@ -546,19 +552,24 @@ salmon-binary kit (kernel WireGuard) was not started. What ran and what did not 
 4. **Join kit: Rust, or another salmon binary** (7.2), not Go. **WireGuard PersistentKeepalive**
    on the service side when it is behind a NAT (6.1).
 
-### 9.2 Still open
+### 9.2 Open at first (5 to 7 since decided)
 
 5. **Edge reboot.** Run the edge directive under `run serve` from a systemd unit (recommended:
    also gives certificate renewal), or a `systemd-networkd` netdev node and a renewal timer?
-   F10 built the recommended option (4.2); the networkd alternative is not built. Still the
-   owner's to confirm.
+   F10 built the recommended option (4.2); the networkd alternative is not built.
+   **Decided (owner, 2026-12-12): the edge runs under `run serve` from a systemd unit, as F10
+   built it.** The networkd alternative is not pursued.
 6. **How join keys are issued and revoked.** This design: issued by the operator on the control
    machine, revoked by removal from the file, no server on the edge. The alternative is a
    registration endpoint on the edge accepting a single-use join token (NetBird's setup-key
    model), so a container generates its own key and enrols itself. That is a service to secure and
    a new failure mode; is self-enrolment wanted?
+   **Decided (owner, 2026-12-12): no.** Join keys are issued by the operator only (5.3); there is
+   no registration server on the edge.
 7. **Do peers register their own subdomain?** Here, no: names are in the turnup file. With
    self-enrolment (Q6) a token could carry the name it may claim. Wanted?
+   **Decided (owner, 2026-12-12): no.** Route names are in the turnup file, written by the
+   operator. F14 (self-enrolment) is therefore not wanted.
 8. **Apex and several domains.** Is `tun.example.com` itself to be served, and is one tunnel
    ever to serve two domains (two zones, two certificates)?
 9. **CAA strength.** Plain `issue "letsencrypt.org"`, or also `accounturi=` pinned to the edge's
@@ -595,8 +606,8 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F2 | Test a wildcard certificate: order `*.<domain>` through `acme-not-a-joke` over microdns (Let's Encrypt staging or pebble), record what ran; if it fails, the per-route-name certificate fallback of 4.4. Packaging is decided: ACME stays experimental. Done against pebble (4.4.1) | S–M | – |
 | F3 | `WG` prune node: remove undeclared peers from a dedicated interface, with the identity guard; Layer 0 on `wg show dump` fixtures | S | – |
 | F4 | nginx TLS rendering: wildcard cert, one route-table file, default 404 server, websocket headers, 80→443, reload on cert change (keyed watch); existing rendering pinned unchanged | M | – |
-| F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes still owed | L | F2, F3, F4 |
-| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"): microdns's upload, host delivery over ssh and `run down` still owed | M–L | F5 |
+| F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes done in F6's second slice | L | F2, F3, F4 |
+| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"); second slice: `run down` over ssh with the edge's kept nodes (Layer 0 only); microdns's upload, host delivery over ssh, signed host documents and the GCP edge's `run down` still owed | M–L | F5 |
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision`. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`", F7): a GCP teardown (ownership markers first) and a live run still owed | M | F6 |
 | F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
@@ -604,7 +615,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
 | F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; the turnup's ssh path, `kit-rotate`, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
-| F14 | (only if Q6/Q7 say yes) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
+| F14 | (not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |
 
 Filed separately, not part of this list: kitchen-sink as the edge proxy with configured HTTP-01
