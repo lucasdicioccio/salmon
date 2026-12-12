@@ -517,11 +517,25 @@ nodeTests =
                         , act.shorthand /= "the-migration"
                         ]
         assertEqual "" (described (node app)) (described (Quadlet.quadletContainer silent ignoreTrack (Track (const migration)) app))
-    , testCase "two containers of one image share the pull without a conflict" $ do
+    , testCase "two containers of one image each have their own pull, without a conflict" $ do
         let other = app{Quadlet.containerName = Podman.ContainerName "other", Quadlet.containerDescription = "another"}
             dag = Dag.foldDag Dag.sameRepresentative (evalDeps (op "both" (deps [node app, node other]) id))
-        assertEqual "" 1 (length [() | act <- Map.elems (Dag.dagNodes dag), act.shorthand == "podman-quadlet-image"])
-        assertEqual "the shared image was described two ways" 0 (length (Dag.dagConflicts dag))
+        assertEqual "" 2 (length [() | act <- Map.elems (Dag.dagNodes dag), act.shorthand == "podman-quadlet-image"])
+        assertEqual "an image was described two ways" 0 (length (Dag.dagConflicts dag))
+    , testCase "a container tracking another of its image is pulled, written and started after it, with no cycle" $ do
+        let login = op "the-login" nodeps (\ext -> ext{ref = mkRef "test-login" ("x" :: Text)})
+            a = Quadlet.quadletContainer silent ignoreTrack (Track (const login)) app
+            b = Quadlet.quadletContainer silent ignoreTrack (Track (const a)) app{Quadlet.containerName = Podman.ContainerName "other"}
+            dag = Dag.foldDag Dag.sameRepresentative (evalDeps b)
+            dependenciesOf r = toList (Map.findWithDefault mempty r (Dag.dagDependencies dag))
+            unitOf o = maybe (error "no unit") (\act -> act.extension.ref) (opAct o)
+            imageOf name = one ("image node of " <> name) [r | (r, act) <- Map.toList (Dag.dagNodes dag), act.shorthand == "podman-quadlet-image", Text.pack name `Text.isInfixOf` act.extension.help]
+        assertEqual "the track made a cycle" [] (toList (Dag.stuck (\d r -> toList (Map.findWithDefault mempty r (Dag.dagDependencies d))) dag))
+        imageA <- imageOf "app.service"
+        imageB <- imageOf "other.service"
+        loginRef <- one "login node" [r | (r, act) <- Map.toList (Dag.dagNodes dag), act.shorthand == "the-login"]
+        assertBool "a's pull does not wait for a's login" (loginRef `elem` dependenciesOf imageA)
+        assertBool "b's pull does not wait for a's start" (unitOf a `elem` dependenciesOf imageB)
     , testCase "a job's file does not stand on a pull" $ do
         let job = Quadlet.quadletJob silent ignoreTrack ignoreTrack (Quadlet.containerJob (Podman.ContainerName "job") "app:v3" ["run"])
             dag = Dag.foldDag Dag.sameRepresentative (evalDeps job)

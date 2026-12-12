@@ -512,7 +512,8 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   `help` or `notes` (`TunnelSidecarSpec` checks the base64, base64url and `hashBytes` forms).
   The key is read only when the quadlet is rendered (the file node's `up`/`check`).
 - **Refusals** (`sidecarProblems`): a relative path or one with a colon (a relative host path
-  is a *named volume* to podman), join file = key file, a service that is a job. A refused
+  is a *named volume* to podman), join file = key file, a service that is a job. The kit's image
+  being the service's own is no longer refused (see "Found by that run" below). A refused
   declaration adds a `tunnel-sidecar-refused` node the kit's file stands on, whose `up` throws
   `InvalidSidecar` with the problems (they are in its `notes` too): only paths, no secret.
 - **Not done:** the kit's hardening (`compose.yaml` drops every capability and mounts the root
@@ -532,9 +533,13 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   applied nothing, a key rotated by rename restarted the sidecar and not the service and the sidecar then read the
   new key, a service restarted by salmon (description changed) restarted the sidecar (`PartOf=`) which reached the
   page again, the next pass applied nothing, `down` removed both. **Found by that run:** with one image for both, the
-  graph had a cycle and five nodes `Blocked`: `imageNode` is keyed on the reference and stands on its container's
-  track, which for the kit holds the service. A real kit has its own image, and `sidecarProblems` now refuses the
-  same reference for both. **Not run:** the real kit image (never built, see above) as the
+  graph had a cycle and five nodes `Blocked`: `imageNode` was keyed on the reference and stood on its container's
+  track, which for the kit holds the service. `sidecarProblems` refused the same reference for both (PR #267) until
+  `imageNode` became one stage per container (feature 5647ac94, keyed on the reference, auth file and quadlet path):
+  the kit's pull now comes after the service's unit and is a skip, and the refusal is gone. Run for that: Layer 0
+  only (`TunnelSidecarSpec` "a kit of the service's own image is no cycle", `QuadletSpec` "a container tracking
+  another of its image…"); the Layer 2 case above still uses a local tag of the image and was not rerun with one
+  reference for both. **Not run:** the real kit image (never built, see above) as the
   sidecar, so no tunnel was dialled through this recipe; system scope; a pull of the kit's image.
 
 ## `SreBox.TunnelEdge`: the tunnel's edge directive (F5)
@@ -2990,8 +2995,16 @@ inspect` prints with the declared fingerprint (`interpretStarted`; a podman that
 written before the label existed is restarted once; a generated unit's `UnitFileState` is `generated` and it cannot be `enable`d (`[Install]` is the
 generator's, so `up` is reload + restart); the file node's `down` reloads after removing, or the unit outlives its file;
 left alone the pull happens *inside the service's start*, which on a restart is after the old container was stopped,
-so `quadletContainer` pulls first: `imageNode` (`podman-quadlet-image`, keyed on the reference and the auth file, shared
-by containers of one image) is a dependency of the *file*, with the caller's `Track'` injected ahead of it. The `Track'` is also a dependency of
+so `quadletContainer` pulls first: `imageNode` (`podman-quadlet-image`, keyed on the reference, the auth file and the
+container's quadlet path, so one per container, help `pulls IMG for NAME.service ...`) is a dependency of the *file*, with
+the caller's `Track'` injected ahead of it. It was keyed on the reference and auth file alone, one node shared by the
+containers of an image, until two of them with one's track holding the other made a cycle (the shared pull stood on
+both tracks, so on the other's unit and under it) and five nodes `Blocked`, with no error (feature 5647ac94). Per
+container, the second pull stands on the first container's unit and is a skip. Moving an existing declaration onto
+this is a changed `ref` for the image node only (the `.container` text, the file and unit nodes are unchanged): under
+`serve` the old shared ref should retire (its `down` is nothing) and the new ones come up satisfied by `podman image
+exists`, with no unit restart. That is reasoned, not run: only Layer 0 (`QuadletSpec` "each have their own pull",
+"a container tracking another of its image…") has been run on it. The `Track'` is also a dependency of
 the file itself (for `quadletJob` too), not only its sibling under the unit node: a failed precondition (a migration)
 then leaves the file `Blocked` and the old image declared, where it used to leave the new image written under the old
 container. An `inject` on the returned `Op` is still a sibling of the file, so preconditions go in the track (Layer 0
@@ -3101,8 +3114,8 @@ and directory (the recipe makes it so), and that it is declared at all (the call
 Whether systemd's *own* automatic restart of the service (`Restart=on-failure`) carries the sidecar along has not
 been checked (only `systemctl restart` was). Run: Layer 0 (`QuadletSpec` "network namespace of another container"),
 podman 5.7's generator in dry-run (`--network container:app` and the three dependencies kept), and the Layer 2 case `QuadletUserSpec` "a sidecar in the service's namespace…" (user scope, see the
-`SreBox.TunnelSidecar` entry). Seen there: two quadlets of one image reference, one's track holding the other, are a
-cycle through the shared `imageNode` (keyed on the reference, standing on each container's track).
+`SreBox.TunnelSidecar` entry). Seen there: two quadlets of one image reference, one's track holding the other, were a
+cycle through the then shared `imageNode`; it is per container now (see the pull above).
 `Test/QuadletSpec.hs` is Layer 0 plus podman's generator in dry-run. `Test/QuadletUserSpec.hs` is Layer 2: the node
 itself through `upTree`/`downTree` in **user scope** (`~/.config/containers/systemd`, `systemctl --user`, rootless
 podman, `nginx:alpine` if already pulled, a local tag of it for the image change), asserting up/skip/restart-on-change/

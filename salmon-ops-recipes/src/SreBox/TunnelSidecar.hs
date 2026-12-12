@@ -125,10 +125,6 @@ sidecarProblems service s =
         , ["the kit's " <> what <> " has a colon, which ends a volume's host path: " <> Text.pack p | (what, p) <- files, ':' `elem` p]
         , ["the kit's join file and key are the same file" | s.sidecarJoinFile == s.sidecarKeyFile]
         , ["the service is a job: a kit fronts a long-running service" | service.containerLifetime /= Quadlet.LongRunning]
-        , -- the image node is keyed on the reference and stands on its
-          -- container's track, which for the kit holds the service: one
-          -- node for both would be under the service and above it, a cycle
-          ["the kit's image is the service's own: the kit is its own image" | s.sidecarImage == service.containerImage]
         ]
   where
     files = [("join file" :: Text, s.sidecarJoinFile), ("key file", s.sidecarKeyFile)]
