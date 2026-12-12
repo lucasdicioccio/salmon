@@ -113,6 +113,7 @@ import qualified Test.UpTreeSpec as UpTreeSpec
 import qualified Test.UpkeepRetentionSpec as UpkeepRetentionSpec
 import qualified Test.UpkeepSpec as UpkeepSpec
 import qualified Test.WindowSpec as WindowSpec
+import qualified Test.InjectChainSpec as InjectChainSpec
 import qualified Test.WrapperOrderingSpec as WrapperOrderingSpec
 import qualified Test.AppArmorSpec as AppArmorSpec
 import qualified Test.RoutesSpec as RoutesSpec
@@ -291,6 +292,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , UpkeepRetentionSpec.tests
             , WindowSpec.tests
             , WrapperOrderingSpec.tests
+            , InjectChainSpec.tests
             , AppArmorSpec.tests
             , RoutesSpec.tests
             ]

@@ -217,6 +217,7 @@ test-suite salmon-ops-recipes-test
                     , Test.UpkeepRetentionSpec
                     , Test.WindowSpec
                     , Test.WrapperOrderingSpec
+                    , Test.InjectChainSpec
                     , Test.AppArmorSpec
                     , Test.RoutesSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20

@@ -537,7 +537,12 @@ moveDirectory src tgt modActions =
 -------------------------------------------------------------------------------
 replaceDirectory :: FilePath -> FilePath -> FilePath -> Op
 replaceDirectory src tgt trash =
-    op "replace-dir" (deps [delete3 `inject` move2 `inject` move1]) $ \actions ->
+    -- A chain, not siblings: @inject@ is infixl 9, so without the parentheses
+    -- both moves were predecessors of the delete and unordered between
+    -- themselves. Moving @src@ onto @tgt@ before @tgt@ is out of the way
+    -- either fails or (onto an empty @tgt@) lands @src@ where the next move
+    -- sends it to the trash that the delete then removes.
+    op "replace-dir" (deps [delete3 `inject` (move2 `inject` move1)]) $ \actions ->
         actions
             { help = Text.pack $ "replace " <> src <> " " <> tgt
             , ref = mkRef "replace-dir" (src, tgt)
