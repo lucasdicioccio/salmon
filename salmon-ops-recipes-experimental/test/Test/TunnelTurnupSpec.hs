@@ -1,0 +1,361 @@
+{- | Layer 0 coverage for "SreBox.TunnelTurnup" (F6 of
+@specs\/self-hosted-tunnel.md@): the file parser and its refusals, the
+seeds, the directive's JSON, the edge directive the turnup renders, the
+host documents, @join.json@ against F8's fixture byte for byte, the folded
+graph, and the two key-file nodes that touch only a temporary directory.
+Nothing here runs @wg@, ssh, or reaches an edge.
+-}
+module Test.TunnelTurnupSpec (tests) where
+
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LByteString
+import Data.Foldable (toList)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Options.Applicative as Opt
+import Options.Generic (ParseRecord (..))
+import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.FilePath ((</>))
+import System.Posix.Files (setFileMode)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import Salmon.Actions.Follow (Document (..), Entry (..))
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Self as Self
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (Ref, mkRef)
+import qualified SreBox.TunnelEdge as Edge
+import SreBox.TunnelTurnup
+import qualified SreBox.WireGuardMesh as Mesh
+
+nasKey, blogKey, edgeKey :: Text
+nasKey = "bmFzLXB1YmxpYy1rZXktYnl0ZXMtMDEyMzQ1Njc4OTA="
+blogKey = "YmxvZy1wdWJsaWMta2V5LWJ5dGVzLTAxMjM0NTY3ODk="
+-- the edge key of rs/fixtures/join.json
+edgeKey = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
+
+-- | The spec's sketch (section 5.1), with one route probed.
+exampleFile :: LByteString.ByteString
+exampleFile =
+    LByteString.fromStrict . Text.encodeUtf8 . Text.unlines $
+        [ "{"
+        , "  \"name\": \"tun\","
+        , "  \"domain\": \"tun.example.com\","
+        , "  \"acme\": {\"directory\": \"https://acme-staging-v02.api.letsencrypt.org/directory\", \"email\": \"ops@example.com\"},"
+        , "  \"edge\": {"
+        , "    \"ssh\": {\"host\": \"203.0.113.7\", \"port\": 22, \"user\": \"admin\","
+        , "            \"identity\": \"keys/edge\", \"known_hosts\": \"keys/edge.known_hosts\"},"
+        , "    \"wg_port\": 51820,"
+        , "    \"address\": \"10.77.0.1\""
+        , "  },"
+        , "  \"subnet\": \"10.77.0.0/24\","
+        , "  \"kits_dir\": \"kits\","
+        , "  \"peers\": ["
+        , "    {\"name\": \"nas\",  \"kind\": \"host\", \"address\": \"10.77.0.10\", \"public_key\": \"" <> nasKey <> "\","
+        , "     \"routes\": [{\"name\": \"photos\", \"port\": 2342}]},"
+        , "    {\"name\": \"blog\", \"kind\": \"kit\",  \"address\": \"10.77.0.20\","
+        , "     \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"probe\": true}]}"
+        , "  ]"
+        , "}"
+        ]
+
+example :: Tunnel
+example = either error withDefaults (parseTunnel exampleFile)
+
+-- | 'example' with absolute local paths, as 'loadTunnel' leaves them.
+anchoredAt :: FilePath -> Tunnel
+anchoredAt dir = example{tunnelKitsDir = dir </> "kits", tunnelHostsDir = dir </> "hosts"}
+
+peerNamed :: Text -> Tunnel -> Peer
+peerNamed n t = head [p | p <- t.tunnelPeers, p.peerName == n]
+
+edit :: (Aeson.Value -> Aeson.Value) -> Either String Tunnel
+edit f = do
+    v <- Aeson.eitherDecode exampleFile
+    withDefaults <$> Aeson.eitherDecode (Aeson.encode (f v))
+
+tests :: TestTree
+tests =
+    testGroup
+        "SreBox.TunnelTurnup"
+        [ testGroup "file" fileTests
+        , testGroup "seeds and directive" directiveTests
+        , testGroup "rendering" renderingTests
+        , testGroup "graph" graphTests
+        , testGroup "key files" keyFileTests
+        ]
+
+refusedWith :: Text -> Tunnel -> IO ()
+refusedWith needle t =
+    assertBool
+        ("expected a refusal mentioning " <> show needle <> ", got " <> show (turnupProblems t))
+        (any (needle `Text.isInfixOf`) (turnupProblems t))
+
+withPeers :: [Peer] -> Tunnel
+withPeers ps = example{tunnelPeers = ps}
+
+fileTests :: [TestTree]
+fileTests =
+    [ testCase "the spec's example parses and has no problem" $ assertEqual "" [] (turnupProblems example)
+    , testCase "defaults are written out: public address from the ssh host, wg-NAME, the state directory, keepalive 25" $ do
+        assertEqual "" (Just "203.0.113.7") example.tunnelEdge.edgePublicAddress
+        assertEqual "" (Just "wg-tun") example.tunnelEdge.edgeWgIface
+        assertEqual "" (Just "/var/lib/salmon-tunnel/tun") example.tunnelEdge.edgeStateDir
+        assertEqual "" 25 example.tunnelKeepalive
+        assertEqual "" "hosts" example.tunnelHostsDir
+        assertEqual "" False (head (peerNamed "nas" example).peerRoutes).routeProbe
+    , testCase "an unknown key is refused, at the top and inside a peer" $ do
+        let top = parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"ssh\":{\"host\":\"h\",\"user\":\"u\"}},\"peer\":[]}"
+        assertBool (show top) (either ("unknown key peer" `isIn`) (const False) top)
+        let inner = edit (replacePeerKey "routes" "route")
+        assertBool (show inner) (either ("unknown key route" `isIn`) (const False) inner)
+    , testCase "edge: exactly one of ssh and gcp; gcp is refused by name" $ do
+        let both = parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"ssh\":{\"host\":\"h\",\"user\":\"u\"},\"gcp\":{}}}"
+        assertBool (show both) (either ("exactly one of ssh" `isIn`) (const False) both)
+        let gcp = either error withDefaults (parseTunnel "{\"name\":\"tun\",\"domain\":\"tun.example.com\",\"acme\":{\"email\":\"a@b.cd\"},\"edge\":{\"gcp\":{\"project\":\"p\"},\"public_address\":\"203.0.113.7\"}}")
+        refusedWith "edge.gcp is not supported yet (F7)" gcp
+    , testCase "every refusal is collected" $ do
+        let nas = peerNamed "nas" example
+            blog = peerNamed "blog" example
+            bad =
+                withPeers
+                    [ nas{peerPublicKey = Nothing}
+                    , blog{peerPublicKey = Just blogKey, peerKeepalive = Just 70000}
+                    , nas{peerName = "Bad_Name", peerAddress = "10.99.0.5", peerPublicKey = Just "not-a-key", peerKeepalive = Just 10, peerRoutes = [Route "photos" 1 False, Route "x.y" 80 False]}
+                    ]
+        mapM_
+            (`refusedWith` bad)
+            [ "host peer \"nas\" has no public_key"
+            , "kit peer \"blog\" declares a public_key"
+            , "keepalive_seconds 70000"
+            , "peer name \"Bad_Name\""
+            , "public_key is not a WireGuard key"
+            , "sets keepalive_seconds"
+            , "route \"photos\" is declared more than once"
+            , "which is not a single lowercase DNS label"
+            , "10.99.0.5"
+            ]
+    , testCase "a host name as the ssh host needs a public address" $ do
+        let e = example.tunnelEdge
+            t = withDefaults example{tunnelEdge = e{edgeReach = ReachSsh (SshDecl "edge.example.net" 22 "admin" Nothing Nothing), edgePublicAddress = Nothing}}
+        refusedWith "edge.public_address is missing" t
+        assertBool "no empty-address echo from the edge" (not (any ("public address \"\"" `Text.isInfixOf`) (turnupProblems t)))
+    , testCase "ns is reserved and a route label is a single DNS label (the edge's refusals come through)" $ do
+        let blog = peerNamed "blog" example
+        refusedWith "reserved" (withPeers [blog{peerRoutes = [Route "ns" 80 False]}])
+    , testCase "loadTunnel makes local paths absolute from the file's directory and keeps the edge's" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-load"
+        createDirectoryIfMissing True dir
+        LByteString.writeFile (dir </> "tunnel.json") exampleFile
+        loaded <- loadTunnel (dir </> "tunnel.json")
+        removeDirectoryRecursive dir
+        t <- either assertFailure pure loaded
+        assertEqual "" (dir </> "kits") t.tunnelKitsDir
+        assertEqual "" (dir </> "hosts") t.tunnelHostsDir
+        case t.tunnelEdge.edgeReach of
+            ReachSsh s -> do
+                assertEqual "" (Just (dir </> "keys/edge")) s.sshIdentity
+                assertEqual "" (Just (dir </> "keys/edge.known_hosts")) s.sshKnownHosts
+            ReachGcp _ -> assertFailure "gcp"
+        assertEqual "" "/usr/local/bin/microdns" t.tunnelEdge.edgeMicrodnsBin
+    ]
+  where
+    isIn n s = n `Text.isInfixOf` Text.pack s
+    replacePeerKey from to (Aeson.Object o) = Aeson.Object (fmap (renamePeers from to) o)
+    replacePeerKey _ _ v = v
+    renamePeers from to (Aeson.Array ps) = Aeson.Array (fmap (rename from to) ps)
+    renamePeers _ _ v = v
+    rename from to (Aeson.Object p) = Aeson.Object (rekey from to p)
+    rename _ _ v = v
+    rekey from to p = case Aeson.decode (Aeson.encode p) :: Maybe (Map.Map Text Aeson.Value) of
+        Just m | Just v <- Map.lookup from m -> either error id (Aeson.eitherDecode (Aeson.encode (Map.insert to v (Map.delete from m))))
+        _ -> p
+
+parseSeed :: [String] -> Maybe Seed
+parseSeed = Opt.getParseResult . Opt.execParserPure Opt.defaultPrefs (Opt.info parseRecord mempty)
+
+directiveTests :: [TestTree]
+directiveTests =
+    [ testCase "seeds: --file, kit-issue, kit-rotate" $ do
+        case parseSeed ["--file", "t.json"] of
+            Just (SeedTurnup "t.json") -> pure ()
+            _ -> assertFailure "turnup seed"
+        case parseSeed ["kit-issue", "--file", "t.json", "--peer", "blog"] of
+            Just (SeedKitIssue "t.json" "blog") -> pure ()
+            _ -> assertFailure "kit-issue seed"
+        case parseSeed ["kit-rotate", "--file", "t.json", "--peer", "blog"] of
+            Just (SeedKitRotate "t.json" "blog") -> pure ()
+            _ -> assertFailure "kit-rotate seed"
+    , testCase "every directive round-trips through JSON" $ do
+        let host = either (error . show) id (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+            ds =
+                [ DirTurnup example (Self.SelfPath "/usr/local/bin/salmon-tunnel")
+                , DirKitIssue example "blog"
+                , DirKitRotate example "blog" blogKey "20261212T000000Z"
+                , DirEdge (edgeSpecOf example [("blog", blogKey)])
+                , DirSpoke host
+                ]
+        mapM_ (\d -> assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))) ds
+    , testCase "the directive writes the defaults out" $ do
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirKitIssue example "blog")))
+        mapM_ (\k -> assertBool (Text.unpack k) (k `Text.isInfixOf` v)) ["\"wg_iface\":\"wg-tun\"", "\"state_dir\":\"/var/lib/salmon-tunnel/tun\"", "\"public_address\":\"203.0.113.7\"", "\"keepalive_seconds\":25", "\"hosts_dir\":\"hosts\"", "\"microdns_web_port\":8053"]
+    , testCase "an unknown directive key is refused" $
+        assertBool "" (either (const True) (const False) (Aeson.eitherDecode "{\"turnup\":{\"tunnel\":{},\"self\":\"x\",\"extra\":1}}" :: Either String Directive))
+    ]
+
+renderingTests :: [TestTree]
+renderingTests =
+    [ testCase "the edge directive: every spoke with its key inline, the file's settings, no problem" $ do
+        let s = edgeSpecOf example [("blog", blogKey)]
+        assertEqual "" [] (Edge.problems s)
+        assertEqual "" [("nas", nasKey), ("blog", blogKey)] [(sp.spoke_name, sp.spoke_public_key) | sp <- s.edge_spokes]
+        assertEqual "" "https://acme-staging-v02.api.letsencrypt.org/directory" s.edge_acme_directory
+        assertEqual "" "203.0.113.7" s.edge_public_address
+        assertEqual "" "wg-tun" s.edge_wg_iface
+    , testCase "join.json is rs/fixtures/join.json byte for byte" $ do
+        fixture <- ByteString.readFile (".." </> "rs" </> "fixtures" </> "join.json")
+        let rendered = Text.encodeUtf8 (renderJoin (joinDocOf example (peerNamed "blog" example) edgeKey))
+        assertEqual "" fixture rendered
+    , testCase "join.json: a peer's keepalive override, 0, and ports once each in declared order" $ do
+        let blog = (peerNamed "blog" example){peerKeepalive = Just 0, peerRoutes = [Route "blog" 8080 False, Route "www" 8080 False, Route "api" 9000 False]}
+            j = joinDocOf example blog edgeKey
+        assertEqual "" 0 j.join_keepalive
+        assertEqual "" [8080, 9000] j.join_ports
+        assertBool "" ("\"ports\": [8080, 9000]" `Text.isInfixOf` renderJoin j)
+    , testCase "a host's document: one spoke directive, the edge as its only peer, with endpoint and keepalive" $ do
+        h <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+        assertEqual "" [("edge", edgeKey, Just "203.0.113.7:51820", Just 25)] [(l.link_name, l.link_pubkey, l.link_endpoint, l.link_keepalive) | l <- h.host_peers]
+        assertEqual "" "wg-tun" h.host_iface
+        assertBool "the edge may reach the route's port" (any (\r -> "2342" `elem` Mesh.rule_words r) h.host_input_rules)
+        doc <- either assertFailure pure (Aeson.eitherDecode (renderHostDocument example h) :: Either String Document)
+        case doc.docSeeds of
+            [SeedDirective v] -> assertEqual "" (Aeson.Success (DirSpoke h)) (Aeson.fromJSON v)
+            _ -> assertFailure "one inline directive"
+    , testCase "isWireGuardKey" $ do
+        assertBool "" (isWireGuardKey edgeKey)
+        assertBool "" (not (isWireGuardKey "not-a-key"))
+        assertBool "" (not (isWireGuardKey (Text.take 43 edgeKey <> "!")))
+    ]
+
+foldOp :: Op -> Dag.Dag Extension
+foldOp o = Dag.foldDag Dag.sameRepresentative (evalDeps o)
+
+reachable :: Dag.Dag Extension -> Ref -> Set.Set Ref
+reachable dag = go Set.empty . pure
+  where
+    go seen [] = seen
+    go seen (r : rest)
+        | r `Set.member` seen = go seen rest
+        | otherwise =
+            let next = toList (Map.findWithDefault mempty r (Dag.dagDependencies dag))
+             in go (Set.insert r seen) (next <> rest)
+
+graphTests :: [TestTree]
+graphTests =
+    [ testCase "the turnup: kit keys -> edge call -> edge key read back -> join.json and host document -> the probed route" $ do
+        let t = anchoredAt "/w"
+            dag = foldOp (turnupOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") t)
+            privateKey = mkRef "tunnel-kit-private-key" ("/w/kits/blog/private.key" :: FilePath)
+            publicKey = mkRef "tunnel-kit-public-key" ("/w/kits/blog/public.key" :: FilePath)
+            call = mkRef "deferred" ("salmon-tunnel edge tun" :: Text)
+            readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
+            joinRef = mkRef "tunnel-kit-join" ("/w/kits/blog/join.json" :: FilePath)
+            hostDoc = mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)
+            probes = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "https://" `Text.isInfixOf` a.extension.help]
+            present r = assertBool ("no node " <> show r) (Map.member r (Dag.dagNodes dag))
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+        assertEqual "conflicts" 0 (length (Dag.dagConflicts dag))
+        mapM_ present [privateKey, publicKey, call, readback, joinRef, hostDoc]
+        privateKey `before` publicKey
+        publicKey `before` call
+        call `before` readback
+        readback `before` joinRef
+        readback `before` hostDoc
+        assertEqual "one probe, for blog only" 1 (length probes)
+        mapM_ (\p -> mapM_ (`before` p) [call, joinRef, hostDoc]) probes
+    , testCase "kit-issue: that kit's keys and join.json, the read-back, no edge call" $ do
+        let dag = foldOp (kitIssueOp (anchoredAt "/w") "blog")
+            refs = Map.keys (Dag.dagNodes dag)
+        assertBool "no edge call" (mkRef "deferred" ("salmon-tunnel edge tun" :: Text) `notElem` refs)
+        assertBool "join" (mkRef "tunnel-kit-join" ("/w/kits/blog/join.json" :: FilePath) `elem` refs)
+        assertBool "key" (mkRef "tunnel-kit-private-key" ("/w/kits/blog/private.key" :: FilePath) `elem` refs)
+    , testCase "kit-rotate: the move aside comes before the private key" $ do
+        let dag = foldOp (kitRotateOp (anchoredAt "/w") "blog" blogKey "20261212T000000Z")
+            aside = mkRef "tunnel-kit-key-aside" ("/w/kits/blog" :: FilePath, blogKey)
+            privateKey = mkRef "tunnel-kit-private-key" ("/w/kits/blog/private.key" :: FilePath)
+        assertBool "" (aside `Set.member` reachable dag privateKey)
+    , testCase "an invalid declaration is one node that throws every refusal" $ do
+        let blog = peerNamed "blog" example
+            dag = foldOp (turnupOp (Self.SelfPath "/x") (withPeers [blog{peerPublicKey = Just blogKey}]))
+        assertEqual "" [mkRef "salmon-tunnel-refused" ("tun" :: Text)] (Map.keys (Dag.dagNodes dag))
+    , testCase "no byte of a kit's private key is in any help or notes" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-secret"
+            t = anchoredAt dir
+            paths = kitPaths t "blog"
+            secretKey = "aGVsbG8tdGhpcy1pcy1hLXByaXZhdGUta2V5LWZpeHQ="
+        createDirectoryIfMissing True paths.kit_dir
+        ByteString.writeFile paths.kit_private_key (Text.encodeUtf8 secretKey)
+        let texts = concat [a.extension.help : a.extension.notes | o <- [turnupOp (Self.SelfPath "/x") t, kitIssueOp t "blog", kitRotateOp t "blog" blogKey "s"], a <- Map.elems (Dag.dagNodes (foldOp o))]
+        assertBool "graph has nodes" (length texts > 10)
+        assertBool "key bytes in a help or note" (not (any (secretKey `Text.isInfixOf`) texts))
+        removeDirectoryRecursive dir
+    ]
+
+keyFileTests :: [TestTree]
+keyFileTests =
+    [ testCase "a kit's private key: absent is Failure, 0644 is refused naming the mode, 0600 is Success" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-mode"
+            t = anchoredAt dir
+            paths = kitPaths t "blog"
+            node = kitPrivateKey t "blog"
+            checkIt = (extensionOf node).check
+        createDirectoryIfMissing True paths.kit_dir
+        absent <- checkIt
+        ByteString.writeFile paths.kit_private_key "c2VjcmV0\n"
+        setFileMode paths.kit_private_key 0o644
+        loose <- checkIt
+        setFileMode paths.kit_private_key 0o600
+        tight <- checkIt
+        removeDirectoryRecursive dir
+        assertBool (show absent) (isFailure absent)
+        case loose of
+            Failure why -> assertBool (Text.unpack why) ("mode 644" `Text.isInfixOf` why && not ("c2VjcmV0" `Text.isInfixOf` why))
+            other -> assertFailure (show other)
+        assertEqual "" Success tight
+    , testCase "kit-rotate's move aside: moves the pair once, then finds another key and moves nothing" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-turnup-rotate"
+            t = anchoredAt dir
+            paths = kitPaths t "blog"
+            dag = foldOp (kitRotateOp t "blog" blogKey "S")
+        aside <- maybe (assertFailure "no aside node") pure (Map.lookup (mkRef "tunnel-kit-key-aside" (paths.kit_dir, blogKey)) (Dag.dagNodes dag))
+        createDirectoryIfMissing True paths.kit_dir
+        ByteString.writeFile paths.kit_private_key "c2VjcmV0\n"
+        ByteString.writeFile paths.kit_public_key (Text.encodeUtf8 (blogKey <> "\n"))
+        first <- aside.extension.check
+        aside.extension.up
+        moved <- (,,) <$> doesFileExist (paths.kit_private_key <> ".S") <*> doesFileExist (paths.kit_public_key <> ".S") <*> doesFileExist paths.kit_private_key
+        ByteString.writeFile paths.kit_public_key (Text.encodeUtf8 (nasKey <> "\n"))
+        second <- aside.extension.check
+        aside.extension.up
+        stillThere <- doesFileExist paths.kit_public_key
+        removeDirectoryRecursive dir
+        assertBool (show first) (isFailure first)
+        assertEqual "" (True, True, False) moved
+        assertEqual "" Success second
+        assertBool "a second run moves nothing" stillThere
+    ]
+  where
+    isFailure (Failure _) = True
+    isFailure _ = False
+    extensionOf o = (Map.elems (Dag.dagNodes (foldOp o)) !! 0).extension

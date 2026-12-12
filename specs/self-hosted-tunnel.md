@@ -296,6 +296,12 @@ salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel ru
 salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel run up
 ```
 
+F6's first slice (2026-12-12) is `SreBox.TunnelTurnup` and the `salmon-tunnel` executable, both in
+`salmon-ops-recipes-experimental`. Differences from the sketch below: `edge.microdns_bin` names a binary already on
+the edge (the turnup does not upload it yet), host spokes get a pull-mode document under `hosts_dir` (no ssh
+delivery), a route's `probe` defaults to false, the edge's public key is read back into `kits_dir/edge.pub`, and
+`edge.gcp` is refused by name (F7). What ran is in `resources/module-notes.md` ("`SreBox.TunnelTurnup`").
+
 ### 5.1 The file
 
 JSON, parsed by hand like `Cloudrun.hs`: **an unknown key is refused**, and a `*Problems`
@@ -564,7 +570,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F3 | `WG` prune node: remove undeclared peers from a dedicated interface, with the identity guard; Layer 0 on `wg show dump` fixtures | S | – |
 | F4 | nginx TLS rendering: wildcard cert, one route-table file, default 404 server, websocket headers, 80→443, reload on cert change (keyed watch); existing rendering pinned unchanged | M | – |
 | F5 | `SreBox.TunnelEdge` (experimental package, since it uses ACME): the edge directive (WireGuard hub via `WireGuardMesh`, prune, microdns zone with one A per route and the edge-local secret/cert variant of `setupDNS`, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "`SreBox.TunnelEdge`"); `run down`'s kept nodes still owed | L | F2, F3, F4 |
-| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route | M–L | F5 |
+| F6 | `salmon-tunnel` binary (built through `cabal.perso.project`): file parser and refusals, `config`/`run`, `kit-issue`/`kit-rotate`, the `Deferred` edge call, host spokes, `Readiness` per route. First slice done, Layer 0 only (module notes, "`SreBox.TunnelTurnup`"): microdns's upload, host delivery over ssh and `run down` still owed | M–L | F5 |
 | F7 | GCP edge option: static address, firewall rules, instance from image through `VmProvision` | M | F6 |
 | F8 | Join kit (7.2: Rust in `rs/` with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with `NET_ADMIN`; not Go): `join.json` + key file, keepalive from `join.json`, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5) | L | – |
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |

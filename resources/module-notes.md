@@ -551,6 +551,60 @@ account, certificate key and certificate are under `retainedDir`s, so `down` ren
 left: the per-route certificate fallback as an option; IPv6 listeners; CAA in the zone; a Layer 2 run (F12); the edge
 reboot (F10); the GCP address through `Deferred` (F7).
 
+## `SreBox.TunnelTurnup` and `salmon-tunnel`: the tunnel's turnup (F6)
+
+`specs/self-hosted-tunnel.md` section 5, in `salmon-ops-recipes-experimental` (the edge uses ACME), with the
+executable `salmon-tunnel` (`app/SalmonTunnel.hs`) in the same package, so it builds only through a project file that
+lists that package (`cabal.perso.project` or an ad hoc one), never through `cabal.project`.
+
+- **The file** is parsed by hand like `Cloudrun.hs`: an unknown key is refused at every level, `edge` takes exactly
+  one of `ssh` and `gcp`, and `gcp` parses only so that `turnupProblems` can refuse it by name (F7).
+  `withDefaults` writes out what depends on other fields (public address = the ssh host when it is an IPv4 literal,
+  `wg-NAME`, `/var/lib/salmon-tunnel/NAME`); `loadTunnel` makes `kits_dir`, `hosts_dir`, `identity` and
+  `known_hosts` absolute from the file's directory. `turnupProblems` adds the turnup's own refusals (peer names,
+  a kit with a `public_key`, a host without one or with one that is not base64 of 32 bytes, a host's
+  `keepalive_seconds` (F15), ranges, `kits_dir == hosts_dir`) to `TunnelEdge.problems` run on the edge directive with
+  one distinct stand-in key per kit.
+- **Seeds**: `config --file F`, `config kit-issue --file F --peer P`, `config kit-rotate --file F --peer P`. The
+  directive is one of `turnup` (the file with defaults, plus this binary's path), `kit_issue`, `kit_rotate` (plus
+  the kit's public key when `config` ran and a UTC stamp), `edge` (`TunnelEdge.EdgeSpec`, what the turnup sends) and
+  `spoke` (`WireGuardMesh.HostSpec`, what a host document carries), so one binary runs on all three machines.
+- **The turnup's graph** (control machine): each kit's key pair -> the edge call (`Deferred`, reading the kits'
+  `public.key` at `up`, then `Self.uploadAndCallSelfAsSudoWith` into `~/tmp` with the file's identity, known-hosts
+  file and a `Port=` only when it is not 22) -> `tunnel-edge-public-key` (`ssh ... sudo wg show IFACE public-key`
+  into `kits_dir/edge.pub`, skipped while that file holds a key) -> each kit's `join.json` and each host's
+  `hosts_dir/PEER.json` -> one `Readiness` wait per route with `"probe": true` (default false: a kit just issued is
+  not running yet), answering below 500.
+- **Kit keys**: `kitPrivateKey` does not use `WG.privateKey` (which creates the file with the process umask): it
+  creates the 0700 directory and the file with `O_CREAT|O_EXCL` and mode 0600, lets `wg genkey` (stdin
+  `/dev/null`) write into it, and removes it if that fails. A file already there is kept, and refused (naming its
+  mode) when group or others may read it. `kit-rotate`'s move aside renames `private.key`/`public.key` to
+  `*.STAMP` only while `public.key` is still the key `config` saw, so a second `run up` moves nothing.
+- **`join.json`** is rendered by hand (`renderJoin`) in the layout of `rs/fixtures/join.json`; ports are the
+  peer's route ports, once each, in declared order; keepalive is the peer's override or the top-level
+  `keepalive_seconds` (default 25).
+- **Host spokes** are delivered for pull mode only: `hosts_dir/PEER.json` is a `Follow.Document` with one inline
+  `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), not signed here. Over ssh is not built.
+- **`run down`** reaches nothing: the edge call has no `down`, and every local file is kept and says so
+  (`keptNote`). What the edge's own `run down` keeps is the open escalation on F5's kept nodes.
+
+**Run:** Layer 0, `Test.TunnelTurnupSpec` (24 cases; the whole experimental suite, 152 passing, ACME Layer 2 cases
+skipped for want of microdns): the spec's example file, defaults, unknown keys, every refusal, path anchoring, the
+three seeds through optparse, every directive's JSON round trip, the edge directive rendered from the file,
+`join.json` against `rs/fixtures/join.json` byte for byte, a host's document decoding back to its `spoke`
+directive, the folded graphs' order, the refusal node, no private-key byte in any `help`/`notes`, the private key's
+`check` on 0644/0600 files and the rotation's move aside, both on a temporary directory. By hand: `salmon-tunnel
+config ... | salmon-tunnel run tree` for the turnup and `kit-issue`, and the refusals of `kit-issue` on a host peer
+and `kit-rotate` without a key. Built through a local project file (`packages: salmon-core salmon-ops
+salmon-ops-recipes salmon-ops-recipes-experimental`, `constraints: kitchen-sink ==0.2.0.0`).
+**Not run:** any `run up`. `wg` was not installed on the machine, so `wg genkey`/`wg pubkey` into the 0600 file
+never ran; no ssh, upload or edge call; the read-back; a host following its document; a route probe; Let's
+Encrypt.
+
+**Left (F6 is not finished):** uploading microdns's binary to the edge (`edge.microdns_bin` must already be there);
+host delivery over ssh; `run down` (with F5's kept nodes); the GCP edge (F7); `keepalive_seconds` on host spokes
+(F15); signing the host documents.
+
 ## Build
 
 ```sh

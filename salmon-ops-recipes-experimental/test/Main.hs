@@ -8,6 +8,7 @@ import qualified Test.GeneratedSiteSpec as GeneratedSiteSpec
 import qualified Test.NetbirdControlPlaneSpec as NetbirdControlPlaneSpec
 import qualified Test.PgTurretSpec as PgTurretSpec
 import qualified Test.TunnelEdgeSpec as TunnelEdgeSpec
+import qualified Test.TunnelTurnupSpec as TunnelTurnupSpec
 
 {- | The suite runs its tests one at a time unless told otherwise
 (@TASTY_NUM_THREADS@, or @-j@ on the command line, which wins).
@@ -30,4 +31,4 @@ main = do
     case threads of
         Nothing -> setEnv "TASTY_NUM_THREADS" "1"
         Just _ -> pure ()
-    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests])
+    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests])
