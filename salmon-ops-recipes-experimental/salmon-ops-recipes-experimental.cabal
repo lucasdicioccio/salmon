@@ -120,6 +120,9 @@ test-suite salmon-ops-recipes-experimental-test
                     , tasty-quickcheck
                     , text
                     , unix
+                    , http-types
+                    , wai
+                    , warp
     default-language: Haskell2010
     default-extensions: OverloadedStrings
                       , OverloadedRecordDot
