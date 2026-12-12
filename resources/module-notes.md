@@ -617,17 +617,24 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   being the service's own is no longer refused (see "Found by that run" below). A refused
   declaration adds a `tunnel-sidecar-refused` node the kit's file stands on, whose `up` throws
   `InvalidSidecar` with the problems (they are in its `notes` too): only paths, no secret.
-- **Hardening, opt-in** (feature `34dfc83e`): `sidecarHardened = True` makes the kit's quadlet
+- **Hardening, the default** (opt-in in feature `34dfc83e`, PR #295; the default since feature
+  `5461e77d`, the owner's answer to escalation `28cfe6b4`): `sidecarHardened` makes the kit's quadlet
   `Quadlet.hardened` (`DropCapability=ALL`, `ReadOnly=true`, `NoNewPrivileges=true`), `compose.yaml`'s
-  shape. `False` in `sidecar`, so an existing declaration renders as it did (podman's default
-  capabilities): turning it on changes the kit's quadlet, one restart of each kit. Whether it should
-  become the default (one restart of every kit already declared) is left to the owner. The kit needs
-  no capability: its UDP socket is unprivileged, it reaches the service on loopback, and rootless
-  podman maps the operator to the container's root, which owns the key, so no `CAP_DAC_OVERRIDE`.
-  Under rootful podman with a key not owned by root that would need checking (not run).
-  **Run:** Layer 0 (`TunnelSidecarSpec` "hardened, …": the three lines after `Network=`, nothing else
-  changed, the default unchanged) and Layer 2 in `Test.TunnelLayer2Spec` with the real kit image (see
-  there, "The kit hardened"). **Not run hardened:** system scope, rootful podman, `compose.yaml` itself.
+  shape, and is `True` in `sidecar`. This is a deliberate exception to "do not change what existing
+  declarations render", accepted by the owner: every kit declared before renders a new quadlet and
+  restarts once at its next `up`. The kit needs no capability: its UDP socket is unprivileged, it
+  reaches the service on loopback, and rootless podman maps the operator to the container's root,
+  which owns the key, so no `CAP_DAC_OVERRIDE`. **The opt-out** (`sidecarHardened = False`, renders
+  the kit as before hardening, podman's default capabilities) is kept for system scope or rootful
+  podman, where a key file not owned by the container's user may need a capability or `User=` to be
+  read (not run). The default is a Haskell record default only: `Sidecar` has no JSON form and no
+  directive builds one, so there is no `FromJSON` missing-field case to set. **Run:** Layer 0
+  (`TunnelSidecarSpec`: the kit's pinned quadlet now has the three lines after `Network=`; "by default
+  …": the default is `True`, the opt-out renders none of the three and nothing else changed), and
+  Layer 2 in `Test.TunnelLayer2Spec` with the real kit image (see there, "The kit hardened"; since
+  `5461e77d` it takes the recipe's default rather than setting the field). `QuadletUserSpec`'s
+  sidecar case now runs its `sleep` stand-in hardened too. **Not run hardened:** system scope,
+  rootful podman, `compose.yaml` itself.
 - **Not done:** nothing waits for the
   tunnel's handshake (`containerReady` could, with a probe the kit does not offer yet); writing
   `join.json`/the key is F6's `kit-issue`, here they are pre-provisioned paths; no binary or
@@ -1366,6 +1373,9 @@ case in 405 s with every step unchanged and passing hardened: the page through t
 nothing, `kit-rotate` picked up by the keyed watch (page back 0 s after the kit's restart), the edge's `run down`/`run
 up` (page back after 113 s, the kit not restarted), the revoke and the spoke's `run down`. No defect found. The plain
 `podman run` fallback (no user generator) is unchanged (`--cap-drop all --read-only`, without no-new-privileges).
+Since feature `5461e77d` hardening is the recipe's default and `spokeGraph` no longer sets the field: the kit's
+`Quadlet.Container` is equal to the one that ran above, so this case was not rerun for that change (its build and the
+rest of the experimental suite were).
 
 **Renewal that comes due by time (feature `5527f284`, 2026-12-12).** Step 10 forced the loop's renewal with a forged
 one-day certificate; nothing showed that a certificate which is *not* due becomes due on its own and is renewed

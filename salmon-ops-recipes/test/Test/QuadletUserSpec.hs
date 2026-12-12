@@ -584,7 +584,8 @@ keepingId step tmp c0 = do
 
 {- | The tunnel kit's shape ("SreBox.TunnelSidecar") with a stand-in for the
 kit: 'TunnelSidecar.kitContainer' for the service, with the service's own
-image running @sleep@ in place of the kit, whose image is not built here. What
+image running @sleep@ in place of the kit, whose image is not built here, and
+hardened as the kit is by default ('TunnelSidecar.sidecarHardened'). What
 is asserted is the podman and systemd half: the sidecar reaches the service on
 @127.0.0.1@ with nothing published, the files are bound read-only, a key
 /rotated/ (a new file put in place, so a new inode the running bind does not
