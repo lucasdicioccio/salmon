@@ -228,6 +228,35 @@ graphTests =
         port53 `before` microdnsUnit
         -- the copy into microdns's run directory waits for what makes the file
         webRule `before` secret
+    , testCase "each unit is followed by its staleness guard, watching its unit file and what it reads; ACME waits for microdns's guard" $ do
+        let dag = foldEdge base
+            nginxUnit = mkRef "systemd-unit" ("nginx.service" :: Text)
+            microdnsUnit = mkRef "systemd-unit" ("salmon-microdns.service" :: Text)
+            nginxGuard = mkRef "tunnel-edge-restart-if-stale" ("nginx.service" :: Text)
+            microdnsGuard = mkRef "tunnel-edge-restart-if-stale" ("salmon-microdns.service" :: Text)
+            acme = mkRef "acme-sign" ("*.tun.example.com" :: Text)
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            notesOf r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+        nginxUnit `before` nginxGuard
+        microdnsUnit `before` microdnsGuard
+        microdnsGuard `before` acme
+        assertBool "nginx's guard watches its unit file and route table" $
+            all (`elem` notesOf nginxGuard) ["watches /etc/systemd/system/nginx.service", "watches /etc/nginx/salmon-edge/routes.conf"]
+        assertBool "microdns's guard watches its unit file and zone" $
+            all (`elem` notesOf microdnsGuard) ["watches " <> Text.pack MicroDNS.unitFilePath, "watches " <> Text.pack MicroDNS.zoneFilePath]
+    , testCase "staleVerdict: compared at microseconds, a file changed before the start is not stale" $ do
+        let shown = ["ActiveState=active", "InactiveExitTimestamp=Sat 2026-12-12 02:53:41.720439 UTC"]
+            started = 1797044021.720439
+        assertEqual "written earlier in the same second" Success (staleVerdict shown [("/u", started - 0.5)])
+        case staleVerdict shown [("/u", started - 0.5), ("/z", started + 0.000002)] of
+            Failure why -> assertBool (Text.unpack why) ("/z" `Text.isInfixOf` why && not ("/u" `Text.isInfixOf` why))
+            other -> assertFailure ("a later change is stale: " <> show other)
+        assertEqual "nothing watched exists" Success (staleVerdict shown [])
+        assertEqual "activating" Unknown (staleVerdict ["ActiveState=activating"] [])
+        assertEqual "an unreadable start" Unknown (staleVerdict ["ActiveState=active", "InactiveExitTimestamp="] [])
+        case staleVerdict ["ActiveState=failed"] [] of
+            Failure _ -> pure ()
+            other -> assertFailure ("a failed unit is restarted: " <> show other)
     , testCase "the prune names every spoke's key, its port and the hub address" $ do
         let dag = foldEdge base
         act <- maybe (assertFailure "no prune") pure (Map.lookup (mkRef "wg-peers-exactly" ("wg-tun" :: Text)) (Dag.dagNodes dag))

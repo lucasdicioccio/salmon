@@ -29,6 +29,10 @@ F4 built.
   The account key, the certificate's key and the certificate stay on the edge.
 * __Proxy__: "Salmon.Builtin.Nodes.Nginx.Edge", one route table, standing on
   the certificate and the hub, restarting on a renewed certificate.
+* __Restart guards__ ('restartWhenStale'): after microdns's unit and after
+  nginx's, a restart when the unit file or a file the unit reads changed
+  after it started, because the service nodes alone missed changes in the
+  Layer 2 test (F12; see the module notes).
 
 What is not here: getting the directive onto the edge (the turnup binary,
 F6), a GCP edge (F7), surviving a reboot (F10), the per-route certificate
@@ -63,6 +67,8 @@ module SreBox.TunnelEdge (
     edgeOp,
     port53Free,
     postTxtLoopback,
+    restartWhenStale,
+    staleVerdict,
     Binaries (..),
     debianBinaries,
     Report (..),
@@ -88,15 +94,17 @@ import qualified Network.HTTP.Client as HTTP
 import qualified Network.HTTP.Client.TLS as HTTPS
 import qualified Network.TLS as Tls
 import qualified Network.TLS.Extra as Tls
+import Data.Time.Clock.POSIX (POSIXTime)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, (</>))
-import System.Process (proc)
+import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
-import Salmon.Builtin.Nodes.Binary (Binary)
+import Salmon.Builtin.Nodes.Binary (Binary, withBinary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Keys as Keys
@@ -488,7 +496,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 }
   where
     build host =
-        op "tunnel-edge" (deps [proxy]) $ \actions ->
+        op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
             actions
                 { help = "tunnel edge " <> s.edge_name <> " for *." <> s.edge_domain
                 , ref = mkRef "tunnel-edge" s.edge_name
@@ -555,7 +563,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 bins.bin_openssl
                 CommonNameAndSAN
                 acmeConfig
-                (Track $ const microdns)
+                (Track $ const microdnsFresh)
                 (Certs.Domain (wildcardName s), "_acme-challenge")
 
         acmeConfig :: AcmeConfig
@@ -593,6 +601,89 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 bins.bin_nginx
                 (Track $ const (op "tunnel-edge-proxy-prerequisites" (deps [acme, tunnel]) id))
                 (nginxConfig s)
+
+        -- restart guards ------------------------------------------------------
+        -- A unit is restarted when its unit file, or a file it reads, changed
+        -- after it started ('restartWhenStale'). The service
+        -- nodes alone miss two cases, both seen in the Layer 2 test (module
+        -- notes): their check reads NeedDaemonReload, which the first service
+        -- node's daemon-reload of a pass clears for every other unit (a new
+        -- route rewrites microdns's unit, through the zone, and nginx's,
+        -- through the table; microdns went first and nginx was skipped, still
+        -- serving the old table, as was a package's nginx already running
+        -- under the unit name the edge replaces); and the unit file's watch
+        -- line is computed before the watched files are rewritten in the same
+        -- pass, so the change reaches the unit only on the next pass.
+        proxyFresh :: Op
+        proxyFresh =
+            let ncfg = nginxConfig s
+                cfg = NginxEdge.systemdConfig ncfg
+                target = Systemd.config_target cfg
+             in restartIfStale target ((Systemd.config_unit_dir cfg </> Text.unpack target) : NginxEdge.watchedFiles ncfg) proxy
+
+        microdnsFresh :: Op
+        microdnsFresh = restartIfStale MicroDNS.unitTarget [MicroDNS.unitFilePath, MicroDNS.zoneFilePath] microdns
+
+        restartIfStale :: Systemd.UnitTarget -> [FilePath] -> Op -> Op
+        restartIfStale target files service =
+            restartWhenStale (contramap RunProxy r) bins.bin_systemctl target files service
+
+{- | Restarts a system unit when a file it reads (its unit file included)
+changed after its current activation began, standing on the node that
+manages it. 'Systemd.restartServiceWatching' with the comparison at
+microseconds (@systemctl show --timestamp=us+utc@) rather than whole seconds:
+the service node before it restarts the unit in the second it rewrote the
+unit file, so a whole-second comparison restarted the unit a second time on
+every change, and a few passes in a row ran into systemd's start limit (seen
+in the Layer 2 test: @salmon-microdns.service@ refused a restart).
+-}
+restartWhenStale :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Systemd.UnitTarget -> [FilePath] -> Op -> Op
+restartWhenStale r systemctl target files service =
+    withBinary systemctl Systemd.callSystemctl (Systemd.Up Systemd.System target) $ \restart ->
+        op "tunnel-edge-restart-if-stale" (deps [service]) $ \actions ->
+            actions
+                { help = "restarts " <> target <> " when a file it reads changed after it started"
+                , notes = ["watches " <> Text.pack f | f <- files]
+                , ref = mkRef "tunnel-edge-restart-if-stale" target
+                , check = staleness
+                , up = restart (contramap (Systemd.CallSystemCtl (Systemd.Up Systemd.System target)) r)
+                }
+  where
+    staleness :: IO CheckResult
+    staleness = do
+        environment <- getEnvironment
+        let utc = ("TZ", "UTC") : ("LC_ALL", "C") : [kv | kv@(k, _) <- environment, k /= "TZ", k /= "LC_ALL"]
+        (code, out, _) <-
+            readCreateProcessWithExitCode
+                ( (proc "systemctl" ["show", Text.unpack target, "--timestamp=us+utc", "--property=ActiveState", "--property=InactiveExitTimestamp"])
+                    { env = Just utc
+                    }
+                )
+                ""
+        case code of
+            ExitFailure _ -> pure Unknown
+            ExitSuccess -> do
+                changes <- Systemd.watchedChangeTimes files
+                pure (staleVerdict (Text.lines (Text.decodeUtf8With Text.lenientDecode out)) changes)
+
+{- | 'Failure' naming the files changed strictly after the unit's activation
+began (@InactiveExitTimestamp@, at microseconds) or when the unit is not
+active; 'Unknown' when it is changing state or its start cannot be read.
+-}
+staleVerdict :: [Text] -> [(FilePath, POSIXTime)] -> CheckResult
+staleVerdict ls changes = case property "ActiveState" of
+    Just "active" -> case Systemd.parseShowTimestamp =<< property "InactiveExitTimestamp" of
+        Nothing -> Unknown
+        Just started -> case [f | (f, ctime) <- changes, ctime > started] of
+            [] -> Success
+            changed -> Failure ("changed since the unit started: " <> Text.intercalate ", " (Text.pack <$> changed))
+    Just st | st `elem` ["activating", "deactivating", "reloading"] -> Unknown
+    Just other -> Failure ("the unit is " <> other)
+    Nothing -> Failure "systemctl said nothing about the unit's state"
+  where
+    property name = case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name, not (Text.null v)] of
+        (x : _) | not (Text.null x) -> Just x
+        _ -> Nothing
 
 {- | Refuses to let microdns start while something else holds UDP port 53
 (@ss -H -lunp sport = :53@). It changes nothing: 'up' throws the reason when

@@ -258,7 +258,8 @@ Found on the way, and what changed:
 
 Not run: Let's Encrypt (staging or production), microdns's `tls` subcommand (the edge's), the
 edge's own `postTxt` (in the author's personal apps), a renewal, the nginx reload on a new
-certificate, CAA (pebble 2.9.0 does not check it), and any of this on a real edge.
+certificate, CAA (pebble 2.9.0 does not check it), and any of this on a real edge. (F12's Layer 2 test has since run
+microdns's `tls` listener and the edge's `postTxtLoopback` against pebble, on an edge container.)
 
 - Packaging (decided, section 9): the ACME code **stays experimental**. At this point,
   `acme-not-a-joke` with salmon works only over microdns (DNS-01 via microdns's TXT API); no
@@ -482,7 +483,7 @@ are podman's defaults for now (no `DropCapability=`/`ReadOnly=` rendering yet). 
 the inbound splice to `127.0.0.1:<port>`, the wrapper and sidecar modes, and `docker/`
 (`Dockerfile`, `Dockerfile.wrapper`, `compose.yaml`). Tested in process against a boringtun
 stand-in edge, and under rootless podman as a sidecar of an unchanged `nginx:alpine` with every
-capability dropped. **Not** tested against kernel WireGuard, and the images were not built; the
+capability dropped. Kernel WireGuard interop was tested by F12's Layer 2 test (the edge's `wg-tun`); the images were not built; the
 salmon-binary kit (kernel WireGuard) was not started. What ran and what did not is in
 `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
@@ -560,6 +561,13 @@ salmon-binary kit (kernel WireGuard) was not started. What ran and what did not 
   at microdns for DNS-01, a kit sidecar in front of `nginx:alpine`, and a request to
   `https://blog.tun.test` resolved through microdns returning the page; then revoke and see it
   stop.
+- **Layer 2, first slice (F12, 2026-12-12)**: `Test.TunnelLayer2Spec`. The edge is an Ubuntu 26.04 container booted
+  with systemd and `NET_ADMIN` running the real edge directive (kernel WireGuard in its namespace, microdns, nginx);
+  pebble validates through microdns; `kit-issue` runs in a control container; the Rust kit, beside an unchanged
+  `nginx:alpine`, handshakes with the edge's kernel WireGuard; a client gets `https://blog.tun.example.test` through
+  microdns and the proxy; removing the peer and running up again stops it (no peer, no record, 404). It found four
+  defects (fixed) and two that need a decision (AppArmor's `wg` profile and `Systemd`'s missed restarts); what ran and
+  what did not is in `resources/module-notes.md` ("`Test.TunnelLayer2Spec`").
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
 
@@ -580,7 +588,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
-| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke | L | F5, F6, F8 |
+| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; the turnup's ssh path, `kit-rotate`, host spokes and the quadlet sidecar still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
 | F14 | (only if Q6/Q7 say yes) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |
