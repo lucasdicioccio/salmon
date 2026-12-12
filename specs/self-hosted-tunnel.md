@@ -386,8 +386,13 @@ disabled (`systemctl disable --now`, `Systemd.disablingOnDown`, feature `c463373
 against a user manager), so no `multi-user.target.wants` link is left to a removed unit file. The certificate and its key
 are renamed aside by their retained directories, not kept in place. Since the Layer 2 run (feature
 `4f965d58`, 2026-12-12): no Debian package is removed, microdns's directory (its secret) is kept and
-its self-signed certificate removed, and the interface and the nft table stay, without peers (no
-`down`; open, module notes "`Test.TunnelLayer2Spec`"). With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
+its self-signed certificate removed. Since feature `fbe643eb` (escalation `3ca836a5`, option B) the
+edge's `run down` also deletes, last, the WireGuard interface and the `tunnel_NAME` nft table, each only
+if it carries the marker `salmon:tunnel:NAME` that the `run up` creating it set (the interface's alias,
+the table's comment); one without it is left and reported, and one already gone is nothing to do, so a
+second `run down` succeeds. Spokes are other declarations on other machines and are not ordered before
+it: taking the edge down cuts every live spoke (said in the root's help and notes). The mesh's
+`mesh_IFACE` table stays (module notes, "`SreBox.TunnelEdge`", "What `run down` deletes last"). With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
 firewall rules, each only if it carries the tunnel's ownership mark (the label `salmon-tunnel=NAME` on the
 instance, the description `salmon:tunnel:NAME` on a rule; one without it is left), and keeps the address, the CA
 and its metadata; the edge itself is not called. Layer 0 only.
@@ -670,6 +675,9 @@ host spokes (a node of its own, kernel WireGuard resolves once).
   one serves; the edge's `run down` keeps the WireGuard key and the ACME account byte for byte, and the `run up` after
   it serves through the untouched kit again. It found four defects in the edge's teardown (fixed) and one decision (the
   interface and nft table have no `down`).
+- **Layer 2, the edge's teardown of its interface and table (feature `fbe643eb`, 2026-12-12)**: the same test; after
+  the edge's `run down`, `wg-tun` and `tunnel_tun` (both marked) are gone, a second `run down` exits 0, and a third
+  over a hand-made `wg-tun` and `tunnel_tun` without the marker leaves both and reports them.
 - **Layer 2, the kit hardened (feature `34dfc83e`, 2026-12-12)**: the same test, the quadlet kit with
   `sidecarHardened` on the real kit image; every step passed, and the running kit was checked confined (no
   capabilities, no new privileges, read-only root) after its first start and after its restart on the rotated key.

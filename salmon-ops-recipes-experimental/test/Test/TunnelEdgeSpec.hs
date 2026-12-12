@@ -7,6 +7,7 @@ here runs WireGuard, nft, microdns, nginx or an ACME order.
 module Test.TunnelEdgeSpec (tests) where
 
 import Control.Exception (SomeException, try)
+import System.Exit (ExitCode (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
@@ -69,6 +70,7 @@ tests =
         , testGroup "SreBox.MicroDNS unit options" microdnsTests
         , testGroup "under run serve (F10)" serveTests
         , testGroup "run down keeps (escalation 5fed85bb)" downTests
+        , testGroup "run down deletes the interface and the nft table (feature fbe643eb)" teardownTests
         , testGroup "AppArmor's wg profile (card 3494b183)" apparmorTests
         , testGroup "an uploaded microdns (feature 4c244621)" microdnsUploadTests
         ]
@@ -553,6 +555,92 @@ downTests =
             )
             [Nothing, Just ServeTending, Just ServeInstall]
     ]
+
+-------------------------------------------------------------------------------
+
+teardownTests :: [TestTree]
+teardownTests =
+    [ testCase "the argv: show, mark and delete the interface; show, create with the marker and delete the table" $ do
+        assertEqual "marker" "salmon:tunnel:tun" (edgeMarker base)
+        assertEqual "table" "tunnel_tun" (edgeTableName base)
+        assertEqual "ip show" ["-j", "link", "show", "dev", "wg-tun"] (ifaceShowArgv base)
+        assertEqual "ip mark" ["link", "set", "dev", "wg-tun", "alias", "salmon:tunnel:tun"] (ifaceMarkArgv base)
+        assertEqual "ip del" ["link", "del", "dev", "wg-tun"] (ifaceDeleteArgv base)
+        assertEqual "nft show" ["-j", "list", "table", "inet", "tunnel_tun"] (tableShowArgv base)
+        assertEqual "nft create" ["add", "table", "inet", "tunnel_tun", "{", "comment", "\"salmon:tunnel:tun\"", ";", "}"] (tableCreateArgv base)
+        assertEqual "nft delete" ["delete", "table", "inet", "tunnel_tun"] (tableDeleteArgv base)
+        assertEqual "the web-port chain is in that table" "tunnel_tun" (Nft.tableName (Nft.chainTable (webPortChain base)))
+    , testCase "the interface's owner, from ip -j link show (fixtures as ip 6.x prints them)" $ do
+        let own = ifaceOwnership "salmon:tunnel:tun"
+            link extra = "[{\"ifindex\":2,\"ifname\":\"wg-tun\",\"flags\":[\"POINTOPOINT\",\"NOARP\"],\"mtu\":1420" <> extra <> "}]"
+        assertEqual "absent" Absent (own (ExitFailure 1) "" "Device \"wg-tun\" does not exist.\n")
+        assertEqual "ours" Ours (own ExitSuccess (link ",\"ifalias\":\"salmon:tunnel:tun\"") "")
+        assertEqual "another tunnel's" Foreign (own ExitSuccess (link ",\"ifalias\":\"salmon:tunnel:other\"") "")
+        assertEqual "no alias: an operator's, or made before the marker" Foreign (own ExitSuccess (link "") "")
+        case own (ExitFailure 255) "" "Cannot open netlink socket: Permission denied" of
+            Undetermined _ -> pure ()
+            other -> assertFailure ("another failure is undetermined: " <> show other)
+        case own ExitSuccess "not json" "" of
+            Undetermined _ -> pure ()
+            other -> assertFailure ("unreadable output is undetermined: " <> show other)
+    , testCase "the table's owner, from nft -j list table (fixtures as nftables 1.1.6 prints them)" $ do
+        let own = tableOwnership "salmon:tunnel:tun"
+            listing extra = "{\"nftables\": [{\"metainfo\": {\"version\": \"1.1.6\", \"json_schema_version\": 1}}, {\"table\": {\"family\": \"inet\", \"name\": \"tunnel_tun\", \"handle\": 1" <> extra <> "}}, {\"chain\": {\"family\": \"inet\", \"table\": \"tunnel_tun\", \"name\": \"microdns-web\", \"handle\": 1}}]}"
+        assertEqual "absent" Absent (own (ExitFailure 1) "" "Error: No such file or directory\nlist table inet tunnel_tun\n")
+        assertEqual "ours" Ours (own ExitSuccess (listing ", \"comment\": \"salmon:tunnel:tun\"") "")
+        assertEqual "another comment" Foreign (own ExitSuccess (listing ", \"comment\": \"mine\"") "")
+        assertEqual "no comment: an operator's, or made before the marker" Foreign (own ExitSuccess (listing "") "")
+        case own (ExitFailure 1) "" "Error: Could not process rule: Operation not permitted" of
+            Undetermined _ -> pure ()
+            other -> assertFailure ("another failure is undetermined: " <> show other)
+        case own ExitSuccess "{\"nftables\": []}" "" of
+            Undetermined _ -> pure ()
+            other -> assertFailure ("a listing without a table is undetermined: " <> show other)
+    , testCase "the interface, the table and the root say so, in every role, without conflict; spokes are said to be cut" $
+        mapM_
+            ( \role -> do
+                let s = base{edge_serve = role}
+                    dag = foldEdge s
+                assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+                assertBool "the interface's note" (ifaceTeardownNote s `elem` notesOf dag ifaceRef)
+                assertBool "the table's note" (tableTeardownNote s `elem` notesOf dag tableRef)
+                assertBool "the root's note" (edgeTeardownNote s `elem` notesOf dag rootRef)
+                assertBool "the root's help" ("run down cuts every live spoke" `Text.isInfixOf` helpOf dag rootRef)
+                assertBool "the interface's note says live spokes are cut" ("cuts every live spoke" `Text.isInfixOf` ifaceTeardownNote s)
+                let carrying = [r | (r, a) <- Map.toList (Dag.dagNodes dag), any (edgeMarker s `Text.isInfixOf`) (a.extension.help : a.extension.notes)]
+                assertEqual "only those three name the marker" (Set.fromList [ifaceRef, tableRef, rootRef]) (Set.fromList carrying)
+            )
+            [Nothing, Just ServeTending, Just ServeInstall]
+    , testCase "both come last on the way down: everything that uses the interface or the table stands on them" $ do
+        let dag = foldEdge base
+            before a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable dag b)
+            nginxUnit = mkRef "systemd-unit" ("nginx.service" :: Text)
+            microdnsUnit = mkRef "systemd-unit" ("salmon-microdns.service" :: Text)
+            acme = mkRef "acme-sign" ("*.tun.example.com" :: Text)
+            server = mkRef "wg-server" ("wg-tun" :: Text)
+            prune = mkRef "wg-peers-exactly" ("wg-tun" :: Text)
+            webChain = mkRef "nft-chain" (("tunnel_tun" :: Text), ("microdns-web" :: Text))
+            webRule = mkRef "nft-rule" (("tunnel_tun" :: Text), ("microdns-web" :: Text), ("iifname != \"lo\" tcp dport 8053 drop" :: Text))
+        mapM_ (ifaceRef `before`) ([server, prune, nginxUnit, rootRef] <> edgePeerRefs base)
+        mapM_ (tableRef `before`) [webChain, webRule, microdnsUnit, acme, nginxUnit, rootRef]
+        let served = foldEdge base{edge_serve = Just ServeInstall}
+            servedBefore a b = assertBool (show b <> " does not wait for " <> show a) (a `Set.member` reachable served b)
+        ifaceRef `servedBefore` mkRef "tunnel-edge-served" ("tun" :: Text)
+        tableRef `servedBefore` mkRef "tunnel-edge-served" ("tun" :: Text)
+    , testCase "every peer node on the interface is one whose down is amended (it does nothing once the interface is gone)" $ do
+        let dag = foldEdge base
+            peerNodes = [r | (r, a) <- Map.toList (Dag.dagNodes dag), a.extension.help == "wireguard peer on wg-tun"]
+        assertEqual "" (Set.fromList peerNodes) (Set.fromList (edgePeerRefs base))
+        assertEqual "two spokes" 2 (length peerNodes)
+    ]
+  where
+    ifaceRef = mkRef "wg-iface" ("wg-tun" :: Text)
+    tableRef = mkRef "nft-table" ("tunnel_tun" :: Text)
+    rootRef = mkRef "tunnel-edge" ("tun" :: Text)
+    notesOf :: Dag.Dag Extension -> Ref -> [Text]
+    notesOf dag r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
+    helpOf :: Dag.Dag Extension -> Ref -> Text
+    helpOf dag r = maybe "" (\act -> act.extension.help) (Map.lookup r (Dag.dagNodes dag))
 
 -------------------------------------------------------------------------------
 

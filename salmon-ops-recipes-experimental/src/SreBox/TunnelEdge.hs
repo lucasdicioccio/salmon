@@ -59,8 +59,15 @@ F4 built.
   Debian package ('packagesKept'). The rest goes: peers, routes, the zone,
   microdns, nginx, microdns's self-signed certificate, and with
   'ServeInstall' the unit, its directive, its copy of the binary and the
-  loop's socket. The interface and the nft table have no @down@ and stay,
-  without peers (seen in the Layer 2 run).
+  loop's socket.
+
+* __What @run down@ deletes last__ ('tunnelTeardown', escalation
+  @3ca836a5@ option B): the WireGuard interface and the @tunnel_NAME@ nft
+  table, after everything on the edge that stands on them, and only if each
+  carries the marker salmon set when it created it ('edgeMarker': the
+  interface's alias, the table's comment); one without it is left and
+  reported. Taking the edge down cuts every live spoke: spokes are other
+  declarations on other machines and are not ordered before it.
 
 What is not here: getting the directive onto the edge (the turnup binary,
 F6), a GCP edge (F7), and the per-route certificate fallback.
@@ -102,6 +109,22 @@ module SreBox.TunnelEdge (
     edgeOp,
     keptOnDown,
     keptRefs,
+    tunnelTeardown,
+    edgeMarker,
+    edgeTableName,
+    edgePeerRefs,
+    edgeTeardownNote,
+    ifaceTeardownNote,
+    tableTeardownNote,
+    ifaceShowArgv,
+    ifaceMarkArgv,
+    ifaceDeleteArgv,
+    tableShowArgv,
+    tableCreateArgv,
+    tableDeleteArgv,
+    Ownership (..),
+    ifaceOwnership,
+    tableOwnership,
     edgeKeptNote,
     edgePackagesNote,
     microdnsDirNote,
@@ -131,6 +154,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), object, withText, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Dynamic (fromDynamic)
+import Data.Foldable (toList)
 import Data.List (group, nub, sort)
 import Data.Maybe (isJust)
 import Data.Text (Text)
@@ -498,7 +522,7 @@ webPortChain :: EdgeSpec -> Nft.Chain
 webPortChain s =
     Nft.baseChain
         "microdns-web"
-        (Nft.Table ("tunnel_" <> s.edge_name) Nft.Inet)
+        (Nft.Table (edgeTableName s) Nft.Inet)
         (Nft.BaseChainSpec Nft.FilterChain Nft.Input 0 Nft.Accept)
 
 {- | Drops microdns's web port on every interface but loopback: microdns
@@ -607,6 +631,9 @@ data Report
     | RunAcme !CertSigning.Report
     | RunProxy !Systemd.Report
     | RunAppArmor !AA.Report
+    | TeardownLeft !Text
+    -- ^ @run down@ left the interface or the nft table: salmon cannot prove
+    -- it made it ('tunnelTeardown'); names and the marker only
     deriving (Show)
 
 data Binaries = Binaries
@@ -686,10 +713,10 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                 }
   where
     build host =
-        packagesKept $ keptOnDown s $ op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
+        packagesKept $ keptOnDown s $ tunnelTeardown r s $ op "tunnel-edge" (deps [proxyFresh]) $ \actions ->
             actions
-                { help = "tunnel edge " <> s.edge_name <> " for *." <> s.edge_domain
-                , notes = [edgePackagesNote]
+                { help = "tunnel edge " <> s.edge_name <> " for *." <> s.edge_domain <> "; run down cuts every live spoke"
+                , notes = [edgePackagesNote, edgeTeardownNote s]
                 , ref = mkRef "tunnel-edge" s.edge_name
                 }
       where
@@ -946,6 +973,236 @@ isPackageNode ext = any (\d -> isJust (fromDynamic d :: Maybe DebPackage.Package
 -- | Said on the edge's root: what 'keptOnDown' does to package nodes.
 edgePackagesNote :: Text
 edgePackagesNote = "run down removes no Debian package: they are the machine's, not the tunnel's"
+
+-------------------------------------------------------------------------------
+-- what run down deletes: the interface and the nft table (feature fbe643eb)
+
+{- | The marker salmon puts on the two things the edge creates outside its
+state directory, and only when it creates them: the WireGuard interface's
+alias (@ip link set dev IFACE alias MARK@) and the nft table's comment
+(@nft add table inet TABLE { comment "MARK" ; }@). @salmon:tunnel:NAME@,
+the description "SreBox.TunnelTurnup" puts on the GCP edge's firewall rules.
+-}
+edgeMarker :: EdgeSpec -> Text
+edgeMarker s = "salmon:tunnel:" <> s.edge_name
+
+-- | @tunnel_NAME@: the nft table of the tunnel's own (microdns's web port drop).
+edgeTableName :: EdgeSpec -> Text
+edgeTableName s = "tunnel_" <> s.edge_name
+
+-- | @ip -j link show dev IFACE@: whether the interface is there, and its alias.
+ifaceShowArgv :: EdgeSpec -> [String]
+ifaceShowArgv s = ["-j", "link", "show", "dev", Text.unpack s.edge_wg_iface]
+
+-- | @ip link set dev IFACE alias MARK@, run only by the @up@ that created the interface.
+ifaceMarkArgv :: EdgeSpec -> [String]
+ifaceMarkArgv s = ["link", "set", "dev", Text.unpack s.edge_wg_iface, "alias", Text.unpack (edgeMarker s)]
+
+-- | @ip link del dev IFACE@, run only on an interface carrying the marker.
+ifaceDeleteArgv :: EdgeSpec -> [String]
+ifaceDeleteArgv s = ["link", "del", "dev", Text.unpack s.edge_wg_iface]
+
+-- | @nft -j list table inet TABLE@: whether the table is there, and its comment.
+tableShowArgv :: EdgeSpec -> [String]
+tableShowArgv s = ["-j", "list", "table", "inet", Text.unpack (edgeTableName s)]
+
+{- | @nft add table inet TABLE { comment "MARK" ; }@, run only when the table
+is absent. On a table that exists, @nft add table@ with a comment changes
+nothing (seen with nftables 1.1.6 on kernel 7.0): it would not mark an
+operator's table either, but the @up@ does not rely on it.
+-}
+tableCreateArgv :: EdgeSpec -> [String]
+tableCreateArgv s = ["add", "table", "inet", Text.unpack (edgeTableName s), "{", "comment", "\"" <> Text.unpack (edgeMarker s) <> "\"", ";", "}"]
+
+-- | @nft delete table inet TABLE@ (its chains and rules with it), run only on a table carrying the marker.
+tableDeleteArgv :: EdgeSpec -> [String]
+tableDeleteArgv s = ["delete", "table", "inet", Text.unpack (edgeTableName s)]
+
+-- | Whose an interface or a table is, as far as @run down@ can tell.
+data Ownership
+    = -- | it carries 'edgeMarker'
+      Ours
+    | -- | not there: nothing to delete
+      Absent
+    | -- | there, without the marker: left
+      Foreign
+    | -- | the read failed in another way: the @down@ throws rather than guess
+      Undetermined !Text
+    deriving (Eq, Show)
+
+{- | From @ip -j link show dev IFACE@ (exit code, standard output, standard
+error): absent when @ip@ says the device does not exist; ours when the one
+link's @ifalias@ is exactly the marker; foreign when it has another alias or
+none.
+-}
+ifaceOwnership :: Text -> ExitCode -> ByteString.ByteString -> ByteString.ByteString -> Ownership
+ifaceOwnership marker code out err = case code of
+    ExitFailure _
+        | "does not exist" `Text.isInfixOf` decodedErr -> Absent
+        | otherwise -> Undetermined ("ip link show failed: " <> decodedErr)
+    ExitSuccess -> case Aeson.decodeStrict out of
+        Just [Aeson.Object o] -> case KeyMap.lookup "ifalias" o of
+            Just (Aeson.String a) | a == marker -> Ours
+            _ -> Foreign
+        _ -> Undetermined "ip -j link show did not print one link"
+  where
+    decodedErr = Text.strip (Text.decodeUtf8With Text.lenientDecode err)
+
+{- | From @nft -j list table inet TABLE@: absent when @nft@ says there is no
+such table (@No such file or directory@); ours when the table object's
+@comment@ is exactly the marker; foreign when it has another comment or none.
+-}
+tableOwnership :: Text -> ExitCode -> ByteString.ByteString -> ByteString.ByteString -> Ownership
+tableOwnership marker code out err = case code of
+    ExitFailure _
+        | "No such file or directory" `Text.isInfixOf` decodedErr -> Absent
+        | otherwise -> Undetermined ("nft list table failed: " <> decodedErr)
+    ExitSuccess -> case Aeson.decodeStrict out of
+        Just (Aeson.Object top)
+            | Just (Aeson.Array items) <- KeyMap.lookup "nftables" top
+            , (t : _) <- [t | Aeson.Object item <- toList items, Just (Aeson.Object t) <- [KeyMap.lookup "table" item]] ->
+                case KeyMap.lookup "comment" t of
+                    Just (Aeson.String c) | c == marker -> Ours
+                    _ -> Foreign
+        _ -> Undetermined "nft -j list table printed no table"
+  where
+    decodedErr = Text.strip (Text.decodeUtf8With Text.lenientDecode err)
+
+-- | Said on the interface node.
+ifaceTeardownNote :: EdgeSpec -> Text
+ifaceTeardownNote s =
+    "run down deletes "
+        <> s.edge_wg_iface
+        <> " if its alias is "
+        <> edgeMarker s
+        <> " (set only by the run up that created it); one without it is left and reported. "
+        <> spokesCutText
+
+-- | Said on the nft table node.
+tableTeardownNote :: EdgeSpec -> Text
+tableTeardownNote s =
+    "run down deletes the table "
+        <> edgeTableName s
+        <> " if its comment is "
+        <> edgeMarker s
+        <> " (set only by the run up that created it); one without it is left and reported"
+
+-- | Said on the edge's root.
+edgeTeardownNote :: EdgeSpec -> Text
+edgeTeardownNote s =
+    "run down deletes the interface "
+        <> s.edge_wg_iface
+        <> " and the nft table "
+        <> edgeTableName s
+        <> " last, after every node of the edge that stands on them, and only if each carries "
+        <> edgeMarker s
+        <> ". "
+        <> spokesCutText
+
+spokesCutText :: Text
+spokesCutText = "Taking the edge down cuts every live spoke: spokes are other declarations on other machines, and nothing orders their run down before the edge's"
+
+{- | The refs of the edge's peer nodes on its interface, one per spoke (what
+"SreBox.WireGuardMesh" declares in the edge's view).
+-}
+edgePeerRefs :: EdgeSpec -> [Ref]
+edgePeerRefs s = [mkRef "wg-peer-value" (s.edge_wg_iface, sp.spoke_public_key) | sp <- s.edge_spokes]
+
+{- | The edge's graph with a @down@ on its WireGuard interface and its nft
+table (the owner's answer to escalation @3ca836a5@, option B), applied over
+the whole graph so every occurrence of a node says the same thing:
+
+* @wg-iface@: its @up@, when the interface was not there before, then sets
+  the interface's alias to 'edgeMarker'; an interface that was already there
+  is never marked (it may be an operator's). Its @down@ deletes the
+  interface only when the alias is the marker ('ifaceOwnership'), does
+  nothing when it is gone, and leaves one without the marker, saying so
+  through the reporter ('TeardownLeft'). 'ifaceTeardownNote' is added.
+* @nft-table@ @tunnel_NAME@: its @up@ creates the table with the marker as
+  its comment when it is absent, and is the plain @nft add table@ otherwise;
+  its @down@ is the interface's, on the comment ('tableOwnership').
+  'tableTeardownNote' is added.
+* the edge's peers ('edgePeerRefs'): their @down@ (@wg set IFACE peer K
+  remove@) does nothing when the interface is gone, so a second @run down@
+  succeeds. Only @down@ changes, not their representatives.
+* microdns's and nginx's units: their @down@ (@systemctl stop@) is
+  'standDown''s, which stops a unit only when @systemctl is-active@ says it
+  runs: the plain stop failed on a second @run down@ (@Unit ... not
+  loaded@, exit 5, seen on a fresh edge container), which blocked the rest.
+  Only @down@ changes.
+
+Both nodes are at the bottom of the edge: every node using the interface
+(the server, the peers, the prune, nginx) and every node of the table (its
+chain, the web-port drop, microdns, ACME, nginx) stands on them, so the
+driver takes all of those down first. A read that cannot tell throws.
+-}
+tunnelTeardown :: Reporter Report -> EdgeSpec -> Op -> Op
+tunnelTeardown r s = fmap (fmap amend)
+  where
+    ifaceRef = mkRef "wg-iface" s.edge_wg_iface
+    tableRef = mkRef "nft-table" (edgeTableName s)
+    peers = edgePeerRefs s
+    iface = s.edge_wg_iface
+    marker = edgeMarker s
+    amend :: Extension -> Extension
+    amend ext
+        | ext.ref == ifaceRef =
+            ext
+                { up = do
+                    existed <- WG.linkExists iface
+                    ext.up
+                    unless existed (runOrThrow "ip" (ifaceMarkArgv s))
+                , down = teardown "interface " iface "ip" (ifaceShowArgv s) ifaceOwnership (ifaceDeleteArgv s) "its alias"
+                , notes = ext.notes <> [ifaceTeardownNote s | ifaceTeardownNote s `notElem` ext.notes]
+                }
+        | ext.ref == tableRef =
+            ext
+                { up = do
+                    (code, out, err) <- readCreateProcessWithExitCode (proc "nft" (tableShowArgv s)) ""
+                    case tableOwnership marker code out err of
+                        Absent -> runOrThrow "nft" (tableCreateArgv s)
+                        _ -> ext.up
+                , down = teardown "nft table " (edgeTableName s) "nft" (tableShowArgv s) tableOwnership (tableDeleteArgv s) "its comment"
+                , notes = ext.notes <> [tableTeardownNote s | tableTeardownNote s `notElem` ext.notes]
+                }
+        | ext.ref `elem` peers =
+            ext{down = WG.linkExists iface >>= \present -> when present ext.down}
+        | Just target <- lookup ext.ref services =
+            ext{down = standDown target}
+        | otherwise = ext
+    -- microdns's and nginx's units: a plain systemctl stop fails on a unit
+    -- systemd no longer knows (exit 5, not loaded), which is what a second run
+    -- down finds
+    services =
+        [ (mkRef "systemd-unit" t, t)
+        | t <- [MicroDNS.unitTarget, Systemd.config_target (NginxEdge.systemdConfig (nginxConfig s))]
+        ]
+    teardown what name bin showArgv ownership deleteArgv proofName = do
+        (code, out, err) <- readCreateProcessWithExitCode (proc bin showArgv) ""
+        case ownership marker code out err of
+            Absent -> pure ()
+            Ours -> runOrThrow bin deleteArgv
+            Foreign ->
+                runReporter r . TeardownLeft $
+                    "left the "
+                        <> what
+                        <> name
+                        <> ": "
+                        <> proofName
+                        <> " is not "
+                        <> marker
+                        <> ", so salmon cannot prove it created it; delete it by hand if it is the tunnel's"
+            Undetermined why ->
+                throwIO (userError (Text.unpack ("could not establish whose " <> what <> name <> " is (" <> why <> "); not deleting")))
+
+-- | Runs a command (no stdin inherited); throws with its exit code and standard error when it fails.
+runOrThrow :: FilePath -> [String] -> IO ()
+runOrThrow bin args = do
+    (code, _, err) <- readCreateProcessWithExitCode (proc bin args) ""
+    case code of
+        ExitSuccess -> pure ()
+        ExitFailure n ->
+            throwIO (userError (unwords (bin : args) <> " failed (" <> show n <> "): " <> Text.unpack (Text.decodeUtf8With Text.lenientDecode err)))
 
 -------------------------------------------------------------------------------
 -- under run serve (F10)

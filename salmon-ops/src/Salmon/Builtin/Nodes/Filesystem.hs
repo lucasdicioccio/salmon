@@ -507,6 +507,11 @@ hashBytes = Text.take 12 . Text.decodeUtf8 . Base64.URL.encode . SHA256.hash
 
 -------------------------------------------------------------------------------
 
+{- | Copies @src@ to @tgt@ on every @up@. Its @down@ removes @tgt@, and
+succeeds when it is already gone (as 'filecontents' and 'dir' do), so a
+second @run down@ does not fail here; a plain 'removeFile' did (seen on the
+tunnel edge, feature @fbe643eb@).
+-}
 fileCopy :: FilePath -> FilePath -> Op
 fileCopy src tgt =
     op "file-copy" (deps [enclosingdir]) $ \actions ->
@@ -514,7 +519,7 @@ fileCopy src tgt =
             { help = Text.pack $ "copies " <> src <> " " <> tgt
             , ref = mkRef "file-copy" (src, tgt)
             , up = copyFile src tgt
-            , down = removeFile tgt
+            , down = removeFileIfPresent tgt
             }
   where
     enclosingdir :: Op
