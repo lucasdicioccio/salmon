@@ -301,7 +301,9 @@ unreadable dump throws (the address in use stays). `down` does nothing. A litera
 `Success`, `up` a no-op, no `wg` run). `ref` is `wg-peer-endpoint-follow(-value)` on (interface, key file or key); `help`
 names the endpoint, `notes` the 135 s rule and the key (public). The decision is pure (`peerSession`, `sessionStale`,
 `followVerdict`, `followCheck`); `FollowOptions` swaps the threshold, resolver and clock (`followEndpointWith`). No
-rate limit of its own: under `serve` the tending loop's interval is how often a stale peer asks its resolver.
+rate limit of its own: under `serve` the tending loop's interval is how often a stale peer asks its resolver, measured
+(feature `4feb5931`, spec 7.10) at about one lookup a minute while stale (the 60 s `Upkeep.delayCap` between looks of a
+satisfied check) and none while fresh, so no floor like the kit's 30 s was added.
 `WireGuardMesh`: `PeerDecl.peer_follow_endpoint :: Maybe Bool` (last field, absent from the JSON when unset), copied to
 `PeerLink.link_follow_endpoint :: Bool` (hand-written instances: the generic keys in the generic order, the new key only
 when true, read as false when missing), and `hostOp` adds one follow node per followed link, injected after that link's
@@ -312,8 +314,9 @@ JSON). **Run:** Layer 0, `Test.WireGuardSpec` "followEndpoint" (11 cases: the du
 holds among several answers, moves, lookup failures, check verdicts and reasons, the argv, the node's help/notes/ref,
 the literal and missing-key-file paths through the real `check`/`up` without `wg`, the system resolver on `localhost`
 and on a `.invalid` name), `Test.WireGuardMeshSpec` "follow endpoint" (7 cases); and **Layer 2**, below
-("`Test.TunnelHostSpokeSpec`"). **Not run:** `serve` tending it; a real DNS server or record; IPv6 endpoints against
-a real `wg` (only the rendering, through `getaddrinfo` on `localhost`).
+("`Test.TunnelHostSpokeSpec`"), under `run up` and (feature `4feb5931`) under `run serve` tending it, with a record on
+microdns. **Not run:** a real provider's DNS; IPv6 endpoints against a real `wg` (only the rendering, through
+`getaddrinfo` on `localhost`).
 
 `Nginx.Edge` (`Nodes/Nginx/Edge.hs`, F4 of `specs/self-hosted-tunnel.md`) is nginx as the tunnel's TLS edge, a new
 renderer beside `Nginx.renderVHost` (which is untouched and now pinned by a golden in `Test.NginxEdgeSpec`). Two files in
@@ -931,6 +934,24 @@ followed pull-mode document. **Not run here:** `run serve --follow` on the host 
 `Test.TunnelLayer2Spec` step 14b, without `endpoint_name`, so without the follow node); the turnup's own `hostSpecOf` output
 (Layer 0 only: the test builds the same mesh shape directly, because a host's own view does not need its own key, while
 the turnup file asks for it before the host has made one); a real edge, DNS server or network.
+
+**Under `run serve` (feature `4feb5931`, spec 7.10), the second case.** Its own network (created `--disable-dns`, so
+the spoke's `resolv.conf` names microdns itself and no aardvark-dns forwarder caches the record's 300 s TTL) and four
+containers (`salmon-hss-*`): edges A and B as above, a DNS container running microdns (`SALMON_TEST_MICRODNS`, else the
+PATH; skipped loudly without it) on port 53 with a one-line zone (`A edge.l2.test. IP`, the HMAC secret a throwaway, the
+web console called by nothing and published nowhere), and the spoke resolving through it (`--dns`). The record changes
+by restarting microdns on a new zone (`pointRecordAt`). The spoke runs `salmon-tunnel run serve --follow /srv/hosts
+--label nas --follow-base 5` (`podman exec -d`, stdin `/dev/null`) on an unsigned document holding the same `spoke`
+directive; an nft counter (`inet salmon_hs_dns`, in the spoke's namespace) counts its UDP/53 packets. **Run
+(2026-12-13, podman 5.7, kernel 7.0), passing:** applied in 6 s; 0 queries in 60 s fresh; stale after about 140 s;
+4 queries in 125 s stale with the record on A (two looks of A+AAAA), kept on A; the record on B, moved 32 s later with
+no command typed (the serve log shows the follow node's `Eval`, the `wg set ... endpoint`, `Done`), handshake with B and
+bytes counted there; still on B 65 s later; `run serve` still running; no byte of the private key in the serve log.
+The asserted ceiling is 12 queries in the 125 s stale window. The serve log prints the edge's public key in the
+`wg set` argv (public). NextLook events are not in serve's output, so the counter is the only view of how often the
+loop looks. The case takes about 6.5 minutes, beside the first case's 2.5 (they run in parallel). Run twice with the same
+numbers (the second time inside the whole experimental suite: 284 passing in 573 s; `Test.TunnelLayer2Spec` skipped, no
+`salmon-tunnel-kit` binary; the two ssh specs skipped, their image not built); `cabal build all` built.
 
 ## `SreBox.TunnelTurnup` and `salmon-tunnel`: the tunnel's turnup (F6)
 

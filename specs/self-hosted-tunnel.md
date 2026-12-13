@@ -677,7 +677,7 @@ by hand. Now:
 - Under `run serve` the tending loop re-runs the `check`, so a host following its document moves
   by itself once its session is stale; under `run up` the move happens at the next pass. How
   often the loop asks (so how often a stale host asks its resolver) is the loop's own interval;
-  there is no 30 s floor like the kit's.
+  there is no 30 s floor like the kit's (decided in 7.10, from a run under `serve`).
 - What ran: Layer 0 (the pure decision on dump fixtures, the node's shape, the mesh's flag,
   refusals and JSON, the turnup's document and graph) and **Layer 2**,
   `Test.TunnelHostSpokeSpec`: the real `salmon-tunnel run up` of a real `spoke` directive in a
@@ -686,6 +686,44 @@ by hand. Now:
   kept the first while the name still gave it. Not run: `run serve` tending it; a real DNS record
   changing (the name was in the container's `/etc/hosts`); a real edge over a real network.
   Details in `resources/module-notes.md` ("`WG.followEndpoint`").
+
+### 7.10 The follow node under `run serve`, and no lookup floor (feature `4feb5931`, 2026-12-13)
+
+7.9 ran the follow node under `run up` only. Now under `run serve` too, with nothing typed:
+`Test.TunnelHostSpokeSpec`'s second case runs the spoke as a real host does,
+`salmon-tunnel run serve --follow DIR --label nas` on a directory holding its document (one inline
+`spoke` directive), stdin closed, so after the first convergence only the tending loop can act.
+The edge's name is a **real DNS record** this time: microdns (`97d6c41`) in a container of its own
+on port 53, the spoke's `resolv.conf` naming it (a podman network without aardvark-dns, so no
+forwarder caches the record's 300 s TTL), the record changed by restarting microdns on a new zone.
+An nftables counter in the spoke's own network namespace counts its DNS queries.
+
+What it saw (2026-12-13, the author's workstation, podman 5.7, kernel 7.0): the loop applied the
+document in 6 s and the spoke handshook with A; **0 DNS queries in 60 s of a fresh session**;
+A gone, the session stale after about 140 s; **4 queries in 125 s while stale with the record
+still on A** (two looks, an A and an AAAA query each: the loop's 60 s cap between looks of a
+satisfied check), the endpoint kept on A; the record pointed at B, **the loop moved the endpoint
+32 s later** (`Eval`/`Done` of the follow node in the serve log, the `wg set ... endpoint` it ran),
+the spoke handshook with B and B counted bytes from it; a minute later still on B (the peer node
+did not put the old address back); the serve log holds no byte of the spoke's private key.
+
+**The lookup floor: not needed.** The kit has a 30 s floor because its loop ticks continuously.
+Under `serve` a satisfied check's next look backs off by doubling from 500 ms to the loop's 60 s
+cap (`Upkeep.delayCap`), so a stale spoke asks its resolver about once a minute in the steady
+state, as measured, and a fresh one never. The one burst is the ladder's first minute or two
+after `serve` starts or after a move (looks at 0.5, 1, 2, ... s; at most about eight lookups, and
+only while the session is stale); a floor would only trim that. Under `run up` it is one lookup
+per pass. So `WG.followEndpoint` keeps no rate limit of its own. The cost of the cap is latency:
+a moved edge is followed at most about 60 s after the session goes stale (135 s after its latest
+handshake), plus the record's own propagation.
+
+Not run: a record served by a real provider's DNS (microdns stands for it, with no TTL or cache in
+between), the spoke under systemd (the `host_follow` unit) during a move, a real edge over a real
+network, IPv6 endpoints against a real `wg`.
+
+Still open from the card (part 5): `compose.yaml` under a compose tool (none is installed on the
+author's workstation, and none was installed for this), IPv6 **inside** the tunnel, and the
+salmon-binary kit (kernel WireGuard, 7.2).
 
 ## 8. Conventions, point by point
 
