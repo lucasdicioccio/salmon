@@ -743,11 +743,13 @@ podman run -d --name blog-tunnel --network container:blog --cap-add NET_ADMIN \
     -v ./kits/blog/join.json:/run/tunnel/join.json:ro \
     -v ./kits/blog/private.key:/etc/wireguard/tunnel.key:ro \
     KIT-IMAGE sh -c 'salmon-tunnel config kit-join --join /run/tunnel/join.json \
-        --key-file /etc/wireguard/tunnel.key > /run/kit.json && exec salmon-tunnel run serve --up-directive /run/kit.json ...'
+        --key-file /etc/wireguard/tunnel.key > /run/kit.json \
+        && exec salmon-tunnel run serve --up-directive /run/kit.json --listen /run/kit.sock'
 ```
 
 (`KIT-IMAGE` is any image with `salmon-tunnel`, `wireguard-tools`, `nftables` and `iproute2`;
-none is built. The `run serve` line is the intended shape and was not run, below.)
+none is built. The `run serve` line ran since, as written, in 7.14; `--listen` is what keeps the
+loop up once standard input, `/dev/null` in a detached container, has ended.)
 
 - **What it declares**: the `WireGuardMesh` host of a kit (the interface, `wg-tun` unless told,
   with the kit's address and the subnet's prefix; one peer, the edge, on `join.json`'s endpoint,
@@ -773,7 +775,7 @@ none is built. The `run serve` line is the intended shape and was not run, below
   a hand-made kernel WireGuard edge, `nginx:alpine` unchanged, the kit in its namespace; the edge
   got nginx's page through the tunnel on a remapped port, the service's own port was dropped, a
   second pass changed nothing, `run down` removed the link, and the two refusals above). Not run:
-  the kit under `run serve`, a name endpoint, a kit image, the real edge directive and `kit-issue`
+  the kit under `run serve` and a name endpoint (both ran since, 7.14), a kit image, the real edge directive and `kit-issue`
   at the other end, a service listening on loopback only, Docker. Details in
   `resources/module-notes.md` ("`SreBox.TunnelKitJoin`").
 
@@ -816,6 +818,34 @@ Still not run: bucket registries under the unit; git over HTTPS or ssh; the edge
 edge) at the other end of the unit; the kit image pulled from a throwaway local registry; the sidecar in system scope
 or under rootful podman; a real machine. Details in `resources/module-notes.md`
 ("`Test.TunnelHostFollowRegistriesSpec`").
+
+### 7.14 The salmon-binary kit under `run serve`, following the edge's name (feature `fe1bc2f7`, 2026-12-13)
+
+Part 7 of the join kit follow-ups, test-only: nothing renders differently (no option, no directive, `join.json`,
+note or document changed). 7.11 ran the kernel kit under `run up` against a literal endpoint, and 7.10 ran
+`WG.followEndpoint` under `run serve` for a host spoke; `Test.TunnelKitJoinServeSpec` runs the two together, in
+7.11's container shape: the kit container's **own command** is `config kit-join ... > /run/kit.json && exec
+salmon-tunnel run serve --up-directive /run/kit.json --listen /run/kit.sock`, `join.json` and the key bind-mounted
+read-only (the key at `/etc/wireguard/tunnel.key`), stdin `/dev/null`, so after the first convergence only the
+tending loop acts. `join.json`'s endpoint is a name (`edge.l2.test:51820`, a podman network alias resolved by
+aardvark-dns, as in 7.12) and two hand-made kernel WireGuard edges share one key, the edge before and after a move.
+
+What it saw (2026-12-13, the author's workstation, podman 5.7, kernel 7.0): the loop applied the directive and the
+kit dialled A by name and handshook at once; **A got nginx's page through the tunnel** (8080 to the service's 80);
+**0 DNS queries in 60 s of a fresh session**; A's interface gone, stale after about 140 s; **4 queries in 125 s while
+stale with the name still on A**, the endpoint kept (the same once-a-minute rhythm as the host spoke, 7.10); the alias
+moved to B and **the loop moved the endpoint 39 s later** (`Eval`/`Done` of the follow node and its `wg set ...
+endpoint` in the serve log), the kit handshook with B and **B got nginx's page through the tunnel**; a minute later
+still on B, one peer, the loop still running. The directive, the serve log and the container's output hold no byte of
+the kit's private key. 372 s.
+
+Not run: a kit image of its own (the host build is bind-mounted in the tunnel's test image); the real edge directive
+and `kit-issue` at the other end (the edges are made by hand); a record served by a real provider's DNS; a service
+listening on loopback only; Docker; IPv6 inside the tunnel (neither kit has it). Details in
+`resources/module-notes.md` ("`Test.TunnelKitJoinServeSpec`").
+
+Still open from the card (part 8): the kernel kit against the real edge directive with `kit-issue` at the other end,
+IPv6 **inside** the tunnel, and `compose.yaml` under a compose tool (none installed here).
 
 ## 8. Conventions, point by point
 

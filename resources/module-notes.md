@@ -1570,13 +1570,42 @@ namespace** (a container on `--network container:SERVICE` with `NET_ADMIN`): `co
   image Layer 2 cases skipped, as named in their output; `Test.TunnelLayer2Spec` and `Test.TunnelHostSpokeSpec`'s
   `run up` case ran), through a local `cabal.perso.project`; `cabal build all` built; `cabal test salmon-ops-recipes`
   focused on the WireGuard, `inject`, Routes and TunnelSidecar groups: 133 passing.
-- **Not run:** the kit under `run serve` (so `WG.followEndpoint` tending a name, which ran for host spokes, 7.10);
-  a name endpoint at all here (the edge was a literal); an image of its own (the host build was bind-mounted into the
+- **Not run:** the kit under `run serve` (so `WG.followEndpoint` tending a name, which ran for host spokes, 7.10)
+  and a name endpoint at all here (the edge was a literal): both ran since, `Test.TunnelKitJoinServeSpec` (below);
+  an image of its own (the host build was bind-mounted into the
   tunnel's test image, which has `wireguard-tools`, `nftables` and `iproute2`; a real kit image must carry them and
   `salmon-tunnel`, whose glibc must match); a host without Ubuntu's `wg` AppArmor profile; the edge directive and
   `kit-issue` at the other end (the edge was made by hand, as in `Test.TunnelHostSpokeSpec`); a service listening on
   loopback only (nginx listens on all addresses; DNAT to `127.0.0.1` with `route_localnet` is what serves a
   loopback-only one, not exercised); Docker; IPv6 inside the tunnel (neither kit has it).
+
+## `Test.TunnelKitJoinServeSpec`: the kernel kit under `run serve`, following the edge's name (spec 7.14, feature `fe1bc2f7`)
+
+Test-only, in the experimental package's suite: nothing renders differently (`SreBox.TunnelKitJoin` is unchanged, so
+every directive, `join.json`, note and document is byte for byte what it was). It runs the kit as spec 7.11 documents
+a kit container, which nothing had run: the container's own command is `salmon-tunnel config kit-join --join
+/run/tunnel/join.json --key-file /etc/wireguard/tunnel.key --name blog > /run/kit.json && exec salmon-tunnel run serve
+--up-directive /run/kit.json --listen /run/kit.sock`. `--listen` matters: without it the loop's only producer is
+stdin, and a detached container's stdin is `/dev/null`, whose end ends the loop.
+- **Set-up**: a podman network of the test's own with aardvark-dns on; edges A and B (`localhost/salmon-tunnel-l2-edge:1`
+  with `sleep`, one WireGuard key between them, `wg-tun` 10.77.0.1/24 by hand, the kit's public key as a `/32` peer),
+  A carrying the alias `edge.l2.test`; `nginx:alpine` unchanged with `--sysctl net.ipv4.conf.all.route_localnet=1`;
+  the kit (same image, `--network container:` nginx, `NET_ADMIN`, the host build of `salmon-tunnel` bound read-only).
+  `join.json` (from `renderJoin`, endpoint `edge.l2.test:51820`, 8080 to 80) and the key are files in a 0700 temporary
+  directory of the test's, bind-mounted read-only; the key was made by `wg genkey` in A's container and carried in
+  the test's memory, never printed. The AppArmor constraint of 7.11 held: the key mounted at `/etc/wireguard/` was
+  read by `wg`. The kit's DNS queries are counted by an nft counter in the service's namespace.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** applied and handshook with A at once, A
+  got nginx's page through the tunnel; 0 DNS queries in 60 s fresh; stale about 140 s after A's interface went;
+  4 queries in 125 s stale with the name on A, kept on A; the alias moved to B (A and B disconnected, B reconnected
+  with the alias), the loop moved the endpoint 39 s later, handshake with B, B got nginx's page through the tunnel;
+  65 s later still on B, one peer, `run serve` still running; no byte of the kit's key in `/run/kit.json`, the serve
+  log or `podman logs`; a `Done` line for the follow node in the serve log. 372 s, the case alone. Nothing left
+  behind (containers, network and the temporary directory removed by name).
+- **Not run:** a kit image of its own; the real edge directive and `kit-issue` at the other end (the edges are made by
+  hand); a record served by a real provider's DNS (aardvark-dns stands for it); a loopback-only service; Docker;
+  IPv6 inside the tunnel; the kit restarted under the loop (a `serve` restart re-reads `join.json` only through the
+  container's command, so a rotated `join.json` needs the container restarted, as for the Rust kit).
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
