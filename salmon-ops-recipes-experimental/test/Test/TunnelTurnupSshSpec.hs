@@ -4,7 +4,9 @@
 {- | Layer 2: the turnup's own @run up@ and @run down@ with @edge.ssh@
 (part 6 of the turnup follow-ups, feature 2b268f83; a kit peer, signed host
 documents, a refused edge host key and a @run up@ after the @run down@ since
-part 7, feature c6d2b8b8), every machine a
+part 7, feature c6d2b8b8; an ECDSA then an RSA signing key and an idle
+kit's recovery after the edge's re-up since part 9, feature 2b8c7dfa),
+every machine a
 rootless podman container on a network of the test's own. Nothing binds a
 host port, nothing touches the host's WireGuard, nginx, routes or nftables
 (each container has its own network namespace), and no ssh runs from the
@@ -31,12 +33,14 @@ Containers of the ssh image ('sshImage', @test\/tunnel-l2\/Containerfile.ssh@),
   @\/etc\/wireguard\/@ for the host's AppArmor @wg@ profile).
 * __the control machine__: the real @salmon-tunnel@ and microdns
   bind-mounted, the test's directory at @\/work@ (the turnup file, the
-  client key, the known-hosts files, the hosts' signing key, which the test
-  process generates).
+  client key, the known-hosts files, the hosts' signing keys, which the test
+  process generates: a P-256 key, @signing.jwk@, and an RSA 2048 key,
+  @signing-rsa.jwk@; both sign non-deterministically, ES256 and PS512).
 
 The run, all through @salmon-tunnel config --file F | salmon-tunnel
 run up|down@ in the control container (the file has a kit peer @blog@ and
-@hosts_signing_key@ throughout):
+@hosts_signing_key@ throughout: @signing.jwk@ in steps 0 to 2, @signing-rsa.jwk@
+from step 3 on, a rotation):
 
 0. __a wrong pinned edge key__: a file whose known-hosts file pins another
    key for the edge's address. @run up@ fails with ssh's refusal; nothing
@@ -50,14 +54,18 @@ run up|down@ in the control container (the file has a kit peer @blog@ and
    spoke delivered over ssh on port 2222. The host and the edge complete a
    WireGuard handshake; microdns answers for the host's route. The kit's
    @join.json@ names the edge's address and key; @hosts\/nas.json@ verifies
-   under the signing key's public half for @nas@ and not for another label.
+   under the signing key's public half for @nas@ (signed ES256) and not for
+   another label.
    The kit's @run up@ with what the turnup issued: a handshake with the edge,
    and the edge's nginx serves @https:\/\/blog.DOMAIN\/@ from the service
    behind the kit.
-2. __again__: succeeds; microdns is not restarted.
+2. __again__: succeeds; microdns is not restarted; the document's bytes,
+   inode and mtime are unchanged although a fresh ECDSA signature differs.
 3. __a new microdns upload__ (the same binary with one byte appended, from
    another path): installed, and the running microdns restarted once onto
-   it, still answering.
+   it, still answering. The file signs with the RSA key now: the document is
+   re-signed PS512, verifies under the RSA key's public half and no longer
+   under the P-256 one; the next pass leaves it as it is.
 4. __down__: the host's link to the edge goes (its interface, key and
    packages stay), then the edge's teardown over ssh: interface, nft table,
    microdns and its installed copy, serve unit gone; the edge's WireGuard
@@ -66,7 +74,9 @@ run up|down@ in the control container (the file has a kit peer @blog@ and
 5. __up after down__: the same file again. The edge comes back on the key
    it kept (so @kits\/edge.pub@, @join.json@ and the kit need nothing), both
    spokes are its peers, the host handshakes again (the turnup re-adds its
-   peer) and the kit does too, untouched, on its own traffic; microdns
+   peer) and the kit does too, untouched and __idle__: nothing is sent from
+   it but its own keepalive (@join.json@'s 25 s), and the time it takes is
+   measured and printed, with the kit's session age at the re-up; microdns
    answers, a wildcard is held, @blog@ is served again.
 6. __down again__: the edge's interface and table go once more.
 
@@ -162,7 +172,7 @@ tests =
     withResource acquire release $ \getEnv ->
         testGroup
             "TunnelTurnupSshSpec: the turnup's run up and run down, the edge and a host over ssh (Layer 2)"
-            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kit, signed documents), again, a new microdns restarts it, down, up again, down" $ do
+            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kit back), down" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
@@ -278,7 +288,8 @@ setUp env0 pebbleImg pebbleC shimC = do
             <> "; echo \"[nas]:" <> show hostSshPort <> " $(cut -d' ' -f1,2 hostkey.pub)\" >> known_hosts_wrong"
         ]
     -- the hosts' signing key (salmon-fleet keygen's format), made here, 0600; its .pub beside it
-    Signature.writeKeyPair (env0.envDir </> "signing.jwk") =<< Signature.generateKeyPair
+    Signature.writeKeyPair (env0.envDir </> "signing.jwk") =<< Signature.generateKeyPairOf Signature.KeyP256
+    Signature.writeKeyPair (env0.envDir </> "signing-rsa.jwk") =<< Signature.generateKeyPairOf Signature.KeyRsa2048
     -- the kit's service, and the kit in its network namespace (its key and join.json come after the turnup issues them)
     podman ["run", "-d", "--name", env0.envApp, "--network", env0.envNet, "--sysctl", "net.ipv4.conf.all.route_localnet=1", nginxImage]
     -- a page of its own: the edge's nginx answers with its default page for a name it has no site for
@@ -289,9 +300,9 @@ setUp env0 pebbleImg pebbleC shimC = do
         , "--entrypoint", "sleep", env0.envImage, "infinity"
         ]
     let env = env0{envEdgeIp = edgeIp, envHostPub = hostPub}
-    writeFile (env.envDir </> "tunnel.json") (tunnelFile env "/opt/microdns" "known_hosts")
-    writeFile (env.envDir </> "tunnel-2.json") (tunnelFile env "/root/microdns-2" "known_hosts")
-    writeFile (env.envDir </> "tunnel-wrong-edge-key.json") (tunnelFile env "/opt/microdns" "known_hosts_wrong")
+    writeFile (env.envDir </> "tunnel.json") (tunnelFile env "/opt/microdns" "known_hosts" "signing.jwk")
+    writeFile (env.envDir </> "tunnel-2.json") (tunnelFile env "/root/microdns-2" "known_hosts" "signing-rsa.jwk")
+    writeFile (env.envDir </> "tunnel-wrong-edge-key.json") (tunnelFile env "/opt/microdns" "known_hosts_wrong" "signing.jwk")
     forM_ [(edgeIp, "22"), ("nas", show hostSshPort)] $ \(target, port) ->
         waitForSecs 60 ("sshd on " <> target <> " answering the control container") $
             (\(code, _, _) -> code == ExitSuccess)
@@ -306,12 +317,12 @@ address defaults to it) on port 22 with the known-hosts file KNOWN (the
 host's ssh always uses @known_hosts@), microdns uploaded from MICRODNS (a
 path in the control container); one host peer @nas@ with its own key,
 reached over ssh on port 2222; one kit peer @blog@ whose tunnel port 8080
-is the service's 80; the host documents signed with @signing.jwk@. Paths
+is the service's 80; the host documents signed with SIGNING. Paths
 for the keys are relative to the file. No route is probed (the control
 container does not resolve through microdns).
 -}
-tunnelFile :: Env -> String -> String -> String
-tunnelFile env microdns known =
+tunnelFile :: Env -> String -> String -> String -> String
+tunnelFile env microdns known signing =
     unlines
         [ "{"
         , "  \"name\": \"tun\","
@@ -322,7 +333,7 @@ tunnelFile env microdns known =
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
         , "  \"hosts_dir\": \"hosts\","
-        , "  \"hosts_signing_key\": \"signing.jwk\","
+        , "  \"hosts_signing_key\": \"" <> signing <> "\","
         , "  \"peers\": ["
         , "    {\"name\": \"nas\", \"kind\": \"host\", \"address\": \"10.77.0.10\", \"public_key\": \"" <> env.envHostPub <> "\","
         , "     \"routes\": [{\"name\": \"nas\", \"port\": 2342}],"
@@ -386,6 +397,10 @@ turnup env = do
                     ""
             hPutStrLn stderr ("TURNUP OVER SSH the kit's run " <> base <> ": " <> show code)
             pure (code, out <> err)
+        -- the kit's latest handshake with the edge, seconds since the epoch, as the kit sees it
+        kitHandshakeAt = do
+            (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envKit, "wg", "show", iface, "latest-handshakes"] ""
+            pure (case [read ts :: Integer | [_, ts] <- map words (lines out), all (`elem` ['0' .. '9']) ts, ts /= "0"] of (t : _) -> Just t; [] -> Nothing)
 
     -- 0. the edge's pinned host key is not the edge's: ssh refuses, nothing reaches the edge
     r0 <- run "tunnel-wrong-edge-key.json" "up"
@@ -449,6 +464,7 @@ turnup env = do
         Left why -> assertFailure ("hosts/nas.json does not verify for nas: " <> Text.unpack why)
         Right inner -> assertBool "the document is the host's spoke, with the edge's key" ("spoke" `isInfixOf` show inner && edgePub `isInfixOf` show inner)
     assertBool "hosts/nas.json is refused at another label" (either (const True) (const False) (verifyHostDocument signingPub "web" doc1))
+    assertEqual "hosts/nas.json is signed with the P-256 key's algorithm" [Text.pack "ES256"] (signatureAlgs doc1)
     -- the kit, from what the turnup issued: its key (copied under /etc/wireguard, 0600) and join.json
     podman ["cp", kitPaths </> "join.json", env.envKit <> ":/root/join.json"]
     podman ["cp", kitPaths </> "private.key", env.envKit <> ":" <> kitKeyPath]
@@ -488,6 +504,22 @@ turnup env = do
     expectOk "up (the new microdns, again)" r3b
     pid3b <- microdnsPid
     assertEqual "restarted once: the next pass leaves it" pid3 pid3b
+    -- tunnel-2.json signs with the RSA key: the document was re-signed by r3, and r3b left it
+    rsaPub <- either (assertFailure . Text.unpack) pure =<< Signature.readPublicKeyFile (env.envDir </> "signing-rsa.jwk.pub")
+    doc3 <- LByteString.readFile hostDoc
+    assertEqual "after the rotation, hosts/nas.json is signed with the RSA key's algorithm" [Text.pack "PS512"] (signatureAlgs doc3)
+    case verifyHostDocument rsaPub "nas" doc3 of
+        Left why -> assertFailure ("hosts/nas.json does not verify for nas under the RSA key: " <> Text.unpack why)
+        Right inner -> assertBool "the re-signed document is the host's spoke, with the edge's key" ("spoke" `isInfixOf` show inner && edgePub `isInfixOf` show inner)
+    assertBool "the re-signed document no longer verifies under the P-256 key" (either (const True) (const False) (verifyHostDocument signingPub "nas" doc3))
+    assertBool "nor at another label" (either (const True) (const False) (verifyHostDocument rsaPub "web" doc3))
+    docMtime3 <- trim . snd <$> podmanOut2 ["exec", env.envCtl, "stat", "-c", "%i %Y", "/work/hosts/nas.json"]
+    r3c <- run "tunnel-2.json" "up"
+    expectOk "up (the RSA key, again)" r3c
+    doc3c <- LByteString.readFile hostDoc
+    assertEqual "a pass with the same RSA key leaves the document as it was (a fresh PS512 signature would differ)" doc3 doc3c
+    docMtime3c <- trim . snd <$> podmanOut2 ["exec", env.envCtl, "stat", "-c", "%i %Y", "/work/hosts/nas.json"]
+    assertEqual "and does not rewrite it" docMtime3 docMtime3c
 
     -- what stays through run down, to compare
     edgeKey <- trim <$> onEdge ["cat", wgKeyPath]
@@ -530,6 +562,9 @@ turnup env = do
     assertBool ("the service's page is not served after down: " <> take 200 page4) (not (blogPage `isInfixOf` page4))
 
     -- 5. run up after run down: the same file; the edge comes back on its kept key, both spokes handshake again
+    -- the kit's last handshake, on its side, to give the measured recovery its session age
+    kitLast <- kitHandshakeAt
+    tUp5 <- getPOSIXTime
     r5 <- run "tunnel-2.json" "up"
     expectOk "up (after down)" r5
     edgePub5 <- trim <$> onEdge ["wg", "show", iface, "public-key"]
@@ -545,14 +580,24 @@ turnup env = do
     hostPeers5 <- lines <$> onHost ["wg", "show", iface, "peers"]
     assertEqual "the edge is the host's one peer again" [edgePub] hostPeers5
     waitForSecs 40 "the host's handshake with the edge after the re-up" (edgeHandshake env.envHostPub)
-    -- the kit is untouched: its session is with the edge's old interface, and its next data sent unanswered
-    -- makes it handshake again (WireGuard's own timers); a connection attempt from the kit is that data
-    t5 <- getPOSIXTime
-    waitForSecs 90 "the kit's handshake with the edge after the re-up (the kit untouched)" $ do
-        void (readProcessWithExitCode "podman" ["exec", env.envKit, "timeout", "1", "bash", "-c", "exec 3<>/dev/tcp/10.77.0.1/443"] "")
-        edgeHandshake kitPub
-    t5' <- getPOSIXTime
-    hPutStrLn stderr ("TURNUP OVER SSH the kit handshook again " <> show (round (t5' - t5) :: Int) <> "s after the re-up")
+    -- the kit is untouched and idle: its session is with the edge's old interface, so the new one drops its
+    -- keepalives; nothing else is sent from it. WireGuard's own timers bring it back: a keepalive sent on a
+    -- session the kit initiated more than 120 s ago starts a new handshake (REKEY_AFTER_TIME), so the wait
+    -- is about 120 s less the session's age, rounded up to the next keepalive (25 s). Measured, not assumed:
+    -- the bound is generous (REJECT_AFTER_TIME, 180 s, plus a keepalive and the handshake's own retry).
+    tReup <- getPOSIXTime
+    waitForSecs 240 "the idle kit's handshake with the edge after the re-up (the kit untouched, nothing sent from it)" (edgeHandshake kitPub)
+    tBack <- getPOSIXTime
+    let age = maybe "unknown" (\at -> show (round tUp5 - at :: Integer) <> "s") kitLast
+    hPutStrLn stderr
+        ( "TURNUP OVER SSH the idle kit handshook again "
+            <> show (round (tBack - tReup) :: Int)
+            <> "s after the re-up's end ("
+            <> show (round (tBack - tUp5) :: Int)
+            <> "s after its start; the kit's session was "
+            <> age
+            <> " old when the re-up started)"
+        )
     active5 <- trim <$> onEdge ["systemctl", "is-active", "salmon-microdns.service"]
     assertEqual "microdns runs again" "active" active5
     waitForSecs 20 "microdns answering for the host's route again" ((== env.envEdgeIp) <$> answersFor "nas")
@@ -565,7 +610,7 @@ turnup env = do
     assertEqual "blog is served through the kit again" ExitSuccess blog5
     assertBool ("the service's page again: " <> take 200 page5) (blogPage `isInfixOf` page5)
     doc5 <- LByteString.readFile hostDoc
-    assertBool "the host document still verifies for nas" (either (const False) (const True) (verifyHostDocument signingPub "nas" doc5))
+    assertBool "the host document still verifies for nas, under the RSA key" (either (const False) (const True) (verifyHostDocument rsaPub "nas" doc5))
 
     -- 6. down again
     r6 <- run "tunnel-2.json" "down"
@@ -577,24 +622,35 @@ turnup env = do
 
     -- no secret in what any run printed
     clientKey <- readFile (env.envDir </> "id")
-    signing <- LByteString.readFile (env.envDir </> "signing.jwk")
-    signingD <- case Aeson.decode signing of
-        Just (Aeson.Object o) | Just (Aeson.String d) <- KeyMap.lookup "d" o -> pure (Text.unpack d)
-        _ -> assertFailure "the signing key has no private half"
+    let privateHalf file = do
+            signing <- LByteString.readFile (env.envDir </> file)
+            case Aeson.decode signing of
+                Just (Aeson.Object o) | Just (Aeson.String d) <- KeyMap.lookup "d" o -> pure (Text.unpack d)
+                _ -> assertFailure ("the signing key " <> file <> " has no private half")
+    signingD <- privateHalf "signing.jwk"
+    -- an RSA JWK's private exponent; its p, q, dp, dq, qi are as secret, and as absent if d is
+    rsaD <- privateHalf "signing-rsa.jwk"
     let clientKeyBody = concat (filter (not . ("-----" `isInfixOf`)) (lines clientKey))
     forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
-    assertBool "the signing key's private half is there" (length signingD > 20)
-    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r4, r5, r6, k1])) $ \(i, o) -> do
+    assertBool "the signing keys' private halves are there" (length signingD > 20 && length rsaD > 20)
+    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, k1])) $ \(i, o) -> do
         assertBool ("output " <> show i <> " printed the edge's private key") (not (edgeKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the host's private key") (not (hostKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the kit's private key") (not (kitKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the signing key's private half") (not (signingD `isInfixOf` o))
+        assertBool ("output " <> show i <> " printed the RSA signing key's private exponent") (not (take 40 rsaD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the client's private key") (null clientKeyBody || not (take 40 clientKeyBody `isInfixOf` o))
-    forM_ [doc1, join1] $ \bytes ->
-        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, hostKey, edgeKey, signingD]))
+    forM_ [doc1, doc3, join1] $ \bytes ->
+        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, hostKey, edgeKey, signingD, take 40 rsaD]))
 
 -------------------------------------------------------------------------------
 -- helpers
+
+-- | The @alg@ of each signature in a signed envelope (@salmon-signed@).
+signatureAlgs :: LByteString.ByteString -> [Text.Text]
+signatureAlgs bytes = case Aeson.decode bytes of
+    Just (Aeson.Object o) | Just (Aeson.Array sigs) <- KeyMap.lookup "signatures" o -> [a | Aeson.Object s <- foldr (:) [] sigs, Just (Aeson.String a) <- [KeyMap.lookup "alg" s]]
+    _ -> []
 
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
