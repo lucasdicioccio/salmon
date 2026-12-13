@@ -794,9 +794,28 @@ keepalive; a republished document was applied after `304`s for the unchanged rou
 123 s later (the session going stale, then the follow node's next look, 7.10) and handshook there; `run down` left
 no unit and no peer. Details in `resources/module-notes.md` ("`Test.TunnelHostFollowEdgeSpec`").
 
-Still not run: git, DNS-index, bucket or HTTPS registries under the unit; the edge directive (rather than a
+Still not run: git, DNS-index, bucket or HTTPS registries under the unit (git and a DNS index over HTTPS ran since,
+7.13); the edge directive (rather than a
 hand-made edge) at the other end of this unit; the kit image pulled from a throwaway local registry; the sidecar in
 system scope or under rootful podman; a real machine.
+
+### 7.13 The host's unit from a git registry and a DNS index over HTTPS (feature `654b897c`, 2026-12-13)
+
+Part 8 of the Layer 2 follow-ups: `Test.TunnelHostFollowRegistriesSpec` runs the `host_follow` unit with the other
+two kinds of `--follow` address, the edge answering: `git+git://registry.l2.test/hosts.git#main:hosts` (`git daemon`)
+and `dns:hosts.l2.test` (dnsmasq's `TXT` announcing `https://registry.l2.test/hosts/nas.json`, nginx with a CA made
+for the run and trusted by the host). Both applied at once and the host handshook with the edge; a commit, and a
+record moved to a new digest, were applied; under the DNS index the store was not asked while the record stood, and
+a record announcing a digest the store did not serve was refused with the document in force kept.
+
+**Found and fixed:** under a git registry the loop's checkout is `STATE/cache/checkout`, and `run down` failed on the
+cache directory's own `down`, which removes it only when empty. The teardown now removes that checkout; its notes
+name it for a git registry only, so a directory, HTTP, DNS-index or bucket `host_follow` renders as before (pinned).
+
+Still not run: bucket registries under the unit; git over HTTPS or ssh; the edge directive (rather than a hand-made
+edge) at the other end of the unit; the kit image pulled from a throwaway local registry; the sidecar in system scope
+or under rootful podman; a real machine. Details in `resources/module-notes.md`
+("`Test.TunnelHostFollowRegistriesSpec`").
 
 ## 8. Conventions, point by point
 

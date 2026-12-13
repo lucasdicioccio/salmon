@@ -1410,7 +1410,7 @@ down from the cache, the registry being empty), the interface, the key and the t
 directory gone; a second `run down` succeeded. No output, and no line of the container's journal, held the host's
 private key or the signing key's `d`. The case ran in 21 s. The whole experimental suite: 282 passing in 181 s (the ACME and `Test.TunnelLayer2Spec` Layer 2 cases skipped: no microdns on PATH; `Test.TunnelSshDeliverySpec` skipped: its image was not built; `Test.TunnelHostSpokeSpec` ran for real), built through a local `cabal.perso.project`; `cabal build all` built.
 **Not run:** a registry other than a directory under the unit (the argv takes any `--follow` address, only the
-directory ran; **an HTTP registry ran since**, feature `b90eb6aa`, "`Test.TunnelHostFollowEdgeSpec`"); `edge.endpoint_name` together with the unit (the follow node, `Test.TunnelHostSpokeSpec`, ran under
+directory ran; **an HTTP registry ran since**, feature `b90eb6aa`, "`Test.TunnelHostFollowEdgeSpec`"; **git and a DNS index over HTTPS since**, feature `654b897c`, "`Test.TunnelHostFollowRegistriesSpec`", which found the teardown leaving a git checkout in the cache directory, fixed there); `edge.endpoint_name` together with the unit (the follow node, `Test.TunnelHostSpokeSpec`, ran under
 `run up`; **run since under the unit, with a move**, same section); an edge at the other end (no handshake here: that is step 14b's; **run since**, a hand-made edge, same section); a real machine's reboot; a document
 changing under the running unit (step 14b's pull, by hand); the follow key rotated (the restart guard watches it, not
 run); system scope outside a container; the turnup delivering this directive over ssh (`host-push` delivers the spoke
@@ -1450,10 +1450,58 @@ host does.
   microdns-serve Layer 2 cases skipped: no microdns on PATH; the ssh image cases skipped: that image was not built),
   through a local `cabal.perso.project`; `cabal build all` built.
 - **Not run:** another non-directory registry under the unit (git, DNS index, bucket; HTTPS: the URL was plain HTTP
-  on the test network); the edge made by the edge directive (by hand here, so no microdns, nginx routes or ACME at
+  on the test network; **git and a DNS index over HTTPS ran since**, feature `654b897c`,
+  "`Test.TunnelHostFollowRegistriesSpec`"); the edge made by the edge directive (by hand here, so no microdns, nginx routes or ACME at
   the edge; the turnup's whole ssh pass with an edge ran in "`Test.TunnelTurnupSshSpec`", with the host under
   `host-push`, not this unit); the kit image pulled from a throwaway local registry; the sidecar in system scope or
   rootful podman (needs a privileged environment); a real machine; a real provider's DNS.
+
+## `Test.TunnelHostFollowRegistriesSpec`: the `host_follow` unit from a git registry and a DNS index over HTTPS (part 8 of the Layer 2 follow-ups, feature `654b897c`)
+
+The other two kinds of `--follow` address a host's unit can be given, with the edge answering:
+`git+git://registry.l2.test/hosts.git#main:hosts` and `dns:hosts.l2.test` (whose record announces an `https://` URL).
+- **Found by the Layer 2 run and fixed (`SreBox.TunnelHost`):** under a git registry the loop checks out into
+  `STATE/cache/checkout` (`Registry.defaultWorkdir` of its `--follow-cache`; the unit passes no `--follow-workdir`),
+  and `run down` failed: the cache directory's own `down` (`FS.dir`, `removeDirectory`) refused a non-empty
+  directory (`removeDirectory: unsatisfied constraints (Directory not empty)`), blocking the state directory. Shown
+  by the same test with the fix taken out. `spokeTeardown`'s `down` now removes that checkout recursively after the
+  cache entry (`hostGitCheckout`: `Just` for a `git+` address only), whether or not there was a cache entry. Its notes
+  (`spokeTeardownNotes`) gain one line naming the checkout **for a git registry only**; for directory, HTTP, DNS and
+  bucket registries the notes are pinned to what they were (Layer 0), so those declarations render unchanged. A
+  `host_follow` with a git registry declared before renders one more note.
+- **Image:** `test/tunnel-l2/Containerfile.registries`, `localhost/salmon-tunnel-l2-registries:1` (the edge image plus
+  `git` and `dnsmasq-base`, no service), local tag only; the test skips loudly without it.
+- **Layer 0** (3 cases): `config host-follow` keeps both addresses verbatim and the unit's `ExecStart=` carries them;
+  `hostGitCheckout` is where the loop really checks out (compared with `Registry.defaultWorkdir`) and `Nothing` for a
+  directory, HTTP(S), DNS, `s3://` and `gs://` address; the teardown's notes as above.
+- **Layer 2**: a podman network of the test's own **without aardvark-dns**; no host port. All containers of the new
+  image. The edge: `sleep`, `wg-tun` by hand (one key, as in "`Test.TunnelHostSpokeSpec`"). The registry: `git daemon
+  --export-all` over a bare repository (commits made in the container, `hosts/nas.json` on `main`, pushed locally)
+  and nginx on 443 with a certificate from a CA made for the run in a throwaway container. dnsmasq at a fixed address
+  (`.250` of the network) answering `edge.l2.test` (the file's `endpoint_name`), `registry.l2.test` and the `TXT` at
+  `nas.hosts.l2.test`, restarted on a new configuration to change the record. The host: booted with systemd, `--dns`
+  the dnsmasq address (its only resolver), the run's CA added with `update-ca-certificates`, `salmon-tunnel`
+  bind-mounted. Documents are the turnup's own `nas` document, signed for `nas` by a key made in the test process.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0)**: **git**, 27 s: `run up`, the loop cloned
+  over `git://` and applied at once; `wg` resolved `edge.l2.test` through dnsmasq; the edge given the host's public
+  key, a handshake seen from the host; the checkout's `HEAD` was the served commit; 12 s of rounds on the same commit
+  applied nothing more; a commit changing the keepalive to 20 was applied and the checkout followed the branch; `run
+  down` left no unit, no peer and no state directory (checkout included); a second `run down` succeeded. **DNS index
+  over HTTPS**, 34 s: the loop looked the record up and fetched the URL over HTTPS (the run's CA from the system
+  store, `http-client-tls`), applied at once, handshake; for 15 s more the store was not asked again (nginx: one
+  `200`) while dnsmasq logged the loop's `TXT` lookups; a record announcing the digest of a document the store does
+  not serve: the loop refused it (`does not hash to what the index record nas.hosts.l2.test announces`, digests cut
+  to 12 characters) and the keepalive stayed 25; the record fixed: the served document applied (keepalive 20); every
+  fetch was an unconditional `200` (`200 200 200`); `run down` as for git. No output, journal, nginx log or dnsmasq
+  log held the host's private key or the signing key's `d`. Containers and the network removed by name.
+  Without the fix, the git case's `run down` failed on the cache directory as above. The whole experimental suite:
+  311 passing in 416 s (the microdns Layer 2 cases skipped: no microdns on PATH; the ssh image cases skipped: that
+  image was not built), through a local `cabal.perso.project`; `cabal build all` built.
+- **Not run:** bucket registries (`s3://`, `gs://`) under the unit; HTTPS on the plain HTTP registry (only the DNS
+  index's store was HTTPS; same `fetchUrl`); git over `https://` or `ssh://` (a private repository, credentials);
+  a git branch force-pushed under the loop; a real provider's DNS (dnsmasq stands for it, no TTL or cache between);
+  the edge made by the edge directive at the other end; the kit image pulled from a throwaway local registry; the
+  sidecar in system scope or rootful podman; a real machine.
 
 ## `SreBox.TunnelKitJoin`: the salmon-binary kit, kernel WireGuard (spec 7.11, feature `99a4efb0`)
 

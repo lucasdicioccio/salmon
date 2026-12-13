@@ -1,0 +1,18 @@
+# The registries image of Test.TunnelHostFollowRegistriesSpec: the tunnel's
+# Layer 2 image (Containerfile, built first as localhost/salmon-tunnel-l2-edge:1)
+# with git (the host's git registry clones with it, the registry container
+# serves the repository with `git daemon`) and dnsmasq's binary (the DNS
+# index's TXT records and the test network's names). dnsmasq-base and not
+# dnsmasq: no service is installed, so a host booted from this image runs
+# no resolver of its own.
+#
+#   podman build --pull=never -t localhost/salmon-tunnel-l2-registries:1 \
+#       -f salmon-ops-recipes-experimental/test/tunnel-l2/Containerfile.registries \
+#       salmon-ops-recipes-experimental/test/tunnel-l2
+#
+# Local tag only; nothing is pushed.
+FROM localhost/salmon-tunnel-l2-edge:1
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git dnsmasq-base \
+ && rm -rf /var/lib/apt/lists/*
