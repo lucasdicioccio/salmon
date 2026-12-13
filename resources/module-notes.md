@@ -1439,7 +1439,8 @@ copy of the binary as `run serve --follow R --label P [--follow-key P=K] [--foll
 - **Found by the Layer 2 run and fixed:** the unit's `systemctl` comes with a `systemd` package node whose `down` is
   `apt-get remove -q systemd`: the first `run down` failed on it (apt asked for confirmation; it would otherwise have
   removed systemd from the host). The whole graph is `Edge.packagesKept`, as the edge's is. Any other recipe
-  declaring a unit through `Debian.systemctl` without that has the same `down`; not audited.
+  declaring a unit through `Debian.systemctl` without that has the same `down` (audited under "What `run down`
+  does to packages"; the wrapper is `Debian.Package.packagesKept` since feature `cb9ccf13`).
 **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelHostFollowSpec` (6
 cases: the seed with and without a key, the directive's round trip and unknown keys, the unset fields absent from the
 JSON; the argv and the rendered unit's `ExecStart=`, `Restart=`, `WantedBy=`, `User=`; every refusal, and the refused
@@ -1798,7 +1799,8 @@ keeps"):
 
 - **The edge's `run down` ran `apt-get remove` on every package it declares** (`systemd`, `iproute2`, `openssl`,
   `nftables`, `wireguard`, `nginx`): `Debian.deb`'s `down`. It failed only because apt asks for confirmation (and
-  refuses `systemd` as protected), and the failures blocked the rest of the teardown. `packagesKept` now makes every
+  refuses `systemd` as protected), and the failures blocked the rest of the teardown. `packagesKept` (since feature
+  `cb9ccf13` an alias of `Debian.Package.packagesKept`, see "What `run down` does to packages") now makes every
   package node's `down` a no-op over the whole edge graph, the serve layer included (which declares `systemd` itself);
   the root's notes carry `edgePackagesNote`. Only `down` changes on the package nodes, so their representatives do
   not; the root's does (a note).
@@ -5618,6 +5620,35 @@ a repository depends on both nodes in no order. And
 `batchPackages` collapses the wanted index nodes into one (`AptIndexFor` on `dynamics`), which the install
 batch inherits as a dependency; on the way down they are left as declared, their `down` being nothing. A
 harness that shims `apt-get`/`dpkg-query` into a sandbox must shim `apt-cache` too.
+
+**What `run down` does to packages (feature `cb9ccf13`, escalation `202e9103` option B, 2026-12-13).** `deb` and
+`debs` have a `down`: `apt-get remove -q PKG...` for what they install, so a `run down` (or `serve` retiring a
+declaration) removes every package the graph declared, `Debian.OS` installers included: `Debian.systemctl` is a
+`systemd` package node, `Debian.wg`/`ip`/`nft`/`sysctl` are `wireguard`/`iproute2`/`nftables`/`procps`,
+`Debian.rsync`/`ssh` on the *commanding* machine for anything going through `Self`. The owner kept this: the
+builtins do not change. What has stopped it so far is apt (as root, `remove` without `-y` asks, and the detached
+stdin aborts the prompt; `systemd` is protected; as an ordinary user it fails on the lock), and the failed `down`
+then blocks the teardown below it. **The rule:** a recipe whose packages are the machine's rather than its own wraps
+its graph in `Debian.Package.packagesKept`, which makes every `deb` node's `down` a no-op (an `fmap`, so the whole
+graph). Only `down` changes: refs, help, notes and `dynamics` do not, so an existing declaration can adopt it without
+a changed representative (pinned in `Test.DebianPackageSpec` "packagesKept": same refs, `sameRepresentative` on
+every node, the package node's `down` runs nothing, another node's still runs). It moved there from
+`SreBox.TunnelEdge` (which keeps `Edge.packagesKept` as an alias, so the tunnel recipes are unchanged). Two limits:
+it sees `deb` nodes only (`isPackageNode`: a `Package` on `dynamics`); a `debs` set carries none and keeps its
+`down`. And it does nothing in a binary registering `batchPackages` (`salmon-migrator`): on the way down the rewrite
+replaces the wrapped nodes with one `apt-get remove` batch built from the same `Package`s.
+**Audit (2026-12-13, nothing changed):** no recipe in `salmon-ops-recipes` applies `packagesKept`, so each removes
+on `run down` what it declares. Shared system packages among them: `MicroDNS` and `Postgrest` (`systemd` through
+`Debian.systemctl`, plus `openssl`/`rsync`/`git-core`), `Initialize` (`passwd`, `coreutils`), `DNSRegistration`
+(`curl`, `openssl`, `rsync`), `PostgresMigrations` (`rsync`, `openssl`), `PostgresInit` (`postgresql`,
+`postgresql-client`, `postgresql-common`, `rsync`), `CabalBuilding` (`git-core`, `upx-ucl`, `libpq-dev`, `rsync`);
+in `salmon-ops`, `Self` (`rsync`, `ssh-client` on the commanding machine). `WireGuardMesh.hostOp`, `WireGuardVpn`,
+`TunnelSidecar` and `PgVectorDemo` take their binaries as arguments, so the caller decides: the only caller passing
+`Debian.wg`/`ip`/`nft` is `SreBox.TunnelEdge`, which wraps (as do `TunnelHost`, `TunnelKitJoin` and
+`TunnelTurnup.spokeOp`). In `salmon-apps`, `GcpToy` (`systemd`, `podman`, `ssh-client`), `PgVectorDemo`
+(`systemd`), `PgBackup` (`bash`, `rsync`) and `Migrator` (`openssl`, under `batchPackages`) do not wrap. Which of
+those should keep their packages is the owner's call; none was changed, since adopting the wrapper changes what
+their `run down` does.
 
 `Debian.AptRepository`: the suite is `FixedSuite`, `CodenameSuffixed suffix` or `CodenameInfixed prefix suffix`
 (Google's `google-cloud-ops-agent-<codename>-2`), the codename read from `/etc/os-release` when the sources node

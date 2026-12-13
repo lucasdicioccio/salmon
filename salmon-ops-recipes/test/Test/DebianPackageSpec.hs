@@ -11,15 +11,23 @@ below are real @dpkg-query -W@ output.
 -}
 module Test.DebianPackageSpec (tests) where
 
+import Control.Exception (SomeException, try)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
 import GHC.IO.Exception (ExitCode (..))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
-import Salmon.Builtin.Nodes.Debian.Package (interpretAptPolicy, interpretDpkgCatalog)
+import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, op)
+import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb, interpretAptPolicy, interpretDpkgCatalog, isPackageNode, packagesKept)
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (mkRef)
 
 tests :: TestTree
-tests = testGroup "Salmon.Builtin.Nodes.Debian.Package" [catalogTests, policyTests]
+tests = testGroup "Salmon.Builtin.Nodes.Debian.Package" [catalogTests, policyTests, keptTests]
 
 {- | 'interpretAptPolicy': whether the apt index has a candidate for every
 package, which is what decides if @apt-get update@ runs before an install.
@@ -130,3 +138,47 @@ catalogTests =
         \installed|original-awk|awk (= 2020-05-22)\n\
         \not-installed|podman|\n\
         \installed|libc6:i386|libc6-i386\n"
+
+{- | 'packagesKept': what a recipe whose packages are the machine's wraps its
+graph in so @run down@ keeps them (escalation @202e9103@, option B). Moved
+from @SreBox.TunnelEdge@; wrapping must not change any representative, or an
+existing declaration that adopts it would restart what depends on it.
+-}
+keptTests :: TestTree
+keptTests =
+    testGroup
+        "packagesKept"
+        [ testCase "a package node's down removes nothing (a package that does not exist, so a regression fails here, not on the machine)" $ do
+            down <- newIORef (0 :: Int)
+            let dag = fold (packagesKept (consumer down))
+            assertBool "the deb node is there" (any (isPackageNode . (.extension)) (Map.elems (Dag.dagNodes dag)))
+            mapM_
+                ( \a ->
+                    if isPackageNode a.extension
+                        then do
+                            r <- try a.extension.down
+                            either (\e -> assertFailure ("a package node's down ran something: " <> show (e :: SomeException))) pure r
+                        else a.extension.down
+                )
+                (Map.elems (Dag.dagNodes dag))
+            ran <- readIORef down
+            assertEqual "every other node's down still runs" 1 ran
+        , testCase "same refs, and every representative the same as unwrapped (ref, help, notes, dynamics)" $ do
+            down <- newIORef (0 :: Int)
+            let plain = Dag.dagNodes (fold (consumer down))
+                kept = Dag.dagNodes (fold (packagesKept (consumer down)))
+            assertEqual "refs" (Map.keys plain) (Map.keys kept)
+            assertEqual "three nodes: the consumer, the deb, the apt index" 3 (Map.size kept)
+            assertBool "representatives" (and (Map.elems (Map.intersectionWith Dag.sameRepresentative plain kept)))
+        ]
+  where
+    fold :: Op -> Dag.Dag Extension
+    fold o = Dag.foldDag Dag.sameRepresentative (evalDeps o)
+
+    consumer counter =
+        op "consumer" (deps [deb (Package "salmon-test-no-such-package")]) $ \x ->
+            x
+                { help = "uses the package"
+                , ref = mkRef "debian-package-spec" ("consumer" :: Text)
+                , down = modifyIORef' counter (+ 1)
+                }
