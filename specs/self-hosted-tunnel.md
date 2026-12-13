@@ -470,8 +470,10 @@ again (the kit untouched). Since feature `2b8c7dfa` (part 9) the pass signs with
 an RSA 2048 key (ES256 then PS512; each re-signed once and then left as it is), and the kit after the re-up is
 idle: it came back on its own keepalive and WireGuard's rekey timer, about 2 minutes later (6.1). Since feature
 `6a8949e6` (part 10) a second kit with `keepalive_seconds: 0` and a re-up with the idle kit's session already past
-120 s are in the pass too (6.1). Not run: the GCP edge, the Rust kit in that pass, a host under `run serve` in that
-pass, any real machine.
+120 s are in the pass too (6.1). Since feature `c855f17f` (part 11) the Rust kit is in the pass too, beside the
+salmon-binary kits, from what the turnup issued (served through the edge, back after each re-up, 6.1), and a long
+edge outage it must come back from without a restart, which found and fixed a defect in the kit (6.1). Not run: the
+GCP edge, a host under `run serve` in that pass, the edge re-applied without a `run down`, any real machine.
 
 Under systemd, with its own `run down` (feature `777d5dc5`, part 6 of the Layer 2 follow-ups, 2026-12-13): on the
 host, `salmon-tunnel config host-follow --peer PEER --registry REGISTRY [--follow-key KEY.pub] | salmon-tunnel run
@@ -520,6 +522,14 @@ a keepalive toward a roaming endpoint is useless).
   came back 17 s after the re-up (its first keepalive past 120 s starts the handshake), against about two minutes
   with a fresh session. So the window is the session's distance to 120 s plus up to one keepalive. No decision
   changes; nothing renders differently.
+- **The Rust kit (measured, part 11, feature `c855f17f`).** boringtun does not rekey on a keepalive at 120 s; it
+  drops a session 180 s after it was made and the next keepalive starts a handshake. An idle Rust kit came back
+  185 s after an edge re-up's start (its last handshake 16 s before it): its window is the session's distance to
+  180 s plus up to one keepalive. Not changed (the owner accepted the idle-kit outage after an edge down/up).
+  **A defect, fixed:** after an outage longer than its session plus boringtun's 90 s of handshake retries, the kit
+  sent nothing more and never came back until restarted (boringtun waits to be asked for a handshake). The kit now
+  asks once per keepalive interval while boringtun has given up, as kernel WireGuard's keepalive does; with
+  keepalive `0` nothing changes. Nothing renders differently.
 
 ## 7. The join kit
 

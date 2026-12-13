@@ -602,6 +602,15 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   30 s timings (only the shortened ones); kernel WireGuard on the edge side of a move (the edge's
   roaming is WireGuard's own; the stand-in edge learns the kit's address from the handshake the
   same way); a real edge that changed address.
+- **Coming back after a long edge outage** (feature `c855f17f`, found by `Test.TunnelTurnupSshSpec`'s step 9). When
+  boringtun's handshake retries give up (no answer for `REKEY_ATTEMPT_TIME`, 90 s) or no new keys come for 540 s,
+  it marks the handshake expired and sends nothing more, keepalives included, until asked for a handshake; the kit
+  used to ask only at start and on a move to a new address, so an edge down for longer than about 180 + 90 s after
+  the kit's last handshake left the kit dead until restarted. `Kit::tick` now starts a handshake again while
+  boringtun reports `ConnectionExpired`, at most once per keepalive interval (`kit::restart_due`; never with keepalive
+  `0`), logs it and counts it (`Stats::restarted`). Also measured there: an idle kit comes back after an edge re-up
+  at a session age of up to 180 s plus a keepalive (boringtun drops a session at `REJECT_AFTER_TIME` and does not
+  rekey on a keepalive at 120 s, as the kernel does). What ran: "`SreBox.TunnelTurnup` and `salmon-tunnel`", part 11.
 
 - **The images' cases rerun after the cleanup-order fix** (feature `e97a75b0`, 2026-12-12). The two image cases of
   `tests/podman.rs` had run before the newest-first `Drop` and not since. Both images rebuilt from master
@@ -1488,8 +1497,69 @@ changed:
 with setup; the two idle waits are most of it); microdns `97d6c41` built under the worktree, the ssh image built
 for the run (`localhost/salmon-tunnel-l2-ssh:1`, from the existing edge image) and removed afterwards. The whole
 experimental suite: 331 passing in 1633 s, the only Layer 2 case skipped `Test.TunnelLayer2Spec` (no `salmon-tunnel-kit` binary: the Rust kit was not built), and in it the ssh pass measured the same again (step 5: the keepalive kit back 123 s after the re-up's start with a 17 s old session, the quiet kit absent then and back 2 s after one TCP attempt; step 7: back 18 s after the up's end with a 125 s old session), through a local `cabal.perso.project`; `cabal build all` built.
-**Still not run:** the Rust kit in this pass; a host following its signed document under `run serve` in this pass;
+**Still not run:** the Rust kit in this pass (**run since**, part 11, below); a host following its signed document under `run serve` in this pass;
 the edge re-applied without a `run down` (whether the sessions survive); the GCP edge live; any real machine.
+
+**Part 11 of the turnup follow-ups (feature `c855f17f`, 2026-12-13): the Rust kit in the ssh pass, and a defect it
+found.** No Haskell source changed, no option added, no default changed: no directive, `join.json`, unit or host
+document renders differently (the file gains a peer, which is the test's own). One fix in `rs/salmon-tunnel-kit`
+(below, and in "`rs/salmon-tunnel-kit`"). `Test.TunnelTurnupSshSpec` changed:
+- **A third kit peer, `rusty`** (`10.77.0.22`, route `rusty` on tunnel port 8082 to local 80, the default
+  keepalive 25): the **Rust kit**, host-built (`cargo build --release -p salmon-tunnel-kit`), in the ssh image as
+  the sidecar of a second `nginx:alpine` serving a page of its own (`--network container:`, `--cap-drop all`,
+  `--read-only`, the turnup's `join.json` and `private.key` bound read-only: "`Test.TunnelLayer2Spec`"'s shape). Its
+  binary is `SALMON_TEST_TUNNEL_KIT`, else `salmon-tunnel-kit` on the PATH, and is **optional**: without it the
+  Rust kit's steps are skipped, said loudly, and the rest of the pass runs as before (the edge then has a fourth
+  peer that never handshakes). Its key pair is issued at step 0 with the others; the edge has four peers from step 1;
+  microdns answers `rusty`; its `join.json` names the edge's address and keepalive 25; its start line names the
+  issued public key; it handshook and the edge's nginx served its service's page for `https://rusty.DOMAIN/`; not
+  served after step 4's down.
+- **The idle Rust kit after an edge re-up (step 5), measured:** back **185 s after the re-up's start**, its last
+  handshake 16 s before it, i.e. at a session age of about 201 s, against 120 s for the kernel kit in the same pass.
+  boringtun (0.7) does not rekey at 120 s on a keepalive (its `REKEY_AFTER_TIME` rekey needs *data* sent, and a
+  keepalive is not data); it drops the session `REJECT_AFTER_TIME` (180 s) after it was made, and the next
+  keepalive, finding no session, starts a handshake. So an idle Rust kit is unreachable after an edge re-up for up
+  to about **180 s plus one keepalive** after its last handshake (the kernel kit: 120 s plus one). Not changed:
+  the owner accepted the ~2 min idle-kit outage after an edge down/up, and this is the same window, a minute longer.
+  Step 7 (the edge down again, then up when the kernel kit's session was 125 s old): the Rust kit, its last
+  handshake 60 s before the up, came back 52 s after the up's end (its session reaching 180 s).
+- **Step 9 (new, the Rust kit only): a long outage.** After step 8's down the test waits until the Rust kit's last
+  handshake is 290 s old (its session gone at 180 s, then boringtun's 90 s of handshake retries,
+  `REKEY_ATTEMPT_TIME`), then `run up`. **Found by this run:** the kernel kit came back within a keepalive, the
+  Rust kit **never** did (`did not happen within 90s`; the container still running, not restarted). Once its retries
+  have given up, boringtun marks the handshake expired, and `update_timers` then returns `ConnectionExpired` on every
+  tick and sends nothing, keepalives included, until something asks it for a handshake; the kit asked only at start
+  and when a name re-resolved to a new address (a literal endpoint, or a name whose address did not change, never).
+  So any edge outage longer than about 270 s after a kit's last handshake left the Rust kit dead until restarted.
+  **Fixed** (`kit.rs`, `tick`): while boringtun reports `ConnectionExpired` and `join.json` has a keepalive, the kit
+  starts a handshake again at most once per keepalive interval (`kit::restart_due`), logs it (`edge E: no session
+  and no answer to the last handshakes; handshaking again`, no key) and counts it (`Stats::restarted`). That is
+  kernel WireGuard's behaviour: its persistent keepalive, finding no session, starts a handshake. A kit with
+  keepalive `0` is unchanged (it sends nothing unprompted, and the Rust kit has no outbound data of its own, so such a
+  kit still never comes back after an outage longer than that: not run, documented). After the fix, step 9 passed:
+  the kit, not restarted, logged the restart and handshook again, and `rusty` was served; step 9 ends with a
+  `run down`.
+- The Rust kit's key is checked like the others: in no output (the turnup runs, the kit's logs) and in no published
+  file (its `join.json` included).
+- **Rust tests:** `tests/restart.rs`: `restart_due` (once per keepalive interval, never with `None` or `0`), and an
+  `#[ignore]`d in-process case (about 100 s, boringtun's 90 s being constants: `cargo test -p salmon-tunnel-kit
+  --test restart -- --ignored`): a kit toward an address with no edge for 95 s, then a stand-in edge bound there
+  must see a handshake within 20 s. It **failed without the fix** (timed out waiting for the handshake) and passes
+  with it.
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0, Rust 1.99.1):** the case alone with the
+unfixed kit: everything up to step 9 passed (the numbers above), step 9 failed as described, in 735 s. With the
+fixed kit, the whole experimental suite: **331 passing in 2583 s, no Layer 2 case skipped** (`Test.TunnelLayer2Spec`
+ran too, the fixed host-built kit in its stand-in image), through a local `cabal.perso.project`; the ssh pass in it
+633 s: step 5, the kernel kit back 122 s and the Rust kit 187 s after the re-up's start (their last handshakes 18 s
+and 14 s before it), the quiet kit back 2 s after one TCP attempt; step 7, the kernel kit 1 s and the Rust kit 56 s
+after the up's end; **step 9, the Rust kit's last handshake 290 s before the up: the kernel kit and the Rust kit
+both handshook 3 s after the up's end**, the Rust kit not restarted and its log naming the restart. `(cd rs && cargo test)`: 62 passing, 2 ignored (the new long case, run by hand with and
+without the fix as above, and an existing image case). microdns `97d6c41` built under the worktree; the ssh image
+built for the run (`localhost/salmon-tunnel-l2-ssh:1`) and removed afterwards; `cabal build all` built.
+**Still not run:** a host following its signed document under `run serve` in this pass; the edge re-applied without
+a `run down` (whether the sessions survive); the Rust kit with keepalive `0` after an outage; the Rust kit's
+published image (`localhost/salmon-tunnel-kit`, musl) in this pass (the host build only); the GCP edge live; any
+real machine.
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 

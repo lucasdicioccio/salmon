@@ -17,10 +17,18 @@
 //! When the name no longer gives the address in use, the kit sends to the new
 //! one (rebinding its UDP socket if the family changed) and starts a
 //! handshake there at once. A failed or empty lookup keeps the address in use.
+//!
+//! When boringtun gives up (no answer to its handshakes for 90 s, or no new
+//! keys for 540 s), it stops sending anything, keepalives included, until it
+//! is asked for a new handshake: kernel WireGuard starts one at the next
+//! keepalive instead. With a keepalive, the kit asks for one at most once per
+//! keepalive interval while boringtun has given up (`restart_due`), so a kit
+//! comes back after an edge outage of any length without a restart.
 
 use crate::join::{Forward, Join};
 use crate::key::PrivateKey;
 use crate::stack::{random_u64, PacketQueue};
+use boringtun::noise::errors::WireGuardError;
 use boringtun::noise::{Tunn, TunnResult};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::tcp;
@@ -61,6 +69,8 @@ pub struct Stats {
     pub lookups: AtomicU64,
     /// The address the kit sends to now.
     pub edge: Mutex<Option<SocketAddr>>,
+    /// Handshakes the kit started again after boringtun had given up.
+    pub restarted: AtomicU64,
 }
 
 /// How a `host:port` endpoint is turned into addresses. The default is the
@@ -96,6 +106,19 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options { resolver: system_resolver(), reresolve: Reresolve::default() }
+    }
+}
+
+/// Whether to start a handshake again while boringtun has given up on the
+/// edge (`ConnectionExpired`), the last such start SINCE ago: with a
+/// keepalive, once per keepalive interval (what kernel WireGuard does: its
+/// keepalive, finding no session, starts a handshake); with none (`None` or
+/// `0`), never, as nothing is sent from such a kit unless it has data, and
+/// this kit opens nothing towards the edge.
+pub fn restart_due(keepalive: Option<u16>, since: Duration) -> bool {
+    match keepalive {
+        Some(k) if k > 0 => since >= Duration::from_secs(u64::from(k)),
+        _ => false,
     }
 }
 
@@ -147,6 +170,8 @@ pub struct Kit {
     since: Instant,
     last_lookup: Instant,
     lookup: Option<mpsc::Receiver<io::Result<Vec<SocketAddr>>>>,
+    /// The last handshake started after boringtun had given up (or the start).
+    last_restart: Instant,
 }
 
 fn unspecified(edge: SocketAddr) -> SocketAddr {
@@ -219,6 +244,7 @@ impl Kit {
             since: Instant::now(),
             last_lookup: Instant::now(),
             lookup: None,
+            last_restart: Instant::now(),
         };
         kit.refill_listeners();
         let Kit { tunn, out, udp, edge, stats, .. } = &mut kit;
@@ -389,9 +415,19 @@ impl Kit {
     }
 
     fn tick(&mut self) {
-        let Kit { tunn, udp, edge, out, stats, .. } = self;
-        if let TunnResult::WriteToNetwork(p) = tunn.update_timers(out) {
-            send(udp, *edge, p, stats);
+        let Kit { tunn, udp, edge, out, stats, join, last_restart, .. } = self;
+        match tunn.update_timers(out) {
+            TunnResult::WriteToNetwork(p) => send(udp, *edge, p, stats),
+            // boringtun has given up and stays silent until asked (see the module's header)
+            TunnResult::Err(WireGuardError::ConnectionExpired) if restart_due(join.keepalive_seconds, last_restart.elapsed()) => {
+                *last_restart = Instant::now();
+                stats.restarted.fetch_add(1, Ordering::Relaxed);
+                eprintln!("salmon-tunnel-kit: edge {}: no session and no answer to the last handshakes; handshaking again", join.endpoint);
+                if let TunnResult::WriteToNetwork(p) = tunn.format_handshake_initiation(out, true) {
+                    send(udp, *edge, p, stats);
+                }
+            }
+            _ => {}
         }
     }
 

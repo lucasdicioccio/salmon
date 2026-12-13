@@ -7,7 +7,9 @@ documents, a refused edge host key and a @run up@ after the @run down@ since
 part 7, feature c6d2b8b8; an ECDSA then an RSA signing key and an idle
 kit's recovery after the edge's re-up since part 9, feature 2b8c7dfa; a
 second kit with @keepalive_seconds: 0@ and a re-up when the idle kit's
-session is already older than 120 s since part 10, feature 6a8949e6),
+session is already older than 120 s since part 10, feature 6a8949e6; the
+Rust kit beside them, and a long outage it must come back from, since part
+11, feature c855f17f),
 every machine a
 rootless podman container on a network of the test's own. Nothing binds a
 host port, nothing touches the host's WireGuard, nginx, routes or nftables
@@ -36,6 +38,12 @@ Containers of the ssh image ('sshImage', @test\/tunnel-l2\/Containerfile.ssh@),
 * __the quiet kit__ @quiet@: the same kit in a container of its own (no
   service behind it), from a peer with @keepalive_seconds: 0@, so nothing
   leaves it unless the test sends it (one TCP attempt into the tunnel).
+* __the Rust kit__ @rusty@ ("rs\/salmon-tunnel-kit", user-space WireGuard,
+  default keepalive): the host-built binary in the ssh image, as the
+  sidecar of a second @nginx:alpine@ service (@--network container:@,
+  @--cap-drop all@, @--read-only@), the turnup's @join.json@ and key bound
+  read-only, as "Test.TunnelLayer2Spec" runs it. Only with its binary;
+  without it, the Rust kit's steps are skipped, said loudly, and the rest runs.
 * __the control machine__: the real @salmon-tunnel@ and microdns
   bind-mounted, the test's directory at @\/work@ (the turnup file, the
   client key, the known-hosts files, the hosts' signing keys, which the test
@@ -64,7 +72,10 @@ from step 3 on, a rotation):
    The kit's @run up@ with what the turnup issued: a handshake with the edge,
    and the edge's nginx serves @https:\/\/blog.DOMAIN\/@ from the service
    behind the kit. The quiet kit's @join.json@ says 0, the kit sets no
-   keepalive, and it handshakes once a TCP attempt is sent from it.
+   keepalive, and it handshakes once a TCP attempt is sent from it. The
+   Rust kit starts on its issued files (its start line names the issued
+   public key), handshakes, and @https:\/\/rusty.DOMAIN\/@ is served
+   from its service.
 2. __again__: succeeds; microdns is not restarted; the document's bytes,
    inode and mtime are unchanged although a fresh ECDSA signature differs.
 3. __a new microdns upload__ (the same binary with one byte appended, from
@@ -86,14 +97,24 @@ from step 3 on, a rotation):
    answers, a wildcard is held, @blog@ is served again. The quiet kit has
    not come back by then (nothing is sent from it); one TCP attempt from it,
    on a session older than 120 s, and it handshakes (the time printed).
+   The Rust kit, idle too, comes back on its own (the time printed:
+   boringtun drops a session 180 s after it was made and the next
+   keepalive starts a handshake; it does not rekey at 120 s on a keepalive
+   as the kernel does), and @rusty@ is served again.
 6. __down again__: the edge's interface and table go once more.
 7. __up with an old session__: the test waits until the idle kit's session
    is 125 s old (the edge still down: its first keepalive past 120 s starts
    a handshake, retried every 5 s), then @run up@; the time until the kit
    handshakes is measured and printed (bounded by 90 s; expected within one
    keepalive interval),
-   @blog@ is served; the quiet kit has still not come back.
+   @blog@ is served; the quiet kit has still not come back. The Rust kit
+   comes back too (the time printed), @rusty@ is served.
 8. __down__ a last time.
+9. __a long outage__ (the Rust kit only): the edge stays down until the
+   Rust kit's last handshake is 290 s old (its session gone at 180 s, then
+   boringtun's 90 s of handshake retries given up), then @run up@: the
+   kernel kit and the Rust kit, neither restarted, come back (the times
+   printed), @rusty@ is served; then @run down@.
 
 No output holds the edge's, the host's, the kit's or the client's private
 key, or the signing key's private half.
@@ -104,9 +125,9 @@ the images ('sshImage', @SALMON_TEST_TUNNEL_SSH_IMAGE@; pebble, as
 (@SALMON_TEST_TUNNEL_BIN@, else the PATH) and @microdns@
 (@SALMON_TEST_MICRODNS@, else the PATH). It pulls nothing and builds nothing.
 
-The salmon-binary kit is used rather than "rs\/salmon-tunnel-kit": the same
-@join.json@ and key-file contract, and no other build (the Rust kit's half
-runs in "Test.TunnelLayer2Spec").
+The Rust kit's binary is @SALMON_TEST_TUNNEL_KIT@, else @salmon-tunnel-kit@
+on the PATH (@cd rs && cargo build --release -p salmon-tunnel-kit@); it is
+optional. With it the case lasts about 15 minutes (the idle waits).
 -}
 module Test.TunnelTurnupSshSpec (tests) where
 
@@ -179,6 +200,10 @@ data Env = Env
     , envApp :: String
     , envKit :: String
     , envQuiet :: String
+    , envRustApp :: String
+    , envRustKit :: String
+    , envKitBin :: Maybe FilePath
+    -- ^ the Rust kit's binary ("rs\/salmon-tunnel-kit"); without it the Rust kit's half is skipped, said loudly
     , envEdgeIp :: String
     , envHostPub :: String
     }
@@ -188,7 +213,7 @@ tests =
     withResource acquire release $ \getEnv ->
         testGroup
             "TunnelTurnupSshSpec: the turnup's run up and run down, the edge and a host over ssh (Layer 2)"
-            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kit back; a keepalive-0 kit back only when it sends), down, up with the kit's session older than 120 s, down" $ do
+            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kernel kit and the Rust kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kits back; a keepalive-0 kit back only when it sends), down, up with the kit's session older than 120 s, down, a long outage the Rust kit comes back from, down" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
@@ -205,6 +230,7 @@ acquire = do
     pebble <- maybe pebbleImage id <$> lookupEnv "SALMON_TEST_PEBBLE_IMAGE"
     tunnel <- binary "SALMON_TEST_TUNNEL_BIN" "salmon-tunnel"
     microdns <- binary "SALMON_TEST_MICRODNS" "microdns"
+    rustKit <- binary "SALMON_TEST_TUNNEL_KIT" "salmon-tunnel-kit"
     missing <-
         if hasPodman
             then fmap concat (mapM (\i -> (\ok -> [i | not ok]) <$> succeeds ["image", "exists", i]) [image, pebble, nginxImage])
@@ -222,12 +248,12 @@ acquire = do
             tmp <- getTemporaryDirectory
             dir <- createTempDirectory tmp "salmon-tunnel-turnup-ssh"
             let name what = "salmon-ts-" <> what <> "-" <> suffix
-                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") (name "quiet") "" ""
+                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") (name "quiet") (name "rapp") (name "rkit") (either (const Nothing) Just rustKit) "" ""
                 pebbleC = name "pebble"
                 shimC = name "shim"
                 stop = do
                     -- the kit before its service: podman refuses to remove a container another one's network depends on
-                    forM_ [env0.envQuiet, env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
+                    forM_ [env0.envRustKit, env0.envRustApp, env0.envQuiet, env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", env0.envNet] "")
@@ -235,10 +261,13 @@ acquire = do
                     void (readProcessWithExitCode "podman" ["unshare", "rm", "-rf", env0.envDir] "")
                     present <- doesDirectoryExist env0.envDir
                     when present (removeDirectoryRecursive env0.envDir)
+            case rustKit of
+                Left why -> hPutStrLn stderr ("TURNUP OVER SSH: THE RUST KIT'S HALF IS SKIPPED: " <> why <> " (cd rs && cargo build --release -p salmon-tunnel-kit)")
+                Right _ -> pure ()
             started <- try (setUp env0 pebble pebbleC shimC)
             case started of
                 Left (e :: SomeException) -> do
-                    logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "30", c] "") [pebbleC, shimC, env0.envHost, env0.envApp]
+                    logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "30", c] "") [pebbleC, shimC, env0.envHost, env0.envApp, env0.envRustApp]
                     stop
                     ioError (userError ("setting up the turnup-over-ssh Layer 2 test failed: " <> show e <> logs))
                 Right env -> pure (Right (env, stop))
@@ -322,6 +351,9 @@ setUp env0 pebbleImg pebbleC shimC = do
         , "-v", env0.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
         , "--entrypoint", "sleep", env0.envImage, "infinity"
         ]
+    -- the Rust kit's service (the kit itself starts once the turnup has issued its files): a page of its own
+    podman ["run", "-d", "--name", env0.envRustApp, "--network", env0.envNet, nginxImage]
+    podman ["exec", env0.envRustApp, "sh", "-c", "echo " <> rustyPage <> " > /usr/share/nginx/html/index.html"]
     let env = env0{envEdgeIp = edgeIp, envHostPub = hostPub}
     writeFile (env.envDir </> "tunnel.json") (tunnelFile env "/opt/microdns" "known_hosts" "signing.jwk")
     writeFile (env.envDir </> "tunnel-2.json") (tunnelFile env "/root/microdns-2" "known_hosts" "signing-rsa.jwk")
@@ -364,7 +396,9 @@ tunnelFile env microdns known signing =
         , "    {\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"" <> kitAddress <> "\","
         , "     \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"local_port\": 80}]},"
         , "    {\"name\": \"quiet\", \"kind\": \"kit\", \"address\": \"" <> quietAddress <> "\", \"keepalive_seconds\": 0,"
-        , "     \"routes\": [{\"name\": \"quiet\", \"port\": 8081, \"local_port\": 80}]}"
+        , "     \"routes\": [{\"name\": \"quiet\", \"port\": 8081, \"local_port\": 80}]},"
+        , "    {\"name\": \"rusty\", \"kind\": \"kit\", \"address\": \"" <> rustyAddress <> "\","
+        , "     \"routes\": [{\"name\": \"rusty\", \"port\": 8082, \"local_port\": 80}]}"
         , "  ]"
         , "}"
         ]
@@ -379,6 +413,14 @@ kitAddress = "10.77.0.20"
 -- | The second kit, @quiet@: @keepalive_seconds: 0@, nothing sent from it unless the test sends it.
 quietAddress :: String
 quietAddress = "10.77.0.21"
+
+-- | The third kit, @rusty@: the Rust kit ("rs\/salmon-tunnel-kit", user-space WireGuard), default keepalive.
+rustyAddress :: String
+rustyAddress = "10.77.0.22"
+
+-- | What the Rust kit's service serves.
+rustyPage :: String
+rustyPage = "salmon-tunnel-turnup-ssh-rusty"
 
 -- | Under @\/etc\/wireguard@ for the host's AppArmor @wg@ profile (see "SreBox.TunnelKitJoin").
 kitKeyPath :: String
@@ -408,16 +450,40 @@ turnup env = do
         answersFor name = do
             (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envCtl, "dig", "+short", "+time=2", "+tries=1", "@" <> env.envEdgeIp, name <> "." <> domain, "A"] ""
             pure (trim out)
-        -- the edge's own nginx, for the kit's route (-k: the issuer is checked on the certificate itself)
-        blogThroughEdge secs = do
-            (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "curl", "-sk", "-m", secs, "--resolve", "blog." <> domain <> ":443:127.0.0.1", "https://blog." <> domain <> "/"] ""
+        -- the edge's own nginx, for a kit's route (-k: the issuer is checked on the certificate itself)
+        throughEdge route secs = do
+            (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "curl", "-sk", "-m", secs, "--resolve", route <> "." <> domain <> ":443:127.0.0.1", "https://" <> route <> "." <> domain <> "/"] ""
             pure (code, out)
+        blogThroughEdge = throughEdge "blog"
         -- a peer's latest handshake as the edge sees it (its interface is new after a down, so 0 until one happens)
         edgeHandshake pub = do
             (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "wg", "show", iface, "latest-handshakes"] ""
             pure (or [ts /= "0" | [k, ts] <- map words (lines out), k == pub])
+        -- a peer's latest handshake as the edge sees it, seconds since the epoch (the edge's clock is this machine's)
+        edgeHandshakeAt pub = do
+            (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "wg", "show", iface, "latest-handshakes"] ""
+            pure (case [read ts :: Integer | [k, ts] <- map words (lines out), k == pub, all (`elem` ['0' .. '9']) ts, ts /= "0"] of (t : _) -> Just t; [] -> Nothing)
         kitPaths = env.envDir </> "kits" </> "blog"
         quietPaths = env.envDir </> "kits" </> "quiet"
+        rustyPaths = env.envDir </> "kits" </> "rusty"
+        -- the Rust kit's steps, only with its binary (skipped loudly otherwise, once per step)
+        forRust :: String -> (FilePath -> IO [String]) -> IO [String]
+        forRust step act = case env.envKitBin of
+            Nothing -> hPutStrLn stderr ("TURNUP OVER SSH (the Rust kit's half of step " <> step <> " skipped: no salmon-tunnel-kit binary)") >> pure []
+            Just bin -> act bin
+        -- the Rust kit as "Test.TunnelLayer2Spec" runs it: the service's sidecar, every capability dropped, a
+        -- read-only root, the turnup's join.json and key bound read-only, the host-built binary in the ssh image
+        startRustKit bin =
+            podman
+                [ "run", "-d", "--name", env.envRustKit, "--network", "container:" <> env.envRustApp
+                , "--cap-drop", "all", "--read-only"
+                , "-v", rustyPaths </> "join.json" <> ":/run/tunnel/join.json:ro,Z"
+                , "-v", rustyPaths </> "private.key" <> ":/run/secrets/tunnel.key:ro,Z"
+                , "-v", bin <> ":/usr/local/bin/salmon-tunnel-kit:ro,Z"
+                , env.envImage, "/usr/local/bin/salmon-tunnel-kit", "--config", "/run/tunnel/join.json", "--key-file", "/run/secrets/tunnel.key"
+                ]
+        rustLogs = (\(_, o, e) -> o <> e) <$> readProcessWithExitCode "podman" ["logs", env.envRustKit] ""
+        secondsSince at now = maybe "unknown" (\a -> show (round now - a :: Integer) <> "s") at
         hostDoc = env.envDir </> "hosts" </> "nas.json"
         runKitIn container kitName base = do
             (code, out, err) <-
@@ -461,6 +527,8 @@ turnup env = do
     assertBool "the kit's key pair is issued before the edge call, its join.json is not (it needs the edge's key)" (length kitPub0 == 44 && noJoin)
     quietPub0 <- trim <$> readFile (quietPaths </> "public.key")
     assertEqual "the quiet kit's key pair is issued too" 44 (length quietPub0)
+    rustyPub0 <- trim <$> readFile (rustyPaths </> "public.key")
+    assertEqual "the Rust kit's key pair is issued too" 44 (length rustyPub0)
 
     -- 1. the turnup's run up: uploads, the edge directive, the read-back, the host's spoke on port 2222, the kit's join.json, the signed document
     r1 <- run "tunnel.json" "up"
@@ -483,7 +551,9 @@ turnup env = do
     edgePeers <- lines <$> onEdge ["wg", "show", iface, "peers"]
     quietPub <- trim <$> readFile (quietPaths </> "public.key")
     assertEqual "the quiet kit's key is the one step 0 issued" quietPub0 quietPub
-    assertEqual "the host and both kits are the edge's peers" (sort [env.envHostPub, kitPub, quietPub]) (sort edgePeers)
+    rustyPub <- trim <$> readFile (rustyPaths </> "public.key")
+    assertEqual "the Rust kit's key is the one step 0 issued" rustyPub0 rustyPub
+    assertEqual "the host and the three kits are the edge's peers" (sort [env.envHostPub, kitPub, quietPub, rustyPub]) (sort edgePeers)
     allowed <- onEdge ["wg", "show", iface, "allowed-ips"]
     assertBool ("the kit's peer is its address alone: " <> allowed) ((kitPub <> "\t" <> kitAddress <> "/32") `isInfixOf` allowed)
     hostPeers <- lines <$> onHost ["wg", "show", iface, "peers"]
@@ -528,6 +598,23 @@ turnup env = do
     (blog1, page1) <- blogThroughEdge "10"
     assertEqual "the edge serves https://blog.DOMAIN/ through the kit" ExitSuccess blog1
     assertBool ("the service's page from behind the kit: " <> take 200 page1) (blogPage `isInfixOf` page1)
+    -- the Rust kit, from what the turnup issued: join.json and the key, bound read-only as its sidecar
+    joinR <- LByteString.readFile (rustyPaths </> "join.json")
+    case Aeson.decode joinR of
+        Just (Aeson.Object o) -> do
+            assertEqual "the Rust kit's join.json names the edge's address" (Just (Aeson.String (Text.pack (env.envEdgeIp <> ":51820")))) (KeyMap.lookup "endpoint" o)
+            assertEqual "the Rust kit's join.json carries the default keepalive" (Just (Aeson.Number 25)) (KeyMap.lookup "keepalive_seconds" o)
+        other -> assertFailure ("the Rust kit's join.json is not an object: " <> show other)
+    waitForSecs 20 "microdns answering for the Rust kit's route" ((== env.envEdgeIp) <$> answersFor "rusty")
+    rk1 <- forRust "1" $ \bin -> do
+        startRustKit bin
+        waitForSecs 40 "a WireGuard handshake between the Rust kit and the edge" (edgeHandshake rustyPub)
+        (rusty1, pageR1) <- throughEdge "rusty" "10"
+        assertEqual "the edge serves https://rusty.DOMAIN/ through the Rust kit" ExitSuccess rusty1
+        assertBool ("the service's page from behind the Rust kit: " <> take 200 pageR1) (rustyPage `isInfixOf` pageR1)
+        logs <- rustLogs
+        assertBool ("the Rust kit started on the key the turnup issued, the edge's address and keepalive 25: " <> logs) (("public key " <> rustyPub) `isInfixOf` logs && ("edge " <> env.envEdgeIp <> ":51820") `isInfixOf` logs && "keepalive 25s" `isInfixOf` logs)
+        pure [logs]
 
     -- 2. again: succeeds, microdns is not restarted, the document is not rewritten
     docMtime1 <- trim . snd <$> podmanOut2 ["exec", env.envCtl, "stat", "-c", "%i %Y", "/work/hosts/nas.json"]
@@ -581,6 +668,10 @@ turnup env = do
     quietKey <- trim <$> readFile (quietPaths </> "private.key")
     account <- onEdge ["sha256sum", stateDir </> "acme/account/account.jwk"]
 
+    rustyKey <- trim <$> readFile (rustyPaths </> "private.key")
+    -- the Rust kit's last handshake before the edge goes (the edge's view: the kit has no wg to ask)
+    rustyLast <- edgeHandshakeAt rustyPub
+
     -- 4. the turnup's run down: the host's link, then the edge's teardown over ssh (which reads the kit's key)
     r4 <- run "tunnel-2.json" "down"
     expectOk "down" r4
@@ -614,6 +705,8 @@ turnup env = do
     assertEqual "the kit's join.json is kept" join1 join4
     (_, page4) <- blogThroughEdge "5"
     assertBool ("the service's page is not served after down: " <> take 200 page4) (not (blogPage `isInfixOf` page4))
+    (_, pageR4) <- throughEdge "rusty" "5"
+    assertBool ("the Rust kit's page is not served after down: " <> take 200 pageR4) (not (rustyPage `isInfixOf` pageR4))
 
     -- 5. run up after run down: the same file; the edge comes back on its kept key, both spokes handshake again
     -- the kit's last handshake, on its side, to give the measured recovery its session age
@@ -630,7 +723,7 @@ turnup env = do
     kitPub5 <- trim <$> readFile (kitPaths </> "public.key")
     assertEqual "the kit's key is not re-issued" kitPub kitPub5
     edgePeers5 <- lines <$> onEdge ["wg", "show", iface, "peers"]
-    assertEqual "the host and both kits are the edge's peers again" (sort [env.envHostPub, kitPub, quietPub]) (sort edgePeers5)
+    assertEqual "the host and the three kits are the edge's peers again" (sort [env.envHostPub, kitPub, quietPub, rustyPub]) (sort edgePeers5)
     hostPeers5 <- lines <$> onHost ["wg", "show", iface, "peers"]
     assertEqual "the edge is the host's one peer again" [edgePub] hostPeers5
     waitForSecs 40 "the host's handshake with the edge after the re-up" (edgeHandshake env.envHostPub)
@@ -670,6 +763,25 @@ turnup env = do
             <> show (round (tQuiet - tPoke) :: Int)
             <> "s later"
         )
+    -- the Rust kit, untouched and idle too (its keepalive 25 s): boringtun drops a session REJECT_AFTER_TIME
+    -- (180 s) after it was made and the next keepalive, finding none, starts a handshake; it does not rekey
+    -- on a keepalive at 120 s as the kernel does. Measured: the bound is that plus a keepalive and a retry
+    rk5 <- forRust "5" $ \_ -> do
+        waitForSecs 300 "the idle Rust kit's handshake with the edge after the re-up (untouched, nothing sent from it)" (edgeHandshake rustyPub)
+        tRust <- getPOSIXTime
+        hPutStrLn stderr
+            ( "TURNUP OVER SSH the idle Rust kit handshook again "
+                <> show (round (tRust - tReup) :: Int)
+                <> "s after the re-up's end ("
+                <> show (round (tRust - tUp5) :: Int)
+                <> "s after its start; its last handshake, as the edge saw it, "
+                <> secondsSince rustyLast tUp5
+                <> " before the re-up started)"
+            )
+        (rusty5, pageR5) <- throughEdge "rusty" "10"
+        assertEqual "rusty is served through the Rust kit again" ExitSuccess rusty5
+        assertBool ("the Rust kit's page again: " <> take 200 pageR5) (rustyPage `isInfixOf` pageR5)
+        pure []
     active5 <- trim <$> onEdge ["systemctl", "is-active", "salmon-microdns.service"]
     assertEqual "microdns runs again" "active" active5
     waitForSecs 20 "microdns answering for the host's route again" ((== env.envEdgeIp) <$> answersFor "nas")
@@ -683,6 +795,8 @@ turnup env = do
     assertBool ("the service's page again: " <> take 200 page5) (blogPage `isInfixOf` page5)
     doc5 <- LByteString.readFile hostDoc
     assertBool "the host document still verifies for nas, under the RSA key" (either (const False) (const True) (verifyHostDocument rsaPub "nas" doc5))
+
+    rustyLast6 <- edgeHandshakeAt rustyPub
 
     -- 6. down again
     r6 <- run "tunnel-2.json" "down"
@@ -720,12 +834,65 @@ turnup env = do
     (blog7, page7) <- blogThroughEdge "10"
     assertEqual "blog is served through the kit again (third up)" ExitSuccess blog7
     assertBool ("the service's page again (third up): " <> take 200 page7) (blogPage `isInfixOf` page7)
+    rk7 <- forRust "7" $ \_ -> do
+        waitForSecs 300 "the idle Rust kit's handshake with the edge after the third up" (edgeHandshake rustyPub)
+        tRust7 <- getPOSIXTime
+        hPutStrLn stderr
+            ( "TURNUP OVER SSH the idle Rust kit, its last handshake "
+                <> secondsSince rustyLast6 tUp7
+                <> " before the third up started, handshook again "
+                <> show (round (tRust7 - tReup7) :: Int)
+                <> "s after the up's end"
+            )
+        (rusty7, pageR7) <- throughEdge "rusty" "10"
+        assertEqual "rusty is served through the Rust kit again (third up)" ExitSuccess rusty7
+        assertBool ("the Rust kit's page again (third up): " <> take 200 pageR7) (rustyPage `isInfixOf` pageR7)
+        pure []
+    rustyLast8 <- edgeHandshakeAt rustyPub
 
     -- 8. down a last time
     r8 <- run "tunnel-2.json" "down"
     expectOk "down (last)" r8
     noLink8 <- not <$> succeeds ["exec", env.envEdge, "ip", "link", "show", iface]
     assertBool "the edge's interface is gone at the end" noLink8
+
+    -- 9. a long outage, for the Rust kit: the edge stays down until the kit's session is gone (180 s after its
+    -- last handshake) and its handshake retries have given up (REKEY_ATTEMPT_TIME, 90 s, after that), then
+    -- up; the kit must come back on its keepalive as the kernel kit does, without a restart
+    rk9 <- forRust "9" $ \_ -> do
+        lastR <- maybe (assertFailure "the Rust kit has no handshake to age") pure rustyLast8
+        let longEnough = 180 + 90 + 20
+        waitForSecs 400 ("the Rust kit's last handshake older than " <> show longEnough <> " s, the edge down") ((\now -> round now - lastR >= longEnough) <$> getPOSIXTime)
+        tUp9 <- getPOSIXTime
+        r9 <- run "tunnel-2.json" "up"
+        expectOk "up (after a long outage)" r9
+        tReup9 <- getPOSIXTime
+        waitForSecs 40 "the host's handshake with the edge after the long outage" (edgeHandshake env.envHostPub)
+        waitForSecs 90 "the kernel kit's handshake with the edge after the long outage" (edgeHandshake kitPub)
+        tKernel9 <- getPOSIXTime
+        waitForSecs 90 "the Rust kit's handshake with the edge after the long outage (untouched, not restarted)" (edgeHandshake rustyPub)
+        tRust9 <- getPOSIXTime
+        hPutStrLn stderr
+            ( "TURNUP OVER SSH after a long outage (the Rust kit's last handshake "
+                <> secondsSince rustyLast8 tUp9
+                <> " before the up started), the kernel kit handshook "
+                <> show (round (tKernel9 - tReup9) :: Int)
+                <> "s and the Rust kit "
+                <> show (round (tRust9 - tReup9) :: Int)
+                <> "s after the up's end"
+            )
+        (rusty9, pageR9) <- throughEdge "rusty" "10"
+        assertEqual "rusty is served through the Rust kit after the long outage" ExitSuccess rusty9
+        assertBool ("the Rust kit's page after the long outage: " <> take 200 pageR9) (rustyPage `isInfixOf` pageR9)
+        restarts <- trim <$> podmanOut ["inspect", "-f", "{{.RestartCount}}", env.envRustKit]
+        assertEqual "the Rust kit was not restarted" "0" restarts
+        -- boringtun had given up; the kit asked it for a handshake again (kit.rs, restart_due), and said so
+        logs9 <- rustLogs
+        assertBool ("the Rust kit says it started handshaking again: " <> unlines (lastN 6 (lines logs9))) ("handshaking again" `isInfixOf` logs9)
+        r10 <- run "tunnel-2.json" "down"
+        expectOk "down (after the long outage)" r10
+        logs <- rustLogs
+        pure [snd r9, snd r10, logs]
 
     -- no secret in what any run printed
     clientKey <- readFile (env.envDir </> "id")
@@ -738,18 +905,20 @@ turnup env = do
     -- an RSA JWK's private exponent; its p, q, dp, dq, qi are as secret, and as absent if d is
     rsaD <- privateHalf "signing-rsa.jwk"
     let clientKeyBody = concat (filter (not . ("-----" `isInfixOf`)) (lines clientKey))
-    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey), ("quiet kit", quietKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
+    rustLogsEnd <- forRust "the secrets check" (\_ -> (: []) <$> rustLogs)
+    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey), ("quiet kit", quietKey), ("Rust kit", rustyKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
     assertBool "the signing keys' private halves are there" (length signingD > 20 && length rsaD > 20)
-    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, r7, r8, k1, kq1])) $ \(i, o) -> do
+    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, r7, r8, k1, kq1] <> rk1 <> rk5 <> rk7 <> rk9 <> rustLogsEnd)) $ \(i, o) -> do
         assertBool ("output " <> show i <> " printed the edge's private key") (not (edgeKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the host's private key") (not (hostKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the kit's private key") (not (kitKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the quiet kit's private key") (not (quietKey `isInfixOf` o))
+        assertBool ("output " <> show i <> " printed the Rust kit's private key") (not (rustyKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the signing key's private half") (not (signingD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the RSA signing key's private exponent") (not (take 40 rsaD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the client's private key") (null clientKeyBody || not (take 40 clientKeyBody `isInfixOf` o))
-    forM_ [doc1, doc3, join1, joinQ] $ \bytes ->
-        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, quietKey, hostKey, edgeKey, signingD, take 40 rsaD]))
+    forM_ [doc1, doc3, join1, joinQ, joinR] $ \bytes ->
+        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, quietKey, rustyKey, hostKey, edgeKey, signingD, take 40 rsaD]))
 
 -------------------------------------------------------------------------------
 -- helpers
