@@ -722,7 +722,7 @@ a moved edge is followed at most about 60 s after the session goes stale (135 s 
 handshake), plus the record's own propagation.
 
 Not run: a record served by a real provider's DNS (microdns stands for it, with no TTL or cache in
-between), the spoke under systemd (the `host_follow` unit) during a move, a real edge over a real
+between), the spoke under systemd (the `host_follow` unit) during a move (run since, 7.12), a real edge over a real
 network, IPv6 endpoints against a real `wg`.
 
 Still open from the card (part 5): `compose.yaml` under a compose tool (none is installed on the
@@ -779,6 +779,24 @@ none is built. The `run serve` line is the intended shape and was not run, below
 
 Still open from the card (part 6): `compose.yaml` under a compose tool (none installed here) and
 IPv6 **inside** the tunnel (neither kit has it).
+
+### 7.12 The host's unit with an edge, an HTTP registry and the edge's name (feature `b90eb6aa`, 2026-12-13)
+
+Part 7 of the Layer 2 follow-ups, test-only (nothing renders differently): `Test.TunnelHostFollowEdgeSpec` runs the
+`host_follow` unit (section 6, `SreBox.TunnelHost`) as an installed host does, which `Test.TunnelHostFollowSpec` did
+not: the registry is **HTTP** (`--registry http://REGISTRY/hosts`, nginx serving the signed document), the file sets
+**`edge.endpoint_name`** (a podman network alias resolved by aardvark-dns), and **an edge answers** (two hand-made
+kernel WireGuard edges sharing one key, the edge before and after a move).
+
+What it saw: the unit's loop fetched and applied the document at once; the host handshook with the edge on its own
+keepalive; a republished document was applied after `304`s for the unchanged rounds (the HTTP registry's
+`If-None-Match`); the name moved to the second edge and, with nothing typed, the unit's loop moved the endpoint
+123 s later (the session going stale, then the follow node's next look, 7.10) and handshook there; `run down` left
+no unit and no peer. Details in `resources/module-notes.md` ("`Test.TunnelHostFollowEdgeSpec`").
+
+Still not run: git, DNS-index, bucket or HTTPS registries under the unit; the edge directive (rather than a
+hand-made edge) at the other end of this unit; the kit image pulled from a throwaway local registry; the sidecar in
+system scope or under rootful podman; a real machine.
 
 ## 8. Conventions, point by point
 
@@ -903,7 +921,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10); renewal that comes due by time, Layer 2 (feature `5527f284`) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
-| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); a host spoke beside the kit, following its signed document under `run serve --follow` (feature `1a9eb5d5`); a host reached over ssh by `host-push`, against a throwaway sshd (feature `f9c8d9ba`, `Test.TunnelSshDeliverySpec`); a host following its document under systemd with its own `run down` (feature `777d5dc5`, `Test.TunnelHostFollowSpec`); the turnup's own ssh pass with an edge, a host on port 2222 and a new microdns upload restarting microdns (feature `2b268f83`, `Test.TunnelTurnupSshSpec`); the sidecar in system scope still owed | L | F5, F6, F8 |
+| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); a host spoke beside the kit, following its signed document under `run serve --follow` (feature `1a9eb5d5`); a host reached over ssh by `host-push`, against a throwaway sshd (feature `f9c8d9ba`, `Test.TunnelSshDeliverySpec`); a host following its document under systemd with its own `run down` (feature `777d5dc5`, `Test.TunnelHostFollowSpec`); the turnup's own ssh pass with an edge, a host on port 2222 and a new microdns upload restarting microdns (feature `2b268f83`, `Test.TunnelTurnupSshSpec`); that unit with an HTTP registry, `edge.endpoint_name` moving and a handshake with an edge (feature `b90eb6aa`, `Test.TunnelHostFollowEdgeSpec`, 7.12); the sidecar in system scope still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
 | F14 | (not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |
