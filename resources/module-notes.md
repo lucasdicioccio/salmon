@@ -1452,8 +1452,44 @@ The whole experimental suite: 324 passing in 1363 s, the only Layer 2 case skipp
 `salmon-tunnel-kit` binary: the Rust kit was not built), through a local `cabal.perso.project`; `cabal build all` built; in it the ssh pass
 measured the same thing again (session 15 s old at the re-up's start, the kit back 122 s after it).
 **Still not run:** the Rust kit in this pass; a host following its signed document under `run serve` in this pass;
-an idle kit with `keepalive_seconds: 0`, or with a session older than 120 s at the re-up; the GCP edge live; any
-real machine.
+an idle kit with `keepalive_seconds: 0`, or with a session older than 120 s at the re-up (both ran since, part 10,
+below); the GCP edge live; any real machine.
+
+**Part 10 of the turnup follow-ups (feature `6a8949e6`, 2026-12-13): the idle kit's edge cases, `keepalive_seconds: 0`
+and a session older than 120 s at the re-up.** Test-only: no recipe code changed, no option added, no default
+changed, so no directive, `join.json`, unit or host document renders differently (a kit's `keepalive_seconds: 0` in
+`join.json`, and the edge directive being the same whatever the keepalive, were already pinned at Layer 0 in
+`Test.TunnelTurnupSpec`; `0` kept as 0 in the kit's mesh link in `Test.TunnelKitJoinSpec`). `Test.TunnelTurnupSshSpec`
+changed:
+- **A second kit peer, `quiet`** (`10.77.0.21`, `keepalive_seconds: 0`, route `quiet` on tunnel port 8081 to local
+  80, nothing listening): the same salmon-binary kit in a container of its own on the test network (no service
+  behind it, `route_localnet` set at creation as for the blog kit's service), fed with what the turnup issued. Its
+  key pair is issued at step 0 like the other kit's; the edge has three peers from step 1; its `join.json` says
+  `"keepalive_seconds": 0` and the kit's `wg show persistent-keepalive` says `off`; it handshakes once the test sends
+  one TCP attempt from it into the tunnel (`curl -m 2 http://10.77.0.1:9/`, nothing need answer).
+- **Step 5 (up after down)**, after the keepalive kit is back: the quiet kit had **not** come back on its own,
+  122 s after the re-up's start (nothing is sent from it, so nothing brings it back, whatever its session's age);
+  then one TCP attempt from it, its session 139 s old, and the edge saw its handshake **2 s later** (a packet on a
+  session older than `REKEY_AFTER_TIME` starts a handshake at once, as predicted). So a kit with keepalive 0 is
+  unreachable after an edge re-up until something leaves it, and then back within seconds.
+- **Steps 7 and 8 (new): up with the idle kit's session older than 120 s.** After step 6's down the test waits
+  until the blog kit's session (its own `latest-handshakes`) is 125 s old, the edge still down, then `run up`
+  (9 s): the kit handshook **17 s after the up's end** (26 s after its start), against 115 s in step 5 with an
+  18 s old session. Its keepalives on the old session go nowhere while the edge is down, and the first one sent
+  after the session turned 120 s starts a handshake (retried every 5 s), so a kit whose session is already past
+  120 s at the re-up is back within about one keepalive interval of it, not two minutes later; this run's first
+  keepalive past 120 s fell after the up. The quiet kit had still not come back then; `blog` was served; step 8's
+  `run down` removed the edge's interface.
+- The quiet kit's key is checked like the others: in no output (the turnup runs, both kits' `run up`) and in no
+  published file (its `join.json` included).
+- Nothing about the keepalive default changes: part 9's decision stands (the window an idle kit is unreachable is
+  set by the session's age against 120 s, plus up to one keepalive; with `0` it lasts until the kit sends).
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** the case alone, passing in 304 s (316 s
+with setup; the two idle waits are most of it); microdns `97d6c41` built under the worktree, the ssh image built
+for the run (`localhost/salmon-tunnel-l2-ssh:1`, from the existing edge image) and removed afterwards. The whole
+experimental suite: 331 passing in 1633 s, the only Layer 2 case skipped `Test.TunnelLayer2Spec` (no `salmon-tunnel-kit` binary: the Rust kit was not built), and in it the ssh pass measured the same again (step 5: the keepalive kit back 123 s after the re-up's start with a 17 s old session, the quiet kit absent then and back 2 s after one TCP attempt; step 7: back 18 s after the up's end with a 125 s old session), through a local `cabal.perso.project`; `cabal build all` built.
+**Still not run:** the Rust kit in this pass; a host following its signed document under `run serve` in this pass;
+the edge re-applied without a `run down` (whether the sessions survive); the GCP edge live; any real machine.
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 

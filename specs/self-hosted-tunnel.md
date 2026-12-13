@@ -468,8 +468,10 @@ kit joins with what the turnup issued and its service is served through the edge
 label only, and a `run up` after the `run down` brings the edge back on its kept key with both spokes handshaking
 again (the kit untouched). Since feature `2b8c7dfa` (part 9) the pass signs with a P-256 key and then, rotated,
 an RSA 2048 key (ES256 then PS512; each re-signed once and then left as it is), and the kit after the re-up is
-idle: it came back on its own keepalive and WireGuard's rekey timer, about 2 minutes later (6.1). Not run: the GCP
-edge, the Rust kit in that pass, a host under `run serve` in that pass, any real machine.
+idle: it came back on its own keepalive and WireGuard's rekey timer, about 2 minutes later (6.1). Since feature
+`6a8949e6` (part 10) a second kit with `keepalive_seconds: 0` and a re-up with the idle kit's session already past
+120 s are in the pass too (6.1). Not run: the GCP edge, the Rust kit in that pass, a host under `run serve` in that
+pass, any real machine.
 
 Under systemd, with its own `run down` (feature `777d5dc5`, part 6 of the Layer 2 follow-ups, 2026-12-13): on the
 host, `salmon-tunnel config host-follow --peer PEER --registry REGISTRY [--follow-key KEY.pub] | salmon-tunnel run
@@ -512,6 +514,12 @@ a keepalive toward a roaming endpoint is useless).
   `join.json` by default, and it is what brings an idle kit back at all; a shorter one cannot shorten the 120 s, and
   `keepalive_seconds` per peer is already the opt-in. Nothing renders differently. Shortening the window would be
   the edge's business (not deleting its interface on a re-up), left open.
+- **The edge cases (measured, part 10, feature `6a8949e6`).** A kit with `keepalive_seconds: 0` does not come back
+  after an edge re-up on its own at all (still absent 122 s after it); the first packet it sends, on a session older
+  than 120 s, brought it back 2 s later. A kit whose session was already older than 120 s when the re-up started
+  came back 17 s after the re-up (its first keepalive past 120 s starts the handshake), against about two minutes
+  with a fresh session. So the window is the session's distance to 120 s plus up to one keepalive. No decision
+  changes; nothing renders differently.
 
 ## 7. The join kit
 
