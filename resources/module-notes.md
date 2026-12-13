@@ -1593,11 +1593,48 @@ The other two kinds of `--follow` address a host's unit can be given, with the e
   311 passing in 416 s (the microdns Layer 2 cases skipped: no microdns on PATH; the ssh image cases skipped: that
   image was not built), through a local `cabal.perso.project`; `cabal build all` built.
 - **Not run:** bucket registries (`s3://`, `gs://`) under the unit; HTTPS on the plain HTTP registry (only the DNS
-  index's store was HTTPS; same `fetchUrl`); git over `https://` or `ssh://` (a private repository, credentials);
+  index's store was HTTPS; same `fetchUrl`); git over `https://` or `ssh://` (a private repository, credentials;
+  **`https://` with basic authentication ran since**, feature `8ca3a6b1`, the next section);
   a git branch force-pushed under the loop; a real provider's DNS (dnsmasq stands for it, no TTL or cache between);
   the edge made by the edge directive at the other end (**run since** with an HTTP registry, feature `15382fb6`,
   "`Test.TunnelHostFollowRealEdgeSpec`"); the kit image pulled from a throwaway local registry; the
   sidecar in system scope or rootful podman; a real machine.
+
+## git over HTTPS under the unit (part 10 of the Layer 2 follow-ups, feature `8ca3a6b1`)
+
+A third case in `Test.TunnelHostFollowRegistriesSpec`. Test-only: no source module changed, so every directive,
+unit, note and document renders as before. Layer 0 now pins `git+https://registry.l2.test/git/hosts.git#main:hosts`
+too: `config host-follow` keeps it verbatim and `ExecStart=` carries it; `hostGitCheckout` is the loop's own
+checkout (`Registry.defaultWorkdir`) and the URL the loop clones is the `https://` part; the teardown's notes name
+the checkout, the same line as for `git://`.
+- **Set-up added to the module's registry container** (same image, `localhost/salmon-tunnel-l2-registries:1`, no
+  rebuild): nginx's `location /git/` with `auth_basic` (an `htpasswd` made with `openssl passwd -apr1 -in FILE` in
+  the throwaway CA container, from a 32-hex-character password made in the test process and never on an argv) in
+  front of **smart HTTP**: `git http-backend` behind a 30-line Perl CGI server on `127.0.0.1:8081` written by the
+  test (the image has perl and git and nothing that runs a CGI; nginx buffers the body and sends its length, the
+  request's headers go over as `HTTP_*`, `Git-Protocol` among them). The same bare repository `git daemon` serves.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0)**, 36 s: `run up` with that registry and no
+  credential on the host: the unit active, every round failed (git's stderr in the journal: `terminal prompts
+  disabled`; the loop's `GIT_TERMINAL_PROMPT=0`, so a refused round, not a hang), backing off (`2 failed
+  round(s) in a row`), no peer, nginx answering only `401`; then **the operator's** credential helper (`git config
+  --system credential.helper 'store --file=/etc/salmon-l2-git-credentials'`, a 0600 file; salmon's unit and argv
+  carry no credential) and `run up` again (the unit not restarted): the loop's next round cloned over smart HTTP
+  (authenticated `POST .../git-upload-pack` answered `200`, no dumb-protocol `objects/` request) and applied 12 s
+  after that `run up` (the backoff), the host handshook with the edge; the checkout at the served commit and its
+  `remote.origin.url` the URL as given; **the branch force-pushed** (`commit --amend`, `push --force`: the new commit
+  does not descend from the loop's) was applied (keepalive 15) and the checkout followed it (`fetch` with the clone's
+  forced refspec, then `reset --hard`); `run down` left no unit, no peer and no state directory (checkout included),
+  a second `run down` succeeded. The password was in no output, journal line (the host's whole journal), nginx
+  access log or checkout configuration; nor the host's private key or the signing key's `d`. The registry's answers
+  to git, in order: `401 401 401 401 200 200 200 401 200 200` (git sends no credential before a `401`, so every
+  round after the clone starts with one). The case removes the credential helper it set. Containers, the network
+  and the temporary directory removed by exact name as before. The module's other two cases passed unchanged in the
+  same run (6 cases, 108 s).
+- **Not run:** git over `ssh://`; a credential with a real forge (token scopes, a password rotated under the loop);
+  a password in the URL itself (`https://user:pass@...`): `hostFollowProblems` does not refuse one, and it would land
+  in the unit's `ExecStart=`, the journal's failure text and the checkout's configuration (an owner question, not
+  changed here); git over HTTPS with the real edge directive at the other end; bucket registries; the kit image
+  pulled from a throwaway local registry; the edge's `run serve` tending the host's peer; a real machine.
 
 ## `Test.TunnelHostFollowRealEdgeSpec`: the `host_follow` unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature `15382fb6`)
 
@@ -1644,7 +1681,8 @@ route or ACME), and the real edge had met a host only under `host-push` and only
 - **Not run:** the re-admission without traffic from the host (only the keepalive: expected up to the 120 s rekey
   age plus a keepalive, not measured here); the edge's `run serve` tending the host's peer; `edge.endpoint_name`
   with the real edge (the name would need a resolver the host uses; aardvark aliases stood for it with hand-made
-  edges); a git, DNS-index or bucket registry with the real edge (only HTTP here); git over `https://` or `ssh://`;
+  edges); a git, DNS-index or bucket registry with the real edge (only HTTP here); git over `https://` or `ssh://`
+  (**`https://` ran since** with a hand-made edge, feature `8ca3a6b1`, "git over HTTPS under the unit");
   bucket registries under the unit at all (no S3 emulator here); the kit image pulled from a throwaway local registry;
   the sidecar in system scope or rootful podman; a real machine.
 

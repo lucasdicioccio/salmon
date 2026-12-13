@@ -10,9 +10,10 @@ with a directory registry, "Test.TunnelHostFollowEdgeSpec" with plain HTTP;
 these are the other two kinds of @--follow@ address a host can be given
 (@git+URL#BRANCH:SUBDIR@ and @dns:ZONE@), with the edge answering.
 
-Layer 0: @config host-follow@ keeps both addresses verbatim and the unit's
-@ExecStart=@ carries them; the teardown names the git checkout it removes
-for a git registry only, and renders as before for the other kinds.
+Layer 0: @config host-follow@ keeps both addresses (and a git registry over
+@https:\/\/@) verbatim and the unit's @ExecStart=@ carries them; the teardown
+names the git checkout it removes for a git registry only (either
+transport), and renders as before for the other kinds.
 
 Layer 2, under rootless podman, on a podman network of the test's own with
 __no__ aardvark-dns (no host port), every container of
@@ -24,7 +25,9 @@ dnsmasq's binary, @test\/tunnel-l2\/Containerfile.registries@):
 * __the registry__: @git daemon@ serving a bare repository (the documents
   under @hosts\/@ on branch @main@, committed in the container) and nginx
   serving @https:\/\/registry.l2.test\/hosts\/nas.json@ with a certificate
-  from a CA made for the run;
+  from a CA made for the run, and the same repository over smart HTTP at
+  @https:\/\/registry.l2.test\/git\/hosts.git@ behind basic authentication
+  (nginx proxying to @git http-backend@, run by a small Perl CGI server);
 * __the DNS server__: dnsmasq answering @edge.l2.test@ (the file's
   @edge.endpoint_name@), @registry.l2.test@ and the index's @TXT@ at
   @nas.hosts.l2.test@, at an address fixed in the network, restarted on a
@@ -38,6 +41,15 @@ git+git:\/\/registry.l2.test\/hosts.git#main:hosts@, the loop clones and
 applies, the host handshakes with the edge; a commit changing the
 keepalive is applied; @run down@ leaves no unit, no peer and no state
 directory (the checkout under the cache included).
+
+The git-over-HTTPS case (part 10, feature @8ca3a6b1@): @run up@ with
+@--registry git+https:\/\/registry.l2.test\/git\/hosts.git#main:hosts@ and no
+credential on the host: every round fails (git's prompt is off) and nothing
+is applied; the operator's credential helper in @\/etc\/gitconfig@: the loop
+clones over smart HTTP and applies, the host handshakes; the branch
+force-pushed to a commit that does not descend from the loop's: applied;
+@run down@ removes the checkout. The password is in no output, journal,
+access log or checkout configuration.
 
 The DNS-index case: @run up@ with @--registry dns:hosts.l2.test@, the loop
 looks the record up and fetches the URL it announces over HTTPS; while the
@@ -61,6 +73,7 @@ import Control.Exception (SomeException, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (isInfixOf)
 import Data.Maybe (isJust)
@@ -72,12 +85,13 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
 import System.IO.Temp (createTempDirectory)
 import System.Posix.Process (getProcessID)
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Text.Printf (printf)
 import Text.Read (readMaybe)
 
 import Salmon.Actions.Follow (digestOf, unDigest)
@@ -112,6 +126,10 @@ zone = "hosts.l2.test"
 
 gitRegistry :: String
 gitRegistry = "git+git://" <> registryName <> "/hosts.git#main:hosts"
+
+-- | The same repository over smart HTTP, behind nginx's TLS and basic authentication.
+gitHttpsRegistry :: String
+gitHttpsRegistry = "git+https://" <> registryName <> "/git/hosts.git#main:hosts"
 
 dnsRegistry :: String
 dnsRegistry = "dns:" <> zone
@@ -149,8 +167,8 @@ nasSpecOf k edgeKey = either (error . show) id (hostSpecOf (tunnelOf k) edgeKey 
 
 layer0 :: [TestTree]
 layer0 =
-    [ testCase "config host-follow keeps a git and a DNS-index registry as given, and the unit's ExecStart= carries them" $
-        forM_ [Text.pack gitRegistry, Text.pack dnsRegistry] $ \reg -> do
+    [ testCase "config host-follow keeps a git (git:// and https://) and a DNS-index registry as given, and the unit's ExecStart= carries them" $
+        forM_ [Text.pack gitRegistry, Text.pack gitHttpsRegistry, Text.pack dnsRegistry] $ \reg -> do
             d <- runConfigure configure (SeedHostFollow "nas" reg Nothing (Just 5) Nothing)
             h <- case d of
                 DirHostFollow h -> pure h
@@ -169,6 +187,10 @@ layer0 =
         source <- either (assertFailure . Text.unpack) pure (Git.parseSource (Text.drop 4 (Text.pack gitRegistry)))
         loops <- Registry.defaultWorkdir (Just "/var/lib/salmon-tunnel-host/nas/cache") source
         assertEqual "where the loop checks out (its --follow-cache, no --follow-workdir)" (Just loops) (Host.hostGitCheckout (h (Text.pack gitRegistry)))
+        httpsSource <- either (assertFailure . Text.unpack) pure (Git.parseSource (Text.drop 4 (Text.pack gitHttpsRegistry)))
+        httpsLoops <- Registry.defaultWorkdir (Just "/var/lib/salmon-tunnel-host/nas/cache") httpsSource
+        assertEqual "git over https: the same checkout" (Just httpsLoops) (Host.hostGitCheckout (h (Text.pack gitHttpsRegistry)))
+        assertEqual "git over https: the URL the loop clones" ("https://" <> Text.pack registryName <> "/git/hosts.git") httpsSource.sourceUrl
         forM_ ["/srv/hosts", "http://registry.example.test/hosts", "https://registry.example.test/hosts/{label}.json", Text.pack dnsRegistry, "s3://bucket/hosts", "gs://bucket/hosts"] $ \reg ->
             assertEqual (Text.unpack reg) Nothing (Host.hostGitCheckout (h reg))
     , testCase "the teardown's notes: unchanged for a directory, HTTP or DNS registry, the checkout named for git" $ do
@@ -176,10 +198,11 @@ layer0 =
             before = ["reads /var/lib/salmon-tunnel-host/nas/cache/nas.applied.json at down, verified for label nas under /srv/hosts.pub", "does nothing at up: the loop applies the document"]
         forM_ ["/srv/hosts", "http://registry.example.test/hosts", Text.pack dnsRegistry] $ \reg ->
             assertEqual (Text.unpack reg) before (notesOf reg)
-        assertEqual
-            "git"
-            (before <> ["removes the git registry's checkout /var/lib/salmon-tunnel-host/nas/cache/checkout at down, after the cache entry"])
-            (notesOf (Text.pack gitRegistry))
+        forM_ [gitRegistry, gitHttpsRegistry] $ \reg ->
+            assertEqual
+                reg
+                (before <> ["removes the git registry's checkout /var/lib/salmon-tunnel-host/nas/cache/checkout at down, after the cache entry"])
+                (notesOf (Text.pack reg))
     ]
   where
     runConfigure (Configure f) = f
@@ -222,6 +245,8 @@ layer2 =
             "Layer 2 (an edge, a git registry, a DNS index over HTTPS, a systemd host)"
             [ testCase "host-follow from git: clone, a handshake, a commit applied, run down removes the checkout" $
                 withEnv getEnv gitCase
+            , testCase "host-follow from git over HTTPS (smart HTTP, basic auth): refused without a credential, cloned with the host's, a force-push applied, run down" $
+                withEnv getEnv gitHttpsCase
             , testCase "host-follow from a DNS index over HTTPS: the record's digest decides, a mismatch refused, run down" $
                 withEnv getEnv dnsCase
             ]
@@ -283,16 +308,21 @@ setUp env = do
     key <- Signature.generateKeyPair
     Signature.writeKeyPair (env.envDir </> "signing") key
     forM_ ["tls", "git", "work", "www" </> "hosts"] $ \d -> createDirectoryIfMissing True (env.envDir </> d)
+    -- the git-over-HTTPS password: made here, kept in a file of the run, never on an argv
+    password <- randomHex 16
+    writeFile (env.envDir </> "git.password") password
+    writeFile (env.envDir </> "git-http-backend.pl") gitHttpBackendScript
     -- a CA for the run and the registry's certificate, made in a throwaway container
     podman
-        [ "run", "--rm", "--network", "none", "-v", env.envDir </> "tls" <> ":/tls:Z", "--entrypoint", "sh", env.envImage, "-c"
+        [ "run", "--rm", "--network", "none", "-v", env.envDir </> "tls" <> ":/tls:Z", "-v", env.envDir </> "git.password" <> ":/git.password:ro,Z", "--entrypoint", "sh", env.envImage, "-c"
         , unwords
             [ "set -e; cd /tls; umask 077;"
             , "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=salmon-l2-test-ca -keyout ca.key -out ca.crt 2>/dev/null;"
             , "openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=" <> registryName <> " -keyout registry.key -out registry.csr 2>/dev/null;"
             , "printf 'subjectAltName=DNS:" <> registryName <> "\\n' > ext;"
             , "openssl x509 -req -in registry.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile ext -out registry.crt 2>/dev/null;"
-            , "chmod 0644 ca.crt registry.crt registry.key"
+            , "printf 'salmon:%s\\n' \"$(openssl passwd -apr1 -in /git.password)\" > htpasswd;"
+            , "chmod 0644 ca.crt registry.crt registry.key htpasswd"
             ]
         ]
     writeFile (env.envDir </> "registry.conf") $
@@ -303,6 +333,13 @@ setUp env = do
             , "  ssl_certificate /tls/registry.crt;"
             , "  ssl_certificate_key /tls/registry.key;"
             , "  root /srv/www;"
+            , "  location /git/ {"
+            , "    auth_basic salmon-l2-test;"
+            , "    auth_basic_user_file /tls/htpasswd;"
+            , "    client_max_body_size 0;"
+            , "    proxy_set_header X-Remote-User $remote_user;"
+            , "    proxy_pass http://127.0.0.1:8081;"
+            , "  }"
             , "}"
             ]
     podman
@@ -312,8 +349,9 @@ setUp env = do
         , "-v", env.envDir </> "www" <> ":/srv/www:ro,Z"
         , "-v", env.envDir </> "git" <> ":/srv/git:Z"
         , "-v", env.envDir </> "work" <> ":/srv/work:Z"
+        , "-v", env.envDir </> "git-http-backend.pl" <> ":/srv/git-http-backend.pl:ro,Z"
         , "--entrypoint", "sh", env.envImage, "-c"
-        , "git init -q --bare -b main /srv/git/hosts.git && git daemon --reuseaddr --export-all --base-path=/srv/git --detach /srv/git && exec nginx -g 'daemon off;'"
+        , "git init -q --bare -b main /srv/git/hosts.git && git daemon --reuseaddr --export-all --base-path=/srv/git --detach /srv/git && { perl /srv/git-http-backend.pl & } && exec nginx -g 'daemon off;'"
         ]
     regIp <- addressOf env.envRegistry
     edgeIp <- addressOf env.envEdge
@@ -331,7 +369,9 @@ setUp env = do
     waitForSecs 30 "the registry answering over HTTPS and git" $ do
         www <- succeeds ["exec", env.envRegistry, "curl", "-sS", "-o", "/dev/null", "--cacert", "/tls/ca.crt", "--resolve", registryName <> ":443:127.0.0.1", "https://" <> registryName <> "/"]
         git <- succeeds ["exec", env.envRegistry, "git", "ls-remote", "git://127.0.0.1/hosts.git"]
-        pure (www && git)
+        -- the smart-HTTP backend behind nginx, asked directly (no authentication there)
+        smart <- succeeds ["exec", env.envRegistry, "curl", "-sSf", "-o", "/dev/null", "http://127.0.0.1:8081/git/hosts.git/info/refs?service=git-upload-pack"]
+        pure (www && git && smart)
     podman
         [ "run", "-d", "--name", env.envHost, "--network", env.envNet, "--dns", dnsIp, "--cap-add", "NET_ADMIN"
         , "-v", env.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
@@ -382,7 +422,14 @@ signedDocument env keepalive = do
 
 -- | Commit the document for this keepalive as @hosts/nas.json@ on @main@ and push it to the served repository.
 commitDocument :: Env -> Maybe Int -> IO ()
-commitDocument env keepalive = do
+commitDocument = commitDocumentWith False
+
+{- | 'commitDocument', or with @True@ amend the branch's last commit and
+force-push it: the served branch then points at a commit that does not
+descend from the one the loop has.
+-}
+commitDocumentWith :: Bool -> Env -> Maybe Int -> IO ()
+commitDocumentWith amend env keepalive = do
     doc <- signedDocument env keepalive
     createDirectoryIfMissing True (env.envDir </> "work" </> "hosts")
     LByteString.writeFile (env.envDir </> "work" </> "hosts" </> "nas.json") doc
@@ -391,8 +438,8 @@ commitDocument env keepalive = do
         , unwords
             [ "set -e; cd /srv/work; [ -d .git ] || git init -q -b main;"
             , "git add hosts/nas.json;"
-            , "git -c user.name=salmon-l2-test -c user.email=test@l2.test -c commit.gpgsign=false commit -q -m 'nas keepalive " <> maybe "default" show keepalive <> "';"
-            , "git push -q /srv/git/hosts.git main"
+            , "git -c user.name=salmon-l2-test -c user.email=test@l2.test -c commit.gpgsign=false commit -q " <> (if amend then "--amend " else "") <> "-m 'nas keepalive " <> maybe "default" show keepalive <> "';"
+            , "git push -q " <> (if amend then "--force " else "") <> "/srv/git/hosts.git main"
             ]
         ]
 
@@ -549,6 +596,144 @@ gitCase env = do
         pure [r1, r2]
 
 -------------------------------------------------------------------------------
+-- the git-over-HTTPS case
+
+{- | Git over HTTPS, smart HTTP: nginx (TLS from the run's CA, basic
+authentication) in front of @git http-backend@. Before the host has a
+credential the loop's rounds fail (git's prompt is off: they fail rather
+than hang) and nothing is applied; with the operator's credential helper in
+@\/etc\/gitconfig@ (salmon's unit carries no credential) the loop clones and
+applies; a force-pushed branch is followed; @run down@ removes the
+checkout. The password is nowhere in what anything printed or logged.
+-}
+gitHttpsCase :: Env -> IO ()
+gitHttpsCase env = do
+    edgePub <- trim <$> readFile (env.envDir </> "edge.pub")
+    password <- readFile (env.envDir </> "git.password")
+    let h = hostOf env edgePub
+        checkout = stateDir </> "cache" </> "checkout"
+        -- the registry's access log, the lines of git's requests for the repository
+        gitRequests = do
+            access <- podmanOut ["exec", env.envRegistry, "cat", "/var/log/nginx/access.log"]
+            pure [l | l <- lines access, "/git/hosts.git/" `isInfixOf` l, "\"git/" `isInfixOf` l]
+        statusOf l = case drop 1 (dropWhile (/= "HTTP/1.1\"") (words l)) of
+            (st : _) -> st
+            [] -> ""
+    commitDocument env Nothing
+
+    -- no credential on the host: the unit runs, every round fails, nothing applied
+    r0 <- h.runWith gitHttpsRegistry "up"
+    expectOk "up from git over https, no credential" r0
+    assertEqual "the unit is active" "active" =<< h.property "ActiveState"
+    waitForSecs 60 "two failed rounds in a row" (("2 failed round(s) in a row" `isInfixOf`) <$> h.journal)
+    journal0 <- h.journal
+    assertBool ("git's prompt is off, so the round failed instead of waiting: " <> lastLines journal0) ("terminal prompts disabled" `isInfixOf` journal0)
+    assertEqual "nothing applied" [] =<< h.peersNow
+    assertEqual "the unit stays active" "active" =<< h.property "ActiveState"
+    refused <- gitRequests
+    assertBool ("nginx refused git without a credential: " <> unlines refused) (not (null refused) && all ((== "401") . statusOf) refused)
+
+    -- the operator's credential helper, outside salmon: git asks it, the loop's argv and the unit hold nothing
+    (credCode, _, credErr) <-
+        readProcessWithExitCode
+            "podman"
+            ["exec", "-i", env.envHost, "sh", "-c", "umask 077; cat > /etc/salmon-l2-git-credentials"]
+            ("https://salmon:" <> password <> "@" <> registryName <> "\n")
+    unless (credCode == ExitSuccess) $ assertFailure ("writing the host's git credential failed: " <> credErr)
+    podman ["exec", env.envHost, "git", "config", "--system", "credential.helper", "store --file=/etc/salmon-l2-git-credentials"]
+    r1 <- upAndHandshake env h gitHttpsRegistry
+    journal1 <- h.journal
+    assertBool ("the loop says it applied the document: " <> lastLines journal1) ("follow: nas id=salmon-tunnel tun nas" `isInfixOf` journal1)
+    served1 <- trim <$> podmanOut ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "rev-parse", "main"]
+    checkout1 <- trim <$> h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+    assertEqual "the checkout under the cache is at the served commit" served1 checkout1
+    origin <- trim <$> h.onHost ["git", "-C", checkout, "config", "remote.origin.url"]
+    assertEqual "the checkout's remote is the URL as given, no credential in it" ("https://" <> registryName <> "/git/hosts.git") origin
+    requests1 <- gitRequests
+    hPutStrLn stderr ("HOST FOLLOW REGISTRIES: git over https, the registry's answers so far: " <> unwords (map statusOf requests1))
+    assertBool
+        ("smart HTTP: an authenticated upload-pack POST answered 200: " <> unlines requests1)
+        (any (\l -> "POST /git/hosts.git/git-upload-pack" `isInfixOf` l && statusOf l == "200" && " salmon [" `isInfixOf` l) requests1)
+    assertBool
+        ("no dumb-protocol object fetches: " <> unlines requests1)
+        (not (any (\l -> "/git/hosts.git/objects/" `isInfixOf` l) requests1))
+    applied1 <- h.applied
+
+    -- the branch force-pushed: the served commit does not descend from the loop's
+    commitDocumentWith True env (Just 15)
+    served2 <- trim <$> podmanOut ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "rev-parse", "main"]
+    (ancestor, _, _) <- readProcessWithExitCode "podman" ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "merge-base", "--is-ancestor", served1, served2] ""
+    assertBool "the push rewrote the branch" (served1 /= served2 && ancestor /= ExitSuccess)
+    waitForSecs 90 "the loop applying the force-pushed branch" ((== "15") <$> h.keepalive)
+    applied2 <- h.applied
+    assertBool ("a second application in the journal: " <> show (applied1, applied2)) (applied2 > applied1)
+    checkout2 <- trim <$> h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+    assertEqual "the checkout followed the rewritten branch" served2 checkout2
+    gitConfig <- h.onHost ["cat", checkout </> ".git" </> "config"]
+
+    -- down: no unit, no peer, no state directory (the checkout included)
+    d1 <- h.runWith gitHttpsRegistry "down"
+    expectOk "down from git over https" d1
+    assertEqual "the unit is gone" "not-found" =<< h.property "LoadState"
+    assertEqual "no peer left" [] =<< h.peersNow
+    d2 <- h.runWith gitHttpsRegistry "down"
+    expectOk "down (2) from git over https" d2
+    stateDirGone env
+    access <- podmanOut ["exec", env.envRegistry, "cat", "/var/log/nginx/access.log"]
+    let outputs = [snd r0, snd r1, snd d1, snd d2, access, gitConfig]
+    noSecrets env h outputs
+    fullJournal <- h.onHost ["journalctl", "--no-pager", "-o", "cat"]
+    assertEqual "the password is a fresh one" 32 (length password)
+    forM_ (zip [1 :: Int ..] (fullJournal : outputs)) $ \(i, o) ->
+        assertBool ("output " <> show i <> " holds the git password") (not (password `isInfixOf` o))
+    -- the credential was the operator's, so it is the test's to take away
+    podman ["exec", env.envHost, "sh", "-c", "git config --system --unset credential.helper; rm -f /etc/salmon-l2-git-credentials"]
+
+{- | A smart-HTTP CGI server for @git http-backend@, on @127.0.0.1:8081@
+behind nginx: one forked child per request (HTTP\/1.0, nginx buffers the
+body and sends its length), the request's headers handed over as @HTTP_*@
+(@Git-Protocol@ among them), the CGI's @Status:@ made the status line.
+Perl because the image has it and git, and nothing that runs a CGI.
+-}
+gitHttpBackendScript :: String
+gitHttpBackendScript =
+    unlines
+        [ "use strict; use warnings; use IO::Socket::INET;"
+        , "$SIG{CHLD} = 'IGNORE';"
+        , "my $s = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 8081, Listen => 16, ReuseAddr => 1) or die \"listen: $!\";"
+        , "while (1) {"
+        , "  my $c = $s->accept or next;"
+        , "  my $pid = fork;"
+        , "  if (!defined $pid || $pid) { close $c; next; }"
+        , "  $SIG{CHLD} = 'DEFAULT';"
+        , "  binmode $c;"
+        , "  my $line = <$c>; exit 0 unless defined $line;"
+        , "  $line =~ s/\\r?\\n\\z//;"
+        , "  my ($method, $uri) = split / /, $line;"
+        , "  my %h;"
+        , "  while (my $l = <$c>) { $l =~ s/\\r?\\n\\z//; last if $l eq ''; my ($k, $v) = split /:\\s*/, $l, 2; $h{lc $k} = $v; }"
+        , "  my ($path, $query) = split /\\?/, $uri, 2;"
+        , "  $path =~ s{\\A/git}{};"
+        , "  my $len = $h{'content-length'} // 0;"
+        , "  my $body = '';"
+        , "  while (length($body) < $len) { my $n = read($c, $body, $len - length($body), length($body)); last unless $n; }"
+        , "  for my $k (keys %h) { (my $e = uc $k) =~ s/-/_/g; $ENV{\"HTTP_$e\"} = $h{$k} unless $e eq 'AUTHORIZATION'; }"
+        , "  $ENV{GIT_PROJECT_ROOT} = '/srv/git'; $ENV{GIT_HTTP_EXPORT_ALL} = '1';"
+        , "  $ENV{REQUEST_METHOD} = $method; $ENV{PATH_INFO} = $path; $ENV{QUERY_STRING} = $query // '';"
+        , "  $ENV{CONTENT_TYPE} = $h{'content-type'} // ''; $ENV{CONTENT_LENGTH} = $len;"
+        , "  $ENV{REMOTE_ADDR} = '127.0.0.1'; $ENV{REMOTE_USER} = $h{'x-remote-user'} // '';"
+        , "  open(my $in, '+>', undef) or die; binmode $in; print $in $body; seek($in, 0, 0); open(STDIN, '<&', $in) or die;"
+        , "  my $out = `git http-backend`;"
+        , "  my ($head, $rest) = split /\\r?\\n\\r?\\n/, $out, 2;"
+        , "  $rest = '' unless defined $rest;"
+        , "  my $status = '200 OK'; my @hs;"
+        , "  for (split /\\r?\\n/, ($head // '')) { if (/\\AStatus:\\s*(.*)\\z/i) { $status = $1 } else { push @hs, $_ } }"
+        , "  print $c \"HTTP/1.0 $status\\r\\n\", (map { \"$_\\r\\n\" } @hs), 'Content-Length: ' . length($rest) . \"\\r\\n\\r\\n\", $rest;"
+        , "  close $c; exit 0;"
+        , "}"
+        ]
+
+-------------------------------------------------------------------------------
 -- the DNS-index case
 
 dnsCase :: Env -> IO ()
@@ -658,6 +843,10 @@ waitForSecs secs what probe = do
                 when (t - t0 > fromIntegral secs) $ ioError (userError (what <> " did not happen within " <> show secs <> "s"))
                 threadDelay 500000 >> go
     go
+
+-- | @n@ random bytes, in hex.
+randomHex :: Int -> IO String
+randomHex n = concatMap (printf "%02x") . ByteString.unpack <$> withBinaryFile "/dev/urandom" ReadMode (`ByteString.hGet` n)
 
 uniqueSuffix :: IO String
 uniqueSuffix = do
