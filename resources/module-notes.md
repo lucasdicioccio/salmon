@@ -862,7 +862,10 @@ whole-second comparison restarted a unit a second time right after its service n
 **Under `run serve` (F10).** `EdgeSpec.edge_serve :: Maybe ServeRole` (absent decodes as `Nothing`; JSON
 `"install"`/`"tending"`). `Nothing` and `ServeTending` build the edge exactly as before (Layer 0 compares the folded
 graphs). `ServeInstall`, what `TunnelTurnup.edgeSpecOf` now always sends, adds above the edge's root:
-`STATE_DIR/serve/salmon-tunnel` (`tunnel-edge-serve-binary`, a copy of `/proc/self/exe`, checked by comparing bytes,
+`STATE_DIR/serve/salmon-tunnel` (`tunnel-edge-serve-binary`, a copy of `/proc/self/exe`, checked by comparing bytes
+(`sameFileBytes` since feature `f9c8d9ba`: sizes, then 64 KiB chunks, both handles closed on return; it read both files
+lazily before, which left their handles open when the bytes differed early, and GHC's lock then refused a write to the
+copy, the failure the microdns install's case had shown; Layer 0, `Test.TunnelEdgeSpec` "the serve binary's check"),
 written to `.new` then renamed, no `down`), `STATE_DIR/serve/edge.json` (`serveDirectiveJson`: `{"edge": SPEC}` with
 `ServeTending`, the key `TunnelTurnup.Directive` decodes; no secret in it), the system unit `salmon-tunnel-NAME.service`
 (`serveUnitConfig`: `BIN run serve --up-directive edge.json --listen STATE_DIR/serve/serve.sock`, root,
@@ -990,7 +993,8 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
   `join.json` this wrote, against a real edge.
 - **Host spokes** are delivered for pull mode only: `hosts_dir/PEER.json` is a `Follow.Document` with one inline
   `spoke` directive (`meshSeedFor` with the real edge key, `genHost`), signed only with `hosts_signing_key` (part 4,
-  below). Over ssh is not built.
+  below). A host peer with its own `ssh` is also reached directly since feature `f9c8d9ba` ("Host delivery over ssh"
+  below).
 - **`run down`** (with `edge.ssh`, F6's second slice below) runs the edge directive's `run down` on the edge; every
   local file is kept and says so (`keptNote`). With `edge.gcp` nothing reaches the edge.
 
@@ -1013,7 +1017,8 @@ the first run left an empty `private.key` and failed at `wg pubkey` (the binary'
 written, and the kit started from them reached the edge. The turnup's own graph (ssh, read-back, probes) and
 `kit-rotate` still have not run.
 
-**Left (F6 is not finished):** host delivery over ssh; a real `run up` and `run down`. (Signing the host documents is
+**Left (F6 is not finished):** a real `run up` and `run down` of the turnup and the edge. (Host delivery over ssh is
+built since feature `f9c8d9ba`, "Host delivery over ssh" below.) (Signing the host documents is
 built since feature `9ddf2fac`, "Signed host documents" below.)
 (Uploading microdns's binary is built since feature `4c244621`, "microdns upload" below.)
 
@@ -1140,7 +1145,8 @@ renders differently (the directive, the edge directive and every node are as bef
   `/usr/local/bin/microdns`). `microdnsBinaryInstall` (`tunnel-edge-microdns-binary`, under microdns's
   prerequisites, so before the four copies into `/opt/rundir/microdns`) copies the upload (a relative path is from
   the run's working directory: the ssh login's home) to a sibling, chmod 0755, rename; `check` compares bytes (strict
-  reads: a half-consumed lazy read kept the upload's handle open and locked it, seen in the Layer 0 case); `down`
+  reads at first: a half-consumed lazy read kept the upload's handle open and locked it, seen in the Layer 0 case;
+  `sameFileBytes`, chunked, since feature `f9c8d9ba`); `down`
   removes the copy and leaves the upload. `serveDirectiveJson` drops the upload, so the tending loop names only the
   installed copy and declares no install node. microdns's restart guard also watches `edge_microdns_bin` when it is
   the install path (in both directives): a new upload restarts microdns once; the `/opt/rundir` copy (an
@@ -1199,8 +1205,62 @@ document's node in its place), and a file with the key under `hosts_dir` refused
 ... --follow-key` applying a signed document end to end; **run since** (feature `1a9eb5d5`, 2026-12-13) in
 `Test.TunnelLayer2Spec` step 14b (see there): the node wrote and signed the document, a host's `run serve --follow
 DIR --label nas --follow-key nas=PUB` applied it with kernel WireGuard and served a page through the edge, and refused
-a document for `nas` signed by another key. **Still not run:** RSA or EC signing keys (only Ed25519); ssh delivery to
-a host (still not built); a registry other than a directory; any live `run up`.
+a document for `nas` signed by another key. **Still not run:** RSA or EC signing keys (only Ed25519); a registry other
+than a directory; any live `run up`. (Delivery over ssh, which needs no signature, is built since feature `f9c8d9ba`,
+below.)
+
+**Host delivery over ssh (feature `f9c8d9ba`, part 5 of the turnup follow-ups, 2026-12-13).** A host peer may carry
+`ssh` (`host`, `port`, `user`, `identity`, `known_hosts`, the edge's `SshDecl`; paths anchored to the file's directory
+by `loadTunnel`). Unset, nothing renders differently (`whenSet`; no node is added). Refused: `ssh` on a kit, and on a
+host the edge's own refusals (`sshProblems`, shared: an empty host or user, a port outside 1 to 65535, a comma or
+whitespace in a path, which rsync's `--rsh` would split; the edge's messages are the same words as before).
+- **The turnup** adds, per such host, `hostCall` (`deferred` `salmon-tunnel host NAME PEER`) after the edge call and
+  the key read-back, before the probes: at `up` it builds the host's `spoke` directive (`readHostSpec`, the code the
+  host document already used, from `kits_dir/edge.pub` and the kits' public keys; a missing one fails naming it,
+  before any ssh), then walks `uploadAndCallSelf`: `mkdir -p tmp` over ssh (`remoteTmp`), this binary into `~/tmp`
+  over rsync, `sudo tmp/salmon-tunnel run up` with the directive on stdin, all under the peer's identity, known-hosts
+  file and port. The host document is still written (a host may follow it too). Nothing secret goes over the wire:
+  the host makes its own private key, as every mesh host does.
+- **`config host-push --file F --peer P`** (`DirHostPush`, `hostPushOp`): that host's call alone, without the edge,
+  from the keys a turnup left on the control machine. `config` refuses a kit, a host without `ssh`, an unknown peer.
+- **`run down`**: `hostTeardown` walks the same upload and `sudo tmp/salmon-tunnel run down` (as `edgeTeardown`
+  does), before the edge's teardown. With nothing to build the directive from it is a no-op that says so
+  (`NothingToTearDown`), not a failure, which would block the edge's own teardown.
+- **Found by the Layer 2 run and fixed:** (1) rsync does not make the directory it copies into, and a fresh login has
+  no `~/tmp`: the upload exited 3. `uploadAndCallSelf` (now also the edge's, with the microdns upload standing on the
+  same `remoteTmp`) makes it first; inside the opaque deferred walk, so the turnup's outer graph is unchanged, but the
+  edge's up walk has one more node (`Self.uploadAndCallSelfAsSudoWith`, used by other recipes, is unchanged and has
+  the same gap). (2) **The spoke directive's `run down` ran `apt-get remove -q` for `wireguard`, `iproute2` and
+  `nftables`** (the mesh host's `deb` nodes have a `down`; it failed only because apt asked for confirmation) and tried
+  to remove the directory holding the key the host keeps. `spokeOp` (what `DirSpoke` now builds) applies
+  `Edge.packagesKept` and keeps the key's directory: only `down`s change, help, notes and refs are the mesh's
+  (compared in Layer 0), so a host already following its document re-applies nothing. A pull-mode host dropping its
+  document under `serve` would have done the same before. `specs/wireguard-mesh.md` section 2 ("only the peers have a
+  `down`") is wrong about the packages and the key's directory for `WireGuardMesh.hostOp` itself, which is unchanged
+  for its other callers.
+**Run (2026-12-13, the author's workstation, podman 5.7):** Layer 0, `Test.TunnelTurnupSpec` "host delivery over ssh
+(part 5)" (10 cases: unset unchanged; parse, round trip, anchoring; refusals, the edge's messages unchanged; the
+turnup's order and the call's notes; the walk's mkdir, upload and `sudo ... run up|down`, the host's ssh argv with
+`Port=2222`; `host-push`'s seed, round trip, graph and its refusals in the graph and at `config`; `up` failing on a
+missing `edge.pub` or kit key before any ssh, `down` a no-op then; `spokeOp` against the mesh host and its kept key
+directory on a temporary directory; `readHostSpec` = `hostSpecOf`), the microdns case updated (one `mkdir` the upload
+stands on) and the "calls" filters narrowed to `sudo` calls. Layer 2, `Test.TunnelSshDeliverySpec`: a throwaway sshd
+in a container of `localhost/salmon-tunnel-l2-ssh:1` (`test/tunnel-l2/Containerfile.ssh`, the Layer 2 image plus
+`openssh-server`, `sudo`, `rsync` and a login `salmon` with passwordless sudo), its host key and the client key
+generated per run in a temporary directory, the host key pinned in a known-hosts file, and the control machine a
+second container of the same image on the same podman network (so no ssh ran from the workstation and nothing read
+its `~/.ssh`; no host port). `salmon-tunnel config host-push ... | salmon-tunnel run up` made `~/tmp`, uploaded the
+binary, applied the spoke under sudo with kernel WireGuard (the edge's key as the one peer, at `192.0.2.1:51820`,
+`10.77.0.10/24`, the host's own 0600 key); a second `run up` changed nothing; with a known-hosts file pinning another
+key ssh refused ("REMOTE HOST IDENTIFICATION HAS CHANGED") and nothing was uploaded; `run down` removed the peer and
+kept the interface, the key and the three packages; a last `run up` put the peer back; no output held the host's or
+the client's private key. The edge was not there (only its public key), so no handshake: that is step 14b's. The
+whole experimental suite: 275 passing in 162 s (the ACME and `Test.TunnelLayer2Spec` Layer 2 cases skipped: no microdns
+on PATH; `Test.TunnelHostSpokeSpec` ran for real), built through a local `cabal.perso.project`; the image was removed
+afterwards.
+**Not run:** the turnup's own `run up` with an edge (its edge call, read-back and host call in one pass); the edge's
+ssh call and its microdns rsync upload against a real sshd (they share `uploadAndCallSelf`/`remoteTmp` with what ran,
+not the nodes themselves); a host on a non-22 port over ssh (only the argv); a live `run down` of the turnup.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

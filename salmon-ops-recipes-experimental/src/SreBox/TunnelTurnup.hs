@@ -11,6 +11,7 @@ graph each directive becomes.
 > salmon-tunnel config --file tunnel.json | salmon-tunnel run up
 > salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel run up
 > salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel run up
+> salmon-tunnel config host-push --file tunnel.json --peer nas | salmon-tunnel run up
 
 == The file
 
@@ -57,6 +58,12 @@ absolute from the file's own directory.
    label ('signHostDocument'), and the host verifies it before applying
    anything with @--follow-key PEER=KEY.pub@ ('verifyHostDocument' is that
    check); unset, it is unsigned, as before.
+   A host peer with its own @ssh@ (host, port, user, identity, known hosts,
+   as the edge's) is also reached directly ('hostCall'): @~\/tmp@ made over
+   ssh, this binary uploaded there over rsync, then @sudo tmp\/salmon-tunnel
+   run up@ with the same @spoke@ directive on its standard input. The
+   @host-push@ seed does that for one host alone, from the keys a turnup
+   left on the control machine ('hostPushOp').
 6. For each route with @"probe": true@, a "Salmon.Builtin.Nodes.Readiness"
    wait for @https:\/\/NAME.DOMAIN\/@ to answer below 500 ('routeReadiness').
 
@@ -70,7 +77,9 @@ With @edge.gcp@ the edge is not called: the instance is deleted, then its two
 firewall rules, each only if it carries this tunnel's ownership mark
 ('gcpEdgeCall'); one without it is somebody else's and is left where it is.
 The static address, the CA's key, its project metadata and the client key are
-kept. Every
+kept. A host peer with @ssh@ gets its spoke directive's @run down@ over ssh
+('hostTeardown'), before the edge's: its link to the edge goes, its
+interface, key and packages stay ('spokeOp'). Every
 local file this graph writes is kept, and says so in its notes: the kits'
 keys (an issued kit points at them), @join.json@, @edge.pub@ and the host
 documents.
@@ -152,6 +161,13 @@ module SreBox.TunnelTurnup (
     keptNote,
     edgeDownNote,
     sshEdgeCall,
+    hostCall,
+    hostCallNotes,
+    sshHostCall,
+    hostTeardown,
+    hostPushOp,
+    spokeOp,
+    readHostSpec,
     microdnsUpload,
     microdnsRemotePath,
     edgeTeardown,
@@ -219,8 +235,8 @@ import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (Ref, mkRef)
-import Salmon.Op.Track (Track (..), trackedGraph)
-import Salmon.Reporter (contramap, reportPrint)
+import Salmon.Op.Track (Track (..), Tracked (..), bindTracked, trackedGraph)
+import Salmon.Reporter (ReporterM (..), contramap, reportPrint)
 
 import qualified SreBox.Gcp.VmProvision as VmProvision
 import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
@@ -247,17 +263,20 @@ data Seed
       SeedKitIssue FilePath Text
     | -- | @kit-rotate --file F --peer P@: the key moved aside, a new pair issued
       SeedKitRotate FilePath Text
+    | -- | @host-push --file F --peer P@: one host's spoke directive applied over ssh
+      SeedHostPush FilePath Text
 
 instance ParseRecord Seed where
     parseRecord = (kits <|> turnup) <**> helper
       where
         file = strOption (long "file" <> metavar "PATH" <> Opt.help "the tunnel's declaration, as JSON")
-        peer = strOption (long "peer" <> metavar "NAME" <> Opt.help "a kit peer of the declaration")
+        peer = strOption (long "peer" <> metavar "NAME" <> Opt.help "a peer of the declaration (a kit, or for host-push a host with ssh)")
         turnup = SeedTurnup <$> file
         kits =
             hsubparser
                 ( command "kit-issue" (info (SeedKitIssue <$> file <*> peer) (progDesc "issue a kit's key pair (if absent) and write its join.json"))
                     <> command "kit-rotate" (info (SeedKitRotate <$> file <*> peer) (progDesc "move a kit's key aside and issue a new pair"))
+                    <> command "host-push" (info (SeedHostPush <$> file <*> peer) (progDesc "apply one host's spoke directive over ssh, from the edge key and kit keys the turnup kept"))
                 )
 
 {- | What @run@ reads. The turnup and the kit seeds run on the control
@@ -272,6 +291,8 @@ data Directive
       DirKitRotate Tunnel Text Text Text
     | DirEdge EdgeSpec
     | DirSpoke Mesh.HostSpec
+    | -- | one host peer (with @ssh@), reached as the turnup reaches it
+      DirHostPush Tunnel Self.SelfPath Text
     deriving (Eq, Show)
 
 instance ToJSON Directive where
@@ -281,6 +302,7 @@ instance ToJSON Directive where
         DirKitRotate t p prev stamp -> object ["kit_rotate" .= object ["tunnel" .= t, "peer" .= p, "previous_public_key" .= prev, "stamp" .= stamp]]
         DirEdge s -> object ["edge" .= s]
         DirSpoke h -> object ["spoke" .= h]
+        DirHostPush t self p -> object ["host_push" .= object ["tunnel" .= t, "self" .= self, "peer" .= p]]
 
 instance FromJSON Directive where
     parseJSON = withObject "salmon-tunnel directive" $ \o ->
@@ -295,7 +317,8 @@ instance FromJSON Directive where
                     v
             [("edge", v)] -> DirEdge <$> parseJSON v
             [("spoke", v)] -> DirSpoke <$> parseJSON v
-            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke"
+            [("host_push", v)] -> objectOf "host_push" ["tunnel", "self", "peer"] (\i -> DirHostPush <$> i .: "tunnel" <*> i .: "self" <*> i .: "peer") v
+            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push"
 
 program :: Track' Directive
 program = Track $ \case
@@ -303,7 +326,27 @@ program = Track $ \case
     DirKitIssue t p -> kitIssueOp t p
     DirKitRotate t p prev stamp -> kitRotateOp t p prev stamp
     DirEdge s -> Edge.edgeOp reportPrint Edge.debianBinaries s
-    DirSpoke h -> Mesh.hostOp reportPrint (Edge.debianBinaries.bin_mesh) h
+    DirSpoke h -> spokeOp h
+    DirHostPush t self p -> hostPushOp self t p
+
+{- | The @spoke@ directive's graph: the mesh host ("SreBox.WireGuardMesh"),
+with every Debian package node's @down@ a no-op ('Edge.packagesKept', as
+on the edge) and the private key's directory kept. Only @down@ changes:
+help, notes and refs are the mesh's, so a host already following its
+document re-applies nothing. Found by the first @run down@ of a spoke over
+ssh ("Test.TunnelSshDeliverySpec"): it ran @apt-get remove -q@ for
+@wireguard@, @iproute2@ and @nftables@ (which failed only because apt asked
+for confirmation) and tried to remove the directory holding the key the
+host keeps; a pull-mode host dropping its document would have done the
+same under @serve@. What @run down@ removes is the host's peers.
+-}
+spokeOp :: Mesh.HostSpec -> Op
+spokeOp h = fmap (fmap keepKeyDir) (Edge.packagesKept (Mesh.hostOp reportPrint (Edge.debianBinaries.bin_mesh) h))
+  where
+    keyDir = mkRef "directory" (takeDirectory h.host_privkey_path)
+    keepKeyDir ext
+        | ext.ref == keyDir = ext{down = pure ()}
+        | otherwise = ext
 
 {- | Reads the file, refuses a declaration with anything wrong in it, and for
 the kit seeds refuses a peer that is not a @kit@ peer of it.
@@ -330,6 +373,15 @@ configure = Configure $ \case
             throwIO (userError ("salmon-tunnel: " <> paths.kit_public_key <> " does not hold a WireGuard public key"))
         stamp <- Text.pack . formatTime defaultTimeLocale "%Y%m%dT%H%M%SZ" <$> getCurrentTime
         pure (DirKitRotate t p prev stamp)
+    SeedHostPush path p -> do
+        t <- loaded path
+        case [x | x <- t.tunnelPeers, x.peerName == p] of
+            [x] | x.peerKind == HostPeer, isJust x.peerSsh -> pure ()
+            [x] | x.peerKind == HostPeer -> throwIO (userError ("salmon-tunnel: host peer " <> Text.unpack p <> " has no ssh: the turnup cannot reach it (it follows its document under hosts_dir)"))
+            [_] -> throwIO (userError ("salmon-tunnel: peer " <> Text.unpack p <> " is a kit, not a host"))
+            _ -> throwIO (userError ("salmon-tunnel: no peer " <> Text.unpack p <> " in the declaration"))
+        self <- Self.readSelfPath_linux
+        pure (DirHostPush t self p)
   where
     loaded path = either (throwIO . userError . ("salmon-tunnel: " <>)) pure =<< loadTunnel path
     kitPeer t p = case [x | x <- t.tunnelPeers, x.peerName == p] of
@@ -455,6 +507,10 @@ data Peer = Peer
     -- ^ this peer's override of 'tunnelKeepalive' (@0@: none), for a kit in
     -- its @join.json@ and for a host on its link to the edge
     , peerRoutes :: [Route]
+    , peerSsh :: Maybe SshDecl
+    -- ^ a host's: how the turnup reaches it to apply its @spoke@ directive
+    -- itself ('hostCall'), as it reaches the edge. Unset, the host follows
+    -- its pull-mode document only, as before. Refused on a kit.
     }
     deriving (Eq, Show)
 
@@ -644,7 +700,7 @@ instance ToJSON PeerKind where
 
 instance FromJSON Peer where
     parseJSON =
-        objectOf "peer" ["name", "kind", "address", "public_key", "keepalive_seconds", "routes"] $ \o ->
+        objectOf "peer" ["name", "kind", "address", "public_key", "keepalive_seconds", "routes", "ssh"] $ \o ->
             Peer
                 <$> o .: "name"
                 <*> o .: "kind"
@@ -652,6 +708,7 @@ instance FromJSON Peer where
                 <*> o .:? "public_key"
                 <*> o .:? "keepalive_seconds"
                 <*> o .:? "routes" .!= []
+                <*> o .:? "ssh"
 
 instance ToJSON Peer where
     toJSON p =
@@ -662,6 +719,7 @@ instance ToJSON Peer where
             , whenSet "public_key" p.peerPublicKey
             , whenSet "keepalive_seconds" p.peerKeepalive
             , always "routes" p.peerRoutes
+            , whenSet "ssh" p.peerSsh
             ]
 
 instance FromJSON Route where
@@ -719,12 +777,14 @@ loadTunnel path = do
             { tunnelKitsDir = anchor home t.tunnelKitsDir
             , tunnelHostsDir = anchor home t.tunnelHostsDir
             , tunnelHostsSigningKey = anchor home <$> t.tunnelHostsSigningKey
+            , tunnelPeers = [p{peerSsh = sshAnchored <$> p.peerSsh} | p <- t.tunnelPeers]
             , tunnelEdge = case t.tunnelEdge.edgeReach of
-                ReachSsh s -> edgeAnchored{edgeReach = ReachSsh s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}}
+                ReachSsh s -> edgeAnchored{edgeReach = ReachSsh (sshAnchored s)}
                 ReachGcp g -> edgeAnchored{edgeReach = ReachGcp g{gcpKeysDir = anchor home g.gcpKeysDir}}
             }
       where
         edgeAnchored = t.tunnelEdge{edgeMicrodnsUpload = anchor home <$> t.tunnelEdge.edgeMicrodnsUpload}
+        sshAnchored s = s{sshIdentity = anchor home <$> s.sshIdentity, sshKnownHosts = anchor home <$> s.sshKnownHosts}
     anchor home f = if isAbsolute f then f else home </> f
 
 -------------------------------------------------------------------------------
@@ -1157,19 +1217,15 @@ turnupProblems t =
     mconcat
         [ case e.edgeReach of
             ReachGcp g -> gcpProblems t g
-            ReachSsh s ->
-                mconcat
-                    [ ["edge.ssh.host is empty" | Text.null (Text.strip s.sshHost)]
-                    , ["edge.ssh.user is empty" | Text.null (Text.strip s.sshUser)]
-                    , ["edge.ssh.port " <> tshow s.sshPort <> " is not a port" | not (port s.sshPort)]
-                    , ["edge.ssh." <> what <> " " <> q (Text.pack f) <> " has a comma or whitespace" | (what, Just f) <- [("identity", s.sshIdentity), ("known_hosts", s.sshKnownHosts)], any (\c -> Char.isSpace c || c == ',') f]
-                    ]
+            ReachSsh s -> sshProblems "edge.ssh" s
         , ["edge.public_address is missing and edge.ssh.host is not an IPv4 address" | e.edgePublicAddress == Nothing, not gcp]
         , ["edge.public_address is set: with edge.gcp it is the reserved address, read at up" | isJust e.edgePublicAddress, gcp]
         , ["edge.endpoint_name " <> q n <> " is not a DNS name (letters, digits and hyphens in dot-separated labels, not an address)" | Just n <- [e.edgeEndpointName], not (dnsName n)]
         , ["peer name " <> q p.peerName <> " is not 1 to 32 of [a-z0-9-] starting with a letter or digit" | p <- t.tunnelPeers, not (peerName p.peerName)]
         , ["kit peer " <> q p.peerName <> " declares a public_key: a kit's key is issued (kit-issue), not declared" | p <- kitPeers t, isJust p.peerPublicKey]
         , ["host peer " <> q p.peerName <> " has no public_key" | p <- hostPeers t, p.peerPublicKey == Nothing]
+        , ["kit peer " <> q p.peerName <> " has ssh: a kit is a container the operator runs, the turnup reaches only hosts" | p <- kitPeers t, isJust p.peerSsh]
+        , concat [sshProblems ("host peer " <> q p.peerName <> "'s ssh") s | p <- hostPeers t, Just s <- [p.peerSsh]]
         , ["host peer " <> q p.peerName <> "'s public_key is not a WireGuard key (base64 of 32 bytes)" | p <- hostPeers t, Just k <- [p.peerPublicKey], not (isWireGuardKey k)]
         , ["keepalive_seconds " <> tshow k <> " is not 0 to 65535" | k <- t.tunnelKeepalive : [k | p <- t.tunnelPeers, Just k <- [p.peerKeepalive]], k < 0 || k > 65535]
         , ["probe_seconds " <> tshow t.tunnelProbeSeconds <> " is below 1" | t.tunnelProbeSeconds < 1]
@@ -1201,6 +1257,14 @@ turnupProblems t =
         ReachSsh _ -> False
     q x = "\"" <> x <> "\""
     port n = n >= 1 && n <= 65535
+    -- the edge's and a host's: the paths go into rsync's --rsh, split on whitespace
+    sshProblems what s =
+        mconcat
+            [ [what <> ".host is empty" | Text.null (Text.strip s.sshHost)]
+            , [what <> ".user is empty" | Text.null (Text.strip s.sshUser)]
+            , [what <> ".port " <> tshow s.sshPort <> " is not a port" | not (port s.sshPort)]
+            , [what <> "." <> k <> " " <> q (Text.pack f) <> " has a comma or whitespace" | (k, Just f) <- [("identity", s.sshIdentity), ("known_hosts", s.sshKnownHosts)], any (\c -> Char.isSpace c || c == ',') f]
+            ]
     -- lexically (both are absolute after 'loadTunnel'), with @..@ taken
     -- back, so @hosts\/..\/hosts\/k@ is under and @hosts\/..\/k@ is not
     under dir f = lexical dir `isPrefixOf` lexical f
@@ -1304,7 +1368,7 @@ guarded t ok = case turnupProblems t of
 turnupOp :: Self.SelfPath -> Tunnel -> Op
 turnupOp self t =
     guarded t $
-        op "salmon-tunnel" (deps (edgeKey : joins <> hostDocs <> probes)) $ \actions ->
+        op "salmon-tunnel" (deps (edgeKey : joins <> hostDocs <> hostCalls <> probes)) $ \actions ->
             actions
                 { help = "tunnel " <> t.tunnelName <> " for *." <> t.tunnelDomain
                 , ref = mkRef "salmon-tunnel" t.tunnelName
@@ -1318,7 +1382,9 @@ turnupOp self t =
         ReachGcp g -> edgePublicKeyReadback t `inject` (edgeAddressFile t g `inject` call)
     joins = [joinFile t p `inject` edgeKey | p <- kitPeers t]
     hostDocs = [hostDocumentFile t p.peerName `inject` edgeKey `inject` call | p <- hostPeers t]
-    probes = [foldl inject (routeReadiness t r) (call : joins <> hostDocs) | p <- t.tunnelPeers, r <- p.peerRoutes, r.routeProbe]
+    -- only hosts with ssh; the edge first (the call reads edge.pub, which the read-back writes)
+    hostCalls = [hostCall self t p s `inject` edgeKey `inject` call | p <- hostPeers t, Just s <- [p.peerSsh]]
+    probes = [foldl inject (routeReadiness t r) (call : joins <> hostDocs <> hostCalls) | p <- t.tunnelPeers, r <- p.peerRoutes, r.routeProbe]
 
 -- | One kit's key pair (if absent) and its @join.json@; the edge is reached only to read its public key once.
 kitIssueOp :: Tunnel -> Text -> Op
@@ -1511,19 +1577,31 @@ built from the kits' public keys on its standard input.
 -}
 sshEdgeCall :: Self.SelfPath -> Tunnel -> SshDecl -> CLI.BaseCommand -> [(Text, Text)] -> Op
 sshEdgeCall self t s base keys =
-    flip (foldl inject) [microdnsUpload (sshClientOpts s) s.sshUser s.sshHost f | CLI.Up <- [base], Just f <- [t.tunnelEdge.edgeMicrodnsUpload]] $
-      trackedGraph $
-        Self.uploadAndCallSelfAsSudoWith
-            (sshClientOpts s)
-            reportPrint
-            reportPrint
-            "tmp"
-            (Self.Remote s.sshUser s.sshHost)
-            self
-            Ssh.preExistingRemoteMachine
-            program
-            base
-            (DirEdge (edgeSpecOf t keys))
+    flip (foldl inject) [microdnsUpload (sshClientOpts s) s.sshUser s.sshHost f `inject` remoteTmp (sshClientOpts s) s.sshUser s.sshHost | CLI.Up <- [base], Just f <- [t.tunnelEdge.edgeMicrodnsUpload]] $
+        uploadAndCallSelf self s base (DirEdge (edgeSpecOf t keys))
+
+{- | This binary uploaded into the login's @~\/tmp@ (made first:
+'remoteTmp'), then run there under sudo with the directive on its standard
+input: "Salmon.Builtin.Nodes.Self"'s upload-and-call, with the directory
+made before the upload.
+-}
+uploadAndCallSelf :: Self.SelfPath -> SshDecl -> CLI.BaseCommand -> Directive -> Op
+uploadAndCallSelf self s base d =
+    trackedGraph $
+        withTmp (Self.uploadSelfWith opts reportPrint "tmp" (Self.Remote s.sshUser s.sshHost) self) `bindTracked` \remote ->
+            Self.callSelfOpts Self.defaultCallOpts{Self.callClient = opts, Self.callAsSudo = True} reportPrint Ssh.preExistingRemoteMachine remote program base d
+  where
+    opts = sshClientOpts s
+    withTmp tracked = tracked{track = Track (\x -> tracked.track.run x `inject` remoteTmp opts s.sshUser s.sshHost)}
+
+{- | @mkdir -p tmp@ over ssh, in the login's home: rsync does not make the
+directory it copies into, and a fresh login has no @~\/tmp@ (rsync then
+exits 3, seen against a fresh sshd in "Test.TunnelSshDeliverySpec").
+Creates, never removes: other files may be there.
+-}
+remoteTmp :: Ssh.ClientOpts -> Text -> Text -> Op
+remoteTmp opts user host =
+    Ssh.callWith opts reportPrint Debian.ssh Ssh.preExistingRemoteMachine (Ssh.Remote user host) "mkdir" ["-p", "tmp"] ""
 
 {- | Where the turnup uploads @edge.microdns_upload@ on the edge: beside
 this binary, relative to the ssh login's home, as the edge directive's
@@ -1802,15 +1880,107 @@ hostDocumentFile t name =
                             s <- either (Left . ("cannot sign: " <>)) Right signed
                             inner <- either (Left . ("the document just signed does not verify: " <>)) Right (verifyHostDocument pub name s)
                             Right (s, Just (pub, inner))
-    renderedDocument = do
-        resolved <- resolvedTunnel t
-        edgeKey <- readKey (edgePublicKeyPath t)
-        kitKeys <- readKitKeys t
-        pure $ case (resolved, edgeKey, kitKeys) of
-            (Left why, _, _) -> Left why
-            (_, Nothing, _) -> Left "the edge's public key is not read back yet"
-            (_, _, Nothing) -> Left "a kit's public key is missing"
-            (Right r, Just ek, Just ks) -> either (Left . Text.intercalate "; ") (Right . renderHostDocument r) (hostSpecOf r ek ks name)
+    renderedDocument = fmap (renderHostDocument t) <$> readHostSpec t name
+
+{- | A host's @spoke@ directive, built at @up@ from what the turnup keeps on
+the control machine: the edge's public key (@kits_dir\/edge.pub@), every
+kit's public key and, with @edge.gcp@, the edge's address. What the host
+document carries, and what 'hostCall' sends.
+-}
+readHostSpec :: Tunnel -> Text -> IO (Either Text Mesh.HostSpec)
+readHostSpec t name = do
+    resolved <- resolvedTunnel t
+    edgeKey <- readKey (edgePublicKeyPath t)
+    kitKeys <- readKitKeys t
+    pure $ case (resolved, edgeKey, kitKeys) of
+        (Left why, _, _) -> Left why
+        (_, Nothing, _) -> Left "the edge's public key is not read back yet"
+        (_, _, Nothing) -> Left "a kit's public key is missing"
+        (Right r, Just ek, Just ks) -> either (Left . Text.intercalate "; ") Right (hostSpecOf r ek ks name)
+
+{- | A host peer with @ssh@, reached as the edge is: this binary uploaded to
+the host's @~\/tmp@ over rsync, then @sudo tmp\/salmon-tunnel run up@ with
+the host's @spoke@ directive ('readHostSpec', built at @up@ from
+@kits_dir\/edge.pub@ and the kits' public keys) on its standard input, under
+the peer's identity, known-hosts file and port. A
+"Salmon.Builtin.Nodes.Deferred" node, opaque to @run tree@ like the edge call.
+
+The host makes its own private key, as every mesh host does: nothing secret
+goes over the wire, and the directive holds only public keys. Its @down@
+('hostTeardown') runs the same directive's @run down@ there, which removes
+the host's peers (its link to the edge); the interface, its private key,
+the routes and the nft rules stay ("SreBox.WireGuardMesh").
+-}
+hostCall :: Self.SelfPath -> Tunnel -> Peer -> SshDecl -> Op
+hostCall self t p s =
+    amendNode
+        ( \ext ->
+            ext
+                { notes = hostCallNotes t p s
+                , up = readHostSpec t p.peerName >>= either (\why -> throwIO (userError ("salmon-tunnel: host " <> Text.unpack p.peerName <> ": " <> Text.unpack why))) (const ext.up)
+                , down = hostTeardown self t p s
+                }
+        )
+        $ Deferred.deferred
+            reportPrint
+            Deferred.Deferred
+                { Deferred.deferredName = hostCallName t p.peerName
+                , Deferred.deferredHelp = "host " <> p.peerName <> "'s spoke directive, over ssh to " <> s.sshUser <> "@" <> s.sshHost
+                , Deferred.deferredRead = either (const Nothing) Just <$> readHostSpec t p.peerName
+                , Deferred.deferredGraph = sshHostCall self s CLI.Up
+                }
+
+hostCallName :: Tunnel -> Text -> Text
+hostCallName t name = "salmon-tunnel host " <> t.tunnelName <> " " <> name
+
+-- | The host call's notes: where it goes and what it runs there (paths and names, no key).
+hostCallNotes :: Tunnel -> Peer -> SshDecl -> [Text]
+hostCallNotes t p s =
+    [ "uploads this binary to " <> s.sshUser <> "@" <> s.sshHost <> ":tmp/ over rsync and runs sudo tmp/salmon-tunnel run up with host " <> p.peerName <> "'s spoke directive on stdin"
+    , "the directive is built at up from " <> Text.pack (edgePublicKeyPath t) <> " and the kits' public keys; the host makes its own private key"
+    , "`run down` runs the spoke directive's `run down` on the host: its link to the edge goes; its interface, key and packages stay"
+    ]
+
+{- | What the host call walks: this binary uploaded to the host's @~\/tmp@,
+then @sudo BINARY run up@ (or @run down@) with the spoke directive on its
+standard input.
+-}
+sshHostCall :: Self.SelfPath -> SshDecl -> CLI.BaseCommand -> Mesh.HostSpec -> Op
+sshHostCall self s base h = uploadAndCallSelf self s base (DirSpoke h)
+
+{- | The host call's @down@: the spoke directive rebuilt from the kept keys,
+then 'sshHostCall' with 'CLI.Down' walked __up__ (the upload must happen,
+and the remote's teardown is the call's effect), as 'edgeTeardown' does.
+When the keys are not there to build it from (a turnup that never came up),
+nothing can name the host's peers and nothing is reached: a no-op that
+says so, not a failure (which would block the edge's own teardown).
+-}
+hostTeardown :: Self.SelfPath -> Tunnel -> Peer -> SshDecl -> IO ()
+hostTeardown self t p s =
+    readHostSpec t p.peerName >>= \case
+        Left _ -> runReporter reportPrint (Deferred.NothingToTearDown name)
+        Right h -> do
+            ok <- UpDown.upTree (contramap (Deferred.Nested name) reportPrint) (pure . runIdentity) (sshHostCall self s CLI.Down h)
+            unless ok (throwIO (Deferred.NestedWalkFailed name "down"))
+  where
+    name = hostCallName t p.peerName
+
+{- | @host-push@: one host peer's call ('hostCall') alone, without the edge.
+It reads the edge's public key and the kits' public keys that the turnup's
+@run up@ left on the control machine, and fails naming what is missing.
+For a host added or rebuilt after the turnup, or to push again by hand.
+-}
+hostPushOp :: Self.SelfPath -> Tunnel -> Text -> Op
+hostPushOp self t name =
+    guarded t $ case [p | p <- hostPeers t, p.peerName == name] of
+        [p] | Just s <- p.peerSsh ->
+            op "salmon-tunnel-host-push" (deps [hostCall self t p s]) $ \actions ->
+                actions
+                    { help = "host " <> name <> " of tunnel " <> t.tunnelName <> ", over ssh"
+                    , ref = mkRef "salmon-tunnel-host-push" (t.tunnelName, name)
+                    }
+        [_] -> refused t ["host peer " <> name <> " has no ssh"]
+        _ -> refused t ["no host peer " <> name]
 
 {- | Waits, from the control machine, for @https:\/\/LABEL.DOMAIN\/@ to
 answer with a status below 500 (nginx answers 502 while the spoke is down).

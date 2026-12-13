@@ -22,6 +22,7 @@ import qualified Data.Text.Encoding as Text
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import Data.Bits ((.&.))
 import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -815,4 +816,41 @@ microdnsUploadTests =
         assertEqual "reinstalled" "microdns v2" reinstalled
         assertBool "down removed the copy" gone
         assertBool "down left the upload" uploadKept
+    , testCase "sameFileBytes: equal, a size apart, one byte apart at the start or past the first chunk, empty" $
+        withSystemTempDirectory "salmon-tunnel-same-bytes" $ \dir -> do
+            let f = (dir </>)
+                big = ByteString.replicate 200000 0x61
+            ByteString.writeFile (f "a") big
+            ByteString.writeFile (f "b") big
+            ByteString.writeFile (f "short") (ByteString.take 199999 big)
+            ByteString.writeFile (f "first") (ByteString.cons 0x62 (ByteString.drop 1 big))
+            ByteString.writeFile (f "late") (ByteString.take 150000 big <> ByteString.cons 0x62 (ByteString.drop 150001 big))
+            ByteString.writeFile (f "e1") ""
+            ByteString.writeFile (f "e2") ""
+            mapM_
+                (\(x, y, want) -> sameFileBytes (f x) (f y) >>= assertEqual (x <> " vs " <> y) want)
+                [("a", "b", True), ("a", "short", False), ("a", "first", False), ("a", "late", False), ("e1", "e2", True), ("e1", "a", False)]
+            -- both handles are closed on return: the files can be opened for writing at once
+            ByteString.writeFile (f "first") "rewritten"
+            ByteString.writeFile (f "a") "rewritten"
+    , testCase "the serve binary's check: a copy that differs in its first bytes can be rewritten right after the check (no handle left open)" $
+        withSystemTempDirectory "salmon-tunnel-serve-binary" $ \dir -> do
+            let s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
+                p = servePaths s
+                ext = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (foldEdge s)), r == mkRef "tunnel-edge-serve-binary" p.serve_binary]
+            createDirectoryIfMissing True p.serve_dir
+            absent <- ext.check
+            self <- ByteString.readFile "/proc/self/exe"
+            -- the same size, the first byte changed: a lazy comparison stopped there and kept both handles
+            ByteString.writeFile p.serve_binary (ByteString.cons (ByteString.head self + 1) (ByteString.drop 1 self))
+            differs <- ext.check
+            r <- try (ByteString.writeFile p.serve_binary "not the binary")
+            ext.up
+            same <- ext.check
+            mode <- fileMode <$> getFileStatus p.serve_binary
+            assertEqual "absent" (Failure "absent") absent
+            assertEqual "differs" (Failure "differs from the running binary") differs
+            either (\e -> assertFailure ("the file was still open after check: " <> show (e :: IOError))) pure r
+            assertEqual "copied" Success same
+            assertEqual "mode" 0o755 (mode .&. 0o777)
     ]
