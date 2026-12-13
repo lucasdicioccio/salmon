@@ -68,6 +68,8 @@ module SreBox.TunnelHost (
     hostServeArgs,
     spokeOfDocument,
     defaultHostStateDir,
+    hostGitCheckout,
+    spokeTeardownNotes,
 
     -- * Nodes
     hostFollowOp,
@@ -89,7 +91,7 @@ import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Directory (doesFileExist, removeFile)
+import System.Directory (doesDirectoryExist, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.FilePath (isAbsolute, (</>))
 
 import qualified Salmon.Actions.Follow as Follow
@@ -323,10 +325,7 @@ spokeTeardown spokeOf h =
     op "tunnel-host-spoke-teardown" nodeps $ \actions ->
         actions
             { help = "host " <> h.follow_peer <> "'s spoke, walked down at run down from the last document the loop applied"
-            , notes =
-                [ "reads " <> Text.pack (Follow.cachePath p.host_cache lbl) <> " at down" <> maybe "" (\k -> ", verified for label " <> h.follow_peer <> " under " <> Text.pack k) h.follow_key
-                , "does nothing at up: the loop applies the document"
-                ]
+            , notes = spokeTeardownNotes h
             , ref = mkRef "tunnel-host-spoke-teardown" h.follow_peer
             , up = pure ()
             , down = do
@@ -340,11 +339,44 @@ spokeTeardown spokeOf h =
                         let path = Follow.cachePath p.host_cache lbl
                         present <- doesFileExist path
                         when present (removeFile path)
+                -- the git registry's checkout lives in the cache directory,
+                -- whose own down removes it only when empty
+                case hostGitCheckout h of
+                    Nothing -> pure ()
+                    Just checkout -> do
+                        there <- doesDirectoryExist checkout
+                        when there (removeDirectoryRecursive checkout)
             }
   where
     p = hostPaths h
     lbl = either (const (error "hostFollowProblems refuses a peer name that is not a label")) id (Follow.mkLabel h.follow_peer)
     name = "salmon-tunnel host-follow " <> h.follow_peer
+
+{- | The teardown's notes. A git registry's checkout is named (it is
+removed at @down@); for every other kind they are what they were before
+git registries were run under the unit, so those declarations render
+unchanged.
+-}
+spokeTeardownNotes :: HostFollow -> [Text]
+spokeTeardownNotes h =
+    [ "reads " <> Text.pack (Follow.cachePath p.host_cache lbl) <> " at down" <> maybe "" (\k -> ", verified for label " <> h.follow_peer <> " under " <> Text.pack k) h.follow_key
+    , "does nothing at up: the loop applies the document"
+    ]
+        <> ["removes the git registry's checkout " <> Text.pack c <> " at down, after the cache entry" | Just c <- [hostGitCheckout h]]
+  where
+    p = hostPaths h
+    lbl = either (const (error "hostFollowProblems refuses a peer name that is not a label")) id (Follow.mkLabel h.follow_peer)
+
+{- | Where the loop checks a git registry out: @checkout@ under its
+@--follow-cache@ ('Registry.defaultWorkdir'; the unit passes no
+@--follow-workdir@). 'Nothing' for every other kind of registry. The
+cache directory's own @down@ removes it only when empty, so the teardown
+removes the checkout.
+-}
+hostGitCheckout :: HostFollow -> Maybe FilePath
+hostGitCheckout h = case Registry.parseAddress h.follow_registry of
+    Right (Registry.Git _) -> Just ((hostPaths h).host_cache </> "checkout")
+    _ -> Nothing
 
 {- | The spoke the loop last applied, from its cache: 'Nothing' when there
 is no cache entry, a reason when there is one that cannot be used (its
