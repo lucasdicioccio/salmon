@@ -3970,6 +3970,26 @@ shape, and a `timerUnit` or `runJob` names its `serviceTarget`. `Test/SystemdJob
 run, failing run, down twice). Not run: system scope, a timer actually firing, a container job actually running, and
 `serve` tending any of it.
 
+**A timer's `down` once its file is gone** (feature `702f1ed9`, 2026-12-13, found by #298). `timerUnit`'s `down` was
+`disable --now` only when `timerPath` existed, and nothing otherwise: a timer file removed by something else (or a
+`down` interrupted between the file node and the timer node) left `WANTEDBY.wants/NAME.timer` dangling, and a timer
+systemd still held loaded kept waiting. It is now `timerDownSteps`, the same steps as `Systemd.disableSteps` for an
+authored service (and the same `Systemd.DisableStep` type): file there, `disable --now` (unchanged); file gone,
+`stop` only when `Systemd.isActive` says it runs, then the link at `timerWantsLinkPath` removed only when it is a
+symbolic link to exactly `timerPath` (absolute, as `enable` writes it; relative or elsewhere is left). The `stop` is
+`Binary.untrackedExec` through the node's reporter, not one more `withSystemctl` (which would add an occurrence of
+the binary's node to the declared graph). Only `down` changed: `ref`, `help`, `notes` and the rendered timer are the
+same (pinned in `Test/SystemdJobSpec.hs`), so nothing restarts and no representative changes; no note was added,
+unlike #298's authored services, since the documented `down` was already `disable --now`. `Systemd.hs` is untouched
+(it reuses #298's exported `isActive`, `DisableStep`, `disableStepArgv`). **Run:** Layer 0 (`SystemdJobSpec`, "timer
+down: no enable link left dangling": the steps in both scopes for each link target, the node's representative as
+literals, and the node's own `down` on a temporary directory with a user-scope nonexistent timer, removing its dangling
+link and not another, twice); Layer 2 (`userTests`, "a timer whose file went away"): a uniquely named user timer, `up`,
+its file removed by hand with no reload (systemd keeps it `active`), `down` stops it and removes the link, a second
+`down` is clean, and a hand-made dangling link (an older `down`'s leftover) is removed by the next; run with the other five `userTests` from a repl (it sits in the serialized tier: a filter on it pulls in every heavy test before it). The test cleanup
+now also removes a dangling wants link (`doesFileExist` is false for one). **Not run:** system scope (argv only),
+a timer triggering a quadlet job.
+
 `Job.completedRun` is `runJob` with a check, the node that reads how the last run went (`completedJob` /
 `completedScheduledJob` are it standing on the job; same `Ref` as `runJob`, `"systemd-job-run"` and the unit).
 `checkLastRun` asks `systemctl show --timestamp=us+utc` (systemd 247+) for `LoadState`/`ActiveState`/`Result`/
@@ -5861,8 +5881,8 @@ still runs first), `SreBox.Postgrest`, `SreBox.MicroDNS` (`salmon-microdns.servi
 `KitchenSinkBlog`, `KitchenSinkEdge`, `KitchenSinkMultiSites` and the tunnel edge's microdns and nginx units. The
 tunnel edge's serve unit already had the note (no change). Not authored services, so untouched: quadlet services
 (generated, no enable link; `NetbirdControlPlane`, `TunnelSidecar`, ClickHouse are quadlets), `Systemd.Job`'s jobs
-(`stopIfKnown`) and timers (`disable` when the file is there; a timer whose file is gone still leaves its link, not
-changed here), `restartService`/`restartServiceWatching`/`maskedUnit` (units salmon does not write).
+(`stopIfKnown`) and timers (`disable` when the file is there; a timer whose file is gone left its link, fixed since
+by feature `702f1ed9`, see the `Systemd.Job` notes), `restartService`/`restartServiceWatching`/`maskedUnit` (units salmon does not write).
 **Opt-out:** `Systemd.stoppingOnDown reporter cfg` on the graph puts back the plain `systemctl [--user] stop` (through
 the reporter) and takes the note off, so the node renders what it did before. `disablingOnDown` stays: on an authored
 service it changes nothing (the note is added only when missing), and over `stoppingOnDown` it puts the default back.
