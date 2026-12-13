@@ -155,10 +155,8 @@ import qualified Data.Char as Char
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withText, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Dynamic (fromDynamic)
 import Data.Foldable (toList)
 import Data.List (group, nub, sort)
-import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -950,30 +948,22 @@ directory node and holds the same kind of renamed-aside files.
 microdnsDirNote :: Text
 microdnsDirNote = "kept by `run down`: microdns's secret and certificate stay in it, and the retained key and CSR are renamed aside inside it"
 
-{- | Every Debian package node's @down@ made a no-op ('isPackageNode');
-applied over the whole edge, the serve layer included (which declares
-@systemd@ itself).
+{- | Every Debian package node's @down@ made a no-op
+('DebPackage.packagesKept', which lives in salmon-ops since feature
+@cb9ccf13@); applied over the whole edge, the serve layer included (which
+declares @systemd@ itself).
+
+The edge keeps every package on @run down@: its packages are the machine's
+(@systemd@, @iproute2@, @openssl@ are among them), not the tunnel's, and
+spec 5.2 lists what @run down@ removes (routes, proxy configuration, peers),
+not packages. Found by the Layer 2 run: each @deb@ node's @down@ ran
+@apt-get remove -q PKG@, which failed only because apt asks for
+confirmation (and refuses @systemd@ as protected), and the failures blocked
+the rest of the teardown. Only @down@ changes, so no package node's
+representative does; 'edgePackagesNote' on the edge's root says so.
 -}
 packagesKept :: Op -> Op
-packagesKept = fmap (fmap keep)
-  where
-    keep ext
-        | isPackageNode ext = ext{down = pure ()}
-        | otherwise = ext
-
-{- | A Debian package node ('Debian.Package.deb', which carries its
-'Debian.Package' on @dynamics@). The edge keeps every package on @run
-down@: its packages are the machine's (@systemd@, @iproute2@, @openssl@ are
-among them), not the tunnel's, and spec 5.2 lists what @run down@ removes
-(routes, proxy configuration, peers), not packages. Found by the Layer 2
-run: each @deb@ node's @down@ ran @apt-get remove -q PKG@, which failed
-only because apt asks for confirmation (and refuses @systemd@ as
-protected), and the failures blocked the rest of the teardown. Only
-@down@ changes, so no package node's representative does;
-'edgePackagesNote' on the edge's root says so ('packagesKept').
--}
-isPackageNode :: Extension -> Bool
-isPackageNode ext = any (\d -> isJust (fromDynamic d :: Maybe DebPackage.Package)) ext.dynamics
+packagesKept = DebPackage.packagesKept
 
 -- | Said on the edge's root: what 'keptOnDown' does to package nodes.
 edgePackagesNote :: Text

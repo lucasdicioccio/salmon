@@ -12,11 +12,12 @@ import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Reporter
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
-import Data.Dynamic (toDyn)
+import Data.Dynamic (fromDynamic, toDyn)
 import Data.Foldable (toList)
 import qualified Data.List as List
 import qualified Data.List.NonEmpty as NEList
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Set (Set)
 import Data.Text (Text)
@@ -76,6 +77,38 @@ debWith r pkg =
     downAction :: IO ()
     downAction =
         Binary.untrackedExec aptUninstallCommand pkgs "" (contramap (RunAptGet (AptRemove pkgs)) r)
+
+{- | Every Debian package node's @down@ made a no-op, over the whole graph
+(an 'fmap' reaches the dependencies too, which is the point here).
+
+'deb' and 'debs' remove what they install: @run down@ runs
+@apt-get remove -q PKG@ for every package a declaration brought in, and the
+builtins keep doing so (escalation @202e9103@, option B). A recipe whose
+packages are the machine's rather than its own (@systemd@ through
+'Salmon.Builtin.Nodes.Debian.OS.systemctl', @wireguard@, @iproute2@,
+@nftables@, ...) wraps its graph in this so a @run down@ keeps them.
+
+Only @down@ changes: no node's @ref@, @help@, @notes@ or @dynamics@ does, so
+wrapping an existing declaration changes no representative and restarts
+nothing (pinned in @Test.DebianPackageSpec@). Moved here from
+@SreBox.TunnelEdge@, which re-exports it.
+
+Two limits. It sees a 'deb' node ('isPackageNode': a 'Package' on
+@dynamics@), not a 'debs' set, which carries none. And a binary that
+registers 'batchPackages' gets no help from it: on the way down the rewrite
+replaces the wrapped nodes with one @apt-get remove@ batch built from the
+same 'Package's.
+-}
+packagesKept :: Op -> Op
+packagesKept = fmap (fmap keep)
+  where
+    keep ext
+        | isPackageNode ext = ext{down = pure ()}
+        | otherwise = ext
+
+-- | A 'deb' node: one that carries its 'Package' on @dynamics@.
+isPackageNode :: Extension -> Bool
+isPackageNode ext = any (\d -> isJust (fromDynamic d :: Maybe Package)) ext.dynamics
 
 debs :: NEList.NonEmpty Package -> Op
 debs = debsWith silent

@@ -139,6 +139,9 @@ None enforced by types; every builtin follows them.
   (same file, `ref`, `help`, `notes`), usually pinned by hash in the specs, because a changed
   representative or unit file restarts running services.
 - Directories shared by many nodes are their own node, created and never removed.
+- `run down` removes the packages a node declared (`Debian.systemctl` is a `systemd` package node); a recipe whose
+  packages are shared system packages wraps its graph in `Debian.Package.packagesKept` so a down keeps them. Not
+  under `batchPackages` (notes).
 - An `fmap` over an `Op` reaches its dependencies too; apply extras to the one node with `amendNode`.
 - Prefer amending `defaultSupervision` over spelling out every field.
 
