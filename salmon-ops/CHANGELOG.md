@@ -1,5 +1,88 @@
 # Revision history for salmon-ops
 
+## 0.5.0.0 -- 2026-12-13
+
+Breaking (each a new field, constructor or argument on an export; a declaration that does not use
+the new option renders what it did unless said otherwise below):
+
+* `Gcp.Compute`: `Instance` gained `instanceOwner` and `FirewallRule` gained `firewallOwner`
+  (opt-in ownership marks, `Nothing` renders nothing). `OwnerLabel` moved from `Gcp.CloudRun` to
+  `Gcp.Core` (re-exported by `Gcp.CloudRun`).
+* `Gcp.*`: the `interpret*Describe`/`interpretAddress`/`interpretInstancePresence` functions take
+  the describe's stderr (see "Fixes").
+* `Secrets.SecretType` gained `HexDecoded`.
+* `Podman.Quadlet.Container` gained `containerNetworkOf`, `containerDropCapabilities`,
+  `containerAddCapabilities`, `containerReadOnly` and `containerNoNewPrivileges` (see "New").
+
+Changes to what existing declarations render (each re-applies or restarts the node once):
+
+* `Routes.route`: the ref is now (destination, device, via). Two routes over one device and
+  gateway were one effect site and the fold kept only one (`WireGuardVpn.clientVpn` lost
+  `128.0.0.0/1`, a mesh host lost `0.0.0.0/1`). Every `ip-route` node gets a new ref and re-runs
+  `ip route replace` once.
+* `WireGuard.peerWith` (and every peer built on it): one more note, `persistent-keepalive N` or
+  `persistent-keepalive none`, so a changed keepalive is a changed representative.
+* `Systemd`: every authored service (`systemdService` and its `Watching`/`Keyed`/`Fresh`
+  variants) now downs with `systemctl disable --now` while its unit file is there, and once it is
+  gone stops the unit only if active and removes its own `WantedBy=` link only. Each service node
+  gains one note; `Systemd.stoppingOnDown` is the opt-out (plain `systemctl stop`).
+  `Systemd.disablingOnDown`, `Systemd.stopIfActive` are exported.
+* `Quadlet`: the image pull is one node per container (ref `podman-quadlet-image` keyed on image,
+  auth file and the container's quadlet path; help names the unit). Two containers of one image,
+  one tracking the other, were a cycle and five nodes `Blocked`.
+
+`run up` behaviour of existing declarations:
+
+* `Sysctl.set` has a check (`sysctl -n KEY`, word by word). `sysctl -w` exits 0 when `/proc/sys` is
+  read-only, so the node reported `Done` with the value unchanged. A satisfied node is now
+  skipped instead of re-applied. `Sysctl.setVia` runs it through a process wrapper.
+
+New:
+
+* `Salmon.Builtin.Nodes.AppArmor.localOverride`: a profile's `local/` override (Allow/Deny/Raw
+  rules), reloaded with `apparmor_parser -r`; refuses a local file salmon did not write and puts
+  the previous file back when the reload fails. Layer 0 only.
+* `Salmon.Builtin.Nodes.Nginx.Edge`: a route table of TLS virtual hosts (port-80 redirect, a
+  404 default server, websocket headers, optional per-route certificate) and a salmon-authored
+  `nginx.service` watching its config, certificates and keys (keyed, no digest of a key in the
+  unit file). `Nginx.renderVHost` is untouched.
+* `WireGuard.peersExactly`: removes undeclared peers from a dedicated interface, behind an
+  identity guard (the interface's listen port and address). `WireGuard.followEndpoint`:
+  re-resolves a peer's endpoint name once its last handshake is 135 s old.
+  `WG.interpretWgDump` matches a declared keepalive of 0 with the dump's "off".
+* `Quadlet.Container`'s new fields render `Network=container:NAME` (with `Requires=`/`After=`/
+  `PartOf=` on that service; refused beside `containerNetwork` or `containerPorts`),
+  `DropCapability=`, `AddCapability=`, `ReadOnly=true` and `NoNewPrivileges=true`, each nothing when
+  unset; `Quadlet.hardened` sets the drop of ALL, the read-only root and no new privileges.
+* `Systemd.systemdServiceWatchingFresh`: an opt-in variant whose check also compares the unit
+  file's ctime with `InactiveExitTimestamp`, so a reload by another unit in the same pass and a
+  watch line one pass late no longer hide a change. It renders what `systemdServiceWatchingWith`
+  renders; no caller is moved.
+* `Debian.Package.packagesKept`: a wrapper keeping a graph's packages installed on run down.
+* `Certificates.checkCertNotExpiringWithin` and `Certificates.signingRequestWithSAN`
+  (`GenCSRWithSAN`); `signingRequest` keeps its argv.
+* `Self.remoteDirectory`, `Self.uploadDirectory`, `Self.uploadAndCallSelfAsSudoWith`.
+* `Follow.Signature`: `KeyKind` and `generateKeyPairOf` (Ed25519, P-256/384/521, RSA
+  2048/3072/4096). `signDocumentFor` refuses a symmetric key, RSA under 2048 bits and X25519/X448.
+* A new executable, `salmon-ops-self-upload-fixture`, used only by `salmon-ops-recipes`'s tests.
+
+Fixes:
+
+* `Gcp`: `ArtifactRegistry.artifactRepository`, `Compute.address`, `Compute.gceInstance`'s down,
+  `SecretManager.secret`, `Iam.serviceAccount` and `Iam.customRole` read only `NOT_FOUND` as absent.
+  Any non-zero exit of a describe used to mean absent, so a transient failure made `up` create a
+  resource that existed and made `down` skip the delete. ref, help, notes and argv are unchanged.
+* `WireGuard.privateKey` creates its key file 0600 whatever the umask (it was 0644 under umask
+  022). `Follow.Signature.writeKeyPair` likewise. Existing files are left as they are.
+* `Self.uploadSelf*`/`uploadAndCallSelf*` make the remote directory first (`mkdir -p` over ssh).
+* `Systemd.Job`: a timer's run down with its file gone stops it only if active and removes its
+  own enable link.
+* `Filesystem.replaceDirectory` moves the source only after the target is in the trash (a chained
+  infix `inject` had made them siblings). `Filesystem.fileCopy`'s down tolerates an absent copy.
+* `Debian.OS.nft` installs `nftables` (it asked for `netfilter`, which does not exist).
+* `CommandLine`: `run up` puts `/dev/null` on fd 0 after reading the directive, so children no
+  longer see a closed stdin.
+
 ## 0.4.0.1 -- 2026-12-05
 
 `Gcp.LoadBalancing`: a failed read of an `AttachedManagedCertificate` no longer takes it off the HTTPS

@@ -1,5 +1,48 @@
 # Revision history for salmon-ops-recipes
 
+## 0.5.0.0 -- 2026-12-13
+
+Requires `salmon-ops ^>=0.5.0.0`, whose exports changed and some of whose nodes render
+differently (see its changelog: `Routes.route` refs, WireGuard peer notes, the authored services'
+down, the Quadlet image node). Recipes built on them re-apply those nodes once.
+
+Breaking for code building these records with record syntax (new fields); a JSON directive
+without them reads as before and renders what it did:
+
+* `SreBox.PostgresPair`: `pair_keep_lost_member_slot` (opt-in): the Promote step first gives the
+  standby a physical slot for the member it replaces, so that member can be rewound and rejoin.
+  The probe's `o_slots` is now `[Slot]` (name, WAL status, activity, retained bytes), and
+  `Degraded` names the primary's slot for an absent peer. Layer 0 only.
+* `SreBox.WireGuardMesh`: `peer_keepalive` and `peer_follow_endpoint` on a peer,
+  `link_follow_endpoint` on a link; `Mesh.hostOpWith` (the key node is the caller's).
+* `SreBox.MicroDNS`: `systemdMicroDNSWith` and `UnitOptions` (`unit_watch_zone`,
+  `unit_prerequisites`); `systemdMicroDNS` is `systemdMicroDNSWith defaultUnitOptions` and renders
+  what it did. `unitTarget`, `unitFilePath`, `zoneFilePath` are exported.
+
+New:
+
+* `SreBox.TunnelSidecar`: a join kit as a podman sidecar sharing a service's network namespace,
+  its key watched with the quadlet's keyed HMAC. Hardened by default (`DropCapability=ALL`,
+  read-only root, no new privileges); `sidecarHardened = False` is the opt-out.
+* `SreBox.KitchenSinkRefresh`: POSTs to a kitchen-sink site's refresh hook with a bearer token
+  read from a file at call time and passed to curl on stdin (never in argv or reports).
+* `SreBox.Gcp.VmProvision`: `provisionedVmReading` (generalises `provisionedVmReadingHost`, which
+  is its identity case); the `mkdir` of an upload directory stands on the ssh probe.
+
+Fixes:
+
+* `SreBox.JWTSigning`: `signHmac` no longer prints the HMAC signing key to stdout. A signing
+  failure now fails `up` (it was dropped and `up` succeeded with no token). `Secrets.HexDecoded`
+  is accepted; `Secrets.Hex` keeps using the hex text itself as the key, so tokens are unchanged.
+* `SreBox.WireGuardVpn.clientVpn`: the `0.0.0.0/1` route is ordered after the host route pinning
+  the VPN server.
+* `SreBox.PostgresMigrations`: the uploads into the directories the preparation creates wait for
+  it.
+
+Tests: Layer 0 and Layer 2 cases for the above; Unix sockets of the tests are bound in a short
+temporary directory. `Test.SelfUploadSpec` needs `salmon-ops:salmon-ops-self-upload-fixture`
+(`build-tool-depends`).
+
 ## 0.4.0.2 -- 2026-12-06
 
 Requires `salmon-ops ^>=0.4.0.1` (unchanged).
