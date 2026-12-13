@@ -912,6 +912,27 @@ binary and directive have no teardown; the open escalation on F5's kept nodes); 
 other `Immaterial` nodes were not audited for `wg-server`'s parking gap beyond what the test exercises. The loop's
 journal is chatty: directory nodes re-apply on the delay ladder (`supReapply`) and each logs `Eval`/`Done`.
 
+**The ACME renewal window (feature `291943db`, owner's answer to escalation `5cb2c6d8`).** `acmeChallenge_dns01`'s
+check was `checkCertNotExpiringSoon` (`openssl x509 -checkend 86400`), so a 90-day Let's Encrypt certificate was
+renewed a day before it expired. It is now `Certificates.checkCertNotExpiringWithin` the `Challenger`'s
+`challengerRenewal :: Acme.RenewalWindow` (seconds), **14 days by default** (`Acme.defaultRenewalWindow`;
+`renewalWindowDays`). `CertSigning.AcmeConfig` has `acme_cfg_renewal` (a new required field: every construction in
+the tree passes `defaultRenewalWindow` or the edge's value); `EdgeSpec` has `edge_acme_renew_days :: Maybe Int`
+(refused below 1; not written when absent, so the edge directive and the serve unit's directive file keep their
+bytes; carried to the serve unit's directive when set); the turnup file has `acme.renew_days` (optional, written out
+only when set) which `edgeSpecOf` passes on. **What changes for an existing declaration:** only *when* it renews, 14
+days before expiry instead of one; under `run serve` the running loop keeps its old check until it is restarted with
+the new binary. Nothing it renders changes: same refs, help and notes (the window's note, "renews when the certificate
+expires within N days", is rendered only for a window other than the default, so changing the window is a changed
+representative: `run serve` re-checks the node, it does not re-order unless the new window makes the certificate
+due), the same directive bytes. `checkCertNotExpiringSoon` (the self-signed and CA-signed openssl nodes) keeps its
+day, and its failure text is unchanged ("expired or expiring within a day"). A window as long as the CA's
+certificates makes every pass order a new one: nothing refuses that, since the lifetime is not known before the
+order (Let's Encrypt's 6-day `shortlived` profile under the default would). `SreBox.KitchenSinkEdge`'s ACME is
+kitchen-sink's own renewal, untouched. The Layer 2 test (`Test.TunnelLayer2Spec`, step 10b) depends on a one-day
+window, so its turnup file sets `"renew_days": 1`, and step 9 now asserts the serve unit's directive carries it.
+**Run:** see "`Test.TunnelLayer2Spec`", "The renewal window made a parameter".
+
 ## `Test.TunnelHostSpokeSpec`: a host spoke following the edge's name (Layer 2, feature `4bb5fc38`)
 
 In the experimental suite. Rootless podman, a network of the test's own, three containers of
@@ -1929,9 +1950,26 @@ the short certificate's issue, the new one issued (its notBefore) 7 s after it c
 once. Pebble does not backdate notBefore, so that 7 s is the loop's check interval plus the order. Run on the
 author's workstation (podman 5.7, kernel 7.0, pebble 2.9.0, microdns `97d6c41` built into a temporary directory, the
 kit host-built by `cargo build --release` in the stand-in image). No defect found; nothing outside the test changed.
-**Not run:** a renewal by time against Let's Encrypt (its 90-day certificates come due on day 89 under the hard-coded
-one-day `checkend`, which this does not revisit), a renewal window other than one day (`checkCertNotExpiringSoon` is
-fixed at 86400 s), and the edge being down when its certificate comes due.
+**Not run:** a renewal by time against Let's Encrypt (its 90-day certificates came due on day 89 under the then
+hard-coded one-day `checkend`; since feature `291943db` on day 76, the 14-day default), a renewal window other than
+one day (the window is a parameter since feature `291943db`, but this test sets one day, `acme.renew_days: 1`), and
+the edge being down when its certificate comes due.
+
+**The renewal window made a parameter (feature `291943db`, 2026-12-13).** The turnup file here now sets
+`"renew_days": 1` (the default became 14 days, under which 10b's short certificate would be due as soon as it is
+issued), and step 9 asserts the serve unit's directive carries `"edge_acme_renew_days":1`. Run on the author's
+workstation (podman 5.7, pebble 2.9.0, microdns `97d6c41` built into a temporary directory, the kit host-built by
+`cargo build --release` in the stand-in image): the whole experimental suite, 265 tests, the ACME and tunnel Layer 2
+cases running; the tunnel case passed in 598 s with step 10b unchanged (due 179 s after the short certificate's
+issue, the new one issued 7 s after it came due, seen 8 s after, served 1 s later). Layer 0: `Test.TunnelEdgeSpec`
+"the ACME renewal window" (5 cases, one of them `openssl` on a 7-day certificate: due under the default and under
+30 days, not under one day) and `Test.TunnelTurnupSpec` "acme.renew_days" (3). **Found, not fixed:** two
+`Test.TunnelEdgeSpec` "run down keeps" cases ("microdns's directory is kept by down", "microdns's self-signed
+certificate is removed by down") fail when `TMPDIR` is not `/tmp` (here `~/.cache/...`, used because `/tmp` hit
+its quota): they put the edge's state directory under `getTemporaryDirectory` and look nodes up by path, and the
+graph differs there. They pass with the default `TMPDIR`, with or without this change. **Not run:** the 14-day
+default on a live loop (no test waits two weeks; the check is the same `openssl -checkend` with another number, run
+by the Layer 0 case), Let's Encrypt.
 
 **Not run (left for later slices of F12):** the turnup's own graph (`config --file | run up`: the ssh upload and call,
 the read-back over ssh, `Readiness` probes); a host spoke (`WireGuardMesh` on kernel WireGuard from a

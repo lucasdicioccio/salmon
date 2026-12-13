@@ -496,6 +496,10 @@ data Tunnel = Tunnel
 data AcmeDecl = AcmeDecl
     { acmeDirectory :: Text
     , acmeEmail :: Text
+    , acmeRenewDays :: Maybe Int
+    -- ^ @renew_days@: how many days before expiry the edge renews its
+    -- certificate ('EdgeSpec'.@edge_acme_renew_days@). Absent, 14
+    -- ('Acme.defaultRenewalWindow'), and not written out.
     }
     deriving (Eq, Show)
 
@@ -654,13 +658,19 @@ instance ToJSON Tunnel where
 
 instance FromJSON AcmeDecl where
     parseJSON =
-        objectOf "acme" ["directory", "email"] $ \o ->
+        objectOf "acme" ["directory", "email", "renew_days"] $ \o ->
             AcmeDecl
                 <$> o .:? "directory" .!= "https://acme-v02.api.letsencrypt.org/directory"
                 <*> o .: "email"
+                <*> o .:? "renew_days"
 
 instance ToJSON AcmeDecl where
-    toJSON a = object ["directory" .= a.acmeDirectory, "email" .= a.acmeEmail]
+    toJSON a =
+        objectWith
+            [ always "directory" a.acmeDirectory
+            , always "email" a.acmeEmail
+            , whenSet "renew_days" a.acmeRenewDays
+            ]
 
 instance FromJSON EdgeDecl where
     parseJSON =
@@ -904,6 +914,7 @@ edgeSpecOf t kitKeys =
         , edge_microdns_upload = microdnsRemotePath <$ e.edgeMicrodnsUpload
         , edge_microdns_web_port = e.edgeMicrodnsWebPort
         , edge_acme_directory = t.tunnelAcme.acmeDirectory
+        , edge_acme_renew_days = t.tunnelAcme.acmeRenewDays
         , edge_spokes = spoke <$> t.tunnelPeers
         , -- F10: the edge keeps itself running under @run serve@ (reboots, renewal)
           edge_serve = Just Edge.ServeInstall

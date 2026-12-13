@@ -427,6 +427,7 @@ acmeConfig env dir post =
                 , microdns_cfg_selfCsr = Certs.SigningRequest (Certs.Domain apex) (Certs.Key Certs.RSA2048 dir "unused.key") dir "unused.csr"
                 , microdns_cfg_zonefileContents = ""
                 }
+        , acme_cfg_renewal = Acme.defaultRenewalWindow
         }
   where
     safe (Certs.Domain d) = Text.unpack (Text.replace "*" "wildcard" d)

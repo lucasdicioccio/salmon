@@ -118,7 +118,34 @@ tests =
         , testGroup "signed host documents (part 4)" signedHostTests
         , testGroup "RSA and EC host-document signing keys (part 8)" otherKeyKindTests
         , testGroup "host delivery over ssh (part 5)" hostSshTests
+        , testGroup "acme.renew_days (feature 291943db)" renewDaysTests
         ]
+
+-- | 'example' with @acme.renew_days@ set, through the file's JSON.
+withRenewDays :: Aeson.Value -> Either String Tunnel
+withRenewDays v = edit (\case Aeson.Object o -> Aeson.Object (adjustKey (\case Aeson.Object a -> Aeson.Object (KeyMap.insert "renew_days" v a); x -> x) "acme" o); x -> x)
+
+renewDaysTests :: [TestTree]
+renewDaysTests =
+    [ testCase "unset, nothing renders differently: not in the turnup directive nor in the edge directive" $ do
+        assertEqual "" Nothing example.tunnelAcme.acmeRenewDays
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirTurnup example (Self.SelfPath "/x"))))
+            e = edgeSpecOf example [("blog", blogKey)]
+        assertBool "no renew_days" (not ("renew_days" `Text.isInfixOf` v))
+        assertEqual "" Nothing e.edge_acme_renew_days
+        assertBool "no edge_acme_renew_days" (not ("edge_acme_renew_days" `Text.isInfixOf` Text.decodeUtf8 (LByteString.toStrict (Aeson.encode e))))
+    , testCase "set: parsed, round-tripped, carried to the edge directive" $ do
+        t <- either assertFailure pure (withRenewDays (Aeson.Number 30))
+        assertEqual "" (Just 30) t.tunnelAcme.acmeRenewDays
+        assertEqual "" [] (turnupProblems t)
+        let d = DirTurnup t (Self.SelfPath "/x")
+        assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+        assertEqual "" (Just 30) (edgeSpecOf t [("blog", blogKey)]).edge_acme_renew_days
+    , testCase "refused: zero, through the edge's problems" $ do
+        t <- either assertFailure pure (withRenewDays (Aeson.Number 0))
+        assertBool (show (turnupProblems t)) (any ("edge_acme_renew_days 0 is not 1 or more" `Text.isInfixOf`) (turnupProblems t))
+        assertBool "not a number" (either (const True) (const False) (withRenewDays (Aeson.String "two weeks")))
+    ]
 
 localPortTests :: [TestTree]
 localPortTests =

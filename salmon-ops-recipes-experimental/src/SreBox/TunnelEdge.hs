@@ -104,6 +104,7 @@ module SreBox.TunnelEdge (
     servePaths,
     serveUnitConfig,
     serveDirectiveJson,
+    acmeRenewal,
 
     -- * Nodes
     edgeOp,
@@ -280,6 +281,12 @@ data EdgeSpec = EdgeSpec
     -- ('microdnsBinaryInstall'). Never written out when absent, and dropped
     -- from the serve unit's directive ('serveDirectiveJson'): the loop
     -- runs the installed copy.
+    , edge_acme_renew_days :: Maybe Int
+    -- ^ absent (the default): the wildcard certificate is renewed
+    -- 'Acme.defaultRenewalWindow' (14 days) before it expires. Set, that
+    -- many days before (1 or more; keep it shorter than the CA's
+    -- certificates, or every pass orders a new one). Never written out
+    -- when absent; carried to the serve unit's directive when set.
     }
     deriving (Eq, Show, Generic)
 
@@ -338,15 +345,16 @@ instance FromJSON ServeRole where
 
 instance FromJSON EdgeSpec
 
--- | Generic, minus @edge_wg_apparmor@ and @edge_microdns_upload@ when
--- absent: the serve unit's directive file ('serveDirectiveJson') of an
--- existing edge keeps its bytes.
+-- | Generic, minus @edge_wg_apparmor@, @edge_microdns_upload@ and
+-- @edge_acme_renew_days@ when absent: the serve unit's directive file
+-- ('serveDirectiveJson') of an existing edge keeps its bytes.
 instance ToJSON EdgeSpec where
     toJSON s = case Aeson.genericToJSON Aeson.defaultOptions s of
         Aeson.Object o ->
             Aeson.Object
                 ( (if s.edge_wg_apparmor == Nothing then KeyMap.delete "edge_wg_apparmor" else id)
-                    ((if s.edge_microdns_upload == Nothing then KeyMap.delete "edge_microdns_upload" else id) o)
+                    ((if s.edge_microdns_upload == Nothing then KeyMap.delete "edge_microdns_upload" else id)
+                        ((if s.edge_acme_renew_days == Nothing then KeyMap.delete "edge_acme_renew_days" else id) o))
                 )
         v -> v
 
@@ -374,10 +382,15 @@ edgeSpec name domain publicAddress email =
         , edge_serve = Nothing
         , edge_wg_apparmor = Nothing
         , edge_microdns_upload = Nothing
+        , edge_acme_renew_days = Nothing
         }
 
 -------------------------------------------------------------------------------
 -- pure parts
+
+-- | The ACME node's renewal window: 'edge_acme_renew_days', else 'Acme.defaultRenewalWindow'.
+acmeRenewal :: EdgeSpec -> Acme.RenewalWindow
+acmeRenewal s = maybe Acme.defaultRenewalWindow Acme.renewalWindowDays s.edge_acme_renew_days
 
 -- | The edge's peer name in 'meshSeedFor' (so no spoke may take it).
 edgePeerName :: Text
@@ -588,6 +601,7 @@ problems s =
           ]
         , ["acme directory " <> q s.edge_acme_directory <> " is not an https:// URL" | not ("https://" `Text.isPrefixOf` s.edge_acme_directory)]
         , ["acme email " <> q s.edge_acme_email <> " is not an address" | not (email s.edge_acme_email)]
+        , ["edge_acme_renew_days " <> tshow d <> " is not 1 or more" | Just d <- [s.edge_acme_renew_days], d < 1]
         , ["spoke " <> q sp.spoke_name <> " has route " <> q r.route_label <> ", which is not a single lowercase DNS label" | sp <- s.edge_spokes, r <- sp.spoke_routes, not (dnsLabel r.route_label)]
         , ["route " <> q l <> " is reserved (the zone's name server)" | l <- labels, l == "ns"]
         , ["route " <> q l <> " is declared more than once" | l <- duplicates labels]
@@ -826,6 +840,7 @@ edgeOp r bins s = case (problems s, edgeHost s) of
                         , microdns_cfg_selfCsr = Certs.SigningRequest (Certs.Domain "127.0.0.1") (microdnsKey s) (paths.path_microdns_dir </> "csr") "cert.csr"
                         , microdns_cfg_zonefileContents = renderZone s
                         }
+                , acme_cfg_renewal = acmeRenewal s
                 }
 
         -- proxy ---------------------------------------------------------------

@@ -278,29 +278,55 @@ caSign r bin caTrack signed =
 expired or will expire within a day (@openssl x509 -checkend 86400@) —
 'Success' otherwise. Used in place of a plain 'skipIfFileExists' wherever a
 node's effect is a certificate rather than an arbitrary file, so an
-out-of-date self-signed or ACME-signed certificate is noticed and
+out-of-date self-signed or CA-signed certificate is noticed and
 regenerated rather than being treated as satisfied forever after the first
-run. See "Salmon.Builtin.Nodes.Acme".@acmeChallenge_dns01@ for the ACME
-side.
+run. The ACME node ("Salmon.Builtin.Nodes.Acme".@acmeChallenge_dns01@) uses
+'checkCertNotExpiringWithin' with its own renewal window (14 days by
+default) instead.
 -}
 checkCertNotExpiringSoon :: FilePath -> IO CheckResult
-checkCertNotExpiringSoon path = do
+checkCertNotExpiringSoon = checkCertNotExpiringWithin 86400
+
+{- | 'Failure' if @path@ is missing, or if the certificate there is already
+expired or will expire within @seconds@ (@openssl x509 -checkend SECONDS@);
+'Success' otherwise. 'checkCertNotExpiringSoon' is this with a day.
+
+A window at least as long as the certificate's lifetime makes the check
+fail right after every renewal, so the node is re-applied on every pass.
+-}
+checkCertNotExpiringWithin :: Int -> FilePath -> IO CheckResult
+checkCertNotExpiringWithin seconds path = do
     exists <- doesFileExist path
     if not exists
         then pure (Failure $ "missing: " <> Text.pack path)
         else do
             (code, _out, err) <-
                 readCreateProcessWithExitCode
-                    (proc "openssl" ["x509", "-checkend", "86400", "-noout", "-in", path])
+                    (proc "openssl" (checkendArgv seconds path))
                     ""
             pure $ case code of
                 ExitSuccess -> Success
                 ExitFailure _ ->
                     Failure $
-                        "expired or expiring within a day: "
+                        "expired or expiring within "
+                            <> describeWindow seconds
+                            <> ": "
                             <> Text.pack path
                             <> ": "
                             <> Text.decodeUtf8With Text.lenientDecode err
+
+-- | The argv (after @openssl@) of 'checkCertNotExpiringWithin'.
+checkendArgv :: Int -> FilePath -> [String]
+checkendArgv seconds path = ["x509", "-checkend", show seconds, "-noout", "-in", path]
+
+{- | A window in words: @a day@ (what 'checkCertNotExpiringSoon' has always
+said), @N days@ for whole days, @N s@ otherwise.
+-}
+describeWindow :: Int -> Text
+describeWindow seconds
+    | seconds == 86400 = "a day"
+    | seconds > 0 && seconds `mod` 86400 == 0 = Text.pack (show (seconds `div` 86400)) <> " days"
+    | otherwise = Text.pack (show seconds) <> " s"
 
 data OpenSSLCommand
     = GenCSR FilePath FilePath Domain

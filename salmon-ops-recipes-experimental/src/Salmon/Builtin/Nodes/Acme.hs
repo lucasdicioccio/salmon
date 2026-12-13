@@ -60,12 +60,44 @@ an 'up' that fails visibly.
 orThrow :: String -> Either AcmeError a -> IO a
 orThrow what = either (\e -> ioError $ userError $ what <> ": " <> show e) pure
 
+{- | How long before its expiry a certificate is renewed: the node's check
+fails (and the next pass orders a new certificate) once the certificate
+expires within this many seconds (@openssl x509 -checkend@).
+-}
+newtype RenewalWindow = RenewalWindow {renewalWindowSeconds :: Int}
+    deriving (Show, Eq, Ord)
+
+{- | Two weeks (the owner's choice, escalation 5cb2c6d8). It was a fixed day
+until then, which left a 90-day Let's Encrypt certificate one day for a
+failing renewal to be noticed and fixed. A window at least as long as the
+certificates the CA issues makes every pass order a new one: set a shorter
+one for a CA with short-lived certificates.
+-}
+defaultRenewalWindow :: RenewalWindow
+defaultRenewalWindow = renewalWindowDays 14
+
+renewalWindowDays :: Int -> RenewalWindow
+renewalWindowDays d = RenewalWindow (d * 86400)
+
+{- | What the node's @notes@ say about its window: nothing for
+'defaultRenewalWindow', so a declaration that does not choose one renders as
+before; one line otherwise, so that changing the window is a changed
+representative (seen by @run serve@, which re-checks the node; the
+certificate is not re-ordered unless the new window makes it due).
+-}
+renewalWindowNotes :: RenewalWindow -> [Text]
+renewalWindowNotes w
+    | w == defaultRenewalWindow = []
+    | otherwise = ["renews when the certificate expires within " <> Cert.describeWindow w.renewalWindowSeconds]
+
 data Challenger
     = Challenger
     { challengerAccount :: Account
     , challengerRequest :: Cert.SigningRequest
     , challengerPEMPath :: FilePath
     , challengerContinuation :: Continue "dance" (FilePath -> DanceStep -> IO ())
+    , challengerRenewal :: RenewalWindow
+    -- ^ 'defaultRenewalWindow' unless the caller chooses
     }
 
 acmeChallenge_dns01 :: Track' Challenger -> Challenger -> Op
@@ -75,7 +107,8 @@ acmeChallenge_dns01 t chall =
             actions
                 { help = "sign a certificate with an ACME challenge"
                 , ref = mkRef "acme-challenge" chall.challengerPEMPath
-                , check = Cert.checkCertNotExpiringSoon chall.challengerPEMPath
+                , notes = renewalWindowNotes chall.challengerRenewal
+                , check = Cert.checkCertNotExpiringWithin chall.challengerRenewal.renewalWindowSeconds chall.challengerPEMPath
                 , up = up stepdance
                 }
   where
