@@ -924,7 +924,8 @@ the endpoint became B's address, the spoke handshook with B and B counted bytes 
 still B. No pass printed the spoke's private key. Container and network lists were the same before and after.
 This is also the first time a tunnel `spoke` directive (`WireGuardMesh.hostOp`) was applied with a real `wg`
 anywhere (F15's "not run: a host applying its document with `wg`"), though through `run up` on stdin, not a
-followed pull-mode document. **Not run:** `run serve --follow` on the host; the turnup's own `hostSpecOf` output
+followed pull-mode document. **Not run here:** `run serve --follow` on the host (run since in
+`Test.TunnelLayer2Spec` step 14b, without `endpoint_name`, so without the follow node); the turnup's own `hostSpecOf` output
 (Layer 0 only: the test builds the same mesh shape directly, because a host's own view does not need its own key, while
 the turnup file asks for it before the host has made one); a real edge, DNS server or network.
 
@@ -1194,10 +1195,12 @@ for `web`; an unsigned file, a rotated key, each `differs` until `up`; a 0640 ke
 note; the turnup's folded graph with a key has the same refs as without. The whole experimental suite: 256 passing
 (the ACME and tunnel Layer 2 cases skipped: no microdns on PATH), built through a local `cabal.perso.project`. By
 hand: `salmon-tunnel config --file F` with `hosts_signing_key` (anchored in the directive), `run tree` (the host
-document's node in its place), and a file with the key under `hosts_dir` refused at `config`. **Not run:** a host's `run serve --follow
-... --follow-key` applying a signed document end to end (the verifier and registry ran in process, the loop did
-not, and applying the `spoke` directive needs `wg`); RSA or EC signing keys (only Ed25519); ssh delivery to a host
-(still not built); any live `run up`.
+document's node in its place), and a file with the key under `hosts_dir` refused at `config`. **Not run then:** a host's `run serve --follow
+... --follow-key` applying a signed document end to end; **run since** (feature `1a9eb5d5`, 2026-12-13) in
+`Test.TunnelLayer2Spec` step 14b (see there): the node wrote and signed the document, a host's `run serve --follow
+DIR --label nas --follow-key nas=PUB` applied it with kernel WireGuard and served a page through the edge, and refused
+a document for `nas` signed by another key. **Still not run:** RSA or EC signing keys (only Ed25519); ssh delivery to
+a host (still not built); a registry other than a directory; any live `run up`.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
@@ -1418,6 +1421,44 @@ applying nothing, the page through the tunnel, `kit-rotate` picked up by the key
 kit's restart), the edge's `run down`/`run up` (page back after 113 s, the kit not restarted), the revoke and the
 spoke's `run down`. The `F12 kit:` line was added after that run (only its build was checked); the run's choice of
 the image is from the absence of the stand-in's line and its build.
+
+**A host spoke beside the kit (14b, feature `1a9eb5d5`, 2026-12-13).** Between the edge's `run up` after `run down`
+(14) and the revoke (15). A container `salmon-f12-host-SUFFIX` of the edge image, `--entrypoint sleep`, `--cap-add
+NET_ADMIN` in its own user and network namespaces, on the test network; `salmon-tunnel` and the file's `hosts_dir`
+bound read-only. The host makes its own key (`wg genkey` at the path its document names: the mesh's key path is the
+edge's state directory, `/etc/wireguard/salmon-tunnel-tun/wireguard/private.key`, so under `/etc/wireguard` for
+AppArmor) and only its public half leaves the container, into a third turnup file: the kit `blog` and the host peer
+`nas` (`10.77.0.30`, route `nas` on 2342), with `hosts_signing_key` (an Ed25519 pair made in the test process by
+`Signature.generateKeyPair`/`writeKeyPair`, what `salmon-fleet keygen` calls; the host gets the `.pub` by `podman cp`).
+Then:
+
+- the turnup's own `hostDocumentFile` node, run in the test process by `UpDown.upTree` on the loaded file (the node
+  `run up` holds; the turnup's edge call is not used, the edge directive goes to the edge as in the other steps):
+  `hosts_dir/nas.json` verifies for `nas` under the public half and not for another label, names the edge's key and
+  `EDGE:51820`, holds no byte of the host's private key nor the JWK's `d`; a second pass applies nothing;
+- the edge on `edgeSpecOf` of that file: the kit's and the host's keys are the interface's two peers;
+- on the host, nginx on 2342 (the route) and 2343 (not in the policy) serving a fresh token, then `salmon-tunnel run
+  serve --follow /srv/hosts --label nas --follow-key nas=/root/hosts.pub --follow-base 5 --listen SOCK` (stdin
+  `/dev/null`: `--listen` keeps the loop alive, as the edge's unit does). It applied the document (`follow: nas ...
+  1 seed(s) up`) before the first probe (`wg-tun` with the edge as its one peer, on the key the host made; the
+  `mesh_wg-tun` table admitting 2342), and the client got the host's page over TLS through the edge at once,
+  and the kit's page beside it. From the edge, `curl 10.77.0.30:2342` answered over the tunnel and `:2343` timed out
+  (the mesh chain's drop);
+- `nas.json` replaced (beside, then renamed) by the same inner document signed for `nas` by another key: the host
+  logged `follow: refusing the document for nas` 5 s later, kept its interface and peer, and the page was still
+  served. The turnup's node then saw the file not verify, rewrote it (one node applied), and it verifies again to the
+  same inner document;
+- the host's serve log holds no byte of its private key.
+
+The revoke (the empty file) now also asserts the host's name is gone from the zone and its route answers 404.
+Run: this case alone (`-p kit-rotate`, 4 passing, the Layer 2 case in 601 s), on the author's workstation (podman 5.7,
+kernel 7.0), microdns `97d6c41` built into a temporary directory, the kit from `cargo build --release` in the stand-in
+image (no `localhost/salmon-tunnel-kit` here), the quadlet spoke under user systemd; no container, network, image or
+quadlet file of the test left behind. Then the whole experimental suite, 262 passing, none skipped (this case in
+601 s, `Test.TunnelHostSpokeSpec` in 148 s, the ACME Layer 2 cases running); `cabal build all` built. **Not run:** the host under systemd or as a unit (`run serve` was started by
+`podman exec -d`); the host's own `run down` or a peer dropped from its document under `serve`; `edge.endpoint_name`
+with a host (the follow node: `Test.TunnelHostSpokeSpec`, under `run up`); a registry other than a directory; the
+turnup's whole `run up` (its ssh edge call); ssh delivery of a host's document (not built); system scope.
 
 **The kit hardened (feature `34dfc83e`, 2026-12-12).** The quadlet spoke's kit is now the recipe's with
 `sidecarHardened = True` (`DropCapability=ALL`, `ReadOnly=true`, `NoNewPrivileges=true`); the unhardened default ran
