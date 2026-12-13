@@ -505,8 +505,8 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   `keepalive_seconds` (`0` = off), `ports` (each a port, or since feature `e97a75b0`
   `{"port": P, "local_port": L}`, below). Every key is required, an unknown key is refused,
   and every refusal is collected, like the turnup file. **F6 must write exactly this shape**; the
-  fixture is the contract, and nothing in Haskell reads it yet (no drift guard like
-  `client-model.json`'s).
+  fixture is the contract; since feature `99a4efb0` `SreBox.TunnelKitJoin.parseJoin` reads it in
+  Haskell with the same rules, and `Test.TunnelKitJoinSpec` parses both fixtures and renders them back.
 - **What it accepts.** Datagrams only from the resolved edge endpoint; decrypted packets only
   from a source inside `subnet`; TCP only on the listed ports (anything else is reset by the
   stack). A connection whose loopback port does not answer is reset and counted `refused`. Up to
@@ -544,9 +544,10 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   (tests); `Stats` gains `lookups`, `reresolved` and the address in use, which the status line
   prints beside a name. Datagrams are still accepted only from the address in use.
 - **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a health/readiness probe or status endpoint; rate limiting beyond
-  boringtun's handshake limiter; a Haskell-side reader of the fixture; publishing the images anywhere
+  boringtun's handshake limiter; publishing the images anywhere
   (they are built locally; no registry, tag scheme or multi-arch build is chosen). The salmon-binary kit
-  (kernel WireGuard with `NET_ADMIN`, 7.2's other option) was not started.
+  (kernel WireGuard with `NET_ADMIN`, 7.2's other option) is now `SreBox.TunnelKitJoin` (below), which also reads
+  `join.json` in Haskell.
 - **What was run.** `cargo test -p salmon-tunnel-kit` (Rust 1.99.1, Linux): `tests/inbound.rs`
   dials the kit from a stand-in edge (boringtun + smoltcp, `tests/common`) over real WireGuard on
   127.0.0.1 UDP, in-process and unprivileged: 300 kB echoed through a loopback server and the
@@ -1373,6 +1374,81 @@ directory ran); `edge.endpoint_name` together with the unit (the follow node, `T
 changing under the running unit (step 14b's pull, by hand); the follow key rotated (the restart guard watches it, not
 run); system scope outside a container; the turnup delivering this directive over ssh (`host-push` delivers the spoke
 directive itself, `Test.TunnelSshDeliverySpec`).
+
+## `SreBox.TunnelKitJoin`: the salmon-binary kit, kernel WireGuard (spec 7.11, feature `99a4efb0`)
+
+In the experimental package, the `kit_join` directive of `salmon-tunnel`, applied **in the service's network
+namespace** (a container on `--network container:SERVICE` with `NET_ADMIN`): `config kit-join --join J --key-file K
+[--name N] [--iface I] [--listen-port P] | run up`. The other kit of spec 7.2, beside `rs/salmon-tunnel-kit`: the same
+`join.json` and key-file contract, kernel WireGuard instead of userspace.
+- **`join.json` is read in Haskell now** (`parseJoin`, the Rust reader's rules: every key required, unknown keys
+  refused, `version` 1, a port a bare number or `{"port", "local_port"}` with nothing else, a tunnel port once, the
+  address inside the subnet, every refusal collected). `JoinDoc`, `renderJoin`, `renderForward`, `forwardNote` and
+  `isWireGuardKey` moved here from `SreBox.TunnelTurnup`, which re-exports them unchanged: `kit-issue`'s bytes are
+  what they were (`TunnelTurnupSpec`'s byte-for-byte fixture cases still pass), and both fixtures now parse and render
+  back byte for byte, so there is a Haskell reader of the contract, not only a writer. `config` reads `join.json` (no
+  secret) into the directive; it never reads the key.
+- **The graph**: the mesh host of `WireGuardMesh` from `kitHostSpec` (the address with the subnet's prefix, one link,
+  the edge on `join.json`'s endpoint with allowed-ips the subnet as a network, the keepalive as given, `0` kept as `0`,
+  `WG.followEndpoint` when the endpoint is a name), through the new `Mesh.hostOpWith`, which takes the key node from
+  the caller: here `providedKey`, satisfied when the file holds a WireGuard key, failing `up` otherwise ("never makes
+  one": a key made here is one the edge does not carry), `down` a no-op. `Mesh.hostOp` is `hostOpWith` with
+  `WG.privateKey`, so every existing mesh host, spoke and edge has the graph it had (`WrapperOrderingSpec`'s new case
+  pins that only the key node and its directory differ). Forwarding: a DNAT rule per tunnel port in `inet kit_IFACE`
+  (prerouting, dstnat) to `127.0.0.1:L`; one accept per local port in the mesh's input chain (`ip saddr SUBNET ip daddr
+  127.0.0.1 tcp dport L ct status dnat accept`) before its final drop; and `route_localnet` (`routeLocalnet`). Every
+  package node's `down` is a no-op (`Edge.packagesKept`). `run down` removes the edge peer; the interface, the rules,
+  `route_localnet` and the key stay (they go with the container's namespace). A directive with problems
+  (`kitJoinProblems`: name, an interface name usable as a sysctl path, the port, an absolute key path, and the join
+  document's own problems) is one node failing at `up`.
+- **Found by the Layer 2 run, and how the kit deals with each:**
+  - **AppArmor**: Ubuntu's profile for `/usr/bin/wg` is enforced inside an unconfined rootless container too
+    (`/proc/self/attr/current` said `crun (unconfined)`), and `wg set wg-tun private-key /run/secrets/tunnel.key`
+    failed with `fopen: Permission denied` (`/dev/stdin` too); the same key under `/etc/wireguard/` worked. The salmon
+    kit's key must be mounted under `/etc/wireguard/` on such hosts, not at the Rust kit's `/run/secrets/`. Documented
+    (module header, the key node's notes, spec 7.11), not refused: a host without the profile takes any path.
+  - **`/proc/sys` is read-only** in a container joining another's network namespace (podman mounts it `ro`), so the
+    kit cannot set `route_localnet`, and without it the edge's connection to a DNATed port timed out. `all = 1`
+    satisfies the kernel (`IN_DEV_ORCONF`), and podman sets it at the namespace owner's creation: `--sysctl
+    net.ipv4.conf.all.route_localnet=1` on the **service's** container. `routeLocalnet` writes
+    `/proc/sys/net/ipv4/conf/IFACE/route_localnet` itself, is satisfied by either value, and fails `up` naming that flag.
+  - **Bug, not fixed here (owner's call): `Sysctl.set` reports success when nothing was set.** The first version used
+    it; `sysctl -w` (procps) printed `sysctl: setting key "net.ipv4.conf.wg-tun.route_localnet", ignoring: Read-only
+    file system` on stderr, `... = 1` on stdout, and **exited 0**, so the node was `Done` and `route_localnet` stayed 0.
+    `Sysctl.set` has no `check`, so nothing notices. Its callers are `WireGuardVpn.serverVpn` and a mesh router's
+    `net.ipv4.ip_forward`: in a container with a read-only `/proc/sys` they report forwarding on while it is off. Making
+    `up` read the value back and throw changes `run up` for those callers, so it was left as it is; the kit does not
+    use it.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelKitJoinSpec` (19
+  cases: both fixtures parse and render back byte for byte, refusals collected as the Rust kit spells them, the mesh
+  view, follow on a name only (an IPv4 or bracketed IPv6 literal is not followed), the subnet rendered as a network,
+  the DNAT and accept rules in nft's listing words, the folded graph (the provided key and no `wg-write-pk`, the
+  `route_localnet` node standing on the interface, the peer on the key, one root, no conflict, a follow node only for a
+  name), the refused directive, the seed and its options, `config` reading `join.json` and not the key, refusing a
+  bad one with every problem named, an unknown directive key refused, the key node on a temporary directory (missing,
+  not a key, a key; no bytes in a reason; `down` keeps it), the `route_localnet` node under a temporary root); and
+  `WrapperOrderingSpec`'s `hostOpWith` case in `salmon-ops-recipes`. **Layer 2**, `Test.TunnelKitJoinLayer2Spec`: a
+  podman network of the test's own; an edge container (`localhost/salmon-tunnel-l2-edge:1`, `wg-tun` 10.77.0.1/24 by
+  hand, the kit's public key as a `/32` peer); `nginx:alpine` unchanged with `--sysctl
+  net.ipv4.conf.all.route_localnet=1`; the kit (same image, `--network container:` nginx, `NET_ADMIN`, the host build
+  of `salmon-tunnel` bound read-only, its key made in it under `/etc/wireguard/`, `join.json` from `renderJoin` with
+  8080 to 80 and 9000 to 9000). The real `config kit-join` and `run up`: handshake; the edge's `curl
+  http://10.77.0.20:8080/` got nginx's page; port 80 straight through the tunnel timed out (dropped) and 9000 was
+  refused (nothing behind it); a second `run up` skipped the nft rules and left the ruleset byte for byte; `run down`
+  left no peer, the key in place, and nothing reachable. A second service and kit without the sysctl: `run up`
+  failed naming `--sysctl net.ipv4.conf.all.route_localnet=1`; a `kit-join` naming a key that is not there failed
+  ("never makes one") and made none. No output held either kit's private key. 14 s. Nothing left behind (containers
+  and network removed by name). The whole experimental suite: 303 passing in 190 s (the ACME, microdns-serve and ssh
+  image Layer 2 cases skipped, as named in their output; `Test.TunnelLayer2Spec` and `Test.TunnelHostSpokeSpec`'s
+  `run up` case ran), through a local `cabal.perso.project`; `cabal build all` built; `cabal test salmon-ops-recipes`
+  focused on the WireGuard, `inject`, Routes and TunnelSidecar groups: 133 passing.
+- **Not run:** the kit under `run serve` (so `WG.followEndpoint` tending a name, which ran for host spokes, 7.10);
+  a name endpoint at all here (the edge was a literal); an image of its own (the host build was bind-mounted into the
+  tunnel's test image, which has `wireguard-tools`, `nftables` and `iproute2`; a real kit image must carry them and
+  `salmon-tunnel`, whose glibc must match); a host without Ubuntu's `wg` AppArmor profile; the edge directive and
+  `kit-issue` at the other end (the edge was made by hand, as in `Test.TunnelHostSpokeSpec`); a service listening on
+  loopback only (nginx listens on all addresses; DNAT to `127.0.0.1` with `route_localnet` is what serves a
+  loopback-only one, not exercised); Docker; IPv6 inside the tunnel (neither kit has it).
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

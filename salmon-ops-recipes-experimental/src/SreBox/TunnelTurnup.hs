@@ -244,6 +244,8 @@ import qualified SreBox.Gcp.VmProvision as VmProvision
 import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
 import qualified SreBox.TunnelEdge as Edge
 import qualified SreBox.TunnelHost as Host
+import SreBox.TunnelKitJoin (JoinDoc (..), forwardNote, isWireGuardKey, renderJoin)
+import qualified SreBox.TunnelKitJoin as KitJoin
 import qualified SreBox.WireGuardMesh as Mesh
 
 -------------------------------------------------------------------------------
@@ -271,6 +273,9 @@ data Seed
     | -- | @host-follow --peer P --registry R [--follow-key K] [--follow-base N] [--state-dir D]@,
       -- on the host: its document followed under systemd ("SreBox.TunnelHost")
       SeedHostFollow Text Text (Maybe FilePath) (Maybe Int) (Maybe FilePath)
+    | -- | @kit-join --join F --key-file K [--name N] [--iface I] [--listen-port P]@,
+      -- in the kit's network namespace: the salmon-binary kit ("SreBox.TunnelKitJoin")
+      SeedKitJoin FilePath FilePath (Maybe Text) (Maybe Text) (Maybe Int)
 
 instance ParseRecord Seed where
     parseRecord = (kits <|> turnup) <**> helper
@@ -284,7 +289,15 @@ instance ParseRecord Seed where
                     <> command "kit-rotate" (info (SeedKitRotate <$> file <*> peer) (progDesc "move a kit's key aside and issue a new pair"))
                     <> command "host-push" (info (SeedHostPush <$> file <*> peer) (progDesc "apply one host's spoke directive over ssh, from the edge key and kit keys the turnup kept"))
                     <> command "host-follow" (info hostFollowSeed (progDesc "on a host: follow its spoke document under systemd (salmon-tunnel-host-PEER.service, run serve --follow); run down stops it and walks down the spoke it applied"))
+                    <> command "kit-join" (info kitJoinSeed (progDesc "in a service's network namespace: join the tunnel with kernel WireGuard from a kit's join.json and key (the salmon-binary kit); needs NET_ADMIN"))
                 )
+        kitJoinSeed =
+            SeedKitJoin
+                <$> strOption (long "join" <> metavar "PATH" <> Opt.help "the kit's join.json, as kit-issue wrote it")
+                <*> strOption (long "key-file" <> metavar "PATH" <> Opt.help "the kit's private key file (read by wg at run time, never by config)")
+                <*> Opt.optional (strOption (long "name" <> metavar "NAME" <> Opt.help "the kit's name, for help and notes (default kit)"))
+                <*> Opt.optional (strOption (long "iface" <> metavar "IFACE" <> Opt.help "the WireGuard interface (default wg-tun)"))
+                <*> Opt.optional (Opt.option Opt.auto (long "listen-port" <> metavar "PORT" <> Opt.help "the interface's UDP port (default 51820)"))
         hostFollowSeed =
             SeedHostFollow
                 <$> strOption (long "peer" <> metavar "NAME" <> Opt.help "this host's peer name in the turnup file: its document's label")
@@ -309,6 +322,8 @@ data Directive
       DirHostPush Tunnel Self.SelfPath Text
     | -- | on a host: its document followed under systemd ("SreBox.TunnelHost")
       DirHostFollow Host.HostFollow
+    | -- | in a kit's network namespace: the salmon-binary kit ("SreBox.TunnelKitJoin")
+      DirKitJoin KitJoin.KitJoin
     deriving (Eq, Show)
 
 instance ToJSON Directive where
@@ -320,6 +335,7 @@ instance ToJSON Directive where
         DirSpoke h -> object ["spoke" .= h]
         DirHostPush t self p -> object ["host_push" .= object ["tunnel" .= t, "self" .= self, "peer" .= p]]
         DirHostFollow h -> object ["host_follow" .= h]
+        DirKitJoin k -> object ["kit_join" .= k]
 
 instance FromJSON Directive where
     parseJSON = withObject "salmon-tunnel directive" $ \o ->
@@ -336,7 +352,8 @@ instance FromJSON Directive where
             [("spoke", v)] -> DirSpoke <$> parseJSON v
             [("host_push", v)] -> objectOf "host_push" ["tunnel", "self", "peer"] (\i -> DirHostPush <$> i .: "tunnel" <*> i .: "self" <*> i .: "peer") v
             [("host_follow", v)] -> DirHostFollow <$> parseJSON v
-            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push, host_follow"
+            [("kit_join", v)] -> DirKitJoin <$> parseJSON v
+            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push, host_follow, kit_join"
 
 program :: Track' Directive
 program = Track $ \case
@@ -347,6 +364,7 @@ program = Track $ \case
     DirSpoke h -> spokeOp h
     DirHostPush t self p -> hostPushOp self t p
     DirHostFollow h -> Host.hostFollowOp spokeOp h
+    DirKitJoin k -> KitJoin.kitJoinOp k
 
 {- | The @spoke@ directive's graph: the mesh host ("SreBox.WireGuardMesh"),
 with every Debian package node's @down@ a no-op ('Edge.packagesKept', as
@@ -425,6 +443,23 @@ configure = Configure $ \case
                 Right _ -> throwIO (userError ("salmon-tunnel: --follow-key " <> k <> " holds a private key: give its public half (the .pub beside it); the signing key stays on the control machine"))
                 Left _ -> pure ()
         pure (DirHostFollow h)
+    SeedKitJoin joinPath key name iface port -> do
+        -- join.json holds no secret; the key is not read here (wg reads it at up)
+        j <-
+            either (\ps -> throwIO (userError (Text.unpack ("salmon-tunnel: " <> Text.pack joinPath <> ": " <> Text.intercalate "; " ps)))) pure
+                . KitJoin.parseJoin
+                =<< LByteString.readFile joinPath
+        absKey <- makeAbsolute key
+        let k0 = KitJoin.kitJoin absKey j
+            k =
+                k0
+                    { KitJoin.kit_name = maybe k0.kit_name id name
+                    , KitJoin.kit_iface = maybe k0.kit_iface id iface
+                    , KitJoin.kit_listen_port = maybe k0.kit_listen_port id port
+                    }
+        case KitJoin.kitJoinProblems k of
+            [] -> pure (DirKitJoin k)
+            ps -> throwIO (userError (Text.unpack ("salmon-tunnel: " <> Text.intercalate "; " ps)))
   where
     loaded path = either (throwIO . userError . ("salmon-tunnel: " <>)) pure =<< loadTunnel path
     kitPeer t p = case [x | x <- t.tunnelPeers, x.peerName == p] of
@@ -1081,22 +1116,6 @@ edgeSshTarget t = case t.tunnelEdge.edgeReach of
 hostDocumentPath :: Tunnel -> Text -> FilePath
 hostDocumentPath t p = t.tunnelHostsDir </> (Text.unpack p <> ".json")
 
--- | Base64 of 32 bytes: what @wg genkey@ and @wg pubkey@ print.
-isWireGuardKey :: Text -> Bool
-isWireGuardKey k = Text.length k == 44 && either (const False) ((== 32) . ByteString.length) (Base64.decode (Text.encodeUtf8 k))
-
--- | The kit's @join.json@ (F8's @rs\/fixtures\/join.json@): no secret in it.
-data JoinDoc = JoinDoc
-    { join_endpoint :: Text
-    , join_edge_public_key :: Text
-    , join_address :: Text
-    , join_subnet :: Text
-    , join_keepalive :: Int
-    , join_ports :: [(Int, Int)]
-    -- ^ (tunnel port, loopback port), once per tunnel port in declared order
-    }
-    deriving (Eq, Show)
-
 joinDocOf :: Tunnel -> Peer -> Text -> JoinDoc
 joinDocOf t p edgeKey =
     JoinDoc
@@ -1108,37 +1127,6 @@ joinDocOf t p edgeKey =
         , join_ports = nub [(r.routePort, maybe r.routePort id r.routeLocalPort) | r <- p.peerRoutes]
         }
 
-{- | One entry of @join.json@'s @ports@: the bare port when the kit forwards
-it to the same port on loopback (what every @join.json@ held before
-@local_port@), else @{"port": P, "local_port": L}@.
--}
-renderForward :: (Int, Int) -> Text
-renderForward (p, l)
-    | p == l = tshow p
-    | otherwise = "{\"port\": " <> tshow p <> ", \"local_port\": " <> tshow l <> "}"
-
--- | For notes: @8080@, or @9000->3000@ when remapped (the kit's own status line spells it the same).
-forwardNote :: (Int, Int) -> Text
-forwardNote (p, l)
-    | p == l = tshow p
-    | otherwise = tshow p <> "->" <> tshow l
-
--- | Byte for byte the layout of @rs\/fixtures\/join.json@.
-renderJoin :: JoinDoc -> Text
-renderJoin j =
-    Text.unlines
-        [ "{"
-        , "  \"version\": 1,"
-        , "  \"endpoint\": " <> str j.join_endpoint <> ","
-        , "  \"edge_public_key\": " <> str j.join_edge_public_key <> ","
-        , "  \"address\": " <> str j.join_address <> ","
-        , "  \"subnet\": " <> str j.join_subnet <> ","
-        , "  \"keepalive_seconds\": " <> tshow j.join_keepalive <> ","
-        , "  \"ports\": [" <> Text.intercalate ", " (renderForward <$> j.join_ports) <> "]"
-        , "}"
-        ]
-  where
-    str = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 {- | A host peer's view of the hub, given the edge's and the kits' public
 keys: what its pull-mode document carries. Its link to the edge keeps alive

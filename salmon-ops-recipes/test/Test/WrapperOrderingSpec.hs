@@ -23,7 +23,7 @@ import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
-import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
+import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack, nodeps, op)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Gcp.ArtifactRegistry as ArtifactRegistry
 import qualified Salmon.Builtin.Nodes.Gcp.CloudRun as CloudRun
@@ -35,7 +35,8 @@ import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
-import Salmon.Op.Ref (Ref)
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import qualified SreBox.Gcp.PostgrestCloudRun as PCR
 import qualified SreBox.PostgresInit as PGInit
@@ -52,6 +53,7 @@ tests =
         , testCase "Postgrest.postgrestMigratedApi: the migration waits for the init, the service for the migration" postgrestOrder
         , testCase "PostgresTls.postgresClientCertAuth: the TLS settings and the reload wait for the material" serverTlsOrder
         , testCase "WireGuardMesh.hostOp: every peer waits for the interface's key and port" meshPeersOrder
+        , testCase "WireGuardMesh.hostOpWith: the caller's key node replaces WG.privateKey, nothing else moves; hostOp still generates" meshKeyNode
         , testCase "WireGuardVpn.serverVpn: every peer waits for the interface's key and port" vpnPeersOrder
         , testCase "WireGuardVpn.clientVpn: both full-tunnel routes wait for the server pin" vpnClientRouteOrder
         , testCase "Gcp.PostgrestCloudRun: the build waits for the entrypoint, the deploy for secrets and grants" cloudRunOrder
@@ -207,6 +209,39 @@ meshPeersOrder = do
         dag = dagOf (Mesh.hostOp silent binaries h)
     assertAllWaitFor "every peer waits for the interface's key and port" dag (short "wireguard-peer") (short "wireguard-server")
     assertNoConflicts dag
+
+{- | 'Mesh.hostOpWith' (the salmon-binary kit's way to give a key it did not
+make): the given node stands where @WG.privateKey@ stood, the server waits
+for it, and every other node is the one 'Mesh.hostOp' declares. 'Mesh.hostOp'
+still declares @WG.privateKey@ (ref @wg-write-pk@) with its directory.
+-}
+meshKeyNode :: IO ()
+meshKeyNode = do
+    let seed =
+            Mesh.MeshSeed
+                { Mesh.mesh_subnet = "10.66.0.0/24"
+                , Mesh.mesh_iface = "wg0"
+                , Mesh.mesh_port = 51820
+                , Mesh.mesh_privkey_path = "/etc/wireguard/wg0.key"
+                , Mesh.mesh_peers =
+                    [ Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "a.example:51820") [] Nothing Nothing
+                    , Mesh.PeerDecl "c" "10.66.0.3" "c-key=" Nothing [] Nothing Nothing
+                    ]
+                , Mesh.mesh_policies = []
+                , Mesh.mesh_routers = []
+                }
+        h = either (error . show) id (Mesh.genHost seed "c")
+        given = op "given-key" nodeps $ \a -> a{help = "a key given by the caller", ref = mkRef "given-key" ("/etc/wireguard/wg0.key" :: Text)}
+        generated = dagOf (Mesh.hostOp silent binaries h)
+        provided = dagOf (Mesh.hostOpWith silent binaries (Track (const given)) h)
+        refs d = Set.fromList (Map.keys (Dag.dagNodes d))
+        keyRef = mkRef "wg-write-pk" ("/etc/wireguard/wg0.key" :: FilePath)
+        dirRef = mkRef "directory" ("/etc/wireguard" :: FilePath)
+        givenRef = mkRef "given-key" ("/etc/wireguard/wg0.key" :: Text)
+    assertBool "hostOp generates the key" (keyRef `Set.member` refs generated)
+    assertEqual "only the key node (and its directory) differ" (Set.insert givenRef (Set.delete dirRef (Set.delete keyRef (refs generated)))) (refs provided)
+    assertAllWaitFor "the server waits for the given key" provided (short "wireguard-server") (short "given-key")
+    assertNoConflicts provided
 
 vpnPeersOrder :: IO ()
 vpnPeersOrder = do
