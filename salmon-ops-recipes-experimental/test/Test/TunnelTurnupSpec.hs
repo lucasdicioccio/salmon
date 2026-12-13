@@ -43,6 +43,8 @@ import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.CommandLine as CLI
 import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
@@ -112,6 +114,7 @@ tests =
         , testGroup "edge.microdns_upload (feature 4c244621)" microdnsUploadTests
         , testGroup "a kit route's local_port (port remapping)" localPortTests
         , testGroup "signed host documents (part 4)" signedHostTests
+        , testGroup "host delivery over ssh (part 5)" hostSshTests
         ]
 
 localPortTests :: [TestTree]
@@ -716,11 +719,11 @@ downTests =
     , testCase "the teardown's walk: the upload, then sudo BINARY run down with the edge directive" $ do
         let t = anchoredAt "/w"
             dag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t (sshOf t) CLI.Down [("blog", blogKey)])
-            calls = [a.extension.notes | a <- Map.elems (Dag.dagNodes dag), "calls " `Text.isPrefixOf` a.extension.help]
+            calls = [a.extension.notes | a <- Map.elems (Dag.dagNodes dag), "calls sudo " `Text.isPrefixOf` a.extension.help]
         assertEqual "one ssh call" 1 (length calls)
         assertEqual "" [["sudo", "tmp/salmon-tunnel", "run", "down"]] calls
         let upDag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t (sshOf t) CLI.Up [("blog", blogKey)])
-        assertEqual "the up walk is the same call with run up" [["sudo", "tmp/salmon-tunnel", "run", "up"]] [a.extension.notes | a <- Map.elems (Dag.dagNodes upDag), "calls " `Text.isPrefixOf` a.extension.help]
+        assertEqual "the up walk is the same call with run up" [["sudo", "tmp/salmon-tunnel", "run", "up"]] [a.extension.notes | a <- Map.elems (Dag.dagNodes upDag), "calls sudo " `Text.isPrefixOf` a.extension.help]
     , testCase "the teardown refuses, naming the path, when a kit's public key is missing (nothing is reached)" $ do
         tmp <- getTemporaryDirectory
         let dir = tmp </> "salmon-tunnel-turnup-down-spec"
@@ -875,13 +878,16 @@ microdnsUploadTests =
             downDag = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") t s CLI.Down [("blog", blogKey)])
             upload = mkRef "rsync-sendfile" ("/w/bin/microdns" :: FilePath, "tmp/microdns" :: FilePath, "admin" :: Text, "203.0.113.7" :: Text)
             callOf :: Dag.Dag Extension -> [Ref]
-            callOf dag = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "calls " `Text.isPrefixOf` a.extension.help]
+            callOf dag = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "calls sudo " `Text.isPrefixOf` a.extension.help]
         assertEqual "no conflict" 0 (length (Dag.dagConflicts upDag))
         call <- case callOf upDag of
             [c] -> pure c
             cs -> assertFailure ("one call expected: " <> show cs)
         assertBool "the upload is a node" (Map.member upload (Dag.dagNodes upDag))
         assertBool "the call waits for the upload" (upload `Set.member` reachable upDag call)
+        let mkdirs = [r | (r, a) <- Map.toList (Dag.dagNodes upDag), a.extension.notes == ["mkdir", "-p", "tmp"]]
+        assertEqual "one mkdir of ~/tmp" 1 (length mkdirs)
+        mapM_ (\m -> assertBool "the microdns upload waits for ~/tmp" (m `Set.member` reachable upDag upload)) mkdirs
         assertBool "down: no microdns upload" (Map.notMember upload (Dag.dagNodes downDag))
         let noUpload = foldOp (sshEdgeCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") (anchoredAt "/w") s CLI.Up [("blog", blogKey)])
         assertEqual "unset: only this binary is uploaded" 1 (length [() | a <- Map.elems (Dag.dagNodes noUpload), "over rsync" `Text.isInfixOf` a.extension.help])
@@ -1085,4 +1091,160 @@ signedHostTests =
         let hostDoc = mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)
             readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
         assertBool "" (readback `Set.member` reachable dag hostDoc)
+    ]
+
+-------------------------------------------------------------------------------
+-- part 5: a host peer's ssh. Layer 0 here (no ssh runs); the call itself
+-- runs against a throwaway sshd in "Test.TunnelSshDeliverySpec".
+
+hostSsh :: SshDecl
+hostSsh = SshDecl "nas.lan" 2222 "salmon" (Just "/w/keys/nas") (Just "/w/keys/nas.known_hosts")
+
+-- | 'anchoredAt' with host @nas@ reachable over 'hostSsh'.
+withNasSsh :: FilePath -> Tunnel
+withNasSsh dir = t{tunnelPeers = [if p.peerName == "nas" then p{peerSsh = Just hostSsh} else p | p <- t.tunnelPeers]}
+  where
+    t = anchoredAt dir
+
+hostCallRef :: Ref
+hostCallRef = mkRef "deferred" ("salmon-tunnel host tun nas" :: Text)
+
+hostSshTests :: [TestTree]
+hostSshTests =
+    [ testCase "unset, nothing changes: no ssh key on a peer, no host call in the turnup" $ do
+        assertEqual "" [Nothing, Nothing] [p.peerSsh | p <- example.tunnelPeers]
+        let v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (DirTurnup example (Self.SelfPath "/x"))))
+        assertEqual "one ssh key: the edge's" 1 (length (Text.breakOnAll "\"ssh\"" v) )
+        let dag = foldOp (turnupOp (Self.SelfPath "/x") (anchoredAt "/w"))
+        assertBool "no host call" (Map.notMember hostCallRef (Dag.dagNodes dag))
+    , testCase "a host's ssh parses, round-trips, and loadTunnel anchors its paths" $ do
+        let withSsh = edit (\case
+                Aeson.Object o -> Aeson.Object (adjustKey (\case
+                    Aeson.Array ps -> Aeson.Array (fmap (\case
+                        Aeson.Object po | KeyMap.lookup "name" po == Just "nas" ->
+                            Aeson.Object (KeyMap.insert "ssh" (Aeson.object ["host" Aeson..= ("nas.lan" :: Text), "user" Aeson..= ("salmon" :: Text), "identity" Aeson..= ("keys/nas" :: Text), "known_hosts" Aeson..= ("keys/nas.known_hosts" :: Text)]) po)
+                        x -> x) ps)
+                    x -> x) "peers" o)
+                x -> x)
+        t <- either assertFailure pure withSsh
+        assertEqual "" (Just (SshDecl "nas.lan" 22 "salmon" (Just "keys/nas") (Just "keys/nas.known_hosts"))) (peerNamed "nas" t).peerSsh
+        assertEqual "" [] (turnupProblems t)
+        let d = DirTurnup t (Self.SelfPath "/x")
+        assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+        withSystemTempDirectory "salmon-tunnel-host-ssh-load" $ \dir -> do
+            LByteString.writeFile (dir </> "tunnel.json") (Aeson.encode t)
+            loaded <- either assertFailure pure =<< loadTunnel (dir </> "tunnel.json")
+            assertEqual "" (Just (dir </> "keys/nas"), Just (dir </> "keys/nas.known_hosts")) (maybe (Nothing, Nothing) (\s -> (s.sshIdentity, s.sshKnownHosts)) (peerNamed "nas" loaded).peerSsh)
+    , testCase "refusals: ssh on a kit, an empty host or user, a bad port, a path with whitespace; the edge's messages are as they were" $ do
+        let nas = peerNamed "nas" example
+            blog = peerNamed "blog" example
+        refusedWith "kit peer \"blog\" has ssh" (withPeers [nas, blog{peerSsh = Just hostSsh}])
+        let bad = withPeers [nas{peerSsh = Just (SshDecl " " 0 "" (Just "/w/my keys/nas") Nothing)}, blog]
+        mapM_
+            (`refusedWith` bad)
+            [ "host peer \"nas\"'s ssh.host is empty"
+            , "host peer \"nas\"'s ssh.user is empty"
+            , "host peer \"nas\"'s ssh.port 0 is not a port"
+            , "host peer \"nas\"'s ssh.identity \"/w/my keys/nas\" has a comma or whitespace"
+            ]
+        let badEdge = example{tunnelEdge = example.tunnelEdge{edgeReach = ReachSsh (SshDecl "" 70000 "" Nothing (Just "a,b")), edgePublicAddress = Just "203.0.113.7"}}
+        mapM_ (`refusedWith` badEdge) ["edge.ssh.host is empty", "edge.ssh.user is empty", "edge.ssh.port 70000 is not a port", "edge.ssh.known_hosts \"a,b\" has a comma or whitespace"]
+        assertEqual "" [] (turnupProblems (withNasSsh "/w"))
+    , testCase "the turnup: the host call after the edge call and the read-back, before the probes, its notes" $ do
+        let dag = foldOp (turnupOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") (withNasSsh "/w"))
+            call = mkRef "deferred" ("salmon-tunnel edge tun" :: Text)
+            readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
+            probes = [r | (r, a) <- Map.toList (Dag.dagNodes dag), "https://" `Text.isInfixOf` a.extension.help]
+        assertEqual "conflicts" 0 (length (Dag.dagConflicts dag))
+        act <- maybe (assertFailure "no host call") pure (Map.lookup hostCallRef (Dag.dagNodes dag))
+        assertBool "after the edge call" (call `Set.member` reachable dag hostCallRef)
+        assertBool "after the read-back" (readback `Set.member` reachable dag hostCallRef)
+        assertEqual "one probe" 1 (length probes)
+        mapM_ (\p -> assertBool "the probe waits for the host" (hostCallRef `Set.member` reachable dag p)) probes
+        assertEqual "" "host nas's spoke directive, over ssh to salmon@nas.lan" act.extension.help
+        assertEqual "" (hostCallNotes (withNasSsh "/w") (peerNamed "nas" (withNasSsh "/w")) hostSsh) act.extension.notes
+        assertBool (show act.extension.notes) (any ("sudo tmp/salmon-tunnel run up" `Text.isInfixOf`) act.extension.notes)
+        -- the document is still written: a host may follow it as well
+        assertBool "the host document" (Map.member (mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)) (Dag.dagNodes dag))
+    , testCase "the call's walk: the upload with the host's ssh options, then sudo BINARY run up|down with the spoke directive" $ do
+        let h = either (error . show) id (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+            dagOf base = foldOp (sshHostCall (Self.SelfPath "/usr/local/bin/salmon-tunnel") hostSsh base h)
+            callsOf :: Dag.Dag Extension -> [[Text]]
+            callsOf dag = [a.extension.notes | a <- Map.elems (Dag.dagNodes dag), "calls sudo " `Text.isPrefixOf` a.extension.help]
+            uploads :: Dag.Dag Extension -> [Text]
+            uploads dag = [a.extension.help | a <- Map.elems (Dag.dagNodes dag), "over rsync" `Text.isInfixOf` a.extension.help]
+        assertEqual "" [["sudo", "tmp/salmon-tunnel", "run", "up"]] (callsOf (dagOf CLI.Up))
+        assertEqual "" [["sudo", "tmp/salmon-tunnel", "run", "down"]] (callsOf (dagOf CLI.Down))
+        assertEqual "one upload" 1 (length (uploads (dagOf CLI.Up)))
+        assertEqual "no conflict" 0 (length (Dag.dagConflicts (dagOf CLI.Up)))
+        -- rsync does not make ~/tmp: mkdir -p tmp over ssh first (found against a fresh sshd)
+        let upDag = dagOf CLI.Up
+            refsWhere f = [r | (r, a) <- Map.toList (Dag.dagNodes upDag), f a.extension]
+        mkdir <- case refsWhere (\e -> e.notes == ["mkdir", "-p", "tmp"]) of
+            [m] -> pure m
+            ms -> assertFailure ("one mkdir expected: " <> show ms)
+        mapM_ (\u -> assertBool "the upload waits for mkdir" (mkdir `Set.member` reachable upDag u)) (refsWhere (\e -> "over rsync" `Text.isInfixOf` e.help))
+        assertEqual
+            "the host's ssh options: identity, known hosts, a Port only when not 22"
+            ["-i", "/w/keys/nas", "-o", "IdentitiesOnly=yes", "-o", "UserKnownHostsFile=/w/keys/nas.known_hosts", "-o", "StrictHostKeyChecking=accept-new", "-o", "Port=2222"]
+            (Ssh.clientArgs (sshClientOpts hostSsh))
+    , testCase "host-push: the seed, the directive round trip, the graph is the host call alone" $ do
+        case parseSeed ["host-push", "--file", "t.json", "--peer", "nas"] of
+            Just (SeedHostPush "t.json" "nas") -> pure ()
+            _ -> assertFailure "host-push seed"
+        let t = withNasSsh "/w"
+            d = DirHostPush t (Self.SelfPath "/usr/local/bin/salmon-tunnel") "nas"
+        assertEqual "" (Right d) (Aeson.eitherDecode (Aeson.encode d))
+        let dag = foldOp (hostPushOp (Self.SelfPath "/usr/local/bin/salmon-tunnel") t "nas")
+            refs = Map.keys (Dag.dagNodes dag)
+        assertEqual "" (Set.fromList [hostCallRef, mkRef "salmon-tunnel-host-push" ("tun" :: Text, "nas" :: Text)]) (Set.fromList refs)
+        let refusedFor x = Map.keys (Dag.dagNodes (foldOp (hostPushOp (Self.SelfPath "/x") (withNasSsh "/w") x)))
+        assertEqual "a kit" [mkRef "salmon-tunnel-refused" ("tun" :: Text)] (refusedFor "blog")
+        assertEqual "a host without ssh" [mkRef "salmon-tunnel-refused" ("tun" :: Text)] (Map.keys (Dag.dagNodes (foldOp (hostPushOp (Self.SelfPath "/x") (anchoredAt "/w") "nas"))))
+    , testCase "host-push's config refuses a kit, a host without ssh, an unknown peer" $
+        withSystemTempDirectory "salmon-tunnel-host-push-config" $ \dir -> do
+            LByteString.writeFile (dir </> "plain.json") exampleFile
+            let configured path p = try (gen configure (SeedHostPush path p)) :: IO (Either IOError Directive)
+            mapM_
+                ( \(p, needle) ->
+                    configured (dir </> "plain.json") p >>= \case
+                        Left e -> assertBool (show e) (needle `Text.isInfixOf` Text.pack (show e))
+                        Right _ -> assertFailure ("accepted " <> Text.unpack p)
+                )
+                [("blog", "is a kit"), ("nas", "has no ssh"), ("nope", "no peer nope")]
+    , testCase "up fails naming what is missing, before any ssh; down with nothing to build from is a no-op" $
+        withSystemTempDirectory "salmon-tunnel-host-call" $ \dir -> do
+            let t = withNasSsh dir
+            act <- maybe (assertFailure "no host call") pure (Map.lookup hostCallRef (Dag.dagNodes (foldOp (hostPushOp (Self.SelfPath "/nonexistent/salmon-tunnel") t "nas"))))
+            r <- try act.extension.up
+            case r of
+                Left (e :: IOError) -> assertBool (show e) ("the edge's public key is not read back yet" `Text.isInfixOf` Text.pack (show e))
+                Right () -> assertFailure "up went on without edge.pub"
+            createDirectoryIfMissing True (kitPaths t "blog").kit_dir
+            ByteString.writeFile (edgePublicKeyPath t) (Text.encodeUtf8 (edgeKey <> "\n"))
+            r2 <- try act.extension.up
+            case r2 of
+                Left (e :: IOError) -> assertBool (show e) ("a kit's public key is missing" `Text.isInfixOf` Text.pack (show e))
+                Right () -> assertFailure "up went on without the kit's key"
+            -- the teardown cannot name the host's peers: nothing is reached, no failure
+            act.extension.down
+    , testCase "the spoke directive's graph: the mesh host's refs, help and notes; its key's directory kept by down" $
+        withSystemTempDirectory "salmon-tunnel-spoke-down" $ \dir -> do
+            let h0 = either (error . show) id (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+                h = h0{Mesh.host_privkey_path = dir </> "wireguard" </> "private.key"}
+                shown o = [(r, a.extension.help, a.extension.notes) | (r, a) <- Map.toList (Dag.dagNodes (foldOp o))]
+            assertEqual "" (shown (Mesh.hostOp silent Edge.debianBinaries.bin_mesh h)) (shown (spokeOp h))
+            act <- maybe (assertFailure "no key directory node") pure (Map.lookup (mkRef "directory" (dir </> "wireguard")) (Dag.dagNodes (foldOp (spokeOp h))))
+            createDirectoryIfMissing True (dir </> "wireguard")
+            ByteString.writeFile (dir </> "wireguard" </> "private.key") "stand-in"
+            act.extension.down
+            assertBool "the key is kept" =<< doesFileExist (dir </> "wireguard" </> "private.key")
+    , testCase "readHostSpec gives the host document's spoke directive" $
+        withSystemTempDirectory "salmon-tunnel-host-spec" $ \dir -> do
+            let t = withNasSsh dir
+            createDirectoryIfMissing True (kitPaths t "blog").kit_dir
+            ByteString.writeFile (edgePublicKeyPath t) (Text.encodeUtf8 (edgeKey <> "\n"))
+            ByteString.writeFile (kitPaths t "blog").kit_public_key (Text.encodeUtf8 (blogKey <> "\n"))
+            h <- either (assertFailure . Text.unpack) pure =<< readHostSpec t "nas"
+            assertEqual "" (hostSpecOf t edgeKey [("blog", blogKey)] "nas") (Right h)
     ]

@@ -132,6 +132,8 @@ module SreBox.TunnelEdge (
     packagesKept,
     port53Free,
     microdnsBinaryInstall,
+    sameFileBytes,
+    serveBinaryCopy,
     postTxtLoopback,
     restartWhenStale,
     serverChecked,
@@ -175,6 +177,7 @@ import System.Directory (copyFile, doesFileExist, removeFile, renameFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, splitDirectories, takeDirectory, (<.>), (</>))
+import System.IO (IOMode (..), hFileSize, withBinaryFile)
 import System.Posix.Files (readSymbolicLink, setFileMode)
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
@@ -1359,7 +1362,7 @@ serveBinaryCopy p =
                 if not present
                     then pure (Failure "absent")
                     else do
-                        same <- (==) <$> LByteString.readFile self <*> LByteString.readFile p.serve_binary
+                        same <- sameFileBytes self p.serve_binary
                         pure (if same then Success else Failure "differs from the running binary")
             , up = do
                 self <- readSymbolicLink "/proc/self/exe"
@@ -1375,6 +1378,29 @@ serveBinaryCopy p =
                 sock <- doesFileExist p.serve_socket
                 when sock (removeFile p.serve_socket)
             }
+
+{- | Do two files hold the same bytes? Sizes first, then chunk by chunk,
+each file in its own 'withBinaryFile': both handles are closed when this
+returns, however early the bytes differ. A lazy read left half-consumed (the
+files differ in their first chunk) kept its handle open until a garbage
+collection, and GHC's file locking then refused to open the file for
+writing (seen with the microdns upload's Layer 0 case); reading both whole
+and strictly holds two copies of a binary in memory.
+-}
+sameFileBytes :: FilePath -> FilePath -> IO Bool
+sameFileBytes a b =
+    withBinaryFile a ReadMode $ \ha ->
+        withBinaryFile b ReadMode $ \hb -> do
+            sa <- hFileSize ha
+            sb <- hFileSize hb
+            if sa /= sb then pure False else go ha hb
+  where
+    go ha hb = do
+        ca <- ByteString.hGet ha 65536
+        cb <- ByteString.hGet hb 65536
+        if ca /= cb
+            then pure False
+            else if ByteString.null ca then pure True else go ha hb
 
 {- | An uploaded microdns ('edge_microdns_upload') installed at the path
 microdns's unit copies from ('microdnsInstallPath'), mode 0755. Checked by
@@ -1404,8 +1430,7 @@ microdnsBinaryInstall upload target =
                         if not present
                             then pure (Failure "absent")
                             else do
-                                -- strict: a lazy read left half-consumed (the bytes differ early) keeps its handle open
-                                same <- (==) <$> ByteString.readFile upload <*> ByteString.readFile target
+                                same <- sameFileBytes upload target
                                 pure (if same then Success else Failure "differs from the upload")
             , up = do
                 let tmp = target <.> "new"

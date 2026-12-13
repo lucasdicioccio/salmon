@@ -140,7 +140,12 @@ What `down` and a changed declaration do, which follows from the builtins and is
 the mesh:
 
 - Only the peers have a `down`. The interface, the server settings, the private key, the routes,
-  the sysctl and every nft rule have none: `run down` leaves them in place.
+  the sysctl and every nft rule have none: `run down` leaves them in place. **Not quite (found
+  2026-12-13, feature `f9c8d9ba`):** the Debian package nodes the host declares (`wireguard`,
+  `iproute2`, `nftables`) have the `deb` builtin's `down`, `apt-get remove -q PKG`, and the private
+  key's directory node its `FS.dir` `down`; a spoke's first `run down` over ssh ran both (apt failed
+  only because it asked for confirmation). `hostOp` is unchanged; the tunnel's `spoke` directive
+  wraps it (`TunnelTurnup.spokeOp`) to keep both, as the edge keeps its packages.
 - A peer dropped from the seed is removed by `run serve`'s ledger (its node is retracted, so its
   `down` runs) or by a `run down` of the old directive. **Under a plain `run up` of the new
   directive it stays on the interface**; `WG.peersExactly` (section 4) is the node that fixes
