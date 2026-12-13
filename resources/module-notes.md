@@ -1438,7 +1438,10 @@ namespace** (a container on `--network container:SERVICE` with `NET_ADMIN`): `co
   left no peer, the key in place, and nothing reachable. A second service and kit without the sysctl: `run up`
   failed naming `--sysctl net.ipv4.conf.all.route_localnet=1`; a `kit-join` naming a key that is not there failed
   ("never makes one") and made none. No output held either kit's private key. 14 s. Nothing left behind (containers
-  and network removed by name).
+  and network removed by name). The whole experimental suite: 303 passing in 190 s (the ACME, microdns-serve and ssh
+  image Layer 2 cases skipped, as named in their output; `Test.TunnelLayer2Spec` and `Test.TunnelHostSpokeSpec`'s
+  `run up` case ran), through a local `cabal.perso.project`; `cabal build all` built; `cabal test salmon-ops-recipes`
+  focused on the WireGuard, `inject`, Routes and TunnelSidecar groups: 133 passing.
 - **Not run:** the kit under `run serve` (so `WG.followEndpoint` tending a name, which ran for host spokes, 7.10);
   a name endpoint at all here (the edge was a literal); an image of its own (the host build was bind-mounted into the
   tunnel's test image, which has `wireguard-tools`, `nftables` and `iproute2`; a real kit image must carry them and
