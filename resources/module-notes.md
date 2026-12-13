@@ -1379,7 +1379,10 @@ keys (part 8)" (4 cases): for P-256, P-384, P-521, RSA 2048 and RSA 4096 on a te
 file's bytes are unchanged, the public file read back and `Follow.directoryRegistry` plus `Signature.signedVerifier`
 (`trustsOnly nas`) handing back the `spoke` directive, refused at label `web`; a rotation Ed25519 -> P-256 -> RSA 2048,
 each `differs` until `up`; a hand-written `oct` key and a 1024-bit RSA JWK refused at `check` and `up` with nothing
-written and no key byte; the directive and ref unchanged by the kind. **Not run:** the ssh pass
+written and no key byte; the directive and ref unchanged by the kind. The whole experimental suite: 316 passing in
+800 s through a local `cabal.perso.project` (the ACME/microdns, ssh and kit Layer 2 cases skipped: no microdns, no ssh
+image, no kit binary; the host-spoke and host-follow Layer 2 cases ran); `salmon-ops-recipes`' `Follow` tests 100
+passing; `salmon-apps` 188 passing; `cabal build all` built. **Not run:** the ssh pass
 (`Test.TunnelTurnupSshSpec`) or any Layer 2 test with an ECDSA or RSA key (they still sign with Ed25519); a host's
 `run serve --follow-key` process verifying one (the loop ran in process, "Key kinds"); the other three items of the
 part (the Rust kit in the ssh pass, an idle kit's recovery time after an edge re-up, a host under `run serve` in that
