@@ -1407,10 +1407,53 @@ written and no key byte; the directive and ref unchanged by the kind. The whole 
 800 s through a local `cabal.perso.project` (the ACME/microdns, ssh and kit Layer 2 cases skipped: no microdns, no ssh
 image, no kit binary; the host-spoke and host-follow Layer 2 cases ran); `salmon-ops-recipes`' `Follow` tests 100
 passing; `salmon-apps` 188 passing; `cabal build all` built. **Not run:** the ssh pass
-(`Test.TunnelTurnupSshSpec`) or any Layer 2 test with an ECDSA or RSA key (they still sign with Ed25519); a host's
+(`Test.TunnelTurnupSshSpec`) or any Layer 2 test with an ECDSA or RSA key (they still sign with Ed25519; the ssh
+pass does since part 9, below); a host's
 `run serve --follow-key` process verifying one (the loop ran in process, "Key kinds"); the other three items of the
 part (the Rust kit in the ssh pass, an idle kit's recovery time after an edge re-up, a host under `run serve` in that
 pass).
+
+**Part 9 of the turnup follow-ups (feature `2b8c7dfa`, 2026-12-13): ECDSA and RSA signing keys in the ssh pass,
+and how long an idle kit takes to come back after an edge re-up.** Test-only: no recipe code changed, no option
+added, no default changed, so no directive, `join.json`, unit or host document renders differently (nothing to pin
+beyond what part 8 pinned: the directive names only the key's path). `Test.TunnelTurnupSshSpec` changed:
+- **The signing keys.** The test process makes a P-256 key (`signing.jwk`, `Signature.generateKeyPairOf KeyP256`)
+  and an RSA 2048 key (`signing-rsa.jwk`). Steps 0 to 2 sign with the P-256 key: `hosts/nas.json`'s one signature
+  is `ES256`, verifies for `nas` and not for `web`, and the second pass leaves its bytes, inode and mtime as they
+  were although ECDSA signs with a fresh nonce (the check compares what the host would apply, part 4). From step 3
+  on the file (`tunnel-2.json`) names the RSA key, a **rotation**: the pass re-signed the document `PS512`, which
+  verifies under the RSA key's public half for `nas`, not for `web`, and no longer under the P-256 key; one more
+  pass with the same key left the document byte for byte with the same inode and mtime (PSS's salt is random too).
+  Step 5's document still verifies under the RSA key. No output and no published file holds either key's `d`.
+- **The idle kit (step 5).** The test no longer sends anything from the kit after the edge's re-up: nothing leaves
+  it but its own keepalive (`join.json`'s `keepalive_seconds`, the default 25). It waits up to 240 s for the
+  edge to see a handshake from the kit and prints the time, with the kit's session age (its own `wg show
+  latest-handshakes`) when the re-up started. **Measured:** the session 15 s old at the re-up's start, the kit
+  back 122 s after it (116 s after the pass returned), i.e. at a session age of about 137 s. That is what the
+  kernel's timers predict: the new interface drops the kit's keepalives (they are on the old session), keepalives
+  do not arm WireGuard's "data sent, no answer" handshake timer, but every packet sent on a session the kit
+  initiated more than `REKEY_AFTER_TIME` (120 s) ago starts a new handshake; so an idle kit comes back at a
+  session age between 120 s and 120 s plus one keepalive interval, i.e. **up to about 145 s after its last
+  handshake**, whatever the re-up took. Until then the edge cannot reach the kit (it has no endpoint for it), so
+  its routes fail. A kit that sends data of its own comes back within seconds (part 7's run: about 3 s), and the
+  host comes back at once (the turnup re-adds its peer, and `wg set` sends at once).
+- **Decision: no new keepalive default.** Kits already have one: `keepalive_seconds` defaults to 25 in the turnup
+  file and is always written to `join.json` (spec 6.1, F15), and the measurement shows that it is what brings an
+  idle kit back at all (with `0`, an idle kit sends nothing and would not come back until it does; not run). A
+  shorter keepalive only narrows the up-to-25 s tail on top of the 120 s rekey age, which it cannot shorten, and
+  costs a packet per interval per kit; the per-peer `keepalive_seconds` override is already the opt-in for a
+  kit that wants it. What would shorten the window is on the edge's side (an edge `run down` deletes the
+  interface and so every session; an edge re-applied without a down should keep them, not measured), not the kit's: an owner question,
+  not a change made here.
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** the case alone, passing in 149 s (158 s with
+setup; the idle wait is most of it); microdns `97d6c41` built in a scratch directory of the worktree, the ssh image
+built for the run (`localhost/salmon-tunnel-l2-ssh:1`, from the existing edge image) and removed afterwards.
+The whole experimental suite: 324 passing in 1363 s, the only Layer 2 case skipped `Test.TunnelLayer2Spec` (no
+`salmon-tunnel-kit` binary: the Rust kit was not built), through a local `cabal.perso.project`; `cabal build all` built; in it the ssh pass
+measured the same thing again (session 15 s old at the re-up's start, the kit back 122 s after it).
+**Still not run:** the Rust kit in this pass; a host following its signed document under `run serve` in this pass;
+an idle kit with `keepalive_seconds: 0`, or with a session older than 120 s at the re-up; the GCP edge live; any
+real machine.
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 

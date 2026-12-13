@@ -466,7 +466,10 @@ both WireGuard keys and the ACME account. Since feature `c6d2b8b8` (part 7) the 
 and `hosts_signing_key`: a wrong pinned edge key is refused by ssh before anything reaches the edge, the salmon-binary
 kit joins with what the turnup issued and its service is served through the edge, the host document verifies for its
 label only, and a `run up` after the `run down` brings the edge back on its kept key with both spokes handshaking
-again (the kit untouched). Not run: the GCP edge, the Rust kit in that pass, any real machine.
+again (the kit untouched). Since feature `2b8c7dfa` (part 9) the pass signs with a P-256 key and then, rotated,
+an RSA 2048 key (ES256 then PS512; each re-signed once and then left as it is), and the kit after the re-up is
+idle: it came back on its own keepalive and WireGuard's rekey timer, about 2 minutes later (6.1). Not run: the GCP
+edge, the Rust kit in that pass, a host under `run serve` in that pass, any real machine.
 
 Under systemd, with its own `run down` (feature `777d5dc5`, part 6 of the Layer 2 follow-ups, 2026-12-13): on the
 host, `salmon-tunnel config host-follow --peer PEER --registry REGISTRY [--follow-key KEY.pub] | salmon-tunnel run
@@ -500,6 +503,15 @@ a keepalive toward a roaming endpoint is useless).
   on every link of that host, `0` sent as `persistent-keepalive 0`), and the turnup's `keepalive_seconds` on host
   peers, set only on the host's own mesh peer so the edge directive is unchanged. Layer 0 only; what ran is in
   `resources/module-notes.md` ("`SreBox.TunnelTurnup`").
+- **An idle kit after an edge re-up (measured, part 9, feature `2b8c7dfa`).** An edge `run down` then `run up`
+  makes a new interface, so the kit's session is gone and the edge has no endpoint for it. A kit with no traffic of
+  its own came back 122 s after the re-up started (its session 15 s old then): its keepalives on the old session are
+  dropped, and a packet sent on a session it initiated more than 120 s ago (`REKEY_AFTER_TIME`) starts a new
+  handshake. So an idle kit is unreachable for up to about 120 s plus one keepalive after its last handshake; a kit
+  with traffic of its own comes back within seconds. **Decided: no new default.** Kits already get 25 s in
+  `join.json` by default, and it is what brings an idle kit back at all; a shorter one cannot shorten the 120 s, and
+  `keepalive_seconds` per peer is already the opt-in. Nothing renders differently. Shortening the window would be
+  the edge's business (not deleting its interface on a re-up), left open.
 
 ## 7. The join kit
 
