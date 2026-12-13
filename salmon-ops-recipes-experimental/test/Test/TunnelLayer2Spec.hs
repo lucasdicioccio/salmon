@@ -72,10 +72,24 @@ second @run down@ succeeds, and a third, over a hand-made @wg-tun@ and
 @tunnel_tun@ without the marker, leaves both and reports them. A @run up@ after it gives the edge its old
 public key back, and the kit, untouched, reaches it again.
 
-Then __revoke__: the edge directive of the file without the peer, a plain
-@run up@. The peer leaves the interface, the name leaves the zone, the route
-leaves nginx (404), and the loop, restarted on the new directive, does not
-put the peer back. Last, the quadlet spoke's @run down@: both units, files
+Then (14b) __a host spoke beside the kit__ (spec 6): a container of the edge
+image with @NET_ADMIN@ and no systemd makes its own WireGuard key, whose
+public half goes in the turnup file as the host peer @nas@ (route @nas@ on
+port 2342) beside the kit; the file sets @hosts_signing_key@ (a pair made by
+the test, as @salmon-fleet keygen@ would). The turnup's own
+'hostDocumentFile' writes @hosts_dir\/nas.json@, signed for the label @nas@;
+the edge takes both spokes; the host runs @salmon-tunnel run serve --follow
+HOSTS_DIR --label nas --follow-key nas=PUB@ on that directory (bound
+read-only) and applies the document with kernel WireGuard in its own
+namespace. A client then gets the host's page and the kit's, both through
+the edge; the edge reaches the host's port in the policy and not another
+one. A document for @nas@ signed by another key is refused by the host,
+which keeps what it applied; the turnup's pass writes the right one back.
+
+Then __revoke__: the edge directive of the file without the peers, a plain
+@run up@. The peers leave the interface, the names leave the zone, the
+routes leave nginx (404), and the loop, restarted on the new directive, does
+not put the peers back. Last, the quadlet spoke's @run down@: both units, files
 and containers go, the kit's key stays.
 
 The edge's state directory is under @\/etc\/wireguard@: on a host whose
@@ -118,7 +132,7 @@ import Data.Maybe (isJust)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (XdgDirectory (XdgConfig), copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getXdgDirectory, listDirectory, removeDirectory, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getXdgDirectory, listDirectory, removeDirectory, removeFile, renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
@@ -129,6 +143,7 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
+import qualified Salmon.Actions.Follow.Signature as Signature
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Podman as Podman
@@ -138,7 +153,7 @@ import Salmon.Op.Actions (Act (..))
 import Salmon.Reporter (ReporterM (..), silent)
 import SreBox.TunnelEdge (EdgeSpec (..))
 import qualified SreBox.TunnelSidecar as TunnelSidecar
-import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, loadTunnel)
+import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, hostDocumentFile, hostDocumentPath, loadTunnel, signHostDocument, verifyHostDocument)
 
 -- | Built from @salmon-ops-recipes-experimental\/test\/tunnel-l2\/Containerfile@.
 edgeImage :: String
@@ -193,6 +208,8 @@ data Env = Env
     , envPebbleShort :: String
     -- ^ the second pebble, issuing short certificates for the renewal by time
     -- (step 10b); started at step 10, removed with the rest
+    , envHost :: String
+    -- ^ the host spoke (step 14b); started there, removed with the rest
     }
 
 -- | What the spoke's quadlets need: the user's quadlet directory and the kit's image.
@@ -292,6 +309,7 @@ acquire = do
                 pebble = name "pebble"
                 pebbleShort = name "pebble-short"
                 shim = name "shim"
+                host = name "host"
                 svc = name "svc"
                 -- the name 'TunnelSidecar.sidecar' gives the kit
                 kit = svc <> "-tunnel"
@@ -299,7 +317,7 @@ acquire = do
             (spoke, cleanSpoke) <- spokeUnits tools work standIn `onException` cleanTmp
             let stop = do
                     cleanSpoke [svc, kit]
-                    forM_ [kit, svc, shim, pebbleShort, pebble, edge] $ \c -> do
+                    forM_ [host, kit, svc, shim, pebbleShort, pebble, edge] $ \c -> do
                         -- a rootless netns teardown has been seen to fail once and pass on retry
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
@@ -316,7 +334,7 @@ acquire = do
                     stop
                     ioError (userError ("setting up the tunnel's Layer 2 test failed: " <> show e <> logs))
                 Right edgeIp ->
-                    pure (Right (Env tools work net edge svc kit edgeIp spoke pebbleShort, stop))
+                    pure (Right (Env tools work net edge svc kit edgeIp spoke pebbleShort host, stop))
 
 {- | The spoke as quadlets under the user's systemd, if this machine has
 podman's user generator and a user manager: the user's quadlet directory
@@ -492,7 +510,7 @@ endToEnd :: Env -> IO ()
 endToEnd env = do
     let work = env.envWork </> "work"
         kits = work </> "kits"
-        tunnelFile peers = turnupFile env.envEdgeIp peers
+        tunnelFile peers = turnupFile env.envEdgeIp "" peers
         -- the route is remapped: the edge dials the kit's tunnel port 8080, and the kit forwards it
         -- to nginx's 127.0.0.1:80 (a route's local_port); nothing listens on 8080 beside nginx
         blogPeer = "{\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"10.77.0.20\", \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"local_port\": 80}]}"
@@ -823,7 +841,11 @@ endToEnd env = do
     assertBool "the uploaded microdns is installed again by the run up after run down" reinstalled
     podman ["exec", env.envEdge, "rm", "-rf", "/root/f12-kept"]
 
-    -- 15. revoke: the peer removed from the file, a plain run up
+    -- 14b. a host spoke beside the kit, following its signed document under run serve --follow
+    step "host spoke, a signed document followed"
+    hostToken <- hostSpoke env blogPeer edgePub newPub token
+
+    -- 15. revoke: the peers removed from the file, a plain run up
     step "revoke"
     runEdge env "edge-3" (edgeSpecOf emptyTunnel [])
     peersAfter <- podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
@@ -838,6 +860,10 @@ endToEnd env = do
     hPutStrLn stderr ("F12 client, after the revoke: " <> revoked)
     assertBool ("the name is gone from the zone: " <> revoked) (not (("resolved=" <> env.envEdgeIp) `isInfixOf` revoked))
     assertBool ("the route is gone from nginx (404) and the page is not served: " <> revoked) ("code=404" `isInfixOf` revoked && not (token `isInfixOf` revoked))
+    hostRevoked <- client env "nas"
+    hPutStrLn stderr ("F12 client, the host's name after the revoke: " <> hostRevoked)
+    assertBool ("the host's name is gone from the zone: " <> hostRevoked) (not (("resolved=" <> env.envEdgeIp) `isInfixOf` hostRevoked))
+    assertBool ("the host's route is gone from nginx (404): " <> hostRevoked) ("code=404" `isInfixOf` hostRevoked && not (hostToken `isInfixOf` hostRevoked))
 
     -- 16. the spoke's run down: both units, files and containers go; the kit's files stay (not the recipe's)
     forM_ env.envSpoke $ \units -> do
@@ -862,10 +888,11 @@ endToEnd env = do
 {- | The turnup file (spec 5.1): the edge reached over "ssh" at its address
 on the test network (the address the zone and @join.json@ carry; no ssh is
 made), the ACME directory the shim's, the state under @\/etc\/wireguard@.
+EXTRA, unless empty, is one more top-level line (with its comma).
 -}
-turnupFile :: String -> String -> String
-turnupFile edgeIp peers =
-    unlines
+turnupFile :: String -> String -> String -> String
+turnupFile edgeIp extra peers =
+    unlines $
         [ "{"
         , "  \"name\": \"tun\","
         , "  \"domain\": \"" <> domain <> "\","
@@ -873,9 +900,157 @@ turnupFile edgeIp peers =
         , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"microdns\"},"
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
-        , "  \"peers\": [" <> peers <> "]"
+        ]
+        <> [extra | not (null extra)]
+        <> [ "  \"peers\": [" <> peers <> "]"
         , "}"
         ]
+
+{- | Step 14b: a host spoke beside the kit (spec 6), its document signed and
+followed. Takes the kit's peer declaration, the edge's public key, the kit's
+current public key and the kit's page token; returns the host's page token.
+
+The host is a container of the edge image, on the test network, with
+@NET_ADMIN@ in its own user and network namespaces and no systemd (@sleep@
+as its entrypoint, as in "Test.TunnelHostSpokeSpec"). It makes its own key
+where its document will look for it (the mesh's key path is the edge's
+state directory, under @\/etc\/wireguard@ for AppArmor), and only the public
+half leaves it, into the turnup file. The publisher's signing pair is made in
+this process ('Signature.writeKeyPair', what @salmon-fleet keygen@ calls); the
+host gets the public half alone. The document is written by the turnup's own
+node, 'hostDocumentFile', run in this process on the file: the same node the
+turnup's @run up@ holds, without its edge call (the edge directive is run on
+the edge as in the other steps).
+-}
+hostSpoke :: Env -> String -> String -> Text.Text -> String -> IO String
+hostSpoke env blogPeer edgePub kitPub blogToken = do
+    let work = env.envWork </> "work"
+        hostsDir = work </> "hosts"
+        signingKey = work </> "signing" </> "hosts.jwk"
+        hostKey = stateDir </> "wireguard/private.key"
+        hostAddress = "10.77.0.30"
+    createDirectoryIfMissing True hostsDir
+    createDirectoryIfMissing True (takeDirectory signingKey)
+    Signature.writeKeyPair signingKey =<< Signature.generateKeyPair
+    podman
+        [ "run", "-d", "--name", env.envHost, "--network", env.envNet, "--cap-add", "NET_ADMIN"
+        , "-v", env.envTools.toolTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+        , "-v", hostsDir <> ":/srv/hosts:ro,Z"
+        , "--entrypoint", "sleep", env.envTools.toolEdgeImage, "infinity"
+        ]
+    podman ["cp", signingKey <> ".pub", env.envHost <> ":/root/hosts.pub"]
+    hostPub <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envHost, "sh", "-c", "set -e; umask 077; mkdir -p " <> takeDirectory hostKey <> "; wg genkey > " <> hostKey <> "; wg pubkey < " <> hostKey]
+    -- kept in this process only, to look for it in what was printed and published
+    hostPrivate <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envHost, "cat", hostKey]
+    assertEqual "the host's key is a WireGuard key" 44 (length hostPrivate)
+    signingPrivate <- jwkPrivatePart signingKey
+
+    -- the turnup file: the kit and the host, the documents signed
+    let nasPeer = "{\"name\": \"nas\", \"kind\": \"host\", \"address\": \"" <> hostAddress <> "\", \"public_key\": \"" <> hostPub <> "\", \"routes\": [{\"name\": \"nas\", \"port\": 2342}]}"
+    writeFile (work </> "tunnel-host.json") (turnupFile env.envEdgeIp "  \"hosts_signing_key\": \"signing/hosts.jwk\"," (blogPeer <> ", " <> nasPeer))
+    hostTunnel <- loadTunnel (work </> "tunnel-host.json") >>= either (\e -> assertFailure ("the turnup file with a host is refused: " <> e)) pure
+
+    -- the host's document, by the turnup's own node, signed for the label nas
+    docPass <- upCapturing (hostDocumentFile hostTunnel "nas")
+    assertUp "the host document's pass" docPass
+    let docPath = hostDocumentPath hostTunnel "nas"
+    assertEqual "the document is hosts_dir/nas.json" (hostsDir </> "nas.json") docPath
+    doc <- LBS.readFile docPath
+    signingPub <- Signature.readPublicKeyFile (signingKey <> ".pub") >>= either (\e -> assertFailure ("the signing key's public half: " <> Text.unpack e)) pure
+    inner <- either (\e -> assertFailure ("the host document does not verify for nas: " <> Text.unpack e)) pure (verifyHostDocument signingPub "nas" doc)
+    assertBool "the document signed for nas does not verify for another label" (either (const True) (const False) (verifyHostDocument signingPub "other" doc))
+    assertBool "the document names the edge's key" (lbsInfix edgePub inner)
+    assertBool "the document dials the edge's address" (lbsInfix (env.envEdgeIp <> ":51820") inner)
+    assertBool "no byte of the host's private key is in the document" (not (lbsInfix hostPrivate doc))
+    assertBool "no byte of the signing key's private part is in the document" (not (lbsInfix signingPrivate doc))
+    docAgain <- upCapturing (hostDocumentFile hostTunnel "nas")
+    assertUp "the host document's second pass" docAgain
+    assertEqual "the host document's second pass applied nothing" [] (applied docAgain)
+
+    -- the edge with both spokes
+    runEdge env "edge-host" (edgeSpecOf hostTunnel [("blog", kitPub)])
+    peersBoth <- sort . lines <$> podmanOut ["exec", env.envEdge, "wg", "show", "wg-tun", "peers"]
+    assertEqual "the kit's and the host's keys are the interface's peers" (sort [Text.unpack kitPub, hostPub]) peersBoth
+
+    -- the host's service: nginx on the port the route names, and on one the policy does not open
+    hostToken <- ("salmon-f12-host-page-" <>) <$> uniqueSuffix
+    podmanIn env.envHost "mkdir -p /srv/page && cat > /srv/page/index.html" (hostToken <> "\n")
+    podmanIn env.envHost "cat > /root/page.conf" $
+        unlines
+            [ "pid /tmp/host-page.pid;"
+            , "error_log /tmp/host-page.err;"
+            , "events {}"
+            , "http {"
+            , "  access_log off;"
+            , "  server { listen 2342; root /srv/page; location / { try_files /index.html =404; } }"
+            , "  server { listen 2343; root /srv/page; location / { try_files /index.html =404; } }"
+            , "}"
+            ]
+    podman ["exec", env.envHost, "nginx", "-c", "/root/page.conf"]
+
+    -- the host follows its document: run serve on the directory, the signature required for nas
+    podman
+        [ "exec", "-d", "-w", "/root", env.envHost, "sh", "-c"
+        , "exec salmon-tunnel run serve --follow /srv/hosts --label nas --follow-key nas=/root/hosts.pub --follow-base 5 --listen /run/salmon-host.sock < /dev/null > /root/serve.log 2>&1"
+        ]
+    appliedIn <- timed $ waitForSecs 120 "the host to apply its document (wg-tun with the edge as its peer)" $ do
+        (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envHost, "wg", "show", "wg-tun", "peers"] ""
+        pure (code == ExitSuccess && lines out == [edgePub])
+    onHost <- takeWhile (/= '\n') <$> podmanOut ["exec", env.envHost, "wg", "show", "wg-tun", "public-key"]
+    assertEqual "the host's interface runs on the key it made" hostPub onHost
+    meshTable <- podmanOut' ["exec", env.envHost, "nft", "list", "table", "inet", "mesh_wg-tun"]
+    assertBool ("the host's mesh input chain admits the edge on 2342: " <> meshTable) ("2342" `isInfixOf` meshTable)
+    throughIn <- timed $ waitForSecs 120 "the host's page through the edge" ((hostToken `isInfixOf`) <$> client env "nas")
+    seenHost <- client env "nas"
+    hPutStrLn stderr ("F12 client, the host through the tunnel: " <> seenHost)
+    hPutStrLn stderr ("F12 host spoke: document applied " <> show appliedIn <> " s after run serve started; page through the edge " <> show throughIn <> " s later")
+    assertBool ("nas." <> domain <> " resolves to the edge and serves the host's page") (("resolved=" <> env.envEdgeIp) `isInfixOf` seenHost && hostToken `isInfixOf` seenHost)
+    seenKit <- client env "blog"
+    assertBool ("the kit's page, beside the host's: " <> seenKit) (blogToken `isInfixOf` seenKit)
+    -- the edge reaches the host's routed port over the tunnel, and not another port it listens on
+    (okCode, okOut, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "curl", "-sS", "--max-time", "5", "http://" <> hostAddress <> ":2342/"] ""
+    assertBool ("the edge reaches the host's 2342 over the tunnel: " <> okOut) (okCode == ExitSuccess && hostToken `isInfixOf` okOut)
+    (shutCode, shutOut, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "curl", "-sS", "--max-time", "5", "http://" <> hostAddress <> ":2343/"] ""
+    assertBool ("the host's mesh chain drops the edge on 2343: " <> shutOut) (shutCode /= ExitSuccess && not (hostToken `isInfixOf` shutOut))
+
+    -- a document for nas signed by another key: refused, what was applied stays
+    impostor <- Signature.generateKeyPair
+    forged <- signHostDocument impostor "nas" inner >>= either (\e -> assertFailure ("signing the forged document: " <> Text.unpack e)) pure
+    LBS.writeFile (docPath <> ".tmp") forged
+    renameFile (docPath <> ".tmp") docPath
+    refusedIn <- timed $ waitForSecs 120 "the host to refuse the document signed by another key" $
+        ("follow: refusing the document for nas" `isInfixOf`) <$> podmanOut' ["exec", env.envHost, "cat", "/root/serve.log"]
+    hPutStrLn stderr ("F12 host spoke: the forged document refused after " <> show refusedIn <> " s")
+    stillPeer <- podmanOut ["exec", env.envHost, "wg", "show", "wg-tun", "peers"]
+    assertEqual "the host keeps its interface and peer after the refusal" [edgePub] (lines stillPeer)
+    afterRefusal <- client env "nas"
+    assertBool ("the host's page is still served after the refusal: " <> afterRefusal) (hostToken `isInfixOf` afterRefusal)
+    -- the turnup's pass sees the document does not verify and writes the right one back
+    restored <- upCapturing (hostDocumentFile hostTunnel "nas")
+    assertUp "the host document's pass after the forgery" restored
+    assertEqual "the pass after the forgery rewrote the document" 1 (length (applied restored))
+    docBack <- LBS.readFile docPath
+    assertEqual "the rewritten document verifies, the same declarations" (Right inner) (verifyHostDocument signingPub "nas" docBack)
+
+    -- nothing secret in what the host printed
+    serveLog <- podmanOut' ["exec", env.envHost, "cat", "/root/serve.log"]
+    assertBool "the host's serve printed no byte of its private key" (not (hostPrivate `isInfixOf` serveLog))
+    assertBool "the host's serve printed what it applied" ("follow: nas" `isInfixOf` serveLog)
+    hPutStrLn stderr ("F12 host spoke, the serve log's follow lines:\n" <> unlines [take 200 l | l <- lines serveLog, "follow:" `isPrefixOf` l])
+    pure hostToken
+  where
+    -- a string inside lazy bytes (the documents are small)
+    lbsInfix :: String -> LBS.ByteString -> Bool
+    lbsInfix needle hay = ByteString.isInfixOf (Text.encodeUtf8 (Text.pack needle)) (LBS.toStrict hay)
+    podmanIn c script input = do
+        (code, _, err) <- readProcessWithExitCode "podman" ["exec", "-i", c, "sh", "-c", script] input
+        unless (code == ExitSuccess) $ assertFailure ("podman exec " <> c <> " " <> script <> ": " <> err)
+    -- the JWK's private member, kept in this process to look for it elsewhere
+    jwkPrivatePart path = do
+        bytes <- LBS.readFile path
+        case decode bytes of
+            Just (Object o) | Just (String d) <- KeyMap.lookup "d" o -> pure (Text.unpack d)
+            _ -> assertFailure "the signing key is not a JWK with a private part"
 
 -- | Where the edge finds the turnup's upload: @tmp\/microdns@ in root's home ('runEdgeVerb' runs there).
 uploadedMicrodns :: FilePath
