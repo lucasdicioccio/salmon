@@ -1671,9 +1671,9 @@ namespace** (a container on `--network container:SERVICE` with `NET_ADMIN`): `co
   an image of its own (the host build was bind-mounted into the
   tunnel's test image, which has `wireguard-tools`, `nftables` and `iproute2`; a real kit image must carry them and
   `salmon-tunnel`, whose glibc must match); a host without Ubuntu's `wg` AppArmor profile; the edge directive and
-  `kit-issue` at the other end (the edge was made by hand, as in `Test.TunnelHostSpokeSpec`); a service listening on
-  loopback only (nginx listens on all addresses; DNAT to `127.0.0.1` with `route_localnet` is what serves a
-  loopback-only one, not exercised); Docker; IPv6 inside the tunnel (neither kit has it).
+  `kit-issue` at the other end (the edge was made by hand, as in `Test.TunnelHostSpokeSpec`) and a service listening on
+  loopback only (nginx listens on all addresses here): both ran since, `Test.TunnelKitJoinEdgeSpec` (below); Docker;
+  IPv6 inside the tunnel (neither kit has it).
 
 ## `Test.TunnelKitJoinServeSpec`: the kernel kit under `run serve`, following the edge's name (spec 7.14, feature `fe1bc2f7`)
 
@@ -1702,6 +1702,46 @@ stdin, and a detached container's stdin is `/dev/null`, whose end ends the loop.
   hand); a record served by a real provider's DNS (aardvark-dns stands for it); a loopback-only service; Docker;
   IPv6 inside the tunnel; the kit restarted under the loop (a `serve` restart re-reads `join.json` only through the
   container's command, so a rotated `join.json` needs the container restarted, as for the Rust kit).
+
+## `Test.TunnelKitJoinEdgeSpec`: the kernel kit against the real edge directive and `kit-issue` (feature `c18c9e10`)
+
+Part 8 of the join kit follow-ups, test-only, in the experimental package's suite: nothing renders differently (no
+source module changed, so every directive, `join.json`, note and document is byte for byte what it was; the existing
+fixture and golden cases still pass). The kernel kit had only met edges made by hand (`Test.TunnelKitJoinLayer2Spec`,
+`Test.TunnelKitJoinServeSpec`), and the real edge had only met the Rust kit (`Test.TunnelLayer2Spec`).
+- **Layer 0** (2 cases, an edge on its address and one with `edge.endpoint_name`): for one turnup file, the edge's
+  view of the mesh (`Edge.edgeHost` of `edgeSpecOf`) and the kernel kit's (`kitHostSpec` of the `join.json` that
+  `joinDocOf` renders, read back by `parseJoin`) agree: `join.json` renders back byte for byte and its `kit_join`
+  has no problem; each side's peer is the other's key; the kit dials the edge's listener (the name when the file
+  names it, and follows only then); the edge's allowed-ips for the kit is the kit's `/32`, the kit's allowed-ips
+  hold the edge's address, both take the subnet's prefix; the edge does not dial the kit; the one port the edge
+  dials (8080) is the tunnel port the kit forwards (to 80); `endpoint_name` leaves the edge directive's JSON as it was.
+- **Layer 2**, rootless podman, a network of the test's own, nothing on a host port: the edge
+  (`localhost/salmon-tunnel-l2-edge:1` booted with systemd, `NET_ADMIN`) runs the real `salmon-tunnel run up` of
+  `edgeSpecOf` on the turnup file, with pebble 2.9.0 and the directory shim (`Test.TunnelLayer2Spec.startAcme`) and
+  microdns bind-mounted where the upload puts it; `kit-issue` runs on a `--network none` control container; the
+  service is `nginx:alpine` whose only server is `listen 127.0.0.1:80`, created with `--sysctl
+  net.ipv4.conf.all.route_localnet=1`; the kit is the same image on `--network container:` the service with
+  `NET_ADMIN`, `kit-issue`'s `join.json` and `private.key` bound read-only (the key at `/etc/wireguard/tunnel.key`),
+  `config kit-join ... | run up` through `podman exec`.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0), passing in 22 s (27 s with set-up)**: the
+  edge with no spoke (wildcard from pebble); `kit-issue`'s `join.json` parsed by the Haskell reader and rendered back
+  byte for byte, naming the edge's address and key; the edge with the kit as its one peer; nginx listening on
+  `127.0.0.1:80` alone (`netstat`) and port 80 refused from the network; the kit's `run up`, a handshake, the kit's
+  one peer the edge's key; **a client resolved `blog.tun.example.test` through microdns and got the page over TLS
+  (pebble's chain its only trust) through the edge's nginx, the tunnel and the kit's DNAT to the loopback-only
+  service**; the service's port 80 dialled through the tunnel from the edge timed out (dropped); a second `run up`
+  left the nft ruleset as it was and skipped the rules; `run down` left the kit no peer and the page stopped; `run up`
+  brought it back. No byte of the kit's private key in `kit-issue`'s output, the four kit runs or the kit's directive.
+  Nothing left behind (containers, network and the temporary directory removed by exact name). microdns `97d6c41`
+  built in a scratch directory of the worktree. The whole experimental suite: 327 passing in 1224 s, through a local
+  `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no `salmon-tunnel-kit` binary, and
+  the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
+- **Not run:** the kit under `run serve` against the real edge (7.14 ran it against hand-made edges); the edge's
+  `run serve` tending the kit's peer, or a revoke (the edge directive without the peer) with the kernel kit; a kit
+  image of its own (decided in `specs/publishing-images.md`: only the Rust kit is published; the host build is
+  bind-mounted in the test image); IPv6 inside the tunnel (neither kit has it); `compose.yaml` under a compose tool;
+  Docker; a real machine.
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

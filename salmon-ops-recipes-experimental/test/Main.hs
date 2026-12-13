@@ -15,6 +15,7 @@ import qualified Test.TunnelHostFollowRegistriesSpec as TunnelHostFollowRegistri
 import qualified Test.TunnelHostSpokeSpec as TunnelHostSpokeSpec
 import qualified Test.TunnelKitJoinLayer2Spec as TunnelKitJoinLayer2Spec
 import qualified Test.TunnelKitJoinServeSpec as TunnelKitJoinServeSpec
+import qualified Test.TunnelKitJoinEdgeSpec as TunnelKitJoinEdgeSpec
 import qualified Test.TunnelKitJoinSpec as TunnelKitJoinSpec
 import qualified Test.TunnelLayer2Spec as TunnelLayer2Spec
 import qualified Test.TunnelSshDeliverySpec as TunnelSshDeliverySpec
@@ -42,4 +43,4 @@ main = do
     case threads of
         Nothing -> setEnv "TASTY_NUM_THREADS" "1"
         Just _ -> pure ()
-    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelTurnupSshSpec.tests, TunnelHostFollowSpec.tests, TunnelHostFollowEdgeSpec.tests, TunnelHostFollowRegistriesSpec.tests, TunnelKitJoinSpec.tests, TunnelKitJoinLayer2Spec.tests, TunnelKitJoinServeSpec.tests, KitchenSinkEdgeSpec.tests])
+    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelTurnupSshSpec.tests, TunnelHostFollowSpec.tests, TunnelHostFollowEdgeSpec.tests, TunnelHostFollowRegistriesSpec.tests, TunnelKitJoinSpec.tests, TunnelKitJoinLayer2Spec.tests, TunnelKitJoinServeSpec.tests, TunnelKitJoinEdgeSpec.tests, KitchenSinkEdgeSpec.tests])
