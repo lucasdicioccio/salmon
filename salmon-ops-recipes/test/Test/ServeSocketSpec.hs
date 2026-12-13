@@ -54,7 +54,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportIf, silent)
 import qualified Salmon.Reporter.Tagged as Tagged
 
-import Test.Harness (capture, privatePipe, withTempDir)
+import Test.Harness (capture, privatePipe, withSocketDir)
 
 tests :: TestTree
 tests =
@@ -127,7 +127,7 @@ it to the test, and make sure it has ended before the temp dir goes.
 -}
 withRunning :: (Running -> IO a) -> IO a
 withRunning act =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "serve.sock"
         (stdinR, stdinW) <- privatePipe
         worldVar <- newEmptyMVar
@@ -423,7 +423,7 @@ halfCloseStillAnswered =
 
 socketFileRules :: IO ()
 socketFileRules =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "rules.sock"
         Socket.withUnixListener path $ \_ -> do
             st <- getFileStatus path

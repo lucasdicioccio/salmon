@@ -26,7 +26,7 @@ import System.Directory (findExecutable, removeFile)
 import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), StdStream (..), proc, terminateProcess, waitForProcess, withCreateProcess)
 import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
+import Test.Harness (withSocketDir)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (testCase, (@?=))
 
@@ -70,7 +70,7 @@ partialStatus = do
     interpretStatus (C8.pack "(qemu) info status\r\nVM status: runn") @?= Nothing
 
 unknownWithoutMonitor :: IO ()
-unknownWithoutMonitor = withSystemTempDirectory "qemu-mon" $ \dir -> do
+unknownWithoutMonitor = withSocketDir $ \dir -> do
     st <- runState (dir </> "absent.sock")
     st @?= Nothing
     ok <- pause (dir </> "absent.sock")
@@ -84,7 +84,7 @@ realMonitor = do
     qemu <- findExecutable "qemu-system-x86_64"
     case qemu of
         Nothing -> hPutStrLn stderr "SKIPPED: `qemu-system-x86_64` not found on PATH; the monitor's run state is only checked against captured output"
-        Just bin -> withSystemTempDirectory "qm" $ \dir -> do
+        Just bin -> withSocketDir $ \dir -> do
             let sock = dir </> "m.sock"
                 cp =
                     (proc bin ["-display", "none", "-machine", "accel=tcg", "-m", "32", "-S", "-monitor", "unix:" <> sock <> ",server,nowait"])
@@ -116,7 +116,7 @@ data Fake = Fake {received :: MVar [String]}
 
 withFake :: Bool -> (FilePath -> Fake -> IO a) -> IO a
 withFake exitsOnPowerdown act =
-    withSystemTempDirectory "qemu-mon" $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "mon.sock"
         got <- newMVar []
         listener <- socket AF_UNIX Stream defaultProtocol
@@ -157,7 +157,7 @@ ignoresAcpi = withFake False $ \path fake -> do
     commands fake >>= (@?= ["system_powerdown"])
 
 neverRan :: IO ()
-neverRan = withSystemTempDirectory "qemu-mon" $ \dir -> do
+neverRan = withSocketDir $ \dir -> do
     ok <- shutdown 1 (dir </> "absent.sock")
     ok @?= True
 

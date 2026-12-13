@@ -67,7 +67,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (contramap, silent)
 import qualified Salmon.Reporter.Tagged as Tagged
 
-import Test.Harness (capture, privatePipe, withTempDir)
+import Test.Harness (capture, privatePipe, withSocketDir, withTempDir)
 
 tests :: TestTree
 tests =
@@ -203,7 +203,7 @@ withRunningMode = withRunningAccess Http.ReadWrite
 -- | 'withRunningMode' with the server's 'Http.Access' chosen.
 withRunningAccess :: Http.Access -> IO Serve.Mode -> (Running -> IO a) -> IO a
 withRunningAccess access mode act =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "serve.http"
         (stdinR, stdinW) <- privatePipe
         worldVar <- newEmptyMVar

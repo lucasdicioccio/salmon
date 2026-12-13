@@ -1741,8 +1741,8 @@ the checkout, the same line as for `git://`.
   4 failures were `Test.TunnelEdgeSpec` Layer 0 cases and were caused by the run's `TMPDIR`, set to a directory deep
   in the worktree to spare a nearly full `/tmp`: an edge state directory under it puts the serve socket's path over
   the 100-byte limit, so the graph is the one refused node. All 4 passed again with the default `/tmp`, and one
-  failed again under the long `TMPDIR`. Those tests depend on the length of the temporary directory's path (not
-  changed here). `cabal build all` built.
+  failed again under the long `TMPDIR`. Those tests depended on the length of the temporary directory's path
+  (since fixed, feature `82d254a8`: see "Tests that bind a unix socket" under Build). `cabal build all` built.
 - **Not run:** git over `ssh://` (**run since**, feature `f763afd5`, "`Test.TunnelHostFollowGitSshSpec`"); a credential with a real forge (token scopes, a password rotated under the loop);
   a password in the URL itself (`https://user:pass@...`): `hostFollowProblems` does not refuse one, and it would land
   in the unit's `ExecStart=`, the journal's failure text and the checkout's configuration (an owner question, not
@@ -2563,6 +2563,30 @@ shape in the product: under `run up` on the concurrent driver or `serve`, a node
 while another node writes a file inherits the write fd; if that file is later exec'd (a
 rendered backup script, say) and the child is long-lived (a `managed` daemon), the exec fails
 with ETXTBSY until the child exits. Not reproduced; an owner decision.
+
+**Tests that bind a unix socket use a short temporary directory (`Test.Harness.withSocketDir`,
+feature `82d254a8`).** A unix socket's path holds about 100 bytes (`sun_path`), and `withTempDir`
+lives under `$TMPDIR`. With `$TMPDIR` a long path (a directory deep in a worktree, set to spare a
+nearly full `/tmp`), every test that put a serve loop's `--listen`/`--http` socket, or a qemu
+monitor's, under `withTempDir` failed with `PathTooLong` (salmon's own check, which is right) or
+`pokeSockAddr: path is too long`. `withSocketDir` is under `$TMPDIR` when that is at most 32 bytes
+and under `/tmp` otherwise (it fails, naming the reason, when there is no `/tmp`); keep large files
+out of it. Used by the socket cases of `ServeSocketSpec`, `ServeHttpSpec`, `ServeTlsSpec`,
+`ServeEventsSpec`, `ClientModelSpec`, every `QemuShutdownSpec` case and `PlakarSpec`'s real-plakar
+case (plakar's cache socket under `$HOME`). The experimental suite has the same helper,
+`Test.ShortTemp.withShortTempDirectory`, used by every `Test.TunnelEdgeSpec` case that had a
+temporary state directory: with `edge_serve = Just ServeInstall`, `problems` refuses a state
+directory whose serve socket passes 100 bytes, so 4 of them failed on the folded graph being the
+one refused node. Those cases had fixed names under `$TMPDIR` and removed them only on success
+(three were left behind by the failing run); they are now fresh and removed by the bracket. No
+library code changed. *Run (2026-12-13):* with `TMPDIR` a 142-byte directory, before: 4 of 315
+failing in the experimental suite (its Layer 0 and `SreBox`/`Salmon` groups, Layer 2 left out)
+and 40 of 180 in `salmon-ops-recipes`'s `-p` Serve/Client/Qemu.shutdown/LlamaServer/Nginx.Edge;
+after: 315 and 180 passing, and the same with the default `TMPDIR`. **Not run:** `PlakarSpec`'s
+case (no `plakar` here) and the qemu case of `QemuShutdownSpec` (no qemu; skipped).
+**Not changed:** the Layer 3 VM harness (`Test.Harness`, `salmon-ops-recipes-test-vm`) still puts
+its monitor socket in a `$TMPDIR` directory that also holds the VM's disks, so a long `TMPDIR`
+would break it the same way; moving only the socket was left for when it can be run.
 
 **Synthetic graphs for scale (`salmon-ops-recipes/test/Test/GraphFixture.hs`).** A generator
 `generateWith options shape size seed :: Op` for testing scale on purpose. It is a recursive

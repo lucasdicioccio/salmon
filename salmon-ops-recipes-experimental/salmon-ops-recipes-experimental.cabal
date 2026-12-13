@@ -89,7 +89,8 @@ test-suite salmon-ops-recipes-experimental-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
     hs-source-dirs:   test
-    other-modules:    Test.PgTurretSpec
+    other-modules:    Test.ShortTemp
+                    , Test.PgTurretSpec
                     , Test.AcmeMicrodnsSpec
                     , Test.GeneratedSiteSpec
                     , Test.NetbirdControlPlaneSpec

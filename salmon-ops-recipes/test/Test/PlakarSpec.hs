@@ -126,12 +126,12 @@ tests =
         ]
 
 realPlakar :: IO ()
-realPlakar = requireExecutable "plakar" $ withTempDir $ \tmp -> do
+realPlakar = requireExecutable "plakar" $ withSocketDir $ \tmp -> do
   -- the suite runs in one process: put HOME back for whoever runs next
   oldHome <- lookupEnv "HOME"
   (`finally` maybe (unsetEnv "HOME") (setEnv "HOME") oldHome) $ do
       -- plakar's cache process listens on a unix socket under $HOME/.cache, so
-      -- the path must stay short.
+      -- the path must stay short (withSocketDir, not withTempDir).
       let home = tmp </> "h"
           st = KlosetStore (tmp </> "s") (tmp </> "key")
           empty = KlosetStore (tmp </> "e") (tmp </> "key")

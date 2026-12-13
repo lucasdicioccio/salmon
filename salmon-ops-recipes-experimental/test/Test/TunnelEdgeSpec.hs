@@ -19,7 +19,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive)
 import Data.Bits ((.&.))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -27,6 +27,7 @@ import System.Posix.Files (fileMode, getFileStatus)
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.ShortTemp (withShortTempDirectory)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
@@ -289,10 +290,8 @@ graphTests =
         assertEqual "" 1 (length peerRefs)
         assertEqual "" [] (problems fewer)
         assertBool "no blog route" (not ("blog.tun.example.com" `Text.isInfixOf` NginxEdge.renderRouteTable (nginxConfig fewer)))
-    , testCase "no byte of a key file under the state directory is in any help or notes" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-spec"
-            s = base{edge_state_dir = dir}
+    , testCase "no byte of a key file under the state directory is in any help or notes" $ withShortTempDirectory "tun-edge-keys" $ \dir -> do
+        let s = base{edge_state_dir = dir}
             paths = edgePaths s
         createDirectoryIfMissing True (dir </> "wireguard")
         -- what wg genkey would have written; the graph is built after it exists
@@ -472,10 +471,8 @@ downTests =
                 , mkRef "directory" ("/var/lib/salmon-tunnel/tun/acme/account" :: FilePath)
                 ]
         assertEqual "" expected (keptRefs base)
-    , testCase "their down leaves the key files and directories in place (a temporary state directory)" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-down-spec"
-            s = base{edge_state_dir = dir}
+    , testCase "their down leaves the key files and directories in place (a temporary state directory)" $ withShortTempDirectory "tun-edge-down" $ \dir -> do
+        let s = base{edge_state_dir = dir}
             paths = edgePaths s
             accountKey = paths.path_acme_account_dir </> "account.jwk"
         createDirectoryIfMissing True (dir </> "wireguard")
@@ -489,10 +486,8 @@ downTests =
         case r of
             Left e -> assertFailure ("a kept node's down threw: " <> show (e :: IOError))
             Right () -> assertBool "a kept file or directory is gone" kept
-    , testCase "the serve unit's copy of the binary is removed by down, and a second down finds nothing to do" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-down-binary-spec"
-            s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
+    , testCase "the serve unit's copy of the binary is removed by down, and a second down finds nothing to do" $ withShortTempDirectory "tun-edge-down-bin" $ \dir -> do
+        let s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
             p = servePaths s
             dag = foldEdge s
         createDirectoryIfMissing True p.serve_dir
@@ -509,9 +504,7 @@ downTests =
         assertBool "the loop's socket is still there (the serve directory's down would refuse it)" sockGone
         assertBool "its notes say so" (any ("removed by run down" `Text.isInfixOf`) act.extension.notes)
         assertBool "its notes name the socket" (any (Text.pack p.serve_socket `Text.isInfixOf`) act.extension.notes)
-    , testCase "microdns's directory is kept by down, full (its secret and certificate stay), in every role" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-down-microdns-spec"
+    , testCase "microdns's directory is kept by down, full (its secret and certificate stay), in every role" $ withShortTempDirectory "tun-edge-down-mdns" $ \dir -> do
         mapM_
             ( \role -> do
                 let s = base{edge_state_dir = dir, edge_serve = role}
@@ -530,9 +523,7 @@ downTests =
                 assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
             )
             [Nothing, Just ServeTending, Just ServeInstall]
-    , testCase "microdns's self-signed certificate is removed by down (its key is renamed aside then), in every role" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-down-microdns-cert-spec"
+    , testCase "microdns's self-signed certificate is removed by down (its key is renamed aside then), in every role" $ withShortTempDirectory "tun-edge-down-mdns-cert" $ \dir -> do
         mapM_
             ( \role -> do
                 let s = base{edge_state_dir = dir, edge_serve = role}
@@ -773,10 +764,8 @@ renewalWindowTests =
             installingOneDay = describe (foldEdge base{edge_serve = Just ServeInstall, edge_acme_renew_days = Just 1})
         assertEqual "installing: the same refs" (Map.keys installing) (Map.keys installingOneDay)
         assertEqual "installing: the ACME node and the serve unit's directive file differ, nothing else" 2 (Map.size (Map.differenceWith (\a b -> if a == b then Nothing else Just a) installing installingOneDay))
-    , testCase "the ACME node's check against openssl: a certificate valid 7 days is due under the default, not under a one-day window" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-renewal-window"
-            spec = base{edge_state_dir = dir}
+    , testCase "the ACME node's check against openssl: a certificate valid 7 days is due under the default, not under a one-day window" $ withShortTempDirectory "tun-edge-renewal" $ \dir -> do
+        let spec = base{edge_state_dir = dir}
             pem = dir </> "acme" </> "cert" </> "wildcard.pem"
             checkOf s' = case Map.lookup challengeRefIn (Dag.dagNodes (foldEdge s')) of
                 Just a -> a.extension.check
@@ -857,10 +846,8 @@ microdnsUploadTests =
             ""
             ["watches " <> Text.pack MicroDNS.unitFilePath, "watches " <> Text.pack MicroDNS.zoneFilePath]
             (maybe [] (\act -> act.extension.notes) (Map.lookup guard (Dag.dagNodes dag)))
-    , testCase "the install node on a temporary directory: absent, installed 0755, unchanged, a new upload, removed by down" $ do
-        tmp <- getTemporaryDirectory
-        let dir = tmp </> "salmon-tunnel-edge-microdns-install"
-            upload = dir </> "tmp" </> "microdns"
+    , testCase "the install node on a temporary directory: absent, installed 0755, unchanged, a new upload, removed by down" $ withShortTempDirectory "tun-edge-mdns-install" $ \dir -> do
+        let upload = dir </> "tmp" </> "microdns"
             target = dir </> "state" </> "bin" </> "microdns"
             node = microdnsBinaryInstall upload target
             ext = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps node))), r == mkRef "tunnel-edge-microdns-binary" target]
@@ -912,7 +899,7 @@ microdnsUploadTests =
             ByteString.writeFile (f "first") "rewritten"
             ByteString.writeFile (f "a") "rewritten"
     , testCase "the serve binary's check: a copy that differs in its first bytes can be rewritten right after the check (no handle left open)" $
-        withSystemTempDirectory "salmon-tunnel-serve-binary" $ \dir -> do
+        withShortTempDirectory "tun-serve-bin" $ \dir -> do
             let s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
                 p = servePaths s
                 ext = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (foldEdge s)), r == mkRef "tunnel-edge-serve-binary" p.serve_binary]
