@@ -1734,7 +1734,9 @@ fixture and golden cases still pass). The kernel kit had only met edges made by 
   left the nft ruleset as it was and skipped the rules; `run down` left the kit no peer and the page stopped; `run up`
   brought it back. No byte of the kit's private key in `kit-issue`'s output, the four kit runs or the kit's directive.
   Nothing left behind (containers, network and the temporary directory removed by exact name). microdns `97d6c41`
-  built in a scratch directory of the worktree.
+  built in a scratch directory of the worktree. The whole experimental suite: 327 passing in 1224 s, through a local
+  `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no `salmon-tunnel-kit` binary, and
+  the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
 - **Not run:** the kit under `run serve` against the real edge (7.14 ran it against hand-made edges); the edge's
   `run serve` tending the kit's peer, or a revoke (the edge directive without the peer) with the kernel kit; a kit
   image of its own (decided in `specs/publishing-images.md`: only the Rust kit is published; the host build is
