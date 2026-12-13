@@ -871,6 +871,30 @@ listening on loopback only; Docker; IPv6 inside the tunnel (neither kit has it).
 Still open from the card (part 8): the kernel kit against the real edge directive with `kit-issue` at the other end,
 IPv6 **inside** the tunnel, and `compose.yaml` under a compose tool (none installed here).
 
+### 7.15 The salmon-binary kit against the real edge directive and `kit-issue` (feature `c18c9e10`, 2026-12-13)
+
+Part 8 of the join kit follow-ups, test-only: nothing renders differently (no source module changed; every directive,
+`join.json`, note and document is byte for byte what it was). `Test.TunnelKitJoinEdgeSpec` puts the kernel kit (7.11)
+at the end of what an operator actually has: the edge made by the real edge directive (`edgeSpecOf` on the turnup
+file, with microdns, an ACME wildcard from pebble and nginx) and the kit's files written by `kit-issue`. The service
+listens on **loopback only** (`listen 127.0.0.1:80`), which is what the kit's DNAT to `127.0.0.1` with
+`route_localnet` is for and what no test had served.
+
+Layer 0: for one turnup file, the edge's mesh view and the kernel kit's view of `kit-issue`'s `join.json` agree (keys,
+endpoint, the kit's `/32` on the edge, the edge's address in the kit's allowed-ips, the prefix, the dialled port being
+a forwarded one), with and without `edge.endpoint_name`.
+
+What it saw (2026-12-13, the author's workstation, podman 5.7, kernel 7.0, 22 s): `kit-issue`'s `join.json` read by
+the Haskell reader and rendered back byte for byte; the kit handshook with the edge at once; a client resolved
+`blog.tun.example.test` through microdns and **got the loopback-only service's page over TLS**, verified against
+pebble's root, through the edge's nginx, the tunnel and the kit; port 80 was refused from the network and dropped
+through the tunnel; a second `run up` changed no rule; `run down` stopped the page and `run up` brought it back. No
+output held the kit's private key. Details in `resources/module-notes.md` ("`Test.TunnelKitJoinEdgeSpec`").
+
+Not run: the kernel kit under `run serve` against the real edge; a revoke with the kernel kit; a kit image of its own
+(only the Rust kit is published, `specs/publishing-images.md`). Still open from the card: IPv6 **inside** the tunnel
+(neither kit has it) and `compose.yaml` under a compose tool (none installed here).
+
 ## 8. Conventions, point by point
 
 - **Secrets.** The secrets are: the edge's WireGuard private key, microdns's HMAC secret and TLS
