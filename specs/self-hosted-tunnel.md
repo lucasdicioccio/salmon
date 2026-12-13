@@ -909,7 +909,8 @@ pebble's root, through the edge's nginx, the tunnel and the kit; port 80 was ref
 through the tunnel; a second `run up` changed no rule; `run down` stopped the page and `run up` brought it back. No
 output held the kit's private key. Details in `resources/module-notes.md` ("`Test.TunnelKitJoinEdgeSpec`").
 
-Not run: the kernel kit under `run serve` against the real edge; a revoke with the kernel kit; a kit image of its own
+Not run: the kernel kit under `run serve` against the real edge and a revoke with the kernel kit (both ran since, 7.19);
+a kit image of its own
 (only the Rust kit is published, `specs/publishing-images.md`). Still open from the card: IPv6 **inside** the tunnel
 (neither kit has it) and `compose.yaml` under a compose tool (none installed here).
 
@@ -981,6 +982,36 @@ ssh material; the host's ssh private key was in no output, journal or sshd log. 
 Not run: the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local registry; bucket
 registries; git over ssh with the real edge directive; an ssh key with a passphrase or an agent; a host key rotated at
 the registry under the loop; a real forge or a real machine.
+
+### 7.19 The salmon-binary kit under `run serve` against the real edge; a revoke and a re-admission (feature `279795d9`, 2026-12-13)
+
+Part 9 of the join kit follow-ups, test-only: nothing renders differently. `Test.TunnelKitJoinEdgeServeSpec` is
+7.15's set-up (the real edge directive, `kit-issue`, a loopback-only service) with 7.14's kit container (its own
+command `config kit-join ... && exec salmon-tunnel run serve ... --listen ...`, nothing typed into it) and
+`edge.endpoint_name` set, so the kit dials the edge by name.
+
+What it saw (2026-12-13, the author's workstation, podman 5.7, kernel 7.0, 213 s): the loop applied the directive and
+the kit handshook with the edge by name; a client got the loopback-only page over TLS through the edge. **Revoke**
+(5.3: the edge directive without the peer): the edge had no peer, the page went, the edge could not reach the kit's
+address; the kit's session went stale 137 s later and a minute after that the kit's loop was still running, the edge
+still its one peer on the same endpoint, nothing failed in its log: a revoked kit cannot tell a revoke from an outage,
+and nothing on its side needs to. **Re-admission**: the edge directive with the peer again, and the kit handshook
+1 s later with nothing done on its side (its 25 s keepalive retries the handshake), the page back. No output held
+the kit's private key. Details in `resources/module-notes.md` ("`Test.TunnelKitJoinEdgeServeSpec`").
+
+Not run: the edge's `run serve` tending the kit's peer; `kit-rotate` with the kernel kit; the name moving with the real
+edge; a kit image of its own; Docker; a real machine.
+
+Left for the owner (feature `279795d9`'s notes), not done:
+- **IPv6 inside the tunnel.** Neither kit has it, and it is a design change, not a test: the turnup file has one IPv4
+  `subnet`, `WireGuardMesh` parses IPv4 only (`parseIpv4 :: Text -> Maybe Word32`), `join.json`'s `address` is an
+  IPv4 address in both readers (`Ipv4Addr` in the Rust kit), and the kernel kit's DNAT to a loopback-only service
+  has no IPv6 counterpart (Linux has no `route_localnet` for `::1`; a DNAT to `::1` from another interface is not
+  routed), so a v6 path to a loopback-only service needs a user-space relay or a service listening beyond loopback.
+  The edge's nginx dials spokes over the tunnel's private IPv4 subnet, which has room for any number of spokes, so
+  what IPv6 inside the tunnel would buy is not stated anywhere; whether it is wanted is the owner's call.
+- **`compose.yaml` under a compose tool.** No compose tool (`podman-compose`, `docker compose`) is installed on the
+  workstation the tests run on; installing one is the owner's call.
 
 ## 8. Conventions, point by point
 
