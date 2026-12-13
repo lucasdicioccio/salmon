@@ -100,6 +100,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.TunnelSshDeliverySpec
                     , Test.TunnelTurnupSshSpec
                     , Test.TunnelHostFollowSpec
+                    , Test.TunnelHostFollowEdgeSpec
                     , Test.TunnelKitJoinSpec
                     , Test.TunnelKitJoinLayer2Spec
                     , Test.KitchenSinkEdgeSpec

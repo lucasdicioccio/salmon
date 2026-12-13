@@ -1410,11 +1410,50 @@ down from the cache, the registry being empty), the interface, the key and the t
 directory gone; a second `run down` succeeded. No output, and no line of the container's journal, held the host's
 private key or the signing key's `d`. The case ran in 21 s. The whole experimental suite: 282 passing in 181 s (the ACME and `Test.TunnelLayer2Spec` Layer 2 cases skipped: no microdns on PATH; `Test.TunnelSshDeliverySpec` skipped: its image was not built; `Test.TunnelHostSpokeSpec` ran for real), built through a local `cabal.perso.project`; `cabal build all` built.
 **Not run:** a registry other than a directory under the unit (the argv takes any `--follow` address, only the
-directory ran); `edge.endpoint_name` together with the unit (the follow node, `Test.TunnelHostSpokeSpec`, ran under
-`run up`); an edge at the other end (no handshake here: that is step 14b's); a real machine's reboot; a document
+directory ran; **an HTTP registry ran since**, feature `b90eb6aa`, "`Test.TunnelHostFollowEdgeSpec`"); `edge.endpoint_name` together with the unit (the follow node, `Test.TunnelHostSpokeSpec`, ran under
+`run up`; **run since under the unit, with a move**, same section); an edge at the other end (no handshake here: that is step 14b's; **run since**, a hand-made edge, same section); a real machine's reboot; a document
 changing under the running unit (step 14b's pull, by hand); the follow key rotated (the restart guard watches it, not
 run); system scope outside a container; the turnup delivering this directive over ssh (`host-push` delivers the spoke
 directive itself, `Test.TunnelSshDeliverySpec`).
+
+## `Test.TunnelHostFollowEdgeSpec`: the `host_follow` unit with an edge, an HTTP registry and `endpoint_name` (part 7 of the Layer 2 follow-ups, feature `b90eb6aa`)
+
+Test-only: no recipe code changed, nothing renders differently. "`SreBox.TunnelHost`" ran the unit alone
+(`--network none`, a directory registry, the edge a literal address nothing answered on); this runs what an installed
+host does.
+- **Layer 0** (2 cases): `config host-follow` keeps a URL registry as given (only a directory is made absolute), and
+  the rendered unit's one `ExecStart=` carries it verbatim; the turnup's host document of a file with
+  `edge.endpoint_name` links the edge at `NAME:51820` with `link_follow_endpoint` and keepalive 25, and a peer's
+  `keepalive_seconds: 20` changes the document (the Layer 2 run's change).
+- **Layer 2**: a podman network of the test's own **with aardvark-dns on** (the name is the network alias
+  `edge.l2.test`, the file's `endpoint_name`; container names resolve too); no host port. Edges A and B: two
+  containers of `localhost/salmon-tunnel-l2-edge:1` started with `sleep`, one WireGuard key between them, set up by
+  hand as in "`Test.TunnelHostSpokeSpec`"; A carries the alias. The registry: nginx of the same image (`nginx -g
+  'daemon off;'`, Ubuntu's default site) serving a directory with `nas.json`, the turnup's own document for `nas`
+  (real edge key, `endpoint_name`) signed for `nas` by a key made in the test process, written through a rename. The
+  host: the same image booted with systemd, `NET_ADMIN` in its own namespaces, `salmon-tunnel` bind-mounted. All
+  through `salmon-tunnel config host-follow --registry http://REGISTRY/hosts --follow-key ... --follow-base 5 |
+  salmon-tunnel run up|down` in the host.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0)**, 151 s: `run up` started the unit and the
+  loop fetched the document over HTTP and applied it at once; `wg` had resolved `edge.l2.test` to A (through
+  aardvark-dns, `getaddrinfo` in the host's namespace); the edges were given the host's **public** key (read from
+  `wg show`) and the host's own keepalive brought a handshake with A, then data; the document republished with
+  keepalive 20: nginx's log of the loop's requests read `200 304 304 304 200` (the HTTP registry's `If-None-Match`
+  against nginx's `ETag`: unchanged rounds cross no body) and the loop set keepalive 20 (a second `1 seed(s) up` in
+  the unit's journal); A disconnected from the network and the alias moved to B (`podman network disconnect`, then
+  `connect --alias`): with nothing typed, **the unit's loop moved the endpoint to B 123 s after the name moved**
+  (the session going stale at 135 s since the last handshake, then the follow node's next look), and the host
+  handshook with B and sent it data; the unit stayed active; `run down` left the unit `not-found` and no peer
+  (walked down from the cache); a second `run down` succeeded. No output, nginx log or journal line held the host's
+  private key or the signing key's `d`. Containers and the network removed by name. Run twice (alone, then in the
+  suite) with the same sequence and the same 123 s. The whole experimental suite: 306 passing in 353 s (the ACME and
+  microdns-serve Layer 2 cases skipped: no microdns on PATH; the ssh image cases skipped: that image was not built),
+  through a local `cabal.perso.project`; `cabal build all` built.
+- **Not run:** another non-directory registry under the unit (git, DNS index, bucket; HTTPS: the URL was plain HTTP
+  on the test network); the edge made by the edge directive (by hand here, so no microdns, nginx routes or ACME at
+  the edge; the turnup's whole ssh pass with an edge ran in "`Test.TunnelTurnupSshSpec`", with the host under
+  `host-push`, not this unit); the kit image pulled from a throwaway local registry; the sidecar in system scope or
+  rootful podman (needs a privileged environment); a real machine; a real provider's DNS.
 
 ## `SreBox.TunnelKitJoin`: the salmon-binary kit, kernel WireGuard (spec 7.11, feature `99a4efb0`)
 
