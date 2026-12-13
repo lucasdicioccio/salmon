@@ -1315,10 +1315,51 @@ whole experimental suite: 283 passing in 894 s with no Layer 2 case skipped (`Te
 its stand-in image, 661 s, after the `startAcme` extraction), through a local `cabal.perso.project`; microdns `97d6c41`
 built into a temporary directory, the kit from `cargo build --release`; the ssh image was built for the run and
 removed afterwards.
-**Still not run:** the GCP edge live (its hand-off and `vmp_beforeCall` upload); this pass with a kit peer (the
-edge's teardown then reads the kits' keys: Layer 0, and the kit's half live only through `Test.TunnelLayer2Spec`'s
-direct `run` on the edge); with `hosts_signing_key` set; a `run up` after this `run down`; the edge refusing a
-wrong pinned host key (only the host's refusal ran, in `Test.TunnelSshDeliverySpec`); any real machine.
+**Still not run then:** the GCP edge live; a kit peer; `hosts_signing_key`; a `run up` after the `run down`; the
+edge refusing a wrong pinned host key. All but the GCP edge ran since (part 7, below).
+
+**Part 7 of the turnup follow-ups (feature `c6d2b8b8`, 2026-12-13): a kit peer, signed documents, a refused edge
+host key, and up after down, in the same ssh pass.** Test-only again: no recipe code changed, no option added, so
+nothing renders differently (no hash to pin). `Test.TunnelTurnupSshSpec`'s file now has a kit peer `blog`
+(`10.77.0.20`, route `blog` on tunnel port 8080 with `local_port` 80) and `hosts_signing_key` (`signing.jwk`, an
+Ed25519 JWK made by the test process with `Signature.writeKeyPair`, 0600, outside `hosts_dir`) in every pass, and two
+more containers: `nginx:alpine` as the kit's service (`--sysctl net.ipv4.conf.all.route_localnet=1`, a page of its own)
+and the **salmon-binary kit** (`SreBox.TunnelKitJoin`, the ssh image on `--network container:` the service,
+`NET_ADMIN`) fed with what the turnup issued on the control machine: `kits/blog/join.json` and `private.key`, copied to
+`/etc/wireguard/tunnel.key` (AppArmor, see that section). The Rust kit was not used: same contract, and its half runs
+in `Test.TunnelLayer2Spec`.
+- **0. A wrong pinned edge key** (a known-hosts file pinning the host's key at the edge's address): `run up` failed
+  with ssh's refusal in the report; the edge had no `~/tmp` (nothing uploaded), no `kits/edge.pub`, no
+  `hosts/nas.json`, the host no interface. The kit's key pair **was** issued (it is the edge call's predecessor) and
+  `join.json` was not (it needs the edge's key); every later pass used that same key.
+- **1. up**: as part 6, plus: the edge's peers are the host and the kit (the kit's allowed-ips its `/32`), the host's
+  one peer is still the edge (the kit is not a peer of the host); microdns answers `blog` too; `join.json` names
+  `EDGE:51820` and the key read back; `hosts/nas.json` verifies under `signing.jwk.pub` for `nas`
+  (`verifyHostDocument`, the spoke with the edge's key inside) and is refused for `web`. The kit's `config kit-join
+  | run up` with those files: a handshake, then the edge's own nginx served the service's page for
+  `https://blog.DOMAIN/` (`curl -k --resolve` on the edge; the issuer is checked on the certificate).
+- **2. again**: the signed document's bytes, inode and mtime unchanged (the Ed25519 signature is stable and the check
+  compares what the host would apply).
+- **4. down** (the edge's teardown reading the kit's key): as part 6, plus the kit's `private.key` and `join.json`
+  kept byte for byte, and the service's page no longer served through the edge.
+- **5. up after down**, same file: succeeded; the edge came back on the key it kept, so `kits/edge.pub`, `join.json`
+  and the kit needed nothing; both spokes its peers again, the host handshook (its peer re-added by the turnup), the
+  **kit, untouched, handshook again** about 3 s later: its session was with the deleted interface, and WireGuard's own
+  timers re-initiate when data goes unanswered (the test sends that data, a TCP attempt from the kit to `10.77.0.1`,
+  every half second; a kit with no traffic of its own would wait for its keepalive and rekey timers, not measured);
+  microdns active and answering both names, a wildcard from pebble on the same ACME account, the page served again;
+  the document still verifies.
+- **6. down again**: the edge's interface gone, the host without a peer.
+- No output (the eight turnup runs, the refusal included, and the kit's) held the edge's, host's, kit's or client's
+  private key or the signing key's `d`, nor did `hosts/nas.json` or `join.json`.
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** the case alone, passing in 33 s (42 s with
+setup); microdns `97d6c41` built into a scratch directory, the ssh image built for the run and removed afterwards.
+The whole experimental suite: 303 passing in 644 s, the only Layer 2 case skipped `Test.TunnelLayer2Spec` (no
+`salmon-tunnel-kit` binary: the Rust kit was not built), through a local `cabal.perso.project`; `cabal build all` built.
+**Still not run:** the GCP edge live (its hand-off and `vmp_beforeCall` upload); the Rust kit in this pass; a kit
+with no traffic of its own after an edge re-up (how long its timers take); a host following its signed document
+under `run serve` in this pass (step 14b of `Test.TunnelLayer2Spec` did, without ssh); RSA or EC signing keys; any
+real machine.
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 
