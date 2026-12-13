@@ -617,7 +617,8 @@ shape and the wrapper image alone when they are named, and F12's Layer 2 test us
 `SreBox.TunnelSidecar`'s kit when it is there instead of its stand-in. Building the wrapper found
 that it inherited `nginx:alpine`'s `STOPSIGNAL SIGQUIT`, which the kit (PID 1) never sees, so a stop
 waited out its timeout and killed it; the wrapper now sets `STOPSIGNAL SIGTERM`. Where and how
-the images are published (registry, tags, architectures) is not decided, and `compose.yaml` was not
+the images are published was decided on 2026-12-13 (the kit only, on ghcr.io, `kit-v*` tags,
+amd64/arm64, digest pinning; `specs/publishing-images.md`) but nothing is published yet, and `compose.yaml` was not
 run by a compose tool. What ran is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
 Still open from the same card: bringing `compose.yaml` up with a compose tool; IPv6

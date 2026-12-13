@@ -545,7 +545,9 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   prints beside a name. Datagrams are still accepted only from the address in use.
 - **Not done (left for later slices of F8 or for F9/F12):** IPv6 inside the tunnel; a health/readiness probe or status endpoint; rate limiting beyond
   boringtun's handshake limiter; publishing the images anywhere
-  (they are built locally; no registry, tag scheme or multi-arch build is chosen). The salmon-binary kit
+  (they are built locally; nothing is published yet; what to publish and how, decided by the owner on
+  2026-12-13: the kit image only, on ghcr.io, `kit-v*` tags, amd64/arm64, digest pinning, is
+  `specs/publishing-images.md`, feature `212a6946`). The salmon-binary kit
   (kernel WireGuard with `NET_ADMIN`, 7.2's other option) is now `SreBox.TunnelKitJoin` (below), which also reads
   `join.json` in Haskell.
 - **What was run.** `cargo test -p salmon-tunnel-kit` (Rust 1.99.1, Linux): `tests/inbound.rs`
