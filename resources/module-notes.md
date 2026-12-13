@@ -1629,7 +1629,14 @@ the checkout, the same line as for `git://`.
   to git, in order: `401 401 401 401 200 200 200 401 200 200` (git sends no credential before a `401`, so every
   round after the clone starts with one). The case removes the credential helper it set. Containers, the network
   and the temporary directory removed by exact name as before. The module's other two cases passed unchanged in the
-  same run (6 cases, 108 s).
+  same run (6 cases, 108 s). Run twice (alone, then in the suite: 40 s, the same answers in the same order). The
+  whole experimental suite: 327 of 331 passing in 833 s, through a local `cabal.perso.project` (skipped, as named in
+  their output: the microdns Layer 2 cases, no microdns on PATH; the two ssh-image cases, that image not built). The
+  4 failures were `Test.TunnelEdgeSpec` Layer 0 cases and were caused by the run's `TMPDIR`, set to a directory deep
+  in the worktree to spare a nearly full `/tmp`: an edge state directory under it puts the serve socket's path over
+  the 100-byte limit, so the graph is the one refused node. All 4 passed again with the default `/tmp`, and one
+  failed again under the long `TMPDIR`. Those tests depend on the length of the temporary directory's path (not
+  changed here). `cabal build all` built.
 - **Not run:** git over `ssh://`; a credential with a real forge (token scopes, a password rotated under the loop);
   a password in the URL itself (`https://user:pass@...`): `hostFollowProblems` does not refuse one, and it would land
   in the unit's `ExecStart=`, the journal's failure text and the checkout's configuration (an owner question, not
