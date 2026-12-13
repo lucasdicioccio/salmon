@@ -1454,7 +1454,8 @@ The revoke (the empty file) now also asserts the host's name is gone from the zo
 Run: this case alone (`-p kit-rotate`, 4 passing, the Layer 2 case in 601 s), on the author's workstation (podman 5.7,
 kernel 7.0), microdns `97d6c41` built into a temporary directory, the kit from `cargo build --release` in the stand-in
 image (no `localhost/salmon-tunnel-kit` here), the quadlet spoke under user systemd; no container, network, image or
-quadlet file of the test left behind. **Not run:** the host under systemd or as a unit (`run serve` was started by
+quadlet file of the test left behind. Then the whole experimental suite, 262 passing, none skipped (this case in
+601 s, `Test.TunnelHostSpokeSpec` in 148 s, the ACME Layer 2 cases running); `cabal build all` built. **Not run:** the host under systemd or as a unit (`run serve` was started by
 `podman exec -d`); the host's own `run down` or a peer dropped from its document under `serve`; `edge.endpoint_name`
 with a host (the follow node: `Test.TunnelHostSpokeSpec`, under `run up`); a registry other than a directory; the
 turnup's whole `run up` (its ssh edge call); ssh delivery of a host's document (not built); system scope.
