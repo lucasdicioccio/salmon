@@ -24,12 +24,15 @@ import Data.Bits ((.&.))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus)
+import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Acme as Acme
 import qualified Salmon.Builtin.Nodes.AppArmor as AA
+import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.Package as DebPackage
 import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
@@ -74,6 +77,7 @@ tests =
         , testGroup "run down deletes the interface and the nft table (feature fbe643eb)" teardownTests
         , testGroup "AppArmor's wg profile (card 3494b183)" apparmorTests
         , testGroup "an uploaded microdns (feature 4c244621)" microdnsUploadTests
+        , testGroup "the ACME renewal window (feature 291943db)" renewalWindowTests
         ]
 
 refusedWith :: Text -> EdgeSpec -> IO ()
@@ -728,6 +732,80 @@ apparmorTests =
         , "edge_wg_iface"
         , "edge_wg_port"
         ]
+
+-------------------------------------------------------------------------------
+
+renewalWindowTests :: [TestTree]
+renewalWindowTests =
+    [ testCase "the default is 14 days; edge_acme_renew_days sets it in days" $ do
+        assertEqual "default" (Acme.RenewalWindow (14 * 86400)) Acme.defaultRenewalWindow
+        assertEqual "absent" Acme.defaultRenewalWindow (acmeRenewal base)
+        assertEqual "one day" (Acme.RenewalWindow 86400) (acmeRenewal base{edge_acme_renew_days = Just 1})
+        assertEqual "30 days" (Acme.RenewalWindow (30 * 86400)) (acmeRenewal base{edge_acme_renew_days = Just 30})
+        assertEqual "openssl's argv" ["x509", "-checkend", "1209600", "-noout", "-in", "/c.pem"] (Certs.checkendArgv (Acme.renewalWindowSeconds Acme.defaultRenewalWindow) "/c.pem")
+        assertEqual "" ["a day", "14 days", "90 s"] (map Certs.describeWindow [86400, 14 * 86400, 90])
+    , testCase "edge_acme_renew_days: absent is not written (the serve unit's directive keeps its bytes); set, it round-trips and reaches the loop" $ do
+        let raw = LByteString.toStrict
+            oneDay = base{edge_acme_renew_days = Just 1}
+            tending = (Aeson.decode (serveDirectiveJson oneDay{edge_serve = Just ServeInstall}) :: Maybe (Map.Map Text EdgeSpec)) >>= Map.lookup "edge"
+        assertBool "absent: not in the encoded directive" (not ("edge_acme_renew_days" `ByteString.isInfixOf` raw (Aeson.encode base)))
+        assertBool "absent: not in the serve unit's directive" (not ("edge_acme_renew_days" `ByteString.isInfixOf` raw (serveDirectiveJson base{edge_serve = Just ServeInstall})))
+        assertEqual "absent decodes as absent" (Just base) (Aeson.decode (Aeson.encode base))
+        assertEqual "round-trips" (Just oneDay) (Aeson.decode (Aeson.encode oneDay))
+        assertEqual "the loop's directive keeps it" (Just (Just 1)) (edge_acme_renew_days <$> tending)
+    , testCase "refused: a window of less than a day" $ do
+        refusedWith "edge_acme_renew_days 0 is not 1 or more" base{edge_acme_renew_days = Just 0}
+        refusedWith "edge_acme_renew_days -3 is not 1 or more" base{edge_acme_renew_days = Just (-3)}
+        assertEqual "" [] (problems base{edge_acme_renew_days = Just 1})
+    , testCase "nothing renders differently by default: the same refs, help and notes, absent or 14; another window adds one note on the ACME node only" $ do
+        -- the one-shot graph: installing, a value spelled out is in the serve unit's directive file too
+        let absent = describe (foldEdge base)
+            fourteen = describe (foldEdge base{edge_acme_renew_days = Just 14})
+            oneDay = describe (foldEdge base{edge_acme_renew_days = Just 1})
+        assertEqual "14 is the default, spelled out" absent fourteen
+        assertEqual "the same refs" (Map.keys absent) (Map.keys oneDay)
+        assertEqual "only the ACME node differs" (Map.delete challengeRef absent) (Map.delete challengeRef oneDay)
+        assertEqual "its notes, by default" (Just []) (snd <$> Map.lookup challengeRef absent)
+        assertEqual "its notes, one day" (Just ["renews when the certificate expires within a day"]) (snd <$> Map.lookup challengeRef oneDay)
+        assertEqual "its help" (fst <$> Map.lookup challengeRef absent) (fst <$> Map.lookup challengeRef oneDay)
+        -- installing: absent, the directive file is the one an existing edge has (not written, the case above)
+        let installing = describe (foldEdge base{edge_serve = Just ServeInstall})
+            installingOneDay = describe (foldEdge base{edge_serve = Just ServeInstall, edge_acme_renew_days = Just 1})
+        assertEqual "installing: the same refs" (Map.keys installing) (Map.keys installingOneDay)
+        assertEqual "installing: the ACME node and the serve unit's directive file differ, nothing else" 2 (Map.size (Map.differenceWith (\a b -> if a == b then Nothing else Just a) installing installingOneDay))
+    , testCase "the ACME node's check against openssl: a certificate valid 7 days is due under the default, not under a one-day window" $ do
+        tmp <- getTemporaryDirectory
+        let dir = tmp </> "salmon-tunnel-edge-renewal-window"
+            spec = base{edge_state_dir = dir}
+            pem = dir </> "acme" </> "cert" </> "wildcard.pem"
+            checkOf s' = case Map.lookup challengeRefIn (Dag.dagNodes (foldEdge s')) of
+                Just a -> a.extension.check
+                Nothing -> assertFailure "no acme-challenge node" >> error "unreachable"
+            challengeRefIn = mkRef "acme-challenge" pem
+        exists <- doesDirectoryExist dir
+        if exists then removeDirectoryRecursive dir else pure ()
+        createDirectoryIfMissing True (dir </> "acme" </> "cert")
+        missing <- checkOf spec
+        (code, _, err) <- readProcessWithExitCode "openssl" ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", dir </> "k.pem", "-out", pem, "-days", "7", "-subj", "/CN=*.tun.example.com"] ""
+        assertEqual ("openssl req: " <> err) ExitSuccess code
+        byDefault <- checkOf spec
+        oneDay <- checkOf spec{edge_acme_renew_days = Just 1}
+        thirty <- checkOf spec{edge_acme_renew_days = Just 30}
+        removeDirectoryRecursive dir
+        assertBool ("missing: " <> show missing) (isFailure missing)
+        assertBool ("due within 14 days: " <> show byDefault) (isFailure byDefault)
+        assertBool ("the reason names the window: " <> show byDefault) (failureMentions "expiring within 14 days" byDefault)
+        assertEqual "not due within a day" Success oneDay
+        assertBool ("due within 30 days: " <> show thirty) (failureMentions "expiring within 30 days" thirty)
+    ]
+  where
+    challengeRef = mkRef "acme-challenge" ("/var/lib/salmon-tunnel/tun/acme/cert/wildcard.pem" :: FilePath)
+    describe :: Dag.Dag Extension -> Map.Map Ref (Text, [Text])
+    describe dag = Map.map (\a -> (a.extension.help, a.extension.notes)) (Dag.dagNodes dag)
+    isFailure (Failure _) = True
+    isFailure _ = False
+    failureMentions needle (Failure t) = needle `Text.isInfixOf` t
+    failureMentions _ _ = False
 
 -- | 'base' with an uploaded microdns, as the turnup sends it.
 uploaded :: EdgeSpec

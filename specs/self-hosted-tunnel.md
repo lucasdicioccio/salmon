@@ -62,7 +62,7 @@ WireGuard session itself.
 | Hub/spoke topology, policies, nft input chain | yes | `SreBox.WireGuardMesh`: `MeshSeed` → pure `genHost` → `hostOp`; peers without an endpoint dial out with keepalive; declared addresses, `validate` collects refusals; `hostDocument` for pull mode | described in `specs/wireguard-mesh.md` (F13); no binary; no Layer 2/3 test; two routes over the interface collide in the fold, so an exit node loses one of its split routes (`specs/wireguard-mesh.md` 6.1) |
 | Roaming / NAT-bound peers through a control plane | yes, Layer 0 | `Nodes/Netbird.hs` (enrolment with a setup-key *file*, redaction of the key from error text), `SreBox.NetbirdControlPlane` (experimental) | an alternative, not the design here (section 9, Q6) |
 | microdns server | yes | `SreBox.MicroDNS`: builds microdns from git (`CabalBuilding.microDNS`), uploads binary, self-signed cert, HMAC secret, zone file; systemd unit `systemdServiceWatchingKeyed` (restart on cert/key/secret change, keyed) | checked locally (4.3.1): **no wildcard**, CAA served from the zone file and a clean empty answer elsewhere, two TXT values on one name only from the zone file (the API keeps one), **no loopback-only option** for the API, UDP only, no SOA/NS records |
-| ACME DNS-01 against microdns | yes, experimental package | `Nodes/Acme.hs` (`acmeAccount`, `acmeChallenge_dns01`, `check = checkCertNotExpiringSoon`), `SreBox.CertSigning.acmeSign` (posts the TXT through `microdns_cfg_postTxt`) | stays in `salmon-ops-recipes-experimental` (owner's decision, section 9); with salmon, `acme-not-a-joke` works only over microdns (DNS-01); orders **one** identifier; a wildcard alone is **issued by pebble** with a SAN CSR (4.4.1), a wildcard plus its apex is not (two TXT values); the concrete `postTxt` is in the author's personal apps, not tracked |
+| ACME DNS-01 against microdns | yes, experimental package | `Nodes/Acme.hs` (`acmeAccount`, `acmeChallenge_dns01`, `check = checkCertNotExpiringWithin` its `RenewalWindow`, 14 days by default), `SreBox.CertSigning.acmeSign` (posts the TXT through `microdns_cfg_postTxt`) | stays in `salmon-ops-recipes-experimental` (owner's decision, section 9); with salmon, `acme-not-a-joke` works only over microdns (DNS-01); orders **one** identifier; a wildcard alone is **issued by pebble** with a SAN CSR (4.4.1), a wildcard plus its apex is not (two TXT values); the concrete `postTxt` is in the author's personal apps, not tracked |
 | Reverse proxy | partly | `Nodes/Nginx.hs`: one `server{}` per name, HTTP upstreams, `restartService`; `Nodes/Haproxy.hs` (TCP, Patroni-shaped) | nginx renders no TLS listener, no wildcard, no websocket headers, no default server; one file per vhost (a dropped route's file stays); no reload on certificate change |
 | Ssh-reachable box: upload self, run a directive there | yes | `Self.uploadAndCallSelfAsSudo` (as `MicroDNS.setupDNS` uses it), `RemoteFile.remoteFile`, `SecretDelivery.uploadSecretFile` | none |
 | A GCP VM from an image, reachable over ssh | yes, Layer 0 + toy | `SreBox.Gcp.VmProvision` (`provisionedVmReadingHost` reads a reserved address), `Compute.address`, `Compute.firewallRule`, `Compute.gceInstance` (boot disk by image or family) | none for the shape; a live run is owed as for the rest of GCP |
@@ -224,8 +224,10 @@ the web port, and orders a certificate with one identifier.
   SAN CSR; the per-route fallback stays available. Neither has run against Let's Encrypt
   (staging or production). The HTTP-01 route belongs to the kitchen-sink proxy (4.5), not to
   this one.
-- Renewal: `acmeChallenge_dns01`'s `check` is `checkCertNotExpiringSoon`, so the edge's tending
-  loop renews. The proxy must then **reload**: both `SreBox.MicroDNS` and
+- Renewal: `acmeChallenge_dns01`'s `check` is `checkCertNotExpiringWithin` its renewal window
+  (`Acme.RenewalWindow`, 14 days by default since feature `291943db`; it was a fixed day), so the
+  edge's tending loop renews. The window is the file's optional `acme.renew_days` (5.1), carried
+  as the edge directive's `edge_acme_renew_days`; absent, neither is written. The proxy must then **reload**: both `SreBox.MicroDNS` and
   `SreBox.KitchenSinkMultiSites` shipped exactly this defect (renewed cert on disk, old one
   served) before their units watched the files (module notes, "`SreBox.MicroDNS` (self-signed
   cert lifetime and restarts)"). The proxy's unit watches cert and key, keyed
@@ -351,6 +353,10 @@ function collects every refusal before anything runs. Sketch:
   ]
 }
 ```
+
+`acme.renew_days` (optional, 1 or more; feature `291943db`): how many days before expiry the edge renews its
+certificate. Absent, 14, and the directive is unchanged. Keep it shorter than the CA's certificates (90 days at
+Let's Encrypt today), or every pass of the edge's loop orders a new one.
 
 `edge.gcp` replaces `edge.ssh` with `project`, `zone`, `machine_type`, `image` or
 `image_family`, `address_name`, `network`. F7's first slice (2026-12-12) adds `image_project`, `subnet`, `user`,
@@ -955,7 +961,8 @@ IPv6 **inside** the tunnel, and `compose.yaml` under a compose tool (none instal
 - **Layer 2, renewal by time (feature `5527f284`, 2026-12-12)**: the same test. The forced renewal is ordered from a
   second pebble issuing certificates valid a day and three minutes; then, untouched, that certificate comes due and
   the edge's loop renews it from the first pebble, and nginx serves it (step 10b, module notes). Renewal under the
-  one-day `checkend` is shown to come due by time alone; Let's Encrypt's own renewal was not run.
+  one-day `checkend` is shown to come due by time alone; Let's Encrypt's own renewal was not run. Since feature
+  `291943db` the default window is 14 days, and the test's turnup file sets `acme.renew_days: 1`.
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
 

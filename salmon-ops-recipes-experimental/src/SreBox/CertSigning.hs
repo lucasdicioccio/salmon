@@ -56,6 +56,9 @@ data AcmeConfig
     , acme_cfg_pemPath :: Certs.Domain -> FilePath
     , acme_cfg_csr :: Certs.Domain -> Certs.SigningRequest
     , acme_cfg_dns :: MicroDNSConfig
+    , acme_cfg_renewal :: Acme.RenewalWindow
+    -- ^ how long before expiry the certificate is renewed:
+    -- 'Acme.defaultRenewalWindow' (14 days) unless the caller has a reason
     }
 
 {- | Signs one certificate for one name with an ACME DNS-01 order, posting
@@ -106,7 +109,7 @@ acmeSignWith r opensslBin csrNames cfg mkDNS (domain, txtrecord) =
     f2 :: Track' Acme.Account
     f2 = Track $ Acme.acmeAccount
 
-    challenger = Acme.Challenger cfg.acme_cfg_account csr pempath runAcmeDance
+    challenger = Acme.Challenger cfg.acme_cfg_account csr pempath runAcmeDance cfg.acme_cfg_renewal
     csr = cfg.acme_cfg_csr domain
     pempath = cfg.acme_cfg_pemPath domain
 

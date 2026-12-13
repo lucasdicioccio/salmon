@@ -647,6 +647,8 @@ endToEnd env = do
     -- the loop's directive names the installed microdns, not the upload (feature 4c244621)
     tendingDirective <- podmanOut ["exec", env.envEdge, "cat", stateDir </> "serve/edge.json"]
     assertBool ("the serve unit's directive names no upload: " <> tendingDirective) (not ("edge_microdns_upload" `isInfixOf` tendingDirective) && (installedMicrodns `isInfixOf` tendingDirective))
+    -- the loop renews on the turnup file's one-day window (10b relies on it), not the 14-day default
+    assertBool ("the serve unit's directive carries the one-day renewal window: " <> tendingDirective) ("\"edge_acme_renew_days\":1" `isInfixOf` tendingDirective)
     hPutStrLn stderr ("F10 after the reboot, wg-tun and its peer back in " <> show rebootBack <> " s")
 
     -- 10. F10: renewal; a certificate expiring within a day is renewed by the loop and nginx serves the new one.
@@ -898,6 +900,9 @@ endToEnd env = do
 on the test network (the address the zone and @join.json@ carry; no ssh is
 made), the ACME directory the shim's, the state under @\/etc\/wireguard@.
 EXTRA, unless empty, is one more top-level line (with its comma).
+The renewal window is one day (@renew_days@), not the 14-day default: step
+10b's short certificate (valid a day and 'shortMargin' seconds) must not be
+due when it is issued, and must come due by time a few minutes later.
 -}
 turnupFile :: String -> String -> String -> String
 turnupFile edgeIp extra peers =
@@ -905,7 +910,7 @@ turnupFile edgeIp extra peers =
         [ "{"
         , "  \"name\": \"tun\","
         , "  \"domain\": \"" <> domain <> "\","
-        , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\"},"
+        , "  \"acme\": {\"directory\": \"https://acmeshim/\", \"email\": \"ops@" <> domain <> "\", \"renew_days\": 1},"
         , "  \"edge\": {\"ssh\": {\"host\": \"" <> edgeIp <> "\", \"user\": \"root\"}, \"state_dir\": \"" <> stateDir <> "\", \"microdns_upload\": \"microdns\"},"
         , "  \"subnet\": \"10.77.0.0/24\","
         , "  \"kits_dir\": \"kits\","
