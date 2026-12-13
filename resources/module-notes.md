@@ -1227,8 +1227,8 @@ document's node in its place), and a file with the key under `hosts_dir` refused
 ... --follow-key` applying a signed document end to end; **run since** (feature `1a9eb5d5`, 2026-12-13) in
 `Test.TunnelLayer2Spec` step 14b (see there): the node wrote and signed the document, a host's `run serve --follow
 DIR --label nas --follow-key nas=PUB` applied it with kernel WireGuard and served a page through the edge, and refused
-a document for `nas` signed by another key. **Still not run:** RSA or EC signing keys (only Ed25519); a registry other
-than a directory; any live `run up`. (Delivery over ssh, which needs no signature, is built since feature `f9c8d9ba`,
+a document for `nas` signed by another key. **Still not run:** a registry other than a directory; any live `run
+up`. (RSA and EC signing keys ran at Layer 0 since feature `f10537ae`, part 8, below.) (Delivery over ssh, which needs no signature, is built since feature `f9c8d9ba`,
 below.)
 
 **Host delivery over ssh (feature `f9c8d9ba`, part 5 of the turnup follow-ups, 2026-12-13).** A host peer may carry
@@ -1361,6 +1361,33 @@ The whole experimental suite: 303 passing in 644 s, the only Layer 2 case skippe
 with no traffic of its own after an edge re-up (how long its timers take); a host following its signed document
 under `run serve` in this pass (step 14b of `Test.TunnelLayer2Spec` did, without ssh); RSA or EC signing keys; any
 real machine.
+
+**Part 8 of the turnup follow-ups (feature `f10537ae`, 2026-12-13): ECDSA and RSA `hosts_signing_key`.** No option
+added and nothing renders differently: the directive names only the key's path, so the node's help, ref and notes
+are the same whatever the key's kind (pinned: no `alg` in the directive, the one ref). What changed:
+- **`readHostsSigningKey` refuses a key that cannot sign what a host verifies** (`Signature.signingAlgorithm`, see
+  "Key kinds" under pull mode's signatures): a symmetric `oct` JWK (before, `up` signed with HS512, the check's
+  verification refused that, so every pass rewrote the document, and the host would refuse it too), an RSA key
+  under 2048 bits, an X25519 key. Refused at `check` (a `Failure` naming the path, why, and `salmon-fleet keygen
+  --alg ...`) and thrown by `up`, nothing written, no key byte in any reason. Ed25519, P-256/P-384/P-521 and RSA
+  2048 and up are used as they are.
+- **`salmon-fleet keygen --alg`** makes the ECDSA and RSA pairs (the turnup's reason points at it).
+- The check already compared what the host would apply (part 4), which is what makes a non-deterministic signature
+  work: shown now with keys that have one.
+**Run (2026-12-13, the author's workstation):** Layer 0, `Test.TunnelTurnupSpec` "RSA and EC host-document signing
+keys (part 8)" (4 cases): for P-256, P-384, P-521, RSA 2048 and RSA 4096 on a temporary directory, absent, `up`,
+`Success`, a fresh signature of the same document differs from the file yet the check still says `Success` and the
+file's bytes are unchanged, the public file read back and `Follow.directoryRegistry` plus `Signature.signedVerifier`
+(`trustsOnly nas`) handing back the `spoke` directive, refused at label `web`; a rotation Ed25519 -> P-256 -> RSA 2048,
+each `differs` until `up`; a hand-written `oct` key and a 1024-bit RSA JWK refused at `check` and `up` with nothing
+written and no key byte; the directive and ref unchanged by the kind. The whole experimental suite: 316 passing in
+800 s through a local `cabal.perso.project` (the ACME/microdns, ssh and kit Layer 2 cases skipped: no microdns, no ssh
+image, no kit binary; the host-spoke and host-follow Layer 2 cases ran); `salmon-ops-recipes`' `Follow` tests 100
+passing; `salmon-apps` 188 passing; `cabal build all` built. **Not run:** the ssh pass
+(`Test.TunnelTurnupSshSpec`) or any Layer 2 test with an ECDSA or RSA key (they still sign with Ed25519); a host's
+`run serve --follow-key` process verifying one (the loop ran in process, "Key kinds"); the other three items of the
+part (the Rust kit in the ssh pass, an idle kit's recovery time after an edge re-up, a host under `run serve` in that
+pass).
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 
@@ -3679,6 +3706,27 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   keygen --out FILE` (FILE 0600 and FILE.pub) and `salmon-fleet sign --key FILE < doc > signed`
   are the controller's half. Out of scope: rotation/revocation beyond several `--follow-key`s,
   signing inside a registry. See `Test/FollowSignatureSpec.hs`.
+  **Key kinds (feature `f10537ae`, 2026-12-13).** `salmon-fleet keygen --alg KIND` (default `ed25519`, so the
+  command without it writes what it always did) also writes `p256`, `p384`, `p521` (ECDSA: ES256/ES384/ES512) and
+  `rsa2048`, `rsa3072`, `rsa4096` (RSA-PSS: PS512) pairs (`Signature.generateKeyPairOf`, `KeyKind`). **The signer now
+  refuses a key that signs nothing a host verifies** (`Signature.signingAlgorithm`, called by `signDocumentFor`, so
+  by `salmon-fleet sign` too): a symmetric (`oct`) JWK, which `jose` would have used for HS512 (an envelope every
+  follower refuses, whose `key` member was the thumbprint of the secret itself, and whose "public half" `writeKeyPair`
+  would write to `.pub` is the secret); an RSA key under 2048 bits; an X25519 or X448 key. The reasons are fixed
+  words, no key byte and no `jose` error text. Before this, the `oct` key signed; the other two already failed inside
+  `jose` with its error's `show`. RSA-PSS salts and ECDSA draws a nonce, so two signings of one document differ: only
+  what an envelope verifies to may be compared (the turnup's host document check does). **Run (2026-12-13):** Layer 0,
+  `Test.FollowSignatureSpec` "every key kind" (each of the seven through the two files, the envelope's `alg`, two
+  signings verifying to the same document, the envelopes equal only for Ed25519, refused at another label, tampered,
+  under three other keys) and "a symmetric key, an RSA key under 2048 bits and an X25519 key" (hand-written JWKs:
+  read as private keys, refused by `signingAlgorithm` and `signDocumentFor`, no key byte in the reason); Layer 1, the
+  directory-registry loop with a cache (`followingSigned`) run again with a P-256 and an RSA 2048 pair: applied,
+  tampered refused and never cached, cache replayed, swapped key refused. By hand, the built binary: `salmon-fleet
+  keygen --alg p384|rsa3072` and without `--alg` (0600 and `.pub`), `sign --label nas` with each (`alg` ES384, PS512,
+  EdDSA), `--alg rsa1024` refused listing the kinds, and `sign` with a hand-made `oct` key exiting 1 with the refusal.
+  **Not run:** keys made by other tools (a
+  PEM converted to JWK, an RSA JWK without the CRT members), Ed448 and secp256k1 (accepted by `bestJWSAlg`, not
+  made by `keygen`, not tested), a host `run serve --follow-key` process (the loop ran in process).
   **A signature is bound to the address it was signed for.** `Verifier` takes the label the
   bytes were fetched *for* (`Label -> Digest -> ByteString -> ...`), because a registry that can
   be written to but not signed for could otherwise copy a validly signed `canary` document to
@@ -6499,7 +6547,8 @@ salmon-fleet status DIR [--label L] [--stale S] [--json]
 salmon-tui PATH                          # a terminal over --http PATH: /dag once, /events live, `:` to type a command
 salmon-tui https://HOST:PORT --token-file FILE [--cacert FILE]
                                          # the same over --http-tcp, pinning FILE's certificate when given
-salmon-fleet keygen --out FILE           # an Ed25519 signing pair: FILE (JWK, 0600) and FILE.pub (for --follow-key)
+salmon-fleet keygen --out FILE [--alg K] # a signing pair: FILE (JWK, 0600) and FILE.pub (for --follow-key); K is ed25519
+                                         # (default), p256, p384, p521, rsa2048, rsa3072 or rsa4096
 salmon-fleet sign --key FILE [--label L] < doc.json  # the document wrapped in a signed envelope, on stdout (or --out FILE); --label puts the label inside what is signed
 ```
 

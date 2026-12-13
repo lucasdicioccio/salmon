@@ -30,7 +30,8 @@ needs a real pty.
 signing half of "Salmon.Actions.Follow.Signature": a key pair as two JWK
 files (@FILE@, mode 0600, and @FILE.pub@ for the hosts' @--follow-key@), and
 a document on standard input wrapped in a signed envelope on standard
-output — so the round trip from a document to a host that verifies it needs
+output (@keygen --alg p256|p384|p521|rsa2048|rsa3072|rsa4096@ for an ECDSA or
+RSA pair instead of Ed25519) — so the round trip from a document to a host that verifies it needs
 no tool but this one. @sign@ writes to the filesystem only where @--out@
 says; @keygen@ refuses to overwrite a key that exists.
 
@@ -83,7 +84,7 @@ import qualified Salmon.Actions.Follow.Signature as Signature
 
 data Command
     = Status FilePath (Maybe String) Double Bool (Maybe Bool)
-    | Keygen FilePath
+    | Keygen FilePath Signature.KeyKind
     | Sign FilePath (Maybe FilePath) (Maybe String)
     | Describe
     | Run FilePath (Maybe String) Double
@@ -92,12 +93,12 @@ main :: IO ()
 main = do
     cmd <- execParser (info (commandP <**> helper) (fullDesc <> progDesc "The controller's side of pull mode: fold status sink documents, make signing keys, sign documents" <> header "salmon-fleet"))
     case cmd of
-        Keygen path -> do
+        Keygen path kind -> do
             taken <- doesFileExist path
             when taken $ do
                 hPutStrLn stderr ("salmon-fleet: " <> path <> " exists; not overwriting a key")
                 exitFailure
-            key <- Signature.generateKeyPair
+            key <- Signature.generateKeyPairOf kind
             Signature.writeKeyPair path key
             hPutStrLn stderr ("salmon-fleet: wrote " <> path <> " (private, 0600) and " <> path <> ".pub (public); key id " <> Text.unpack (Signature.keyId (Signature.publicKey key)))
         Sign keyPath out mlabel -> do
@@ -293,7 +294,7 @@ commandP :: Parser Command
 commandP =
     hsubparser $
         command "status" (info statusP (progDesc "One line per host from the status documents in DIR."))
-            <> command "keygen" (info keygenP (progDesc "Write a fresh Ed25519 signing key pair: FILE (private, 0600) and FILE.pub (public, for --follow-key)."))
+            <> command "keygen" (info keygenP (progDesc "Write a fresh signing key pair (Ed25519 unless --alg): FILE (private, 0600) and FILE.pub (public, for --follow-key)."))
             <> command "sign" (info signP (progDesc "Wrap the document on standard input in a signed envelope, on standard output (or --out FILE)."))
             <> command "describe" (info (pure Describe) (progDesc "Print the agents-exe bash-toolbox JSON description of this tool (wraps `status` only)."))
             <> command "run" (info runP (progDesc "The agents-exe bash-toolbox entry point: the equivalent of `status DIR [--label L] [--stale S] --json`."))
@@ -301,6 +302,14 @@ commandP =
     keygenP =
         Keygen
             <$> strOption (long "out" <> metavar "FILE" <> help "Where to write the private key; the public key goes to FILE.pub.")
+            <*> option
+                (eitherReader (either (Left . Text.unpack) Right . Signature.parseKeyKind . Text.pack))
+                ( long "alg"
+                    <> metavar "KIND"
+                    <> value Signature.KeyEd25519
+                    <> showDefaultWith (Text.unpack . Signature.keyKindName)
+                    <> help ("The key's kind: " <> Text.unpack (Text.intercalate ", " (Signature.keyKindName <$> [minBound .. maxBound])) <> ". ECDSA and RSA signatures differ at each signing; hosts verify them all the same.")
+                )
     signP =
         Sign
             <$> strOption (long "key" <> metavar "FILE" <> help "The private key (JWK) to sign with, as `keygen --out FILE` wrote it.")

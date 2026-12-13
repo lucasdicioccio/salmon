@@ -20,6 +20,8 @@ import Control.Exception (SomeException, throwIO, try)
 import Data.Aeson (FromJSON, ToJSON, Value (..), eitherDecode, encode)
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Base64.URL as Base64Url
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (sortOn)
@@ -70,6 +72,8 @@ tests =
             , testCase "no signatures, an envelope that does not parse, `none`, and a key file that is not one: each refused with its reason" refusals
             , testCase "the key id is the public key's SHA-256 thumbprint, the same from either half of the pair" keyIds
             , testCase "the private key file is 0600 under umask 022, the public one is not restricted" keyFileModes
+            , testCase "every key kind keygen --alg makes (Ed25519, P-256, P-384, P-521, RSA 2048/3072/4096) signs through its files, verifies for its label only, and ECDSA/RSA envelopes differ at each signing" everyKeyKind
+            , testCase "a symmetric key, an RSA key under 2048 bits and an X25519 key are refused before anything is signed, with no key byte in the reason" unusableKeys
             ]
         , testGroup
             "Layer 0: a signature is worth something only at the address it was signed for"
@@ -83,6 +87,8 @@ tests =
             ]
         , testCase "Layer 1: a document validly signed for canary and planted at prod's address is refused, at fetch and on cache replay, and never applied" plantedAtOtherLabel
         , testCase "Layer 1: a signed document is applied through a directory registry; a tampered one is refused and never cached; the cache replays through the verifier, and a swapped key refuses it" followingSigned
+        , testCase "Layer 1: the same with a P-256 key (ES256)" (followingSignedWith Signature.KeyP256)
+        , testCase "Layer 1: the same with an RSA 2048 key (PS512)" (followingSignedWith Signature.KeyRsa2048)
         ]
 
 -------------------------------------------------------------------------------
@@ -259,6 +265,85 @@ keyFileModes = withTempDir $ \dir -> do
     back <- Signature.readPublicKeyFile (dir </> "k")
     assertEqual "the private file still reads back" (Right (Signature.keyId (Signature.publicKey key))) (Signature.keyId <$> back)
 
+-- | The algorithm each kind signs with, as the envelope's @alg@ spells it.
+expectedAlg :: Signature.KeyKind -> Text
+expectedAlg kind = case kind of
+    Signature.KeyEd25519 -> "EdDSA"
+    Signature.KeyP256 -> "ES256"
+    Signature.KeyP384 -> "ES384"
+    Signature.KeyP521 -> "ES512"
+    Signature.KeyRsa2048 -> "PS512"
+    Signature.KeyRsa3072 -> "PS512"
+    Signature.KeyRsa4096 -> "PS512"
+
+-- | The @alg@ of an envelope's only signature.
+envelopeAlg :: ByteString -> Maybe Value
+envelopeAlg bytes = case eitherDecode bytes of
+    Right (Object o) | Just (Array sigs) <- KeyMap.lookup "signatures" o, [Object sig] <- toList sigs -> KeyMap.lookup "alg" sig
+    _ -> Nothing
+
+everyKeyKind :: IO ()
+everyKeyKind = withTempDir $ \dir -> do
+    others <- traverse Signature.generateKeyPairOf [Signature.KeyEd25519, Signature.KeyP256, Signature.KeyRsa2048]
+    forM_ [minBound .. maxBound] $ \kind -> do
+        let name = Text.unpack (Signature.keyKindName kind)
+            path = dir </> name
+            original = document "web@1" [["a"], ["b", "--flag"]]
+            canary = label "canary"
+            verify pk = Signature.verifyEnvelopeFor Signature.RefuseUnlabelled [Signature.trustsOnly canary pk] canary
+        assertEqual (name <> ": its name parses back") (Right kind) (Signature.parseKeyKind (Signature.keyKindName kind))
+        generated <- Signature.generateKeyPairOf kind
+        assertEqual (name <> ": the algorithm") (Right (expectedAlg kind)) (Text.pack . show <$> Signature.signingAlgorithm generated)
+        -- through the two files keygen writes: the signer reads one, the host the other
+        Signature.writeKeyPair path generated
+        key <- either (assertFailure . Text.unpack) pure =<< Signature.readPrivateKeyFile path
+        pub <- either (assertFailure . Text.unpack) pure =<< Signature.readPublicKeyFile (path <> ".pub")
+        assertEqual (name <> ": the key id from the public file") (Signature.keyId (Signature.publicKey generated)) (Signature.keyId pub)
+        e1 <- signFor key "canary" original
+        e2 <- signFor key "canary" original
+        assertEqual (name <> ": the envelope's alg") (Just (String (expectedAlg kind))) (envelopeAlg e1)
+        inner1 <- either (assertFailure . ((name <> ": refused: ") <>) . Text.unpack) pure (verify pub e1)
+        inner2 <- either (assertFailure . ((name <> ": refused: ") <>) . Text.unpack) pure (verify pub e2)
+        assertEqual (name <> ": both signings verify to the same document") inner1 inner2
+        assertEqual (name <> ": the document is the one signed") [SeedWords ["a"], SeedWords ["b", "--flag"]] (parsed inner1).docSeeds
+        -- Ed25519 signs the same bytes the same way; RSA-PSS salts and ECDSA
+        -- draws a nonce, so their envelopes differ (and only what they verify to may be compared)
+        assertEqual (name <> ": the same envelope twice") (kind == Signature.KeyEd25519) (e1 == e2)
+        expectLeft (name <> " at prod") "may not speak for label prod" (Signature.verifyEnvelopeFor Signature.RefuseUnlabelled [Signature.trustsOnly canary pub] (label "prod") e1)
+        expectLeft (name <> " tampered") "does not verify" (verify pub (withDocument (retitle "web@evil") e1))
+        forM_ others $ \other ->
+            expectLeft (name <> " under another key") "names no configured key" (verify (Signature.publicKey other) e1)
+    expectLeft "an unknown kind" "one of ed25519, p256, p384, p521, rsa2048, rsa3072, rsa4096" (Signature.parseKeyKind "rsa1024")
+    assertEqual "case does not matter" (Right Signature.KeyP256) (Signature.parseKeyKind "P256")
+
+{- | JWK files a signer could be handed that sign nothing a host verifies.
+They are written by hand (this suite does not depend on @jose@): the RSA
+modulus is only 1024 bits of filler, which is all the refusal looks at, and
+the bytes are fixed so the reason can be searched for them.
+-}
+unusableKeys :: IO ()
+unusableKeys = withTempDir $ \dir -> do
+    let b64 n w = Text.decodeUtf8 (Base64Url.encodeUnpadded (ByteString.replicate n w))
+        octSecret = b64 64 0x5a
+        rsaD = b64 128 0x3b
+        x25519D = b64 32 0x22
+        files =
+            [ ("oct", "{\"kty\":\"oct\",\"k\":\"" <> octSecret <> "\"}", "symmetric (oct) key", octSecret)
+            , ("rsa1024", "{\"kty\":\"RSA\",\"n\":\"" <> b64 128 0xc5 <> "\",\"e\":\"AQAB\",\"d\":\"" <> rsaD <> "\"}", "RSA key under 2048 bits", rsaD)
+            , ("x25519", "{\"kty\":\"OKP\",\"crv\":\"X25519\",\"x\":\"" <> b64 32 0x11 <> "\",\"d\":\"" <> x25519D <> "\"}", "key-agreement key", x25519D)
+            ]
+    forM_ files $ \(name, body, needle, secret) -> do
+        let path = dir </> name
+        LByteString.writeFile path (LByteString.fromStrict (Text.encodeUtf8 body))
+        key <- either (assertFailure . ((name <> ": ") <>) . Text.unpack) pure =<< Signature.readPrivateKeyFile path
+        expectLeft name needle (Signature.signingAlgorithm key)
+        signed <- Signature.signDocumentFor key (Just (label "canary")) (document "web@1" [["a"]])
+        expectLeft name "cannot sign with this key" signed
+        expectLeft name needle signed
+        case signed of
+            Left why -> assertBool (name <> ": a key byte in the reason") (not (secret `Text.isInfixOf` why))
+            Right _ -> pure ()
+
 keyIds :: IO ()
 keyIds = withTempDir $ \dir -> do
     key <- Signature.generateKeyPair
@@ -396,10 +481,15 @@ allConvergedUp :: World seed directive -> Bool
 allConvergedUp w = not (Map.null w.worldNodes) && all (\st -> st.nodeDirection == TurnUp && st.nodeConvergence == Converged) (Map.elems w.worldNodes)
 
 followingSigned :: IO ()
-followingSigned =
+followingSigned = followingSignedWith Signature.KeyEd25519
+
+-- | 'followingSigned' with a key pair of this kind (the host's and the
+-- swapped one both).
+followingSignedWith :: Signature.KeyKind -> IO ()
+followingSignedWith kind =
     withTempDir $ \root -> do
-        key <- Signature.generateKeyPair
-        other <- Signature.generateKeyPair
+        key <- Signature.generateKeyPairOf kind
+        other <- Signature.generateKeyPairOf kind
         let web = label "web"
             reg = root </> "reg"
             cache = root </> "cache"
