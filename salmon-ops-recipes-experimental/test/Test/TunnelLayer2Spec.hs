@@ -114,7 +114,7 @@ else a host-built @salmon-tunnel-kit@ (@SALMON_TEST_TUNNEL_KIT@, else the
 PATH) in a stand-in image, said loudly. The real image is never removed by
 the test.
 -}
-module Test.TunnelLayer2Spec (tests) where
+module Test.TunnelLayer2Spec (tests, startAcme, domain) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, onException, try)
@@ -440,10 +440,20 @@ setUp tools work net edge pebble shim = do
         pure (takeWhile (/= '\n') out `elem` ["running", "degraded"])
     edgeIp <- takeWhile (/= '\n') <$> podmanOut ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", edge]
     when (null edgeIp) $ ioError (userError "the edge has no address on the test network")
+    startAcme tools.toolPebbleImage work net edge edgeIp pebble shim
+    pure edgeIp
+
+{- | Pebble (as PEBBLE, alias @pebble@) with its DNS-01 lookups sent to
+microdns at EDGEIP, and the directory shim (as SHIM, alias @acmeshim@)
+serving pebble's directory over TLS from a throwaway CA made under WORK; the
+edge EDGE trusts both. Shared with "Test.TunnelTurnupSshSpec".
+-}
+startAcme :: String -> FilePath -> String -> String -> String -> String -> String -> IO ()
+startAcme pebbleImg work net edge edgeIp pebble shim = do
     podman
         [ "run", "-d", "--name", pebble, "--network", net, "--network-alias", "pebble"
         , "-e", "PEBBLE_VA_NOSLEEP=1", "-e", "PEBBLE_WFE_NONCEREJECT=0", "-e", "PEBBLE_AUTHZREUSE=0"
-        , tools.toolPebbleImage
+        , pebbleImg
         , "-config", "/test/config/pebble-config.json", "-dnsserver", edgeIp <> ":53"
         ]
     -- the shim's throwaway CA and certificate, made on the host
@@ -482,7 +492,6 @@ setUp tools work net edge pebble shim = do
         , nginxImage
         ]
     waitFor "the directory shim" (succeeds ["exec", edge, "curl", "-sSf", "https://acmeshim/directory"])
-    pure edgeIp
 
 -- | Pebble's directory with the @meta@ fields @acme-not-a-joke-0.2@ requires (see "Test.AcmeMicrodnsSpec").
 withRequiredMeta :: LBS.ByteString -> IO LBS.ByteString
