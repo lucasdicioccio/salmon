@@ -838,7 +838,7 @@ a record announcing a digest the store did not serve was refused with the docume
 cache directory's own `down`, which removes it only when empty. The teardown now removes that checkout; its notes
 name it for a git registry only, so a directory, HTTP, DNS-index or bucket `host_follow` renders as before (pinned).
 
-Still not run: bucket registries under the unit; git over HTTPS or ssh; the edge directive (rather than a hand-made
+Still not run: bucket registries under the unit; git over HTTPS (run since, 7.17) or ssh; the edge directive (rather than a hand-made
 edge) at the other end of the unit (run since, 7.16); the kit image pulled from a throwaway local registry; the sidecar in system scope
 or under rootful podman; a real machine. Details in `resources/module-notes.md`
 ("`Test.TunnelHostFollowRegistriesSpec`").
@@ -919,9 +919,28 @@ journal held the host's private key or the signing key's `d`. Details in `resour
 ("`Test.TunnelHostFollowRealEdgeSpec`").
 
 Not run: the re-admission with no traffic from the host; the edge's `run serve` tending the host's peer;
-`edge.endpoint_name` with the real edge; git, DNS-index or bucket registries with the real edge; git over HTTPS or
-ssh; bucket registries under the unit; the kit image pulled from a throwaway local registry; the sidecar in system
+`edge.endpoint_name` with the real edge; git, DNS-index or bucket registries with the real edge; git over HTTPS
+(run since with a hand-made edge, 7.17) or ssh; bucket registries under the unit; the kit image pulled from a throwaway local registry; the sidecar in system
 scope or under rootful podman; a real machine.
+
+### 7.17 The host's unit from git over HTTPS, with a credential (feature `8ca3a6b1`, 2026-12-13)
+
+Part 10 of the Layer 2 follow-ups, test-only: nothing renders differently (no source module changed; Layer 0 pins a
+`git+https://` registry's `config`, `ExecStart=`, checkout and teardown notes, the same as `git+git://`'s).
+`Test.TunnelHostFollowRegistriesSpec` gains a case with `git+https://registry.l2.test/git/hosts.git#main:hosts`:
+smart HTTP (`git http-backend`) behind nginx's TLS (the run's CA) and basic authentication, the edge hand-made as in
+7.13. Without a credential on the host the unit ran and every round failed at once (git's prompt is off under the
+loop) with nothing applied; with **the operator's** git credential helper in `/etc/gitconfig` (salmon's unit and argv
+hold no credential) the loop cloned and applied and the host handshook; a force-pushed branch was followed; `run
+down` removed the checkout. The password was in no output, journal, access log or checkout configuration. Details in
+`resources/module-notes.md` ("git over HTTPS under the unit").
+
+Open question for the owner: a registry URL carrying its password (`https://user:pass@host/...`) is accepted today
+and would be written into the unit's `ExecStart=` and failure text; refusing it in `hostFollowProblems` would change
+what such a directive does (it would fail), so it is not done here.
+
+Not run: git over ssh; the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local
+registry; bucket registries; a real machine.
 
 ## 8. Conventions, point by point
 
