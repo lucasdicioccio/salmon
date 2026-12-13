@@ -1262,6 +1262,61 @@ afterwards.
 ssh call and its microdns rsync upload against a real sshd (they share `uploadAndCallSelf`/`remoteTmp` with what ran,
 not the nodes themselves); a host on a non-22 port over ssh (only the argv); a live `run down` of the turnup.
 
+## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
+
+In the experimental package, the `host_follow` directive of `salmon-tunnel`, applied **on the host**: `config
+host-follow --peer P --registry R [--follow-key K.pub] [--follow-base N] [--state-dir D] | run up` installs
+`salmon-tunnel-host-P.service` (system scope, enabled for `multi-user.target`, `Restart=on-failure`), which runs a
+copy of the binary as `run serve --follow R --label P [--follow-key P=K] [--follow-base N] --follow-cache D/cache
+--listen D/serve.sock`: step 14b's hand-started loop, made a unit. `D` defaults to `/var/lib/salmon-tunnel-host/P`.
+- **What the graph holds**: the state and cache directories, the binary's copy (`Edge.serveBinaryCopy`, so its ref is
+  still `tunnel-edge-serve-binary`, keyed by the host's path), the unit, `Edge.restartWhenStale` watching the unit
+  file, the binary and the follow key, and the spoke's teardown node under the unit. None of the spoke's nodes: those
+  are the loop's, from the document, so this directive's `run up` and the loop never act on one node and nothing
+  stands the loop down.
+- **`run down`**: the unit's default `down` (`disablingOnDown`) stops and disables it and removes its file; then
+  `spokeTeardown` (it also stops the unit if still active) reads **the loop's cache**, not the registry: the cache is
+  what this host applied, while the registry may hold another document or none (a revoke). The entry is verified again
+  under the follow key (label `P`), its one `spoke` directive is walked down with `TunnelTurnup.spokeOp` (the graph
+  the loop built: peers go; interface, key and packages stay), then the entry is removed; the binary's copy, the
+  socket and both directories follow; `/var/lib/salmon-tunnel-host` stays. No cache entry: `NothingToTearDown`, not
+  a failure. An entry that does not verify or parse: the `down` throws and leaves the cache.
+- **Refused** (`hostFollowProblems`, at `config` and as a failing node in the graph): a peer name outside the turnup's
+  rule, an unparseable registry, a relative registry directory, key or state directory, whitespace or `%` in any of
+  them (the unit's `ExecStart=` would split or expand them), a base outside 1 to 3600, a socket path over 100 bytes.
+  `config` also refuses a follow key that does not load, and one that holds a private key (the signing key stays on
+  the control machine; the refusal names the path, never key bytes). `config` makes a directory registry absolute.
+- **Found by the Layer 2 run and fixed:** the unit's `systemctl` comes with a `systemd` package node whose `down` is
+  `apt-get remove -q systemd`: the first `run down` failed on it (apt asked for confirmation; it would otherwise have
+  removed systemd from the host). The whole graph is `Edge.packagesKept`, as the edge's is. Any other recipe
+  declaring a unit through `Debian.systemctl` without that has the same `down`; not audited.
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelHostFollowSpec` (6
+cases: the seed with and without a key, the directive's round trip and unknown keys, the unset fields absent from the
+JSON; the argv and the rendered unit's `ExecStart=`, `Restart=`, `WantedBy=`, `User=`; every refusal, and the refused
+graph's one node failing at `up`; `config` making paths absolute and refusing a missing key, a private key (without
+printing its `d`) and a bad name; the graph's order and its watched files, with no WireGuard node in it;
+`cachedSpoke` on a temporary directory: absent, signed for `nas`, signed by another key, for another label, a digest
+that does not match, unsigned with and without a key, a document of two seeds, a seed that is not a spoke). Layer 2,
+same module: one container of `localhost/salmon-tunnel-l2-edge:1` booted with systemd as init, `--network none` (no
+network, no host port), `NET_ADMIN` in its own namespaces, `salmon-tunnel` bound read-only, a directory registry
+holding the turnup's own `nas` document (`renderHostDocument` of `hostSpecOf`) signed for `nas` by an Ed25519 key made
+in the test process. In the container: `run up` installed, enabled and started the unit; the loop logged `follow: nas
+id=salmon-tunnel tun nas ... 1 seed(s) up` and made `wg-tun` (`10.77.0.10/24`, the edge as its one peer at
+`192.0.2.1:51820`, the host's own 0600 key) and the cache entry; a second `run up` left the unit's `InvocationID`
+alone; `podman restart` (a reboot as far as the container goes: same writable layer, new network namespace, so no
+interface) brought the unit back at boot under a new `InvocationID` and the loop put the interface and the peer
+back; the document deleted from the registry, the loop logged `document for nas is gone; its last declarations stay
+in force` and kept the peer; `run down` left the unit `not-found`, no unit file and no `wants` link, no peer (walked
+down from the cache, the registry being empty), the interface, the key and the three packages there, the state
+directory gone; a second `run down` succeeded. No output, and no line of the container's journal, held the host's
+private key or the signing key's `d`. The case ran in 21 s. The whole experimental suite: 282 passing in 181 s (the ACME and `Test.TunnelLayer2Spec` Layer 2 cases skipped: no microdns on PATH; `Test.TunnelSshDeliverySpec` skipped: its image was not built; `Test.TunnelHostSpokeSpec` ran for real), built through a local `cabal.perso.project`; `cabal build all` built.
+**Not run:** a registry other than a directory under the unit (the argv takes any `--follow` address, only the
+directory ran); `edge.endpoint_name` together with the unit (the follow node, `Test.TunnelHostSpokeSpec`, ran under
+`run up`); an edge at the other end (no handshake here: that is step 14b's); a real machine's reboot; a document
+changing under the running unit (step 14b's pull, by hand); the follow key rotated (the restart guard watches it, not
+run); system scope outside a container; the turnup delivering this directive over ssh (`host-push` delivers the spoke
+directive itself, `Test.TunnelSshDeliverySpec`).
+
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
 `specs/self-hosted-tunnel.md` section 10's Layer 2 test, first slice, in the experimental package's suite. One
@@ -1516,7 +1571,7 @@ kernel 7.0), microdns `97d6c41` built into a temporary directory, the kit from `
 image (no `localhost/salmon-tunnel-kit` here), the quadlet spoke under user systemd; no container, network, image or
 quadlet file of the test left behind. Then the whole experimental suite, 262 passing, none skipped (this case in
 601 s, `Test.TunnelHostSpokeSpec` in 148 s, the ACME Layer 2 cases running); `cabal build all` built. **Not run:** the host under systemd or as a unit (`run serve` was started by
-`podman exec -d`); the host's own `run down` or a peer dropped from its document under `serve`; `edge.endpoint_name`
+`podman exec -d`; **run since**, without an edge, by feature `777d5dc5`: "`SreBox.TunnelHost`"); the host's own `run down` (run since, there) or a peer dropped from its document under `serve`; `edge.endpoint_name`
 with a host (the follow node: `Test.TunnelHostSpokeSpec`, under `run up`); a registry other than a directory; the
 turnup's whole `run up` (its ssh edge call); ssh delivery of a host's document (not built); system scope.
 
