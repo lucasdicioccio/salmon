@@ -10,11 +10,13 @@ Nothing here runs @wg@, ssh, or reaches an edge.
 module Test.TunnelTurnupSpec (tests) where
 
 import Control.Exception (try)
+import Control.Monad (forM_)
 import Data.IORef (modifyIORef, newIORef, readIORef)
 import System.Exit (ExitCode (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Base64.URL as Base64Url
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
@@ -114,6 +116,7 @@ tests =
         , testGroup "edge.microdns_upload (feature 4c244621)" microdnsUploadTests
         , testGroup "a kit route's local_port (port remapping)" localPortTests
         , testGroup "signed host documents (part 4)" signedHostTests
+        , testGroup "RSA and EC host-document signing keys (part 8)" otherKeyKindTests
         , testGroup "host delivery over ssh (part 5)" hostSshTests
         ]
 
@@ -1091,6 +1094,98 @@ signedHostTests =
         let hostDoc = mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)
             readback = mkRef "tunnel-edge-public-key" ("/w/kits/edge.pub" :: FilePath)
         assertBool "" (readback `Set.member` reachable dag hostDoc)
+    ]
+
+-------------------------------------------------------------------------------
+-- part 8: ECDSA and RSA signing keys. The node and the host's verifier with
+-- each kind keygen --alg makes; the keys that cannot sign what a host
+-- verifies refused at check and up. Layer 0, in process.
+
+-- | The host document's bytes on disk.
+documentBytes :: Tunnel -> IO ByteString.ByteString
+documentBytes t = ByteString.readFile (hostDocumentPath t "nas")
+
+otherKeyKindTests :: [TestTree]
+otherKeyKindTests =
+    [ testCase "ECDSA (P-256, P-384, P-521) and RSA (2048, 4096): up signs, the check holds though a new signature would differ, the host's registry and verifier apply it, another label refuses it" $
+        forM_ [Signature.KeyP256, Signature.KeyP384, Signature.KeyP521, Signature.KeyRsa2048, Signature.KeyRsa4096] $ \kind ->
+            withSignedNas $ \keyPath t _ -> do
+                let name = Text.unpack (Signature.keyKindName kind)
+                    node = hostNode t
+                    nas = either (error . Text.unpack) id (Follow.mkLabel "nas")
+                    web = either (error . Text.unpack) id (Follow.mkLabel "web")
+                key <- Signature.generateKeyPairOf kind
+                Signature.writeKeyPair keyPath key
+                assertEqual name (Failure "absent") =<< node.check
+                node.up
+                assertEqual name Success =<< node.check
+                written <- documentBytes t
+                -- signing the same document again gives other bytes: the
+                -- check must compare what the host would apply, not bytes
+                h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+                again <- either (assertFailure . Text.unpack) pure =<< signHostDocument key "nas" (renderHostDocument t h)
+                assertBool (name <> ": a second signature differs") (LByteString.toStrict again /= written)
+                assertEqual name Success =<< node.check
+                assertEqual (name <> ": the check rewrote nothing") written =<< documentBytes t
+                -- the host's side: the public file keygen writes, the loop's registry and verifier
+                pub <- either (assertFailure . Text.unpack) pure =<< Signature.readPublicKeyFile (keyPath <> ".pub")
+                let verifier = Signature.signedVerifier Signature.RefuseUnlabelled [Signature.trustsOnly nas pub]
+                    registry = Follow.directoryRegistry t.tunnelHostsDir
+                fetched <- Follow.registryFetch registry nas Nothing
+                bytes <- case fetched of
+                    Follow.Found _ _ b -> pure b
+                    other -> assertFailure (show other)
+                inner <- either (assertFailure . Text.unpack) pure =<< verifier nas (Follow.digestOf bytes) bytes
+                d <- either assertFailure pure (Aeson.eitherDecode inner :: Either String Document)
+                assertEqual name [SeedDirective (Aeson.toJSON (DirSpoke h))] d.docSeeds
+                r <- Signature.signedVerifier Signature.RefuseUnlabelled [Signature.trustsOnly nas pub] web (Follow.digestOf bytes) bytes
+                either (\why -> assertBool (Text.unpack why) ("may not speak for label web" `Text.isInfixOf` why)) (const (assertFailure (name <> ": accepted at web"))) r
+                assertEqual name (Right ()) (() <$ verifyHostDocument pub "nas" again)
+    , testCase "a rotation from Ed25519 to ECDSA, then to RSA: each new key makes the document differ until up signs it again" $
+        withSignedNas $ \keyPath t _ -> do
+            let node = hostNode t
+            node.up
+            assertEqual "" Success =<< node.check
+            forM_ [Signature.KeyP256, Signature.KeyRsa2048] $ \kind -> do
+                let name = Text.unpack (Signature.keyKindName kind)
+                Signature.writeKeyPair keyPath =<< Signature.generateKeyPairOf kind
+                assertEqual (name <> ": signed by the old key") (Failure "differs") =<< node.check
+                node.up
+                assertEqual name Success =<< node.check
+    , testCase "a symmetric key and an RSA key under 2048 bits: refused at check and thrown by up, naming the path and why, no key byte, nothing written" $
+        withSignedNas $ \keyPath t _ -> do
+            let node = hostNode t
+                b64 n w = Text.decodeUtf8 (Base64Url.encodeUnpadded (ByteString.replicate n w))
+                octSecret = b64 64 0x5a
+                rsaD = b64 128 0x3b
+                cases =
+                    [ ("{\"kty\":\"oct\",\"k\":\"" <> octSecret <> "\"}", "symmetric (oct) key", octSecret)
+                    , ("{\"kty\":\"RSA\",\"n\":\"" <> b64 128 0xc5 <> "\",\"e\":\"AQAB\",\"d\":\"" <> rsaD <> "\"}", "RSA key under 2048 bits", rsaD)
+                    ]
+            forM_ cases $ \(body, why, secret) -> do
+                ByteString.writeFile keyPath (Text.encodeUtf8 body)
+                setFileMode keyPath 0o600
+                let noSecret txt = assertBool "a key byte in the reason" (not (secret `Text.isInfixOf` txt))
+                    expected = Text.pack keyPath <> " cannot sign host documents: "
+                r <- node.check
+                case r of
+                    Failure reason -> do
+                        assertBool (Text.unpack reason) (expected `Text.isInfixOf` reason && why `Text.isInfixOf` reason)
+                        assertBool (Text.unpack reason) ("salmon-fleet keygen --alg" `Text.isInfixOf` reason)
+                        noSecret reason
+                    other -> assertFailure (show other)
+                thrown <- try node.up
+                case thrown of
+                    Left (e :: IOError) -> assertBool (show e) (why `Text.isInfixOf` Text.pack (show e)) >> noSecret (Text.pack (show e))
+                    Right () -> assertFailure "up did not throw"
+                mapM_ noSecret (node.help : node.notes)
+                assertBool "nothing written" . not =<< doesFileExist (hostDocumentPath t "nas")
+    , testCase "the directive, the node's help, ref and notes are the same whatever the key's kind (only its path is named)" $ do
+        let signedAt = (anchoredAt "/w"){tunnelHostsSigningKey = Just "/w/keys/hosts.jwk"}
+            d = DirTurnup signedAt (Self.SelfPath "/x")
+            v = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode d))
+        assertBool "no algorithm in the directive" (not (any (`Text.isInfixOf` v) ["ES256", "PS512", "EdDSA", "\"alg\""]))
+        assertEqual "" [mkRef "tunnel-host-document" ("/w/hosts/nas.json" :: FilePath)] (Map.keys (Dag.dagNodes (foldOp (hostDocumentFile signedAt "nas"))))
     ]
 
 -------------------------------------------------------------------------------

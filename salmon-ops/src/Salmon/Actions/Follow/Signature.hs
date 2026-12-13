@@ -40,12 +40,16 @@ the cache keeps and the digest is what identifies it.
 __The key is a JWK__ ("Crypto.JOSE.JWK", the @jose@ package
 "Salmon.Builtin.Nodes.Keys" already generates JWK files with): the one key
 format this tree already has, kept rather than adding a PEM story beside
-it. @salmon-fleet keygen@ writes an Ed25519 pair as two JWK files; the
-algorithm is EdDSA over Ed25519 — @jose@ carries it on @crypton@, which
-was already a dependency — with the RSA and EC algorithms @jose@ also
-signs with accepted for a key that is one of those (the signer picks
-'JWK.bestJWSAlg'). @none@ and the HMAC algorithms are refused outright: a
-public key can verify neither. The key id is the RFC 7638 thumbprint, the
+it. @salmon-fleet keygen@ writes an Ed25519 pair as two JWK files (with
+@--alg@, an ECDSA or RSA pair: 'KeyKind'); the algorithm is EdDSA over
+Ed25519 — @jose@ carries it on @crypton@, which was already a dependency —
+with the RSA and EC algorithms @jose@ also signs with accepted for a key
+that is one of those (the signer picks 'JWK.bestJWSAlg', through
+'signingAlgorithm'). @none@ and the HMAC algorithms are refused outright: a
+public key can verify neither, and the signer refuses a symmetric key, an
+RSA key under 2048 bits and a key-agreement key before signing anything.
+RSA-PSS and ECDSA signatures differ from one signing to the next (Ed25519's
+do not): compare what an envelope verifies to, never its bytes. The key id is the RFC 7638 thumbprint, the
 SHA-256 of the public key's canonical JSON, in hex.
 
 Verification is per 'signedVerifier': every signature is tried against
@@ -78,6 +82,11 @@ module Salmon.Actions.Follow.Signature (
     PrivateKey,
     PublicKey,
     generateKeyPair,
+    KeyKind (..),
+    keyKindName,
+    parseKeyKind,
+    generateKeyPairOf,
+    signingAlgorithm,
     publicKey,
     keyId,
     readPrivateKeyFile,
@@ -146,7 +155,69 @@ view l = getConst . l Const
 
 -- | A fresh Ed25519 pair, as one JWK holding both halves.
 generateKeyPair :: IO PrivateKey
-generateKeyPair = PrivateKey <$> JWK.genJWK (JWK.OKPGenParam JWK.Ed25519)
+generateKeyPair = generateKeyPairOf KeyEd25519
+
+-- | The kinds of key 'generateKeyPairOf' makes (@salmon-fleet keygen --alg@):
+-- Ed25519 (the default), ECDSA on the three NIST curves, RSA of three sizes.
+-- Each signs with the one algorithm 'signingAlgorithm' picks for it: EdDSA,
+-- ES256\/ES384\/ES512, PS512.
+data KeyKind
+    = KeyEd25519
+    | KeyP256
+    | KeyP384
+    | KeyP521
+    | KeyRsa2048
+    | KeyRsa3072
+    | KeyRsa4096
+    deriving (Show, Eq, Enum, Bounded)
+
+-- | The kind's name on a command line.
+keyKindName :: KeyKind -> Text
+keyKindName k = case k of
+    KeyEd25519 -> "ed25519"
+    KeyP256 -> "p256"
+    KeyP384 -> "p384"
+    KeyP521 -> "p521"
+    KeyRsa2048 -> "rsa2048"
+    KeyRsa3072 -> "rsa3072"
+    KeyRsa4096 -> "rsa4096"
+
+parseKeyKind :: Text -> Either Text KeyKind
+parseKeyKind t = case [k | k <- [minBound .. maxBound], keyKindName k == Text.toLower t] of
+    (k : _) -> Right k
+    [] -> Left ("not a key kind: " <> t <> " (one of " <> Text.intercalate ", " (keyKindName <$> [minBound .. maxBound]) <> ")")
+
+-- | A fresh pair of that kind, as one JWK holding both halves.
+generateKeyPairOf :: KeyKind -> IO PrivateKey
+generateKeyPairOf kind = PrivateKey <$> JWK.genJWK param
+  where
+    param = case kind of
+        KeyEd25519 -> JWK.OKPGenParam JWK.Ed25519
+        KeyP256 -> JWK.ECGenParam JWK.P_256
+        KeyP384 -> JWK.ECGenParam JWK.P_384
+        KeyP521 -> JWK.ECGenParam JWK.P_521
+        -- jose counts RSA sizes in bytes
+        KeyRsa2048 -> JWK.RSAGenParam (2048 `div` 8)
+        KeyRsa3072 -> JWK.RSAGenParam (3072 `div` 8)
+        KeyRsa4096 -> JWK.RSAGenParam (4096 `div` 8)
+
+{- | The algorithm this key signs with ('JWK.bestJWSAlg': EdDSA for Ed25519
+and Ed448, ES256\/ES384\/ES512\/ES256K by curve, PS512 for RSA), or why it
+can sign nothing a follower could verify. Refused, in words that hold no
+key material: a symmetric (@oct@) key, whose HMAC signatures only the
+secret verifies (and whose "public half" would be the secret itself); an
+RSA key under 2048 bits; an X25519 or X448 key, which is for key agreement.
+-}
+signingAlgorithm :: PrivateKey -> Either Text JWS.Alg
+signingAlgorithm (PrivateKey k) = case view JWK.jwkMaterial k of
+    JWK.OctKeyMaterial _ -> Left "a symmetric (oct) key: its HMAC signatures verify only with the secret itself, and a host holds a public key"
+    _ -> case JWK.bestJWSAlg k :: Either JOSE.Error JWS.Alg of
+        Right alg
+            | publicAlg alg -> Right alg
+            | otherwise -> Left ("a key that signs with " <> Text.pack (show alg) <> ", which no public key can verify")
+        Left JOSE.KeySizeTooSmall -> Left "an RSA key under 2048 bits: too small to sign with"
+        Left (JOSE.KeyMismatch _) -> Left "a key-agreement key (X25519 or X448), which signs nothing"
+        Left _ -> Left "a key no signing algorithm is known for"
 
 -- | The public half of a key. Every key material @jose@ generates has one.
 publicKey :: PrivateKey -> PublicKey
@@ -290,14 +361,15 @@ signDocumentFor key@(PrivateKey k) mlabel bytes =
         Right (Object o0) -> signObject (Object (maybe o0 (\lbl -> KeyMap.insert "label" (String (labelText lbl)) o0) mlabel))
         Right _ -> pure (Left "the document is not a JSON object")
   where
-    signObject doc = do
-            outcome <- JOSE.runJOSE $ do
-                alg <- JWK.bestJWSAlg k
-                sig <- JWK.sign alg (view JWK.jwkMaterial k) (LByteString.toStrict (canonicalBytes doc))
-                pure (alg, sig)
+    -- 'signingAlgorithm' first: an HMAC key would sign an envelope no host
+    -- can verify, and its key id would be a digest of the secret
+    signObject doc = case signingAlgorithm key of
+        Left why -> pure (Left ("cannot sign with this key: " <> why))
+        Right alg -> do
+            outcome <- JOSE.runJOSE (JWK.sign alg (view JWK.jwkMaterial k) (LByteString.toStrict (canonicalBytes doc)))
             pure $ case outcome of
                 Left (err :: JOSE.Error) -> Left ("cannot sign with this key: " <> Text.pack (show err))
-                Right (alg, sig) ->
+                Right sig ->
                     Right (encode (Envelope doc [Signature (keyId (publicKey key)) alg sig]) <> "\n")
 
 -------------------------------------------------------------------------------

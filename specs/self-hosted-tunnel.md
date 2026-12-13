@@ -436,7 +436,12 @@ host's address is refused there. Without the key the document is unsigned, as be
 node's check and up, and the directory registry plus verifier in process), and since feature `1a9eb5d5` Layer 2
 (`Test.TunnelLayer2Spec` step 14b): a host in a rootless podman container with kernel WireGuard followed its signed
 document with `run serve --follow DIR --label nas --follow-key nas=PUB`, served a page through the edge beside a kit,
-and refused a document signed by another key, keeping what it had applied (module notes).
+and refused a document signed by another key, keeping what it had applied (module notes). The key may be Ed25519,
+ECDSA (P-256, P-384, P-521) or RSA (2048 bits and up), made by `salmon-fleet keygen --alg` (feature `f10537ae`); a
+symmetric key, a smaller RSA key or a key-agreement key is refused at `check` and `up`, naming the path, since it
+would sign documents no host can verify. ECDSA and RSA signatures differ at each signing, so the node compares what
+the host would apply, not bytes. Layer 0 and the follow loop in process only for those kinds; every Layer 2 pass
+still signs with Ed25519.
 
 Delivery over ssh (feature `f9c8d9ba`, 2026-12-13): a host peer may carry `ssh` (`host`, `port`, `user`,
 `identity`, `known_hosts`, as `edge.ssh`). The turnup then, after the edge call and the key read-back, makes

@@ -711,7 +711,10 @@ which is what "What this does not solve" already says.
    tree parses PEM, so JWK it is; `--follow-key` reads either the public
    file or the private one (taking its public half). **Ed25519 via `jose`**,
    which already sat on `crypton` in the plan; `bestJWSAlg` means an RSA or
-   EC JWK signs too, while `none` and the HMACs are refused before `jose`
+   EC JWK signs too (`salmon-fleet keygen --alg p256|p384|p521|rsa2048|rsa3072|rsa4096`
+   makes one since feature `f10537ae`, and the signer refuses a symmetric key,
+   an RSA key under 2048 bits and a key-agreement key before signing), while
+   `none` and the HMACs are refused before `jose`
    sees them (its `verify` of `none` against an empty signature answers
    true). Refusals say which: unsigned under a key, an envelope that does
    not parse, no signatures, every signature failing (naming the key and

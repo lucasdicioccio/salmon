@@ -1179,8 +1179,10 @@ hostDocumentLabel :: Text -> Either Text Follow.Label
 hostDocumentLabel = Follow.mkLabel
 
 {- | @hosts_signing_key@, read at @up@ or @check@: the key, or why it cannot
-be used. A key group or others may read is refused, as a kit's is. No byte
-of the file is in a reason ('Signature.readPrivateKeyFile''s parse errors
+be used. A key group or others may read is refused, as a kit's is, and so
+is one that cannot sign what a host verifies ('Signature.signingAlgorithm':
+a symmetric key, an RSA key under 2048 bits, a key-agreement key). Ed25519,
+ECDSA and RSA keys are used as they are. No byte of the file is in a reason ('Signature.readPrivateKeyFile''s parse errors
 may quote what they could not parse, so they are not passed on).
 -}
 readHostsSigningKey :: FilePath -> IO (Either Text Signature.PrivateKey)
@@ -1192,7 +1194,14 @@ readHostsSigningKey path = do
             m <- fileMode <$> getFileStatus path
             if looseMode m
                 then pure (Left (Text.pack (path <> " has mode " <> showOct (m .&. 0o777) "" <> ": group or others may read the signing key; chmod 600 it")))
-                else either (const (Left (Text.pack path <> " is not a JWK private key (salmon-fleet keygen writes one)"))) Right <$> Signature.readPrivateKeyFile path
+                else either (const (Left (Text.pack path <> " is not a JWK private key (salmon-fleet keygen writes one)"))) usable <$> Signature.readPrivateKeyFile path
+  where
+    -- an Ed25519, ECDSA (P-256, P-384, P-521) or RSA (2048 bits and up) key
+    -- signs what the host verifies; an HMAC key would sign documents no
+    -- host can verify, so it is refused here rather than at every pass
+    usable k = case Signature.signingAlgorithm k of
+        Right _ -> Right k
+        Left why -> Left (Text.pack path <> " cannot sign host documents: " <> why <> " (salmon-fleet keygen --alg ed25519|p256|p384|p521|rsa2048|rsa3072|rsa4096 writes one that can)")
 
 {- | A host document in a signed envelope ("Salmon.Actions.Follow.Signature"),
 for the peer's label ('hostDocumentLabel'): the @label@ member is inside
