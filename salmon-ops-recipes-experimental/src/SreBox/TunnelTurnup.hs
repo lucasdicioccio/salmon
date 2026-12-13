@@ -12,6 +12,7 @@ graph each directive becomes.
 > salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel run up
 > salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel run up
 > salmon-tunnel config host-push --file tunnel.json --peer nas | salmon-tunnel run up
+> salmon-tunnel config host-follow --peer nas --registry DIR --follow-key KEY.pub | salmon-tunnel run up   # on the host ("SreBox.TunnelHost")
 
 == The file
 
@@ -175,7 +176,7 @@ module SreBox.TunnelTurnup (
 ) where
 
 import Control.Exception (Exception, SomeException, bracketOnError, throwIO, try)
-import Control.Monad (filterM, forM, unless, when)
+import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, object, withObject, withText, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -215,6 +216,7 @@ import System.Posix.Types (FileMode)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, waitForProcess)
 
 import qualified Salmon.Actions.Follow as Follow
+import qualified Salmon.Actions.Follow.Registry as Registry
 import qualified Salmon.Actions.Follow.Signature as Signature
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Actions.Serve as Serve
@@ -241,6 +243,7 @@ import Salmon.Reporter (ReporterM (..), contramap, reportPrint)
 import qualified SreBox.Gcp.VmProvision as VmProvision
 import SreBox.TunnelEdge (EdgeSpec (..), Spoke (..), SpokeRoute (..))
 import qualified SreBox.TunnelEdge as Edge
+import qualified SreBox.TunnelHost as Host
 import qualified SreBox.WireGuardMesh as Mesh
 
 -------------------------------------------------------------------------------
@@ -265,6 +268,9 @@ data Seed
       SeedKitRotate FilePath Text
     | -- | @host-push --file F --peer P@: one host's spoke directive applied over ssh
       SeedHostPush FilePath Text
+    | -- | @host-follow --peer P --registry R [--follow-key K] [--follow-base N] [--state-dir D]@,
+      -- on the host: its document followed under systemd ("SreBox.TunnelHost")
+      SeedHostFollow Text Text (Maybe FilePath) (Maybe Int) (Maybe FilePath)
 
 instance ParseRecord Seed where
     parseRecord = (kits <|> turnup) <**> helper
@@ -277,7 +283,15 @@ instance ParseRecord Seed where
                 ( command "kit-issue" (info (SeedKitIssue <$> file <*> peer) (progDesc "issue a kit's key pair (if absent) and write its join.json"))
                     <> command "kit-rotate" (info (SeedKitRotate <$> file <*> peer) (progDesc "move a kit's key aside and issue a new pair"))
                     <> command "host-push" (info (SeedHostPush <$> file <*> peer) (progDesc "apply one host's spoke directive over ssh, from the edge key and kit keys the turnup kept"))
+                    <> command "host-follow" (info hostFollowSeed (progDesc "on a host: follow its spoke document under systemd (salmon-tunnel-host-PEER.service, run serve --follow); run down stops it and walks down the spoke it applied"))
                 )
+        hostFollowSeed =
+            SeedHostFollow
+                <$> strOption (long "peer" <> metavar "NAME" <> Opt.help "this host's peer name in the turnup file: its document's label")
+                <*> strOption (long "registry" <> metavar "REGISTRY" <> Opt.help "where its document is, as run serve --follow takes it (a directory: the turnup's hosts_dir, copied or mounted here)")
+                <*> Opt.optional (strOption (long "follow-key" <> metavar "PATH" <> Opt.help "the public key (JWK) its document must be signed by: hosts_signing_key's .pub"))
+                <*> Opt.optional (Opt.option Opt.auto (long "follow-base" <> metavar "SECONDS" <> Opt.help "the loop's base delay between two looks at the registry (its default: 30)"))
+                <*> Opt.optional (strOption (long "state-dir" <> metavar "PATH" <> Opt.help "where the unit's binary, cache and socket live (default /var/lib/salmon-tunnel-host/PEER)"))
 
 {- | What @run@ reads. The turnup and the kit seeds run on the control
 machine; @edge@ is what the turnup sends to the edge, and @spoke@ is what a
@@ -293,6 +307,8 @@ data Directive
     | DirSpoke Mesh.HostSpec
     | -- | one host peer (with @ssh@), reached as the turnup reaches it
       DirHostPush Tunnel Self.SelfPath Text
+    | -- | on a host: its document followed under systemd ("SreBox.TunnelHost")
+      DirHostFollow Host.HostFollow
     deriving (Eq, Show)
 
 instance ToJSON Directive where
@@ -303,6 +319,7 @@ instance ToJSON Directive where
         DirEdge s -> object ["edge" .= s]
         DirSpoke h -> object ["spoke" .= h]
         DirHostPush t self p -> object ["host_push" .= object ["tunnel" .= t, "self" .= self, "peer" .= p]]
+        DirHostFollow h -> object ["host_follow" .= h]
 
 instance FromJSON Directive where
     parseJSON = withObject "salmon-tunnel directive" $ \o ->
@@ -318,7 +335,8 @@ instance FromJSON Directive where
             [("edge", v)] -> DirEdge <$> parseJSON v
             [("spoke", v)] -> DirSpoke <$> parseJSON v
             [("host_push", v)] -> objectOf "host_push" ["tunnel", "self", "peer"] (\i -> DirHostPush <$> i .: "tunnel" <*> i .: "self" <*> i .: "peer") v
-            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push"
+            [("host_follow", v)] -> DirHostFollow <$> parseJSON v
+            _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push, host_follow"
 
 program :: Track' Directive
 program = Track $ \case
@@ -328,6 +346,7 @@ program = Track $ \case
     DirEdge s -> Edge.edgeOp reportPrint Edge.debianBinaries s
     DirSpoke h -> spokeOp h
     DirHostPush t self p -> hostPushOp self t p
+    DirHostFollow h -> Host.hostFollowOp spokeOp h
 
 {- | The @spoke@ directive's graph: the mesh host ("SreBox.WireGuardMesh"),
 with every Debian package node's @down@ a no-op ('Edge.packagesKept', as
@@ -382,6 +401,30 @@ configure = Configure $ \case
             _ -> throwIO (userError ("salmon-tunnel: no peer " <> Text.unpack p <> " in the declaration"))
         self <- Self.readSelfPath_linux
         pure (DirHostPush t self p)
+    SeedHostFollow p registry key base stateDir -> do
+        absKey <- traverse makeAbsolute key
+        absState <- traverse makeAbsolute stateDir
+        absRegistry <- case Registry.parseAddress registry of
+            Right (Registry.Directory d) -> Text.pack <$> makeAbsolute d
+            _ -> pure registry
+        let h =
+                (Host.hostFollow p absRegistry absKey)
+                    { Host.follow_base_seconds = base
+                    , Host.follow_state_dir = maybe (Host.defaultHostStateDir p) id absState
+                    }
+        case Host.hostFollowProblems h of
+            [] -> pure ()
+            ps -> throwIO (userError (Text.unpack ("salmon-tunnel: " <> Text.intercalate "; " ps)))
+        -- a key the loop cannot load would only make the unit fail at start
+        -- and a private key has no business on a host: the signing key stays on the control machine
+        forM_ absKey $ \k -> do
+            Signature.readPublicKeyFile k >>= \case
+                Left why -> throwIO (userError ("salmon-tunnel: --follow-key " <> k <> ": " <> Text.unpack why))
+                Right _ -> pure ()
+            Signature.readPrivateKeyFile k >>= \case
+                Right _ -> throwIO (userError ("salmon-tunnel: --follow-key " <> k <> " holds a private key: give its public half (the .pub beside it); the signing key stays on the control machine"))
+                Left _ -> pure ()
+        pure (DirHostFollow h)
   where
     loaded path = either (throwIO . userError . ("salmon-tunnel: " <>)) pure =<< loadTunnel path
     kitPeer t p = case [x | x <- t.tunnelPeers, x.peerName == p] of

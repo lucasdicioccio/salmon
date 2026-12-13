@@ -31,6 +31,7 @@ library
                    , SreBox.NetbirdControlPlane
                    , SreBox.TunnelEdge
                    , SreBox.TunnelTurnup
+                   , SreBox.TunnelHost
                    , Salmon.Builtin.Nodes.Acme
                    , Salmon.Builtin.Nodes.PgTurret
     build-depends:    base >=4.16.3.0
@@ -94,6 +95,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.TunnelLayer2Spec
                     , Test.TunnelHostSpokeSpec
                     , Test.TunnelSshDeliverySpec
+                    , Test.TunnelHostFollowSpec
                     , Test.KitchenSinkEdgeSpec
     -- puts salmon-tunnel on the PATH of `cabal test` (Test.TunnelLayer2Spec bind-mounts it)
     build-tool-depends: salmon-ops-recipes-experimental:salmon-tunnel
