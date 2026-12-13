@@ -559,9 +559,9 @@ restarting every kit, and a name was resolved once at start, so a restart anyway
 
 - **The turnup**: an optional `edge.endpoint_name` (a DNS name, not an address). When set,
   `kit-issue` writes `NAME:wg_port` as every kit's `endpoint`; unset, the address as before
-  (nothing renders differently). The edge directive and host spokes keep the address: kernel
-  WireGuard resolves an endpoint once, when it is set, so following a name there would need a
-  re-resolving node of its own (not built). Keeping the record pointing at the edge is the
+  (nothing renders differently). The edge directive keeps the address. Host spokes were given
+  the address too at first, kernel WireGuard resolving an endpoint once; since 7.9 they dial the
+  name and follow it with a node of their own. Keeping the record pointing at the edge is the
   operator's DNS, not salmon's.
 - **The kit**: an endpoint whose host is not an address literal is looked up again while the
   session is stale, as `wireguard-tools`' `reresolve-dns.sh` does: no handshake for 135 s (a live
@@ -591,7 +591,8 @@ run by a compose tool. What ran is in `resources/module-notes.md` ("`rs/salmon-t
 Still open from the same card: bringing `compose.yaml` up with a compose tool; IPv6
 **inside** the tunnel (the outer endpoint may now be IPv6); forwarding a tunnel port to a different
 loopback port (done since, 7.8); the salmon-binary kit (kernel WireGuard, 7.2); re-resolving the edge's name for
-host spokes (a node of its own, kernel WireGuard resolves once).
+host spokes (done since, 7.9). After 7.9, the card's part 4 still owes `compose.yaml` under a compose
+tool, IPv6 inside the tunnel and the salmon-binary kit.
 
 ### 7.8 A service on another port than the one the edge dials (feature `e97a75b0`, 2026-12-12)
 
@@ -620,6 +621,43 @@ service listens on. Now a **kit** route may say where the service really is:
 - **The kit**: listens on the tunnel port and splices to `127.0.0.1:local_port`. The local port is
   not open on the tunnel unless it is listed itself.
 - What ran is in `resources/module-notes.md` ("`rs/salmon-tunnel-kit`", "`Test.TunnelLayer2Spec`").
+
+### 7.9 A host spoke following the edge's name (feature `4bb5fc38`, 2026-12-13)
+
+7.6 left host spokes on the edge's address: kernel WireGuard looks an endpoint name up once, when
+it is set, so a host whose edge moved kept dialling the old address until its peer was set again
+by hand. Now:
+
+- **The node**: `WG.followEndpoint` (`Nodes/WireGuard.hs`), `reresolve-dns.sh`'s rule as a salmon
+  node. Its `check` reads the peer's latest handshake from `wg show IF dump`; younger than 135 s,
+  it is satisfied without asking DNS. Older (or none, or no endpoint yet), it looks the name up
+  (`getaddrinfo`, as `wg` does) and is satisfied when one answer is the address in use, so a name
+  with several addresses does not flap; otherwise it fails naming both, and `up` runs
+  `wg set IF peer KEY endpoint NAME:PORT`, which resolves the name again and roams there. The next
+  packet out (the host's keepalive) starts the handshake with the new address. A failed or empty
+  lookup is `Unknown` and keeps the address in use; `up` then throws. `down` does nothing.
+- **The mesh**: `PeerDecl.peer_follow_endpoint` (optional; absent from the JSON when unset) makes
+  every host linking to that peer follow its name: the link carries `link_follow_endpoint`
+  (written only when true) and `hostOp` adds the node after the peer, as a dependency of the host
+  node only, so a failed lookup holds no route. Refused on a peer without an endpoint or with a
+  literal one. Unset, no seed, host document or graph changes.
+- **The turnup**: with `edge.endpoint_name`, a host's document dials `NAME:wg_port` and follows it
+  (`hostSpecOf`); the host document node's notes say so. The edge directive and the edge's own
+  view do not change. **This changes the host documents of files that already set
+  `edge.endpoint_name`** (their hosts dialled the address before); no host is known to have
+  applied one, and without `endpoint_name` the documents are byte for byte as before.
+- Under `run serve` the tending loop re-runs the `check`, so a host following its document moves
+  by itself once its session is stale; under `run up` the move happens at the next pass. How
+  often the loop asks (so how often a stale host asks its resolver) is the loop's own interval;
+  there is no 30 s floor like the kit's.
+- What ran: Layer 0 (the pure decision on dump fixtures, the node's shape, the mesh's flag,
+  refusals and JSON, the turnup's document and graph) and **Layer 2**,
+  `Test.TunnelHostSpokeSpec`: the real `salmon-tunnel run up` of a real `spoke` directive in a
+  rootless podman container with kernel WireGuard, against two hand-made edges sharing one key;
+  the spoke followed the name from the first edge to the second once its session was stale, and
+  kept the first while the name still gave it. Not run: `run serve` tending it; a real DNS record
+  changing (the name was in the container's `/etc/hosts`); a real edge over a real network.
+  Details in `resources/module-notes.md` ("`WG.followEndpoint`").
 
 ## 8. Conventions, point by point
 

@@ -738,10 +738,11 @@ hostPeers t = [p | p <- t.tunnelPeers, p.peerKind == HostPeer]
 edgeEndpoint :: Tunnel -> Maybe Text
 edgeEndpoint t = (\a -> a <> ":" <> tshow t.tunnelEdge.edgeWgPort) <$> t.tunnelEdge.edgePublicAddress
 
-{- | What a kit dials, in its @join.json@: @edge.endpoint_name@ with the
-WireGuard port when it is set (the kit follows the name, spec 7.6), else
-'edgeEndpoint'. Host spokes are not given the name: kernel WireGuard looks
-an endpoint up once, when it is set.
+{- | What a spoke dials: @edge.endpoint_name@ with the WireGuard port when
+it is set, else 'edgeEndpoint'. A kit's @join.json@ carries it and the kit
+follows the name (spec 7.6); a host spoke's link to the edge carries it with
+'Mesh.peer_follow_endpoint' (see 'hostSpecOf'), since kernel WireGuard looks
+a name up only when it is set.
 -}
 kitEndpoint :: Tunnel -> Maybe Text
 kitEndpoint t = case t.tunnelEdge.edgeEndpointName of
@@ -1041,16 +1042,27 @@ keys: what its pull-mode document carries. Its link to the edge keeps alive
 every 'keepaliveOf' seconds (spec 6.1): only the host's own mesh peer
 carries it ('Mesh.peer_keepalive'), so the edge directive and the edge's view
 are the same whatever the keepalive.
+
+With @edge.endpoint_name@, the host's link to the edge dials the name
+('kitEndpoint') and follows it ('Mesh.peer_follow_endpoint': looked up again
+while the session is stale, spec 7.9). Only the host's view of the edge
+peer changes; the edge directive and the edge's own view are the same.
+Unset, the document is what it was.
 -}
 hostSpecOf :: Tunnel -> Text -> [(Text, Text)] -> Text -> Either [Text] Mesh.HostSpec
 hostSpecOf t edgeKey kitKeys p =
     either (Left . fmap Mesh.renderError) Right (Mesh.genHost seed p)
   where
     seed0 = Edge.meshSeedFor edgeKey (edgeSpecOf t kitKeys)
-    seed = seed0{Mesh.mesh_peers = [withKeepalive d | d <- seed0.mesh_peers]}
+    seed = seed0{Mesh.mesh_peers = [withFollow (withKeepalive d) | d <- seed0.mesh_peers]}
     withKeepalive d = case [x | x <- hostPeers t, x.peerName == d.peer_name] of
         (x : _) -> d{Mesh.peer_keepalive = Just (keepaliveOf t x)}
         [] -> d
+    withFollow d = case t.tunnelEdge.edgeEndpointName of
+        Just _
+            | d.peer_name == Edge.edgePeerName ->
+                d{Mesh.peer_endpoint = kitEndpoint t, Mesh.peer_follow_endpoint = Just True}
+        _ -> d
 
 {- | A peer's keepalive: its own @keepalive_seconds@, else the file's
 (default 25, which is what the mesh sets on its own; @0@ turns it off).
@@ -1115,13 +1127,20 @@ the label, where the key is, and what the host runs to verify it (paths,
 never key material).
 -}
 hostDocumentNotes :: Tunnel -> Text -> [Text]
-hostDocumentNotes t name = case t.tunnelHostsSigningKey of
-    Nothing -> ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote]
-    Just k ->
-        [ "a pull-mode document with one spoke directive, signed for label " <> name <> " with the key at " <> Text.pack k
-        , "on the host: salmon-tunnel run serve --follow REGISTRY --label " <> name <> " --follow-key " <> name <> "=" <> Text.pack k <> ".pub"
-        , keptNote
-        ]
+hostDocumentNotes t name =
+    signing
+        <> [ "the host dials the edge at " <> e <> " and looks the name up again while its session is stale"
+           | Just _ <- [t.tunnelEdge.edgeEndpointName]
+           , Just e <- [kitEndpoint t]
+           ]
+        <> [keptNote]
+  where
+    signing = case t.tunnelHostsSigningKey of
+        Nothing -> ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here"]
+        Just k ->
+            [ "a pull-mode document with one spoke directive, signed for label " <> name <> " with the key at " <> Text.pack k
+            , "on the host: salmon-tunnel run serve --follow REGISTRY --label " <> name <> " --follow-key " <> name <> "=" <> Text.pack k <> ".pub"
+            ]
 
 -- | Group or other may read or write the file.
 looseMode :: FileMode -> Bool

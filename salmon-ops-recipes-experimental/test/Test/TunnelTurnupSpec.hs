@@ -46,6 +46,7 @@ import qualified Salmon.Builtin.Nodes.Self as Self
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Reporter (silent)
 import qualified SreBox.TunnelEdge as Edge
 import SreBox.TunnelTurnup
 import qualified SreBox.WireGuardMesh as Mesh
@@ -755,16 +756,46 @@ endpointNameTests =
         let j = joinDocOf t (peerNamed "blog" t) edgeKey
         assertEqual "" "edge.tun.example.com:51820" j.join_endpoint
         assertBool "" ("\"endpoint\": \"edge.tun.example.com:51820\"," `Text.isInfixOf` renderJoin j)
-        -- the edge directive and a host's spoke keep the address
+        -- the edge directive keeps the address (a host's spoke follows the name, below)
         assertEqual "edge directive" (edgeSpecOf example [("blog", blogKey)]) (edgeSpecOf t [("blog", blogKey)])
         assertEqual "edge endpoint" (Just "203.0.113.7:51820") (edgeEndpoint t)
-        h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
-        assertEqual "host spoke" [Just "203.0.113.7:51820"] [l.link_endpoint | l <- h.host_peers]
     , testCase "the join node's notes say the endpoint is a name; unset, they are as before" $ do
         t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
         let notesOf x = (Map.elems (Dag.dagNodes (foldOp (joinFile x (peerNamed "blog" x)))) !! 0).extension.notes
         assertBool (show (notesOf t)) (any ("endpoint edge.tun.example.com:51820 (a name, looked up again by the kit)" `Text.isPrefixOf`) (notesOf t))
         assertBool (show (notesOf example)) (any ("endpoint 203.0.113.7:51820, address" `Text.isPrefixOf`) (notesOf example))
+    , testCase "set: a host spoke dials the name and follows it; the edge's own view is unchanged" $ do
+        t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
+        h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+        assertEqual "host spoke" [(Just "edge.tun.example.com:51820", True)] [(l.link_endpoint, l.link_follow_endpoint) | l <- h.host_peers]
+        h0 <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+        assertEqual "only the edge link moves" [l{Mesh.link_endpoint = Just "edge.tun.example.com:51820", Mesh.link_follow_endpoint = True} | l <- h0.host_peers] h.host_peers
+        assertEqual "the edge's view" (Edge.edgeHost (edgeSpecOf example [("blog", blogKey)])) (Edge.edgeHost (edgeSpecOf t [("blog", blogKey)]))
+        let doc = Text.decodeUtf8 (LByteString.toStrict (renderHostDocument t h))
+        assertBool (Text.unpack doc) ("\"link_follow_endpoint\":true" `Text.isInfixOf` doc)
+        assertEqual "the document's directive round-trips" (Right (DirSpoke h)) (Aeson.eitherDecode (Aeson.encode (DirSpoke h)))
+    , testCase "unset: a host spoke dials the address, follows nothing, and its document has no follow key" $ do
+        h <- either (assertFailure . show) pure (hostSpecOf example edgeKey [("blog", blogKey)] "nas")
+        assertEqual "host spoke" [(Just "203.0.113.7:51820", False)] [(l.link_endpoint, l.link_follow_endpoint) | l <- h.host_peers]
+        let doc = Text.decodeUtf8 (LByteString.toStrict (renderHostDocument example h))
+        assertBool (Text.unpack doc) (not ("follow" `Text.isInfixOf` doc))
+        let helps = [a.extension.help | a <- Map.elems (Dag.dagNodes (foldOp (Mesh.hostOp silent Edge.debianBinaries.bin_mesh h)))]
+        assertBool (show helps) (not (any ("follow " `Text.isPrefixOf`) helps))
+    , testCase "set: the spoke directive's graph has one follow node for the edge, after its peer" $ do
+        t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
+        h <- either (assertFailure . show) pure (hostSpecOf t edgeKey [("blog", blogKey)] "nas")
+        let dag = foldOp (Mesh.hostOp silent Edge.debianBinaries.bin_mesh h)
+            follows = [a | a <- Map.elems (Dag.dagNodes dag), "follow " `Text.isPrefixOf` a.extension.help]
+            peerRef = mkRef "wg-peer-value" ("wg-tun" :: Text, edgeKey)
+        case follows of
+            [a] -> do
+                assertEqual "" "follow edge.tun.example.com:51820 for a peer on wg-tun" a.extension.help
+                assertBool "after the edge's peer" (peerRef `Set.member` reachable dag a.extension.ref)
+            _ -> assertFailure (show (fmap (.extension.help) follows))
+    , testCase "the host document's notes say the host follows the name; unset, they are as before" $ do
+        t <- either assertFailure pure (withEndpointName "edge.tun.example.com")
+        assertBool (show (hostDocumentNotes t "nas")) (any ("the host dials the edge at edge.tun.example.com:51820" `Text.isPrefixOf`) (hostDocumentNotes t "nas"))
+        assertEqual "" ["a pull-mode document with one spoke directive, for salmon-tunnel run serve --follow on the host; not signed here", keptNote] (hostDocumentNotes example "nas")
     , testCase "a trailing dot and mixed case are names" $
         mapM_ (\n -> either assertFailure (assertEqual (Text.unpack n) [] . turnupProblems) (withEndpointName n)) ["edge.tun.example.com.", "Edge.Example.NET", "edge", "a-1.example"]
     , testCase "an address, an empty name and bad labels are refused" $

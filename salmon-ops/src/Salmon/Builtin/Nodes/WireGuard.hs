@@ -1,4 +1,6 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 module Salmon.Builtin.Nodes.WireGuard where
 
@@ -18,6 +20,10 @@ import qualified System.Posix.IO as Posix
 import Control.Exception (IOException, bracket, onException, throwIO, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as ByteString
+import Data.List (nub)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import qualified Network.Socket as Net
+import Text.Read (readMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
@@ -491,6 +497,7 @@ data WgCommand
     | AddPeer WgName B64PubKey (Maybe Endpoint) AllowedIps (Maybe KeepaliveSeconds)
     | RemovePeer WgName B64PubKey
     | ShowDump WgName
+    | SetEndpoint WgName B64PubKey Endpoint
     deriving (Show)
 
 wgcommand :: Command "wg" WgCommand
@@ -530,6 +537,8 @@ wgcommand = Command $ \cmd -> case cmd of
         proc "wg" ["set", Text.unpack name, "peer", Text.unpack b64pk, "remove"]
     (ShowDump name) ->
         proc "wg" ["show", Text.unpack name, "dump"]
+    (SetEndpoint name b64pk ep) ->
+        proc "wg" ["set", Text.unpack name, "peer", Text.unpack b64pk, "endpoint", Text.unpack ep]
 
 -------------------------------------------------------------------------------
 
@@ -673,3 +682,225 @@ pruneCheck (PruneRefused why) = Failure why
 pruneCheck (PruneRemove []) = Success
 pruneCheck (PruneRemove ks) =
     Failure (Text.pack (show (length ks)) <> " undeclared peer(s): " <> Text.intercalate ", " ks)
+
+-------------------------------------------------------------------------------
+
+{- | How 'followEndpointWith' decides and looks up: the age past which a
+session is stale, the resolver, and the clock. 'defaultFollowOptions' is
+@wireguard-tools@' @reresolve-dns.sh@ rule (135 s) with the system resolver
+and the wall clock; tests swap them.
+-}
+data FollowOptions = FollowOptions
+    { followStaleAfter :: Int
+    -- ^ seconds since the peer's latest handshake (a live session rekeys
+    -- about every 120 s), past which its name is looked up again
+    , followResolve :: Text -> Int -> IO (Either Text [Endpoint])
+    -- ^ host name and port to endpoints, rendered as @wg show ... dump@
+    -- prints them (@A.B.C.D:P@, @[V6]:P@), or why the lookup failed
+    , followClock :: IO Int
+    -- ^ now, in seconds since the epoch (the dump's handshake unit)
+    }
+
+defaultFollowOptions :: FollowOptions
+defaultFollowOptions = FollowOptions 135 resolveEndpoint (floor <$> getPOSIXTime)
+
+{- | The system resolver (@getaddrinfo@, so @\/etc\/hosts@ and the resolver
+@wg@ itself uses), for UDP, each answer rendered numerically. A failure is
+reported by the name alone.
+-}
+resolveEndpoint :: Text -> Int -> IO (Either Text [Endpoint])
+resolveEndpoint host port = do
+    answers <- try (Net.getAddrInfo (Just Net.defaultHints{Net.addrSocketType = Net.Datagram}) (Just (Text.unpack host)) (Just (show port)))
+    case answers of
+        Left (_ :: IOException) -> pure (Left ("cannot look up " <> host))
+        Right (ais :: [Net.AddrInfo]) -> Right . nub . concat <$> mapM (render . Net.addrAddress) ais
+  where
+    render addr = do
+        named <- try (Net.getNameInfo [Net.NI_NUMERICHOST, Net.NI_NUMERICSERV] True False addr)
+        pure $ case (named, addr) of
+            (Right (Just h, _), Net.SockAddrInet6{}) -> ["[" <> Text.pack h <> "]:" <> Text.pack (show port)]
+            (Right (Just h, _), _) -> [Text.pack h <> ":" <> Text.pack (show port)]
+            (Left (_ :: IOException), _) -> []
+            _ -> []
+
+{- | Re-resolves a peer's endpoint __name__ while its session is stale, the
+rule of @wireguard-tools@' @reresolve-dns.sh@: kernel WireGuard looks an
+endpoint name up once, when it is set, so a peer that moved to another
+address is never followed by the interface alone.
+
+* 'check': the peer's latest handshake (from @wg show IF dump@) younger
+  than 135 s is 'Success' without asking DNS. Older (or none, or no endpoint
+  yet), the name is looked up: 'Success' when an answer is the address in
+  use (a name with several addresses does not flap), 'Failure' naming both
+  when none is. A failed or empty lookup, an unreadable dump, a key file not
+  there yet or the peer not on the interface are 'Unknown' (the peer node
+  puts the peer there; this node only moves its endpoint).
+* 'up' decides again from a fresh read and, only when the name now gives
+  another address, runs @wg set IF peer KEY endpoint NAME:PORT@ (WireGuard
+  resolves it, takes the first answer, and roams there; the next packet
+  out, e.g. the keepalive, starts a handshake). Fresh or holding, it does
+  nothing. It throws when the dump cannot be read, the peer is not there or
+  the name cannot be looked up while the session is stale (the address in
+  use is kept).
+* 'down' does nothing: the endpoint goes with the peer (its node's @down@).
+
+Nothing secret is read: the dump's first line (the interface's private
+key) is never kept in a reason, which names the endpoint, the address in
+use, the name's answers and the handshake's age only.
+
+Add it after the peer node it follows (the caller injects the edge). Only
+a host-name endpoint is followed; for a literal, 'check' is 'Success' and
+'up' does nothing.
+-}
+followEndpoint ::
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    WgName ->
+    PeerKey ->
+    Endpoint ->
+    Op
+followEndpoint = followEndpointWith defaultFollowOptions
+
+followEndpointWith ::
+    FollowOptions ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    WgName ->
+    PeerKey ->
+    Endpoint ->
+    Op
+followEndpointWith opts r wg wgname pkey ep =
+    op "wireguard-peer-endpoint-follow" (deps [justInstall wg, keydep]) $ \actions ->
+        actions
+            { help = "follow " <> ep <> " for a peer on " <> wgname
+            , notes =
+                [ "looked up again when the peer's latest handshake is older than "
+                    <> Text.pack (show opts.followStaleAfter)
+                    <> " s; the endpoint is set again when the name no longer gives the address in use"
+                , case pkey of
+                    PeerKeyFile _ path -> "peer key file " <> Text.pack path
+                    PeerKeyValue v -> "peer " <> Text.strip v
+                ]
+            , ref = case pkey of
+                PeerKeyFile _ path -> mkRef "wg-peer-endpoint-follow" (wgname, path)
+                PeerKeyValue v -> mkRef "wg-peer-endpoint-follow-value" (wgname, Text.strip v)
+            , check = followCheck <$> observe
+            , up =
+                observe >>= \case
+                    FollowMove _ _ -> do
+                        k <- resolveKey
+                        let cmd = SetEndpoint wgname k ep
+                        untrackedExec wgcommand cmd "" (r' cmd)
+                    FollowLookupFailed why -> throwIO (userError (Text.unpack (why <> "; the endpoint in use on " <> wgname <> " is kept")))
+                    FollowNoPeer -> throwIO (userError ("the peer followed at " <> Text.unpack ep <> " is not on " <> Text.unpack wgname))
+                    FollowUnreadable -> throwIO (userError ("cannot read the peers of " <> Text.unpack wgname <> ", or the peer's key file"))
+                    _ -> pure ()
+            }
+  where
+    r' cmd = contramap (RunWg cmd) r
+    keydep = case pkey of
+        PeerKeyFile key path -> run key path
+        PeerKeyValue _ -> realNoop
+    resolveKey = case pkey of
+        PeerKeyFile _ path -> Text.strip <$> Text.readFile path
+        PeerKeyValue v -> pure (Text.strip v)
+    observe :: IO FollowPlan
+    observe = case splitEndpoint ep of
+        Nothing -> pure FollowLiteral
+        Just _ | isIpLiteralEndpoint ep -> pure FollowLiteral
+        Just (host, port) -> do
+            key <- try resolveKey
+            case key of
+                Left (_ :: IOException) -> pure FollowUnreadable
+                Right k -> do
+                    (code, out, _) <- readCreateProcessWithExitCode (prepare wgcommand (ShowDump wgname)) ""
+                    case code of
+                        ExitFailure _ -> pure FollowUnreadable
+                        ExitSuccess -> do
+                            now <- opts.followClock
+                            case peerSession k (Text.decodeUtf8 out) of
+                                Nothing -> pure FollowNoPeer
+                                Just s
+                                    | not (sessionStale opts.followStaleAfter now s) -> pure (FollowFresh (now - s.sessionHandshake))
+                                    | otherwise -> followVerdict ep s <$> opts.followResolve host port
+
+-- | A peer's endpoint in use (@Nothing@ for the dump's @(none)@) and its latest handshake (@0@: never).
+data Session = Session
+    { sessionEndpoint :: Maybe Endpoint
+    , sessionHandshake :: Int
+    }
+    deriving (Eq, Show)
+
+-- | What 'followEndpoint' read and decided.
+data FollowPlan
+    = -- | The endpoint is an address: nothing to follow.
+      FollowLiteral
+    | -- | The dump or the key file could not be read.
+      FollowUnreadable
+    | -- | The peer is not on the interface.
+      FollowNoPeer
+    | -- | The latest handshake is this many seconds old: not stale, DNS not asked.
+      FollowFresh Int
+    | -- | Stale, and the name still gives the address in use.
+      FollowHolds Endpoint
+    | -- | Stale, and the name gives other addresses than the one in use.
+      FollowMove (Maybe Endpoint) [Endpoint]
+    | -- | Stale, and the lookup failed or gave nothing.
+      FollowLookupFailed Text
+    deriving (Eq, Show)
+
+-- | The 'check' verdict for a 'FollowPlan'.
+followCheck :: FollowPlan -> CheckResult
+followCheck p = case p of
+    FollowLiteral -> Success
+    FollowFresh _ -> Success
+    FollowHolds _ -> Success
+    FollowMove inUse answers ->
+        Failure
+            ( "the name now gives "
+                <> Text.intercalate ", " answers
+                <> ", not the address in use ("
+                <> maybe "none" id inUse
+                <> ")"
+            )
+    FollowLookupFailed _ -> Unknown
+    FollowNoPeer -> Unknown
+    FollowUnreadable -> Unknown
+
+-- | The session of the peer with this public key, from @wg show IF dump@ (peer lines only).
+peerSession :: B64PubKey -> Text -> Maybe Session
+peerSession k dump =
+    case [(endpoint, hs) | [pk, _, endpoint, _, hs, _, _, _] <- Text.splitOn "\t" <$> Text.lines dump, pk == k] of
+        (endpoint, hs) : _ ->
+            Just
+                Session
+                    { sessionEndpoint = if endpoint == "(none)" then Nothing else Just endpoint
+                    , sessionHandshake = maybe 0 id (readMaybe (Text.unpack hs))
+                    }
+        [] -> Nothing
+
+-- | No handshake yet, no endpoint yet, or the latest one at least @after@ seconds old.
+sessionStale :: Int -> Int -> Session -> Bool
+sessionStale after now s =
+    s.sessionHandshake == 0 || s.sessionEndpoint == Nothing || now - s.sessionHandshake >= after
+
+{- | A stale session's verdict from the name's answers: holds when one of
+them is the address in use, moves otherwise; a failed or empty lookup keeps
+the address in use.
+-}
+followVerdict :: Endpoint -> Session -> Either Text [Endpoint] -> FollowPlan
+followVerdict ep s answers = case answers of
+    Left why -> FollowLookupFailed why
+    Right [] -> FollowLookupFailed ("no address for " <> ep)
+    Right as
+        | maybe False (`elem` as) s.sessionEndpoint -> FollowHolds (maybe "" id s.sessionEndpoint)
+        | otherwise -> FollowMove s.sessionEndpoint as
+
+-- | @host:port@ split at the last colon, the port in range; a bracketed IPv6 literal keeps its brackets.
+splitEndpoint :: Endpoint -> Maybe (Text, Int)
+splitEndpoint e =
+    let (h, port) = Text.breakOnEnd ":" e
+        host = Text.dropEnd 1 h
+     in case readMaybe (Text.unpack port) of
+            Just p | not (Text.null host), Text.all (`elem` ("0123456789" :: String)) port, p >= 1, p <= 65535 -> Just (host, p)
+            _ -> Nothing

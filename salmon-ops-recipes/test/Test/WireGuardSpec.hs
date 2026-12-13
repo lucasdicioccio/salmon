@@ -196,6 +196,78 @@ tests =
                     (cmdspec (prepare ipcommand (SetWgAddr "wg0" net)))
             ]
         , testGroup
+            "followEndpoint"
+            [ testCase "a peer's session from the dump: its endpoint and latest handshake; (none) and 0 read as none" $ do
+                assertEqual "" (Just (Session (Just "1.2.3.4:51820") 1700000000)) (peerSession "peer1=" dump)
+                assertEqual "" (Just (Session Nothing 0)) (peerSession "peer2=" dump)
+                assertEqual "an unknown key" Nothing (peerSession "zzz=" dump)
+                assertEqual "the interface line is no peer" Nothing (peerSession "pubself=" dump)
+            , testCase "stale: at 135 s, never handshaken, or no endpoint yet; fresh below" $ do
+                let s = Session (Just "1.2.3.4:51820") 1000
+                assertBool "134 s" (not (sessionStale 135 1134 s))
+                assertBool "135 s" (sessionStale 135 1135 s)
+                assertBool "never" (sessionStale 135 1001 s{sessionHandshake = 0})
+                assertBool "no endpoint" (sessionStale 135 1001 s{sessionEndpoint = Nothing})
+            , testCase "the name still giving the address in use holds, among several answers too" $ do
+                let s = Session (Just "1.2.3.4:51820") 1000
+                assertEqual "" (FollowHolds "1.2.3.4:51820") (followVerdict ep s (Right ["1.2.3.4:51820"]))
+                assertEqual "" (FollowHolds "1.2.3.4:51820") (followVerdict ep s (Right ["5.6.7.8:51820", "1.2.3.4:51820"]))
+            , testCase "the name giving other addresses moves; no endpoint yet moves too" $ do
+                let s = Session (Just "1.2.3.4:51820") 1000
+                assertEqual "" (FollowMove (Just "1.2.3.4:51820") ["5.6.7.8:51820"]) (followVerdict ep s (Right ["5.6.7.8:51820"]))
+                assertEqual "" (FollowMove Nothing ["[2001:db8::7]:51820"]) (followVerdict ep s{sessionEndpoint = Nothing} (Right ["[2001:db8::7]:51820"]))
+            , testCase "a failed or empty lookup keeps the address in use (Unknown)" $ do
+                let s = Session (Just "1.2.3.4:51820") 1000
+                assertEqual "" (FollowLookupFailed "cannot look up vpn.example") (followVerdict ep s (Left "cannot look up vpn.example"))
+                assertEqual "" (FollowLookupFailed "no address for vpn.example:51820") (followVerdict ep s (Right []))
+                assertEqual "" Unknown (followCheck (followVerdict ep s (Right [])))
+            , testCase "check verdicts: fresh, holding and literal are satisfied; a move fails naming both; the rest is Unknown" $ do
+                assertEqual "" Success (followCheck (FollowFresh 10))
+                assertEqual "" Success (followCheck (FollowHolds "1.2.3.4:51820"))
+                assertEqual "" Success (followCheck FollowLiteral)
+                assertEqual "" (Failure "the name now gives 5.6.7.8:51820, not the address in use (1.2.3.4:51820)") (followCheck (FollowMove (Just "1.2.3.4:51820") ["5.6.7.8:51820"]))
+                assertEqual "" (Failure "the name now gives 5.6.7.8:51820, not the address in use (none)") (followCheck (FollowMove Nothing ["5.6.7.8:51820"]))
+                assertEqual "" [Unknown, Unknown] (followCheck <$> [FollowNoPeer, FollowUnreadable])
+            , testCase "set endpoint argv: wg set IF peer KEY endpoint NAME:PORT (wg resolves it)" $
+                assertEqual
+                    ""
+                    (RawCommand "wg" ["set", "wg0", "peer", "peer1=", "endpoint", "vpn.example:51820"])
+                    (cmdspec (prepare wgcommand (SetEndpoint "wg0" "peer1=" "vpn.example:51820")))
+            , testCase "the node: help names the endpoint, notes the rule and the key, ref by interface and key" $ do
+                let [e] = followNodes (followEndpoint silent noBin "wg0" (PeerKeyValue "peer1=") ep)
+                assertEqual "" "follow vpn.example:51820 for a peer on wg0" e.help
+                assertEqual
+                    ""
+                    [ "looked up again when the peer's latest handshake is older than 135 s; the endpoint is set again when the name no longer gives the address in use"
+                    , "peer peer1="
+                    ]
+                    e.notes
+                assertEqual "" (mkRef "wg-peer-endpoint-follow-value" ("wg0" :: Text, "peer1=" :: Text)) e.ref
+                let [f] = followNodes (followEndpoint silent noBin "wg0" (PeerKeyFile noFile "/keys/p.pub") ep)
+                assertEqual "" (mkRef "wg-peer-endpoint-follow" ("wg0" :: Text, "/keys/p.pub" :: FilePath)) f.ref
+            , testCase "a literal endpoint is never followed: check Success, up does nothing (no wg run)" $ do
+                let [e] = followNodes (followEndpoint silent noBin "wg0" (PeerKeyValue "peer1=") "1.2.3.4:51820")
+                c <- e.check
+                assertEqual "" Success c
+                e.up
+            , testCase "a key file not there yet: check Unknown, up throws, before any wg runs" $
+                withTempDir $ \dir -> do
+                    let [e] = followNodes (followEndpoint silent noBin "wg0" (PeerKeyFile noFile (dir </> "absent.pub")) ep)
+                    c <- e.check
+                    assertEqual "" Unknown c
+                    r <- try e.up
+                    case r of
+                        Left (_ :: SomeException) -> pure ()
+                        Right () -> assertFailure "expected up to throw"
+            , testCase "the system resolver renders answers as wg prints them; a name that cannot exist fails by name" $ do
+                answers <- resolveEndpoint "localhost" 51820
+                case answers of
+                    Right as -> assertBool (show as) ("127.0.0.1:51820" `elem` as && all (\a -> a `elem` ["127.0.0.1:51820", "[::1]:51820"]) as)
+                    Left why -> assertFailure (Text.unpack why)
+                failed <- resolveEndpoint "salmon-follow-test.invalid" 51820
+                assertEqual "" (Left "cannot look up salmon-follow-test.invalid") failed
+            ]
+        , testGroup
             "privateKey"
             [ testCase "a new key file is created 0600 under umask 022, and holds what the writer printed" $
                 withTempDir $ \dir -> do
@@ -254,6 +326,9 @@ tests =
     noFile = Track (const realNoop)
     noIface = Track (const realNoop)
     noEndpoint = Track (const realNoop)
+    ep = "vpn.example:51820"
+    followNodes :: Op -> [Extension]
+    followNodes o = [act.extension | n <- toList (runIdentity (expand o)), Just act <- [opAct n], "follow " `Text.isPrefixOf` act.extension.help]
     valuePeer = peerWith silent noBin noIface noEndpoint "wg0" (PeerKeyValue "peer1=") Nothing "10.0.0.2/32"
     peerNodes :: Op -> [(Text, [Text])]
     peerNodes o =

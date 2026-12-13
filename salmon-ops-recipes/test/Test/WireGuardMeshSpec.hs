@@ -7,6 +7,9 @@ the refusals. No Op, no IO.
 module Test.WireGuardMeshSpec (tests) where
 
 import Data.Aeson (decode, encode, toJSON)
+import qualified Data.ByteString.Lazy as LBS
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
 import Data.Either (isLeft)
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
@@ -15,7 +18,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import SreBox.WireGuardMesh
 
 peerD :: Text -> Text -> Maybe Text -> [Text] -> PeerDecl
-peerD n a ep gs = PeerDecl n a (n <> "-key=") ep gs Nothing
+peerD n a ep gs = PeerDecl n a (n <> "-key=") ep gs Nothing Nothing
 
 seed :: MeshSeed
 seed =
@@ -185,6 +188,32 @@ tests =
                     Right _ -> assertFailure "accepted"
             ]
         , testGroup
+            "follow endpoint"
+            [ testCase "unset: no link follows, and neither a seed nor a host spec mentions it in JSON" $ do
+                assertBool "" (not (any link_follow_endpoint (concatMap host_peers [host seed n | n <- ["a", "b", "c"]])))
+                assertBool "seed" (not ("follow" `isInfixOfBytes` encode seed))
+                assertBool "host" (not ("follow" `isInfixOfBytes` encode (host seed "c")))
+            , testCase "a host spec's JSON keeps the generic keys and order (the document before the field)" $
+                assertEqual
+                    ""
+                    "{\"link_name\":\"a\",\"link_pubkey\":\"a-key=\",\"link_endpoint\":\"a.example:51820\",\"link_allowed_ips\":[\"10.66.0.1/32\"],\"link_keepalive\":25}"
+                    (encode (link (host seed "c") "a"))
+            , testCase "set on a peer: every host linking to it follows it, and only it" $ do
+                let s = withFollow "a" seed
+                assertEqual "" [("a", True), ("b", False)] [(link_name l, link_follow_endpoint l) | l <- host_peers (host s "c")]
+                assertEqual "" [("a", True), ("c", False)] [(link_name l, link_follow_endpoint l) | l <- host_peers (host s "b")]
+                assertEqual "the rest of the link is unchanged" ((link (host seed "c") "a"){link_follow_endpoint = True}) (link (host s "c") "a")
+            , testCase "set: the seed and the host spec survive JSON, the flag written" $ do
+                let s = withFollow "a" seed
+                assertEqual "" (Just s) (decode (encode s))
+                assertEqual "" (Just (host s "c")) (decode (encode (host s "c")))
+                assertBool "" ("\"link_follow_endpoint\":true" `isInfixOfBytes` encode (host s "c"))
+            , refused "following a peer without an endpoint" (withFollow "c" seed) (FollowNeedsName "c" `elem`)
+            , refused "following a literal endpoint" (withFollow "a" seed{mesh_peers = [if peer_name p == "a" then p{peer_endpoint = Just "203.0.113.7:51820"} else p | p <- mesh_peers seed]}) (FollowNeedsName "a" `elem`)
+            , testCase "Just False is the same as unset" $
+                assertEqual "" (host seed "c") (host seed{mesh_peers = [p{peer_follow_endpoint = Just False} | p <- mesh_peers seed]} "c")
+            ]
+        , testGroup
             "pure ipv4"
             [ testCase "parse" $ do
                 assertEqual "" (Just 0x0A420001) (parseIpv4 "10.66.0.1")
@@ -211,6 +240,8 @@ tests =
     isBadPorts e = case e of BadPorts _ _ -> True; _ -> False
     isSeveralExit e = case e of SeveralExitRouters _ -> True; _ -> False
     isDupKey e = case e of DuplicatePubkey _ -> True; _ -> False
+    withFollow n s = s{mesh_peers = [if peer_name p == n then p{peer_follow_endpoint = Just True} else p | p <- mesh_peers s]}
+    isInfixOfBytes needle hay = BS8.pack needle `BS.isInfixOf` LBS.toStrict hay
     withKeepalive n k s = s{mesh_peers = [if peer_name p == n then p{peer_keepalive = k} else p | p <- mesh_peers s]}
     lookupKeepalives s n = [(link_name l, link_keepalive l) | l <- host_peers (host s n)]
     keepalives s = [(peer_name p, lookupKeepalives s (peer_name p)) | p <- mesh_peers s]
