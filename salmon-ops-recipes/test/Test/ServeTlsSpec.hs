@@ -68,7 +68,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (contramap, silent)
 import qualified Salmon.Reporter.Tagged as Tagged
 
-import Test.Harness (capture, privatePipe, requireExecutable, runUp, withTempDir)
+import Test.Harness (capture, privatePipe, requireExecutable, runUp, withSocketDir, withTempDir)
 
 tests :: TestTree
 tests =
@@ -243,7 +243,7 @@ withRunning = withRunningWith Http.defaultSessionPolicy
 
 withRunningWith :: Http.SessionPolicy -> (Running -> IO a) -> IO a
 withRunningWith policy act =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         material <- mintMaterial (dir </> "tls")
         let unixPath = dir </> "serve.http"
         (stdinR, stdinW) <- privatePipe

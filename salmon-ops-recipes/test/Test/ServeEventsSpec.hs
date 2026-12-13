@@ -78,7 +78,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (contramap, runReporter)
 import qualified Salmon.Reporter.Tagged as Tagged
 
-import Test.Harness (capture, withTempDir)
+import Test.Harness (capture, withSocketDir)
 
 tests :: TestTree
 tests =
@@ -323,7 +323,7 @@ to happen. @network@'s 'Socket.socket' sets @SOCK_NONBLOCK@ but not
 -}
 withRunningWith :: Events.Config -> (Running -> IO a) -> IO a
 withRunningWith cfg act =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "events.http"
         (stdinR, stdinW) <- privatePipe
         worldVar <- newEmptyMVar

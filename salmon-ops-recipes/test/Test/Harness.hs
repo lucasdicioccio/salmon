@@ -25,6 +25,7 @@ module Test.Harness (
 
     -- * scratch filesystem
     withTempDir,
+    withSocketDir,
     withUmask,
     replaceFile,
     writeExecutable,
@@ -91,13 +92,13 @@ import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Reporter (Reporter, ReporterM (..))
 import System.CPUTime (getCPUTime)
-import System.Directory (XdgDirectory (XdgConfig), canonicalizePath, createDirectoryIfMissing, findExecutable, getXdgDirectory, renameFile)
+import System.Directory (XdgDirectory (XdgConfig), canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, findExecutable, getTemporaryDirectory, getXdgDirectory, renameFile)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (Handle, hPutStrLn, stderr)
 import System.Posix.IO (FdOption (CloseOnExec), createPipe, fdToHandle, setFdOption)
-import System.IO.Temp (withSystemTempDirectory)
+import System.IO.Temp (withSystemTempDirectory, withTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (setFileCreationMask)
 import System.Posix.Types (FileMode)
@@ -170,6 +171,39 @@ privatePipe = do
 -- | A fresh, auto-cleaned-up temp directory for filesystem-touching nodes.
 withTempDir :: (FilePath -> IO a) -> IO a
 withTempDir = withSystemTempDirectory "salmon-ops-recipes-test"
+
+{- | A fresh, auto-cleaned-up temp directory for a test that binds a unix
+socket under it (a serve loop's @--listen@/@--http@, a qemu monitor).
+
+A unix socket's path is limited to about 100 bytes (@sun_path@), and
+'withTempDir' lives under @$TMPDIR@, which can be a long path (a directory
+deep in a worktree, set to spare a small @/tmp@): the socket's bind then fails
+with @PathTooLong@ and the test fails for a reason that is not its own. This
+one uses 'shortTempBase' instead. Keep large files out of it: when @$TMPDIR@
+is long, it is on @/tmp@.
+-}
+withSocketDir :: (FilePath -> IO a) -> IO a
+withSocketDir act = do
+    base <- shortTempBase
+    withTempDirectory base "salmon-sock" act
+
+{- | @$TMPDIR@ (as 'getTemporaryDirectory' reads it) when it is at most 32
+bytes, which leaves a socket under a fresh directory in it well inside the
+limit; @/tmp@ otherwise. With neither, the test fails here, saying why.
+-}
+shortTempBase :: IO FilePath
+shortTempBase = do
+    tmp <- getTemporaryDirectory
+    if length tmp <= shortTempBaseMax
+        then pure tmp
+        else do
+            hasTmp <- doesDirectoryExist "/tmp"
+            if hasTmp
+                then pure "/tmp"
+                else ioError (userError ("the temporary directory " <> show tmp <> " is longer than " <> show shortTempBaseMax <> " bytes, too long for a unix socket under it, and there is no /tmp: set TMPDIR to a shorter path"))
+
+shortTempBaseMax :: Int
+shortTempBaseMax = 32
 
 {- | Run with the process umask set to this value, restored afterwards.
 The umask is process-wide and the suite runs groups in parallel, so files

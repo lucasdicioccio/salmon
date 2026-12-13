@@ -63,7 +63,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (contramap)
 import qualified Salmon.Reporter.Tagged as Tagged
 
-import Test.Harness (capture, withTempDir)
+import Test.Harness (capture, withSocketDir)
 
 tests :: TestTree
 tests =
@@ -462,7 +462,7 @@ data Running = Running
 -- starts it (close-on-exec on every descriptor, for the reason given there).
 withRunning :: (Running -> IO a) -> IO a
 withRunning act =
-    withTempDir $ \dir -> do
+    withSocketDir $ \dir -> do
         let path = dir </> "client.http"
         (stdinR, stdinW) <- privatePipe
         worldVar <- newEmptyMVar
