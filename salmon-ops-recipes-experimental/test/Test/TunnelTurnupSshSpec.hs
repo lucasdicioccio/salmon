@@ -5,7 +5,9 @@
 (part 6 of the turnup follow-ups, feature 2b268f83; a kit peer, signed host
 documents, a refused edge host key and a @run up@ after the @run down@ since
 part 7, feature c6d2b8b8; an ECDSA then an RSA signing key and an idle
-kit's recovery after the edge's re-up since part 9, feature 2b8c7dfa),
+kit's recovery after the edge's re-up since part 9, feature 2b8c7dfa; a
+second kit with @keepalive_seconds: 0@ and a re-up when the idle kit's
+session is already older than 120 s since part 10, feature 6a8949e6),
 every machine a
 rootless podman container on a network of the test's own. Nothing binds a
 host port, nothing touches the host's WireGuard, nginx, routes or nftables
@@ -31,6 +33,9 @@ Containers of the ssh image ('sshImage', @test\/tunnel-l2\/Containerfile.ssh@),
   @salmon-tunnel@ bound read-only. Its key and @join.json@ are the ones the
   turnup issued on the control machine (copied in, the key under
   @\/etc\/wireguard\/@ for the host's AppArmor @wg@ profile).
+* __the quiet kit__ @quiet@: the same kit in a container of its own (no
+  service behind it), from a peer with @keepalive_seconds: 0@, so nothing
+  leaves it unless the test sends it (one TCP attempt into the tunnel).
 * __the control machine__: the real @salmon-tunnel@ and microdns
   bind-mounted, the test's directory at @\/work@ (the turnup file, the
   client key, the known-hosts files, the hosts' signing keys, which the test
@@ -58,7 +63,8 @@ from step 3 on, a rotation):
    another label.
    The kit's @run up@ with what the turnup issued: a handshake with the edge,
    and the edge's nginx serves @https:\/\/blog.DOMAIN\/@ from the service
-   behind the kit.
+   behind the kit. The quiet kit's @join.json@ says 0, the kit sets no
+   keepalive, and it handshakes once a TCP attempt is sent from it.
 2. __again__: succeeds; microdns is not restarted; the document's bytes,
    inode and mtime are unchanged although a fresh ECDSA signature differs.
 3. __a new microdns upload__ (the same binary with one byte appended, from
@@ -77,8 +83,17 @@ from step 3 on, a rotation):
    peer) and the kit does too, untouched and __idle__: nothing is sent from
    it but its own keepalive (@join.json@'s 25 s), and the time it takes is
    measured and printed, with the kit's session age at the re-up; microdns
-   answers, a wildcard is held, @blog@ is served again.
+   answers, a wildcard is held, @blog@ is served again. The quiet kit has
+   not come back by then (nothing is sent from it); one TCP attempt from it,
+   on a session older than 120 s, and it handshakes (the time printed).
 6. __down again__: the edge's interface and table go once more.
+7. __up with an old session__: the test waits until the idle kit's session
+   is 125 s old (the edge still down: its first keepalive past 120 s starts
+   a handshake, retried every 5 s), then @run up@; the time until the kit
+   handshakes is measured and printed (bounded by 90 s; expected within one
+   keepalive interval),
+   @blog@ is served; the quiet kit has still not come back.
+8. __down__ a last time.
 
 No output holds the edge's, the host's, the kit's or the client's private
 key, or the signing key's private half.
@@ -163,6 +178,7 @@ data Env = Env
     , envCtl :: String
     , envApp :: String
     , envKit :: String
+    , envQuiet :: String
     , envEdgeIp :: String
     , envHostPub :: String
     }
@@ -172,7 +188,7 @@ tests =
     withResource acquire release $ \getEnv ->
         testGroup
             "TunnelTurnupSshSpec: the turnup's run up and run down, the edge and a host over ssh (Layer 2)"
-            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kit back), down" $ do
+            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kit back; a keepalive-0 kit back only when it sends), down, up with the kit's session older than 120 s, down" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
@@ -206,12 +222,12 @@ acquire = do
             tmp <- getTemporaryDirectory
             dir <- createTempDirectory tmp "salmon-tunnel-turnup-ssh"
             let name what = "salmon-ts-" <> what <> "-" <> suffix
-                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") "" ""
+                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") (name "quiet") "" ""
                 pebbleC = name "pebble"
                 shimC = name "shim"
                 stop = do
                     -- the kit before its service: podman refuses to remove a container another one's network depends on
-                    forM_ [env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
+                    forM_ [env0.envQuiet, env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", env0.envNet] "")
@@ -299,6 +315,13 @@ setUp env0 pebbleImg pebbleC shimC = do
         , "-v", env0.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
         , "--entrypoint", "sleep", env0.envImage, "infinity"
         ]
+    -- the quiet kit (keepalive 0): no service behind it, its own network namespace; route_localnet set
+    -- at creation as for the blog kit's service (the kit's sysctl node cannot write it in a container)
+    podman
+        [ "run", "-d", "--name", env0.envQuiet, "--network", env0.envNet, "--sysctl", "net.ipv4.conf.all.route_localnet=1", "--cap-add", "NET_ADMIN"
+        , "-v", env0.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+        , "--entrypoint", "sleep", env0.envImage, "infinity"
+        ]
     let env = env0{envEdgeIp = edgeIp, envHostPub = hostPub}
     writeFile (env.envDir </> "tunnel.json") (tunnelFile env "/opt/microdns" "known_hosts" "signing.jwk")
     writeFile (env.envDir </> "tunnel-2.json") (tunnelFile env "/root/microdns-2" "known_hosts" "signing-rsa.jwk")
@@ -339,7 +362,9 @@ tunnelFile env microdns known signing =
         , "     \"routes\": [{\"name\": \"nas\", \"port\": 2342}],"
         , "     \"ssh\": {\"host\": \"nas\", \"port\": " <> show hostSshPort <> ", \"user\": \"salmon\", \"identity\": \"id\", \"known_hosts\": \"known_hosts\"}},"
         , "    {\"name\": \"blog\", \"kind\": \"kit\", \"address\": \"" <> kitAddress <> "\","
-        , "     \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"local_port\": 80}]}"
+        , "     \"routes\": [{\"name\": \"blog\", \"port\": 8080, \"local_port\": 80}]},"
+        , "    {\"name\": \"quiet\", \"kind\": \"kit\", \"address\": \"" <> quietAddress <> "\", \"keepalive_seconds\": 0,"
+        , "     \"routes\": [{\"name\": \"quiet\", \"port\": 8081, \"local_port\": 80}]}"
         , "  ]"
         , "}"
         ]
@@ -350,6 +375,10 @@ blogPage = "salmon-tunnel-turnup-ssh-blog"
 
 kitAddress :: String
 kitAddress = "10.77.0.20"
+
+-- | The second kit, @quiet@: @keepalive_seconds: 0@, nothing sent from it unless the test sends it.
+quietAddress :: String
+quietAddress = "10.77.0.21"
 
 -- | Under @\/etc\/wireguard@ for the host's AppArmor @wg@ profile (see "SreBox.TunnelKitJoin").
 kitKeyPath :: String
@@ -388,19 +417,30 @@ turnup env = do
             (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "wg", "show", iface, "latest-handshakes"] ""
             pure (or [ts /= "0" | [k, ts] <- map words (lines out), k == pub])
         kitPaths = env.envDir </> "kits" </> "blog"
+        quietPaths = env.envDir </> "kits" </> "quiet"
         hostDoc = env.envDir </> "hosts" </> "nas.json"
-        runKit base = do
+        runKitIn container kitName base = do
             (code, out, err) <-
                 readProcessWithExitCode
                     "podman"
-                    ["exec", "-w", "/root", env.envKit, "sh", "-c", "set -e; salmon-tunnel config kit-join --join /root/join.json --key-file " <> kitKeyPath <> " --name blog > d.json; salmon-tunnel run " <> base <> " < d.json"]
+                    ["exec", "-w", "/root", container, "sh", "-c", "set -e; salmon-tunnel config kit-join --join /root/join.json --key-file " <> kitKeyPath <> " --name " <> kitName <> " > d.json; salmon-tunnel run " <> base <> " < d.json"]
                     ""
-            hPutStrLn stderr ("TURNUP OVER SSH the kit's run " <> base <> ": " <> show code)
+            hPutStrLn stderr ("TURNUP OVER SSH the kit " <> kitName <> "'s run " <> base <> ": " <> show code)
             pure (code, out <> err)
-        -- the kit's latest handshake with the edge, seconds since the epoch, as the kit sees it
-        kitHandshakeAt = do
-            (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envKit, "wg", "show", iface, "latest-handshakes"] ""
+        runKit = runKitIn env.envKit "blog"
+        -- a kit's latest handshake with the edge, seconds since the epoch, as the kit sees it
+        handshakeAtIn container = do
+            (_, out, _) <- readProcessWithExitCode "podman" ["exec", container, "wg", "show", iface, "latest-handshakes"] ""
             pure (case [read ts :: Integer | [_, ts] <- map words (lines out), all (`elem` ['0' .. '9']) ts, ts /= "0"] of (t : _) -> Just t; [] -> Nothing)
+        kitHandshakeAt = handshakeAtIn env.envKit
+        -- one TCP attempt from the quiet kit into the tunnel (curl's SYN and its one retransmit); nothing need answer
+        pokeQuiet = void (readProcessWithExitCode "podman" ["exec", env.envQuiet, "curl", "-s", "-o", "/dev/null", "-m", "2", "http://10.77.0.1:9/"] "")
+        sessionAge at now = maybe "unknown" (\a -> show (round now - a :: Integer) <> "s") at
+        -- a kit's files, as the turnup issued them, into its container (the key under /etc/wireguard, 0600)
+        installKit paths container = do
+            podman ["cp", paths </> "join.json", container <> ":/root/join.json"]
+            podman ["cp", paths </> "private.key", container <> ":" <> kitKeyPath]
+            podman ["exec", container, "chmod", "0600", kitKeyPath]
 
     -- 0. the edge's pinned host key is not the edge's: ssh refuses, nothing reaches the edge
     r0 <- run "tunnel-wrong-edge-key.json" "up"
@@ -419,6 +459,8 @@ turnup env = do
     kitPub0 <- trim <$> readFile (kitPaths </> "public.key")
     noJoin <- not <$> doesFileExist (kitPaths </> "join.json")
     assertBool "the kit's key pair is issued before the edge call, its join.json is not (it needs the edge's key)" (length kitPub0 == 44 && noJoin)
+    quietPub0 <- trim <$> readFile (quietPaths </> "public.key")
+    assertEqual "the quiet kit's key pair is issued too" 44 (length quietPub0)
 
     -- 1. the turnup's run up: uploads, the edge directive, the read-back, the host's spoke on port 2222, the kit's join.json, the signed document
     r1 <- run "tunnel.json" "up"
@@ -439,7 +481,9 @@ turnup env = do
     kitPub <- trim <$> readFile (kitPaths </> "public.key")
     assertEqual "the kit's key is the one step 0 issued" kitPub0 kitPub
     edgePeers <- lines <$> onEdge ["wg", "show", iface, "peers"]
-    assertEqual "the host and the kit are the edge's peers" (sort [env.envHostPub, kitPub]) (sort edgePeers)
+    quietPub <- trim <$> readFile (quietPaths </> "public.key")
+    assertEqual "the quiet kit's key is the one step 0 issued" quietPub0 quietPub
+    assertEqual "the host and both kits are the edge's peers" (sort [env.envHostPub, kitPub, quietPub]) (sort edgePeers)
     allowed <- onEdge ["wg", "show", iface, "allowed-ips"]
     assertBool ("the kit's peer is its address alone: " <> allowed) ((kitPub <> "\t" <> kitAddress <> "/32") `isInfixOf` allowed)
     hostPeers <- lines <$> onHost ["wg", "show", iface, "peers"]
@@ -466,12 +510,21 @@ turnup env = do
     assertBool "hosts/nas.json is refused at another label" (either (const True) (const False) (verifyHostDocument signingPub "web" doc1))
     assertEqual "hosts/nas.json is signed with the P-256 key's algorithm" [Text.pack "ES256"] (signatureAlgs doc1)
     -- the kit, from what the turnup issued: its key (copied under /etc/wireguard, 0600) and join.json
-    podman ["cp", kitPaths </> "join.json", env.envKit <> ":/root/join.json"]
-    podman ["cp", kitPaths </> "private.key", env.envKit <> ":" <> kitKeyPath]
-    podman ["exec", env.envKit, "chmod", "0600", kitKeyPath]
+    installKit kitPaths env.envKit
     k1 <- runKit "up"
     expectOk "the kit's up" k1
     waitForSecs 40 "a WireGuard handshake between the kit and the edge" (edgeHandshake kitPub)
+    -- the quiet kit: join.json says 0, the kit sets no keepalive, so only what is sent from it makes a handshake
+    joinQ <- LByteString.readFile (quietPaths </> "join.json")
+    case Aeson.decode joinQ of
+        Just (Aeson.Object o) -> assertEqual "the quiet kit's join.json carries its keepalive override, 0" (Just (Aeson.Number 0)) (KeyMap.lookup "keepalive_seconds" o)
+        other -> assertFailure ("the quiet kit's join.json is not an object: " <> show other)
+    installKit quietPaths env.envQuiet
+    kq1 <- runKitIn env.envQuiet "quiet" "up"
+    expectOk "the quiet kit's up" kq1
+    quietKeepalive <- trim <$> podmanOut ["exec", env.envQuiet, "wg", "show", iface, "persistent-keepalive"]
+    assertBool ("the quiet kit sets no keepalive: " <> quietKeepalive) ("off" `isInfixOf` quietKeepalive)
+    waitForSecs 40 "a WireGuard handshake between the quiet kit and the edge, once something is sent from it" (pokeQuiet >> edgeHandshake quietPub)
     (blog1, page1) <- blogThroughEdge "10"
     assertEqual "the edge serves https://blog.DOMAIN/ through the kit" ExitSuccess blog1
     assertBool ("the service's page from behind the kit: " <> take 200 page1) (blogPage `isInfixOf` page1)
@@ -525,6 +578,7 @@ turnup env = do
     edgeKey <- trim <$> onEdge ["cat", wgKeyPath]
     hostKey <- trim <$> onHost ["cat", wgKeyPath]
     kitKey <- trim <$> readFile (kitPaths </> "private.key")
+    quietKey <- trim <$> readFile (quietPaths </> "private.key")
     account <- onEdge ["sha256sum", stateDir </> "acme/account/account.jwk"]
 
     -- 4. the turnup's run down: the host's link, then the edge's teardown over ssh (which reads the kit's key)
@@ -576,7 +630,7 @@ turnup env = do
     kitPub5 <- trim <$> readFile (kitPaths </> "public.key")
     assertEqual "the kit's key is not re-issued" kitPub kitPub5
     edgePeers5 <- lines <$> onEdge ["wg", "show", iface, "peers"]
-    assertEqual "the host and the kit are the edge's peers again" (sort [env.envHostPub, kitPub]) (sort edgePeers5)
+    assertEqual "the host and both kits are the edge's peers again" (sort [env.envHostPub, kitPub, quietPub]) (sort edgePeers5)
     hostPeers5 <- lines <$> onHost ["wg", "show", iface, "peers"]
     assertEqual "the edge is the host's one peer again" [edgePub] hostPeers5
     waitForSecs 40 "the host's handshake with the edge after the re-up" (edgeHandshake env.envHostPub)
@@ -588,7 +642,7 @@ turnup env = do
     tReup <- getPOSIXTime
     waitForSecs 240 "the idle kit's handshake with the edge after the re-up (the kit untouched, nothing sent from it)" (edgeHandshake kitPub)
     tBack <- getPOSIXTime
-    let age = maybe "unknown" (\at -> show (round tUp5 - at :: Integer) <> "s") kitLast
+    let age = sessionAge kitLast tUp5
     hPutStrLn stderr
         ( "TURNUP OVER SSH the idle kit handshook again "
             <> show (round (tBack - tReup) :: Int)
@@ -597,6 +651,24 @@ turnup env = do
             <> "s after its start; the kit's session was "
             <> age
             <> " old when the re-up started)"
+        )
+    -- the quiet kit (keepalive 0), idle as long: nothing is sent from it, so nothing brings it back, although
+    -- its session is older than 120 s by now; one TCP attempt from it, on that old session, starts a handshake
+    quietBack <- edgeHandshake quietPub
+    assertBool "the quiet kit (keepalive 0, nothing sent from it) has not come back on its own" (not quietBack)
+    quietLast <- handshakeAtIn env.envQuiet
+    tPoke <- getPOSIXTime
+    pokeQuiet
+    waitForSecs 30 "the quiet kit's handshake with the edge after one TCP attempt from it" (edgeHandshake quietPub)
+    tQuiet <- getPOSIXTime
+    hPutStrLn stderr
+        ( "TURNUP OVER SSH the quiet kit (keepalive 0) had not come back "
+            <> show (round (tPoke - tUp5) :: Int)
+            <> "s after the re-up's start; one TCP attempt from it, its session "
+            <> sessionAge quietLast tPoke
+            <> " old, and it handshook "
+            <> show (round (tQuiet - tPoke) :: Int)
+            <> "s later"
         )
     active5 <- trim <$> onEdge ["systemctl", "is-active", "salmon-microdns.service"]
     assertEqual "microdns runs again" "active" active5
@@ -620,6 +692,41 @@ turnup env = do
     hostPeers6 <- trim <$> onHost ["wg", "show", iface, "peers"]
     assertEqual "the host has no peer left again" "" hostPeers6
 
+    -- 7. up again, the idle kit's session already older than 120 s: its first keepalive past 120 s starts a
+    -- handshake (retried every 5 s, REKEY_TIMEOUT, while the edge is down), so it should be back within one
+    -- keepalive interval (25 s) and a retry of the re-up, not 2 minutes later (measured: 17 s after the up's end)
+    kitLast7 <- kitHandshakeAt
+    lastAt <- maybe (assertFailure "the kit has no handshake to age") pure kitLast7
+    let oldEnough = 125
+    waitForSecs 200 ("the kit's session older than " <> show oldEnough <> " s") ((\now -> round now - lastAt >= oldEnough) <$> getPOSIXTime)
+    tUp7 <- getPOSIXTime
+    r7 <- run "tunnel-2.json" "up"
+    expectOk "up (the kit's session older than 120 s)" r7
+    tReup7 <- getPOSIXTime
+    waitForSecs 40 "the host's handshake with the edge after the third up" (edgeHandshake env.envHostPub)
+    waitForSecs 90 "the idle kit's handshake with the edge, its session older than 120 s at the re-up" (edgeHandshake kitPub)
+    tBack7 <- getPOSIXTime
+    hPutStrLn stderr
+        ( "TURNUP OVER SSH the idle kit, its session "
+            <> sessionAge kitLast7 tUp7
+            <> " old when the re-up started, handshook again "
+            <> show (round (tBack7 - tReup7) :: Int)
+            <> "s after the re-up's end ("
+            <> show (round (tBack7 - tUp7) :: Int)
+            <> "s after its start)"
+        )
+    quietBack7 <- edgeHandshake quietPub
+    assertBool "the quiet kit, sending nothing, has not come back on its own" (not quietBack7)
+    (blog7, page7) <- blogThroughEdge "10"
+    assertEqual "blog is served through the kit again (third up)" ExitSuccess blog7
+    assertBool ("the service's page again (third up): " <> take 200 page7) (blogPage `isInfixOf` page7)
+
+    -- 8. down a last time
+    r8 <- run "tunnel-2.json" "down"
+    expectOk "down (last)" r8
+    noLink8 <- not <$> succeeds ["exec", env.envEdge, "ip", "link", "show", iface]
+    assertBool "the edge's interface is gone at the end" noLink8
+
     -- no secret in what any run printed
     clientKey <- readFile (env.envDir </> "id")
     let privateHalf file = do
@@ -631,17 +738,18 @@ turnup env = do
     -- an RSA JWK's private exponent; its p, q, dp, dq, qi are as secret, and as absent if d is
     rsaD <- privateHalf "signing-rsa.jwk"
     let clientKeyBody = concat (filter (not . ("-----" `isInfixOf`)) (lines clientKey))
-    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
+    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey), ("quiet kit", quietKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
     assertBool "the signing keys' private halves are there" (length signingD > 20 && length rsaD > 20)
-    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, k1])) $ \(i, o) -> do
+    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, r7, r8, k1, kq1])) $ \(i, o) -> do
         assertBool ("output " <> show i <> " printed the edge's private key") (not (edgeKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the host's private key") (not (hostKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the kit's private key") (not (kitKey `isInfixOf` o))
+        assertBool ("output " <> show i <> " printed the quiet kit's private key") (not (quietKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the signing key's private half") (not (signingD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the RSA signing key's private exponent") (not (take 40 rsaD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the client's private key") (null clientKeyBody || not (take 40 clientKeyBody `isInfixOf` o))
-    forM_ [doc1, doc3, join1] $ \bytes ->
-        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, hostKey, edgeKey, signingD, take 40 rsaD]))
+    forM_ [doc1, doc3, join1, joinQ] $ \bytes ->
+        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, quietKey, hostKey, edgeKey, signingD, take 40 rsaD]))
 
 -------------------------------------------------------------------------------
 -- helpers
