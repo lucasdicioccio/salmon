@@ -1582,7 +1582,16 @@ copy of the binary as `run serve --follow R --label P [--follow-key P=K] [--foll
   a failure. An entry that does not verify or parse: the `down` throws and leaves the cache.
 - **Refused** (`hostFollowProblems`, at `config` and as a failing node in the graph): a peer name outside the turnup's
   rule, an unparseable registry, a relative registry directory, key or state directory, whitespace or `%` in any of
-  them (the unit's `ExecStart=` would split or expand them), a base outside 1 to 3600, a socket path over 100 bytes.
+  them (the unit's `ExecStart=` would split or expand them), a base outside 1 to 3600, a socket path over 100 bytes,
+  and (feature `0e61b420`, the owner's choice) a registry URL whose userinfo carries a password
+  (`scheme://user:password@host/...`, any scheme, `git+` included; `registryWithoutPassword`): it would be in
+  `ExecStart=`, the journal's failure text and the checkout's configuration. The refusal points to a git credential
+  helper or `~/.netrc` on the host, and every refusal of such a directive quotes the URL with the password replaced by
+  `REDACTED` (also in the refused node's `notes` and its `up` failure). A user name alone (`git+ssh://git@host/...`)
+  and the scp-like form are accepted as before; nothing a directive that passed before renders has changed. Run
+  (2026-12-14): the new checks are Layer 0 (`Test.TunnelHostFollowSpec`'s refusals and `config` cases); the
+  experimental suite filtered to `TunnelHostFollow` passed (23, the real-edge Layer 2 case skipped: no microdns),
+  its existing Layer 2 cases included. A refused directive was not run on a host.
   `config` also refuses a follow key that does not load, and one that holds a private key (the signing key stays on
   the control machine; the refusal names the path, never key bytes). `config` makes a directory registry absolute.
 - **Found by the Layer 2 run and fixed:** the unit's `systemctl` comes with a `systemd` package node whose `down` is
@@ -1744,9 +1753,8 @@ the checkout, the same line as for `git://`.
   failed again under the long `TMPDIR`. Those tests depend on the length of the temporary directory's path (not
   changed here). `cabal build all` built.
 - **Not run:** git over `ssh://` (**run since**, feature `f763afd5`, "`Test.TunnelHostFollowGitSshSpec`"); a credential with a real forge (token scopes, a password rotated under the loop);
-  a password in the URL itself (`https://user:pass@...`): `hostFollowProblems` does not refuse one, and it would land
-  in the unit's `ExecStart=`, the journal's failure text and the checkout's configuration (an owner question, not
-  changed here); git over HTTPS with the real edge directive at the other end; bucket registries; the kit image
+  a password in the URL itself (`https://user:pass@...`): refused by `hostFollowProblems` since feature `0e61b420`
+  (see "Refused" above); git over HTTPS with the real edge directive at the other end; bucket registries; the kit image
   pulled from a throwaway local registry; the edge's `run serve` tending the host's peer; a real machine.
 
 ## `Test.TunnelHostFollowGitSshSpec`: the `host_follow` unit from git over ssh (part 11 of the Layer 2 follow-ups, feature `f763afd5`)

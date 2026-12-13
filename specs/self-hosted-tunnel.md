@@ -955,7 +955,8 @@ down` removed the checkout. The password was in no output, journal, access log o
 
 Open question for the owner: a registry URL carrying its password (`https://user:pass@host/...`) is accepted today
 and would be written into the unit's `ExecStart=` and failure text; refusing it in `hostFollowProblems` would change
-what such a directive does (it would fail), so it is not done here.
+what such a directive does (it would fail), so it is not done here. **Decided since** (feature `0e61b420`): such a
+URL is refused, the refusal quotes it with the password redacted and points to a git credential helper or netrc.
 
 Not run: git over ssh (**run since**, 7.18); the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local
 registry; bucket registries; a real machine.
