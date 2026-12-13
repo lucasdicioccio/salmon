@@ -1262,6 +1262,42 @@ afterwards.
 ssh call and its microdns rsync upload against a real sshd (they share `uploadAndCallSelf`/`remoteTmp` with what ran,
 not the nodes themselves); a host on a non-22 port over ssh (only the argv); a live `run down` of the turnup.
 
+**The turnup's own pass over ssh, live against containers (feature `2b268f83`, part 6 of the turnup follow-ups,
+2026-12-13).** Test-only: no recipe code changed (so nothing here touches `Self.hs` or the upload code PR #308
+changes). `Test.TunnelTurnupSshSpec` (Layer 2) runs `salmon-tunnel config --file F` then `run up|down` on its output in
+a control container, with every machine a rootless podman container of `localhost/salmon-tunnel-l2-ssh:1` on a network
+of the test's own: the **edge** booted with systemd (`/sbin/init`, sshd from the image's `ssh.socket`, port 22, reached
+at its address, so the public address defaults to it), the **host** `nas` running `sshd -D -e -p 2222` only (pinned as
+`[nas]:2222` in the known-hosts file), and pebble with the directory shim from `Test.TunnelLayer2Spec.startAcme`
+(extracted from that spec's `setUp`, unchanged in behaviour). The client and both host keys are generated per run in a
+throwaway container; the host makes its own WireGuard key before the run and only its public half goes in the file;
+nothing of salmon's is in the edge before the turnup uploads it; no host port, no ssh from the workstation, no
+`~/.ssh` read.
+- **One `run up`** made `~/tmp` over ssh, uploaded `salmon-tunnel` and microdns (`edge.microdns_upload`, a path in
+  the control container) over rsync as the login, ran the edge directive under sudo (kernel WireGuard, microdns
+  installed from the upload under the state directory, the wildcard from pebble, nginx), read the edge's key back
+  over ssh into `kits/edge.pub`, then delivered the host's spoke over ssh **on port 2222**: the host and the edge each
+  have the other as their one peer, the host dials `EDGE:51820`, and they **completed a WireGuard handshake**;
+  microdns answered `nas.DOMAIN` with the edge's address. About 6 s for the pass.
+- **A second `run up`** succeeded and left microdns's `MainPID` as it was.
+- **A new microdns upload** (the same binary with one byte appended, from another path; the edge directive is the
+  same, `tmp/microdns`): installed, the `/opt/rundir` copy the unit runs is the new bytes, and **microdns was
+  restarted** (a new `MainPID`) and answered again; the next pass left it running (restarted once).
+- **`run down`** of the turnup: the host's teardown first (no peer left; its key and the three packages kept), then
+  the edge's teardown over ssh (`edgeTeardown`'s up walk: upload, `sudo ... run down`): the interface and the nft
+  table gone, microdns and the serve unit no longer active, the installed microdns removed and the upload left; the
+  edge's WireGuard key and ACME account (`acme/account/account.jwk`) byte for byte; `kits/edge.pub` kept.
+- No run's output held the edge's, the host's or the client's private key.
+**Run (2026-12-13, the author's workstation, podman 5.7):** the case alone, passing in 27 s (setup included), and the
+whole experimental suite: 283 passing in 894 s with no Layer 2 case skipped (`Test.TunnelLayer2Spec` with the kit in
+its stand-in image, 661 s, after the `startAcme` extraction), through a local `cabal.perso.project`; microdns `97d6c41`
+built into a temporary directory, the kit from `cargo build --release`; the ssh image was built for the run and
+removed afterwards.
+**Still not run:** the GCP edge live (its hand-off and `vmp_beforeCall` upload); this pass with a kit peer (the
+edge's teardown then reads the kits' keys: Layer 0, and the kit's half live only through `Test.TunnelLayer2Spec`'s
+direct `run` on the edge); with `hosts_signing_key` set; a `run up` after this `run down`; the edge refusing a
+wrong pinned host key (only the host's refusal ran, in `Test.TunnelSshDeliverySpec`); any real machine.
+
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 
 In the experimental package, the `host_follow` directive of `salmon-tunnel`, applied **on the host**: `config

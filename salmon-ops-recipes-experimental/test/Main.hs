@@ -14,6 +14,7 @@ import qualified Test.TunnelHostSpokeSpec as TunnelHostSpokeSpec
 import qualified Test.TunnelLayer2Spec as TunnelLayer2Spec
 import qualified Test.TunnelSshDeliverySpec as TunnelSshDeliverySpec
 import qualified Test.TunnelTurnupSpec as TunnelTurnupSpec
+import qualified Test.TunnelTurnupSshSpec as TunnelTurnupSshSpec
 
 {- | The suite runs its tests one at a time unless told otherwise
 (@TASTY_NUM_THREADS@, or @-j@ on the command line, which wins).
@@ -36,4 +37,4 @@ main = do
     case threads of
         Nothing -> setEnv "TASTY_NUM_THREADS" "1"
         Just _ -> pure ()
-    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelHostFollowSpec.tests, KitchenSinkEdgeSpec.tests])
+    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelTurnupSshSpec.tests, TunnelHostFollowSpec.tests, KitchenSinkEdgeSpec.tests])

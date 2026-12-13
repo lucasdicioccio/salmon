@@ -95,6 +95,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.TunnelLayer2Spec
                     , Test.TunnelHostSpokeSpec
                     , Test.TunnelSshDeliverySpec
+                    , Test.TunnelTurnupSshSpec
                     , Test.TunnelHostFollowSpec
                     , Test.KitchenSinkEdgeSpec
     -- puts salmon-tunnel on the PATH of `cabal test` (Test.TunnelLayer2Spec bind-mounts it)

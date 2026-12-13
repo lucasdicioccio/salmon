@@ -12,6 +12,9 @@
 #
 # The same image is the control machine in that test (it has the ssh client
 # and rsync), so the test's ssh never reads the operator's ~/.ssh.
+# Test.TunnelTurnupSshSpec uses it for all three machines: the edge, booted
+# with /sbin/init (sshd then comes from the image's ssh.socket), the host
+# (sshd on port 2222) and the control machine.
 FROM localhost/salmon-tunnel-l2-edge:1
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
