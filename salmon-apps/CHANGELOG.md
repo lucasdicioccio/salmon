@@ -1,5 +1,20 @@
 # Revision history for salmon-apps
 
+## 0.5.0.0 -- 2026-12-13
+
+Requires `salmon-ops ^>=0.5.0.0` and `salmon-ops-recipes ^>=0.5.0.0`; every binary gets their
+changes (see their changelogs). Breaking for code using the library's `Report` and `PgPair`
+records (new fields).
+
+* `salmon-report`: `--domain D --caa ISSUER` (repeatable) adds a read-only CAA finding per CA:
+  may ISSUER issue for D and `*.D`, by the RFC 8659 walk (`Report.Caa`). A directive from before
+  `domCaa` still reads.
+* `salmon-fleet keygen --alg KIND`: ECDSA (P-256/384/521) or RSA (2048/3072/4096) signing keys;
+  Ed25519 stays the default.
+* `salmon-pgpair --keep-lost-member-slot`: `SreBox.PostgresPair`'s `pair_keep_lost_member_slot`.
+  Without the flag the directive is the one it always was.
+* `salmon-gcp-toy`, `salmon-toy-qemu-pg-ha`: follow the new `Gcp.Compute` fields (no mark).
+
 ## 0.4.0.2 -- 2026-12-06
 
 No change to the code. Requires `salmon-ops-recipes ^>=0.4.0.2`, so `salmon-pgpair` gets the

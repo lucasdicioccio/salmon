@@ -7,8 +7,9 @@ does the work.
 The packages released together share one version (it names the tag `vVERSION`). A package
 unchanged since the last release keeps the version already on Hackage and is not uploaded again
 (0.2.0.0, 0.3.0.0, 0.4.0.0 and 0.4.0.1 released `salmon-ops`, `salmon-ops-recipes` and `salmon-apps`;
-0.4.0.2 released only `salmon-ops-recipes` and `salmon-apps`, `salmon-ops` staying at 0.4.0.1; `salmon-core`
-stayed at 0.1.0.0). It is still sdisted and built from its tarball, since the others build against it.
+0.4.0.2 released only `salmon-ops-recipes` and `salmon-apps`, `salmon-ops` staying at 0.4.0.1 (0.4.0.2 is
+tagged and has a GitHub release but was never uploaded to Hackage: checked 2026-12-13); 0.5.0.0 releases
+`salmon-ops`, `salmon-ops-recipes` and `salmon-apps`; `salmon-core` stayed at 0.1.0.0). It is still sdisted and built from its tarball, since the others build against it.
 
 ## Before you run it
 
