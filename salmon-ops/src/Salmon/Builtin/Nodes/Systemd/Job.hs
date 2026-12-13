@@ -77,6 +77,8 @@ module Salmon.Builtin.Nodes.Systemd.Job (
     timerPath,
     renderTimer,
     timerProblems,
+    timerWantsLinkPath,
+    timerDownSteps,
     timerUnit,
     scheduledJob,
 
@@ -130,7 +132,7 @@ module Salmon.Builtin.Nodes.Systemd.Job (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, IOException, throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Char (isAlphaNum, isAscii)
 import Data.Maybe (catMaybes, fromMaybe, maybeToList)
@@ -138,7 +140,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, getSymbolicLinkTarget, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -556,8 +558,15 @@ for a 'Job'. A timer naming a unit systemd does not know refuses to start,
 so the triggered unit has to be there first.
 
 @up@ is reload, enable, restart; restarting a timer runs nothing, it re-arms
-it. @down@ is @disable --now@ (the triggered unit is left to its own node),
-then the file's @down@ removes the file and reloads.
+it. @down@ ('timerDownSteps') is @disable --now@ while the timer file is
+there (the triggered unit is left to its own node), then the file's @down@
+removes the file and reloads. Once the file is gone (a second @run down@, or
+a file removed by something else): a @stop@ only when @is-active@ says the
+timer runs (a @stop@ of a unit systemd does not know exits non-zero, and a
+@disable@ of a file that is not there fails), and the @WANTEDBY.wants@ link
+removed only when it is a symbolic link to exactly this timer's file (what
+@systemctl enable@ writes, 'timerWantsLinkPath'); a link anywhere else is
+left. So no enable link is left dangling and a second @run down@ succeeds.
 -}
 timerUnit ::
     Reporter Systemd.Report ->
@@ -577,16 +586,44 @@ timerUnit r systemctl t tm =
                             , ref = mkRef "systemd-unit" target
                             , check = Systemd.checkUnit Systemd.interpretShow tm.timerScope target
                             , up = reload >> enable >> restart
-                            , -- @disable@ fails for a unit file that is not
-                              -- there, which is a timer already gone
-                              down = do
-                                present <- doesFileExist (timerPath tm)
-                                when present disable
+                            , down = timerDown disable stop tm
                             }
   where
     target = timerTarget tm
     rendered = renderTimer tm
     file = unitFile r tm.timerScope (timerPath tm) (timerProblems tm) rendered
+    -- reported like the file's reload: a 'withSystemctl' more would add an
+    -- occurrence of the binary's node to the declared graph
+    stopCall = Systemd.Stop tm.timerScope target
+    stop = Binary.untrackedExec Systemd.callSystemctl stopCall "" (contramap (Systemd.CallSystemCtl stopCall) r)
+
+-- | Where @systemctl enable@ links the timer: @UNIT_DIR\/WANTEDBY.wants\/NAME.timer@.
+timerWantsLinkPath :: Timer -> FilePath
+timerWantsLinkPath tm = tm.timerUnitDir </> Text.unpack (tm.timerWantedBy <> ".wants") </> Text.unpack (timerTarget tm)
+
+{- | 'timerUnit''s @down@, pure: whether the timer file exists, and the
+target of 'timerWantsLinkPath' when it is a symbolic link. The steps are
+'Systemd.disableSteps''s for an authored service: @disable --now@ with the
+file there; with it gone, a stop if active and the link removed only when it
+points at exactly 'timerPath'.
+-}
+timerDownSteps :: Timer -> Bool -> Maybe FilePath -> [Systemd.DisableStep]
+timerDownSteps tm present linkTarget
+    | present = [Systemd.DisableCall (Systemd.Disable tm.timerScope (timerTarget tm))]
+    | otherwise =
+        Systemd.StopIfActive tm.timerScope (timerTarget tm)
+            : [Systemd.RemoveWantsLink (timerWantsLinkPath tm) | linkTarget == Just (timerPath tm)]
+
+-- | 'timerDownSteps' for what is on disk now, run with the node's own @disable@ and @stop@.
+timerDown :: IO () -> IO () -> Timer -> IO ()
+timerDown disable stop tm = do
+    present <- doesFileExist (timerPath tm)
+    link <- try (getSymbolicLinkTarget (timerWantsLinkPath tm)) :: IO (Either IOException FilePath)
+    mapM_ run1 (timerDownSteps tm present (either (const Nothing) Just link))
+  where
+    run1 (Systemd.DisableCall _) = disable
+    run1 (Systemd.StopIfActive scope unit) = Systemd.isActive scope unit >>= \active -> when active stop
+    run1 (Systemd.RemoveWantsLink path) = removeFile path
 
 {- | A 'Job' and the timer that runs it: 'timerUnit' over 'jobTimer', standing
 on 'jobService'. The 'Track'' is the job's.

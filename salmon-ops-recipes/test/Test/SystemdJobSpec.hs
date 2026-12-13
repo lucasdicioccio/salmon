@@ -38,7 +38,7 @@ actually running (the generator's output is as far as that goes).
 module Test.SystemdJobSpec (tests, userTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket)
+import Control.Exception (bracket, try)
 import Control.Monad (forM_, void, when)
 import Data.List (isInfixOf, sort)
 import qualified Data.Map.Strict as Map
@@ -48,7 +48,7 @@ import qualified Data.Text.IO as Text
 import Data.Time (UTCTime, addUTCTime, defaultTimeLocale, formatTime)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Numeric (showHex)
-import System.Directory (XdgDirectory (XdgConfig), doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, getModificationTime, getXdgDirectory, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, getModificationTime, getSymbolicLinkTarget, getXdgDirectory, pathIsSymbolicLink, removeFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -87,6 +87,7 @@ tests =
         , testGroup "check" checkTests
         , testGroup "last run" lastRunTests
         , testGroup "nodes" nodeTests
+        , testGroup "timer down: no enable link left dangling" timerDownTests
         , testGroup "launched run" launchTests
         , testGroup "launched run (properties)" launchProperties
         , testGroup "container job" containerTests
@@ -427,6 +428,61 @@ nodeTests =
   where
     refOf o = fmap (\act -> act.extension.ref) (opAct o)
     notesOf o = fmap (\act -> act.extension.notes) (opAct o)
+
+{- | 'Job.timerUnit''s @down@ (projectz feature 702f1ed9): with the timer
+file there, @disable --now@ as before; with it gone, a stop only if active
+and the enable link removed only when it points at exactly the timer's file.
+The node's representative (@ref@, @help@, @notes@) and the rendered timer
+are what they were, so nothing restarts.
+-}
+timerDownTests :: [TestTree]
+timerDownTests =
+    [ testCase "the steps, either scope, with the file there and gone, for each link target" $ do
+        let usr = (Job.timer "nightly" "backup.service" [Job.OnCalendar "daily"]){Job.timerScope = Systemd.User, Job.timerUnitDir = "/home/u/.config/systemd/user", Job.timerWantedBy = "default.target"}
+            shown tm present link = map show (Job.timerDownSteps tm present link)
+        assertEqual "" "/etc/systemd/system/timers.target.wants/backup.timer" (Job.timerWantsLinkPath nightly)
+        assertEqual "" "/home/u/.config/systemd/user/default.target.wants/nightly.timer" (Job.timerWantsLinkPath usr)
+        assertEqual "" [Just ["systemctl", "disable", "--now", "backup.timer"]] (map Systemd.disableStepArgv (Job.timerDownSteps nightly True Nothing))
+        assertEqual "" [Just ["systemctl", "disable", "--now", "backup.timer"]] (map Systemd.disableStepArgv (Job.timerDownSteps nightly True (Just "/etc/systemd/system/backup.timer")))
+        assertEqual "" [Just ["systemctl", "--user", "disable", "--now", "nightly.timer"]] (map Systemd.disableStepArgv (Job.timerDownSteps usr True Nothing))
+        assertEqual
+            ""
+            [show (Systemd.StopIfActive Systemd.System "backup.timer"), show (Systemd.RemoveWantsLink "/etc/systemd/system/timers.target.wants/backup.timer")]
+            (shown nightly False (Just "/etc/systemd/system/backup.timer"))
+        assertEqual
+            ""
+            [show (Systemd.StopIfActive Systemd.User "nightly.timer"), show (Systemd.RemoveWantsLink "/home/u/.config/systemd/user/default.target.wants/nightly.timer")]
+            (shown usr False (Just "/home/u/.config/systemd/user/nightly.timer"))
+        assertEqual "a link elsewhere is left" [show (Systemd.StopIfActive Systemd.System "backup.timer")] (shown nightly False (Just "/usr/lib/systemd/system/backup.timer"))
+        assertEqual "a relative link is left" [show (Systemd.StopIfActive Systemd.System "backup.timer")] (shown nightly False (Just "../backup.timer"))
+        assertEqual "no link" [show (Systemd.StopIfActive Systemd.System "backup.timer")] (shown nightly False Nothing)
+    , testCase "the timer node renders what it rendered: ref, help, notes" $ do
+        let rows = [(act.extension.ref, act.shorthand, act.extension.help, act.extension.notes) | Just act <- [opAct (timerNode nightly)]]
+        assertEqual
+            ""
+            [(mkRef "systemd-unit" ("backup.timer" :: Text), "systemd-timer", "schedules backup.service with backup.timer", ["unit: 1K4A7NW53_jW"])]
+            rows
+    , testCase "the node's own down on a temporary directory, the file gone: its dangling link goes, another stays, and a second down is clean" $ withTempDir $ \dir -> do
+        systemctl <- findExecutable "systemctl"
+        case systemctl of
+            Nothing -> hPutStrLn stderr "SKIPPED: no systemctl to answer is-active; the timer down was not run"
+            Just _ -> do
+                pid <- getProcessID
+                let tm = (Job.timer (Text.pack ("salmon-timer-down-test-nonexistent-" <> show pid)) "backup.service" [Job.OnCalendar "daily"]){Job.timerScope = Systemd.User, Job.timerUnitDir = dir}
+                    mine = Job.timerWantsLinkPath tm
+                    theirs = dir </> "timers.target.wants" </> "x.timer"
+                createDirectoryIfMissing True (dir </> "timers.target.wants")
+                createFileLink (Job.timerPath tm) mine
+                createFileLink "/usr/lib/systemd/user/x.timer" theirs
+                let down = maybe (assertFailure "the timer node has no actions") (\act -> act.extension.down) (opAct (timerNode tm))
+                down
+                assertBool "our dangling link stayed" . not =<< linkExists mine
+                assertBool "a link not to this timer was removed" =<< linkExists theirs
+                down
+                assertBool "a link not to this timer was removed by a second down" =<< linkExists theirs
+    ]
+  where
+    linkExists p = either (const False) (const True) <$> (try (getSymbolicLinkTarget p) :: IO (Either IOError FilePath))
 
 jobNode :: Job.Job -> Op
 jobNode = Job.jobService silent ignoreTrack ignoreTrack
@@ -968,7 +1024,46 @@ userTests =
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> remembered step (tmp </> "out") j
         , testCaseSteps "a launched job is started without being waited for, and found completed or failed later" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> launched step tmp j
+        , testCaseSteps "a timer whose file went away: run down stops it and removes its own enable link, a second is clean, an old dangling link goes" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> orphanedTimer step j
         ]
+
+{- | Projectz feature 702f1ed9: 'Job.timerUnit''s @down@ did nothing once the
+timer file was gone, so the @timers.target.wants@ link stayed, dangling, and
+a timer still loaded kept waiting.
+-}
+orphanedTimer :: (String -> IO ()) -> Job.Job -> IO ()
+orphanedTimer step j = do
+    let tm = Job.jobTimer j [Job.OnCalendar "*-*-* 03:00:00"]
+        node = Job.scheduledJob silent ignoreTrack ignoreTrack j [Job.OnCalendar "*-*-* 03:00:00"]
+        link = Job.timerWantsLinkPath tm
+        linkTarget = either (const Nothing) Just <$> (try (getSymbolicLinkTarget link) :: IO (Either IOError FilePath))
+
+    step "up"
+    assertUp =<< runUpCapturing node
+    assertEqual "enable wrote another link" (Just (Job.timerPath tm)) =<< linkTarget
+    assertEqual "the timer is not waiting" "active" =<< showProperty (Job.timerTarget tm) "ActiveState"
+
+    step "the timer file goes away behind salmon's back: no disable, no reload"
+    removeFile (Job.timerPath tm)
+    assertEqual "systemd let go of the timer without a reload" "active" =<< showProperty (Job.timerTarget tm) "ActiveState"
+
+    step "down"
+    down <- runDownCapturing node
+    assertBool ("down failed: " <> show (failures down)) (null (failures down))
+    assertEqual "the enable link was left" Nothing =<< linkTarget
+    assertEqual "the timer is still waiting" "inactive" =<< showProperty (Job.timerTarget tm) "ActiveState"
+    assertEqual "the timer outlived its file" "not-found" =<< showProperty (Job.timerTarget tm) "LoadState"
+
+    step "down again"
+    twice <- runDownCapturing node
+    assertBool ("a second down failed: " <> show (failures twice)) (null (failures twice))
+
+    step "a dangling link an older down left is removed by the next"
+    createFileLink (Job.timerPath tm) link
+    old <- runDownCapturing node
+    assertBool ("down failed: " <> show (failures old)) (null (failures old))
+    assertEqual "the old dangling link was left" Nothing =<< linkTarget
 
 lifecycle :: (String -> IO ()) -> FilePath -> Job.Job -> IO ()
 lifecycle step out j = do
@@ -1326,7 +1421,9 @@ withFreshJob unitDir out = bracket fresh cleanup
         quiet "systemctl" ["--user", "disable", "--now", timerName]
         quiet "systemctl" ["--user", "stop", service]
         forM_ [Job.jobServicePath j, unitDir </> timerName, unitDir </> "timers.target.wants" </> timerName] $ \path -> do
+            -- a dangling link is no file to doesFileExist
             present <- doesFileExist path
-            when present (removeFile path)
+            link <- either (const False) id <$> (try (pathIsSymbolicLink path) :: IO (Either IOError Bool))
+            when (present || link) (removeFile path)
         quiet "systemctl" ["--user", "daemon-reload"]
         quiet "systemctl" ["--user", "reset-failed", service]
