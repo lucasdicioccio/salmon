@@ -43,8 +43,8 @@ tests =
                         , Mesh.mesh_port = 51820
                         , Mesh.mesh_privkey_path = "/etc/wireguard/wg0.key"
                         , Mesh.mesh_peers =
-                            [ Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "203.0.113.7:51820") [] Nothing
-                            , Mesh.PeerDecl "b" "10.66.0.2" "b-key=" (Just "b.example:51820") [] Nothing
+                            [ Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "203.0.113.7:51820") [] Nothing Nothing
+                            , Mesh.PeerDecl "b" "10.66.0.2" "b-key=" (Just "b.example:51820") [] Nothing Nothing
                             ]
                         , Mesh.mesh_policies = []
                         , Mesh.mesh_routers = [Mesh.RouterDecl "a" "0.0.0.0/0"]

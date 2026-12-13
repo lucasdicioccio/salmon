@@ -287,6 +287,34 @@ dump fixtures for keep/remove/empty set/no peers, refusal on another port, anoth
 no private key in any plan; help/notes of the built node). **Not run:** against a real `wg` interface. Wired into the tunnel
 edge (`SreBox.TunnelEdge`, F5) after the hub, Layer 0 only.
 
+**`WG.followEndpoint`** (`Nodes/WireGuard.hs`, feature `4bb5fc38`, `specs/self-hosted-tunnel.md` 7.9) re-resolves a
+peer's endpoint **name**, the rule of `wireguard-tools`' `reresolve-dns.sh`: kernel WireGuard resolves a name once, when
+`wg set ... endpoint` runs, and `peerWith`'s `check` does not compare a name endpoint (`wg` shows the address), so
+nothing else ever follows a moved peer. `check`: the peer's latest handshake (`wg show IF dump`, field 5) younger than
+`followStaleAfter` (135 s) is `Success` without a lookup; stale (or never, or no endpoint yet) the name is looked up
+(`resolveEndpoint`: `getaddrinfo` for UDP, answers rendered numerically as the dump prints them, `[v6]:port` bracketed)
+and an answer equal to the endpoint in use is `Success` (no flapping between a name's addresses), none is `Failure`
+naming both; a failed or empty lookup, an unreadable dump, a key file not there yet, or the peer not on the interface is
+`Unknown`. `up` re-reads and decides again: a move runs `wg set IF peer KEY endpoint NAME:PORT` (new `SetEndpoint`
+command; `wg` resolves and takes the first answer), fresh or holding does nothing, a lookup failure, a missing peer or an
+unreadable dump throws (the address in use stays). `down` does nothing. A literal endpoint is never looked up (`check`
+`Success`, `up` a no-op, no `wg` run). `ref` is `wg-peer-endpoint-follow(-value)` on (interface, key file or key); `help`
+names the endpoint, `notes` the 135 s rule and the key (public). The decision is pure (`peerSession`, `sessionStale`,
+`followVerdict`, `followCheck`); `FollowOptions` swaps the threshold, resolver and clock (`followEndpointWith`). No
+rate limit of its own: under `serve` the tending loop's interval is how often a stale peer asks its resolver.
+`WireGuardMesh`: `PeerDecl.peer_follow_endpoint :: Maybe Bool` (last field, absent from the JSON when unset), copied to
+`PeerLink.link_follow_endpoint :: Bool` (hand-written instances: the generic keys in the generic order, the new key only
+when true, read as false when missing), and `hostOp` adds one follow node per followed link, injected after that link's
+peer (the same `peerOp \`inject\` serverIface` the peer group holds, so one node in the fold) and a dependency of the
+host node only (a failed lookup holds no route). `validate` refuses it without an endpoint or on a literal
+(`FollowNeedsName`). Unset, every seed, host spec, document and graph is what it was (`WireGuardMeshSpec` pins a link's
+JSON). **Run:** Layer 0, `Test.WireGuardSpec` "followEndpoint" (11 cases: the dump read, staleness at the boundary,
+holds among several answers, moves, lookup failures, check verdicts and reasons, the argv, the node's help/notes/ref,
+the literal and missing-key-file paths through the real `check`/`up` without `wg`, the system resolver on `localhost`
+and on a `.invalid` name), `Test.WireGuardMeshSpec` "follow endpoint" (7 cases); and **Layer 2**, below
+("`Test.TunnelHostSpokeSpec`"). **Not run:** `serve` tending it; a real DNS server or record; IPv6 endpoints against
+a real `wg` (only the rendering, through `getaddrinfo` on `localhost`).
+
 `Nginx.Edge` (`Nodes/Nginx/Edge.hs`, F4 of `specs/self-hosted-tunnel.md`) is nginx as the tunnel's TLS edge, a new
 renderer beside `Nginx.renderVHost` (which is untouched and now pinned by a golden in `Test.NginxEdgeSpec`). Two files in
 salmon's own directory (`/etc/nginx/salmon-edge` by default), each written whole by `filecontents`: `nginx.conf` (`daemon
@@ -875,6 +903,31 @@ binary and directive have no teardown; the open escalation on F5's kept nodes); 
 other `Immaterial` nodes were not audited for `wg-server`'s parking gap beyond what the test exercises. The loop's
 journal is chatty: directory nodes re-apply on the delay ladder (`supReapply`) and each logs `Eval`/`Done`.
 
+## `Test.TunnelHostSpokeSpec`: a host spoke following the edge's name (Layer 2, feature `4bb5fc38`)
+
+In the experimental suite. Rootless podman, a network of the test's own, three containers of
+`localhost/salmon-tunnel-l2-edge:1` started with `--entrypoint sleep` (no systemd) and `--cap-add NET_ADMIN` in their
+own user and network namespaces; no host port, nothing on the host's WireGuard, routes or nftables; nothing pulled or
+built. Edges A and B: one private key (generated in A, copied to B through the test's memory, never printed), the
+same `wg-tun` at `10.77.0.1/24` on 51820, made by hand with `ip`/`wg`. The spoke: `salmon-tunnel` bind-mounted, the
+real `salmon-tunnel run up` of a `spoke` directive (`Mesh.genHost` of the tunnel's mesh shape: the edge on
+`edge.l2.test:51820` with `peer_follow_endpoint`, the spoke keepalive 25, one policy edge -> spoke tcp/8080), the
+name in the container's `/etc/hosts` (pointed at A by `--add-host`, rewritten in place to B later), key under
+`/etc/wireguard` for AppArmor. Skipped loudly without podman, the image or the binary.
+
+**Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0), passing in 158 s:** pass 1 brought the spoke up
+(interface, key, nft input chain, the peer on the name; `wg` resolved it to A) and a handshake with A followed; the
+follow node was `Skip` (no handshake yet, so stale; the name gave A, the address in use: holds). Pass 2, fresh:
+`Skip`, still A. A's interface deleted, the spoke's latest handshake reached 140 s after 139 s of waiting. Pass 3,
+stale, the name still on A: `Skip`, still A. `/etc/hosts` pointed at B; pass 4: the follow node ran (`Eval`, `Done`),
+the endpoint became B's address, the spoke handshook with B and B counted bytes received from it. Pass 5: `Skip`,
+still B. No pass printed the spoke's private key. Container and network lists were the same before and after.
+This is also the first time a tunnel `spoke` directive (`WireGuardMesh.hostOp`) was applied with a real `wg`
+anywhere (F15's "not run: a host applying its document with `wg`"), though through `run up` on stdin, not a
+followed pull-mode document. **Not run:** `run serve --follow` on the host; the turnup's own `hostSpecOf` output
+(Layer 0 only: the test builds the same mesh shape directly, because a host's own view does not need its own key, while
+the turnup file asks for it before the host has made one); a real edge, DNS server or network.
+
 ## `SreBox.TunnelTurnup` and `salmon-tunnel`: the tunnel's turnup (F6)
 
 `specs/self-hosted-tunnel.md` section 5, in `salmon-ops-recipes-experimental` (the edge uses ACME), with the
@@ -919,8 +972,14 @@ lists that package (`cabal.perso.project` or an ad hoc one), never through `caba
 - **`edge.endpoint_name`** (optional, feature `6020e5cb`): a DNS name written into every `join.json` as
   `NAME:wg_port` instead of the address (`kitEndpoint`), so a kit follows an edge that changes address (the
   kit re-resolves it, see "`rs/salmon-tunnel-kit`"). Unset, nothing renders differently (`whenSet`; the join
-  node's notes and file are byte for byte as before). The edge directive and host spokes keep the address:
-  kernel WireGuard looks an endpoint up once. Refused when it is not a host name (labels of `[A-Za-z0-9-]`, 1 to
+  node's notes and file are byte for byte as before). The edge directive keeps the address. Host spokes kept it
+  too until feature `4bb5fc38` (spec 7.9): `hostSpecOf` now gives the host's view of the edge peer
+  `NAME:wg_port` with `peer_follow_endpoint`, so the spoke follows the name (`WG.followEndpoint`), and
+  `hostDocumentNotes` adds "the host dials the edge at NAME:PORT and looks the name up again while its session is
+  stale". That changes the host documents of a file that already set `endpoint_name` (no host is known to have
+  applied one); unset, the documents and notes are byte for byte as before (`TunnelTurnupSpec`, 4 cases: set and
+  unset documents, the spoke graph's one follow node after the edge's peer, the notes; the old "host spoke keeps the
+  address" assertion was dropped). Refused when it is not a host name (labels of `[A-Za-z0-9-]`, 1 to
   63, no hyphen at either end, 253 in all, a trailing dot allowed) or is all digits and dots. Accepted with
   `edge.gcp` too (the reserved address does not move, but the operator may move the edge). Nobody here keeps
   the name's record pointing at the edge: the operator's DNS does. **Run:** Layer 0 (`Test.TunnelTurnupSpec`,

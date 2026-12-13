@@ -34,8 +34,11 @@ down, which is why "Salmon.Builtin.Nodes.WireGuard"'s @peer@ has a @down@.
   or its 'peer_keepalive'); it is reached only through peers that have one. Two peers that both lack an
   endpoint have no link. There is no NAT traversal and no roaming.
 * An endpoint given as a host name is resolved by WireGuard when the peer is
-  configured. Following a changed address is left to the peer node's
-  @check@ and the tending loop, not done here.
+  configured, and only then. A peer declared with 'peer_follow_endpoint'
+  is followed: every host linking to it also gets
+  @WG.followEndpoint@, which looks the name up again while the session is
+  stale and moves the endpoint when the name gives another address. Without
+  it (the default) nothing follows a changed address.
 * Policies are enforced on the input of the mesh interface (traffic addressed
   to the host). Traffic a router forwards between the mesh and elsewhere is
   governed by the router's forward chain (mesh-interface traffic only), not
@@ -76,7 +79,7 @@ module SreBox.WireGuardMesh (
     inSubnet,
 ) where
 
-import Data.Aeson (FromJSON, ToJSON (..), object, pairs, (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), object, pairs, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Bits (complement, shiftL, (.&.), (.|.))
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as Map
@@ -134,10 +137,15 @@ data PeerDecl = PeerDecl
     -- of its links; @0@ turns it off (@wg set ... persistent-keepalive 0@).
     -- Unset (the default, and absent from the JSON): 25 s on every link when
     -- the host has no endpoint, none otherwise, as before this field existed
+    , peer_follow_endpoint :: Maybe Bool
+    -- ^ @Just True@: every host linking to this peer follows its endpoint
+    -- __name__ ('WG.followEndpoint'), which needs an endpoint whose host is
+    -- a name. Unset (the default, and absent from the JSON) or @Just False@:
+    -- nothing follows it, as before this field existed
     }
     deriving (Eq, Show, Generic)
 
--- | A missing @peer_keepalive@ reads as 'Nothing'.
+-- | A missing @peer_keepalive@ or @peer_follow_endpoint@ reads as 'Nothing'.
 instance FromJSON PeerDecl
 
 -- | @peer_keepalive@ is written only when set, so a declaration without one
@@ -152,6 +160,7 @@ instance ToJSON PeerDecl where
               , "peer_groups" .= p.peer_groups
               ]
                 <> ["peer_keepalive" .= k | Just k <- [p.peer_keepalive]]
+                <> ["peer_follow_endpoint" .= f | Just f <- [p.peer_follow_endpoint]]
             )
     toEncoding p =
         pairs
@@ -161,6 +170,7 @@ instance ToJSON PeerDecl where
                 <> "peer_endpoint" .= p.peer_endpoint
                 <> "peer_groups" .= p.peer_groups
                 <> maybe mempty ("peer_keepalive" .=) p.peer_keepalive
+                <> maybe mempty ("peer_follow_endpoint" .=) p.peer_follow_endpoint
             )
 
 data Proto = Tcp | Udp | Icmp | AnyProto
@@ -211,11 +221,44 @@ data PeerLink = PeerLink
     , link_endpoint :: Maybe Text
     , link_allowed_ips :: [Text]
     , link_keepalive :: Maybe Int
+    , link_follow_endpoint :: Bool
+    -- ^ follow the endpoint's name ('WG.followEndpoint'); written only when
+    -- true, so a link without it encodes as it did before the field existed
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON PeerLink
-instance ToJSON PeerLink
+-- | A missing @link_follow_endpoint@ reads as false.
+instance FromJSON PeerLink where
+    parseJSON = withObject "PeerLink" $ \o ->
+        PeerLink
+            <$> o .: "link_name"
+            <*> o .: "link_pubkey"
+            <*> o .:? "link_endpoint"
+            <*> o .: "link_allowed_ips"
+            <*> o .:? "link_keepalive"
+            <*> o .:? "link_follow_endpoint" .!= False
+
+-- | The generic encoding's keys, in its order, plus @link_follow_endpoint@ only when true.
+instance ToJSON PeerLink where
+    toJSON l =
+        object
+            ( [ "link_name" .= l.link_name
+              , "link_pubkey" .= l.link_pubkey
+              , "link_endpoint" .= l.link_endpoint
+              , "link_allowed_ips" .= l.link_allowed_ips
+              , "link_keepalive" .= l.link_keepalive
+              ]
+                <> ["link_follow_endpoint" .= True | l.link_follow_endpoint]
+            )
+    toEncoding l =
+        pairs
+            ( "link_name" .= l.link_name
+                <> "link_pubkey" .= l.link_pubkey
+                <> "link_endpoint" .= l.link_endpoint
+                <> "link_allowed_ips" .= l.link_allowed_ips
+                <> "link_keepalive" .= l.link_keepalive
+                <> (if l.link_follow_endpoint then "link_follow_endpoint" .= True else mempty)
+            )
 
 -- | A rule in the host's mesh input chain, as the words handed to @nft@.
 newtype NftRuleSpec = NftRuleSpec {rule_words :: [Text]}
@@ -264,6 +307,7 @@ data MeshError
     | ExitEndpointNotLiteral Text
     | UnknownHost Text
     | BadKeepalive Text Int
+    | FollowNeedsName Text
     deriving (Eq, Show)
 
 renderError :: MeshError -> Text
@@ -284,6 +328,7 @@ renderError e = case e of
     ExitEndpointNotLiteral p -> "exit router " <> p <> " needs an endpoint that is an IPv4 literal (its route is pinned by address)"
     UnknownHost h -> "no such peer in the seed: " <> h
     BadKeepalive p k -> "peer " <> p <> " has a keepalive that is not 0 to 65535 seconds: " <> tshow k
+    FollowNeedsName p -> "peer " <> p <> " is to be followed (peer_follow_endpoint) but has no endpoint whose host is a name"
 
 tshow :: Show a => a -> Text
 tshow = Text.pack . show
@@ -336,7 +381,7 @@ duplicates xs = Map.keys (Map.filter (> (1 :: Int)) (Map.fromListWith (+) [(x, 1
 
 -- | Every refusal at once; empty when the seed is sound.
 validate :: MeshSeed -> [MeshError]
-validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> keepaliveErrs <> policyErrs <> routerErrs
+validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> keepaliveErrs <> followErrs <> policyErrs <> routerErrs
   where
     peers = s.mesh_peers
     msubnet = parseCidr s.mesh_subnet
@@ -353,6 +398,14 @@ validate s = subnetErrs <> nameErrs <> addrErrs <> keyErrs <> endpointErrs <> ke
     keyErrs = [DuplicatePubkey [p.peer_name | p <- peers, p.peer_pubkey == k] | k <- duplicates (peer_pubkey <$> peers)]
     endpointErrs = [BadEndpoint p.peer_name ep | p <- peers, Just ep <- [p.peer_endpoint], Nothing <- [parseEndpoint ep]]
     keepaliveErrs = [BadKeepalive p.peer_name k | p <- peers, Just k <- [p.peer_keepalive], k < 0 || k > 65535]
+    followErrs =
+        [ FollowNeedsName p.peer_name
+        | p <- peers
+        , p.peer_follow_endpoint == Just True
+        , not (maybe False (isName . fst) (p.peer_endpoint >>= parseEndpoint))
+        ]
+    -- an IPv4 literal or a bracketed IPv6 one is not a name
+    isName h = parseIpv4 h == Nothing && not ("[" `Text.isPrefixOf` h) && Text.any (`notElem` ("0123456789.:" :: String)) h
     groups = nub (concatMap peer_groups peers)
     policyErrs =
         concat
@@ -439,6 +492,7 @@ genChecked s me =
             , link_endpoint = p.peer_endpoint
             , link_allowed_ips = (p.peer_addr <> "/32") : routerNets p
             , link_keepalive = keepalive
+            , link_follow_endpoint = p.peer_follow_endpoint == Just True
             }
         | p <- others
         , linked p
@@ -498,7 +552,7 @@ and nft rules the 'HostSpec' asks for.
 -}
 hostOp :: Reporter Report -> Binaries -> HostSpec -> Op
 hostOp r bins h =
-    op "wireguard-mesh-host" (deps [routing, forwarding, filtering]) $ \actions ->
+    op "wireguard-mesh-host" (deps ([routing, forwarding, filtering] <> follows)) $ \actions ->
         actions{help = "wireguard mesh host " <> h.host_name}
   where
     wg_r = contramap RunWireGuard r
@@ -535,7 +589,22 @@ hostOp r bins h =
     -- grouping node: that one has no effect, and what is injected onto it
     -- alone is a sibling of the peers, not something they wait for.
     peers :: Op
-    peers = op "wireguard-mesh-peers" (deps ((`inject` serverIface) . peerOp <$> h.host_peers)) id `inject` serverIface
+    peers = op "wireguard-mesh-peers" (deps (linkedPeer <$> h.host_peers)) id `inject` serverIface
+
+    linkedPeer :: PeerLink -> Op
+    linkedPeer l = peerOp l `inject` serverIface
+
+    -- a followed link's endpoint name is looked up again while its session
+    -- is stale, after its peer is in place; none unless the seed asked, so
+    -- a host without 'link_follow_endpoint' has the graph it had before. A
+    -- dependency of the host node only: a lookup that fails holds no route.
+    follows :: [Op]
+    follows =
+        [ WG.followEndpoint wg_r bins.binWg h.host_iface (WG.PeerKeyValue l.link_pubkey) e `inject` linkedPeer l
+        | l <- h.host_peers
+        , l.link_follow_endpoint
+        , Just e <- [l.link_endpoint]
+        ]
 
     pinOps = [pinHostRoute ip_r bins a `inject` peers | a <- h.host_exit_pins]
 

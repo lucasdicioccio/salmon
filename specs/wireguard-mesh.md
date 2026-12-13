@@ -58,9 +58,15 @@ One JSON document describes the whole mesh:
 - **A public key travels inline** (it is not a secret; it is collected out of band, e.g. from
   `wg pubkey` on the host after a first run). No private key is in the seed.
 - **An endpoint** is `host:port`, the host an IPv4 literal or a name. A name is resolved by `wg`
-  when the peer is set. The module header leaves following a changed address to the peer's
-  `check` and the tending loop, but that `check` does not compare an endpoint given as a name
-  (`wg` shows the resolved address), so a changed address behind a name is not noticed.
+  when the peer is set, and only then; the peer's `check` does not compare an endpoint given as a
+  name (`wg` shows the resolved address), so by default a changed address behind a name is not
+  noticed. **`peer_follow_endpoint: true`** (optional, absent from the JSON when unset; since
+  `specs/self-hosted-tunnel.md` 7.9) asks every host linking to that peer to follow its name:
+  the link carries `link_follow_endpoint` (written only when true) and `hostOp` adds
+  `WG.followEndpoint` after the peer, which looks the name up again once the session is stale
+  (latest handshake 135 s old, `reresolve-dns.sh`'s rule) and sets the endpoint again when the
+  name no longer gives the address in use. `validate` refuses it on a peer without an endpoint or
+  with a literal one (`FollowNeedsName`). Unset, no seed, host spec or graph changes.
 - **Groups** are free-form labels; **policies** go from groups to groups with a protocol (`Tcp`,
   `Udp`, `Icmp`, `AnyProto`) and, for TCP/UDP only, port ranges (none: every port).
 - **Routers** are peers that also carry a network. `0.0.0.0/0` makes a peer the mesh's exit node;
