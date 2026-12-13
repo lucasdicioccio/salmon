@@ -451,7 +451,11 @@ turnup's own pass with an edge ran against containers (feature `2b268f83`, `Test
 uploaded the binary and microdns to an ssh-reached systemd edge, applied the edge directive with pebble, read the key
 back and delivered a host's spoke over ssh on port 2222 (a WireGuard handshake followed); a second pass changed nothing;
 a new microdns upload restarted microdns once; `run down` tore the host's link and then the edge down over ssh, keeping
-both WireGuard keys and the ACME account. Not run: the GCP edge, a kit peer in that pass, any real machine.
+both WireGuard keys and the ACME account. Since feature `c6d2b8b8` (part 7) the same pass runs with a kit peer
+and `hosts_signing_key`: a wrong pinned edge key is refused by ssh before anything reaches the edge, the salmon-binary
+kit joins with what the turnup issued and its service is served through the edge, the host document verifies for its
+label only, and a `run up` after the `run down` brings the edge back on its kept key with both spokes handshaking
+again (the kit untouched). Not run: the GCP edge, the Rust kit in that pass, any real machine.
 
 Under systemd, with its own `run down` (feature `777d5dc5`, part 6 of the Layer 2 follow-ups, 2026-12-13): on the
 host, `salmon-tunnel config host-follow --peer PEER --registry REGISTRY [--follow-key KEY.pub] | salmon-tunnel run
