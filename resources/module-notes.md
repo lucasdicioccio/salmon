@@ -1638,6 +1638,9 @@ route or ACME), and the real edge had met a host only under `host-push` and only
   `not-found`, no peer on the host, no page; a second `run down` succeeded. No output, edge log, journal (host's and
   edge's) or registry access log held the host's private key or the signing key's `d`. Containers, the network and
   the temporary directory removed by exact name. microdns `97d6c41` built in a scratch directory of the worktree.
+  The whole experimental suite: 330 passing in 1284 s, this case again in 52 s (16 s again for the re-admission),
+  through a local `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no
+  `salmon-tunnel-kit` binary, and the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
 - **Not run:** the re-admission without traffic from the host (only the keepalive: expected up to the 120 s rekey
   age plus a keepalive, not measured here); the edge's `run serve` tending the host's peer; `edge.endpoint_name`
   with the real edge (the name would need a resolver the host uses; aardvark aliases stood for it with hand-made
