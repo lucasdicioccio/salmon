@@ -1,0 +1,30 @@
+# The image of Test.SelfUploadSpec: a throwaway sshd (sshd, sudo, rsync and a
+# login `salmon` that may sudo without a password) that is also the control
+# machine (the ssh client and rsync), so the test's ssh never runs on, or
+# reads anything of, the machine running the test.
+#
+#   podman build --pull=never -t localhost/salmon-self-upload-l2-ssh:1 \
+#       salmon-ops-recipes/test/self-upload-l2
+#
+# The fixture binary is bind-mounted from a host build, and GHC links it
+# against the build machine's glibc, so BASE must be at least as recent: the
+# default is Ubuntu 26.04 (glibc 2.43); any image of it already present will
+# do, e.g. --build-arg BASE=localhost/salmon-tunnel-l2-edge:1.
+# No host key and no authorized key are in the image: the test generates
+# both per run in a temporary directory, bind-mounts them, and pins the host
+# key in a known-hosts file of its own. `salmon` has no ~/tmp: a fresh login.
+ARG BASE=docker.io/library/ubuntu:26.04
+FROM ${BASE}
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-server openssh-client sudo rsync \
+      libgmp10 libffi8 zlib1g libnuma1 \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_* \
+ && useradd -m -s /bin/bash salmon \
+ && usermod -p '*' salmon \
+ && install -d -m 0700 -o salmon -g salmon /home/salmon/.ssh \
+ && echo 'salmon ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/salmon \
+ && chmod 0440 /etc/sudoers.d/salmon \
+ && mkdir -p /run/sshd
+CMD ["/usr/sbin/sshd", "-D", "-e"]

@@ -139,6 +139,7 @@ test-suite salmon-ops-recipes-test
                     , Test.ListedPathsSpec
                     , Test.PathListReference
                     , Test.DeferredSpec
+                    , Test.SelfUploadSpec
                     , Test.DownTreeSpec
                     , Test.FilesystemSpec
                     , Test.FollowCacheSpec
@@ -259,6 +260,8 @@ test-suite salmon-ops-recipes-test
                     , unix ^>=2.8.7.0
                     , wai ^>=3.2.5
                     , warp ^>=3.4.16
+    -- puts salmon-ops-self-upload-fixture on the PATH of `cabal test` (Test.SelfUploadSpec bind-mounts it)
+    build-tool-depends: salmon-ops:salmon-ops-self-upload-fixture
     -- Salmon.Actions.Serve reads its input handle on a forked thread, so a
     -- test driving the loop wants a runtime where a blocking read does not
     -- stall every other Haskell thread. -rtsopts so that a large-graph run

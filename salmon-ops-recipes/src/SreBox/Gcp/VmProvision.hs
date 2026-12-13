@@ -404,8 +404,18 @@ handOff r cfg sshNeeds = foldl inject (trackedGraph call) (uploaded : sshReady :
             (Self.Remote cfg.vmp_sshUser cfg.vmp_sshHost)
             cfg.vmp_selfPath
 
+    -- The copy stands on the directory it goes into ('Self.uploadDirectory'),
+    -- an ssh call too: declared again here standing on the probe (the same
+    -- node, by its ref), else it would be the probe's sibling and could run
+    -- before the VM answers.
     uploaded :: Op
-    uploaded = trackedGraph upload `inject` sshReady
+    uploaded =
+        foldl
+            inject
+            (trackedGraph upload `inject` sshReady)
+            [ d `inject` sshReady
+            | d <- Self.uploadDirectory (clientOpts cfg) rSelf (Self.Remote cfg.vmp_sshUser cfg.vmp_sshHost) cfg.vmp_remoteDir
+            ]
 
     call :: Tracked' (Self.RemoteCall directive)
     call =
