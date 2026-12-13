@@ -1,0 +1,27 @@
+# The git-over-ssh image of Test.TunnelHostFollowGitSshSpec: the registries
+# image (Containerfile.registries, built first as
+# localhost/salmon-tunnel-l2-registries:1) with sshd and the ssh client. The
+# registry container serves the bare repository to a login `git` whose shell
+# is git-shell; the host container's git clones over ssh with the client.
+# No host key and no authorized key are in the image: the registry makes its
+# host key at start (ssh-keygen -A), the host makes its own key, and the test
+# authorizes the one and pins the other, so nothing reads the operator's
+# ~/.ssh. sshd's units are disabled: a host booted from this image runs no
+# sshd (it has no host key either); the registry starts sshd by hand.
+#
+#   podman build --pull=never -t localhost/salmon-tunnel-l2-registries-ssh:1 \
+#       -f salmon-ops-recipes-experimental/test/tunnel-l2/Containerfile.registries-ssh \
+#       salmon-ops-recipes-experimental/test/tunnel-l2
+#
+# Local tag only; nothing is pushed.
+FROM localhost/salmon-tunnel-l2-registries:1
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-server openssh-client \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_* \
+ && { systemctl disable ssh.service ssh.socket 2>/dev/null || true; } \
+ && useradd -m -s /usr/bin/git-shell git \
+ && usermod -p '*' git \
+ && install -d -m 0700 -o git -g git /home/git/.ssh \
+ && mkdir -p /run/sshd

@@ -66,7 +66,32 @@ Needs, else skipped loudly (reported as passing): @podman@, the image
 (@SALMON_TEST_TUNNEL_BIN@, else the PATH). It pulls nothing and builds
 nothing.
 -}
-module Test.TunnelHostFollowRegistriesSpec (tests) where
+module Test.TunnelHostFollowRegistriesSpec (
+    tests,
+
+    -- * For "Test.TunnelHostFollowGitSshSpec", which runs the same set-up from another image
+    Env (..),
+    Resource,
+    acquireWith,
+    release,
+    Host (..),
+    hostOf,
+    upAndHandshake,
+    noSecrets,
+    stateDirGone,
+    commitDocument,
+    commitDocumentWith,
+    expectOk,
+    registryName,
+    stateDir,
+    unit,
+    lastLines,
+    trim,
+    podman,
+    podmanOut,
+    succeeds,
+    waitForSecs,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)
@@ -258,9 +283,16 @@ layer2 =
             Right (env, _) -> k env
 
 acquire :: IO Resource
-acquire = do
+acquire = acquireWith registriesImage "SALMON_TEST_TUNNEL_REGISTRIES_IMAGE" "Containerfile.registries" "salmon-hfr-"
+
+{- | The set-up below from an image (its default, the variable naming
+another, its Containerfile under @test\/tunnel-l2@, for the skip message)
+and with containers named by a prefix of the caller's.
+-}
+acquireWith :: String -> String -> String -> String -> IO Resource
+acquireWith defaultImage imageVar containerfile prefix = do
     hasPodman <- isJust <$> findExecutable "podman"
-    image <- maybe registriesImage id <$> lookupEnv "SALMON_TEST_TUNNEL_REGISTRIES_IMAGE"
+    image <- maybe defaultImage id <$> lookupEnv imageVar
     fromEnv <- lookupEnv "SALMON_TEST_TUNNEL_BIN"
     bin <- maybe (findExecutable "salmon-tunnel") (pure . Just) fromEnv
     binOk <- maybe (pure False) doesFileExist bin
@@ -269,12 +301,12 @@ acquire = do
         _ | not hasPodman -> pure (Left "`podman` not found on PATH")
         _
             | not imageOk ->
-                pure (Left ("the image " <> image <> " is not built (podman build --pull=never -t " <> registriesImage <> " -f salmon-ops-recipes-experimental/test/tunnel-l2/Containerfile.registries salmon-ops-recipes-experimental/test/tunnel-l2, after the edge image)"))
+                pure (Left ("the image " <> image <> " is not built (podman build --pull=never -t " <> defaultImage <> " -f salmon-ops-recipes-experimental/test/tunnel-l2/" <> containerfile <> " salmon-ops-recipes-experimental/test/tunnel-l2, after the images it is built from)"))
         Just b | binOk -> do
             suffix <- uniqueSuffix
             tmp <- getTemporaryDirectory
             dir <- createTempDirectory tmp "salmon-tunnel-host-follow-registries"
-            let name what = "salmon-hfr-" <> what <> "-" <> suffix
+            let name what = prefix <> what <> "-" <> suffix
                 env = Env b image dir (name "net") (name "edge") (name "registry") (name "dns") (name "host")
                 stop = do
                     forM_ [env.envHost, env.envDns, env.envRegistry, env.envEdge] $ \c ->

@@ -957,8 +957,30 @@ Open question for the owner: a registry URL carrying its password (`https://user
 and would be written into the unit's `ExecStart=` and failure text; refusing it in `hostFollowProblems` would change
 what such a directive does (it would fail), so it is not done here.
 
-Not run: git over ssh; the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local
+Not run: git over ssh (**run since**, 7.18); the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local
 registry; bucket registries; a real machine.
+
+### 7.18 The host's unit from git over ssh (feature `f763afd5`, 2026-12-13)
+
+Part 11 of the Layer 2 follow-ups, test-only: no source module changed, so every directive, unit, note and document
+renders as before (Layer 0 pins `git+ssh://git@registry.l2.test/srv/git/hosts.git#main:hosts` and the scp-like
+`git+git@registry.l2.test:/srv/git/hosts.git#main:hosts`: `config` keeps them verbatim, `ExecStart=` carries them,
+the directive has the keys it had, the checkout is the loop's and the teardown's notes name it with the same line as
+for `git://`). A new module, `Test.TunnelHostFollowGitSshSpec`, runs 7.17's set-up from a new image
+(`Containerfile.registries-ssh`: the registries image plus sshd and the ssh client) with sshd in the registry
+container (host key made at start, public-key authentication only, one login `git` with `git-shell`). With no ssh
+configuration on the host the unit ran and every round failed at once (`Host key verification failed.`: ssh has no
+terminal under the unit to ask on, so it refuses rather than hangs) with nothing applied; with **the operator's**
+drop-in in `/etc/ssh/ssh_config.d` naming a key the host made and a known-hosts file pinning the registry's host key,
+but the key not yet authorized, rounds failed on `Permission denied (publickey)`; the key authorized at the registry
+and `run up` again (the unit not restarted), the loop cloned over ssh and applied and the host handshook with the
+edge; a force-pushed branch was followed; `run down` removed the checkout. salmon's unit, argv and directive hold no
+ssh material; the host's ssh private key was in no output, journal or sshd log. Details in
+`resources/module-notes.md` ("`Test.TunnelHostFollowGitSshSpec`").
+
+Not run: the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local registry; bucket
+registries; git over ssh with the real edge directive; an ssh key with a passphrase or an agent; a host key rotated at
+the registry under the loop; a real forge or a real machine.
 
 ## 8. Conventions, point by point
 

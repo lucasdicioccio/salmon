@@ -1743,11 +1743,57 @@ the checkout, the same line as for `git://`.
   the 100-byte limit, so the graph is the one refused node. All 4 passed again with the default `/tmp`, and one
   failed again under the long `TMPDIR`. Those tests depend on the length of the temporary directory's path (not
   changed here). `cabal build all` built.
-- **Not run:** git over `ssh://`; a credential with a real forge (token scopes, a password rotated under the loop);
+- **Not run:** git over `ssh://` (**run since**, feature `f763afd5`, "`Test.TunnelHostFollowGitSshSpec`"); a credential with a real forge (token scopes, a password rotated under the loop);
   a password in the URL itself (`https://user:pass@...`): `hostFollowProblems` does not refuse one, and it would land
   in the unit's `ExecStart=`, the journal's failure text and the checkout's configuration (an owner question, not
   changed here); git over HTTPS with the real edge directive at the other end; bucket registries; the kit image
   pulled from a throwaway local registry; the edge's `run serve` tending the host's peer; a real machine.
+
+## `Test.TunnelHostFollowGitSshSpec`: the `host_follow` unit from git over ssh (part 11 of the Layer 2 follow-ups, feature `f763afd5`)
+
+Test-only: no source module changed, so every directive, unit, note and document renders as before. The third git
+transport under the unit, after `git://` and `https://` ("`Test.TunnelHostFollowRegistriesSpec`", "git over HTTPS
+under the unit"). That module now exports its set-up (`acquireWith IMAGE VAR CONTAINERFILE PREFIX`, the `Host`
+probes, `upAndHandshake`, `noSecrets`, `commitDocumentWith`, ...) and this module runs it from another image; its
+own three cases are unchanged (only its skip message's wording, "after the images it is built from").
+- **Image:** `test/tunnel-l2/Containerfile.registries-ssh`, `localhost/salmon-tunnel-l2-registries-ssh:1`: the
+  registries image plus `openssh-server` and `openssh-client`, no host key, sshd's units disabled (a host booted from
+  it runs no sshd), a login `git` with `git-shell` and no password. Local tag only; the test skips loudly without it
+  (`SALMON_TEST_TUNNEL_REGISTRIES_SSH_IMAGE` names another).
+- **Layer 0** (3 cases): `git+ssh://git@registry.l2.test/srv/git/hosts.git#main:hosts` and the scp-like
+  `git+git@registry.l2.test:/srv/git/hosts.git#main:hosts` pass `hostFollowProblems`, `config host-follow` keeps them
+  verbatim, `ExecStart=` carries them, the directive's JSON has exactly the keys it had; `Git.parseSource` gives the
+  ssh URL, `main` and `hosts`; `hostGitCheckout` is `Registry.defaultWorkdir`'s checkout under the cache; the
+  teardown's notes are the `git://` ones (the checkout line).
+- **Layer 2**: the registries set-up (edge by hand, registry, dnsmasq, host booted with systemd; a network of its own,
+  no aardvark-dns, no host port), plus in the registry `ssh-keygen -A`, `safe.directory '*'` (the bare repository is
+  root's, served as `git`) and sshd started by `podman exec -d` (`PasswordAuthentication=no`,
+  `KbdInteractiveAuthentication=no`, `PermitRootLogin=no`, `AllowUsers=git`, log to `/var/log/sshd.log`). The host
+  makes its own key (`ssh-keygen` in `/etc/salmon-l2-git-ssh`); the test reads its public half and the registry's
+  host public key, never any private key, and never the operator's `~/.ssh`.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0)**, 62 s and 66 s (two runs alone): `run up`
+  with no ssh configuration on the host: the unit active, rounds failing at once with `Host key verification failed.`
+  (no terminal under the unit, so ssh refuses the unknown key instead of asking; the loop sets nothing for ssh, only
+  `GIT_TERMINAL_PROMPT=0`), `2 failed round(s) in a row`, no peer; **the operator's** drop-in
+  `/etc/ssh/ssh_config.d/salmon-l2-git.conf` (`IdentityFile`, `IdentitiesOnly`, `UserKnownHostsFile` pinning the
+  registry's host key) with the key not yet authorized: `git@registry.l2.test: Permission denied (publickey).`, the
+  backoff at 22 s, sshd logging no accepted key; the key authorized and `run up` again: same `InvocationID` (not
+  restarted), the loop cloned over ssh and applied 22 s and 28 s after that `run up` (the backoff), the host
+  handshook with the edge, the checkout at the served commit with `remote.origin.url` the URL as given, sshd logged
+  `Accepted publickey for git`; the branch force-pushed (keepalive 15) was applied and the checkout followed it; `run
+  down` left no unit, no peer, no state directory (checkout included), a second `run down` succeeded. The unit file
+  names no ssh material. No output, journal line (the host's whole journal), sshd log or checkout configuration held
+  the host's ssh private key (its base64 lines), the host's WireGuard key or the signing key's `d`. The case removes
+  the drop-in, the key directory and the authorized key it set. Containers and the network removed by exact name.
+  The whole experimental suite: 335 passing in 907 s, this case in 65 s (applied 23 s after the second `run up`),
+  `Test.TunnelHostFollowRegistriesSpec`'s three Layer 2 cases unchanged beside it, through a local
+  `cabal.perso.project` with a short `TMPDIR` (skipped, as named in their output: the microdns Layer 2 cases, no
+  microdns on PATH; the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
+- **Not run:** a key with a passphrase or an ssh agent (no terminal: expected to fail the round like the host key);
+  the registry's host key rotated under the loop; `known_hosts` hashed or `StrictHostKeyChecking=accept-new`; the
+  scp-like address in Layer 2 (Layer 0 only); git over ssh with the real edge directive; the edge's `run serve`
+  tending the host's peer; the kit image pulled from a throwaway local registry; bucket registries; a real forge or
+  machine.
 
 ## `Test.TunnelHostFollowRealEdgeSpec`: the `host_follow` unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature `15382fb6`)
 
