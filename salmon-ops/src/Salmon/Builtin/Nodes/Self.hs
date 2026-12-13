@@ -23,7 +23,7 @@ import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
-import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Track (Track (..), Tracked (..), bindTracked, trackedGraph, using, (>*<))
 import Salmon.Reporter
 
@@ -51,11 +51,16 @@ data Remote = Remote {remoteUser :: Text, remoteHost :: Text}
 
 data RemoteSelf = RemoteSelf {selfRemote :: Remote, selfRemotePath :: FilePath}
 
-{- | Copies this binary to a remote host.
+{- | Copies this binary to a remote host, into @remotedir@ (relative to the
+login's home unless absolute), made first ('uploadDirectory').
 
 The node the result tracks /is/ the copy (@rsync:sendfile@), not a wrapper
 standing on it: what a caller injects onto it then precedes the copy itself.
-See 'remoteCallNode' for why that matters.
+See 'remoteCallNode' for why that matters. The directory node is one of the
+copy's predecessors, so something a caller injects onto the copy is its
+/sibling/, not its predecessor: a caller whose upload must wait for
+something (ssh to answer at all, say) makes 'uploadDirectory' wait for it
+too, as "SreBox.Gcp.VmProvision" does.
 -}
 uploadSelf :: Reporter Report -> FilePath -> Remote -> SelfPath -> Tracked' RemoteSelf
 uploadSelf = uploadSelfWith Ssh.noClientOpts
@@ -63,7 +68,7 @@ uploadSelf = uploadSelfWith Ssh.noClientOpts
 -- | 'uploadSelf', with explicit ssh client options.
 uploadSelfWith :: Ssh.ClientOpts -> Reporter Report -> FilePath -> Remote -> SelfPath -> Tracked' RemoteSelf
 uploadSelfWith opts r remotedir remote path =
-    Tracked (Track $ const copy) (RemoteSelf remote selfpathOnRemote)
+    Tracked (Track $ const (foldl inject copy (uploadDirectory opts r remote remotedir))) (RemoteSelf remote selfpathOnRemote)
   where
     selfpathOnRemote = remotedir </> takeFileName (getSelfPath path)
     rsyncRemote = Rsync.Remote remote.remoteUser remote.remoteHost
@@ -76,6 +81,30 @@ uploadSelfWith opts r remotedir remote path =
             rsyncRemote
             selfpathOnRemote
     r' = contramap RunRsync r
+
+{- | @mkdir -p DIR@ over ssh, as the login (not under sudo): rsync does not
+make the directory it copies into, and a fresh login has no @~\/tmp@ (rsync
+then exits 3, the failure "Test.SelfUploadSpec" and the tunnel's
+"Test.TunnelSshDeliverySpec" met against a fresh sshd). Creates, never
+removes: other files may be there. No @check@: asking costs what applying
+costs, and @mkdir -p@ is idempotent.
+
+Its 'Ref' is the plain 'Ssh.callWith' one (@mkdir -p DIR@ on that
+user and host), so every upload into the same directory of the same login
+names one node, and a recipe uploading its own files there can make them
+stand on it by declaring it again.
+-}
+remoteDirectory :: Ssh.ClientOpts -> Reporter Report -> Remote -> FilePath -> Op
+remoteDirectory opts r remote dir =
+    Ssh.callWith opts (contramap RunSsh r) Debian.ssh Ssh.preExistingRemoteMachine (Ssh.Remote remote.remoteUser remote.remoteHost) "mkdir" ["-p", Text.pack dir] ""
+
+{- | The 'remoteDirectory' an upload into @remotedir@ needs: none for the
+login's home itself (@\"\"@ or @.@), which always exists.
+-}
+uploadDirectory :: Ssh.ClientOpts -> Reporter Report -> Remote -> FilePath -> [Op]
+uploadDirectory opts r remote remotedir
+    | remotedir `elem` ["", ".", "./"] = []
+    | otherwise = [remoteDirectory opts r remote remotedir]
 
 data RemoteCall a
     = RemoteCall

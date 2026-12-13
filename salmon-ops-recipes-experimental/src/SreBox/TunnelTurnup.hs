@@ -1580,28 +1580,26 @@ sshEdgeCall self t s base keys =
     flip (foldl inject) [microdnsUpload (sshClientOpts s) s.sshUser s.sshHost f `inject` remoteTmp (sshClientOpts s) s.sshUser s.sshHost | CLI.Up <- [base], Just f <- [t.tunnelEdge.edgeMicrodnsUpload]] $
         uploadAndCallSelf self s base (DirEdge (edgeSpecOf t keys))
 
-{- | This binary uploaded into the login's @~\/tmp@ (made first:
-'remoteTmp'), then run there under sudo with the directive on its standard
-input: "Salmon.Builtin.Nodes.Self"'s upload-and-call, with the directory
-made before the upload.
+{- | This binary uploaded into the login's @~\/tmp@, then run there under
+sudo with the directive on its standard input:
+"Salmon.Builtin.Nodes.Self".'Self.uploadAndCallSelfAsSudoWith', which
+makes the directory before the upload since feature @9314ab24@ (this module
+made it itself first, feature @f9c8d9ba@; the graph is the same node for
+node).
 -}
 uploadAndCallSelf :: Self.SelfPath -> SshDecl -> CLI.BaseCommand -> Directive -> Op
 uploadAndCallSelf self s base d =
     trackedGraph $
-        withTmp (Self.uploadSelfWith opts reportPrint "tmp" (Self.Remote s.sshUser s.sshHost) self) `bindTracked` \remote ->
-            Self.callSelfOpts Self.defaultCallOpts{Self.callClient = opts, Self.callAsSudo = True} reportPrint Ssh.preExistingRemoteMachine remote program base d
+        Self.uploadAndCallSelfAsSudoWith opts reportPrint reportPrint "tmp" (Self.Remote s.sshUser s.sshHost) self Ssh.preExistingRemoteMachine program base d
   where
     opts = sshClientOpts s
-    withTmp tracked = tracked{track = Track (\x -> tracked.track.run x `inject` remoteTmp opts s.sshUser s.sshHost)}
 
-{- | @mkdir -p tmp@ over ssh, in the login's home: rsync does not make the
-directory it copies into, and a fresh login has no @~\/tmp@ (rsync then
-exits 3, seen against a fresh sshd in "Test.TunnelSshDeliverySpec").
-Creates, never removes: other files may be there.
+{- | @mkdir -p tmp@ over ssh, in the login's home
+('Self.remoteDirectory', the node the upload of this binary stands on): the
+microdns upload goes into the same directory.
 -}
 remoteTmp :: Ssh.ClientOpts -> Text -> Text -> Op
-remoteTmp opts user host =
-    Ssh.callWith opts reportPrint Debian.ssh Ssh.preExistingRemoteMachine (Ssh.Remote user host) "mkdir" ["-p", "tmp"] ""
+remoteTmp opts user host = Self.remoteDirectory opts reportPrint (Self.Remote user host) "tmp"
 
 {- | Where the turnup uploads @edge.microdns_upload@ on the edge: beside
 this binary, relative to the ssh login's home, as the edge directive's

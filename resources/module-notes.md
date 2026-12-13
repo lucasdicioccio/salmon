@@ -1229,8 +1229,9 @@ whitespace in a path, which rsync's `--rsh` would split; the edge's messages are
 - **Found by the Layer 2 run and fixed:** (1) rsync does not make the directory it copies into, and a fresh login has
   no `~/tmp`: the upload exited 3. `uploadAndCallSelf` (now also the edge's, with the microdns upload standing on the
   same `remoteTmp`) makes it first; inside the opaque deferred walk, so the turnup's outer graph is unchanged, but the
-  edge's up walk has one more node (`Self.uploadAndCallSelfAsSudoWith`, used by other recipes, is unchanged and has
-  the same gap). (2) **The spoke directive's `run down` ran `apt-get remove -q` for `wireguard`, `iproute2` and
+  edge's up walk has one more node (`Self.uploadAndCallSelfAsSudoWith`, used by other recipes, was unchanged and had
+  the same gap; fixed there since feature `9314ab24`, and `uploadAndCallSelf`/`remoteTmp` here are now that helper
+  and `Self.remoteDirectory`, the same nodes, see "The self upload's directory"). (2) **The spoke directive's `run down` ran `apt-get remove -q` for `wireguard`, `iproute2` and
   `nftables`** (the mesh host's `deb` nodes have a `down`; it failed only because apt asked for confirmation) and tried
   to remove the directory holding the key the host keeps. `spokeOp` (what `DirSpoke` now builds) applies
   `Edge.packagesKept` and keeps the key's directory: only `down`s change, help, notes and refs are the mesh's
@@ -3657,6 +3658,38 @@ unchanged refs, runs the re-telling over lines encoded by `Tagged` itself, and h
 `ssh` to show a report is said while the command runs. Run by hand, not by a test: a binary calling itself through a
 stand-in `ssh` on `PATH` (a script that drops the host and runs the rest locally), in all three modes, text and
 `--json`. **Never run: a real ssh hop**, sudo on the far side, or any of it under `run serve`.
+
+**The self upload's directory (feature `9314ab24`).** rsync does not make the directory it copies into, and a fresh
+login has no `~/tmp`, so every `Self.uploadSelf*`/`uploadAndCallSelf*` into `tmp` exited 3 on a machine never logged
+into before (found by the tunnel's `Test.TunnelSshDeliverySpec`, PR #306, which worked around it in the tunnel only).
+`uploadSelfWith` (so every upload-and-call, `VmProvision`'s upload and `DNSRegistration`'s) now injects
+`Self.uploadDirectory` onto the copy: `Self.remoteDirectory` = `Ssh.callWith ... "mkdir" ["-p", DIR] ""`, as the login
+(never sudo), no `check` (Immaterial: re-run each pass, and `mkdir -p` is idempotent; it creates and never removes).
+None for `""` or `.`. Its `ref` is the plain ssh call's (`ssh-run` over the path, user, host, args), so every upload
+into one directory of one login is one node, and the tunnel's `remoteTmp` is that node by construction. **What
+renders differently:** one new `ssh:call` node (`calls mkdir on HOST with args -p tmp and stdin `, notes `mkdir -p
+tmp`) below every self upload; the copy (`rsync:sendfile`) and the call keep their `ref`, `help` and `notes`
+(`Test.DeferredSpec` "the copy and the call render as before"), so nothing running restarts; the tunnel's graphs
+are node for node what they were. Load-bearing: the mkdir is the copy's *predecessor*, so whatever a caller injects
+onto the copy is the mkdir's sibling, not before it: `VmProvision.handOff` re-declares the mkdir standing on its ssh
+probe (same `ref`, so the fold unions its dependencies; else it could run before the VM answers;
+`assertHandOffOrdering` pins it). **Not fixed:** a recipe's own sibling uploads into `tmp/` (MicroDNS's cert, key
+and secret, Postgrest's, PostgresInit's and PostgresMigrations' secret files, DNSRegistration's token and pem,
+KitchenSink's) are injected onto the *call*, siblings of the copy, and in a one-shot pass run first: on a fresh login
+they still exit 3 until each is made to stand on `Self.remoteDirectory` (or `Rsync.sendFile` makes its parent). Run
+(2026-12-13, podman 5.7): Layer 0, `Test.DeferredSpec` (the copy stands on the mkdir, its notes and help, one shared
+node for two uploads and the plain ssh call's ref, none for `""`/`.`, the copy and call unchanged, the VM hand-off's
+mkdir after the probe; `Test.WrapperOrderingSpec`'s Postgrest case unchanged). Layer 2, `Test.SelfUploadSpec`: a
+throwaway sshd in a container of `localhost/salmon-self-upload-l2-ssh:1` (`test/self-upload-l2/Containerfile`,
+built on an Ubuntu 26.04 base, e.g. the tunnel's edge image, plus sshd, sudo, rsync and a login `salmon` with
+passwordless sudo and no `~/tmp`), host and client keys generated per run, the host key pinned, the control machine a
+second container on a network of the test's own (no host port, no ssh from the workstation), running
+`salmon-ops-self-upload-fixture` (`salmon-ops/fixtures/SelfUploadFixture.hs`: `config push ... | run up` calls
+`uploadAndCallSelfAsSudoWith`, the remote run writes a marker under sudo). It made `~/tmp` (the login's), uploaded,
+wrote the root-owned marker; a second run passed; `--remote-dir tmp/a/b` was made whole; no output held the client
+key. With the mkdir taken out the same test failed with rsync's `change_dir "/home/salmon/tmp" failed` (exit 3).
+`Test.TunnelSshDeliverySpec` re-run against the shared node passed. **Not run:** `VmProvision` against a real VM;
+any of it under `run serve`; a non-default ssh port.
 
 **An ssh call's standard input is not public** (`Ssh.callTapped`, so every `Ssh.call*` and every `Self` call;
 feature 0d034411). It used to be in `help` verbatim and in the `ref`'s key, which for a self-call is the machine's

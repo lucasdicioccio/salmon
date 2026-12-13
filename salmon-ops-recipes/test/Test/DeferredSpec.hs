@@ -11,20 +11,24 @@ writes, which is the whole of what the address GCP picks is to the graph.
 module Test.DeferredSpec (tests) where
 
 import Control.Exception (throwIO)
+import Control.Monad (forM_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import qualified Salmon.Builtin.CommandLine as CLI
-import Salmon.Builtin.Extension (Extension, Op, down, dynamics, evalDeps, help, ignoreTrack, nodeps, notes, op, realNoop, ref, up)
+import Salmon.Builtin.Extension (Extension, Op, deps, down, dynamics, evalDeps, help, ignoreTrack, nodeps, notes, op, realNoop, ref, up)
 import qualified Salmon.Builtin.Nodes.Deferred as Deferred
 import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.Nodes.Keys as Keys
+import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (inject)
@@ -57,6 +61,13 @@ tests =
             [ testCase "uploadAndCallSelf: the call depends on the upload" selfCallAfterUpload
             , testCase "uploadAndCallSelfAsSudo: the call depends on the upload" selfSudoCallAfterUpload
             , testCase "what a recipe injects onto the call precedes the call" selfCallAfterInjected
+            ]
+        , testGroup
+            "Self: the upload's directory is made first (feature 9314ab24)"
+            [ testCase "the copy stands on mkdir -p of its directory, as the login" uploadStandsOnMkdir
+            , testCase "the mkdir is the plain ssh call's node, shared by every upload into that directory" mkdirIsSharedNode
+            , testCase "no mkdir for the login's home itself" noMkdirForHome
+            , testCase "the copy and the call render as before" uploadRendersAsBefore
             ]
         ]
 
@@ -194,14 +205,39 @@ knownHostShape = do
 @from@ reaches (transitively, along 'Dag.dagDependencies') some node called
 @to@. 'Nothing' when no node is called @from@.
 -}
+{- | A node of the folded graph, picked by what it shows. The self-call and
+the @mkdir@ its upload stands on ('Self.remoteDirectory') are both
+@ssh:call@: 'Node' tells them apart by their notes.
+-}
+data Node
+    = Named Text
+    | -- | the @ssh:call@ making the self-call (not the @mkdir@)
+      SelfCall
+    | -- | the @ssh:call@ running @mkdir -p@
+      RemoteMkdir
+    deriving (Show)
+
+picks :: Node -> Act Extension -> Bool
+picks (Named name) act = act.shorthand == name
+picks SelfCall act = act.shorthand == "ssh:call" && take 1 act.extension.notes /= ["mkdir"]
+picks RemoteMkdir act = act.shorthand == "ssh:call" && take 1 act.extension.notes == ["mkdir"]
+
 dependsOn :: Op -> Text -> Text -> Maybe Bool
-dependsOn o from to =
+dependsOn o from to = dependsOnNode o (nodeOf from) (nodeOf to)
+  where
+    -- by name, the self-call is what "ssh:call" meant before the upload
+    -- stood on a mkdir of its own
+    nodeOf "ssh:call" = SelfCall
+    nodeOf name = Named name
+
+dependsOnNode :: Op -> Node -> Node -> Maybe Bool
+dependsOnNode o from to =
     case named from of
         [] -> Nothing
         starts -> Just (all reachesTarget starts)
   where
     dag = Dag.foldDag Dag.sameRepresentative (evalDeps o) :: Dag.Dag Extension
-    named name = [r | (r, act) <- Map.toList (Dag.dagNodes dag), act.shorthand == name]
+    named n = [r | (r, act) <- Map.toList (Dag.dagNodes dag), picks n act]
     targets = Set.fromList (named to)
     reachesTarget start = not (Set.null (Set.intersection targets (closure Set.empty (direct start))))
     direct r = Map.findWithDefault [] r (Dag.dagDependencies dag)
@@ -213,6 +249,10 @@ dependsOn o from to =
 assertDependsOn :: Op -> Text -> Text -> IO ()
 assertDependsOn o from to =
     assertEqual (show from <> " depends on " <> show to) (Just True) (dependsOn o from to)
+
+assertNodeDependsOn :: Op -> Node -> Node -> IO ()
+assertNodeDependsOn o from to =
+    assertEqual (show from <> " depends on " <> show to) (Just True) (dependsOnNode o from to)
 
 -- | A stand-in for a 'vmp_beforeCall' upload, or for a recipe's own.
 marker :: Text -> Op
@@ -227,6 +267,9 @@ one-shot pass, and @run serve@ converges them concurrently.
 assertHandOffOrdering :: Op -> IO ()
 assertHandOffOrdering o = do
     assertDependsOn o "ssh:call" "rsync:sendfile"
+    assertNodeDependsOn o (Named "rsync:sendfile") RemoteMkdir
+    -- the mkdir is an ssh call too: it waits for ssh to answer
+    assertNodeDependsOn o RemoteMkdir (Named "gcp-ssh-available")
     assertDependsOn o "ssh:call" "gcp-ssh-available"
     assertDependsOn o "ssh:call" "before-call"
     assertDependsOn o "rsync:sendfile" "gcp-ssh-available"
@@ -311,3 +354,55 @@ vmConfig host =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             }
+
+-------------------------------------------------------------------------------
+-- the upload's directory (feature 9314ab24)
+
+dagOf :: Op -> Dag.Dag Extension
+dagOf o = Dag.foldDag Dag.sameRepresentative (evalDeps o)
+
+actsWhere :: Node -> Op -> [Act Extension]
+actsWhere n o = [act | act <- Map.elems (Dag.dagNodes (dagOf o)), picks n act]
+
+uploadStandsOnMkdir :: IO ()
+uploadStandsOnMkdir = do
+    assertNodeDependsOn sudoCall (Named "rsync:sendfile") RemoteMkdir
+    assertNodeDependsOn sudoCall SelfCall RemoteMkdir
+    case actsWhere RemoteMkdir sudoCall of
+        [act] -> do
+            assertEqual "mkdir -p tmp, not under sudo" ["mkdir", "-p", "tmp"] act.extension.notes
+            assertEqual "on the upload's login and host" "calls mkdir on 198.51.100.7 with args -p tmp and stdin " act.extension.help
+        acts -> assertEqual "one mkdir" 1 (length acts)
+    assertEqual "nothing collides" 0 (length (Dag.dagConflicts (dagOf sudoCall)))
+
+mkdirIsSharedNode :: IO ()
+mkdirIsSharedNode = do
+    let plain = Ssh.callWith Ssh.noClientOpts silent Debian.ssh Ssh.preExistingRemoteMachine (Ssh.Remote "deployer" "198.51.100.7") "mkdir" ["-p", "tmp"] ""
+        refs o = [act.extension.ref | act <- actsWhere RemoteMkdir o]
+    assertEqual "the same ref as a plain ssh mkdir" (refs plain) (refs sudoCall)
+    -- two uploads into the same directory (a sudo and a plain call): one mkdir
+    let both = op "both" (deps [sudoCall, trackedGraph (Self.uploadAndCallSelf silent silent "tmp" selfRemote (Self.SelfPath "/tmp/w/other") ignoreTrack ignoreTrack CLI.Up ())]) id
+    assertEqual "one mkdir node for both" 1 (length (actsWhere RemoteMkdir both))
+    assertEqual "nothing collides" 0 (length (Dag.dagConflicts (dagOf both)))
+
+noMkdirForHome :: IO ()
+noMkdirForHome =
+    forM_ ["", "."] $ \dir -> do
+        let o = trackedGraph (Self.uploadAndCallSelfAsSudo silent silent dir selfRemote (Self.SelfPath "/tmp/w/self") ignoreTrack ignoreTrack CLI.Up ())
+        assertEqual ("no mkdir for " <> show dir) 0 (length (actsWhere RemoteMkdir o))
+        assertDependsOn o "ssh:call" "rsync:sendfile"
+
+{- | The copy and the call are the nodes they were: same refs, help and notes
+(the copy's ref is the source, destination, user and host; the call's is
+the remote command and the directive's tag). Only the mkdir is new.
+-}
+uploadRendersAsBefore :: IO ()
+uploadRendersAsBefore = do
+    let rendered n = [(show act.extension.ref, act.extension.help, act.extension.notes) | act <- actsWhere n sudoCall]
+        copyRef = show (mkRef "rsync-sendfile" ("/tmp/w/self" :: FilePath, "tmp/self" :: FilePath, "deployer" :: Text, "198.51.100.7" :: Text))
+    assertEqual "the copy" [(copyRef, "copies /tmp/w/self to tmp/self over rsync", [])] (rendered (Named "rsync:sendfile"))
+    case rendered SelfCall of
+        [(_, h, ns)] -> do
+            assertEqual "the call's notes" ["sudo", "tmp/self", "run", "up"] ns
+            assertBool ("the call's help: " <> show h) ("calls sudo on 198.51.100.7 with args tmp/self run up and stdin hmac-sha256" `Text.isPrefixOf` h)
+        other -> assertEqual "one self-call" 1 (length other)
