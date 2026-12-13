@@ -1984,11 +1984,42 @@ fixture and golden cases still pass). The kernel kit had only met edges made by 
   built in a scratch directory of the worktree. The whole experimental suite: 327 passing in 1224 s, through a local
   `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no `salmon-tunnel-kit` binary, and
   the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
-- **Not run:** the kit under `run serve` against the real edge (7.14 ran it against hand-made edges); the edge's
-  `run serve` tending the kit's peer, or a revoke (the edge directive without the peer) with the kernel kit; a kit
+- **Not run:** the kit under `run serve` against the real edge (7.14 ran it against hand-made edges) and a revoke
+  (the edge directive without the peer) with the kernel kit: both ran since, `Test.TunnelKitJoinEdgeServeSpec`
+  (below); the edge's `run serve` tending the kit's peer; a kit
   image of its own (decided in `specs/publishing-images.md`: only the Rust kit is published; the host build is
   bind-mounted in the test image); IPv6 inside the tunnel (neither kit has it); `compose.yaml` under a compose tool;
   Docker; a real machine.
+
+## `Test.TunnelKitJoinEdgeServeSpec`: the kernel kit under `run serve` against the real edge, a revoke and a re-admission (feature `279795d9`)
+
+Part 9 of the join kit follow-ups, test-only: no source module changed, so every directive, `join.json`, note and
+document is byte for byte what it was. It reuses `Test.TunnelKitJoinEdgeSpec`'s set-up, which now exports its
+helpers and takes `acquireWith PREFIX ALIAS` (the container prefix, and a podman network alias for the edge; that
+spec's own case passes `"kje"` and no alias, so it runs as before).
+- **Layer 2**, rootless podman, the same shape as `Test.TunnelKitJoinEdgeSpec` (the real edge directive with
+  microdns, pebble's wildcard and nginx; `kit-issue` on a `--network none` control container; `nginx:alpine` on
+  `127.0.0.1:80` only), except: the turnup file sets **`edge.endpoint_name`** (`edge.l2.test`, the edge's network
+  alias), so `join.json` dials the name and the kit's directive carries the follow node; and the kit container's
+  **own command** is spec 7.11's `config kit-join ... > /run/kit.json && exec salmon-tunnel run serve
+  --up-directive /run/kit.json --listen /run/kit.sock`, stdin `/dev/null`, nothing typed into it.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0), passing in 213 s**: the loop applied the
+  directive (the edge as the kit's one peer, on the address the name gives) and handshook within 6 s of the
+  container's start; **a client got the loopback-only page over TLS** through the edge's nginx and the kit;
+  **revoke**: the edge directive without the peer left the edge no peer, the page went, the edge could not reach the
+  kit's `10.77.0.20:8080`; the kit's session went stale 137 s later, and a further 65 s on the kit's `run serve` was
+  still running, the edge still its one peer on the same endpoint (the kit cannot tell a revoke from an outage, and
+  does not try to), no page; **re-admission**: the edge directive with the peer again, and the kit handshook 1 s
+  later with nothing done on its side (its keepalive is 25 s, so the 1 s is partly luck of timing: a stale session
+  retries its handshake on the next keepalive), the page came back. The serve log: 76 lines, no `Failed` line. No
+  byte of the kit's private key in `kit-issue`'s output, the directive, the serve log or the container's output.
+  `Test.TunnelKitJoinEdgeSpec`'s Layer 0 and Layer 2 cases passed again in the same run (22 s). Containers, network
+  and temporary directory removed by exact name. microdns `97d6c41`, built from a clean checkout in a scratch
+  directory.
+- **Not run:** the edge's `run serve` tending the kit's peer (the edge ran `run up` each time); a `kit-rotate` with
+  the kernel kit; the name moving with the real edge (7.14 moved it between hand-made edges); a kit image of its own;
+  Docker; a real machine; IPv6 inside the tunnel and `compose.yaml` under a compose tool (both left for the owner,
+  spec 7.19).
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 

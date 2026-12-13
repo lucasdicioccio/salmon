@@ -53,7 +53,30 @@ on the PATH; the images (it never pulls and builds nothing): the edge image
 and @microdns@ (@SALMON_TEST_MICRODNS@, else the PATH), both built on the
 host.
 -}
-module Test.TunnelKitJoinEdgeSpec (tests) where
+module Test.TunnelKitJoinEdgeSpec (
+    tests,
+
+    -- * For "Test.TunnelKitJoinEdgeServeSpec"
+    Env (..),
+    Resource,
+    acquireWith,
+    release,
+    turnupFile,
+    blogPeer,
+    kitKeyPath,
+    nginxImage,
+    runEdge,
+    control,
+    client,
+    probe,
+    edgeCurl,
+    addressOf,
+    podman,
+    podmanOut,
+    succeeds,
+    waitForSecs,
+    uniqueSuffix,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)
@@ -114,7 +137,7 @@ tests =
     testGroup
         "TunnelKitJoinEdgeSpec: the kernel kit against the real edge directive and kit-issue"
         [ testGroup "Layer 0: the edge's view and the kernel kit's agree" (agreement <$> [Nothing, Just "edge.l2.test"])
-        , withResource acquire release $ \getEnv ->
+        , withResource (acquireWith "kje" Nothing) release $ \getEnv ->
             testCase "Layer 2: the edge directive, kit-issue, the kernel kit in a loopback-only service's namespace: the page through the tunnel; down and up" $ do
                 r <- getEnv
                 case r of
@@ -230,8 +253,13 @@ data Env = Env
 
 type Resource = Either String (Env, IO ())
 
-acquire :: IO Resource
-acquire = do
+{- | The network, the edge booted, pebble and the shim. PREFIX names the
+containers (@salmon-PREFIX-...@) and the work directory; ALIAS, when given,
+is a name the edge answers to on the test network (aardvark-dns), for a
+turnup file with @edge.endpoint_name@.
+-}
+acquireWith :: String -> Maybe String -> IO Resource
+acquireWith prefix alias = do
     hasPodman <- isJust <$> findExecutable "podman"
     hasOpenssl <- isJust <$> findExecutable "openssl"
     image <- maybe edgeImage id <$> lookupEnv "SALMON_TEST_TUNNEL_EDGE_IMAGE"
@@ -247,10 +275,10 @@ acquire = do
         (_, Left why) -> pure (Left why)
         (Right bin, Right dns) -> do
             suffix <- uniqueSuffix
-            (code, out, err) <- readProcessWithExitCode "mktemp" ["-d", "-t", "salmon-kje.XXXXXX"] ""
+            (code, out, err) <- readProcessWithExitCode "mktemp" ["-d", "-t", "salmon-" <> prefix <> ".XXXXXX"] ""
             unless (code == ExitSuccess) $ ioError (userError ("mktemp: " <> err))
             let work = takeWhile (/= '\n') out
-                name what = "salmon-kje-" <> what <> "-" <> suffix
+                name what = "salmon-" <> prefix <> "-" <> what <> "-" <> suffix
                 env = Env bin dns image pebble work (name "net") (name "edge") (name "pebble") (name "shim") (name "svc") (name "kit") (name "probe") ""
                 stop = do
                     -- newest first: podman refuses to remove a container another one's network depends on
@@ -259,7 +287,7 @@ acquire = do
                         when (rc /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", env.envNet] "")
                     void (readProcessWithExitCode "rm" ["-rf", work] "")
-            started <- try (setUp env)
+            started <- try (setUp alias env)
             case started of
                 Left (e :: SomeException) -> do
                     logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "40", c] "") [env.envPebble, env.envShim, env.envEdge]
@@ -284,16 +312,18 @@ release (Right (_, stop)) = stop
 release (Left _) = pure ()
 
 -- | The network, the edge booted, pebble and the shim; the edge's address.
-setUp :: Env -> IO String
-setUp env = do
+setUp :: Maybe String -> Env -> IO String
+setUp alias env = do
     createDirectoryIfMissing True (env.envWork </> "work" </> "kits")
     podman ["network", "create", env.envNet]
     podman
-        [ "run", "-d", "--name", env.envEdge, "--network", env.envNet, "--cap-add", "NET_ADMIN"
-        , "-v", env.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
-        , "-v", env.envMicrodns <> ":" <> uploadedMicrodns <> ":ro,Z"
-        , env.envImage
-        ]
+        ( [ "run", "-d", "--name", env.envEdge, "--network", env.envNet, "--cap-add", "NET_ADMIN"]
+            <> maybe [] (\a -> ["--network-alias", a]) alias
+            <> [ "-v", env.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+               , "-v", env.envMicrodns <> ":" <> uploadedMicrodns <> ":ro,Z"
+               , env.envImage
+               ]
+        )
     waitForSecs 90 "the edge's systemd" $ do
         (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "systemctl", "is-system-running"] ""
         pure (takeWhile (/= '\n') out `elem` ["running", "degraded"])
