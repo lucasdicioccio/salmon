@@ -822,7 +822,7 @@ no unit and no peer. Details in `resources/module-notes.md` ("`Test.TunnelHostFo
 
 Still not run: git, DNS-index, bucket or HTTPS registries under the unit (git and a DNS index over HTTPS ran since,
 7.13); the edge directive (rather than a
-hand-made edge) at the other end of this unit; the kit image pulled from a throwaway local registry; the sidecar in
+hand-made edge) at the other end of this unit (run since, 7.16); the kit image pulled from a throwaway local registry; the sidecar in
 system scope or under rootful podman; a real machine.
 
 ### 7.13 The host's unit from a git registry and a DNS index over HTTPS (feature `654b897c`, 2026-12-13)
@@ -839,7 +839,7 @@ cache directory's own `down`, which removes it only when empty. The teardown now
 name it for a git registry only, so a directory, HTTP, DNS-index or bucket `host_follow` renders as before (pinned).
 
 Still not run: bucket registries under the unit; git over HTTPS or ssh; the edge directive (rather than a hand-made
-edge) at the other end of the unit; the kit image pulled from a throwaway local registry; the sidecar in system scope
+edge) at the other end of the unit (run since, 7.16); the kit image pulled from a throwaway local registry; the sidecar in system scope
 or under rootful podman; a real machine. Details in `resources/module-notes.md`
 ("`Test.TunnelHostFollowRegistriesSpec`").
 
@@ -894,6 +894,34 @@ output held the kit's private key. Details in `resources/module-notes.md` ("`Tes
 Not run: the kernel kit under `run serve` against the real edge; a revoke with the kernel kit; a kit image of its own
 (only the Rust kit is published, `specs/publishing-images.md`). Still open from the card: IPv6 **inside** the tunnel
 (neither kit has it) and `compose.yaml` under a compose tool (none installed here).
+
+### 7.16 The host's unit against the real edge directive (feature `15382fb6`, 2026-12-13)
+
+Part 9 of the Layer 2 follow-ups, test-only: nothing renders differently (no source module changed).
+`Test.TunnelHostFollowRealEdgeSpec` puts the `host_follow` unit (section 6) at the other end of the real edge
+directive (`edgeSpecOf` on the turnup file, with microdns, an ACME wildcard from pebble and nginx), which 7.12 and 7.13
+replaced with hand-made edges, and serves **a page from a service on the host** through it, which no test had done
+for a host (7.15 did it for the kernel kit; the turnup's ssh pass saw a host's handshake only).
+
+Layer 0: the edge's mesh view and the host's document agree for a host peer (keys, endpoint, the host's `/32` on the
+edge, the edge's address in the host's allowed-ips, the prefix, the host's input rule admitting the edge on the
+route's port). The host's document does not carry the host's own key, so it can be published before the host has
+made its key and is the same afterwards; only the edge directive changes when the key is written into the file.
+
+What it saw (2026-12-13, the author's workstation, podman 5.7, kernel 7.0, 51 s): the unit applied the document
+fetched over HTTP and made the host's key; with that key in the file, the edge directive made the host its one peer
+and they handshook; a client resolved `photos.tun.example.test` through microdns and **got the host's page over TLS**,
+verified against pebble's root, through the edge's nginx and the tunnel; a republished document (keepalive 20) was
+applied under the unit with the page still served; the edge directive without the host (a revoke at the edge) took
+the peer and the page away and left the unit alone; with the host again, the host handshook 16 s later (the test
+sending traffic from the host) and the page came back; `run down` left no unit, no peer and no page. No output, log or
+journal held the host's private key or the signing key's `d`. Details in `resources/module-notes.md`
+("`Test.TunnelHostFollowRealEdgeSpec`").
+
+Not run: the re-admission with no traffic from the host; the edge's `run serve` tending the host's peer;
+`edge.endpoint_name` with the real edge; git, DNS-index or bucket registries with the real edge; git over HTTPS or
+ssh; bucket registries under the unit; the kit image pulled from a throwaway local registry; the sidecar in system
+scope or under rootful podman; a real machine.
 
 ## 8. Conventions, point by point
 
@@ -1019,7 +1047,7 @@ Sizes: S is about a day, M two to four days, L a week or more.
 | F9 | Podman recipe for a kit sidecar: shared-netns option on `Quadlet.Container`, keyed watch of the key | S–M | F8 |
 | F10 | Edge reboot survival and renewal: the edge's `run serve` systemd unit (or a networkd netdev node). First slice done: the `run serve` unit, with the Layer 2 test's reboot and renewal (module notes, "`SreBox.TunnelEdge`", F10); renewal that comes due by time, Layer 2 (feature `5527f284`) | S–M | F5, Q5 |
 | F11 | `salmon-report` CAA probe beside the existing delegation probe, as the operator's preflight | S | – |
-| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); a host spoke beside the kit, following its signed document under `run serve --follow` (feature `1a9eb5d5`); a host reached over ssh by `host-push`, against a throwaway sshd (feature `f9c8d9ba`, `Test.TunnelSshDeliverySpec`); a host following its document under systemd with its own `run down` (feature `777d5dc5`, `Test.TunnelHostFollowSpec`); the turnup's own ssh pass with an edge, a host on port 2222 and a new microdns upload restarting microdns (feature `2b268f83`, `Test.TunnelTurnupSshSpec`); that unit with an HTTP registry, `edge.endpoint_name` moving and a handshake with an edge (feature `b90eb6aa`, `Test.TunnelHostFollowEdgeSpec`, 7.12); the sidecar in system scope still owed | L | F5, F6, F8 |
+| F12 | Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (`Test.TunnelLayer2Spec`, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, `kit-issue`, the Rust kit as a sidecar, a page over TLS, revoke; since then `kit-rotate` and the edge's `run down` (feature `4f965d58`); the quadlet sidecar (feature `bae678ad`), hardened (feature `34dfc83e`); a host spoke beside the kit, following its signed document under `run serve --follow` (feature `1a9eb5d5`); a host reached over ssh by `host-push`, against a throwaway sshd (feature `f9c8d9ba`, `Test.TunnelSshDeliverySpec`); a host following its document under systemd with its own `run down` (feature `777d5dc5`, `Test.TunnelHostFollowSpec`); the turnup's own ssh pass with an edge, a host on port 2222 and a new microdns upload restarting microdns (feature `2b268f83`, `Test.TunnelTurnupSshSpec`); that unit with an HTTP registry, `edge.endpoint_name` moving and a handshake with an edge (feature `b90eb6aa`, `Test.TunnelHostFollowEdgeSpec`, 7.12); that unit against the real edge directive, a host's page through the edge (feature `15382fb6`, `Test.TunnelHostFollowRealEdgeSpec`, 7.16); the sidecar in system scope still owed | L | F5, F6, F8 |
 | F13 | Write `specs/wireguard-mesh.md` (referenced, missing) or drop the references | S | – |
 | F14 | (not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1) | L | F6, F1 |
 | F15 | Keepalive for NAT-bound spokes (6.1): `keepalive_seconds` in the turnup file (default 25, per-peer override, `0` off), an optional `WireGuardMesh` link field that renders nothing when unset, the value in `join.json`; Layer 0 on the rendered links | S | F6 |
