@@ -1547,7 +1547,7 @@ host does.
 - **Not run:** another non-directory registry under the unit (git, DNS index, bucket; HTTPS: the URL was plain HTTP
   on the test network; **git and a DNS index over HTTPS ran since**, feature `654b897c`,
   "`Test.TunnelHostFollowRegistriesSpec`"); the edge made by the edge directive (by hand here, so no microdns, nginx routes or ACME at
-  the edge; the turnup's whole ssh pass with an edge ran in "`Test.TunnelTurnupSshSpec`", with the host under
+  the edge; **run since**, feature `15382fb6`, "`Test.TunnelHostFollowRealEdgeSpec`"; the turnup's whole ssh pass with an edge ran in "`Test.TunnelTurnupSshSpec`", with the host under
   `host-push`, not this unit); the kit image pulled from a throwaway local registry; the sidecar in system scope or
   rootful podman (needs a privileged environment); a real machine; a real provider's DNS.
 
@@ -1595,8 +1595,58 @@ The other two kinds of `--follow` address a host's unit can be given, with the e
 - **Not run:** bucket registries (`s3://`, `gs://`) under the unit; HTTPS on the plain HTTP registry (only the DNS
   index's store was HTTPS; same `fetchUrl`); git over `https://` or `ssh://` (a private repository, credentials);
   a git branch force-pushed under the loop; a real provider's DNS (dnsmasq stands for it, no TTL or cache between);
-  the edge made by the edge directive at the other end; the kit image pulled from a throwaway local registry; the
+  the edge made by the edge directive at the other end (**run since** with an HTTP registry, feature `15382fb6`,
+  "`Test.TunnelHostFollowRealEdgeSpec`"); the kit image pulled from a throwaway local registry; the
   sidecar in system scope or rootful podman; a real machine.
+
+## `Test.TunnelHostFollowRealEdgeSpec`: the `host_follow` unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature `15382fb6`)
+
+Test-only, in the experimental package's suite: no source module changed, so every directive, unit, note and
+document renders byte for byte as before (the existing fixture and golden cases still pass). The unit had met only
+edges made by hand ("`Test.TunnelHostFollowEdgeSpec`", "`Test.TunnelHostFollowRegistriesSpec`": no microdns, nginx
+route or ACME), and the real edge had met a host only under `host-push` and only to a handshake
+("`Test.TunnelTurnupSshSpec`"). Here the unit and the real edge meet, and **a page served by the host** goes through.
+- **Layer 0** (2 cases): for one turnup file with the host peer `nas` (route `photos` on 8080), the edge's view
+  (`Edge.edgeHost` of `edgeSpecOf`) and the host's document (`hostSpecOf`) agree: each side's peer is the other's key;
+  the host dials the edge's listener (`edgeEndpoint`), follows nothing, keepalive 25; the edge's allowed-ips for the
+  host is `10.77.0.10/32` and it does not dial the host; the host's allowed-ips hold the edge's address; same prefix;
+  the host's one input rule admits the edge's address on 8080 (`iifname "wg-tun" ip saddr 10.77.0.1 tcp dport 8080
+  accept`). **The host's document does not carry the host's own key**: two files differing only in the host's
+  `public_key` render the same document, which holds neither key, while the edge directives differ (the spoke's key).
+  So the document can be published before the host has made its key, and is the same afterwards; the run relies on it.
+- **Layer 2**, rootless podman, a network of the test's own (aardvark-dns on), nothing on a host port: the edge
+  (`localhost/salmon-tunnel-l2-edge:1` booted with systemd, `NET_ADMIN`) runs the real `salmon-tunnel run up` of
+  `edgeSpecOf`, with pebble 2.9.0 and the directory shim (`Test.TunnelLayer2Spec.startAcme`) and microdns bind-mounted
+  where the upload puts it; the registry is nginx of the same image serving the signed `nas.json` (signed for `nas` by
+  an Ed25519 key made in the test process, written through a rename); the host is the same image booted with systemd,
+  `NET_ADMIN`, `salmon-tunnel` bind-mounted, its own nginx on 8080 serving a page with a fresh token. All host
+  commands are `salmon-tunnel config host-follow --peer nas --registry http://REGISTRY/hosts --follow-key ...
+  --follow-base 5 | salmon-tunnel run up|down` in the host.
+- **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0), passing in 51 s (59 s with set-up)**: the
+  edge with no spoke; the document of a file with a placeholder host key published, `run up` of the unit, the loop
+  applied it (the edge its one peer, dialled at the edge's address) and made the host's key; the host's public key
+  read back (the operator's step) into the file, whose document was byte for byte the published one; the edge
+  directive of that file: the host the edge's one peer, a handshake; **a client resolved `photos.tun.example.test`
+  through microdns and got the host's page over TLS (pebble's chain its only trust) through the edge's nginx and the
+  tunnel**; the document republished with keepalive 20: applied under the unit (a second `1 seed(s) up`), the edge
+  directive the same, the page still served; **a revoke at the edge** (the edge directive without `nas`): no peer at
+  the edge, no page, the unit active and the host still holding the edge as its peer; the edge directive with `nas`
+  again: the host handshook **16 s** after the re-admission, with the test sending a TCP connect from the host to the
+  edge's tunnel address every second (data sent and unanswered makes WireGuard handshake again; an idle peer
+  with only its keepalive came back 122 s after an edge re-up in "`SreBox.TunnelTurnup` and `salmon-tunnel`", part 9),
+  and the page came back; `run down`: the unit
+  `not-found`, no peer on the host, no page; a second `run down` succeeded. No output, edge log, journal (host's and
+  edge's) or registry access log held the host's private key or the signing key's `d`. Containers, the network and
+  the temporary directory removed by exact name. microdns `97d6c41` built in a scratch directory of the worktree.
+  The whole experimental suite: 330 passing in 1284 s, this case again in 52 s (16 s again for the re-admission),
+  through a local `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no
+  `salmon-tunnel-kit` binary, and the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
+- **Not run:** the re-admission without traffic from the host (only the keepalive: expected up to the 120 s rekey
+  age plus a keepalive, not measured here); the edge's `run serve` tending the host's peer; `edge.endpoint_name`
+  with the real edge (the name would need a resolver the host uses; aardvark aliases stood for it with hand-made
+  edges); a git, DNS-index or bucket registry with the real edge (only HTTP here); git over `https://` or `ssh://`;
+  bucket registries under the unit at all (no S3 emulator here); the kit image pulled from a throwaway local registry;
+  the sidecar in system scope or rootful podman; a real machine.
 
 ## `SreBox.TunnelKitJoin`: the salmon-binary kit, kernel WireGuard (spec 7.11, feature `99a4efb0`)
 
