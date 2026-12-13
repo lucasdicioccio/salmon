@@ -1598,7 +1598,8 @@ namespace** (a container on `--network container:SERVICE` with `NET_ADMIN`): `co
     `Sysctl.set` has no `check`, so nothing notices. Its callers are `WireGuardVpn.serverVpn` and a mesh router's
     `net.ipv4.ip_forward`: in a container with a read-only `/proc/sys` they report forwarding on while it is off. Making
     `up` read the value back and throw changes `run up` for those callers, so it was left as it is; the kit does not
-    use it.
+    use it. **Since feature `1f6a4647`** `Sysctl.set` has a read-back `check` (`up` still does not throw): see
+    "`Nodes/Sysctl.hs`" below.
 - **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelKitJoinSpec` (19
   cases: both fixtures parse and render back byte for byte, refusals collected as the Rust kit spells them, the mesh
   view, follow on a name only (an IPv4 or bracketed IPv6 literal is not followed), the subnet rendered as a network,
@@ -2096,6 +2097,52 @@ failed reload in both directions, emptying under a mandatory include. **Not run:
 real AppArmor.** `apparmor_parser` never ran, no profile was loaded or reloaded, and whether the
 rendered rules parse is not checked by AppArmor itself (it needs root and changes the host's policy; a
 Layer 2 test would need a VM, since a container shares the host kernel's AppArmor).
+
+## `Nodes/Sysctl.hs`: `set` reads the value back (feature `1f6a4647`)
+
+`sysctl -w` (procps) on a read-only `/proc/sys` (a container's default mount, or one joining another's network
+namespace) prints `setting key "K", ignoring: Read-only file system` on stderr, `K = V` on stdout, and exits 0, so
+`Sysctl.set` reported `Done` while nothing changed (found under `SreBox.TunnelKitJoin` above). The owner chose
+option B (escalation `819efbdb`): `set` gets a `check` and `up` is left as it is.
+
+- **`check`** runs `sysctl -n KEY` (`readCommand`, empty stdin) and `compareReadBack`s the answer: exit 0 and the
+  same words is `Success`; exit 0 and different words is `Failure "kernel parameter K is X, wanted Y"` (a kernel
+  parameter is not a secret, and the wanted value is in `help` already). Values compare as `Text.words`: sysctl
+  prints a multi-value key with a tab (`net.ipv4.ip_local_port_range` is `32768\t60999`) and a trailing newline,
+  where a `Setting` is written with a space. Nothing else is normalised: a value the kernel prints differently
+  from how it was written (`01`, hex) never matches, and the node is re-applied every pass, as it was before.
+  An empty answer (a write-only key such as `net.ipv4.route.flush`) is a `Failure` for the same reason.
+- **A key that cannot be read is `Unknown`, not `Failure`**: `sysctl -n` exiting non-zero (no such key: an
+  interface not created yet, a module not loaded; an unreadable key) or `sysctl` not starting at all. The check
+  ran and could not tell. Under `run up` `Unknown` runs `up` exactly like `Failure`, and `up` then fails loudly
+  on a missing key, so nothing is hidden; under `run serve` `Unknown` restarts nothing, where `Failure` would
+  re-apply a key it cannot look at on every re-check.
+- **`up` does not throw on a mismatch** (owner's choice). The pass that ran `up` still reports the node `Done`
+  on a read-only `/proc/sys`; the next look at the check (the following `run up`, or `run serve`'s re-checks)
+  says `Failure`. Noticing it again is left to the serve state machine.
+- **`run up` changes for existing callers (intended, owner-approved)**: a satisfied node is now `Skip`ped
+  instead of re-applied. The callers are `WireGuardVpn.serverVpn`'s and a `WireGuardMesh` router's
+  (`host_forwards` set) `net.ipv4.ip_forward = 1`. Nothing in `salmon-ops-recipes-experimental` reaches it
+  (`TunnelKitJoin` and `TunnelEdge` pin `host_forwards = Nothing`), and no binary in `salmon-apps` calls it.
+- **Nothing renders differently**: `ref` (`sysctl-set`, the key), `help` and `notes` (none) are unchanged and
+  pinned by `Test.SysctlSpec`, so no representative changes; sysctl is not a service either, so nothing would
+  restart. `sysctl -w KEY=VALUE` is unchanged.
+- **`setVia wrap`** is `set` with every process it starts (both commands) passed through `wrap`; `set = setVia
+  id`. The Layer 2 test forwards them into a container with it, instead of a PATH shim (the suite runs groups
+  in parallel and `withPrependedPath` is process-global, so a shim could be raced away and reach the host's
+  `sysctl`).
+- **Run (2026-12-13, the author's workstation, rootless podman, kernel 7.0):** `Test.SysctlSpec`, 14 cases, in a focused `cabal test
+  salmon-ops-recipes` (`Sysctl`, `WireGuard`, `Vpn`, `Mesh` patterns: 117 passed). Layer 0 (12): the comparison
+  (same, different with the reason's text, tab against space, whitespace runs, a different field, `01` against `1`,
+  an empty answer, a non-zero exit), a `sysctl` that cannot start is `Unknown`, both argvs, and `ref`/`help`/`notes`
+  pinned for `set` and `setVia`. **Layer 2** (2), `ubuntu:24.04` (procps 4.0.4), `--network none`, the node's
+  commands forwarded with `podman exec`, no `sysctl` run on the host: a default container (`/proc/sys` mounted
+  `ro`): `net.ipv4.ip_forward` 0, `run up` returned success, the value stayed 0, the check said `Failure "kernel
+  parameter net.ipv4.ip_forward is 0, wanted 1"`, and `net.salmon.no_such_key` was `Unknown`; a rootless
+  `--privileged` container (its own netns writable): the check said `Failure` first, `run up` set
+  `net.ipv4.ip_forward=1` and `net.ipv4.ip_local_port_range="20000 30000"` (read back as `20000\t30000`), both
+  checks said `Success`, and a second `run up` reported the node `Skip`ped. **Not run**: `WireGuardVpn.serverVpn`
+  or a mesh router end to end with the check, and `run serve`'s re-checks of a `Failure` sysctl node.
 
 ## Build
 
