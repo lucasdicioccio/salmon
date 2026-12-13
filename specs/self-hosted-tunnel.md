@@ -576,7 +576,7 @@ the inbound splice to `127.0.0.1:<port>`, the wrapper and sidecar modes, and `do
 (`Dockerfile`, `Dockerfile.wrapper`, `compose.yaml`). Tested in process against a boringtun
 stand-in edge, and under rootless podman as a sidecar of an unchanged `nginx:alpine` with every
 capability dropped. Kernel WireGuard interop was tested by F12's Layer 2 test (the edge's `wg-tun`); the images were built later (7.7); the
-salmon-binary kit (kernel WireGuard) was not started. What ran and what did not is in
+salmon-binary kit (kernel WireGuard) came later (7.11). What ran and what did not is in
 `resources/module-notes.md` ("`rs/salmon-tunnel-kit`").
 
 ### 7.6 Following an edge that changes address (feature `6020e5cb`, 2026-12-12)
@@ -724,6 +724,57 @@ network, IPv6 endpoints against a real `wg`.
 Still open from the card (part 5): `compose.yaml` under a compose tool (none is installed on the
 author's workstation, and none was installed for this), IPv6 **inside** the tunnel, and the
 salmon-binary kit (kernel WireGuard, 7.2).
+
+### 7.11 The salmon-binary kit, kernel WireGuard (feature `99a4efb0`, 2026-12-13)
+
+7.2's other kit: `salmon-tunnel config kit-join` (`SreBox.TunnelKitJoin`), run in the service's
+network namespace by a container that has `NET_ADMIN`. It reads the same `join.json` and key
+file as the Rust kit, so the choice stays the kit's alone; nothing on the edge or in `kit-issue`
+changes, and `join.json` is byte for byte what it was.
+
+```sh
+# the service owns the namespace; route_localnet must be set at its creation (below)
+podman run -d --name blog --sysctl net.ipv4.conf.all.route_localnet=1 IMAGE
+podman run -d --name blog-tunnel --network container:blog --cap-add NET_ADMIN \
+    -v ./kits/blog/join.json:/run/tunnel/join.json:ro \
+    -v ./kits/blog/private.key:/etc/wireguard/tunnel.key:ro \
+    KIT-IMAGE sh -c 'salmon-tunnel config kit-join --join /run/tunnel/join.json \
+        --key-file /etc/wireguard/tunnel.key > /run/kit.json && exec salmon-tunnel run serve --up-directive /run/kit.json ...'
+```
+
+(`KIT-IMAGE` is any image with `salmon-tunnel`, `wireguard-tools`, `nftables` and `iproute2`;
+none is built. The `run serve` line is the intended shape and was not run, below.)
+
+- **What it declares**: the `WireGuardMesh` host of a kit (the interface, `wg-tun` unless told,
+  with the kit's address and the subnet's prefix; one peer, the edge, on `join.json`'s endpoint,
+  allowed-ips the subnet, its keepalive; `WG.followEndpoint` when the endpoint is a name); one
+  DNAT rule per port to `127.0.0.1:local_port` (what the Rust kit's splice does), with one accept
+  per local port in the mesh's input chain before its drop, so a port not listed, or the local
+  port dialled directly, is dropped; `route_localnet` on the interface.
+- **The key is provided, never made**: a missing file or one that is not a WireGuard key fails
+  `up`. `config` reads `join.json` only; the key is read by `wg`, and by the key node to tell
+  whether it is a key, never printed. `join.json` is now also **read in Haskell** with the Rust
+  kit's rules, and both fixtures round-trip byte for byte.
+- **Two constraints found under rootless podman**, which shape the usage above:
+  the host's AppArmor profile for `wg` (Ubuntu) holds inside containers too and lets `wg` read
+  keys under `/etc/wireguard/` only, so the key is mounted there and not at `/run/secrets/`; and
+  `/proc/sys` is read-only in a container that joins another's namespace, so `route_localnet`
+  must come from the service's container (`--sysctl net.ipv4.conf.all.route_localnet=1`); the
+  kit checks it and fails `up` naming that flag when it is missing. Also found: salmon's
+  `Sysctl.set` reports success when `sysctl -w` ignored a read-only key (it exits 0); left for
+  the owner, see the module notes.
+- **`run down`** removes the link to the edge; the interface, the rules and the key stay (they
+  go with the container's namespace). Packages are kept.
+- What ran: Layer 0 (`Test.TunnelKitJoinSpec`) and Layer 2 (`Test.TunnelKitJoinLayer2Spec`:
+  a hand-made kernel WireGuard edge, `nginx:alpine` unchanged, the kit in its namespace; the edge
+  got nginx's page through the tunnel on a remapped port, the service's own port was dropped, a
+  second pass changed nothing, `run down` removed the link, and the two refusals above). Not run:
+  the kit under `run serve`, a name endpoint, a kit image, the real edge directive and `kit-issue`
+  at the other end, a service listening on loopback only, Docker. Details in
+  `resources/module-notes.md` ("`SreBox.TunnelKitJoin`").
+
+Still open from the card (part 6): `compose.yaml` under a compose tool (none installed here) and
+IPv6 **inside** the tunnel (neither kit has it).
 
 ## 8. Conventions, point by point
 

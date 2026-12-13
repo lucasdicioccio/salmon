@@ -70,6 +70,7 @@ module SreBox.WireGuardMesh (
 
     -- * The node
     hostOp,
+    hostOpWith,
     Report,
     Binaries (..),
 
@@ -551,7 +552,17 @@ if absent, never sent anywhere), the peers, the routes, and the forwarding
 and nft rules the 'HostSpec' asks for.
 -}
 hostOp :: Reporter Report -> Binaries -> HostSpec -> Op
-hostOp r bins h =
+hostOp r bins = hostOpWith r bins (Track $ WG.privateKey bins.binWg)
+
+{- | 'hostOp' with the node that provides the private key at
+'host_privkey_path' given by the caller. 'hostOp' gives @WG.privateKey@,
+which generates a key when the file is absent; a host whose key was issued
+elsewhere (the tunnel's salmon-binary kit, whose public key the edge
+already carries) gives a node that refuses a missing key instead, since a
+key generated here would be one the far side does not know.
+-}
+hostOpWith :: Reporter Report -> Binaries -> Track' FilePath -> HostSpec -> Op
+hostOpWith r bins privkeyTrack h =
     op "wireguard-mesh-host" (deps ([routing, forwarding, filtering] <> follows)) $ \actions ->
         actions{help = "wireguard mesh host " <> h.host_name}
   where
@@ -565,9 +576,6 @@ hostOp r bins h =
 
     ifaceTrack :: Track' WG.WgName
     ifaceTrack = Track $ \name -> WG.iface wg_r bins.binIp name netCidr
-
-    privkeyTrack :: Track' FilePath
-    privkeyTrack = Track $ WG.privateKey bins.binWg
 
     serverIface :: Op
     serverIface = WG.server wg_r bins.binWg privkeyTrack ifaceTrack h.host_iface h.host_privkey_path h.host_port
