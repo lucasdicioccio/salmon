@@ -263,13 +263,15 @@ command line and what of it has been run:
 | `salmon-migrator` | Postgres migrations, template databases and clones (`config template`/`clone`) |
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is a declaration — see [`resources/postgres-pair.md`](resources/postgres-pair.md) |
 | `salmon-pg-backup` | take a Postgres dump now, or install the cron job that keeps taking one, here or on another machine |
+| `salmon-pgvector-demo` | index a directory into pgvector with a local or stand-in embedder, then search it by similarity |
 | `salmon-init-locally` | the local-machine salmon setup (sudoers, the salmon user and group) |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins against a real project — see [`resources/gcp-toy-validation.md`](resources/gcp-toy-validation.md) |
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (Layer 0 only: not yet run against a real project) |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests, with a client that keeps writing while the primary moves |
 | `salmon-fleet` | the controller's side of pull mode: `status DIR` folds the hosts' status documents into one line per host; `keygen`/`sign` make signed documents |
 | `salmon-tui` | a terminal client for `run serve --http` (or `--http-tcp`) |
-| `salmon-report` | a read-only report of what a network can do: DNS delegation, ports, STUN/NAT mapping, inbound and hairpin reachability |
+| `salmon-report` | a read-only report of what a network can do: DNS delegation, CAA, ports, STUN/NAT mapping, inbound and hairpin reachability |
+| `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations `ON CLUSTER`, scheduled backups and a restore drill |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness |
 | `salmon-docs-sync` | rebuild, commit and push the website (`docs/`) when its sources change |
 

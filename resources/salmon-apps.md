@@ -56,13 +56,15 @@ entry says so, and says against what.
 | `salmon-migrator` | Postgres migrations, template databases, clones | yes | `template` in a VM (Layer 3); template/clone nodes in a container (Layer 2) |
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
+| `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key | no | no test of its own |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
-| `salmon-report` | a read-only report of what a network can do (DNS, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
+| `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
 | `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
+| `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
@@ -129,6 +131,10 @@ salmon-pgpair config --primary B --a HOST_A --b HOST_B --bouncer HOST_C | salmon
 `--conn-security plain|tls-scram|tls-cert` (with `--tls-ca`,
 `--tls-verify-full`, `--tls-server-cert`/`--tls-server-key`) sets what the
 replication and rewind connections between the two machines must be.
+`--keep-lost-member-slot` makes a promotion first give the new primary a
+replication slot for the member it replaces, so that member can be rewound
+and rejoin rather than be re-seeded (bounded by `max_slot_wal_keep_size`).
+Without it the directive is the one it always was.
 
 **Run:** the binary is driven in qemu VMs with a client writing through the
 bouncer while the primary moves twice (`Test/PgPairDemoSpec.hs`, Layer 3).
@@ -165,6 +171,30 @@ and the freshness verdict are Layer 0 (`Test/PostgresBackupSpec.hs`). The
 `--gcs-bucket` copy and the non-peer credential modes are not in those tests.
 Code: [`PgBackup.hs`](../salmon-apps/src/PgBackup.hs).
 
+### salmon-pgvector-demo
+
+`SreBox.PgVectorDemo` as a binary: walk a directory, embed each file, upsert
+the vectors into a pgvector table of a local cluster, and search them by cosine
+distance. The embedder is one of three: `--hash-dimension N` (a sha256
+stand-in with no meaning, so the whole path runs with no model), a llama.cpp
+server (`--llama-*`), or clip.cpp (`--clip-*`). Rows record their embedder, a
+second pass embeds only what changed, and nothing is ever deleted (rows of
+removed files are counted as stale). `search` reads the same directive on stdin
+and never writes.
+
+```sh
+t=salmon-pgvector-demo
+$t config --dir ./notes --hash-dimension 64 | $t run up
+$t config --dir ./notes --hash-dimension 64 | $t search --text "wal archiving" --limit 5
+```
+
+**Run:** Layer 0 (`Test/PgVectorDemoSpec.hs`), and the recipe's nodes once in
+a `debian:trixie` container with PostgreSQL 17 and the stand-in embedder
+(Layer 2, on 2026-10-17). **Not run:** the binary beyond `config` and
+`run tree`, `search` from the binary, any real model, the PGDG source, `serve`.
+The details are in the [module notes](module-notes.md). Code:
+[`PgVectorDemo.hs`](../salmon-apps/src/PgVectorDemo.hs).
+
 ## Machines and fleets
 
 ### salmon-init-locally
@@ -192,9 +222,11 @@ The controller's side of pull mode (see the
   documents that each host's `run serve --status-sink` writes into `DIR`, one
   line per host. Tab-separated when piped; a bordered table on a terminal
   (`--pretty`/`--no-pretty` force either).
-- `keygen --out FILE` writes an Ed25519 key pair as JWK files: `FILE` (mode
-  0600) and `FILE.pub`, which hosts are given as `--follow-key`. It refuses to
-  overwrite an existing key.
+- `keygen --out FILE [--alg KIND]` writes a key pair as JWK files: `FILE`
+  (mode 0600) and `FILE.pub`, which hosts are given as `--follow-key`. It
+  refuses to overwrite an existing key. `KIND` is `ed25519` (the default),
+  `p256`, `p384`, `p521`, `rsa2048`, `rsa3072` or `rsa4096`; ECDSA and RSA
+  signatures differ at each signing, and hosts verify them all the same.
 - `sign --key FILE [--label L] [--out FILE]` wraps the document on stdin in a
   signed envelope; a host following another label refuses it.
 - `describe` and `run DIR` expose `status` alone as a one-shot JSON tool for
@@ -246,6 +278,8 @@ there is no default target, server or port list.
 - `--domain D` with `--ns`, `--zone PROJECT/ZONE` (read with `gcloud`),
   `--record` and `--resolver`: is the domain delegated to the servers meant to
   serve it, do they agree, do declared names resolve as the zone says;
+- `--domain D --caa ISSUER` (repeatable): may that certificate authority issue
+  for `D` and `*.D`, by the CAA records from `D` up to its TLD (RFC 8659);
 - `--nmap HOST:PORTS`: one unprivileged connect scan of one declared host;
 - `--stun HOST:PORT`: the mapped address each declared STUN server sees, and
   whether the NAT's mapping depends on the destination;
@@ -357,6 +391,34 @@ qemu process is tested without a guest. **Not run with guests booted:** the
 against a live pair. Its secrets are constants in the source, on purpose: it is
 a demo to read, not a deployment. See the [Postgres pair guide](postgres-pair.md)
 ("Driving it live"). Code: [`QemuPgHaToy.hs`](../salmon-apps/src/QemuPgHaToy.hs).
+
+### salmon-toy-clickhouse
+
+The ClickHouse modules wired end to end, under rootless podman rather than
+qemu. `up` declares a network, three servers that each embed a member of one
+Keeper ensemble, cluster `main` (one shard, three replicas), database `toy`
+`ON CLUSTER`, the migrations of a directory, and a scheduled backup on member 1
+(hourly by default; GCS shipping only with `--gcs-bucket`/`--gcs-project`).
+`drill` is a fourth server on no network and in no cluster of the three, which
+restores `toy` from one backup file (by default the newest), so a drill reads a
+backup without touching what it is a backup of. Every container is a
+user-scope quadlet; the secrets are written once under `ROOT/secrets/`.
+
+```sh
+t=$(cabal list-bin salmon-toy-clickhouse)
+$t config up --root $HOME/chtoy --migrations salmon-apps/clickhouse-toy/migrations | $t run up
+$t config drill --root $HOME/chtoy | $t run up      # the newest backup, restored on chtoy-drill
+$t config drill --root $HOME/chtoy | $t run down
+$t config up --root $HOME/chtoy --migrations salmon-apps/clickhouse-toy/migrations | $t run down
+```
+
+**Run:** Layer 0 (`salmon-apps/test/Test/ClickHouseToySpec.hs`), and the same
+graphs in process against podman and this user's systemd, opt-in with
+`SALMON_TEST_CLICKHOUSE_TOY=1` (Layer 2); the same steps were also run by hand
+through the binary. **Not run:** GCS shipping or a drill from GCS, the timer
+firing on its own, a member stopped mid-way. The full demo and its rootless
+caveats are in the [module notes](module-notes.md). Code:
+[`ClickHouseToy.hs`](../salmon-apps/src/ClickHouseToy.hs).
 
 ### salmon-patroni-rootfs
 

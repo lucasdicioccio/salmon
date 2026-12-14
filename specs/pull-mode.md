@@ -302,7 +302,7 @@ with deviations listed there. The one worth reading here: the key is a
 (`SreBox.JWTSigning`) is HMAC over a shared secret, which a host cannot be
 handed without also handing it the power to sign, and `Keys.jwkKey` is the
 one public-key format already written by the tree; the signature is EdDSA
-over Ed25519 through `jose`, not a JWS.
+over Ed25519 through `jose`, not a JWS (ECDSA and RSA keys since, milestone 7).
 
 *Closed* (feature `66dbf803`; the gap was found reading the code against
 Dominator's trust zones): a signature is bound to a label, and a key may be

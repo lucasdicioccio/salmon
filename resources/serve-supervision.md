@@ -703,7 +703,9 @@ the envelope (other key order, other whitespace) leaves the signature valid,
 and only a change of content breaks it. What the loop parses is the document
 inside; the `sha256` in reports, `history` and the cache is that of the bytes
 as fetched, the envelope's. Keys are JWK files (the format `Keys.jwkKey`
-already writes), Ed25519, and a key's id is its RFC 7638 thumbprint.
+already writes), Ed25519 by default (`salmon-fleet keygen --alg` also makes
+ECDSA P-256/384/521 and RSA 2048/3072/4096 keys, which hosts verify the same
+way), and a key's id is its RFC 7638 thumbprint.
 
 Hand-edit the file inside its envelope, and the host says why:
 
