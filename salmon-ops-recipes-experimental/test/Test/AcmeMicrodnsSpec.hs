@@ -46,10 +46,12 @@ type without a @token@ (pebble 2.10's @dns-persist-01@) are skipped. Up to
 @acme-not-a-joke-0.2@ the test served pebble's directory through a shim with
 the missing @meta@ fields added.
 
-The image is still pebble 2.9.0. With @acme-not-a-joke-0.3@ the library reads
-2.10.3 too, but 2.10.3 sends some of its TXT lookups over TCP and microdns
-(0.3.0.0) answers DNS over UDP only, so those orders fail with "connection
-refused" on the DNS port (run 2026-12-14: two of the five cases).
+The image is pebble 2.10.3. It sends some of its TXT lookups over TCP, so
+the microdns binary must answer DNS over TCP: microdns @main@ since
+@7ecd5d89@ (its PR #10), which is what 'SreBox.CabalBuilding.microDNS'
+builds. microdns 0.3.0.0 (the last tag) answers over UDP only, and with it
+two of the five cases fail with "connection refused" on the DNS port (run
+2026-12-14). Up to 2026-12-14 the image was pebble 2.9.0 for that reason.
 -}
 module Test.AcmeMicrodnsSpec (tests) where
 
@@ -103,9 +105,9 @@ import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import SreBox.MicroDNS (MicroDNSConfig (..))
 import qualified SreBox.MicroDNS as MicroDNS
 
--- | The image the test expects to be pulled already. Not 2.10 yet: see the module header.
+-- | The image the test expects to be pulled already. It needs a microdns that answers over TCP: see the module header.
 pebbleImage :: String
-pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
+pebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
 -- | The zone microdns serves; the DNS-01 names sit under it.
 apex :: Text

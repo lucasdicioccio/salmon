@@ -181,9 +181,9 @@ import Test.TunnelLayer2Spec (domain, startAcme)
 sshImage :: String
 sshImage = "localhost/salmon-tunnel-l2-ssh:1"
 
--- | Not 2.10: see "Test.AcmeMicrodnsSpec".
+-- | Needs a microdns that answers over TCP: see "Test.AcmeMicrodnsSpec".
 pebbleImage :: String
-pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
+pebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
 nginxImage :: String
 nginxImage = "docker.io/library/nginx:alpine"

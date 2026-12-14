@@ -99,7 +99,7 @@ edgeImage :: String
 edgeImage = "localhost/salmon-tunnel-l2-edge:1"
 
 pebbleImage :: String
-pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
+pebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
 nginxImage :: String
 nginxImage = "docker.io/library/nginx:alpine"

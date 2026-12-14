@@ -13,7 +13,7 @@ network namespace).
   real @edge@ directive there (@podman exec -i ... salmon-tunnel run up@):
   kernel WireGuard (@wg-tun@, in the container's namespace), the prune, nft,
   microdns under systemd, the ACME order, nginx under systemd.
-* __The CA__: Let's Encrypt's pebble 2.9.0, its DNS-01 lookups sent to
+* __The CA__: Let's Encrypt's pebble 2.10.3, its DNS-01 lookups sent to
   microdns on the edge, its directory served by an @nginx:alpine@ container
   over TLS from a throwaway CA the edge trusts, as @https:\/\/acmeshim\/@.
   That copy is pebble's directory as is (@acme-not-a-joke-0.3@ reads it;
@@ -161,9 +161,9 @@ import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, hostDocumentFile
 edgeImage :: String
 edgeImage = "localhost/salmon-tunnel-l2-edge:1"
 
--- | Not 2.10 yet: microdns answers DNS over UDP only (see "Test.AcmeMicrodnsSpec").
+-- | 2.10.3 asks some TXT lookups over TCP: the bind-mounted microdns must answer over TCP (see "Test.AcmeMicrodnsSpec").
 pebbleImage :: String
-pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
+pebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
 nginxImage :: String
 nginxImage = "docker.io/library/nginx:alpine"
