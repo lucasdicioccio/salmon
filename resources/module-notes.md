@@ -1566,10 +1566,67 @@ after the up's end; **step 9, the Rust kit's last handshake 290 s before the up:
 both handshook 3 s after the up's end**, the Rust kit not restarted and its log naming the restart. `(cd rs && cargo test)`: 62 passing, 2 ignored (the new long case, run by hand with and
 without the fix as above, and an existing image case). microdns `97d6c41` built under the worktree; the ssh image
 built for the run (`localhost/salmon-tunnel-l2-ssh:1`) and removed afterwards; `cabal build all` built.
-**Still not run:** a host following its signed document under `run serve` in this pass; the edge re-applied without
-a `run down` (whether the sessions survive); the Rust kit with keepalive `0` after an outage; the Rust kit's
+**Still not run:** a host following its signed document under `run serve` in this pass (**run since**, part 12,
+below); the edge re-applied without a `run down` (whether the sessions survive; **run since**, part 12); the Rust kit with keepalive `0` after an outage; the Rust kit's
 published image (`localhost/salmon-tunnel-kit`, musl) in this pass (the host build only); the GCP edge live; any
 real machine.
+
+**Part 12 of the turnup follow-ups (feature `920b72b9`, 2026-12-14): a host under `run serve --follow` in the ssh
+pass, and the edge re-applied without a `run down`.** Test-only: no source changed, no option added, no default
+changed, so no directive, `join.json`, unit or host document renders differently (the file gains a peer, which is the
+test's own). `Test.TunnelTurnupSshSpec` changed:
+- **A second host peer, `media`** (`10.77.0.11`, route `media` on port 2344), **without `ssh`**: the turnup cannot
+  reach it, so it only publishes `hosts/media.json`, signed for `media`. The host is a container of the ssh image
+  (`NET_ADMIN`, no systemd, no sshd) with the real `salmon-tunnel` bound read-only, the test's `hosts_dir` bound
+  read-only at `/srv/hosts` as its directory registry, its own WireGuard key (only the public half goes in the file)
+  and nginx serving a page of its own on 2344. After step 1 it runs `salmon-tunnel run serve --follow /srv/hosts
+  --label media --follow-key media=P256.pub --follow-key media=RSA.pub --follow-base 5`: both signing keys, any one
+  suffices, which is how an operator rotates (the new key trusted before the turnup signs with it). It applied the
+  document (the edge its one peer, on the key it made), handshook, microdns answered `media`, and the edge served its
+  page for `https://media.DOMAIN/` **1 s after its serve started**. Step 3's rotation to the RSA key re-signed
+  `hosts/media.json` too (verifies under the RSA key), the host refused no document and kept its link. Step 4's `run
+  down` leaves it alone (its interface and peer stay: nothing reaches it); after step 5's up it came back on its own
+  keepalive (25 s on its link, it has no endpoint) like the kernel kit: **82 s after the up's end**, its session 44 s old
+  at the up, i.e. at a session age of about 130 s (the kernel's 120 s rekey on a keepalive), and `media` was served
+  again. Its key is in no output,
+  in no published file, nor in its serve log.
+- **The edge re-applied without a `run down`.** Steps 2 and 3 are four `run up` passes on a running edge (the same
+  file; a new microdns upload that restarts microdns; the signing key rotated; once more). Before them the test reads
+  the edge's interface index and every peer's latest handshake; after them: **the same interface** (index 3 kept, not
+  re-created), the same five peers, **no latest handshake went back or changed** (all five identical before and
+  after), the quiet kit (keepalive 0, nothing sent from it since step 1) still has its session at the edge, and `blog`,
+  `media` and `rusty` are served at once (one request each, no wait for a handshake). So a re-applied edge keeps
+  every session: the ~2 min (kernel kit) or ~3 min (Rust kit) outage of an idle kit is a cost of a `run down`/`run
+  up` only, which is the owner's accepted case (part 10's decision), not of an ordinary re-apply.
+- **Found while running it: a kit that sent data less than 10 s before an edge down is back within seconds.** The
+  first run did the requests above right before step 4's down, and in step 5 the kernel kit came back 2 s after the
+  up's end (10 s after its start) and the Rust kit 101 s after its start, against 110 s and 175 s in a run of the
+  unchanged test the same day. The kit's `wg show transfer` during the outage grew by 444 bytes in 20 s, three
+  handshake initiations, with no TCP connection retransmitting (both in `TIME-WAIT`). Cause: the kit's last packet of
+  a request is data (its TCP's last ACK), which arms WireGuard's "no answer in 15 s" handshake timer; the edge's
+  passive keepalive, sent 10 s after it received data, is what disarms it, and an edge gone before that leaves it
+  armed, so the kit retries a handshake every 5 s through the outage (for up to 90 s) and catches the edge as soon as
+  it is up. Not a defect: a kit busy just before an outage comes back sooner than an idle one. The test now waits
+  20 s with nothing sent after step 3's requests, so step 5 measures idle kits again.
+**Run (2026-12-14, the author's workstation, podman 5.7, kernel 7.0, Rust 1.99.1):** the case alone, the first version (without the 20 s
+wait), passing in 571 s, with the numbers above; the unchanged test the same day, 636 s (step 5: the kernel kit back
+110 s and the Rust kit 175 s after the re-up's start, their sessions 30 s and 26 s old; step 7: 4 s and 54 s after
+the up's end); a run with diagnostics (the kit's `wg show transfer`, `ss`, both kits' sockets) around step 4. Then,
+with the 20 s wait, the whole experimental suite: **335 of 336 passing in 2812 s, no Layer 2 case skipped**, through a
+local `cabal.perso.project`, the ssh case in 575 s: the re-applies kept interface 3 and all five handshakes
+unchanged; step 5, the kernel kit back 86 s after the re-up's start (its session 48 s old, so at about 134 s: idle
+again), the quiet kit not back then and back 2 s after one TCP attempt, `media` 82 s after the up's end, the Rust kit
+89 s after the re-up's start, its last handshake 44 s before it (about 133 s, sooner than part 11's ~200 s: not
+investigated); step 7, the kernel kit and the Rust kit 18 s after the up's end; step 9, both 3 s after the up's end.
+The one failure is `Test.TunnelEdgeSpec`'s "the serve binary's check: a copy that differs in its first bytes can be
+rewritten right after the check", `Disk quota exceeded` writing its copy under `/tmp` (`withShortTempDirectory` keeps
+it there on purpose), an environment limit of that workstation's `/tmp` that day, untouched by this change, and the
+same alone. microdns `97d6c41` and the Rust kit (`cargo build --release`) built under the worktree; the ssh image
+built for the run; `cabal build all` built.
+**Still not run:** the Rust kit with keepalive `0` after an outage; the Rust kit's published image
+(`localhost/salmon-tunnel-kit`, musl) in this pass; `media` under the `host_follow` unit (systemd) rather than a
+hand-started `run serve` in this pass (`Test.TunnelHostFollowRealEdgeSpec` ran the unit against the real edge directive,
+without ssh); the GCP edge live; any real machine.
 
 ## `SreBox.TunnelHost`: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature `777d5dc5`)
 
