@@ -1120,6 +1120,9 @@ Left for the owner (feature `279795d9`'s notes), not done:
   `291943db` the default window is 14 days, and the test's turnup file sets `acme.renew_days: 1`.
 - **Live, by hand**: one GCP edge with a real delegation and Let's Encrypt staging, recorded in
   `resources/module-notes.md` with what ran and what did not.
+- **First real try, by hand (feature `cad9669a`, 2026-12-15)**: one VPS edge over ssh and one Rust kit on a
+  laptop, staging then production. The owner runs it, following `resources/tunnel-first-try.md`, which also lists
+  what to check at each step, how to read failures, what teardown leaves, and the known limits. Not run yet.
 
 ## 11. Follow-up features
 
