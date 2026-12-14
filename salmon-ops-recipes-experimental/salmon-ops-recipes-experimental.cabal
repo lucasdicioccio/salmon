@@ -36,7 +36,7 @@ library
                    , Salmon.Builtin.Nodes.Acme
                    , Salmon.Builtin.Nodes.PgTurret
     build-depends:    base >=4.16.3.0
-                    , acme-not-a-joke ^>=0.2
+                    , acme-not-a-joke ^>=0.3
                     , aeson
                     , base64-bytestring
                     , bytestring

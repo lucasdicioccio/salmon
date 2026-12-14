@@ -38,22 +38,18 @@ Pebble runs with @--network host@ (so that it reaches microdns on loopback)
 and listens on loopback only; @PEBBLE_VA_NOSLEEP@, no nonce rejection and no
 authorization reuse, so every order validates its own challenges.
 
-One shim stands between @acme-not-a-joke-0.2@ and pebble, about the
-directory only ('directoryShim'): the library fetches @<base>directory@ (Let's
-Encrypt's layout; pebble serves @/dir@), and its 'Acme.NotAJoke.Api.Meta.Meta'
-requires @meta.website@, @meta.caaIdentities@ and @meta.termsOfService@, all
-optional in RFC 8555 (pebble 2.10.3 omits @website@, 2.9.0 also
-@caaIdentities@; the library fails with @key "website" not found@ against
-pebble as is). The shim serves pebble's own directory with the missing ones
-added; every other request goes to pebble at the URLs that directory lists.
+No shim stands between the library and pebble (since @acme-not-a-joke-0.3@):
+the base URL is pebble's own directory, @https://localhost:<port>/dir@ (a URL
+not ending in @/@ is taken as the directory's full URL), its @meta@ fields are
+optional as RFC 8555 says, and an authorization's challenges of an unknown
+type without a @token@ (pebble 2.10's @dns-persist-01@) are skipped. Up to
+@acme-not-a-joke-0.2@ the test served pebble's directory through a shim with
+the missing @meta@ fields added.
 
-The image is pebble 2.9.0, not the latest 2.10.3: 2.10 offers a
-@dns-persist-01@ challenge in every authorization, a draft type with no
-@token@, and @acme-not-a-joke-0.2@ reads every challenge of an authorization
-with a required @token@, so the whole authorization is unreadable ("could not
-read authorization") and no order goes through. 2.9.0 offers
-@dns-account-01@ (also a draft type, but with a token), which the library
-reads as an unknown type and skips.
+The image is still pebble 2.9.0. With @acme-not-a-joke-0.3@ the library reads
+2.10.3 too, but 2.10.3 sends some of its TXT lookups over TCP and microdns
+(0.3.0.0) answers DNS over UDP only, so those orders fail with "connection
+refused" on the DNS port (run 2026-12-14: two of the five cases).
 -}
 module Test.AcmeMicrodnsSpec (tests) where
 
@@ -107,7 +103,7 @@ import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import SreBox.MicroDNS (MicroDNSConfig (..))
 import qualified SreBox.MicroDNS as MicroDNS
 
--- | The image the test expects to be pulled already. Not 2.10: see the module header.
+-- | The image the test expects to be pulled already. Not 2.10 yet: see the module header.
 pebbleImage :: String
 pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
 
@@ -204,9 +200,7 @@ acquire = do
                         Just m -> HTTPS.setGlobalManager m
                     waitFor "pebble's directory" $ httpOk ("https://localhost:" <> show acmePort <> "/dir")
                     waitFor "microdns's web API" $ httpOk ("http://127.0.0.1:" <> show webPort <> "/registrations")
-                    directoryShim ("https://localhost:" <> show acmePort <> "/dir")
             let stop = do
-                    either (const $ pure ()) snd started
                     void $ readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", cname] ""
                     stopProcess mdns
                     cleanTmp
@@ -215,11 +209,11 @@ acquire = do
                     logs <- readProcessWithExitCode "podman" ["logs", cname] ""
                     stop
                     ioError (userError $ "starting pebble/microdns failed: " <> show e <> "\n" <> show logs)
-                Right (shimPort, _) ->
+                Right () ->
                     pure $
                         Right
                             ( Env
-                                { envBaseUrl = Text.pack ("http://127.0.0.1:" <> show shimPort <> "/")
+                                { envBaseUrl = Text.pack ("https://localhost:" <> show acmePort <> "/dir")
                                 , envMicrodnsWeb = webPort
                                 , envSecret = "f2-throwaway-hmac-secret"
                                 , envWork = tmpdir
@@ -272,53 +266,6 @@ pickPortBase = do
     pid <- getProcessID
     t <- getPOSIXTime
     pure $ 20000 + 4 * ((fromIntegral pid * 7919 + floor (t * 1000)) `mod` 10000)
-
-{- | Serves pebble's directory, with the @meta@ fields it lacks added, at
-@http://127.0.0.1:<port>/directory@ (any path, in fact): returns the port and
-how to stop. See the module header for why.
--}
-directoryShim :: String -> IO (Int, IO ())
-directoryShim pebbleDir = do
-    m <- HTTPS.getGlobalManager
-    req <- HTTP.parseRequest pebbleDir
-    rsp <- HTTP.httpLbs req{HTTP.requestHeaders = [("User-Agent", "salmon-test")]} m
-    body <- case decode (HTTP.responseBody rsp) of
-        Just (Object dir) ->
-            pure $ encode $ Object $ maybe dir (\meta -> KeyMap.insert "meta" (addRequired meta) dir) (KeyMap.lookup "meta" dir)
-        _ -> ioError (userError $ "pebble's directory is not an object: " <> LBS8.unpack (HTTP.responseBody rsp))
-    let reply =
-            LBS.toStrict $
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
-                    <> LBS8.pack (show (LBS.length body))
-                    <> "\r\n\r\n"
-                    <> body
-    sock <- Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol
-    Socket.withFdSocket sock Socket.setCloseOnExecIfNeeded
-    Socket.setSocketOption sock Socket.ReuseAddr 1
-    Socket.bind sock (Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127, 0, 0, 1)))
-    Socket.listen sock 16
-    port <- Socket.socketPort sock
-    let serve = do
-            (conn, _) <- Socket.accept sock
-            Socket.withFdSocket conn Socket.setCloseOnExecIfNeeded
-            void $ forkIO $ (void (SocketBS.recv conn 65536) >> SocketBS.sendAll conn reply) `finally` Socket.close conn
-            serve
-    tid <- forkIO serve
-    pure (fromIntegral port, killThread tid >> Socket.close sock)
-  where
-    -- only the fields acme-not-a-joke-0.2 requires and pebble may omit
-    addRequired (Object meta) =
-        Object $
-            KeyMap.unionWith
-                const
-                meta
-                ( KeyMap.fromList
-                    [ ("website", String "https://github.com/letsencrypt/pebble")
-                    , ("caaIdentities", Array mempty)
-                    , ("termsOfService", String "data:text/plain,none")
-                    ]
-                )
-    addRequired other = other
 
 pebbleConfig :: Int -> Int -> String
 pebbleConfig acmePort mgmtPort =

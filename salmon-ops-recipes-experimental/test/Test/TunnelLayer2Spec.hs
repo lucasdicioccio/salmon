@@ -14,10 +14,12 @@ network namespace).
   kernel WireGuard (@wg-tun@, in the container's namespace), the prune, nft,
   microdns under systemd, the ACME order, nginx under systemd.
 * __The CA__: Let's Encrypt's pebble 2.9.0, its DNS-01 lookups sent to
-  microdns on the edge. @acme-not-a-joke-0.2@ needs a directory shim (see
-  "Test.AcmeMicrodnsSpec"): here an @nginx:alpine@ container serving
-  pebble's own directory, with the meta fields the library requires, over TLS
-  from a throwaway CA the edge trusts, as @https:\/\/acmeshim\/@.
+  microdns on the edge, its directory served by an @nginx:alpine@ container
+  over TLS from a throwaway CA the edge trusts, as @https:\/\/acmeshim\/@.
+  That copy is pebble's directory as is (@acme-not-a-joke-0.3@ reads it;
+  up to 0.2 it needed the @meta@ fields pebble omits added); it stays so
+  that step 10 can point the edge's unchanged directory URL at a second
+  pebble.
 * __The control machine__: @salmon-tunnel config kit-issue ... | salmon-tunnel
   run up@ in a throwaway container of the same image (it needs @wg@), on a
   bind-mounted turnup file and kits directory. The edge directive is what the
@@ -159,7 +161,7 @@ import SreBox.TunnelTurnup (Directive (..), Tunnel, edgeSpecOf, hostDocumentFile
 edgeImage :: String
 edgeImage = "localhost/salmon-tunnel-l2-edge:1"
 
--- | Not 2.10: see "Test.AcmeMicrodnsSpec".
+-- | Not 2.10 yet: microdns answers DNS over UDP only (see "Test.AcmeMicrodnsSpec").
 pebbleImage :: String
 pebbleImage = "ghcr.io/letsencrypt/pebble:2.9.0"
 
@@ -472,7 +474,7 @@ startAcme pebbleImg work net edge edgeIp pebble shim = do
     podman ["exec", edge, "update-ca-certificates"]
     waitFor "pebble's directory" (succeeds ["exec", edge, "curl", "-sSf", "https://pebble:14000/dir"])
     dir <- podmanOut ["exec", edge, "curl", "-sSf", "https://pebble:14000/dir"]
-    LBS.writeFile (shimDir </> "directory") =<< withRequiredMeta (LBS8.pack dir)
+    LBS.writeFile (shimDir </> "directory") (LBS8.pack dir)
     writeFile (work </> "shim.conf") $
         unlines
             [ "server {"
@@ -492,25 +494,6 @@ startAcme pebbleImg work net edge edgeIp pebble shim = do
         , nginxImage
         ]
     waitFor "the directory shim" (succeeds ["exec", edge, "curl", "-sSf", "https://acmeshim/directory"])
-
--- | Pebble's directory with the @meta@ fields @acme-not-a-joke-0.2@ requires (see "Test.AcmeMicrodnsSpec").
-withRequiredMeta :: LBS.ByteString -> IO LBS.ByteString
-withRequiredMeta body = case decode body of
-    Just (Object dir) -> pure $ encode $ Object $ maybe dir (\meta -> KeyMap.insert "meta" (addRequired meta) dir) (KeyMap.lookup "meta" dir)
-    _ -> ioError (userError ("pebble's directory is not an object: " <> LBS8.unpack body))
-  where
-    addRequired (Object meta) =
-        Object $
-            KeyMap.unionWith
-                const
-                meta
-                ( KeyMap.fromList
-                    [ ("website", String "https://github.com/letsencrypt/pebble")
-                    , ("caaIdentities", Array mempty)
-                    , ("termsOfService", String "data:text/plain,none")
-                    ]
-                )
-    addRequired other = other
 
 -------------------------------------------------------------------------------
 -- the run
@@ -1315,7 +1298,7 @@ startShortPebble env = do
     firstChain <- readFile (env.envWork </> "pebble-chain.pem")
     writeFile (env.envWork </> "pebble-short-chain.pem") (firstChain <> shortChain)
     original <- LBS.readFile shimDirectory
-    LBS.length original `seq` LBS.writeFile shimDirectory =<< withRequiredMeta (LBS8.pack shortDir)
+    LBS.length original `seq` LBS.writeFile shimDirectory (LBS8.pack shortDir)
     pure original
 
 -- | The certificate's notBefore and notAfter and the edge's clock, in seconds since the epoch, read on the edge.
