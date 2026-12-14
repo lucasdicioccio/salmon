@@ -386,7 +386,7 @@ package depends on a kitchen-sink that needs the older ones. Policy and how to w
 bound are in `RELEASING.md` ("External bounds"). The 0.1.0.0/0.2.0.0 uploads on Hackage predate
 them; 0.3.0.0 is the first to carry them, and `salmon-core` 0.1.0.0 (not re-released) gets them
 only through a Hackage metadata revision. The experimental package has no bounds except
-`acme-not-a-joke ^>=0.2` (its code uses the 0.2 API) and `kitchen-sink ^>=0.2` (2026-12-12,
+`acme-not-a-joke ^>=0.3` (0.2 until 2026-12-14, see below) and `kitchen-sink ^>=0.2` (2026-12-12,
 feature ec2a3889): `kitchen-sink-0.3.0.0` breaks `SreBox.KitchenSinkMultiSites`, and the owner
 chose to pin below 0.3 for now. The pin is in the experimental package's `.cabal`, not in
 `cabal.perso.project`, because that file is untracked. **Porting `KitchenSinkMultiSites` (and
@@ -394,6 +394,16 @@ checking `KitchenSinkBlog`/`GeneratedSite`) to the 0.3 API is still owed**; lift
 Run with the pin: a `cabal.perso.project` of the four packages plus the experimental one and
 `allow-newer: acme-not-a-joke:filepath` resolved kitchen-sink-0.2.0.0, built the library and its
 tests, and the suite passed (102; the microdns Layer 2 cases skipped, no `microdns` binary).
+
+**`acme-not-a-joke ^>=0.3` (2026-12-14, feature 88b76e24).** 0.3.0.0 reads pebble's directory as
+served: the `meta` fields are optional, and a base URL without a trailing slash is the directory's
+full URL. So `Test.AcmeMicrodnsSpec` lost its directory shim and talks to `https://localhost:PORT/dir`,
+and `Test.TunnelLayer2Spec`'s nginx `acmeshim` serves pebble's directory unchanged (it stays only so
+that step 10 can point the edge at a second pebble). Pebble stays at 2.9.0: 2.10.3 asks for some TXT
+lookups over TCP and microdns answers UDP only (feature 4afb5708 moves it). It resolves from Hackage
+with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the kitchen-sink
+0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2
+suites (no edge image here).
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
@@ -2044,9 +2054,9 @@ image (below, from the local edge image, `--pull=never`): without `podman`,
   trixie has 2.41). The real `salmon-tunnel run up` of the real `edge` directive runs there (`podman exec -i`), every
   package already installed, so no `apt-get` runs. The directive is `edgeSpecOf` on the turnup file and the kit's
   public key: what the turnup's edge call builds, without the ssh upload.
-- **CA**: pebble 2.9.0 with `-dnsserver EDGE:53` (microdns). `acme-not-a-joke-0.2`'s directory needs
-  `Test.AcmeMicrodnsSpec`'s shim; here an `nginx:alpine` container serves pebble's directory with the meta fields
-  added, as `https://acmeshim/`, with a certificate from a throwaway CA. The edge trusts that CA and pebble's minica
+- **CA**: pebble 2.9.0 with `-dnsserver EDGE:53` (microdns). `acme-not-a-joke-0.2`'s directory needed
+  `Test.AcmeMicrodnsSpec`'s shim; here an `nginx:alpine` container serves pebble's directory (with the meta fields
+  added until acme-not-a-joke 0.3, unchanged since), as `https://acmeshim/`, with a certificate from a throwaway CA. The edge trusts that CA and pebble's minica
   (`update-ca-certificates`); the client trusts pebble's root and intermediate only.
 - **Control machine**: `salmon-tunnel config kit-issue ... ; salmon-tunnel run up` in a throwaway container of the same
   image (`--network none`, it needs `wg`) on the bind-mounted turnup file; `kits_dir/edge.pub` is written by the test
@@ -7269,10 +7279,12 @@ SALMON_TEST_MICRODNS="$(cd microdns && cabal list-bin microdns)" \
   cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p ACME'
 ```
 
-`SALMON_TEST_PEBBLE_IMAGE` overrides the image. Pebble 2.10.3 does not work with
-`acme-not-a-joke-0.2` (its token-less `dns-persist-01` challenge makes every authorization
-unreadable), and pebble's directory needs the test's shim (the library wants `<base>directory`
-and `meta.website`/`caaIdentities`/`termsOfService`); both are the library's, not fixed here.
+`SALMON_TEST_PEBBLE_IMAGE` overrides the image. Pebble 2.10.3 did not work with
+`acme-not-a-joke-0.2` (its token-less `dns-persist-01` challenge made every authorization
+unreadable), and pebble's directory needed the test's shim (the library wanted `<base>directory`
+and `meta.website`/`caaIdentities`/`termsOfService`). acme-not-a-joke 0.3 fixed both and the shim
+is gone (2026-12-14); pebble stays at 2.9.0 because 2.10.3 also asks for TXT over TCP, which
+microdns does not answer yet.
 Pebble runs with `--network host` (to reach microdns on loopback) and binds loopback only; the
 shim and microdns bind loopback; ports are picked from the pid and the clock.
 

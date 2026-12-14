@@ -95,7 +95,7 @@ executables, test suites, benchmark), carries a PVP major-version bound: `^>=` t
 `cabal build all` resolved on GHC 9.10.3 when the bound was last set, so the lower bound is
 what was built and the upper bound is that version's next major (`aeson ^>=2.3.2.0` is
 `>=2.3.2.0 && <2.4`). `base` keeps its explicit range. Internal dependencies are `--set-bounds`'s
-business, above. `salmon-ops-recipes-experimental` is not released and has no bounds (but `acme-not-a-joke ^>=0.2`).
+business, above. `salmon-ops-recipes-experimental` is not released and has no bounds (but `acme-not-a-joke ^>=0.3`).
 
 When a dependency's next major is out: build with it (`--allow-newer=PKG`), and if that passes,
 widen the bound to an explicit range (`>=OLD && <NEXT`) or move the `^>=` to the new version.
