@@ -9,7 +9,9 @@ kit's recovery after the edge's re-up since part 9, feature 2b8c7dfa; a
 second kit with @keepalive_seconds: 0@ and a re-up when the idle kit's
 session is already older than 120 s since part 10, feature 6a8949e6; the
 Rust kit beside them, and a long outage it must come back from, since part
-11, feature c855f17f),
+11, feature c855f17f; a second host following its signed document under
+@run serve --follow@, and the edge re-applied without a @run down@, since
+part 12, feature 920b72b9),
 every machine a
 rootless podman container on a network of the test's own. Nothing binds a
 host port, nothing touches the host's WireGuard, nginx, routes or nftables
@@ -44,6 +46,11 @@ Containers of the ssh image ('sshImage', @test\/tunnel-l2\/Containerfile.ssh@),
   @--cap-drop all@, @--read-only@), the turnup's @join.json@ and key bound
   read-only, as "Test.TunnelLayer2Spec" runs it. Only with its binary;
   without it, the Rust kit's steps are skipped, said loudly, and the rest runs.
+* __the following host__ @media@: a host peer without @ssh@, so the turnup
+  only publishes its signed document; @NET_ADMIN@, the real @salmon-tunnel@
+  bound read-only, the turnup's @hosts_dir@ bound read-only as its registry,
+  both signing keys' public halves (either suffices, so the rotation needs
+  nothing on it), its own WireGuard key and a page on its route's port.
 * __the control machine__: the real @salmon-tunnel@ and microdns
   bind-mounted, the test's directory at @\/work@ (the turnup file, the
   client key, the known-hosts files, the hosts' signing keys, which the test
@@ -75,19 +82,33 @@ from step 3 on, a rotation):
    keepalive, and it handshakes once a TCP attempt is sent from it. The
    Rust kit starts on its issued files (its start line names the issued
    public key), handshakes, and @https:\/\/rusty.DOMAIN\/@ is served
-   from its service.
+   from its service. The host @media@ starts @salmon-tunnel run serve
+   --follow \/srv\/hosts --label media --follow-key media=P256
+   --follow-key media=RSA@: it applies @hosts\/media.json@ (the edge its one
+   peer, on the key it made), handshakes, and @https:\/\/media.DOMAIN\/@
+   is its page. The edge's interface index and every peer's latest
+   handshake are recorded.
 2. __again__: succeeds; microdns is not restarted; the document's bytes,
    inode and mtime are unchanged although a fresh ECDSA signature differs.
 3. __a new microdns upload__ (the same binary with one byte appended, from
    another path): installed, and the running microdns restarted once onto
    it, still answering. The file signs with the RSA key now: the document is
    re-signed PS512, verifies under the RSA key's public half and no longer
-   under the P-256 one; the next pass leaves it as it is.
+   under the P-256 one; the next pass leaves it as it is. After these four
+   passes (the edge __re-applied without a @run down@__): the same
+   interface, no peer's latest handshake went back (the quiet kit, which
+   sends nothing, still has its session), and @blog@, @media@ and @rusty@
+   are served at once. @media@ refused no document and kept its link;
+   @hosts\/media.json@ verifies under the RSA key. Then 20 s with nothing sent,
+   so that the kits are idle at the down (a kit whose last packet was data
+   less than the edge's 10 s passive keepalive before an edge down retries
+   its handshake through the outage, and is back within seconds of the up).
 4. __down__: the host's link to the edge goes (its interface, key and
    packages stay), then the edge's teardown over ssh: interface, nft table,
    microdns and its installed copy, serve unit gone; the edge's WireGuard
    key and ACME account and the upload stay; @kits\/edge.pub@ stays; the
    kit's issued key and @join.json@ stay; nothing is served for @blog@.
+   @media@ keeps its interface and peer (nothing reaches it).
 5. __up after down__: the same file again. The edge comes back on the key
    it kept (so @kits\/edge.pub@, @join.json@ and the kit need nothing), both
    spokes are its peers, the host handshakes again (the turnup re-adds its
@@ -97,7 +118,8 @@ from step 3 on, a rotation):
    answers, a wildcard is held, @blog@ is served again. The quiet kit has
    not come back by then (nothing is sent from it); one TCP attempt from it,
    on a session older than 120 s, and it handshakes (the time printed).
-   The Rust kit, idle too, comes back on its own (the time printed:
+   @media@, untouched, comes back on its own keepalive (the time printed)
+   and is served again. The Rust kit, idle too, comes back on its own (the time printed:
    boringtun drops a session 180 s after it was made and the next
    keepalive starts a handshake; it does not rekey at 120 s on a keepalive
    as the kernel does), and @rusty@ is served again.
@@ -140,7 +162,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.List (isInfixOf, sort)
 import Data.Maybe (isJust)
 import Data.Time.Clock.POSIX (getPOSIXTime)
-import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -202,10 +224,13 @@ data Env = Env
     , envQuiet :: String
     , envRustApp :: String
     , envRustKit :: String
+    , envFollower :: String
+    -- ^ the host @media@, following its signed document under @run serve --follow@ (no ssh)
     , envKitBin :: Maybe FilePath
     -- ^ the Rust kit's binary ("rs\/salmon-tunnel-kit"); without it the Rust kit's half is skipped, said loudly
     , envEdgeIp :: String
     , envHostPub :: String
+    , envFollowerPub :: String
     }
 
 tests :: TestTree
@@ -213,7 +238,7 @@ tests =
     withResource acquire release $ \getEnv ->
         testGroup
             "TunnelTurnupSshSpec: the turnup's run up and run down, the edge and a host over ssh (Layer 2)"
-            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kernel kit and the Rust kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kits back; a keepalive-0 kit back only when it sends), down, up with the kit's session older than 120 s, down, a long outage the Rust kit comes back from, down" $ do
+            [ testCase "a wrong edge key refused; up over ssh (uploads, edge, read-back, host on port 2222, a kernel kit and the Rust kit, documents signed P-256), again, a new microdns restarts it and an RSA key re-signs, down, up again (the idle kits back; a keepalive-0 kit back only when it sends), down, up with the kit's session older than 120 s, down, a long outage the Rust kit comes back from, down; a host under run serve --follow throughout, and the edge re-applied without a down keeps every session" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
@@ -248,12 +273,12 @@ acquire = do
             tmp <- getTemporaryDirectory
             dir <- createTempDirectory tmp "salmon-tunnel-turnup-ssh"
             let name what = "salmon-ts-" <> what <> "-" <> suffix
-                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") (name "quiet") (name "rapp") (name "rkit") (either (const Nothing) Just rustKit) "" ""
+                env0 = Env bin mdns image dir (name "net") (name "edge") (name "host") (name "ctl") (name "app") (name "kit") (name "quiet") (name "rapp") (name "rkit") (name "follower") (either (const Nothing) Just rustKit) "" "" ""
                 pebbleC = name "pebble"
                 shimC = name "shim"
                 stop = do
                     -- the kit before its service: podman refuses to remove a container another one's network depends on
-                    forM_ [env0.envRustKit, env0.envRustApp, env0.envQuiet, env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
+                    forM_ [env0.envFollower, env0.envRustKit, env0.envRustApp, env0.envQuiet, env0.envKit, env0.envApp, env0.envCtl, env0.envHost, shimC, pebbleC, env0.envEdge] $ \c -> do
                         (code, _, _) <- readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] ""
                         when (code /= ExitSuccess) $ void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "1", c] "")
                     void (readProcessWithExitCode "podman" ["network", "rm", "-f", env0.envNet] "")
@@ -267,7 +292,7 @@ acquire = do
             started <- try (setUp env0 pebble pebbleC shimC)
             case started of
                 Left (e :: SomeException) -> do
-                    logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "30", c] "") [pebbleC, shimC, env0.envHost, env0.envApp, env0.envRustApp]
+                    logs <- concat <$> mapM (\c -> (\(_, o, er) -> "\n--- " <> c <> "\n" <> o <> er) <$> readProcessWithExitCode "podman" ["logs", "--tail", "30", c] "") [pebbleC, shimC, env0.envHost, env0.envApp, env0.envRustApp, env0.envFollower]
                     stop
                     ioError (userError ("setting up the turnup-over-ssh Layer 2 test failed: " <> show e <> logs))
                 Right env -> pure (Right (env, stop))
@@ -354,7 +379,26 @@ setUp env0 pebbleImg pebbleC shimC = do
     -- the Rust kit's service (the kit itself starts once the turnup has issued its files): a page of its own
     podman ["run", "-d", "--name", env0.envRustApp, "--network", env0.envNet, nginxImage]
     podman ["exec", env0.envRustApp, "sh", "-c", "echo " <> rustyPage <> " > /usr/share/nginx/html/index.html"]
-    let env = env0{envEdgeIp = edgeIp, envHostPub = hostPub}
+    -- the host that follows its document (no ssh): its own WireGuard key, a page on its route's port, both
+    -- signing keys' public halves (either one suffices, so the step 3 rotation needs nothing on the host), and
+    -- the turnup's hosts_dir bound read-only as its registry (a directory registry, made here so it can be bound)
+    createDirectoryIfMissing True (env0.envDir </> "hosts")
+    podman
+        [ "run", "-d", "--name", env0.envFollower, "--network", env0.envNet, "--cap-add", "NET_ADMIN"
+        , "-v", env0.envTunnel <> ":/usr/local/bin/salmon-tunnel:ro,Z"
+        , "-v", env0.envDir </> "hosts" <> ":/srv/hosts:ro,z"
+        , "--entrypoint", "sleep", env0.envImage, "infinity"
+        ]
+    followerPub <- trim <$> podmanOut ["exec", env0.envFollower, "sh", "-c", "set -e; umask 077; mkdir -p " <> stateDir <> "/wireguard; wg genkey > " <> wgKeyPath <> "; wg pubkey < " <> wgKeyPath]
+    podman ["cp", env0.envDir </> "signing.jwk.pub", env0.envFollower <> ":/root/hosts-p256.pub"]
+    podman ["cp", env0.envDir </> "signing-rsa.jwk.pub", env0.envFollower <> ":/root/hosts-rsa.pub"]
+    podman
+        [ "exec", env0.envFollower, "sh", "-c"
+        , "set -e; mkdir -p /srv/page; echo " <> followerPage <> " > /srv/page/index.html"
+            <> "; printf 'pid /tmp/page.pid;\\nerror_log /tmp/page.err;\\nevents {}\\nhttp { access_log off; server { listen " <> show followerPort <> "; root /srv/page; location / { try_files /index.html =404; } } }\\n' > /root/page.conf"
+            <> "; nginx -c /root/page.conf"
+        ]
+    let env = env0{envEdgeIp = edgeIp, envHostPub = hostPub, envFollowerPub = followerPub}
     writeFile (env.envDir </> "tunnel.json") (tunnelFile env "/opt/microdns" "known_hosts" "signing.jwk")
     writeFile (env.envDir </> "tunnel-2.json") (tunnelFile env "/root/microdns-2" "known_hosts" "signing-rsa.jwk")
     writeFile (env.envDir </> "tunnel-wrong-edge-key.json") (tunnelFile env "/opt/microdns" "known_hosts_wrong" "signing.jwk")
@@ -398,7 +442,9 @@ tunnelFile env microdns known signing =
         , "    {\"name\": \"quiet\", \"kind\": \"kit\", \"address\": \"" <> quietAddress <> "\", \"keepalive_seconds\": 0,"
         , "     \"routes\": [{\"name\": \"quiet\", \"port\": 8081, \"local_port\": 80}]},"
         , "    {\"name\": \"rusty\", \"kind\": \"kit\", \"address\": \"" <> rustyAddress <> "\","
-        , "     \"routes\": [{\"name\": \"rusty\", \"port\": 8082, \"local_port\": 80}]}"
+        , "     \"routes\": [{\"name\": \"rusty\", \"port\": 8082, \"local_port\": 80}]},"
+        , "    {\"name\": \"media\", \"kind\": \"host\", \"address\": \"" <> followerAddress <> "\", \"public_key\": \"" <> env.envFollowerPub <> "\","
+        , "     \"routes\": [{\"name\": \"media\", \"port\": " <> show followerPort <> "}]}"
         , "  ]"
         , "}"
         ]
@@ -417,6 +463,19 @@ quietAddress = "10.77.0.21"
 -- | The third kit, @rusty@: the Rust kit ("rs\/salmon-tunnel-kit", user-space WireGuard), default keepalive.
 rustyAddress :: String
 rustyAddress = "10.77.0.22"
+
+-- | The second host, @media@: no @ssh@, so the turnup only publishes its signed document, which the host
+-- follows under @run serve --follow@.
+followerAddress :: String
+followerAddress = "10.77.0.11"
+
+-- | The port of @media@'s route, where the following host serves 'followerPage'.
+followerPort :: Int
+followerPort = 2344
+
+-- | What the following host serves.
+followerPage :: String
+followerPage = "salmon-tunnel-turnup-ssh-media"
 
 -- | What the Rust kit's service serves.
 rustyPage :: String
@@ -445,6 +504,14 @@ turnup env = do
                 assertFailure ("run " <> label <> " failed: " <> unlines (case [take 600 l | l <- lines o, any (`isInfixOf` l) ["Failed", "Blocked", "stderr", "rror", "denied", "refused"]] of [] -> map (take 600) (lastN 20 (lines o)); ls -> ls))
         onEdge args = podmanOut (["exec", env.envEdge] <> args)
         onHost args = podmanOut (["exec", env.envHost] <> args)
+        onFollower args = podmanOut (["exec", env.envFollower] <> args)
+        followerLog = podmanOut' ["exec", env.envFollower, "cat", "/root/serve.log"]
+        -- the edge's interface, by index: a new one (a down and an up, or a re-create) has another
+        edgeIfindex = trim <$> onEdge ["cat", "/sys/class/net/" <> iface <> "/ifindex"]
+        -- every peer's latest handshake as the edge sees it (0: none on this interface)
+        edgeHandshakes = do
+            out <- onEdge ["wg", "show", iface, "latest-handshakes"]
+            pure (sort [(k, read ts :: Integer) | [k, ts] <- map words (lines out), all (`elem` ['0' .. '9']) ts])
         microdnsPid = trim <$> onEdge ["systemctl", "show", "-p", "MainPID", "--value", "salmon-microdns.service"]
         sha where_ path = takeWhile (/= ' ') <$> podmanOut ["exec", where_, "sha256sum", path]
         answersFor name = do
@@ -553,7 +620,7 @@ turnup env = do
     assertEqual "the quiet kit's key is the one step 0 issued" quietPub0 quietPub
     rustyPub <- trim <$> readFile (rustyPaths </> "public.key")
     assertEqual "the Rust kit's key is the one step 0 issued" rustyPub0 rustyPub
-    assertEqual "the host and the three kits are the edge's peers" (sort [env.envHostPub, kitPub, quietPub, rustyPub]) (sort edgePeers)
+    assertEqual "the two hosts and the three kits are the edge's peers" (sort [env.envHostPub, env.envFollowerPub, kitPub, quietPub, rustyPub]) (sort edgePeers)
     allowed <- onEdge ["wg", "show", iface, "allowed-ips"]
     assertBool ("the kit's peer is its address alone: " <> allowed) ((kitPub <> "\t" <> kitAddress <> "/32") `isInfixOf` allowed)
     hostPeers <- lines <$> onHost ["wg", "show", iface, "peers"]
@@ -615,6 +682,35 @@ turnup env = do
         logs <- rustLogs
         assertBool ("the Rust kit started on the key the turnup issued, the edge's address and keepalive 25: " <> logs) (("public key " <> rustyPub) `isInfixOf` logs && ("edge " <> env.envEdgeIp <> ":51820") `isInfixOf` logs && "keepalive 25s" `isInfixOf` logs)
         pure [logs]
+    -- the host media follows its signed document under run serve: the turnup only published it (no ssh)
+    let mediaDoc = env.envDir </> "hosts" </> "media.json"
+    docM1 <- LByteString.readFile mediaDoc
+    assertBool "hosts/media.json verifies for media, and not for nas" (either (const False) (const True) (verifyHostDocument signingPub "media" docM1) && either (const True) (const False) (verifyHostDocument signingPub "nas" docM1))
+    podman
+        [ "exec", "-d", "-w", "/root", env.envFollower, "sh", "-c"
+        , "exec salmon-tunnel run serve --follow /srv/hosts --label media --follow-key media=/root/hosts-p256.pub --follow-key media=/root/hosts-rsa.pub --follow-base 5 --listen /run/salmon-host.sock < /dev/null > /root/serve.log 2>&1"
+        ]
+    tServe <- getPOSIXTime
+    waitForSecs 120 "the following host to apply its document (wg-tun with the edge as its one peer)" $ do
+        (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envFollower, "wg", "show", iface, "peers"] ""
+        pure (code == ExitSuccess && lines out == [edgePub])
+    followerOwn <- trim <$> onFollower ["wg", "show", iface, "public-key"]
+    assertEqual "the following host's interface runs on the key it made" env.envFollowerPub followerOwn
+    waitForSecs 40 "a WireGuard handshake between the following host and the edge" (edgeHandshake env.envFollowerPub)
+    waitForSecs 20 "microdns answering for the following host's route" ((== env.envEdgeIp) <$> answersFor "media")
+    waitForSecs 30 "the following host's page through the edge" ((\(c, o) -> c == ExitSuccess && followerPage `isInfixOf` o) <$> throughEdge "media" "5")
+    tMedia <- getPOSIXTime
+    hPutStrLn stderr ("TURNUP OVER SSH the host under run serve --follow: its page through the edge " <> show (round (tMedia - tServe) :: Int) <> "s after its serve started")
+
+    -- the edge re-applied without a run down (steps 2 and 3, four passes): what it holds now, to compare after
+    ifindex1 <- edgeIfindex
+    shakes1 <- edgeHandshakes
+    -- (the Rust kit's only with its binary: without it, its peer never handshakes)
+    let withSession = [k | (k, ts) <- shakes1, ts /= 0]
+    assertEqual
+        ("every running peer has a session with the edge before the re-applies: " <> show shakes1)
+        (sort ([env.envHostPub, env.envFollowerPub, kitPub, quietPub] <> [rustyPub | isJust env.envKitBin]))
+        (sort withSession)
 
     -- 2. again: succeeds, microdns is not restarted, the document is not rewritten
     docMtime1 <- trim . snd <$> podmanOut2 ["exec", env.envCtl, "stat", "-c", "%i %Y", "/work/hosts/nas.json"]
@@ -661,6 +757,43 @@ turnup env = do
     docMtime3c <- trim . snd <$> podmanOut2 ["exec", env.envCtl, "stat", "-c", "%i %Y", "/work/hosts/nas.json"]
     assertEqual "and does not rewrite it" docMtime3 docMtime3c
 
+    -- the edge re-applied four times without a run down (step 2's pass, step 3's new microdns, and two more
+    -- with the RSA key): the interface is the one it was, and no session was dropped. Each peer's last
+    -- handshake is at least the one it had (a new interface, or a peer removed and added, would say 0 until a
+    -- new one, which the quiet kit, sending nothing, would never make); and the edge reaches every kit and the
+    -- following host at once, without waiting for any of them to handshake again
+    ifindex3 <- edgeIfindex
+    assertEqual "the edge's interface is the same after the re-applies (not re-created)" ifindex1 ifindex3
+    shakes3 <- edgeHandshakes
+    assertEqual "the same peers after the re-applies" (map fst shakes1) (map fst shakes3)
+    forM_ (zip shakes1 shakes3) $ \((k, before), (_, after)) ->
+        assertBool ("the session of peer " <> k <> " survived the re-applies (latest handshake " <> show before <> " then " <> show after <> ")") (before == 0 || after >= before)
+    quietKept <- edgeHandshake quietPub
+    assertBool "the quiet kit (keepalive 0, nothing sent from it since step 1) still has its session at the edge" quietKept
+    (blogR, pageBR) <- blogThroughEdge "5"
+    assertBool ("blog is served at once after the re-applies: " <> take 200 pageBR) (blogR == ExitSuccess && blogPage `isInfixOf` pageBR)
+    (mediaR, pageMR) <- throughEdge "media" "5"
+    assertBool ("media (the following host) is served at once after the re-applies: " <> take 200 pageMR) (mediaR == ExitSuccess && followerPage `isInfixOf` pageMR)
+    rk3 <- forRust "3" $ \_ -> do
+        (rustyR, pageRR) <- throughEdge "rusty" "5"
+        assertBool ("rusty is served at once after the re-applies: " <> take 200 pageRR) (rustyR == ExitSuccess && rustyPage `isInfixOf` pageRR)
+        pure []
+    hPutStrLn stderr ("TURNUP OVER SSH the edge re-applied four times without a down: interface " <> ifindex1 <> " kept, the peers' latest handshakes " <> show (map snd shakes1) <> " then " <> show (map snd shakes3))
+    -- the rotation needed nothing on the following host (it trusts both keys): it took the re-signed document
+    -- without a refusal and kept its link
+    logM3 <- followerLog
+    assertBool ("the following host refused no document: " <> unlines (lastN 6 (lines logM3))) (not ("refusing" `isInfixOf` logM3))
+    followerPeers3 <- lines <$> onFollower ["wg", "show", iface, "peers"]
+    assertEqual "the following host keeps the edge as its one peer" [edgePub] followerPeers3
+    docM3 <- LByteString.readFile mediaDoc
+    assertBool "hosts/media.json was re-signed with the RSA key too" (either (const False) (const True) (verifyHostDocument rsaPub "media" docM3))
+    -- let the kits go idle before the down, so that step 5 measures idle kits: a kit's last packet of the
+    -- requests just above is data (its TCP's last ACK), which arms its "no answer in 15 s" handshake timer;
+    -- the edge's passive keepalive (10 s after it received data) is what disarms it. An edge gone within those
+    -- 10 s leaves the timer armed, and the kit retries a handshake every 5 s through the outage and is back
+    -- within seconds of the up (measured: 2 s, against about 120 s idle). Not what step 5 is about
+    threadDelay (20 * 1000000)
+
     -- what stays through run down, to compare
     edgeKey <- trim <$> onEdge ["cat", wgKeyPath]
     hostKey <- trim <$> onHost ["cat", wgKeyPath]
@@ -706,6 +839,10 @@ turnup env = do
     (_, page4) <- blogThroughEdge "5"
     assertBool ("the service's page is not served after down: " <> take 200 page4) (not (blogPage `isInfixOf` page4))
     (_, pageR4) <- throughEdge "rusty" "5"
+    -- the following host is not reached by the turnup (no ssh): it keeps its link and its document
+    followerPeers4 <- lines <$> onFollower ["wg", "show", iface, "peers"]
+    assertEqual "the following host keeps its interface and the edge as its peer after down" [edgePub] followerPeers4
+    followerLast <- handshakeAtIn env.envFollower
     assertBool ("the Rust kit's page is not served after down: " <> take 200 pageR4) (not (rustyPage `isInfixOf` pageR4))
 
     -- 5. run up after run down: the same file; the edge comes back on its kept key, both spokes handshake again
@@ -723,7 +860,7 @@ turnup env = do
     kitPub5 <- trim <$> readFile (kitPaths </> "public.key")
     assertEqual "the kit's key is not re-issued" kitPub kitPub5
     edgePeers5 <- lines <$> onEdge ["wg", "show", iface, "peers"]
-    assertEqual "the host and the three kits are the edge's peers again" (sort [env.envHostPub, kitPub, quietPub, rustyPub]) (sort edgePeers5)
+    assertEqual "the two hosts and the three kits are the edge's peers again" (sort [env.envHostPub, env.envFollowerPub, kitPub, quietPub, rustyPub]) (sort edgePeers5)
     hostPeers5 <- lines <$> onHost ["wg", "show", iface, "peers"]
     assertEqual "the edge is the host's one peer again" [edgePub] hostPeers5
     waitForSecs 40 "the host's handshake with the edge after the re-up" (edgeHandshake env.envHostPub)
@@ -763,6 +900,19 @@ turnup env = do
             <> show (round (tQuiet - tPoke) :: Int)
             <> "s later"
         )
+    -- the following host, untouched by the re-up (no ssh) and with nothing sent from it: back like the kernel
+    -- kit, on its own keepalive (25 s on its link: it has no endpoint of its own), measured
+    waitForSecs 240 "the following host's handshake with the edge after the re-up" (edgeHandshake env.envFollowerPub)
+    tFollower <- getPOSIXTime
+    hPutStrLn stderr
+        ( "TURNUP OVER SSH the following host handshook again "
+            <> show (round (tFollower - tReup) :: Int)
+            <> "s after the re-up's end (its session "
+            <> sessionAge followerLast tUp5
+            <> " old when the re-up started)"
+        )
+    (media5, pageM5) <- throughEdge "media" "10"
+    assertBool ("media is served through the following host again: " <> take 200 pageM5) (media5 == ExitSuccess && followerPage `isInfixOf` pageM5)
     -- the Rust kit, untouched and idle too (its keepalive 25 s): boringtun drops a session REJECT_AFTER_TIME
     -- (180 s) after it was made and the next keepalive, finding none, starts a handshake; it does not rekey
     -- on a keepalive at 120 s as the kernel does. Measured: the bound is that plus a keepalive and a retry
@@ -906,19 +1056,22 @@ turnup env = do
     rsaD <- privateHalf "signing-rsa.jwk"
     let clientKeyBody = concat (filter (not . ("-----" `isInfixOf`)) (lines clientKey))
     rustLogsEnd <- forRust "the secrets check" (\_ -> (: []) <$> rustLogs)
-    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey), ("quiet kit", quietKey), ("Rust kit", rustyKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
+    followerKey <- trim <$> onFollower ["cat", wgKeyPath]
+    logMEnd <- followerLog
+    forM_ [("edge", edgeKey), ("host", hostKey), ("kit", kitKey), ("quiet kit", quietKey), ("Rust kit", rustyKey), ("following host", followerKey)] $ \(who, k) -> assertEqual ("the " <> who <> "'s key is a WireGuard key") 44 (length k)
     assertBool "the signing keys' private halves are there" (length signingD > 20 && length rsaD > 20)
-    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, r7, r8, k1, kq1] <> rk1 <> rk5 <> rk7 <> rk9 <> rustLogsEnd)) $ \(i, o) -> do
+    forM_ (zip [0 :: Int ..] (map snd [r0, r1, r2, r3, r3b, r3c, r4, r5, r6, r7, r8, k1, kq1] <> rk1 <> rk3 <> rk5 <> rk7 <> rk9 <> rustLogsEnd <> [logMEnd])) $ \(i, o) -> do
         assertBool ("output " <> show i <> " printed the edge's private key") (not (edgeKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the host's private key") (not (hostKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the kit's private key") (not (kitKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the quiet kit's private key") (not (quietKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the Rust kit's private key") (not (rustyKey `isInfixOf` o))
+        assertBool ("output " <> show i <> " printed the following host's private key") (not (followerKey `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the signing key's private half") (not (signingD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the RSA signing key's private exponent") (not (take 40 rsaD `isInfixOf` o))
         assertBool ("output " <> show i <> " printed the client's private key") (null clientKeyBody || not (take 40 clientKeyBody `isInfixOf` o))
-    forM_ [doc1, doc3, join1, joinQ, joinR] $ \bytes ->
-        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, quietKey, rustyKey, hostKey, edgeKey, signingD, take 40 rsaD]))
+    forM_ [doc1, doc3, docM1, docM3, join1, joinQ, joinR] $ \bytes ->
+        assertBool "a published file holds no private key" (not (any (`isInfixOf` show bytes) [kitKey, quietKey, rustyKey, hostKey, followerKey, edgeKey, signingD, take 40 rsaD]))
 
 -------------------------------------------------------------------------------
 -- helpers
