@@ -59,6 +59,7 @@ module SreBox.TunnelHost (
     HostFollow (..),
     hostFollow,
     hostFollowProblems,
+    registryWithoutPassword,
 
     -- * Pure parts
     HostPaths (..),
@@ -171,9 +172,12 @@ hostFollowProblems :: HostFollow -> [Text]
 hostFollowProblems h =
     mconcat
         [ ["peer name " <> q h.follow_peer <> " is not 1 to 32 of [a-z0-9-] starting with a letter or digit" | not (peerName h.follow_peer)]
-        , ["registry " <> q h.follow_registry <> ": " <> why | Left why <- [Registry.parseAddress h.follow_registry]]
-        , ["registry " <> q h.follow_registry <> " has whitespace or a %, which the unit's ExecStart= would split or expand" | unsafeArg h.follow_registry]
-        , ["the registry, a directory, is not an absolute path: " <> q h.follow_registry | Right (Registry.Directory d) <- [Registry.parseAddress h.follow_registry], not (isAbsolute d)]
+        , [ "registry " <> q shown <> " carries a password in its URL, which the unit's ExecStart=, the journal and the checkout's configuration would show: give the URL without it and keep the credential on the host (a git credential helper, or ~/.netrc)"
+          | Just _ <- [registryWithoutPassword h.follow_registry]
+          ]
+        , ["registry " <> q shown <> ": " <> redact why | Left why <- [Registry.parseAddress h.follow_registry]]
+        , ["registry " <> q shown <> " has whitespace or a %, which the unit's ExecStart= would split or expand" | unsafeArg h.follow_registry]
+        , ["the registry, a directory, is not an absolute path: " <> q shown | Right (Registry.Directory d) <- [Registry.parseAddress h.follow_registry], not (isAbsolute d)]
         , concat [pathProblems "follow_key" k | Just k <- [h.follow_key]]
         , pathProblems "state_dir" h.follow_state_dir
         , ["follow_base_seconds " <> Text.pack (show n) <> " is not 1 to 3600" | Just n <- [h.follow_base_seconds], n < 1 || n > 3600]
@@ -183,6 +187,11 @@ hostFollowProblems h =
           ]
         ]
   where
+    -- a refusal is public text: a registry carrying a password is never quoted with it
+    shown = maybe h.follow_registry id (registryWithoutPassword h.follow_registry)
+    redact t = case registryWithoutPassword h.follow_registry of
+        Nothing -> t
+        Just r -> Text.replace h.follow_registry r t
     pathProblems what p =
         [what <> " " <> q (Text.pack p) <> " is not an absolute path" | not (isAbsolute p)]
             <> [what <> " " <> q (Text.pack p) <> " has whitespace or a %, which the unit's ExecStart= would split or expand" | unsafeArg (Text.pack p)]
@@ -192,6 +201,25 @@ hostFollowProblems h =
             && Text.length n <= 32
             && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') n
             && not (Text.isPrefixOf "-" n)
+
+{- | The registry with the password of its URL's userinfo replaced by
+@REDACTED@, when it has one (@scheme:\/\/user:password\@host\/...@, any
+scheme, @git+@ included); 'Nothing' otherwise. A user name alone
+(@git+ssh:\/\/git\@host\/...@) is not a password. 'hostFollowProblems'
+refuses a registry for which this is 'Just', and quotes it only this way.
+-}
+registryWithoutPassword :: Text -> Maybe Text
+registryWithoutPassword t
+    | (scheme, rest) <- Text.breakOn "://" t
+    , not (Text.null rest)
+    , let afterScheme = Text.drop 3 rest
+    , (authority, path) <- Text.break (`elem` ("/?#" :: String)) afterScheme
+    , (userinfoAt, hostPort) <- Text.breakOnEnd "@" authority
+    , not (Text.null userinfoAt)
+    , (user, password) <- Text.breakOn ":" (Text.dropEnd 1 userinfoAt)
+    , not (Text.null password) =
+        Just (scheme <> "://" <> user <> ":REDACTED@" <> hostPort <> path)
+    | otherwise = Nothing
 
 q :: Text -> Text
 q t = "\"" <> t <> "\""

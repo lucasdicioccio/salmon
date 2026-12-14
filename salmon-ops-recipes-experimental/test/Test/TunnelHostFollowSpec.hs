@@ -200,6 +200,41 @@ layer0 =
         refused "a base of 0" directive{Host.follow_base_seconds = Just 0}
         refused "a socket too long" directive{Host.follow_state_dir = "/" <> replicate 100 'x'}
         assertEqual "a URL registry" [] (Host.hostFollowProblems directive{Host.follow_registry = "https://example.test/hosts"})
+        -- a password in the registry's URL: refused, and never quoted (feature 0e61b420)
+        forM_
+            [ "https://user:s3cr3tpw@example.test/hosts"
+            , "http://:s3cr3tpw@example.test/hosts"
+            , "git+https://user:s3cr3tpw@example.test/hosts.git#main:hosts"
+            , "git+ssh://git:s3cr3tpw@example.test/srv/hosts.git#main:hosts"
+            , "s3://user:s3cr3tpw@bucket/hosts"
+            , "https://user:s3cr3tpw@example.test/my hosts"
+            ]
+            $ \reg -> do
+                let ps = Host.hostFollowProblems directive{Host.follow_registry = reg}
+                assertBool (Text.unpack reg <> ": " <> show ps) (any ("carries a password" `Text.isInfixOf`) ps)
+                assertBool (Text.unpack reg <> " quoted: " <> show ps) (not (any ("s3cr3tpw" `Text.isInfixOf`) ps))
+                let refusedDag = foldOp (Host.hostFollowOp spokeOp directive{Host.follow_registry = reg})
+                forM_ (Map.elems (Dag.dagNodes refusedDag)) $ \n -> do
+                    assertBool "help" (not ("s3cr3tpw" `Text.isInfixOf` n.extension.help))
+                    assertBool "notes" (not (any ("s3cr3tpw" `Text.isInfixOf`) n.extension.notes))
+                    r <- try n.extension.up
+                    case r of
+                        Left (e :: SomeException) -> assertBool (show e) (not ("s3cr3tpw" `isInfixOf` show e))
+                        Right () -> assertFailure "a registry with a password: up did not fail"
+        assertEqual
+            "the password redacted"
+            (Just "git+https://user:REDACTED@example.test/hosts.git#main:hosts")
+            (Host.registryWithoutPassword "git+https://user:s3cr3tpw@example.test/hosts.git#main:hosts")
+        forM_
+            [ "https://user@example.test/hosts"
+            , "git+ssh://git@example.test/srv/hosts.git#main:hosts"
+            , "git+git@example.test:/srv/hosts.git#main:hosts"
+            , "https://example.test:8443/hosts"
+            , "https://example.test/hosts?a=b:c@d"
+            ]
+            $ \reg -> do
+                assertEqual (Text.unpack reg) Nothing (Host.registryWithoutPassword reg)
+                assertEqual (Text.unpack reg) [] (Host.hostFollowProblems directive{Host.follow_registry = reg})
         -- refused in the graph too: a node that fails at up naming them
         let dag = foldOp (Host.hostFollowOp spokeOp directive{Host.follow_peer = "Nas"})
         assertEqual "one node" 1 (Map.size (Dag.dagNodes dag))
@@ -236,6 +271,12 @@ layer0 =
             case bad of
                 Left (e :: SomeException) -> assertBool (show e) ("peer name" `isInfixOf` show e)
                 Right _ -> assertFailure "a bad peer name was not refused"
+            withPassword <- try (runConfigure configure (SeedHostFollow "nas" "https://user:s3cr3tpw@example.test/hosts" Nothing Nothing Nothing))
+            case withPassword of
+                Left (e :: SomeException) -> do
+                    assertBool (show e) ("carries a password" `isInfixOf` show e)
+                    assertBool (show e) (not ("s3cr3tpw" `isInfixOf` show e))
+                Right _ -> assertFailure "a registry URL with a password was not refused"
     , testCase "the graph: the unit stands on the spoke's teardown, the binary's copy and the directories" $ do
         let dag = foldOp (Host.hostFollowOp spokeOp directive)
             top = mkRef "tunnel-host-follow" ("nas" :: Text)
