@@ -1789,11 +1789,57 @@ own three cases are unchanged (only its skip message's wording, "after the image
   `Test.TunnelHostFollowRegistriesSpec`'s three Layer 2 cases unchanged beside it, through a local
   `cabal.perso.project` with a short `TMPDIR` (skipped, as named in their output: the microdns Layer 2 cases, no
   microdns on PATH; the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
-- **Not run:** a key with a passphrase or an ssh agent (no terminal: expected to fail the round like the host key);
-  the registry's host key rotated under the loop; `known_hosts` hashed or `StrictHostKeyChecking=accept-new`; the
-  scp-like address in Layer 2 (Layer 0 only); git over ssh with the real edge directive; the edge's `run serve`
+- **Not run (part 11):** a key with a passphrase or an ssh agent (**run since**, part 12 below); the registry's host
+  key rotated under the loop (**run since**); `known_hosts` hashed or `StrictHostKeyChecking=accept-new`; the
+  scp-like address in Layer 2 (**run since**); git over ssh with the real edge directive; the edge's `run serve`
   tending the host's peer; the kit image pulled from a throwaway local registry; bucket registries; a real forge or
   machine.
+- **The ssh edge cases (part 12 of the Layer 2 follow-ups, feature `81e25968`).** Test-only again: no source module
+  changed, nothing renders differently. A second Layer 2 group in the same module with a set-up of its own
+  (containers and network prefixed `salmon-hfk-`, so it runs beside the first case), the same image. The registry's
+  sshd start is split in two (`prepareSshd`: host keys, `safe.directory`, an empty `authorized_keys`; `launchSshd`:
+  sshd and its ed25519 public key) so the host key can be rotated without unauthorizing the key; the registries
+  module now also exports `randomHex`.
+  - The case: the registry given **scp-like** (`git+git@registry.l2.test:/srv/git/hosts.git#main:hosts`); the
+    host's key made **with a passphrase** (random per run, written to a 0600 file through stdin; `ssh-keygen -N
+    "$(cat file)"` inside the throwaway host container, so it is on that container's `ssh-keygen` argv for its
+    lifetime, never on the test's) and checked not to open without it, authorized at the registry from the start,
+    pinned registry host key, the drop-in as in part 11 (`IdentityFile`, `IdentitiesOnly`, `UserKnownHostsFile`).
+    Then **the operator's ssh agent** on the host (`ssh-agent -D -a /run/salmon-l2-ssh-agent.sock` by `podman exec
+    -d`, the passphrase handed to `ssh-add` through `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`, the passphrase file
+    and askpass script removed afterwards), named by `IdentityAgent` in the drop-in: no environment variable, nothing
+    in salmon's unit. Then the registry's **host key rotated** (sshd stopped, `ssh_host_*` removed, `ssh-keygen -A`,
+    sshd started) and a commit pushed (keepalive 15); then the operator pins the new key in the known-hosts file.
+  - **Run (2026-12-14, the author's workstation, podman, kernel 7.0)**, 68 s alone and 77 s in the whole suite:
+    with the passphrase key and no agent every round failed at once on `git@registry.l2.test: Permission denied
+    (publickey).` (ssh cannot read the passphrase under the unit, so it skips the key and offers nothing; no hang),
+    `2 failed round(s) in a row`, nothing applied, sshd logged no accepted key; with the agent and `run up` again
+    (same `InvocationID`, not restarted) the loop cloned and applied 13 to 15 s later, the host handshook with the
+    edge, the checkout's `remote.origin.url` is the scp-like address as given, sshd logged `Accepted publickey for
+    git`. After the rotation the rounds failed (`Host key verification failed.`; in the suite run 2 failed rounds
+    and that line once in the unit's journal, 0 `replaying the cached document` lines) and **the document in force
+    stayed**: the peer, its keepalive 25, the same number of applications, the checkout at the old commit, no new
+    accepted login. The new key pinned (the unit untouched), the commit was applied (keepalive 15) and the checkout
+    followed. The unit file names neither the key directory nor the agent socket. `run down` left no unit, no peer,
+    no state directory. No output, the host's whole journal, the sshd log or the checkout's configuration held the
+    ssh private key's base64 lines or the passphrase (nor the WireGuard key or the signing key's `d`). The case
+    stops the agent and removes the drop-in, the key directory, the socket and the authorized key.
+  - A first version waited for two `Host key verification failed` lines after the rotation and timed out at 90 s:
+    the line is not in the journal once per failed round (the loop's journal shows it once over two failed rounds).
+    The case now waits for two failed rounds and then asserts at least one such line. Why the line is not repeated
+    each round was not looked into.
+  - Whole experimental suite: 336 tests, 332 passing in 995 s with `TMPDIR` a long path under
+    `~/.claude/` (because `/tmp`'s quota was full); the 4 failures are `Test.TunnelEdgeSpec` cases that build
+    paths under `getTemporaryDirectory` ("no binary node", "no microdns directory node", "no self-signed certificate
+    node", an empty `head`); with `TMPDIR=/var/tmp/s81` those 4 pass; which part of the path matters was
+    not looked into (with a full `/tmp` one fails on the quota).
+    Not investigated: they predate this change, which touches no such module. Skipped as before: the microdns Layer
+    2 cases (no microdns on PATH).
+  - **Not run:** `known_hosts` hashed or `StrictHostKeyChecking=accept-new` (`accept-new` is expected to still
+    refuse a rotated key; not checked); an agent forwarded or under another user; a hardware key; the host key rotated
+    with the old key kept alongside (`HostKey` both, `UpdateHostKeys`); git over ssh with the real edge directive;
+    the edge's `run serve` tending the host's peer; the kit image from a throwaway local registry; bucket
+    registries; a real forge or machine.
 
 ## `Test.TunnelHostFollowRealEdgeSpec`: the `host_follow` unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature `15382fb6`)
 
