@@ -91,6 +91,7 @@ module Test.TunnelHostFollowRegistriesSpec (
     podmanOut,
     succeeds,
     waitForSecs,
+    randomHex,
 ) where
 
 import Control.Concurrent (threadDelay)

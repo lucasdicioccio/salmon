@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | The @host_follow@ unit ("SreBox.TunnelHost") following its document
 from a git registry over __ssh__ (part 11 of the tunnel's Layer 2
@@ -35,6 +36,21 @@ restarted): the loop clones over ssh and applies, the host handshakes with
 the edge; the branch force-pushed: applied; @run down@ removes the
 checkout. The host's ssh private key is in no output, journal or sshd log.
 
+The ssh edge cases (part 12, feature @81e25968@), in a set-up of their own
+(containers prefixed @salmon-hfk-@, so they run beside the first case):
+the registry given in the __scp-like__ form
+(@git+git\@registry.l2.test:\/srv\/git\/hosts.git#main:hosts@); the host's
+key made __with a passphrase__ and authorized from the start: every round
+fails on @Permission denied (publickey)@ (ssh cannot ask for the passphrase
+under the unit) and nothing is applied; the passphrase loaded into __an ssh
+agent__ the operator runs on the host, named by @IdentityAgent@ in the
+drop-in (nothing in salmon's unit or environment): applied, a handshake; the
+registry's __host key rotated__ under the loop and a commit pushed: rounds
+fail on @Host key verification failed@ and the document in force stays (the
+peer, its keepalive); the operator pins the new host key: the commit is
+applied; @run down@. Neither the private key nor the passphrase is in any
+output, journal or sshd log.
+
 Needs, else skipped loudly (reported as passing): @podman@, the image
 (@SALMON_TEST_TUNNEL_REGISTRIES_SSH_IMAGE@), and @salmon-tunnel@
 (@SALMON_TEST_TUNNEL_BIN@, else the PATH). It pulls nothing and builds
@@ -42,6 +58,7 @@ nothing.
 -}
 module Test.TunnelHostFollowGitSshSpec (tests) where
 
+import Control.Exception (try)
 import Control.Monad (forM_, unless)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -70,13 +87,14 @@ tests =
         "TunnelHostFollowGitSshSpec: the host-follow unit with a git registry over ssh"
         [ testGroup "Layer 0" layer0
         , layer2
+        , layer2EdgeCases
         ]
 
 -- | The registry's bare repository, as the registry container's sshd serves it to @git@.
 gitSshRegistry :: String
 gitSshRegistry = "git+ssh://git@" <> R.registryName <> "/srv/git/hosts.git#main:hosts"
 
--- | The same, scp-like (Layer 0 only).
+-- | The same, scp-like (Layer 2 in the edge cases, part 12).
 gitScpRegistry :: String
 gitScpRegistry = "git+git@" <> R.registryName <> ":/srv/git/hosts.git#main:hosts"
 
@@ -160,7 +178,11 @@ shell is @git-shell@), logging to a file. Returns the registry's host key
 (@ssh-ed25519 AAAA...@).
 -}
 startSshd :: Env -> IO String
-startSshd env = do
+startSshd env = prepareSshd env >> launchSshd env
+
+-- | Host keys made now, the repository readable by @git@, no authorized key.
+prepareSshd :: Env -> IO ()
+prepareSshd env =
     R.podman
         [ "exec", env.envRegistry, "sh", "-c"
         , unwords
@@ -171,6 +193,10 @@ startSshd env = do
             , "install -m 0600 -o git -g git /dev/null /home/git/.ssh/authorized_keys"
             ]
         ]
+
+-- | sshd started over the registry's host keys as they are; its ed25519 public key.
+launchSshd :: Env -> IO String
+launchSshd env = do
     R.podman
         [ "exec", "-d", env.envRegistry
         , "/usr/sbin/sshd", "-D", "-E", "/var/log/sshd.log"
@@ -284,3 +310,159 @@ gitSshCase env = do
     -- the ssh configuration was the operator's, so it is the test's to take away
     R.podman ["exec", env.envHost, "rm", "-rf", dropIn, sshDir]
     R.podman ["exec", env.envRegistry, "sh", "-c", ": > /home/git/.ssh/authorized_keys"]
+
+-------------------------------------------------------------------------------
+-- Layer 2: the ssh edge cases (part 12)
+
+-- | The operator's ssh agent on the host, named in the drop-in by @IdentityAgent@.
+agentSocket :: String
+agentSocket = "/run/salmon-l2-ssh-agent.sock"
+
+layer2EdgeCases :: TestTree
+layer2EdgeCases =
+    withResource
+        (R.acquireWith sshImage "SALMON_TEST_TUNNEL_REGISTRIES_SSH_IMAGE" "Containerfile.registries-ssh" "salmon-hfk-")
+        R.release
+        $ \getEnv ->
+            testGroup
+                "Layer 2 (ssh edge cases: scp-like address, a passphrase key and an agent, the registry's host key rotated)"
+                [ testCase "host-follow from git over ssh, scp-like: a passphrase key refused, applied through the operator's agent; the registry's host key rotated refused with the document kept, re-pinned applied; run down" $ do
+                    r <- getEnv
+                    case r of
+                        Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
+                        Right (env, _) -> edgeCases env
+                ]
+
+{- | The registry's sshd stopped, its host keys replaced by new ones, and
+started again; the new host key.
+-}
+rotateRegistryHostKey :: Env -> String -> IO String
+rotateRegistryHostKey env old = do
+    R.podman ["exec", env.envRegistry, "sh", "-c", "pkill -x sshd; while pgrep -x sshd >/dev/null; do sleep 0.2; done; rm -f /etc/ssh/ssh_host_*; ssh-keygen -q -A"]
+    new <- launchSshd env
+    assertBool "the registry's host key changed" (new /= old)
+    pure new
+
+-- | How many lines of the unit's journal hold this text.
+countIn :: Host -> String -> IO Int
+countIn h needle = length . filter (needle `isInfixOf`) . lines <$> h.journal
+
+edgeCases :: Env -> IO ()
+edgeCases env = do
+    hostKey1 <- startSshd env
+    edgePub <- R.trim <$> readFile (env.envDir </> "edge.pub")
+    let h = R.hostOf env edgePub
+        checkout = R.stateDir </> "cache" </> "checkout"
+        sshdLog = R.podmanOut ["exec", env.envRegistry, "cat", "/var/log/sshd.log"]
+        accepted = length . filter ("Accepted publickey for git" `isInfixOf`) . lines <$> sshdLog
+        passFile = sshDir </> "passphrase"
+        askpass = sshDir </> "askpass"
+        writeDropIn withAgent =
+            writeIn env.envHost dropIn "0644" $
+                unlines $
+                    [ "Host " <> R.registryName
+                    , "  IdentityFile " <> sshDir <> "/id_ed25519"
+                    , "  IdentitiesOnly yes"
+                    , "  UserKnownHostsFile " <> sshDir <> "/known_hosts"
+                    ]
+                        <> ["  IdentityAgent " <> agentSocket | withAgent]
+    R.commitDocument env Nothing
+
+    -- the host's key, with a passphrase (handed through a file, never on the test's argv), authorized from the start
+    passphrase <- R.randomHex 24
+    R.podman ["exec", env.envHost, "install", "-d", "-m", "0700", sshDir]
+    writeIn env.envHost passFile "0600" passphrase
+    R.podman ["exec", env.envHost, "sh", "-c", "ssh-keygen -q -t ed25519 -C salmon-l2-host-nas -N \"$(cat " <> passFile <> ")\" -f " <> sshDir <> "/id_ed25519"]
+    encrypted <- h.onHost ["ssh-keygen", "-y", "-P", "", "-f", sshDir </> "id_ed25519"] `orFailure` ()
+    assertBool "the key does not open without its passphrase" (not encrypted)
+    hostSshPub <- R.trim <$> h.onHost ["cat", sshDir </> "id_ed25519.pub"]
+    writeIn env.envRegistry "/home/git/.ssh/authorized_keys" "0600" (hostSshPub <> "\n")
+    R.podman ["exec", env.envRegistry, "chown", "git:git", "/home/git/.ssh/authorized_keys"]
+    writeIn env.envHost (sshDir </> "known_hosts") "0644" (R.registryName <> " " <> hostKey1 <> "\n")
+    writeDropIn False
+
+    -- the scp-like address, the key unusable under the unit: every round fails, nothing applied
+    r0 <- h.runWith gitScpRegistry "up"
+    R.expectOk "up from git over ssh (scp-like), a passphrase key" r0
+    assertEqual "the unit is active" "active" =<< h.property "ActiveState"
+    R.waitForSecs 60 "two failed rounds in a row" ((("2 failed round(s) in a row") `isInfixOf`) <$> h.journal)
+    journal0 <- h.journal
+    report "a passphrase key, no agent" journal0
+    assertBool ("the registry refused: the key's passphrase cannot be asked for under the unit: " <> R.lastLines journal0) ("Permission denied (publickey)" `isInfixOf` journal0)
+    assertEqual "nothing applied" [] =<< h.peersNow
+    assertEqual "sshd accepted no key" 0 =<< accepted
+    invocation0 <- h.property "InvocationID"
+
+    -- the operator's agent: started on the host, the passphrase given through askpass, the drop-in names its socket
+    R.podman ["exec", "-d", env.envHost, "ssh-agent", "-D", "-a", agentSocket]
+    R.waitForSecs 30 "the agent's socket" (R.succeeds ["exec", env.envHost, "test", "-S", agentSocket])
+    writeIn env.envHost askpass "0700" ("#!/bin/sh\nexec cat " <> passFile <> "\n")
+    R.podman ["exec", "--env", "SSH_AUTH_SOCK=" <> agentSocket, "--env", "SSH_ASKPASS=" <> askpass, "--env", "SSH_ASKPASS_REQUIRE=force", "--env", "DISPLAY=none", env.envHost, "ssh-add", "-q", sshDir </> "id_ed25519"]
+    R.podman ["exec", env.envHost, "rm", "-f", passFile, askpass]
+    listed <- R.podmanOut ["exec", "--env", "SSH_AUTH_SOCK=" <> agentSocket, env.envHost, "ssh-add", "-L"]
+    assertBool "the agent holds the host's key" (take 2 (words hostSshPub) `elem` map (take 2 . words) (lines listed))
+    writeDropIn True
+    r1 <- R.upAndHandshake env h gitScpRegistry
+    assertEqual "the second run up did not restart the unit" invocation0 =<< h.property "InvocationID"
+    served1 <- R.trim <$> R.podmanOut ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "rev-parse", "main"]
+    checkout1 <- R.trim <$> h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+    assertEqual "the checkout under the cache is at the served commit" served1 checkout1
+    origin <- R.trim <$> h.onHost ["git", "-C", checkout, "config", "remote.origin.url"]
+    assertEqual "the checkout's remote is the scp-like address as given" ("git@" <> R.registryName <> ":/srv/git/hosts.git") origin
+    accepted1 <- accepted
+    assertBool "sshd accepted the agent's key" (accepted1 > 0)
+    applied1 <- h.applied
+
+    -- the registry's host key rotated, a commit pushed: refused, the document in force stays
+    hostKey2 <- rotateRegistryHostKey env hostKey1
+    verificationFailed0 <- countIn h "Host key verification failed"
+    failedRounds0 <- countIn h "failed round(s) in a row"
+    R.commitDocument env (Just 15)
+    waited <- try (R.waitForSecs 120 "two rounds failed after the rotation" ((>= failedRounds0 + 2) <$> countIn h "failed round(s) in a row"))
+    journal2 <- h.journal
+    report "the registry's host key rotated" journal2
+    either (\(e :: IOError) -> assertFailure (show e <> ": " <> R.lastLines journal2)) pure waited
+    verificationFailed1 <- countIn h "Host key verification failed"
+    assertBool ("the rounds failed on the host key: " <> R.lastLines journal2) (verificationFailed1 > verificationFailed0)
+    failedRounds1 <- countIn h "failed round(s) in a row"
+    replayed <- countIn h "replaying the cached document"
+    hPutStrLn stderr ("HOST FOLLOW GIT SSH, after the rotation: " <> show (failedRounds1 - failedRounds0) <> " failed round(s), " <> show (verificationFailed1 - verificationFailed0) <> " 'Host key verification failed' line(s), " <> show replayed <> " replay line(s)")
+    assertEqual "the document in force stays: the peer" [edgePub] =<< h.peersNow
+    assertEqual "the document in force stays: its keepalive" "25" =<< h.keepalive
+    assertEqual "nothing applied since" applied1 =<< h.applied
+    assertEqual "sshd accepted no new login" accepted1 =<< accepted
+    assertEqual "the checkout did not move" checkout1 . R.trim =<< h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+
+    -- the operator pins the new host key: the commit applied
+    writeIn env.envHost (sshDir </> "known_hosts") "0644" (R.registryName <> " " <> hostKey2 <> "\n")
+    R.waitForSecs 90 "the loop applying the commit after the re-pin" ((== "15") <$> h.keepalive)
+    applied2 <- h.applied
+    assertBool ("a second application in the journal: " <> show (applied1, applied2)) (applied2 > applied1)
+    served2 <- R.trim <$> R.podmanOut ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "rev-parse", "main"]
+    assertEqual "the checkout followed" served2 . R.trim =<< h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+    unitFile <- h.onHost ["systemctl", "cat", R.unit]
+    assertBool ("the unit names no ssh material: " <> unitFile) (not (sshDir `isInfixOf` unitFile) && not (agentSocket `isInfixOf` unitFile))
+    gitConfig <- h.onHost ["cat", checkout </> ".git" </> "config"]
+
+    -- down
+    d1 <- h.runWith gitScpRegistry "down"
+    R.expectOk "down from git over ssh (scp-like)" d1
+    assertEqual "the unit is gone" "not-found" =<< h.property "LoadState"
+    assertEqual "no peer left" [] =<< h.peersNow
+    R.stateDirGone env
+    finalLog <- sshdLog
+    let outputs = [snd r0, snd r1, snd d1, finalLog, gitConfig, unitFile]
+    R.noSecrets env h outputs
+    private <- h.onHost ["cat", sshDir </> "id_ed25519"]
+    let body = [l | l <- lines private, not ("-----" `isInfixOf` l), length l > 20]
+    assertBool "the private key has a body" (not (null body))
+    fullJournal <- h.onHost ["journalctl", "--no-pager", "-o", "cat"]
+    forM_ (zip [1 :: Int ..] (fullJournal : outputs)) $ \(i, o) -> do
+        forM_ body $ \l -> assertBool ("output " <> show i <> " holds the host's ssh private key") (not (l `isInfixOf` o))
+        assertBool ("output " <> show i <> " holds the key's passphrase") (not (passphrase `isInfixOf` o))
+    -- the agent and the ssh configuration were the operator's, so they are the test's to take away
+    R.podman ["exec", env.envHost, "sh", "-c", "pkill -x ssh-agent; rm -rf " <> dropIn <> " " <> sshDir <> " " <> agentSocket]
+    R.podman ["exec", env.envRegistry, "sh", "-c", ": > /home/git/.ssh/authorized_keys"]
+  where
+    -- True when the command succeeded
+    orFailure act () = either (const False :: IOError -> Bool) (const True) <$> try act

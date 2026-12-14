@@ -985,8 +985,25 @@ ssh material; the host's ssh private key was in no output, journal or sshd log. 
 `resources/module-notes.md` ("`Test.TunnelHostFollowGitSshSpec`").
 
 Not run: the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local registry; bucket
-registries; git over ssh with the real edge directive; an ssh key with a passphrase or an agent; a host key rotated at
-the registry under the loop; a real forge or a real machine.
+registries; git over ssh with the real edge directive; an ssh key with a passphrase or an agent (**run since**, 7.19);
+a host key rotated at the registry under the loop (**run since**, 7.19); a real forge or a real machine.
+
+### 7.19 Git over ssh: the scp-like form, a passphrase key through an agent, a rotated host key (feature `81e25968`, 2026-12-14)
+
+Part 12 of the Layer 2 follow-ups, test-only: no source module changed, so nothing renders differently. A second Layer
+2 group in `Test.TunnelHostFollowGitSshSpec`, with its own containers, gives the registry in the scp-like form
+(`git+git@registry.l2.test:/srv/git/hosts.git#main:hosts`). The host's key has a passphrase and is authorized from
+the start: every round failed on `Permission denied (publickey)` (ssh cannot ask for the passphrase under the unit;
+no hang) and nothing was applied. The operator's ssh agent on the host, named by `IdentityAgent` in the operator's
+drop-in (nothing in salmon's unit or environment), made the next `run up` clone and apply without restarting the
+unit. The registry's host key rotated under the loop with a commit pushed: rounds failed on `Host key verification
+failed.` and the document in force stayed (peer, keepalive, checkout); the operator pinned the new key and the commit
+was applied. Neither the private key nor its passphrase was in any output, journal or sshd log. Details in
+`resources/module-notes.md` ("`Test.TunnelHostFollowGitSshSpec`", part 12).
+
+Not run: the edge's `run serve` tending the host's peer; the kit image pulled from a throwaway local registry; bucket
+registries; endpoint_name, git and DNS-index registries with the real edge; re-admission with keepalive only; hashed
+`known_hosts` or `StrictHostKeyChecking=accept-new`; a real forge or a real machine.
 
 ### 7.19 The salmon-binary kit under `run serve` against the real edge; a revoke and a re-admission (feature `279795d9`, 2026-12-13)
 
