@@ -27,7 +27,7 @@ import System.Posix.Files (fileMode, getFileStatus)
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
-import Test.ShortTemp (withShortTempDirectory)
+import Test.ShortTemp (withShortTempDirectory, withShortTempDirectoryOnDisk)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
@@ -899,7 +899,7 @@ microdnsUploadTests =
             ByteString.writeFile (f "first") "rewritten"
             ByteString.writeFile (f "a") "rewritten"
     , testCase "the serve binary's check: a copy that differs in its first bytes can be rewritten right after the check (no handle left open)" $
-        withShortTempDirectory "tun-serve-bin" $ \dir -> do
+        withShortTempDirectoryOnDisk "tun-serve-bin" $ \dir -> do
             let s = base{edge_state_dir = dir, edge_serve = Just ServeInstall}
                 p = servePaths s
                 ext = head [a.extension | (r, a) <- Map.toList (Dag.dagNodes (foldEdge s)), r == mkRef "tunnel-edge-serve-binary" p.serve_binary]

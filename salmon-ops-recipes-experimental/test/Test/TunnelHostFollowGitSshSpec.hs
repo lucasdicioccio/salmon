@@ -51,6 +51,18 @@ peer, its keepalive); the operator pins the new host key: the commit is
 applied; @run down@. Neither the private key nor the passphrase is in any
 output, journal or sshd log.
 
+The known-hosts cases (part 13, feature @45ccb1f5@), in a set-up of their
+own (containers prefixed @salmon-hfh-@): the operator pins the registry's
+host key and __hashes the file__ (@ssh-keygen -H@, no name in clear): the
+loop clones and applies; the registry's host key rotated and a commit
+pushed: refused against the hashed pin, the document in force stays; the
+operator forgets the old key (@ssh-keygen -R@) and sets
+@StrictHostKeyChecking accept-new@ and @HashKnownHosts yes@ in the drop-in:
+ssh learns the new key on its own, hashed, and the commit is applied; the
+host key rotated again: __accept-new refuses a changed key__ (it only learns
+hosts it has never seen) and the document in force stays; @run down@. The
+unit is never restarted and names no ssh material.
+
 Needs, else skipped loudly (reported as passing): @podman@, the image
 (@SALMON_TEST_TUNNEL_REGISTRIES_SSH_IMAGE@), and @salmon-tunnel@
 (@SALMON_TEST_TUNNEL_BIN@, else the PATH). It pulls nothing and builds
@@ -63,7 +75,7 @@ import Control.Monad (forM_, unless)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.List (isInfixOf, nub, sort)
+import Data.List (isInfixOf, isPrefixOf, nub, sort)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -88,6 +100,7 @@ tests =
         [ testGroup "Layer 0" layer0
         , layer2
         , layer2EdgeCases
+        , layer2KnownHosts
         ]
 
 -- | The registry's bare repository, as the registry container's sshd serves it to @git@.
@@ -415,6 +428,8 @@ edgeCases env = do
 
     -- the registry's host key rotated, a commit pushed: refused, the document in force stays
     hostKey2 <- rotateRegistryHostKey env hostKey1
+    -- the baseline after the rotation: the loop's rounds before it logged in as well
+    acceptedAtRotation <- accepted
     verificationFailed0 <- countIn h "Host key verification failed"
     failedRounds0 <- countIn h "failed round(s) in a row"
     R.commitDocument env (Just 15)
@@ -430,7 +445,7 @@ edgeCases env = do
     assertEqual "the document in force stays: the peer" [edgePub] =<< h.peersNow
     assertEqual "the document in force stays: its keepalive" "25" =<< h.keepalive
     assertEqual "nothing applied since" applied1 =<< h.applied
-    assertEqual "sshd accepted no new login" accepted1 =<< accepted
+    assertEqual "sshd accepted no new login" acceptedAtRotation =<< accepted
     assertEqual "the checkout did not move" checkout1 . R.trim =<< h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
 
     -- the operator pins the new host key: the commit applied
@@ -466,3 +481,134 @@ edgeCases env = do
   where
     -- True when the command succeeded
     orFailure act () = either (const False :: IOError -> Bool) (const True) <$> try act
+
+-------------------------------------------------------------------------------
+-- Layer 2: a hashed known-hosts file and accept-new (part 13)
+
+layer2KnownHosts :: TestTree
+layer2KnownHosts =
+    withResource
+        (R.acquireWith sshImage "SALMON_TEST_TUNNEL_REGISTRIES_SSH_IMAGE" "Containerfile.registries-ssh" "salmon-hfh-")
+        R.release
+        $ \getEnv ->
+            testGroup
+                "Layer 2 (ssh known hosts: a hashed file, accept-new)"
+                [ testCase "host-follow from git over ssh: applied with the registry pinned in a hashed known-hosts file; a rotated host key refused; accept-new learns the new key (hashed) and applies; a second rotation refused by accept-new; run down" $ do
+                    r <- getEnv
+                    case r of
+                        Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
+                        Right (env, _) -> knownHostsCase env
+                ]
+
+knownHostsCase :: Env -> IO ()
+knownHostsCase env = do
+    hostKey1 <- startSshd env
+    edgePub <- R.trim <$> readFile (env.envDir </> "edge.pub")
+    let h = R.hostOf env edgePub
+        checkout = R.stateDir </> "cache" </> "checkout"
+        knownHosts = sshDir </> "known_hosts"
+        sshdLog = R.podmanOut ["exec", env.envRegistry, "cat", "/var/log/sshd.log"]
+        accepted = length . filter ("Accepted publickey for git" `isInfixOf`) . lines <$> sshdLog
+        writeDropIn extra =
+            writeIn env.envHost dropIn "0644" $
+                unlines $
+                    [ "Host " <> R.registryName
+                    , "  IdentityFile " <> sshDir <> "/id_ed25519"
+                    , "  IdentitiesOnly yes"
+                    , "  UserKnownHostsFile " <> knownHosts
+                    ]
+                        <> extra
+        -- the registry's keys as ssh-keygen finds them in the host's file (the hashed entries included)
+        pinned = do
+            (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envHost, "ssh-keygen", "-F", R.registryName, "-f", knownHosts] ""
+            pure [unwords (take 2 rest) | l <- lines out, not ("#" `isPrefixOf` l), (_ : rest) <- [words l]]
+        -- every entry hashed, the registry's name nowhere in clear
+        assertHashed what = do
+            content <- h.onHost ["cat", knownHosts]
+            let entries = [l | l <- lines content, not (null l), not ("#" `isPrefixOf` l)]
+            assertBool (what <> ": the file has entries") (not (null entries))
+            assertBool (what <> ": every entry is hashed: " <> content) (all ("|1|" `isPrefixOf`) entries)
+            assertBool (what <> ": the registry's name is not in clear") (not (R.registryName `isInfixOf` content))
+        refusedAfterRotation what keepaliveInForce appliedInForce keepaliveNew = do
+            -- the baseline after the rotation: the loop's rounds before it logged in as well
+            acceptedInForce <- accepted
+            verificationFailed0 <- countIn h "Host key verification failed"
+            failedRounds0 <- countIn h "failed round(s) in a row"
+            R.commitDocument env (Just keepaliveNew)
+            waited <- try (R.waitForSecs 120 ("two rounds failed after the rotation (" <> what <> ")") ((>= failedRounds0 + 2) <$> countIn h "failed round(s) in a row"))
+            journal <- h.journal
+            report what journal
+            either (\(e :: IOError) -> assertFailure (show e <> ": " <> R.lastLines journal)) pure waited
+            verificationFailed1 <- countIn h "Host key verification failed"
+            assertBool ("the rounds failed on the host key (" <> what <> "): " <> R.lastLines journal) (verificationFailed1 > verificationFailed0)
+            assertEqual ("the document in force stays (" <> what <> "): the peer") [edgePub] =<< h.peersNow
+            assertEqual ("the document in force stays (" <> what <> "): its keepalive") keepaliveInForce =<< h.keepalive
+            assertEqual ("nothing applied since (" <> what <> ")") appliedInForce =<< h.applied
+            assertEqual ("sshd accepted no new login (" <> what <> ")") acceptedInForce =<< accepted
+    R.commitDocument env Nothing
+
+    -- the host's key, authorized from the start
+    R.podman ["exec", env.envHost, "sh", "-c", "install -d -m 0700 " <> sshDir <> " && ssh-keygen -q -t ed25519 -N '' -C salmon-l2-host-nas -f " <> sshDir <> "/id_ed25519"]
+    hostSshPub <- R.trim <$> h.onHost ["cat", sshDir </> "id_ed25519.pub"]
+    writeIn env.envRegistry "/home/git/.ssh/authorized_keys" "0600" (hostSshPub <> "\n")
+    R.podman ["exec", env.envRegistry, "chown", "git:git", "/home/git/.ssh/authorized_keys"]
+
+    -- 1. the operator pins the registry's host key and hashes the file (ssh-keygen -H): applied
+    writeIn env.envHost knownHosts "0644" (R.registryName <> " " <> hostKey1 <> "\n")
+    R.podman ["exec", env.envHost, "sh", "-c", "ssh-keygen -q -H -f " <> knownHosts <> " >/dev/null && rm -f " <> knownHosts <> ".old"]
+    assertHashed "pinned by the operator"
+    assertEqual "ssh-keygen finds the registry's key in the hashed file" [hostKey1] =<< pinned
+    writeDropIn []
+    r0 <- R.upAndHandshake env h gitSshRegistry
+    accepted1 <- accepted
+    assertBool "sshd accepted the host's key" (accepted1 > 0)
+    applied1 <- h.applied
+    served1 <- R.trim <$> R.podmanOut ["exec", env.envRegistry, "git", "-C", "/srv/git/hosts.git", "rev-parse", "main"]
+    assertEqual "the checkout under the cache is at the served commit" served1 . R.trim =<< h.onHost ["git", "-C", checkout, "rev-parse", "HEAD"]
+    invocation0 <- h.property "InvocationID"
+
+    -- 2. the registry's host key rotated, a commit pushed: refused against the hashed pin, the document in force stays
+    hostKey2 <- rotateRegistryHostKey env hostKey1
+    refusedAfterRotation "the hashed pin, the key rotated" "25" applied1 15
+
+    -- 3. the operator forgets the old key and lets ssh learn the next one (accept-new), hashed: the commit applied
+    writeDropIn ["  StrictHostKeyChecking accept-new", "  HashKnownHosts yes"]
+    R.podman ["exec", env.envHost, "sh", "-c", "ssh-keygen -q -R " <> R.registryName <> " -f " <> knownHosts <> " >/dev/null && rm -f " <> knownHosts <> ".old"]
+    assertEqual "the old key is forgotten" [] =<< pinned
+    R.waitForSecs 90 "the loop applying the commit once accept-new learnt the new key" ((== "15") <$> h.keepalive)
+    applied2 <- h.applied
+    assertBool ("a second application in the journal: " <> show (applied1, applied2)) (applied2 > applied1)
+    assertEqual "ssh learnt the registry's new key" [hostKey2] =<< pinned
+    assertHashed "learnt by accept-new"
+    accepted2 <- accepted
+    assertBool "sshd accepted a new login" (accepted2 > accepted1)
+    learnt <- countIn h "Permanently added"
+    hPutStrLn stderr ("HOST FOLLOW GIT SSH, accept-new: " <> show learnt <> " 'Permanently added' line(s) in the unit's journal")
+
+    -- 4. rotated again: accept-new learns a new host, never a changed key; the document in force stays
+    _hostKey3 <- rotateRegistryHostKey env hostKey2
+    refusedAfterRotation "accept-new, the key rotated again" "15" applied2 20
+    assertEqual "the file still holds the key accept-new learnt" [hostKey2] =<< pinned
+    assertEqual "the unit was never restarted" invocation0 =<< h.property "InvocationID"
+    unitFile <- h.onHost ["systemctl", "cat", R.unit]
+    assertBool ("the unit names no ssh material: " <> unitFile) (not (sshDir `isInfixOf` unitFile))
+    gitConfig <- h.onHost ["cat", checkout </> ".git" </> "config"]
+
+    -- down
+    d1 <- h.runWith gitSshRegistry "down"
+    R.expectOk "down from git over ssh (known hosts)" d1
+    assertEqual "the unit is gone" "not-found" =<< h.property "LoadState"
+    assertEqual "no peer left" [] =<< h.peersNow
+    R.stateDirGone env
+    finalLog <- sshdLog
+    let outputs = [snd r0, snd d1, finalLog, gitConfig, unitFile]
+    R.noSecrets env h outputs
+    private <- h.onHost ["cat", sshDir </> "id_ed25519"]
+    let body = [l | l <- lines private, not ("-----" `isInfixOf` l), length l > 20]
+    assertBool "the private key has a body" (not (null body))
+    fullJournal <- h.onHost ["journalctl", "--no-pager", "-o", "cat"]
+    forM_ (zip [1 :: Int ..] (fullJournal : outputs)) $ \(i, o) ->
+        forM_ body $ \l -> assertBool ("output " <> show i <> " holds the host's ssh private key") (not (l `isInfixOf` o))
+    -- the ssh configuration was the operator's, so it is the test's to take away
+    R.podman ["exec", env.envHost, "rm", "-rf", dropIn, sshDir]
+    R.podman ["exec", env.envRegistry, "sh", "-c", ": > /home/git/.ssh/authorized_keys"]
