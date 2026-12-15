@@ -399,8 +399,9 @@ tests, and the suite passed (102; the microdns Layer 2 cases skipped, no `microd
 served: the `meta` fields are optional, and a base URL without a trailing slash is the directory's
 full URL. So `Test.AcmeMicrodnsSpec` lost its directory shim and talks to `https://localhost:PORT/dir`,
 and `Test.TunnelLayer2Spec`'s nginx `acmeshim` serves pebble's directory unchanged (it stays only so
-that step 10 can point the edge at a second pebble). Pebble stays at 2.9.0: 2.10.3 asks for some TXT
-lookups over TCP and microdns answers UDP only (feature 4afb5708 moves it). It resolves from Hackage
+that step 10 can point the edge at a second pebble). Pebble stayed at 2.9.0: 2.10.3 asks for some TXT
+lookups over TCP and microdns answered UDP only (feature 4afb5708 moved it, see "ACME over microdns,
+tested against pebble"). It resolves from Hackage
 with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the kitchen-sink
 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2
 suites (no edge image here).
@@ -7433,8 +7434,8 @@ How to run it (it skips loudly, as passing, without podman, openssl, the image o
 never pulls):
 
 ```sh
-podman pull ghcr.io/letsencrypt/pebble:2.9.0
-git clone https://github.com/lucasdicioccio/microdns && (cd microdns && git checkout 97d6c41 && cabal build exe:microdns)
+podman pull ghcr.io/letsencrypt/pebble:2.10.3
+git clone https://github.com/lucasdicioccio/microdns && (cd microdns && git checkout 7ecd5d8 && cabal build exe:microdns)
 SALMON_TEST_MICRODNS="$(cd microdns && cabal list-bin microdns)" \
   cabal test --project-file=cabal.perso.project salmon-ops-recipes-experimental --test-options='-p ACME'
 ```
@@ -7443,8 +7444,22 @@ SALMON_TEST_MICRODNS="$(cd microdns && cabal list-bin microdns)" \
 `acme-not-a-joke-0.2` (its token-less `dns-persist-01` challenge made every authorization
 unreadable), and pebble's directory needed the test's shim (the library wanted `<base>directory`
 and `meta.website`/`caaIdentities`/`termsOfService`). acme-not-a-joke 0.3 fixed both and the shim
-is gone (2026-12-14); pebble stays at 2.9.0 because 2.10.3 also asks for TXT over TCP, which
-microdns does not answer yet.
+is gone (2026-12-14). 2.10.3 also asks for some TXT over TCP, so the tests stayed on 2.9.0 until
+microdns answered over TCP (microdns `main` since `7ecd5d8`, its PR #10; no tag carries it yet,
+0.3.0.0 is UDP only). Since 2026-12-15 (feature 4afb5708) the five suites that start pebble
+(`Test.AcmeMicrodnsSpec`, `Test.TunnelLayer2Spec`, `Test.TunnelKitJoinEdgeSpec`,
+`Test.TunnelHostFollowRealEdgeSpec`, `Test.TunnelTurnupSshSpec`) use 2.10.3, and the microdns they
+are given must be that `main` (what `SreBox.CabalBuilding.microDNS` builds); with 0.3.0.0 two of
+`Test.AcmeMicrodnsSpec`'s five cases fail with "connection refused" on the DNS port. Run for that
+move on the author's workstation (podman, pebble 2.10.3 already pulled, microdns `7ecd5d8` built
+into a temporary directory, `salmon-tunnel` from the branch, the Rust kit host-built): the ACME
+group (5 Layer 2 cases, 18 tests with the Layer 0 ones matching `-p ACME`), `Test.TunnelLayer2Spec`
+(607 s, with the host-built kit in the stand-in image), `Test.TunnelKitJoinEdgeSpec` (27 s),
+`Test.TunnelHostFollowRealEdgeSpec` (58 s) and `Test.TunnelTurnupSshSpec` (584 s), each alone; all
+passed. **Not run:** the whole experimental suite in one process, and the real kit image (none was
+built). `Test.TunnelLayer2Spec`'s nginx `acmeshim` stays: step 10 needs the edge's directory URL
+unchanged while the shim's directory moves to a second pebble and back (the loop renews unaided,
+no re-up), which changing the turnup file's directory would not test.
 Pebble runs with `--network host` (to reach microdns on loopback) and binds loopback only; the
 shim and microdns bind loopback; ports are picked from the pid and the clock.
 
