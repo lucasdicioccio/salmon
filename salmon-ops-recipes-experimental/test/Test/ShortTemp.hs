@@ -8,9 +8,11 @@ and a test putting a state directory there then sees its graph refused, for a
 reason that is not its own. The same helper is @Test.Harness.withSocketDir@ in
 @salmon-ops-recipes@'s suite.
 -}
-module Test.ShortTemp (withShortTempDirectory) where
+module Test.ShortTemp (withShortTempDirectory, withShortTempDirectoryOnDisk) where
 
-import System.Directory (doesDirectoryExist, getTemporaryDirectory)
+import Control.Exception (bracket)
+import System.Directory (createDirectoryLink, doesDirectoryExist, getTemporaryDirectory, removeDirectoryLink)
+import System.FilePath ((</>))
 import System.IO.Temp (withTempDirectory)
 
 {- | A fresh directory named after the template, removed afterwards (also when
@@ -22,6 +24,28 @@ withShortTempDirectory :: String -> (FilePath -> IO a) -> IO a
 withShortTempDirectory template act = do
     base <- shortTempBase
     withTempDirectory base template act
+
+{- | The same, for a test that writes large files (a copy of the test binary)
+under a path that must stay short: when @$TMPDIR@ is long, the directory is
+made under @$TMPDIR@ and the path handed to the action is a symbolic link to
+it under @/tmp@, so the path is short and the bytes are not on @/tmp@ (a
+small tmpfs, or one out of quota, refused that copy). The link is removed
+afterwards, then the directory. The action must not remove the path itself.
+-}
+withShortTempDirectoryOnDisk :: String -> (FilePath -> IO a) -> IO a
+withShortTempDirectoryOnDisk template act = do
+    tmp <- getTemporaryDirectory
+    if length tmp <= shortTempBaseMax
+        then withTempDirectory tmp template act
+        else do
+            base <- shortTempBase
+            withTempDirectory tmp template $ \real ->
+                -- an empty directory of /tmp's own, holding only the link: its name is fresh
+                withTempDirectory base template $ \holder ->
+                    bracket
+                        (let link = holder </> "d" in createDirectoryLink real link >> pure link)
+                        removeDirectoryLink
+                        act
 
 shortTempBase :: IO FilePath
 shortTempBase = do

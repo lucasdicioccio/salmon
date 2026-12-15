@@ -1910,11 +1910,34 @@ own three cases are unchanged (only its skip message's wording, "after the image
     not looked into (with a full `/tmp` one fails on the quota).
     Not investigated: they predate this change, which touches no such module. Skipped as before: the microdns Layer
     2 cases (no microdns on PATH).
-  - **Not run:** `known_hosts` hashed or `StrictHostKeyChecking=accept-new` (`accept-new` is expected to still
-    refuse a rotated key; not checked); an agent forwarded or under another user; a hardware key; the host key rotated
+  - **Not run (part 12):** `known_hosts` hashed or `StrictHostKeyChecking=accept-new` (**run since**, part 13,
+    below); an agent forwarded or under another user; a hardware key; the host key rotated
     with the old key kept alongside (`HostKey` both, `UpdateHostKeys`); git over ssh with the real edge directive;
     the edge's `run serve` tending the host's peer; the kit image from a throwaway local registry; bucket
     registries; a real forge or machine.
+
+- **Known hosts: a hashed file and `accept-new` (part 13, feature `45ccb1f5`).** Test-only, a third Layer 2 group of
+  its own (containers `salmon-hfh-`), the same set-up and image. The host's key authorized from the start; the
+  operator pins the registry's host key and hashes the file (`ssh-keygen -H`, the `.old` copy removed): every entry
+  `|1|...`, the name nowhere in clear, `ssh-keygen -F` finds the key. The drop-in as in part 11.
+  - **Run (2026-12-15, the author's workstation, podman, kernel 7.0), 46 s alone:** applied from the hashed pin at
+    the first round (`run up`, the host handshook); the registry's host key rotated and a commit pushed (keepalive
+    15): `Host key verification failed.`, 2 failed rounds, the document in force stayed (peer, keepalive 25, no new
+    application, no new accepted login); the drop-in given `StrictHostKeyChecking accept-new` and `HashKnownHosts
+    yes` and the old key forgotten (`ssh-keygen -R`): ssh learnt the new key by itself and the commit was applied
+    (keepalive 15), the file holds only the new key, hashed (no name in clear); **rotated again, `accept-new`
+    refused the changed key** (`Host key verification failed.`, 2 more failed rounds; it only adds hosts it has
+    never seen), the document in force stayed (keepalive 15), the file still holds the key it learnt. The unit was
+    never restarted (one `InvocationID`) and names no ssh material; `run down` left no unit, no peer, no state
+    directory; no output, the host's whole journal, the sshd log or the checkout's configuration held the ssh
+    private key's lines (nor the WireGuard key or the signing key's `d`). ssh's `Warning: Permanently added ...` line
+    is **not** in the unit's journal (0 lines): the learnt key is visible only in the file.
+  - **Fixed in part 12's case on the way:** "sshd accepted no new login" after the rotation compared with the count
+    taken right after the agent's first clone, but the loop keeps logging in each round until the rotation, so a
+    slow suite run saw 3 against 2 (the whole suite, 2026-12-15). The baseline is now taken after the rotation, in
+    both cases. Run since: the three groups, 6 of 6, 189 s.
+  - **Not run:** a host key rotated with the old key kept alongside (`UpdateHostKeys`); `CheckHostIP`/an address
+    entry; the system-wide `/etc/ssh/ssh_known_hosts` instead of `UserKnownHostsFile`.
 
 ## `Test.TunnelHostFollowRealEdgeSpec`: the `host_follow` unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature `15382fb6`)
 
@@ -1958,8 +1981,30 @@ route or ACME), and the real edge had met a host only under `host-push` and only
   The whole experimental suite: 330 passing in 1284 s, this case again in 52 s (16 s again for the re-admission),
   through a local `cabal.perso.project` (skipped, as named in their output: `Test.TunnelLayer2Spec`, no
   `salmon-tunnel-kit` binary, and the two ssh-image cases, no `localhost/salmon-tunnel-l2-ssh:1`); `cabal build all` built.
-- **Not run:** the re-admission without traffic from the host (only the keepalive: expected up to the 120 s rekey
-  age plus a keepalive, not measured here); the edge's `run serve` tending the host's peer; `edge.endpoint_name`
+- **Part 13 (feature `45ccb1f5`), the edge's `run serve` tending the host's peer, and re-admission without the
+  test's traffic.** Two changes to the same case: after the republish, the host's peer is **taken out at the edge by
+  hand** (`wg set wg-tun peer KEY remove`) and the edge's own serve unit (`salmon-tunnel-tun.service`, installed by
+  the edge directive's `ServeInstall`) must put it back, with the host's `/32`, without being restarted (same
+  `InvocationID`), and the host must handshake and the page come back; and step 7 (the re-admission after the
+  revoke) no longer sends the TCP connect from the host each second: the test sends nothing from the host's side.
+  The case prints the TCP sockets over the tunnel on both sides at each wait (a diagnostic: what could make the host
+  send data).
+  - **Run (2026-12-15, the author's workstation, podman, kernel 7.0), passing three times (66 s and 70 s alone, 63 s
+    in the whole suite):** the edge's loop put the host's peer back **15, 16 and 1 s** after it was removed by hand
+    (its tending pass; the serve unit not restarted, 4 new lines naming `wg-tun` in its journal); the host
+    handshook with the restored peer **1, 4 and 14 s** later, and the page came back. After the revoke and the
+    re-admission (1 to 2 s apart), the host handshook **14 s** after the re-admission each time, with no traffic
+    from the test (part 9: 16 s with a TCP connect every second). Both are far below the 120 s rekey age this note
+    expected for keepalive alone. The socket diagnostic showed **no established TCP connection over the tunnel** on
+    either side at either wait, only the host's `TIME-WAIT` sockets of the client's earlier requests (which send
+    nothing), so nothing but WireGuard's own traffic (the keepalive, 20 s) went from the host. Which WireGuard timer
+    makes the host handshake that soon (the session was a few seconds to a minute old each time) was not looked
+    into; a session already stale at the re-admission (part 9's kit case: 122 s) was not run here.
+  - Run with pebble 2.9.0 (the spec's default image): `ghcr.io/letsencrypt/pebble:2.10.3` (via
+    `SALMON_TEST_PEBBLE_IMAGE`) failed the edge's first `run up` on the ACME order (`urn:ietf:params:acme:error:unauthorized`
+    for `*.tun.example.test`); not looked into here.
+- **Not run:** the re-admission after the host's session went stale (held revoked for over 180 s), and a packet
+  capture of what the host sent; `edge.endpoint_name`
   with the real edge (the name would need a resolver the host uses; aardvark aliases stood for it with hand-made
   edges); a git, DNS-index or bucket registry with the real edge (only HTTP here); git over `https://` or `ssh://`
   (**`https://` ran since** with a hand-made edge, feature `8ca3a6b1`, "git over HTTPS under the unit");
@@ -2739,6 +2784,18 @@ case (no `plakar` here) and the qemu case of `QemuShutdownSpec` (no qemu; skippe
 **Not changed:** the Layer 3 VM harness (`Test.Harness`, `salmon-ops-recipes-test-vm`) still puts
 its monitor socket in a `$TMPDIR` directory that also holds the VM's disks, so a long `TMPDIR`
 would break it the same way; moving only the socket was left for when it can be run.
+**A large file under a short path (feature `45ccb1f5`).** The 4 `Test.TunnelEdgeSpec` cases a
+long `TMPDIR` failed on in part 12's run (`81e25968`) were these, fixed above; confirmed
+(2026-12-15): with `TMPDIR` an 88-byte path, the 72 `SreBox.TunnelEdge` cases pass. The one left
+was "the serve binary's check: a copy that differs in its first bytes ...": it writes a copy of
+the test binary, and with a long `TMPDIR` that copy went to `/tmp` (`Disk quota exceeded` on a
+full `/tmp`). `Test.ShortTemp.withShortTempDirectoryOnDisk`, used by that case only: with a long
+`TMPDIR` the directory is made under `TMPDIR` and the action gets a symbolic link to it from a
+fresh directory under `/tmp`, so the path is short and the bytes are not on `/tmp`; the link is
+removed first, then both directories. The action must not remove the path itself
+(`removeDirectoryRecursive` refuses a directory link), which is why the other cases (small files,
+some removing their directory between roles) keep `withShortTempDirectory`. *Run (2026-12-15):*
+72 of 72 with the 88-byte `TMPDIR`, nothing left under `/tmp`.
 
 **Synthetic graphs for scale (`salmon-ops-recipes/test/Test/GraphFixture.hs`).** A generator
 `generateWith options shape size seed :: Op` for testing scale on purpose. It is a recursive

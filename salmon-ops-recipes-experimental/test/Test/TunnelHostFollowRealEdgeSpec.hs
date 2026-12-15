@@ -44,10 +44,15 @@ of that file run: the host is the edge's one peer; a handshake; a client
 resolving @photos.DOMAIN@ through microdns gets the host's page over TLS
 (pebble's root its only trust) through the edge's nginx and the tunnel; the
 document republished (keepalive 20) is applied under the unit and the page
-stays; the edge directive without the host (a revoke at the edge): no peer
-at the edge and no page, the unit untouched; the edge directive with the host
-again: the host comes back (data sent by the host makes it handshake again)
-and so does the page; the unit's @run down@: no unit, no peer on the host,
+stays; __the edge's own @run serve@ tends the host's peer__ (part 13): the
+peer taken out at the edge by hand (@wg set ... remove@), the edge's serve
+unit (installed by the edge directive) puts it back without being restarted,
+and the host handshakes again with nothing sent from its side but its
+keepalive, and the page comes back; the edge directive without the host (a
+revoke at the edge): no peer at the edge and no page, the unit untouched; the
+edge directive with the host again: the host comes back __on its keepalive
+alone__ (part 13; part 9 sent data from the host to hurry it) and so does the
+page; the unit's @run down@: no unit, no peer on the host,
 no page; a second @run down@ succeeds. No output, edge log, journal or nginx
 log holds the host's private key or the signing key's @d@.
 
@@ -122,13 +127,17 @@ hostKeyPath = stateDir </> "wireguard" </> "private.key"
 unit :: String
 unit = "salmon-tunnel-host-nas.service"
 
+-- | The edge's own @run serve@ unit, which the edge directive installs (F10).
+edgeUnit :: String
+edgeUnit = "salmon-tunnel-tun.service"
+
 tests :: TestTree
 tests =
     testGroup
         "TunnelHostFollowRealEdgeSpec: the host-follow unit against the real edge directive"
         [ testGroup "Layer 0: the edge's view and the host's document agree" layer0
         , withResource acquire release $ \getEnv ->
-            testCase "Layer 2: the edge directive, the host-follow unit over HTTP, the host's page through the edge; a revoke at the edge and back; run down" $ do
+            testCase "Layer 2: the edge directive, the host-follow unit over HTTP, the host's page through the edge; the peer removed by hand and tended back by the edge's run serve; a revoke at the edge and back on keepalive alone; run down" $ do
                 r <- getEnv
                 case r of
                     Left why -> hPutStrLn stderr ("SKIPPED: " <> why <> "; this Layer 2 test needs it to run for real")
@@ -410,6 +419,12 @@ endToEnd env = do
         hostKeepalive = concat . concatMap (\l -> [k | [p, k] <- [words l], p == edgePub]) <$> wgOn env.envHost "persistent-keepalive"
         journal = onHost ["journalctl", "-u", unit, "--no-pager", "-o", "cat"]
         applied = length . filter ("1 seed(s) up" `isInfixOf`) . lines <$> journal
+        -- what TCP the host and the edge hold over the tunnel (a diagnostic: what could make the host send data)
+        tunnelSockets what = forM_ [("host", env.envHost), ("edge", env.envEdge)] $ \(who, c) -> do
+            (_, out, _) <- readProcessWithExitCode "podman" ["exec", c, "ss", "-tanH"] ""
+            hPutStrLn stderr ("HFR " <> who <> "'s TCP over the tunnel " <> what <> ": " <> show [unwords (words l) | l <- lines out, "10.77.0." `isInfixOf` l])
+        edgeProperty p = trim <$> podmanOut ["exec", env.envEdge, "systemctl", "show", "-P", p, edgeUnit]
+        edgeApplied = length . filter (iface `isInfixOf`) . lines <$> podmanOut ["exec", env.envEdge, "journalctl", "-u", edgeUnit, "--no-pager", "-o", "cat"]
     r1 <- hostRun "up"
     expectOk "the host's run up" r1
     assertEqual "the unit is active" "active" =<< property "ActiveState"
@@ -449,23 +464,49 @@ endToEnd env = do
     stays <- client env "photos"
     assertBool ("the page is still served: " <> stays) (token `isInfixOf` stays)
 
+    -- 5b. the edge's own loop tends the host's peer: taken out by hand, put back by run serve (part 13)
+    step "the host's peer removed by hand at the edge (the edge's run serve tends it)"
+    assertEqual "the edge's serve unit is active" "active" =<< edgeProperty "ActiveState"
+    edgeInvocation <- edgeProperty "InvocationID"
+    edgeApplied0 <- edgeApplied
+    podman ["exec", env.envEdge, "wg", "set", iface, "peer", Text.unpack hostPub, "remove"]
+    tRemoved <- getPOSIXTime
+    gone <- wgOn env.envEdge "peers"
+    hPutStrLn stderr ("HFR the edge's peers right after the removal: " <> show gone)
+    waitForSecs 180 "the edge's run serve putting the host's peer back" ((== [Text.unpack hostPub]) <$> wgOn env.envEdge "peers")
+    tRestored <- getPOSIXTime
+    hPutStrLn stderr ("HFR the edge's loop put the host's peer back " <> show (round (tRestored - tRemoved) :: Int) <> " s after it was removed by hand")
+    allowed <- wgOn env.envEdge "allowed-ips"
+    assertEqual "the restored peer has the host's /32" [Text.unpack hostPub <> "\t10.77.0.10/32"] allowed
+    assertEqual "the edge's serve unit was not restarted (the loop tended the peer)" edgeInvocation =<< edgeProperty "InvocationID"
+    edgeApplied1 <- edgeApplied
+    hPutStrLn stderr ("HFR the edge's serve journal: " <> show (edgeApplied1 - edgeApplied0) <> " new line(s) naming " <> iface)
+    tunnelSockets "after the loop put the peer back"
+    -- the test sends nothing from the host's side (no poke): the host's keepalive (20 s) and whatever its kernel sends
+    waitForSecs 300 "the host handshaking with the restored peer, keepalive only" (handshook env (Text.unpack hostPub))
+    tShook <- getPOSIXTime
+    hPutStrLn stderr ("HFR the host handshook with the restored peer " <> show (round (tShook - tRestored) :: Int) <> " s after the loop put it back (keepalive only)")
+    waitForSecs 60 "the host's page through the edge after the loop restored the peer" ((token `isInfixOf`) <$> client env "photos")
+
     -- 6. a revoke at the edge: the edge directive without the host
     step "edge, without nas (revoke)"
     edge2 <- runEdge env "edge-2" (edgeSpecOf emptyTunnel [])
+    tRevoked <- getPOSIXTime
     assertEqual "no peer left at the edge" [] =<< wgOn env.envEdge "peers"
     revoked <- client env "photos"
     assertBool ("the page is not served once the edge drops the host: " <> revoked) (not (token `isInfixOf` revoked))
     assertEqual "the unit is untouched" "active" =<< property "ActiveState"
     assertEqual "the host still has the edge as its peer (its document is the host's)" [edgePub] =<< wgOn env.envHost "peers"
 
-    -- 7. the host admitted again: it comes back once it sends data, and the page with it
+    -- 7. the host admitted again: with nothing sent from the host's side but its keepalive, it comes back, and the page with it (part 13)
     step "edge, with nas again"
     edge3 <- runEdge env "edge-3" (edgeSpecOf withNas20 [])
     assertEqual "the host's key is the edge's peer again" [Text.unpack hostPub] =<< wgOn env.envEdge "peers"
     tBack0 <- getPOSIXTime
-    waitForSecs 240 "the host handshaking with the edge again" (poke env >> handshook env (Text.unpack hostPub))
+    tunnelSockets "after the re-admission"
+    waitForSecs 300 "the host handshaking with the edge again, keepalive only" (handshook env (Text.unpack hostPub))
     tBack1 <- getPOSIXTime
-    hPutStrLn stderr ("HFR the host handshook again " <> show (round (tBack1 - tBack0) :: Int) <> " s after the edge re-admitted it")
+    hPutStrLn stderr ("HFR the host handshook again " <> show (round (tBack1 - tBack0) :: Int) <> " s after the edge re-admitted it (keepalive only, " <> show (round (tBack0 - tRevoked) :: Int) <> " s after the revoke)")
     waitForSecs 60 "the host's page through the edge again" ((token `isInfixOf`) <$> client env "photos")
 
     -- 8. the unit's run down: no unit, no peer on the host, no page; a second run down succeeds
@@ -532,10 +573,6 @@ handshook :: Env -> String -> IO Bool
 handshook env key = do
     (_, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "wg", "show", iface, "latest-handshakes"] ""
     pure (or [maybe False (> (0 :: Int)) (readMaybe h) | [k, h] <- words <$> lines out, k == key])
-
--- | Traffic from the host to the edge's tunnel address (a refused TCP connection is enough).
-poke :: Env -> IO ()
-poke env = void (readProcessWithExitCode "podman" ["exec", env.envHost, "timeout", "3", "bash", "-c", "echo > /dev/tcp/10.77.0.1/9"] "")
 
 {- | One client request from a fresh container: what microdns answers for
 @LABEL.DOMAIN@, and the status and body of @https:\/\/LABEL.DOMAIN\/@ sent to
