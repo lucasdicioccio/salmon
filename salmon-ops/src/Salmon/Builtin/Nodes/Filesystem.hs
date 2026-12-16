@@ -15,13 +15,18 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Bits ((.&.))
-import Control.Exception (IOException, try)
-import Control.Monad (when)
+import Control.Exception (IOException, bracket, onException, try)
+import Foreign.Ptr (castPtr)
+import Control.Monad (forM_, unless, when)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
+import System.IO.Error (isAlreadyExistsError)
 import Data.List (isPrefixOf)
 import System.IO.Error (isDoesNotExistError)
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import Numeric (showOct)
 import qualified System.Posix.Files as Posix
+import qualified System.Posix.Directory as PosixDir
+import qualified System.Posix.IO as PosixIO
 import qualified System.Posix.Types as Posix
 import qualified System.Posix.User as PosixUser
 import GHC.TypeLits (Symbol)
@@ -71,6 +76,134 @@ dir directory =
   where
     path :: FilePath
     path = directory.directoryPath
+
+{- | Who a path created by 'dirWith' or 'filecontentsWith' belongs to, and
+its permission bits, set /at creation/ rather than by a later node.
+
+Every field is optional and 'Nothing' means "this node does not set it".
+'noOwnership' (all three 'Nothing') is exactly 'dir' and 'filecontents':
+same @ref@, @help@, @notes@, @check@, @up@ and @down@.
+
+User and group are names, resolved on the target at @up@\/@check@ time,
+the same as 'FileOwnership'; they are not "Salmon.Builtin.Nodes.User"'s
+@Owner@ because that module imports this one. Setting an owner other than
+the process's own needs root (or @CAP_CHOWN@), as any @chown@ does; @up@
+throws otherwise.
+-}
+data Ownership = Ownership
+    { ownershipUser :: Maybe Text.Text
+    , ownershipGroup :: Maybe Text.Text
+    , ownershipMode :: Maybe Posix.FileMode
+    -- ^ the permission bits, e.g. @0o640@; compared against
+    -- 'permissionBits' of what is on disk.
+    }
+    deriving (Eq, Ord, Show)
+
+-- | Sets nothing: 'dirWith' and 'filecontentsWith' of this are 'dir' and
+-- 'filecontents'.
+noOwnership :: Ownership
+noOwnership = Ownership Nothing Nothing Nothing
+
+-- | The notes an 'Ownership' adds to its node, so a re-declaration that
+-- changes only the owner or the mode is a changed representative
+-- ('Salmon.Op.Dag.sameRepresentative' reads notes). Empty for 'noOwnership'.
+ownershipNotes :: Ownership -> [Text.Text]
+ownershipNotes o =
+    catMaybes
+        [ ("owner " <>) <$> o.ownershipUser
+        , ("group " <>) <$> o.ownershipGroup
+        , (\m -> Text.pack ("mode " <> showOctalMode m)) <$> o.ownershipMode
+        ]
+
+{- | 'dir' whose leaf directory is created with an owner and mode
+('Ownership'), never with the process's defaults first and fixed up later.
+
+The leaf is made with @mkdir(path, mode)@ (the umask can only narrow it),
+then opened with @O_DIRECTORY|O_NOFOLLOW@ and given its owner and then its
+exact mode through that descriptor (@fchown@, then @fchmod@, since a
+@chown@ may clear set-id bits). Until then the directory is the process's
+own and no wider than wanted, and nothing salmon declares inside it exists
+yet (it stands on this node). An existing directory gets the same
+@fchown@\/@fchmod@, so @up@ is a set, not a create-only. A symlink at the
+path is refused ('O_NOFOLLOW'), where 'dir' follows it: chowning through a
+link is how a path someone else controls gets salmon's privileges. Missing
+parents are created as 'dir' creates them, with the process's defaults;
+only the leaf is set.
+
+Same 'ref' as 'dir' (the effect site is the path), so turning a 'dir' into
+a 'dirWith' is a changed representative of the same node, not a teardown of
+the old one; the 'ownershipNotes' are what make it a change. Unlike 'dir'
+it has a real @check@ (a directory, with the wanted owner and mode), so it
+does not declare 'supReapply'. @down@ is 'dir''s: remove it if empty.
+'noOwnership' gives 'dir' itself.
+-}
+dirWith :: Ownership -> Directory -> Op
+dirWith ownership directory
+    | ownership == noOwnership = dir directory
+    | otherwise =
+        op "directory" nodeps $ \actions ->
+            actions
+                { help = Text.pack $ "ensures " <> path <> " exists, including subdirs"
+                , notes =
+                    [ "create dir recursively"
+                    , "does not delete contents of the directory"
+                    , "the leaf is created with its owner and mode"
+                    ]
+                        <> ownershipNotes ownership
+                , ref = mkRef "directory" path
+                , check = checkDirOwnership ownership path
+                , up = createDirWith ownership path
+                , down = removeDirectoryIfPresent path
+                }
+  where
+    path :: FilePath
+    path = directory.directoryPath
+
+-- | 'dirWith''s @up@.
+createDirWith :: Ownership -> FilePath -> IO ()
+createDirWith ownership path = do
+    createDirectoryIfMissing True (takeDirectory path)
+    made <- try (PosixDir.createDirectory path (fromMaybe 0o777 ownership.ownershipMode))
+    case made of
+        Left e | not (isAlreadyExistsError e) -> ioError e
+        _ -> pure ()
+    let flags = PosixIO.defaultFileFlags{PosixIO.directory = True, PosixIO.nofollow = True, PosixIO.cloexec = True}
+    bracket (PosixIO.openFd path PosixIO.ReadOnly flags) PosixIO.closeFd (applyOwnershipFd ownership)
+
+-- | @fchown@ then @fchmod@, each only when asked for.
+applyOwnershipFd :: Ownership -> Posix.Fd -> IO ()
+applyOwnershipFd ownership fd = do
+    unless (isNothing ownership.ownershipUser && isNothing ownership.ownershipGroup) $ do
+        uid <- maybe (pure (-1)) lookupUid ownership.ownershipUser
+        gid <- maybe (pure (-1)) lookupGid ownership.ownershipGroup
+        Posix.setFdOwnerAndGroup fd uid gid
+    forM_ ownership.ownershipMode (Posix.setFdMode fd)
+
+-- | 'dirWith''s @check@: the path is a directory (by @lstat@, so not a
+-- symlink to one) with the wanted owner, group and mode.
+checkDirOwnership :: Ownership -> FilePath -> IO CheckResult
+checkDirOwnership ownership path = do
+    st <- try (Posix.getSymbolicLinkStatus path) :: IO (Either IOException Posix.FileStatus)
+    case st of
+        Left _ -> pure (Failure ("missing: " <> Text.pack path))
+        Right s
+            | not (Posix.isDirectory s) -> pure (Failure ("not a directory: " <> Text.pack path))
+            | otherwise -> maybe Success Failure <$> ownershipMismatch ownership path s
+
+-- | The first way @st@ differs from what 'Ownership' asks for, if any.
+ownershipMismatch :: Ownership -> FilePath -> Posix.FileStatus -> IO (Maybe Text.Text)
+ownershipMismatch ownership path st = do
+    wantedUid <- traverse lookupUid ownership.ownershipUser
+    wantedGid <- traverse lookupGid ownership.ownershipGroup
+    let actualMode = Posix.fileMode st .&. permissionBits
+    pure $ case () of
+        _
+            | Just m <- ownership.ownershipMode
+            , m /= actualMode ->
+                Just (Text.pack $ path <> " is " <> showOctalMode actualMode <> ", wanted " <> showOctalMode m)
+            | maybe False (/= Posix.fileOwner st) wantedUid -> Just ("wrong owner: " <> Text.pack path)
+            | maybe False (/= Posix.fileGroup st) wantedGid -> Just ("wrong group: " <> Text.pack path)
+            | otherwise -> Nothing
 
 {- | Like 'dir', except 'down' renames the directory to a timestamped suffix
 instead of deleting it, for a directory whose contents are worth keeping
@@ -381,6 +514,107 @@ filecontents fcontents =
 
     path :: FilePath
     path = fcontents.filePath
+
+{- | 'filecontents' whose file has its owner and mode ('Ownership') from the
+moment it exists, so its bytes are never readable under the process's
+defaults (a secret, a script another identity must read).
+
+@up@ never writes into the existing file. It creates a fresh temporary file
+next to it (@.NAME.salmon-new@, @O_CREAT|O_EXCL|O_CLOEXEC@, with the wanted
+mode, which the umask can only narrow), gives it its owner and then its exact
+mode through the descriptor (@fchown@, @fchmod@), writes the bytes, closes
+it, and renames it over the path. So the path holds either the old file or
+the new one, complete and already owned; a mode without the owner's write
+bit (@0o400@) works, since the descriptor was opened at creation. A stale
+temporary file from an interrupted @up@ is removed first. On a failure the
+temporary file is removed and the path is left as it was.
+
+What that changes against 'filecontents', for a path that already exists:
+the inode is replaced, so a symlink at the path becomes a regular file
+(its target is left alone) and hard links stop sharing the contents. A
+field left 'Nothing' is not set: a new file is the process's (as with
+'filecontents'), except that with no 'ownershipMode' the old file's
+permission bits are kept, so writing an owner onto a @0600@ file does not
+widen it to the umask's default.
+
+@check@ is 'checkFileContents' and then the wanted owner, group and mode, so
+a file whose mode was changed behind salmon's back is rewritten. Same
+'ref', @help@, predecessor (a plain 'dir' of the enclosing directory; use
+'dirWith' as an explicit dependency to own that too) and @down@ as
+'filecontents'; the notes gain 'ownershipNotes'. 'noOwnership' gives
+'filecontents' itself.
+-}
+filecontentsWith :: (EncodeFileContents a) => Ownership -> FileContents a -> Op
+filecontentsWith ownership fcontents
+    | ownership == noOwnership = filecontents fcontents
+    | otherwise =
+        op "file-contents" (deps [enclosingdir]) $ \actions ->
+            actions
+                { help = Text.pack $ "writes " <> path <> " with some contents"
+                , notes =
+                    [ "depends on the enclosing directory"
+                    , "replaced whole, created with its owner and mode"
+                    ]
+                        <> ownershipNotes ownership
+                        <> maybe [] (\h -> ["content-hash: " <> h]) (contentFingerprint fcontents.contents)
+                , ref = mkRef "file-contents" path
+                , check = checkFileContentsWith ownership fcontents
+                , up = writeFileWith ownership path =<< encodeFileContents fcontents.contents
+                , down = removeFileIfPresent path
+                }
+  where
+    enclosingdir :: Op
+    enclosingdir = dir (Directory $ takeDirectory path)
+
+    path :: FilePath
+    path = fcontents.filePath
+
+-- | 'checkFileContents', then the owner and mode (of the path, following
+-- a symlink, as the bytes comparison does).
+checkFileContentsWith :: (EncodeFileContents a) => Ownership -> FileContents a -> IO CheckResult
+checkFileContentsWith ownership fcontents = do
+    bytes <- checkFileContents fcontents
+    case bytes of
+        Success -> do
+            st <- Posix.getFileStatus fcontents.filePath
+            maybe Success Failure <$> ownershipMismatch ownership fcontents.filePath st
+        other -> pure other
+
+-- | The temporary file 'writeFileWith' creates next to @path@.
+ownedTempPath :: FilePath -> FilePath
+ownedTempPath path = takeDirectory path </> ("." <> takeFileName path <> ".salmon-new")
+
+-- | 'filecontentsWith''s @up@: temporary file, owner, mode, bytes, rename.
+writeFileWith :: Ownership -> FilePath -> ByteString.ByteString -> IO ()
+writeFileWith ownership path bytes = do
+    previous <- try (Posix.getSymbolicLinkStatus path) :: IO (Either IOException Posix.FileStatus)
+    let keptMode = case previous of
+            Right st | Posix.isRegularFile st -> Just (Posix.fileMode st .&. permissionBits)
+            _ -> Nothing
+        effective = ownership{ownershipMode = maybe keptMode Just ownership.ownershipMode}
+        tmp = ownedTempPath path
+        flags =
+            PosixIO.defaultFileFlags
+                { PosixIO.creat = Just (fromMaybe 0o666 effective.ownershipMode)
+                , PosixIO.exclusive = True
+                , PosixIO.cloexec = True
+                }
+    removeFileIfPresent tmp
+    -- one 'bracket' so the descriptor is closed exactly once; a failure
+    -- anywhere (owner, mode, write, rename) leaves no temporary file behind.
+    ( do
+            bracket (PosixIO.openFd tmp PosixIO.WriteOnly flags) PosixIO.closeFd $ \fd -> do
+                applyOwnershipFd effective fd
+                writeAllFd fd bytes
+            renameFile tmp path
+        )
+        `onException` removeFileIfPresent tmp
+
+-- | @write(2)@ until every byte is out.
+writeAllFd :: Posix.Fd -> ByteString.ByteString -> IO ()
+writeAllFd fd bs = unless (ByteString.null bs) $ do
+    n <- ByteString.useAsCStringLen bs $ \(p, len) -> PosixIO.fdWriteBuf fd (castPtr p) (fromIntegral len)
+    writeAllFd fd (ByteString.drop (fromIntegral n) bs)
 
 {- | Are the bytes on disk already the bytes this node would write?
 
