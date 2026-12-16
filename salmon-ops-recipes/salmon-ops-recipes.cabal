@@ -221,6 +221,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InjectChainSpec
                     , Test.AppArmorSpec
                     , Test.SysctlSpec
+                    , Test.BwrapSpec
                     , Test.RoutesSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20
                     , base >=4.16.3.0 && <4.22
