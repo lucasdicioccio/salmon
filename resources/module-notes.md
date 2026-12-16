@@ -6782,6 +6782,51 @@ image ships stale lists with no `universe` index, so `apt-get install pgbouncer`
 every run. The script is not in `notes`, so no representative changed. Run only against `dpkg-query`/`apt-get`
 stand-ins (Layer 0); not re-run on a fresh image.
 
+`SreBox.AppInstance` is one application instance (the control plane's "internaltool", or any
+service holding a database connection) on its own machine, connected to one bouncer of a pair
+(phase 3 of `specs/pg-ha-control-plane.md`, feature `c54e980d`). It has the shape of
+`SreBox.Postgrest` and is not a generalization of it: an `AppInstanceConfig` on the commanding
+machine (`setupAppInstance`: the binary goes over rsync, then a self-call with `sudo` hands the
+target an `AppInstanceSetup`), and `systemdAppInstance` on the target (copy the binary, write the
+connection string, a unit `salmon-app-NAME.service` under `/opt/rundir/app-instance/NAME`). Three
+decisions, each different from PostgREST on purpose:
+- **No secret travels, and none is made.** PostgREST's recipe generates a password on the
+  commanding machine and uploads a connection string holding it. Here the role's password is a
+  `.pgpass` file already on the app machine (`app_passfile`, the format
+  `PostgresPairPrereqs.app_passfile` uses on the members), and `connstringFile` assembles the
+  connection string *on the target when `up` runs*: written `0600` (an empty file is made and
+  chmodded before anything is in it, then renamed into place), password percent-encoded, `.pgpass`
+  escapes undone (`pgpassPassword`). Its `check` compares the file with what the passfile makes
+  now, so a rotated password is a `Failure` that names neither password. The unit watches the
+  connection string and the binary through `systemdServiceWatchingFresh KeyedDigest`, so a rotation
+  or a new binary restarts the instance and the world-readable unit holds no plain digest. The
+  binary is read whole at every check for that digest.
+- **The role and its database are not made here.** They belong to `PostgresPairPrereqs.Application`,
+  done on the primary. `appInstanceOnPair` takes the nodes to wait for (the caller passes
+  `pairWithPrereqs`) and injects them onto the *remote call*. Injecting them onto the grouping node
+  would make them siblings of the work, the `postgrestMigratedApi` defect.
+- **One connection string, to one named bouncer** (`app_bouncer`, resolved by `configOnPair` to the
+  bouncer's client port and a routed alias; `app_bouncer_host` when clients reach it on another
+  address than the controller's ssh). Every bouncer of a `PostgresPair` routes to the declared
+  primary, so a second "replica" string would name the same server. Spreading instances over
+  bouncers, or a multi-host libpq string, belongs to the later fan-out steps.
+How the program learns the path is declared (`app_connstring_flag`: a separate word, glued when it
+ends in `=`, or the path alone when empty), and nothing in the module is PostgREST's.
+`instanceProblems`/`setupProblems` collect refusals: names, hosts, identifiers, absolute
+passfile, no line break or empty argument. A declaration that does not resolve is still an
+`app-instance` node with the same `ref`: its notes list the problems and its `up` refuses. `$`
+and `%` in arguments are doubled before `Systemd.render_start` quotes (`literalArg` would quote
+twice). The program runs as root, like PostgREST's. A non-root service user would need the
+connection string's owner set, which is not done. Two instances whose binaries share a basename
+on one machine share `tmp/BASENAME` for the upload (as `cabalBinUpload` does).
+Run: Layer 0 only, `Test.AppInstanceSpec` (31 cases: the declaration, the pinned unit, both
+folded graphs, QuickCheck properties for encoding, `.pgpass` parsing, no password in public text,
+problems iff resolution, rendering determinism, name injectivity). `connstringFile` is *run*
+against a temporary directory: written `0600`, satisfied, rotation noticed, a mode drift
+noticed, a missing passfile refused, `down` twice. **Not run:** the rsync push, the self-call,
+systemd on a real machine, an app actually connecting through a real pgbouncer, and any Layer
+2/3 case. No binary uses the recipe yet (the control-plane binary is a later feature).
+
 `Test.PostgresPairSpec` is the whole table at Layer 0, refusals included;
 `Test.PostgresSwitchoverSpec` moves a real primary between two VMs and back, stops a controller
 after each step in turn to show a plain pass finishes what it left, kills a primary outright to
