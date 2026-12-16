@@ -6365,6 +6365,57 @@ free of it) and Layer 2 (the host's `psql` through the container's published por
 whose password file ends with a newline runs its script; a wrong password fails `up`; no password
 in the server log).
 
+**Connection-string admin nodes** (`Nodes/Postgres/Remote.hs`, projectz feature `10cd9dc3`, step 1 of
+`specs/pg-patroni.md` "Reaching the leader"): `remoteDatabase`, `remoteUser`/`remoteUserPassFile`,
+`remoteGroup`, `remoteGroupMember`, `remoteGrant`, reaching PostgreSQL through libpq as a named admin
+role (`Remote.Admin`: a `ConnString FilePath` whose path is the admin's pre-provisioned password
+file, plus extra libpq keywords such as `sslmode`) instead of `sudo -u postgres psql -p PORT`. A new
+module rather than a widening of `Postgres.hs`, so the local nodes render exactly as before. What is
+load-bearing:
+- **One argv for every statement, no secret in it.** `bash -c "IFS= read -r -d '' PGPASSWORD ||
+  true; export PGPASSWORD; exec psql \"$@\"" psql -X -w -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse -d
+  CONNINFO -f -`; stdin is the admin password, a NUL, then the SQL. bash's `read` takes a pipe byte
+  by byte, so psql reads exactly the script. The admin password is read at `up`/`check` time, never
+  at graph build. The role SQL carries a verifier as the local `pg-user`'s does (same `\gset`/`\if`
+  on `password_encryption`, same non-ASCII plaintext exception).
+- **Keyword/value conninfo**, every value single-quoted with `\`/`'` escaped, the declared host,
+  port, user and dbname last (libpq keeps the last of a repeated keyword, so an option cannot
+  redirect); a `password` option is dropped (argv is public).
+- **Identifiers are quoted** (`quoteIdent`), unlike the local nodes: an upper-case or quoted name is
+  created as written and the checks (exact-name lookups) find it. Lower-case names behave as locally.
+- **Every node has a check** (the local `database`/`group`/`grant` have none): `pg_database`,
+  `pg_roles`, `pg_auth_members`, the database's ACL through `aclexplode` for the grantee by name
+  (not `has_database_privilege`, which counts `PUBLIC`'s default `CONNECT`), and for a login role the
+  local `interpretRoleAuthRow` over `pg_authid`. `CREATE DATABASE` is check-then-act inside psql
+  (`SELECT … WHERE NOT EXISTS … \gexec`). An unreachable server, a refused login or an unreadable
+  admin password file is `Unknown`.
+- **Refs are new kinds keyed by the site**: `pg-remote-db`/`-user`/`-group` on `(host, port, name)`,
+  `pg-remote-member` on `(host, port, group, member)`, `pg-remote-grant` on `(host, port, db,
+  role)`. A local and a remote declaration of the same database are two nodes even when they reach
+  the same cluster; the same cluster named by two hosts (VIP, HAProxy) is two sites too.
+- **Managed servers** (an admin with `CREATEDB CREATEROLE`, not a superuser, as Cloud SQL's): the
+  role check cannot read `pg_authid` and is `Unknown`, so `up` re-sets the same password each pass;
+  the other four converge and are skipped.
+- Nothing is dropped (`down` is nothing). Not done: templates and clones over a conninfo, a
+  `Supervision` policy, cards, a TLS client-certificate admin with no password (the password file is
+  required).
+Run: Layer 0 in `Test.PostgresRemoteSpec` (the exact argv and conninfo; a reimplemented libpq
+conninfo parser reading back host/port/user/dbname by property for names with quotes, backslashes,
+spaces and `$`; a dropped `password` option; options not overriding the site; stdin framing; a run
+through a stand-in `psql` seeing `PGPASSWORD` byte for byte and the script alone on stdin, reports
+and `CommandFailed` free of both; the exact SQL; the role script never holding an ASCII password and
+holding verifiers the check accepts, by property; the grant reading by property; help/refs/notes;
+the local `database` unchanged). Layer 2 in the same module, run: `postgres:16-alpine` in podman,
+published on a free host port and reached only by the host's psql (18) over TCP, with
+`log_statement = all`. As the superuser (admin password with a quote and a backslash): a database
+named `Odd'Db`, a group, a login role from a password file ending in a newline, its membership and a
+grant; every check fails before and holds after one walk, a second walk evaluates no node, the role
+logs in over TCP to `Odd'Db` and is a member; a password changed by hand is seen and put back; a
+wrong admin password fails `up` and makes a check `Unknown`; the server log holds the SCRAM verifier
+and neither password. As a `CREATEDB CREATEROLE` admin: the same shape converges, the role check is
+`Unknown` and a second walk evaluates only that node. Not run: Cloud SQL or any managed server,
+HAProxy/VIP routing to a Patroni leader, `sslmode`/TLS options, PostgreSQL other than 16, Layer 3.
+
 Streaming replication (`primaryReplicationSetup`/`standbyReplicationSetup`, and the switchover
 recipe sketched in `specs/pg-switchover.md` on top of them). **`standbyReplicationSetup` is the
 one builtin in the tree whose `up` runs `rm -rf` on somebody's data**, so what guards it is the

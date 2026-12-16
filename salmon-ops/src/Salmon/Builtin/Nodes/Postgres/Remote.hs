@@ -1,0 +1,467 @@
+{-# LANGUAGE DeriveGeneric #-}
+
+{- | Connection-string variants of the admin builtins of
+"Salmon.Builtin.Nodes.Postgres": a database, a login role, a group, a group
+membership and a database grant, reached through libpq as a named admin role
+rather than as the @postgres@ OS user on the cluster's machine.
+
+This is what reaching "whichever member is the leader right now" needs
+(@specs/pg-patroni.md@, "Reaching the leader": address the routed endpoint,
+the HAProxy primary port or a VIP), and what a managed PostgreSQL with no
+local superuser (Cloud SQL) needs. The local nodes are unchanged; these are
+new nodes with their own @Ref@ kinds.
+
+What they share:
+
+* __One argv for every statement.__ psql reads the SQL on stdin (@-f -@),
+  so no statement, role name or password is in argv. The admin's password is
+  read from a pre-provisioned file at @up@/@check@ time (never at graph
+  build) and goes on the same stdin, ahead of the SQL and a NUL byte: a
+  @bash@ reads it into @PGPASSWORD@ (byte by byte, so it reads nothing past
+  the NUL) and @exec@s psql, which reads the rest. The password is then in
+  psql's environment only, as for "Salmon.Builtin.Nodes.Postgres".@psqlUserRun@.
+* __A keyword/value conninfo__ ('conninfo'), every value single-quoted, so a
+  host, role or database name with a space or a quote is passed as it is.
+  Extra libpq keywords (@sslmode@, @sslrootcert@, @connect_timeout@...) come
+  from 'admin_options'; a @password@ among them is dropped, since argv is
+  public.
+* __Quoted identifiers.__ Unlike the local nodes, names are 'quoteIdent'ed,
+  so a name with upper case is created as written (the local nodes leave it
+  unquoted and PostgreSQL folds it). Lower-case names behave the same.
+* __A real check__ on every node, so a rerun of a converged graph runs
+  nothing. A check that cannot reach the server is 'Unknown'.
+* __Nothing is dropped__: @down@ is nothing, as for the local nodes.
+-}
+module Salmon.Builtin.Nodes.Postgres.Remote where
+
+import Control.Exception (IOException, try)
+import qualified Crypto.Random as Random
+import Data.Aeson (FromJSON, ToJSON)
+import qualified Data.ByteString as ByteString
+import Data.Char (isAscii)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as TextError
+import GHC.Generics (Generic)
+import System.Exit (ExitCode (..))
+import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.Process.ListLike (CreateProcess, proc)
+
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinaryStdinAtUp)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Builtin.Nodes.Filesystem (File, withFile)
+import Salmon.Builtin.Nodes.Postgres (
+    AccessRight (..),
+    ConnString (..),
+    Database (..),
+    DatabaseName,
+    Group (..),
+    PGRight (..),
+    Password (..),
+    Port,
+    Role,
+    RoleName,
+    Server (..),
+    User (..),
+    dollarQuote,
+    interpretRoleAuthRow,
+    md5Verifier,
+    quoteIdent,
+    quoteLiteral,
+    readPassword,
+    roleAuthSql,
+    roleName,
+    scramIterations,
+    scramSaltBytes,
+    scramVerifier,
+ )
+import Salmon.Op.Ref
+import Salmon.Op.Track
+import Salmon.Reporter
+
+-------------------------------------------------------------------------------
+
+data Report
+    = RemoteCreateDatabase !DatabaseName !Binary.Report
+    | RemoteCreateUser !RoleName !Binary.Report
+    | RemoteCreateGroup !RoleName !Binary.Report
+    | RemoteGroupMembership !RoleName !RoleName !Binary.Report
+    | RemoteGrant !AccessRight !Binary.Report
+    deriving (Show)
+
+-------------------------------------------------------------------------------
+
+{- | Where admin statements go and as whom: the server (a routed endpoint, a
+VIP, a managed instance), the admin role, the path of a pre-provisioned file
+holding its password (read verbatim, a trailing newline included, as
+@userScript@ reads it), and the database to connect to (@postgres@ usually;
+every statement here is cluster-wide or names its database).
+-}
+data Admin = Admin
+    { admin_conn :: ConnString FilePath
+    , admin_options :: [(Text, Text)]
+    -- ^ extra libpq keywords, e.g. @("sslmode", "verify-full")@. Public: they are in argv.
+    }
+    deriving (Generic)
+
+instance ToJSON Admin
+instance FromJSON Admin
+
+-- | An 'Admin' with no extra libpq keyword.
+admin :: ConnString FilePath -> Admin
+admin c = Admin c []
+
+adminHost :: Admin -> Text
+adminHost a = a.admin_conn.connstring_server.serverHost
+
+adminPort :: Admin -> Port
+adminPort a = a.admin_conn.connstring_server.serverPort
+
+-- | @host:port@, for @help@.
+adminSite :: Admin -> Text
+adminSite a = adminHost a <> ":" <> Text.pack (show (adminPort a))
+
+{- | The libpq keyword/value connection string: the extra options first (but
+never a @password@), then host, port, user and dbname, so the declared ones
+win (libpq keeps the last of a repeated keyword).
+-}
+conninfo :: Admin -> Text
+conninfo a =
+    Text.unwords
+        [ k <> "=" <> quoteConnValue v
+        | (k, v) <-
+            filter ((/= "password") . Text.toLower . fst) a.admin_options
+                <> [ ("host", adminHost a)
+                   , ("port", Text.pack (show (adminPort a)))
+                   , ("user", a.admin_conn.connstring_user.userRole)
+                   , ("dbname", a.admin_conn.connstring_db.getDatabase)
+                   ]
+        ]
+
+-- | A conninfo value: single-quoted, with @\\@ and @'@ backslash-escaped.
+quoteConnValue :: Text -> Text
+quoteConnValue v = "'" <> Text.replace "'" "\\'" (Text.replace "\\" "\\\\" v) <> "'"
+
+-------------------------------------------------------------------------------
+
+-- | What one admin statement is; the argv is the same for all of them.
+data RemoteStatement
+    = RemoteCreateDB DatabaseName
+    | RemoteCreateRole RoleName
+    | RemoteCreateGroupRole RoleName
+    | RemoteAddMember RoleName RoleName
+    | RemoteGrantOn AccessRight
+
+{- | The bash wrapper: reads the password up to a NUL into @PGPASSWORD@,
+then @exec@s psql on the rest of stdin. @-X@ so no @.psqlrc@ turns on
+@ECHO@; @-w@ so it never prompts; @VERBOSITY=terse@ so an error does not
+quote the statement; @ON_ERROR_STOP@ because a script read from stdin
+otherwise exits 0 after an error.
+-}
+psqlRemoteRun :: Admin -> Command "psql" RemoteStatement
+psqlRemoteRun a = Command (const (psqlRemoteProcess a ["-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse"]))
+
+psqlRemoteProcess :: Admin -> [String] -> CreateProcess
+psqlRemoteProcess a extra =
+    proc
+        "bash"
+        ( [ "-c"
+          , "IFS= read -r -d '' PGPASSWORD || true; export PGPASSWORD; exec psql \"$@\""
+          , "psql"
+          , "-X"
+          , "-w"
+          ]
+            <> extra
+            <> ["-d", Text.unpack (conninfo a), "-f", "-"]
+        )
+
+-- | The admin's password, a NUL, then the script.
+adminStdin :: Password -> Text -> ByteString.ByteString
+adminStdin pass sql = Text.encodeUtf8 pass.revealPassword <> "\0" <> Text.encodeUtf8 sql
+
+readAdminPassword :: Admin -> IO Password
+readAdminPassword a = readPassword a.admin_conn.connstring_user_pass
+
+{- | One query, unaligned and tuples-only, fields separated by @|@. 'Left'
+when the password file cannot be read or psql fails (server unreachable,
+authentication refused, a permission missing), which the checks read as
+'Unknown'.
+-}
+remoteQuery :: Admin -> Text -> IO (Either Text Text)
+remoteQuery a sql = do
+    pass <- try (readAdminPassword a) :: IO (Either IOException Password)
+    case pass of
+        Left _ -> pure (Left "the admin password file cannot be read")
+        Right p -> do
+            (code, out, err) <- readCreateProcessWithExitCode (psqlRemoteProcess a ["-tA", "-F", "|", "-v", "ON_ERROR_STOP=1"]) (adminStdin p sql)
+            pure $ case code of
+                ExitSuccess -> Right (Text.decodeUtf8With TextError.lenientDecode out)
+                ExitFailure _ -> Left (Text.decodeUtf8With TextError.lenientDecode err)
+
+-- | Runs a statement at @up@: reads the admin password then, and sends it with the script.
+upWith :: Admin -> IO Text -> (ByteString.ByteString -> Reporter Binary.Report -> IO ()) -> Reporter Binary.Report -> IO ()
+upWith a mkSql run r = do
+    pass <- readAdminPassword a
+    sql <- mkSql
+    run (adminStdin pass sql) r
+
+-- | @Success@ when the query returns a row, else this 'Failure'.
+existsCheck :: Admin -> Text -> Text -> IO CheckResult
+existsCheck a sql missing = either (const Unknown) (interpretExists missing) <$> remoteQuery a sql
+
+interpretExists :: Text -> Text -> CheckResult
+interpretExists missing out
+    | Text.null (Text.strip out) = Failure missing
+    | otherwise = Success
+
+-------------------------------------------------------------------------------
+-- database
+
+{- | A database, created if missing. @CREATE DATABASE@ cannot run in a
+transaction or a @DO@ block, so the check-then-act is psql's own: a
+@SELECT@ yields the statement only when the database is absent, and
+@\\gexec@ runs what it yields. The check asks @pg_database@.
+-}
+remoteDatabase :: Reporter Report -> Track' (Binary "psql") -> Admin -> Database -> Op
+remoteDatabase r psql a db =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateDB name) $ \up ->
+        op "pg-remote-database" nodeps $ \actions ->
+            actions
+                { ref = mkRef "pg-remote-db" (adminHost a, adminPort a, name)
+                , help = Text.unwords ["create db", name, "at", adminSite a]
+                , check = existsCheck a (databaseExistsSql name) ("database " <> name <> " does not exist")
+                , up = upWith a (pure (createDatabaseSql name)) up r'
+                }
+  where
+    name = db.getDatabase
+    r' = contramap (RemoteCreateDatabase name) r
+
+databaseExistsSql :: DatabaseName -> Text
+databaseExistsSql name = "SELECT 1 FROM pg_database WHERE datname = " <> quoteLiteral name <> ";\n"
+
+createDatabaseSql :: DatabaseName -> Text
+createDatabaseSql name =
+    mconcat
+        [ "SELECT "
+        , quoteLiteral ("CREATE DATABASE " <> quoteIdent name)
+        , " WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = "
+        , quoteLiteral name
+        , ") \\gexec\n"
+        ]
+
+-------------------------------------------------------------------------------
+-- login roles
+
+{- | A login role whose password is the content of a file, read at @check@
+and @up@ time. As for the local @pg-user@, the @ALTER ROLE@ carries a
+verifier computed here (SCRAM-SHA-256 or MD5, following the server's
+@password_encryption@), not the password, unless the password is not pure
+ASCII; the check reads @pg_authid@ through 'interpretRoleAuthRow'.
+
+@pg_authid@ needs a superuser: on a managed server whose admin is not one
+(Cloud SQL's @cloudsqlsuperuser@), the check is 'Unknown' and @up@ sets the
+password again every pass, which leaves the same password in place.
+-}
+remoteUserPassFile :: Reporter Report -> Track' (Binary "psql") -> Admin -> File "passfile" -> User -> Op
+remoteUserPassFile r psql a genpass u =
+    withFile genpass $ \passfile ->
+        remoteUserWith r psql a (readPassword passfile) u $ \actions ->
+            actions{help = Text.unwords ["set user password for", u.userRole, "at", adminSite a, "from file at", Text.pack passfile]}
+
+-- | 'remoteUserPassFile' with the password in the declaration.
+remoteUser :: Reporter Report -> Track' (Binary "psql") -> Admin -> User -> Password -> Op
+remoteUser r psql a u pwd =
+    remoteUserWith r psql a (pure pwd) u $ \actions ->
+        actions{help = Text.unwords ["create user", u.userRole, "at", adminSite a]}
+
+remoteUserWith :: Reporter Report -> Track' (Binary "psql") -> Admin -> IO Password -> User -> (Extension -> Extension) -> Op
+remoteUserWith r psql a readPass u amend =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateRole name) $ \up ->
+        op "pg-remote-user" nodeps $ \actions ->
+            amend
+                actions
+                    { ref = mkRef "pg-remote-user" (adminHost a, adminPort a, name)
+                    , check = remoteCheckUserPassword a name readPass
+                    , up = upWith a (loginRoleSqlAtUp name =<< readPass) up r'
+                    }
+  where
+    name = u.userRole
+    r' = contramap (RemoteCreateUser name) r
+
+-- | 'remoteLoginRoleSql' with a fresh salt.
+loginRoleSqlAtUp :: RoleName -> Password -> IO Text
+loginRoleSqlAtUp name pass = do
+    salt <- Random.getRandomBytes scramSaltBytes
+    pure (remoteLoginRoleSql salt name pass)
+
+-- | The local @pg-user@ check, through the admin connection.
+remoteCheckUserPassword :: Admin -> RoleName -> IO Password -> IO CheckResult
+remoteCheckUserPassword a name readPass = do
+    pass <- try readPass :: IO (Either IOException Password)
+    case pass of
+        Left _ -> pure Unknown
+        Right pwd -> either (const Unknown) (interpretRoleAuthRow name pwd) <$> remoteQuery a (roleAuthSql name <> ";\n")
+
+{- | Create the role if missing, then set its password either way (a role
+that exists with another password has drifted). The local nodes' script
+with quoted identifiers and a 'dollarQuote'd @DO@ body.
+-}
+remoteLoginRoleSql :: ByteString.ByteString -> RoleName -> Password -> Text
+remoteLoginRoleSql salt name pass =
+    createRoleIfMissingSql name "LOGIN" <> setPassword
+  where
+    alterWith secret = "ALTER ROLE " <> quoteIdent name <> " WITH LOGIN PASSWORD " <> quoteLiteral secret <> ";\n"
+    setPassword
+        | Text.all isAscii pass.revealPassword =
+            mconcat
+                [ "SELECT current_setting('password_encryption') IN ('md5', 'on') AS salmon_md5 \\gset\n"
+                , "\\if :salmon_md5\n"
+                , alterWith (md5Verifier name pass)
+                , "\\else\n"
+                , alterWith (scramVerifier scramIterations salt pass)
+                , "\\endif\n"
+                ]
+        | otherwise = alterWith pass.revealPassword
+
+createRoleIfMissingSql :: RoleName -> Text -> Text
+createRoleIfMissingSql name attrs =
+    "DO "
+        <> dollarQuote
+            ( mconcat
+                [ " BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = "
+                , quoteLiteral name
+                , ") THEN CREATE ROLE "
+                , quoteIdent name
+                , attrs'
+                , "; END IF; END "
+                ]
+            )
+        <> ";\n"
+  where
+    attrs' = if Text.null attrs then "" else " WITH " <> attrs
+
+-------------------------------------------------------------------------------
+-- groups
+
+-- | A role without login, created if missing; the check asks @pg_roles@.
+remoteGroup :: Reporter Report -> Track' (Binary "psql") -> Admin -> Group -> Op
+remoteGroup r psql a g =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateGroupRole name) $ \up ->
+        op "pg-remote-group" nodeps $ \actions ->
+            actions
+                { ref = mkRef "pg-remote-group" (adminHost a, adminPort a, name)
+                , help = Text.unwords ["creates group", name, "at", adminSite a]
+                , check = existsCheck a (roleExistsSql name) ("role " <> name <> " does not exist")
+                , up = upWith a (pure (createRoleIfMissingSql name "")) up r'
+                }
+  where
+    name = g.groupRole
+    r' = contramap (RemoteCreateGroup name) r
+
+roleExistsSql :: RoleName -> Text
+roleExistsSql name = "SELECT 1 FROM pg_roles WHERE rolname = " <> quoteLiteral name <> ";\n"
+
+-- | @GRANT group TO member@ (idempotent); the check asks @pg_auth_members@.
+remoteGroupMember :: Reporter Report -> Track' (Binary "psql") -> Admin -> Group -> Track' Role -> Role -> Op
+remoteGroupMember r psql a g role u =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteAddMember g.groupRole member) $ \up ->
+        op "pg-remote-member" (deps [remoteGroup r psql a g, run role u]) $ \actions ->
+            actions
+                { ref = mkRef "pg-remote-member" (adminHost a, adminPort a, g.groupRole, member)
+                , help = Text.unwords ["add", member, "to", g.groupRole, "at", adminSite a]
+                , check = existsCheck a (membershipSql g.groupRole member) (member <> " is not a member of " <> g.groupRole)
+                , up = upWith a (pure (addMemberSql g.groupRole member)) up r'
+                }
+  where
+    member = roleName u
+    r' = contramap (RemoteGroupMembership g.groupRole member) r
+
+addMemberSql :: RoleName -> RoleName -> Text
+addMemberSql g u = "GRANT " <> quoteIdent g <> " TO " <> quoteIdent u <> ";\n"
+
+membershipSql :: RoleName -> RoleName -> Text
+membershipSql g u =
+    mconcat
+        [ "SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE g.rolname = "
+        , quoteLiteral g
+        , " AND u.rolname = "
+        , quoteLiteral u
+        , ";\n"
+        ]
+
+-------------------------------------------------------------------------------
+-- grants
+
+{- | @GRANT rights ON DATABASE d TO role@ (idempotent). The check reads the
+database's ACL for privileges granted to the role by name, not
+@has_database_privilege@, which also answers yes for what @PUBLIC@ holds
+(@CONNECT@, by default): the declared effect is an explicit grant.
+
+No rights: nothing to do, @Success@.
+-}
+remoteGrant :: Reporter Report -> Track' (Binary "psql") -> Admin -> Track' Database -> Track' Role -> AccessRight -> Op
+remoteGrant r psql a mkdb role acl =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteGrantOn acl) $ \up ->
+        op "pg-remote-grant" (deps [run mkdb acl.access_database, run role acl.access_role]) $ \actions ->
+            actions
+                { ref = mkRef "pg-remote-grant" (adminHost a, adminPort a, dbname, grantee)
+                , help = Text.unwords ["grant", rightsText acl.access_rights, "on", dbname, "to", grantee, "at", adminSite a]
+                , check =
+                    if null acl.access_rights
+                        then pure Success
+                        else either (const Unknown) (interpretGrantRows acl) <$> remoteQuery a (grantedSql dbname grantee)
+                , up = if null acl.access_rights then pure () else upWith a (pure (grantSql acl)) up r'
+                }
+  where
+    dbname = acl.access_database.getDatabase
+    grantee = roleName acl.access_role
+    r' = contramap (RemoteGrant acl) r
+
+renderRight :: PGRight -> Text
+renderRight CREATE = "CREATE"
+renderRight CONNECT = "CONNECT"
+
+rightsText :: [PGRight] -> Text
+rightsText = Text.intercalate "," . fmap renderRight
+
+grantSql :: AccessRight -> Text
+grantSql acl =
+    mconcat
+        [ "GRANT "
+        , Text.intercalate ", " (fmap renderRight acl.access_rights)
+        , " ON DATABASE "
+        , quoteIdent acl.access_database.getDatabase
+        , " TO "
+        , quoteIdent (roleName acl.access_role)
+        , ";\n"
+        ]
+
+-- | The privileges granted on the database to the role itself, one per row.
+grantedSql :: DatabaseName -> RoleName -> Text
+grantedSql d u =
+    mconcat
+        [ "SELECT a.privilege_type FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a WHERE d.datname = "
+        , quoteLiteral d
+        , " AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = "
+        , quoteLiteral u
+        , ");\n"
+        ]
+
+-- | Every declared right among the rows: 'Success'; else a 'Failure' naming the first missing.
+interpretGrantRows :: AccessRight -> Text -> CheckResult
+interpretGrantRows acl out =
+    case filter ((`notElem` held) . renderRight) acl.access_rights of
+        [] -> Success
+        (missing : _) ->
+            Failure
+                ( roleName acl.access_role
+                    <> " lacks "
+                    <> renderRight missing
+                    <> " on database "
+                    <> acl.access_database.getDatabase
+                )
+  where
+    held = fmap Text.strip (Text.lines out)
