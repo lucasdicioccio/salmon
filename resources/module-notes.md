@@ -2822,6 +2822,40 @@ here: "write failed /proc/self/uid_map"), `capsh` with file capabilities as a no
 against a real process (`ip netns exec` needs the `/sys` remount a rootless container refuses), a WireGuard
 interface, a systemd unit joined to a namespace.
 
+## `SreBox.TerraformState`: reading a captured `terraform output -json` (feature `58d0431b`)
+
+Step 1 of `specs/terraform-integration.md` (the read-only "Model A"): derivation logic for a `Configure` step,
+not an `Op`. Nothing here runs `terraform`, writes, or has an `up`/`down`; the live `terraform output -json`
+shell-out and the wiring into the control-plane seed are later cards.
+
+- **Source and handle.** `TerraformSource` has one constructor, `CapturedOutputs FilePath` (JSON
+  `{"captured_outputs": PATH}`). An `OutputsHandle` is a source plus the spec's naming contract: a map from the
+  name salmon asks for to the Terraform output's name, identity for an unmapped name (`capturedOutputs`,
+  `renaming`, last pair wins; JSON `{"source": ..., "names": {...}}`, `names` optional).
+- **Parsing.** `parseOutputs`/`readOutputs` accept an object of `{sensitive, type, value}`. A missing or
+  non-boolean `sensitive` is refused (`NotOutputs`), not taken as `false`, since it is what tells a secret
+  apart. `type` is not read. A missing output is a `gen`-time `MissingOutput` naming salmon's name, Terraform's
+  name when they differ, and the captured file; `output :: FromJSON a => Text -> Outputs -> Either ReadError a`
+  decodes a value (`WrongType` carries aeson's reason for a plain output).
+- **Sensitive outputs.** `terraform output -json` prints them in clear, so the captured file is secret material
+  (a pre-provisioned secret file like any other). `parseOutputs` keeps only the fact that one exists: its value
+  is dropped, so `Outputs`'s derived `Show` and every `ReadError` are public. `output` refuses one
+  (`SensitiveRefused`). `sensitiveOutput` checks existence at `gen` time and returns a `SensitiveOutput` (source
+  and names, no value, with JSON instances so it can travel in a directive); `readSensitive` re-reads the file at
+  `up`/`check` time and returns a `Secret a` whose `Show` is a fixed string (`revealSecret` takes it out). A
+  sensitive value of the wrong type is `WrongType ... Nothing`: aeson's message is dropped. A file that is not
+  JSON is `NotJson` with no parser message, because aeson's may quote the text. No digest of a value is
+  computed. This differs from the spec's §4 sketch ("surface them as plain values at `gen` time"): a plain value
+  at `gen` would land in the directive on stdout, which the secrets convention forbids.
+- **Run (2026-12-17, the author's workstation):** `Test.TerraformStateSpec` (27 cases, `-p TerraformState`, all passed), Layer 0 only, on fixture documents
+  written by the test in the shape `terraform output -json` prints (strings, a list, a number, a sensitive string
+  and a sensitive object): unit cases for typed lookups, the name mapping, every error's text or constructor,
+  `readSensitive` through a temporary file, and malformed documents; QuickCheck properties for parse round-trip,
+  no sensitive value in any public text (including truncated documents and every lookup's error), a renamed
+  lookup being the lookup under Terraform's name, JSON round-trip of handles and references, and `readSensitive`
+  returning every written value. **Not run:** no `terraform` binary was run and no document came from a real
+  `terraform output -json`; nothing calls the module yet (no seed, binary or recipe uses it).
+
 ## Build
 
 ```sh
