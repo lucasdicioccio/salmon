@@ -2768,6 +2768,60 @@ differently; `Invoker`/`withInvoker` (the wrapper and the account as graph prede
   root or otherwise; whether `runuser`/`sudo -n`/`setpriv` behave as documented on a real box (PATH lookup, env,
   PAM) is untested until a node uses this under Layer 2.
 
+## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
+
+Step 1 of `specs/netns-traffic-pinning.md`: `netns`, `moveInterface`, `inNetNamespace`/`wrapCommand`. A new
+module; nothing existing renders differently and no existing builtin calls it yet.
+
+- **`netns r ip (NetNs name)`**: `ip netns add NAME`. `ref` `("netns", name)`, `help` "creates network namespace
+  NAME", no `notes`. `check`: `ip netns list`, first word of each line (`listedNamespaces`; iproute2 prints `NAME`
+  or `NAME (id: N)`); listed is `Success`, absent `Failure`, `ip` not starting or exiting non-zero `Unknown`.
+  `down`: `ip netns delete NAME` only when listed (a second `down` is a no-op). No ownership marker, like
+  `LinuxBridge.bridge`: a namespace is a kernel object, not data. Deleting one destroys virtual devices still in it.
+- **`moveInterface r ip ns dev ifaceOp`**: `ip link set dev DEV netns NAME`; `deps [netns .., ifaceOp]` (the caller
+  passes whatever made the device). `ref` `("netns-interface", (name, dev))`. `check`: the namespace is listed,
+  then `nsenter --net=/run/netns/NAME ip link show dev DEV` (`interpretLinkProbe`: exit 0 `Success`; stderr "does
+  not exist" `Failure`; any other failure, e.g. no privilege to enter, `Unknown`). `down` moves the device back to
+  **PID 1's namespace** (`nsenter ... ip link set dev DEV netns 1`) when it is inside, so the creating op's own
+  `down` (e.g. `ip link delete`) finds it; PID 1's namespace is the host's on a host, the container's in a container.
+- **Probes go through `nsenter`, not `ip netns exec`/`ip -n`**: both of those remount `/sys` for the namespace, and
+  a rootless container refuses it ("mount of /sys failed: Operation not permitted", checked by hand, iproute2 7.3
+  in alpine). A netlink query needs no `/sys`. So `moveInterface` also uses util-linux `nsenter` (not tracked as
+  a `Binary`; it is on every Debian/Ubuntu host).
+- **Privileges**: every changing command and the inside probe run under `capsh --inh=cap_net_admin,cap_sys_admin
+  --addamb=...` (`capshAmbientCaps`, the `LinuxBridge.ipLinkCommand` reasoning). `ip netns add` mounts and
+  unshares and entering is `setns`, so `cap_sys_admin` is added to the bridge's `cap_net_admin`. As root this is a
+  no-op; unprivileged it needs both file caps on `capsh` (near root). `ip netns list` needs nothing.
+- **`inNetNamespace ns cp`** rewrites `RawCommand p args` to `ip netns exec NAME p args` and `ShellCommand s` to
+  `ip netns exec NAME sh -c s`, keeping env/cwd/streams; `wrapCommand` applies it to every process a `Command`
+  prepares. It is deliberately **not** under `capsh` (that would hand `cap_sys_admin` ambient to whatever runs
+  inside): it needs root. `Routes.route` etc. still close over their `Command`, so step 2 of the spec (exposing
+  it) is needed before `wrapCommand` composes with them.
+- Names are validated (`netnsNameProblems`: one path component, no whitespace/control, <= 255 bytes;
+  `devNameProblems`: kernel `dev_valid_name`, <= 15 bytes, no `/`, `:`, whitespace). `up` throws, `check` fails,
+  nothing runs.
+- `netnsVia`/`moveInterfaceVia wrap` pass every process through `wrap` (the tests' `podman exec`); `ref`, `help`,
+  `notes` do not depend on it.
+- Not done: `VethPair`/`vethIntoBridge` (step 5), `/etc/netns/NAME/resolv.conf`. Step 3 (`NetworkNamespacePath=`)
+  landed separately as `Hardening`'s `harden_network_namespace_path` (#349); pass it `netnsPath`.
+
+**Run (2026-12-17, the author's workstation, rootless podman, kernel 7.0):** `cabal test salmon-ops-recipes -p
+NetNamespace`, 23 passed. Layer 0 (14 HUnit): argv of every command and probe, `netnsPath`, `ref`/`help`/`notes`
+of both nodes, the dependency edges of `moveInterface`, the `Via` wrapper changing nothing rendered,
+`inNetNamespace` raw/shell/env/cwd, `wrapCommand`, list parsing, probe interpretation, unstartable `ip` is
+`Unknown`, bad names fail without running, validation. QuickCheck (8): list render/parse round trip, valid names
+accepted, slash/whitespace and >15-byte interface names refused, `inNetNamespace` argv shape, `wrapCommand` =
+`inNetNamespace . prepare`, `capsh -c` string reads back word for word as the argv under a POSIX single-quote
+reading, `ref`/`help` independent of the wrapper. **Layer 2** (1): `alpine:3` `--privileged` container (iproute2
+7.3, util-linux, libcap, bash added with `apk`, so it needs network), every process forwarded with `podman exec`,
+including the `capsh` wrapping (as the container's root): a dummy device moved into a namespace by `run up`, seen
+inside with `nsenter` and gone from the container's namespace, both checks `Success`, another device `Failure`; a
+second `run up` skipped both nodes; `run down` moved the dummy back, its own `down` deleted it, the namespace was
+deleted; a second `run down` succeeded. **Not run**: anything on the host (unprivileged `unshare -rn` is refused
+here: "write failed /proc/self/uid_map"), `capsh` with file capabilities as a non-root user, `inNetNamespace`
+against a real process (`ip netns exec` needs the `/sys` remount a rootless container refuses), a WireGuard
+interface, a systemd unit joined to a namespace.
+
 ## Build
 
 ```sh

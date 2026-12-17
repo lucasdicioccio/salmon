@@ -189,6 +189,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | NetBird self-hosted control plane (experimental package, Layer 0 only) | `SreBox.NetbirdControlPlane` in `salmon-ops-recipes-experimental` | |
 | Self-hosted tunnel: the edge (WireGuard hub, prune, microdns, ACME, nginx), the `salmon-tunnel` turnup, host spokes, the salmon-binary join kit (experimental package; Layer 2 against containers, no real machine yet) | `SreBox.{TunnelEdge,TunnelTurnup,TunnelHost,TunnelKitJoin}` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
+| Persistent network namespaces, moving an interface in, running inside one | `Nodes/NetNamespace.hs` | `specs/netns-traffic-pinning.md` |
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |

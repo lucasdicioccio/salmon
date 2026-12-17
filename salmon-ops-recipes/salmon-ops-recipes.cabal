@@ -230,6 +230,7 @@ test-suite salmon-ops-recipes-test
                     , Test.AppArmorSpec
                     , Test.SysctlSpec
                     , Test.BwrapSpec
+                    , Test.NetNamespaceSpec
                     , Test.RoutesSpec
                     , Test.RunAsSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20
