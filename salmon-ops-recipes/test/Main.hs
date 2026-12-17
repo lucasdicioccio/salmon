@@ -13,6 +13,7 @@ import qualified Test.ContainedSpec as ContainedSpec
 import qualified Test.AsyncInterruptSpec as AsyncInterruptSpec
 import qualified Test.BinaryOutputSpec as BinaryOutputSpec
 import qualified Test.BinarySpec as BinarySpec
+import qualified Test.RunAsSpec as RunAsSpec
 import qualified Test.DaemonSpec as DaemonSpec
 import qualified Test.DetachedSpec as DetachedSpec
 import qualified Test.DagPerNodeSpec as DagPerNodeSpec
@@ -209,6 +210,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , ContainedSpec.tests
             , AsyncInterruptSpec.tests
             , BinarySpec.tests
+            , RunAsSpec.tests
             , DaemonSpec.tests
             , DetachedSpec.tests
             , BinaryOutputSpec.tests

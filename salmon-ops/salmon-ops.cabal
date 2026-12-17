@@ -110,6 +110,7 @@ library
                    , Salmon.Builtin.Nodes.Filesystem
                    , Salmon.Builtin.Nodes.Git
                    , Salmon.Builtin.Nodes.User
+                   , Salmon.Builtin.Nodes.RunAs
                    , Salmon.Builtin.Nodes.Keys
                    , Salmon.Builtin.Nodes.Deferred
                    , Salmon.Builtin.Nodes.Bwrap

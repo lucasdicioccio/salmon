@@ -29,6 +29,7 @@ data Report
 -------------------------------------------------------------------------------
 
 newtype Group = Group {groupName :: Text}
+    deriving (Show, Eq, Ord)
 
 group :: Reporter Report -> Track' (Binary "groupadd") -> Group -> Op
 group r groupadd grp =
@@ -72,6 +73,7 @@ skipIfGroupExists grp = do
 -------------------------------------------------------------------------------
 
 newtype User = User {userName :: Text}
+    deriving (Show, Eq, Ord)
 
 data NewUser = NewUser {newUser :: User, groups :: [Group]}
 

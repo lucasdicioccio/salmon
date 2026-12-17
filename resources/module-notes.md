@@ -2739,6 +2739,35 @@ option B (escalation `819efbdb`): `set` gets a `check` and `up` is left as it is
   checks said `Success`, and a second `run up` reported the node `Skip`ped. **Not run**: `WireGuardVpn.serverVpn`
   or a mesh router end to end with the check, and `run serve`'s re-checks of a `Failure` sysctl node.
 
+## `Nodes/RunAs.hs`: whose identity a command runs under (feature `7c12dc78`)
+
+Step 1 of L1 in `specs/multi-user-privilege-separation.md`: `RunAs` (`RunAsSelf` | `RunAsUser Mechanism User`),
+`Mechanism` (`ViaSudo` | `ViaRunuser` | `ViaSetpriv Group`), `defaultMechanism = ViaRunuser` (owner, 2026-09-26),
+`runAsUser`, and the pure rewrite `applyRunAs :: RunAs -> CreateProcess -> CreateProcess`, with `runAsProcess`
+keeping the original `CmdSpec` beside the result (`RunAsProcess`) for a report that wants what the node author wrote
+rather than the wrapper, `describeRunAs` (`postgres via runuser`), and `commandAs`/`commandIOAs` applying it to every
+rendering of a `Command`/`CommandIO`. **No call site uses any of it yet** and nothing that exists renders
+differently; `Invoker`/`withInvoker` (the wrapper and the account as graph predecessors) is the next card.
+
+- **Its own module, not `Binary.hs`** (as the feature card said): it names `User.User`/`User.Group`, and `User.hs`
+  imports `Binary.hs`. `User` and `Group` gained `deriving (Show, Eq, Ord)` for it (additive).
+- **Load-bearing renderings**, pinned in `Test/RunAsSpec.hs`: `runuser -u U -- cmd args`, `sudo -n -u U -- cmd args`,
+  `setpriv --reuid U --regid G --init-groups -- cmd args`. The `--` always ends the wrapper's options. `-n` on sudo
+  (not in the spec's sketch) makes a rule that would prompt fail at once; a node's stdin is never a terminal anyway.
+  `ViaSetpriv` carries the group because setpriv cannot look up a primary group and an unset gid stays root's.
+- **`ShellCommand` is not refused**: it becomes `wrapper … -- /bin/sh -c STRING`, which is what `System.Process`
+  runs for a `ShellCommand`; the string is one argv element, never re-quoted. The whole string then runs as the
+  target account.
+- Only `cmdspec` changes. `cwd`/`env` keep their values but not necessarily their meaning (sudo's `env_reset`, a cwd
+  the target cannot enter); no cwd/env policy on `RunAs` in v1 (owner, 2026-09-26).
+- `Hashable` is by hand, through the names, so an `Invoker`-taking node can put its `RunAs` in its `mkRef` key.
+- **Run**: Layer 0 only, `Test/RunAsSpec.hs` (HUnit: every mechanism on a raw and a shell command, cwd/env/streams
+  untouched, the original kept, `commandAs`/`commandIOAs`; QuickCheck: `RunAsSelf` is the identity, the command
+  verbatim after the first `--`, a shell string as one argument, only `cmdspec` changes, the original recorded,
+  distinct identities render distinctly and key distinct `Ref`s). **Not run**: no wrapper was ever executed, as
+  root or otherwise; whether `runuser`/`sudo -n`/`setpriv` behave as documented on a real box (PATH lookup, env,
+  PAM) is untested until a node uses this under Layer 2.
+
 ## Build
 
 ```sh
