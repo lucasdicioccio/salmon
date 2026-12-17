@@ -376,6 +376,7 @@ unitConfig paths s =
             Systemd.OnFailure
             Systemd.Process
             (paths.runDir s.app_setup_name)
+            Systemd.noHardening
     install = Systemd.Install "multi-user.target"
 
 {- | One argument as 'Systemd.render_start' should be handed it: the two
