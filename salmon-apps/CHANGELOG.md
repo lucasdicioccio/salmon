@@ -1,5 +1,11 @@
 # Revision history for salmon-apps
 
+## Unreleased
+
+* `salmon-control-plane` (new): a Postgres pair with its prerequisites, application instances spread over its
+  bouncers, nginx load balancers and an optional Cloud DNS fan-out, unfolded from one JSON declaration
+  (`config --file F`; `ControlPlane.*`). Layer 0 only.
+
 ## 0.5.0.0 -- 2026-12-13
 
 Requires `salmon-ops ^>=0.5.0.0` and `salmon-ops-recipes ^>=0.5.0.0`; every binary gets their

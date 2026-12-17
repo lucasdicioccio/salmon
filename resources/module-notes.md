@@ -7384,7 +7384,7 @@ problems iff resolution, rendering determinism, name injectivity). `connstringFi
 against a temporary directory: written `0600`, satisfied, rotation noticed, a mode drift
 noticed, a missing passfile refused, `down` twice. **Not run:** the rsync push, the self-call,
 systemd on a real machine, an app actually connecting through a real pgbouncer, and any Layer
-2/3 case. No binary uses the recipe yet (the control-plane binary is a later feature).
+2/3 case. `salmon-control-plane` (below, "`salmon-control-plane`") is its first caller.
 
 `Test.PostgresPairSpec` is the whole table at Layer 0, refusals included;
 `Test.PostgresSwitchoverSpec` moves a real primary between two VMs and back, stops a controller
@@ -8158,8 +8158,57 @@ identity, >255 and leading-zero refusals), the record set and `CloudDns.interpre
 in another order as `Success`, the record data equal to the zone lines' addresses, order/repeat invariance of both
 renderings, and the front-LB derivation and refusals. **Not run:** microdns loading a zone with these lines (its
 parser's `A` syntax and multi-record answers were read in its source, not exercised), any `dig` against it, nginx
-on two boxes, any Cloud DNS call. No recipe or binary uses the module yet (the control-plane seed, `459c95e2`, is
-the intended caller).
+on two boxes, any Cloud DNS call. `salmon-control-plane` (next section) uses `frontProblems`,
+`cloudDnsRecordSet` and the `Fanout` type; `zoneWithFanouts` still has no caller.
+
+## `salmon-control-plane` (`ControlPlane.{Seed,Gen,Spec,Ops}`, feature `459c95e2`)
+
+Phase 5 of `specs/pg-ha-control-plane.md` (§4), first slice: one JSON declaration (`config --file F`, explicit
+enumeration, relative binaries read from the file's directory) unfolded into a `SreBox.PostgresPair` with its
+`PostgresPairPrereqs`, `SreBox.AppInstance` instances, nginx boxes and Cloud DNS fan-outs. The split mirrors
+Migrator's, with the derivation in its own pure module (`ControlPlane.Gen.gen :: SelfPath -> ControlPlaneSeed ->
+Either [Text] Plan`; `problems` collects every refusal, including the recipes' own `securityProblems`,
+`bouncerProblems`, `Prereqs.validate`, `App.instanceProblems` and `DnsFanout.frontProblems` on what was derived).
+The directive is a sum: `ControlPlane Plan` on the commanding machine, `AppTarget AppInstanceSetup` and `LbTarget
+LbSetup` for the self-calls (the binary is what runs on the app and LB machines).
+
+- **One role and one database per application, not per instance.** The spec sketched per-instance roles; one
+  database's tables are owned by one role and `PostgresPairPrereqs` grants nothing to another, so N roles would be
+  N logins of which one can read the data. Role = app name with `-` as `_`; database declared or the role's;
+  passfiles `DIR/ROLE.pgpass` under `cp_member_passfile_dir` (members) and `cp_app_passfile_dir` (app machines),
+  pre-provisioned. Two apps colliding on a role or on a database are refused.
+- **Every bouncer routes every application's database** (alias = name = the database), appended to
+  `bouncer_more_databases`; one already routed under that alias is left alone, routed to another dbname is refused.
+  Moving an instance to another bouncer is then an edit that changes no bouncer.
+- **An instance's bouncer**: its pin (`inst_bouncer`), else the pair's bouncers in turn, in declaration order, over
+  the app's unpinned instances (`assignBouncers`). Dropping an unpinned instance can move the ones after it (their
+  connection string changes, so they restart): pin to avoid that. Instances are `APP.LABEL`, the label declared so
+  that it survives others coming and going.
+- **hba clients**: every bouncer as the members see it (`ba_for_members`, else `bouncer_ssh_host`); the apps
+  connect to `ba_for_apps`, else `bouncer_ssh_host`.
+- **LB boxes**: one `LbSetup` for all (a vhost per app, upstreams every instance at `app_http_port`, sorted so
+  instance order renders nothing different). On the box: `Nginx.configFiles` plus `justInstall nginx`, then
+  `Systemd.restartServiceWatching` of the package's `nginx.service` over the vhost files, **not** `Nginx.setup`
+  (which restarts on every pass). A dropped vhost's file stays (as with `Nginx.configFiles` anywhere). Plain HTTP
+  to the instances; no TLS at the LB.
+- **DNS** (optional `cp_dns`, an existing Cloud DNS zone): one A record set per app name holding every box's
+  address, each injected after every box's node, so a name is published after what it points at is configured.
+  Boxes do not wait for instances (nginx answers 502 meanwhile).
+- **Order**: each instance's remote call after `pairWithPrereqs` (via `appInstanceOnPair`'s `after`); nothing else.
+- Self-calls use `Ssh.noClientOpts` (no per-machine identity or known-hosts file yet) and `tmp` under the login's
+  home; the logins need passwordless sudo.
+
+**Run:** Layer 0 only, `Test.ControlPlaneSpec` in `salmon-apps-test` (44 cases; QuickCheck properties also at 1000
+tests): the example's roles, routes, assignments, connection strings, vhost golden, zone lines, JSON round trips;
+14 refusals; the folded deployment (no conflict, each remote call on the pair, each record set after every box) and
+the box's graph; properties over generated seeds (unfolds, every instance resolves on the derived pair, pins kept and
+the rest balanced within one, routes only added, upstreams = instances whatever their order, fan-out = boxes'
+addresses, round trips, folds without conflict). By hand: `config` on an example file, `run tree` of the deployment
+and of an `LbTarget`, a refused declaration naming both of its problems; the rendered vhost text passed `nginx -t`
+in `nginx:alpine` (podman, no network). **Not run:** anything against a machine: the pair, the pushes and
+self-calls, an app connecting through a bouncer, nginx on a box, a Cloud DNS call. **Not done:** the Patroni tier
+(the owner's choice for real traffic: the seed has only the pair), `Tier`/`HardwareProfile` (phase 6), monitoring
+(phase 7), microdns publication of the fan-out, per-machine ssh options.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
