@@ -7913,3 +7913,72 @@ Tier B of `specs/service-sandboxing.md` (step 3 of its phased plan). No node and
   stops it. (Being last in that `AllFinish` group, `-p Bwrap` pulls in every heavy test before it; it was run
   with the group lifted out of `heavy` locally.) **Not run**: a system-scope unit, a wrapped real service (PgBouncer/Nginx/Postgrest), Tier A and B
   together, a kernel with unprivileged user namespaces disabled, `NoRoot` with a hand-bound command.
+
+## `DevHost` and `salmon-dev-host`: the dev host's prerequisites (feature `70194c67`)
+
+One root-run binary that installs what the test layers need on a development host, so the suite stops skipping
+for want of a tool (owner's request; the answer to bug `4c42a9dc`'s "the dev host has no qemu"). The usual seed →
+directive → ops shape (`salmon-apps/src/DevHost.hs`, `PatroniRootfs.hs`'s skeleton):
+
+```sh
+t=$(cabal list-bin salmon-dev-host)
+$t config prereqs > dev-host.json   # unprivileged; --user U, --root DIR, --without-rootfs
+$t run tree < dev-host.json         # unprivileged review
+sudo $t run up < dev-host.json
+```
+
+- **What it declares, and where each item comes from** (`DevHost.hostPackages`; the reasons ride on the group
+  nodes' `notes`, which `run tree` does not print: it prints `help`, one line per package). Layer 3: `qemu-system-x86` (`Qemu.setup`, `withVmAt`, `requirePgVmPrereqs`), `debootstrap` and
+  `debian-archive-keyring` (every guest is a `Debootstrap.Stable`, i.e. Debian, tree; Ubuntu's debootstrap only
+  *suggests* that keyring), `libcap2-bin` (`capsh` under every `LinuxBridge` `ip`, `getcap` in `hasVmPrivileges`),
+  `iproute2`, `openssh-client` (`sshToVm`/`scpToVm`/`ensureVmSshAccess`). Layer 2 and host tools the specs
+  `requireExecutable`: `podman` (and its quadlet generator), `uidmap` and `passt` (rootless podman; only
+  *recommended* by Ubuntu's podman), `bubblewrap`, `openssl`, `postgresql-client`, `curl`, `rsync`, `systemd`
+  (`systemd-analyze`), `nodejs` (the UI checks; the owner's `node` comes from nvm, which root does not see).
+  Then the two grants of `salmon-qemu-host-setup-fixture` (`cap_net_admin` on `/usr/sbin/capsh`,
+  `cap_dac_override,cap_chown,cap_fowner` on `/usr/bin/qemu-system-x86_64`, each after the package bringing its
+  binary; fixed paths because qemu does not exist yet when `config` runs), and the smoke rootfs with exactly
+  `salmon-qemu-smoke-rootfs-fixture`'s three nodes (same refs), unless `--without-rootfs`.
+- **Left out on purpose:** `plakar` (no Debian/Ubuntu package; an upstream apt repository would mean a new
+  signing key, the owner's call); `qemu-utils`, `ovmf`, `cloud-image-utils`, `genisoimage` (nothing uses them:
+  guests boot `-kernel`/`-initrd` over 9p, no disk image, no UEFI, no cloud-init); `kvm` group membership (on
+  this host `/dev/kvm` carries a logind ACL for the seat user; a headless host would need `usermod -aG kvm`, no
+  node does that yet); the Postgres, Patroni and WireGuard guest rootfses (they have their own binaries, and the
+  Postgres and WireGuard ones are only useful once the glibc question below is settled); GHC/cabal themselves.
+- **Idempotent, and `run down` removes no package.** Each package is a `deb` with its `dpkg-query` check (a
+  provider counts: `postgresql-client-18` satisfies `postgresql-client`), the grants have `getcap`, the rootfs
+  nodes theirs. The graph is under `packagesKept`, so `run down` only takes the two grants back (and leaves the
+  rootfs, whose nodes have no `down`). An upgrade of `qemu-system-x86`/`libcap2-bin` drops a grant; `run up`
+  again restores it.
+- **Granting `cap_net_admin` to `capsh` lets any local user raise it.** That is the tier's documented design
+  (`specs/qemu-test-vms-progress.md` §0.2); the grants group's `help` says so, so `run tree` shows it.
+- **Distro fit.** Written on Ubuntu 26.04 (glibc 2.43): `Nodes/Debian/Package.hs` fits (apt/dpkg; every name
+  above has a candidate there, checked with `apt-cache policy`). On Debian proper the names are the same except
+  that `debian-archive-keyring` is already installed. Paths assume merged `/usr`.
+
+**Run / not run (2026-12-17):** Layer 0 (`Test.DevHostSpec`: the package set, one node each, grants after their
+packages, the smoke rootfs's refs, a reason per package, no collisions, the directive's JSON) and `config`/`run
+tree`/`run dag` unprivileged. **`run up` has not been run**: no root on the machine it was written on. Not
+verified: that debootstrap of Debian `stable` from Ubuntu 26.04 with that keyring succeeds, that the grants then
+satisfy `hasVmPrivileges`, and that the Layer 3 specs pass afterwards.
+
+### Guest fixtures and glibc (bug `4c42a9dc`): open, the owner's choice
+
+`salmon-postgres-replication-fixture` (and the WireGuard mesh fixture of PR #340) is built on the host and
+copied into a guest. Linked on Ubuntu 26.04 it needs `GLIBC_2.43` (libm float symbols GHC's `base` references);
+a Debian stable guest has 2.41, so it does not load. `salmon-dev-host` does not settle this. The options:
+
+1. **Build the fixtures in a container of the guest's release** (`podman run debian:stable` with the repo
+   bind-mounted, GHC 9.10.3 via ghcup and a persistent cabal store volume; the harness would then resolve the
+   fixture from that build instead of `cabal list-bin`). Faithful (exactly the guest's libc), keeps the guests
+   Debian; costs a GHC download and a full dependency build the first time, and a new piece in the harness.
+2. **Guests at the host's release** (a `Debootstrap` suite for Ubuntu, `archive.ubuntu.com`, a kernel named
+   `linux-image-virtual` rather than `linux-image-amd64`). Cheapest; every rootfs rebuilt; the guests stop being
+   Debian, and the 9p initramfs fix (`ensureVm9pBoot`) has only been validated on Debian kernels. Only the
+   direction matters: a guest newer than the build host is fine.
+3. **Link the fixtures statically.** glibc-static still `dlopen`s NSS for user and host lookups at run time
+   and needs a matching glibc for those (nodes they link do: `Filesystem`'s owners, `WireGuard`, `Readiness`), so in practice this means musl (an Alpine
+   container), which is option 1 with a different image.
+
+Recommended: 1 if the guests should stay Debian (what production runs), 2 if speed of getting a first Layer 3
+run matters more. Either is a change to the harness and the rootfs builders, not to this binary.

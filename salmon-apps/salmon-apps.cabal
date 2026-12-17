@@ -30,6 +30,7 @@ library
                     PgPair
                     QemuPgHaToy
                     PatroniRootfs
+                    DevHost
                     Initializer
                     GcpToy
                     ClickHouseToy
@@ -91,6 +92,14 @@ executable salmon-toy-qemu-pg-ha
 
 executable salmon-patroni-rootfs
     main-is:          PatroniRootfsApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-apps
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+executable salmon-dev-host
+    main-is:          DevHostApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-apps
     hs-source-dirs:   app
@@ -203,6 +212,7 @@ test-suite salmon-apps-test
     hs-source-dirs:   test
     other-modules:    Test.ClickHouseToySpec
                     , Test.CloudrunSpec
+                    , Test.DevHostSpec
                     , Test.FleetSpec
                     , Test.GcpToySpec
                     , Test.QemuPgHaToySpec
