@@ -6703,7 +6703,7 @@ Run: Layer 0 in `Test.PostgresRemoteSpec` (the exact argv and conninfo; a reimpl
 conninfo parser reading back host/port/user/dbname by property for names with quotes, backslashes,
 spaces and `$`; a dropped `password` option; options not overriding the site; stdin framing; a run
 through a stand-in `psql` seeing `PGPASSWORD` byte for byte and the script alone on stdin, reports
-and `CommandFailed` free of both; the exact SQL; the role script never holding an ASCII password and
+and `CommandFailed` free of both; the exact SQL; quoted identifiers and literals read back by a reimplemented PostgreSQL lexer (value and an empty rest, by property; the first oracle undid a `''` doubling `quoteIdent` never does and failed on any name holding `''`, a test bug, bug e9dc3168, now a fixed case whose rendered `CREATE ROLE` was also run against `postgres:16-alpine`); the role script never holding an ASCII password and
 holding verifiers the check accepts, by property; the grant reading by property; help/refs/notes;
 the local `database` unchanged). Layer 2 in the same module, run: `postgres:16-alpine` in podman,
 published on a free host port and reached only by the host's psql (18) over TCP, with

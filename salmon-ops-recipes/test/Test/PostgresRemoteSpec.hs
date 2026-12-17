@@ -265,17 +265,40 @@ sqlTests =
                 tag = Text.takeWhile (/= ' ') body
                 inner = Text.drop (Text.length tag) body
              in counterexample (Text.unpack sql) $
-                    unquoteIdent (Text.replace "''" "'" (Postgres.quoteIdent name)) == Just name
+                    lexQuoted '"' (Postgres.quoteIdent name) == Just (name, "")
+                        && lexQuoted '\'' (Postgres.quoteLiteral name) == Just (name, "")
                         && Text.count tag inner == 1
                         && (tag <> ";\n") `Text.isSuffixOf` inner
                         && ("rolname = " <> Postgres.quoteLiteral name <> ")") `Text.isInfixOf` sql
+    , testCase "a name holding two adjacent single quotes (the seed of bug e9dc3168) round-trips" $ do
+        -- The first oracle undid a doubling of single quotes that quoteIdent
+        -- never does, so it rejected every name with '' in it.
+        let name = "a''b\"\"c'"
+        assertEqual "ident" (Just (name, "")) (lexQuoted '"' (Postgres.quoteIdent name))
+        assertEqual "literal" (Just (name, "")) (lexQuoted '\'' (Postgres.quoteLiteral name))
+        assertEqual "sql" "DO $salmon0$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'a''''b\"\"c''') THEN CREATE ROLE \"a''b\"\"\"\"c'\" WITH LOGIN; END IF; END $salmon0$;\n" (Remote.createRoleIfMissingSql name "LOGIN")
     , testProperty "the rendered SQL is a function of the declaration (same input, same text)" $
         forAll genName $ \d -> forAll genName $ \u ->
             (Remote.createDatabaseSql d, Remote.addMemberSql d u, Remote.grantedSql d u)
                 === (Remote.createDatabaseSql d, Remote.addMemberSql d u, Remote.grantedSql d u)
     ]
+
+{- | PostgreSQL's lexer reading one quoted token (@q@ is @\"@ for an
+identifier, @'@ for a literal with @standard_conforming_strings@): from the
+opening quote to the first lone @q@, a doubled one standing for itself.
+Returns the value and what follows the closing quote, so a name that ends
+its quoting early leaves a non-empty rest.
+-}
+lexQuoted :: Char -> Text -> Maybe (Text, Text)
+lexQuoted q t = Text.uncons t >>= \(c, rest) -> if c == q then go [] rest else Nothing
   where
-    unquoteIdent t = Text.replace "\"\"" "\"" <$> (Text.stripPrefix "\"" t >>= Text.stripSuffix "\"")
+    go acc s = case Text.uncons s of
+        Nothing -> Nothing
+        Just (c, s')
+            | c == q -> case Text.uncons s' of
+                Just (c', s'') | c' == q -> go (q : acc) s''
+                _ -> Just (Text.pack (reverse acc), s')
+            | otherwise -> go (c : acc) s'
 
 quoted :: Text -> Text
 quoted t = "'" <> Text.replace "'" "''" t <> "'"
