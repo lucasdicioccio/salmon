@@ -133,6 +133,7 @@ import qualified Test.BwrapSpec as BwrapSpec
 import qualified Test.SysctlSpec as SysctlSpec
 import qualified Test.NetNamespaceSpec as NetNamespaceSpec
 import qualified Test.RoutesSpec as RoutesSpec
+import qualified Test.NetSiteSpec as NetSiteSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
@@ -334,4 +335,5 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , BwrapSpec.tests
             , NetNamespaceSpec.tests
             , RoutesSpec.tests
+            , NetSiteSpec.tests
             ]

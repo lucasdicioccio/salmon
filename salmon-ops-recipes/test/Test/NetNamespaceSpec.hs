@@ -34,10 +34,12 @@ import Test.Tasty.QuickCheck (Gen, Property, choose, elements, forAll, listOf, l
 import qualified Test.Tasty.QuickCheck as QC
 
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
-import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack, nodeps, op)
+import Salmon.Builtin.Extension (Extension (..), Op, deps, evalDeps, ignoreTrack, nodeps, op)
 import Salmon.Builtin.Nodes.Binary (Command (..))
 import Salmon.Builtin.Nodes.NetNamespace (NetNs (..))
 import qualified Salmon.Builtin.Nodes.NetNamespace as NetNs
+import qualified Salmon.Builtin.Nodes.Routes as IpRoute
+import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
@@ -326,6 +328,37 @@ layer2 =
             assertBool "the dummy was moved back out, then deleted by its own down" (gone /= ExitSuccess)
             NetNs.checkNetNs wrap ns >>= assertEqual "netns check after down" Failure' . shape
             runDown node >>= assertBool "a second run down has nothing to do and succeeds"
+    , testCase "routeIn and ifaceIn act inside the namespace, not in the container's own" $
+        requireExecutable "podman" $ withNetnsContainer $ \name -> do
+            let wrap = inContainer name
+                ns = NetNs "salmon-l2"
+                site = NetNs.InNetNs ns
+                dev = "salmon-d0"
+                moved = NetNs.moveInterfaceVia wrap silent ignoreTrack ns dev (dummyIface name dev)
+                nsenter = ["nsenter", "--net=/run/netns/salmon-l2"]
+                routes =
+                    [ IpRoute.routeThrough wrap site silent ignoreTrack (IpRoute.Route IpRoute.Default dev Nothing)
+                    , IpRoute.routeThrough wrap site silent ignoreTrack (IpRoute.Route (IpRoute.RawNetwork "10.99.0.0/24") dev Nothing)
+                    ]
+                wg = WG.ifaceVia wrap site silent ignoreTrack "salmon-wg0" (WG.Ipv4Cidr "10.98.0.1" 24)
+            runUp moved >>= assertBool "run up (namespace, dummy moved in)"
+            (upd, _, upErr) <- inside name (nsenter <> ["ip", "link", "set", "up", "dev", Text.unpack dev])
+            assertEqual ("link up inside: " <> upErr) ExitSuccess upd
+            let both = op "routes" (deps routes) id
+            runUp both >>= assertBool "run up (routes inside)"
+            (_, inRoutes, _) <- inside name (nsenter <> ["ip", "route", "show"])
+            assertBool ("default route inside: " <> inRoutes) ("default dev salmon-d0" `isInfixOf` inRoutes)
+            assertBool ("network route inside: " <> inRoutes) ("10.99.0.0/24 dev salmon-d0" `isInfixOf` inRoutes)
+            (_, outRoutes, _) <- inside name ["ip", "route", "show"]
+            assertBool ("nothing in the container's own table: " <> outRoutes) (not ("10.99.0.0/24" `isInfixOf` outRoutes))
+            runUp both >>= assertBool "a second run up (ip route replace) succeeds"
+            runUp wg >>= assertBool "run up (wireguard interface inside)"
+            WG.checkIfaceVia (wrap . NetNs.atSite site) "salmon-wg0" (WG.Ipv4Cidr "10.98.0.1" 24) >>= assertEqual "checked inside" Success' . shape
+            (onHost, _, _) <- inside name ["ip", "link", "show", "dev", "salmon-wg0"]
+            assertBool "not in the container's own namespace" (onHost /= ExitSuccess)
+            reports <- runUpCapturing wg
+            assertEqual "a second run up skips it" ["wireguard-iface"] [a.shorthand | Skip a <- reports, a.shorthand == "wireguard-iface"]
+            runDown moved >>= assertBool "run down (namespace deleted, with the wireguard link in it)"
     ]
   where
     sortT = Map.keys . Map.fromList . map (\x -> (x, ()))
