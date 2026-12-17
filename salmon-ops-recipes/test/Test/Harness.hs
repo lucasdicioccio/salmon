@@ -55,7 +55,11 @@ module Test.Harness (
     testVmAddr2,
     testVmAddr3,
     testVmAddr4,
+    testVmAddr5,
+    testVmAddr6,
     ensureTestBridge,
+    detachFromBridge,
+    reattachToBridge,
     withVm,
     withVmAt,
     VmAccess (..),
@@ -604,6 +608,30 @@ testVmAddr3 = "10.99.0.4"
 testVmAddr4 :: Text.Text
 testVmAddr4 = "10.99.0.5"
 
+{- | A fifth and sixth, for "Test.WireGuardMeshVmsSpec"'s two guests, on the
+same reasoning as 'testVmAddr3'.
+-}
+testVmAddr5, testVmAddr6 :: Text.Text
+testVmAddr5 = "10.99.0.6"
+testVmAddr6 = "10.99.0.7"
+
+{- | Takes a guest's tap off the shared bridge: a partition at the bridge,
+below anything the guest runs. Nothing reaches the guest and nothing leaves
+it, the harness's own ssh included, so whatever a spec does while it lasts
+it does from the other machines; 'reattachToBridge' heals it. Needs the same
+@cap_net_admin@ as the tap itself (see 'hasVmPrivileges').
+-}
+detachFromBridge :: VmAccess -> IO ()
+detachFromBridge vm = do
+    (r, _) <- capture
+    Binary.untrackedExec LinuxBridge.ipLinkCommand (LinuxBridge.SetNoMaster vm.vmTap) "" r
+
+-- | Puts a guest's tap back on the shared bridge, undoing 'detachFromBridge'.
+reattachToBridge :: VmAccess -> IO ()
+reattachToBridge vm = do
+    (r, _) <- capture
+    Binary.untrackedExec LinuxBridge.ipLinkCommand (LinuxBridge.SetMaster vm.vmTap testBridge) "" r
+
 -- | Ensures the shared test bridge (and its address) exist. Idempotent via
 -- the production 'LinuxBridge.bridgeAddr' op's own @check@ — safe to call
 -- before every test.
@@ -650,7 +678,10 @@ freshMac = do
 -- to authenticate with (see 'sshToVm' — always pass this explicitly rather
 -- than relying on an ssh-agent\/default identity file, see 'VmAccess's
 -- construction site in 'withVm' for why that doesn't work here).
-data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath}
+--
+-- 'vmTap' is the guest's tap on the shared bridge, for a spec that
+-- partitions it ('detachFromBridge').
+data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath, vmTap :: LinuxBridge.DevName}
 
 {- | Boots a VM from an already-prepared 'Salmon.Builtin.Nodes.Debian.Debootstrap.RootTree'
 directory (built and populated by the caller — this harness does not run
@@ -710,7 +741,7 @@ withVmAt :: Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
 withVmAt addr rootfs act =
     withSystemTempDirectory "salmon-ops-recipes-test-vm" $ \tmpdir -> do
         identityFile <- ensureVmSshAccess tmpdir rootfs
-        vmOp <- bringUpVm tmpdir identityFile
+        (vmOp, tapName) <- bringUpVm tmpdir identityFile
         -- Once 'upTree' above has returned successfully, the qemu process
         -- exists — from here on, 'runDown vmOp' must run no matter what,
         -- including a 'waitForSsh' timeout. This inner 'bracket' owns that
@@ -718,11 +749,11 @@ withVmAt addr rootfs act =
         -- longer be the only thing standing between a thrown exception and
         -- an orphaned qemu process.
         bracket
-            (pure (VmAccess (Ssh.Remote "root" addr) identityFile))
+            (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName))
             (const (void (runDown vmOp)))
             (\access -> waitForSsh access >> act access)
   where
-    bringUpVm :: FilePath -> FilePath -> IO Op
+    bringUpVm :: FilePath -> FilePath -> IO (Op, LinuxBridge.DevName)
     bringUpVm tmpdir identityFile = do
         ensureTestBridge
         tapName <- freshTapName
@@ -766,7 +797,7 @@ withVmAt addr rootfs act =
         -- guarantee teardown of. It's only once we have a 'vmOp' that
         -- successfully started that this function returns, at which point
         -- the caller's 'bracket' above takes over.
-        pure vmOp
+        pure (vmOp, tapName)
 
 {- | Generates a fresh SSH CA and a client key signed by it (both kept in
 the VM's own @tmpdir@, torn down with everything else there), and wires

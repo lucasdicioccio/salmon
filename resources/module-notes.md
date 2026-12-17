@@ -210,8 +210,29 @@ into one `HostSpec` per host, which `hostOp` turns into nodes and `hostDocument`
 directive, label = host). Refusals are collected, not first-found (`validate`). It ships no secret: each host generates
 its own private key and public keys travel in the seed. Policies are an input chain on the mesh interface only
 (established, one accept per policy, final drop); an exit router's endpoint must be an IPv4 literal. Not done: the UPnP
-node, a `salmon-apps` binary, a Layer 2/3 test. See `specs/wireguard-mesh.md` (written after the fact, F13 of the
+node, a `salmon-apps` binary, a Layer 2 test. See `specs/wireguard-mesh.md` (written after the fact, F13 of the
 tunnel spec; its section 6 is the run/not-run table).
+
+**The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`) is written and has never run.** Two qemu guests
+(`testVmAddr5`/`testVmAddr6`, new, so it shares no address with the Postgres specs) run
+`salmon-wireguard-mesh-fixture` (`salmon-ops-recipes/fixtures/`, on the suite's PATH via `build-tool-depends`) copied over
+ssh: `pubkey` makes the private key on the guest (`WG.privateKey`/`WG.publicKey`; only the public half comes back,
+checked by `readPublicKey`), `up`/`down` run `hostOp` on a `HostSpec` made on the host by `genHost`, and `rootfs` builds
+the two guest trees (`/var/lib/salmon-test-vms/wg-{left,right}/root`: `vmEssentials` plus wireguard-tools, nftables,
+iproute2, procps, iputils-ping). The spec asserts ICMP both ways with a recorded handshake, TCP 22 through where a policy
+allows it and dropped where none does, a second `up` leaving the peers alone, a **bridge-level** partition (the right
+guest's tap taken off the bridge with `ip link set TAP nomaster`, the new `LinuxBridge.SetNoMaster`, exposed as
+`Harness.detachFromBridge`/`reattachToBridge`; `VmAccess` now carries `vmTap`) held 190 s, past Reject-After-Time, after
+which traffic must come back through a handshake at least 180 s newer than the last one before it, and `down` emptying
+the peers. Its Layer 0 half (`tests`: the seed, the key reader, the `nomaster`/`master` argv, QuickCheck over random key
+and address pairs and the `HostSpec` JSON trip) ran. **Not run (2026-12-16):** the VM half; the machine it was written on
+has no `qemu-system-x86_64` (and no sudo to install it, nor to build the rootfses), so it skipped. Unverified with it:
+that `hostOp`'s commands and nft text work on a host at all, that `ip link set nomaster` through `capsh` works
+unprivileged, and the timings. **A known blocker for the whole guest-fixture approach on a newer host:** a binary linked
+on that machine (Ubuntu, glibc 2.43) needs `GLIBC_2.43` for `acosf`/`asinf`/`sinhf`/... (`objdump -T`; GHC's `base`
+references them), and a Debian stable guest has 2.41, so the fixture would not load there. The replication fixture of
+the Postgres specs is in the same position. Building the fixture where the guest's libc is (a container of the guest's
+suite) or a guest suite at least as new as the build host is what a first real run needs.
 
 **`Routes.route`'s `Ref` is `(destination, device, via)`** (the destination as rendered: `default` or the raw
 network, so `Default` and `RawNetwork "default"` are one site). It used to be `(device, via)`, so two routes over one

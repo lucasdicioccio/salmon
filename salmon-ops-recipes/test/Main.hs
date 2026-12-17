@@ -35,6 +35,7 @@ import qualified Test.PgVectorDemoSpec as PgVectorDemoSpec
 import qualified Test.PlakarSpec as PlakarSpec
 import qualified Test.WireGuardMeshSpec as WireGuardMeshSpec
 import qualified Test.DnsFanoutSpec as DnsFanoutSpec
+import qualified Test.WireGuardMeshVmsSpec as WireGuardMeshVmsSpec
 import qualified Test.WireGuardSpec as WireGuardSpec
 import qualified Test.NetbirdSpec as NetbirdSpec
 import qualified Test.PortMappingSpec as PortMappingSpec
@@ -195,6 +196,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , PgPairDemoSpec.tests
                         , PatroniHarnessSpec.tests
                         , PatroniArchiveVmsSpec.vmTests
+                        , WireGuardMeshVmsSpec.vmTests
                         ]
                     <> [ -- the user's own systemd manager and podman
                          QuadletUserSpec.tests
@@ -241,6 +243,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , WireGuardSpec.tests
             , WireGuardMeshSpec.tests
             , DnsFanoutSpec.tests
+            , WireGuardMeshVmsSpec.tests
             , NetbirdSpec.tests
             , PortMappingSpec.tests
             , RsyncSpec.tests

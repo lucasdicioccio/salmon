@@ -177,6 +177,10 @@ data IpLinkCommand
     = AddBridge Bridge
     | AddTap Tap
     | SetMaster DevName Bridge
+    | -- | Takes a device off whatever bridge it is on. No node runs it; it is
+      -- how a test cuts a guest's tap off the bridge to partition it, and
+      -- 'SetMaster' puts it back.
+      SetNoMaster DevName
     | SetUp DevName
     | DeleteLink DevName
     | AddAddr DevName Cidr
@@ -230,6 +234,12 @@ rawIpArgs cmd = case cmd of
         , Text.unpack name
         , "master"
         , Text.unpack br.bridgeName
+        ]
+    (SetNoMaster name) ->
+        [ "link"
+        , "set"
+        , Text.unpack name
+        , "nomaster"
         ]
     (SetUp name) ->
         [ "link"

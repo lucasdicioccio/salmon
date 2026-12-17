@@ -92,6 +92,28 @@ library
                       , TypeApplications
                       , ScopedTypeVariables
 
+-- The guest half of Test.WireGuardMeshVmsSpec (Layer 3): copied onto the
+-- qemu guests, which have no salmon, and run there over ssh; also builds
+-- their rootfs. See fixtures/WireGuardMeshFixture.hs.
+executable salmon-wireguard-mesh-fixture
+    main-is:          WireGuardMeshFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , aeson >=2.2.5.1 && <2.4
+                    , bytestring ^>=0.12.2.0
+                    , directory ^>=1.3.8.5
+                    , filepath ^>=1.5.4.0
+                    , mtl ^>=2.3.1
+                    , salmon-core ^>=0.1.0.0
+                    , salmon-ops ^>=0.5.0.0
+                    , salmon-ops-recipes
+                    , text ^>=2.1.3
+    ghc-options:      -threaded
+    default-language: Haskell2010
+    default-extensions: OverloadedStrings
+                      , OverloadedRecordDot
+                      , ScopedTypeVariables
+
 test-suite salmon-ops-recipes-test
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
@@ -122,6 +144,7 @@ test-suite salmon-ops-recipes-test
                     , Test.WireGuardSpec
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
+                    , Test.WireGuardMeshVmsSpec
                     , Test.NetbirdSpec
                     , Test.PortMappingSpec
                     , Test.RsyncSpec
@@ -276,7 +299,9 @@ test-suite salmon-ops-recipes-test
                     , wai ^>=3.2.5
                     , warp ^>=3.4.16
     -- puts salmon-ops-self-upload-fixture on the PATH of `cabal test` (Test.SelfUploadSpec bind-mounts it)
+    -- and salmon-wireguard-mesh-fixture, which Test.WireGuardMeshVmsSpec copies onto its guests
     build-tool-depends: salmon-ops:salmon-ops-self-upload-fixture
+                      , salmon-ops-recipes:salmon-wireguard-mesh-fixture
     -- Salmon.Actions.Serve reads its input handle on a forked thread, so a
     -- test driving the loop wants a runtime where a blocking read does not
     -- stall every other Haskell thread. -rtsopts so that a large-graph run
