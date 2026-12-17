@@ -8509,6 +8509,31 @@ and `ref`s, pinned by `Test.GuestFixturesSpec`).
   declared together without a `Conflicting` (tested).
 - **Build**: the Debian script plus `--enable-executable-static` on `cabal build` and `cabal list-bin`, and a
   `readelf -l | grep INTERP` refusal before each copy, so a binary that is still dynamic never lands in `/out`.
+  The copy is **stripped** (`strip -o /out/.NAME.tmp "$bin"`, Alpine's binutils; owner's decision 2026-12-17): only
+  the copy, so the build directory keeps its symbols and the cabal configuration (hence the cached build in the
+  volume) is unchanged; not cabal's `--enable-executable-stripping`, which is a configuration flag. The Debian
+  flavour's script still `cp`s, unstripped, and renders exactly as before.
+- **UPX: measured, not adopted** (owner: "consider upx-packing them if it makes sense"). UPX 5.0.2 (Alpine 3.22's
+  `upx`), on the stripped binaries, 8-core host, `--help` run 20 times in `debian:bookworm-slim`:
+
+  | | `salmon-migrator` | `salmon-postgres-replication-fixture` |
+  |---|---|---|
+  | unstripped | 86.2 MB | 50.4 MB |
+  | stripped (adopted) | 54.7 MB, 3.6 ms per start, 13.6 MB max RSS | 33.9 MB, 5.0 ms |
+  | stripped + `upx` (default NRV) | 12.2 MB, 243 ms, 55 MB max RSS | 7.2 MB, 140 ms |
+  | stripped + `upx --best --lzma` | 8.2 MB, 935 ms, 52 MB max RSS | 4.9 MB, 664 ms |
+  | stripped, `gzip -6` / `xz -6` (for scale) | 13.0 / 8.3 MB | 7.6 / 4.9 MB |
+
+  (`--lzma --best` took 86 s to pack the four; under `busybox` the LZMA starts were 0.6-1.1 s each.) All packed
+  binaries ran and printed their usage in `debian:bookworm-slim` and `busybox`. `/proc/self/exe` (what
+  `Self.readSelfPath_linux`, hence `salmon-pg-backup`'s over-ssh upload, reads) still names the packed file on disk
+  under UPX 5.0.2 (a static probe, packed the same way, printed its own path), so a self-upload would copy the
+  packed binary and still work. Why not: the fixtures go into the guests by `scp` over a local qemu link, where
+  saving ~45 MB per binary is well under a second, while every start pays 0.14-0.9 s of decompression and ~40 MB
+  of private memory (the image is unpacked into anonymous pages, so nothing is shared between processes or with the
+  page cache), and the fixtures are started repeatedly (`run up`, `check`s, the specs' re-runs). A compressed
+  transfer (`scp -C`, `rsync -z`) gets the same bytes on the wire without the per-start cost. Not added, not even
+  off by default.
 - **Harness**: `lookupGuestBinary` (so `Test.Harness.guestBinary`) takes `debian-trixie/NAME` first (exactly the
   guests' glibc), then `musl-static/NAME`, then the host build; the `NOTE:` line names the path, hence the flavour.
 - **Lookups.** musl has no NSS: `getpwnam`/`getgrnam` read `/etc/passwd` and `/etc/group`, `getaddrinfo` reads
@@ -8532,3 +8557,8 @@ the guests') and in `busybox` (no libc at all). A separate static probe from the
 group made by `useradd`/`groupadd`, `nobody`/`nogroup`, a name added to `/etc/hosts`, and `deb.debian.org` over DNS.
 **Not run:** any VM (no qemu, no sudo here): no Layer 3 spec has run with these binaries, and no fixture's `up` has
 run statically against a real guest's users or hosts.
+**Run (2026-12-18), the strip:** `Test.GuestFixturesSpec` (the static script strips the copy after the interpreter
+check and never `cp`s; the Debian script neither strips nor changes); `salmon-guest-fixtures run up` of the
+`--static` directive against the cached image and volume, after the rebase on master (no dependency rebuilt, only
+salmon's own changed modules and the four links); the four outputs (`file`: "statically linked, stripped",
+54.7/54.7/33.9/35.5 MB) each print their usage in `debian:bookworm-slim` and `busybox`.

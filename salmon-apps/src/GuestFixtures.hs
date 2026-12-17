@@ -28,7 +28,6 @@ module GuestFixtures (
 
 import Data.Aeson (FromJSON, ToJSON (..), defaultOptions, genericToEncoding, genericToJSON, omitNothingFields)
 import Data.Text (Text)
-import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Options.Applicative (command, execParser, fullDesc, header, helper, info, long, many, metavar, optional, progDesc, strOption, subparser, switch, (<**>))
 import qualified Options.Applicative as Opt

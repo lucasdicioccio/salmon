@@ -58,7 +58,9 @@ volume, container name and output directory ('releaseDir'), so the two
 flavours never share a store or an output, and 'DebianTrixie' renders what
 it rendered before this flavour existed. The build passes
 @--enable-executable-static@ and refuses (before copying) a binary that
-still has a program interpreter (@readelf -l@ shows @INTERP@).
+still has a program interpreter (@readelf -l@ shows @INTERP@), and copies
+out a stripped binary (@strip -o@); the Debian flavour's copies are not
+stripped, as before.
 -}
 module SreBox.GuestFixtures (
     -- * Pins
@@ -306,7 +308,11 @@ quoteTargets targets = Text.unwords ["'" <> t <> "'" | t <- targets]
 
 {- | 'buildScript' for 'MuslStatic': the executables linked static, and a
 binary that still names a program interpreter (a dynamic link that slipped
-through) stops the build before it is copied out.
+through) stops the build before it is copied out. The copy is stripped
+(@strip -o@, binutils', on the copy only: the build directory keeps its
+symbols, and the cabal configuration, hence the volume's build, is the same
+as without it): 86 MB becomes 55 MB for @salmon-migrator@. Not UPX-packed:
+see the module notes for the measurements.
 -}
 staticBuildScript :: [Text] -> Text
 staticBuildScript targets =
@@ -319,7 +325,7 @@ staticBuildScript targets =
         , "for t in " <> ts <> "; do"
         , "  bin=$(cabal list-bin --builddir=/cabal/builddir --enable-executable-static \"$t\" | tail -n 1)"
         , "  if readelf -l \"$bin\" | grep -q INTERP; then echo \"$t: not statically linked\" >&2; exit 1; fi"
-        , "  cp \"$bin\" \"/out/.$t.tmp\""
+        , "  strip -o \"/out/.$t.tmp\" \"$bin\""
         , "  mv \"/out/.$t.tmp\" \"/out/$t\""
         , "done"
         ]
@@ -376,7 +382,7 @@ buildGuestFixtures r podman gb =
   where
     out = flavourOutputDirFor gb.gbFlavour gb.gbOutputRoot
     helpFor DebianTrixie = "builds the Layer 3 guest fixtures in a " <> guestRelease <> " container: "
-    helpFor MuslStatic = "builds the Layer 3 guest fixtures statically linked against musl, in an Alpine container: "
+    helpFor MuslStatic = "builds the Layer 3 guest fixtures statically linked against musl and stripped, in an Alpine container: "
     image =
         Podman.buildImage
             (contramap BuildImage r)

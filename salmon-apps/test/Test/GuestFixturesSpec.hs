@@ -171,10 +171,14 @@ muslScript = do
     let ls = Text.lines script
         idx needle = length (takeWhile (not . has needle) ls)
     assertBool "the interpreter check" (has "readelf -l \"$bin\" | grep -q INTERP" script)
-    assertBool "before the copy" (idx "INTERP" < idx "cp \"$bin\"")
+    assertBool "copied out stripped" (has "strip -o \"/out/.$t.tmp\" \"$bin\"" script)
+    assertBool "not copied unstripped" (not (has "cp \"$bin\"" script))
+    assertBool "before the copy" (idx "INTERP" < idx "strip -o")
+    assertBool "the build itself is not asked to strip" (not (has "stripping" script))
     assertBool "copied through a rename" (has "mv \"/out/.$t.tmp\" \"/out/$t\"" script)
     assertBool "stops on the first failure" ("set -eu" `Text.isPrefixOf` script)
     assertBool "the Debian script is not static" (not (has "static" (GF.buildScript ["a"])))
+    assertBool "the Debian script does not strip" (not (has "strip" (GF.buildScript ["a"])))
 
 bothFlavours :: IO ()
 bothFlavours = do
