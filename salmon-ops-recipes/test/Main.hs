@@ -96,6 +96,8 @@ import qualified Test.PostgresRemoteSpec as PostgresRemoteSpec
 import qualified Test.PostgresUserSpec as PostgresUserSpec
 import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
+import qualified Test.InitBootVmSpec as InitBootVmSpec
+import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
@@ -302,6 +304,11 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PostgresMultiHostSpec.tests
             , PostgresTlsSpec.tests
             , PostgrestCloudRunSpec.tests
+            , InitImageSpec.tests
+            , -- a qemu guest, but no bridge, no address and no unit: outside
+              -- 'heavy', so a -p on it does not pull in every container spec
+              -- before it (and it skips loudly without qemu)
+              InitBootVmSpec.tests
             , QemuResolveKernelSpec.tests
             , QemuShutdownSpec.tests
             , QuerySpec.tests

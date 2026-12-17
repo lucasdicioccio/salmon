@@ -70,6 +70,7 @@ module Test.Harness (
     guestBinary,
     testHarnessUser,
     hasVmPrivileges,
+    hasCapability,
 ) where
 
 import Control.Concurrent (threadDelay)
