@@ -1,0 +1,358 @@
+{- | Persistent, named network namespaces (@ip netns@), moving an existing
+interface into one, and running any process inside one.
+
+Step 1 of @specs/netns-traffic-pinning.md@: the namespace boundary is the
+interface-selection mechanism. A process joined to a namespace only sees the
+interfaces inside it (plus its own loopback), so pinning a service's egress is
+"move the interface in, run the service in there", with no policy routing.
+
+Neither @ip netns add@ nor @ip link set dev X netns N@ is idempotent (the
+first fails with "File exists", the second with "Cannot find device" once
+the device has moved), so, as in "Salmon.Builtin.Nodes.LinuxBridge", each
+node has a 'check' that looks for the effect and 'up' only runs when it is
+absent.
+
+Privileges: every command that changes something goes through @capsh@
+raising @cap_net_admin@ and @cap_sys_admin@ into its ambient set
+('capshAmbientCaps'), for the reason 'LinuxBridge.ipLinkCommand' documents
+(iproute2 drops every capability not in its ambient set). @ip netns add@
+mounts and unshares, and entering a namespace is @setns@, so
+@cap_sys_admin@ is needed on top of the bridge's @cap_net_admin@. Under root
+this is a no-op; for an unprivileged user it means @capsh@ must carry both
+file capabilities, which is close to root. Listing namespaces needs nothing.
+
+Inside-the-namespace probes use @nsenter --net=\/run\/netns\/NAME@ rather
+than @ip netns exec@ or @ip -n@: those two also remount @\/sys@ for the
+namespace, which a rootless container refuses ("mount of \/sys failed"),
+while a netlink query (@ip link show@) needs no @\/sys@ at all.
+-}
+module Salmon.Builtin.Nodes.NetNamespace (
+    -- * Namespaces
+    NetNs (..),
+    netnsPath,
+    netns,
+    netnsVia,
+
+    -- * Moving an interface in
+    DevName,
+    moveInterface,
+    moveInterfaceVia,
+
+    -- * Running something inside
+    inNetNamespace,
+    wrapCommand,
+
+    -- * Checks
+    checkNetNs,
+    checkInterfaceIn,
+    listedNamespaces,
+    interpretLinkProbe,
+
+    -- * Validation
+    netnsNameProblems,
+    devNameProblems,
+
+    -- * Commands
+    Report (..),
+    NetNsCommand (..),
+    netnsCommand,
+    rawArgs,
+    listCommand,
+    linkProbeCommand,
+    capshAmbientCaps,
+    netnsCaps,
+) where
+
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Builtin.Nodes.LinuxBridge (DevName, shellQuote)
+import Salmon.Op.Ref
+import Salmon.Op.Track
+import Salmon.Reporter
+
+import Control.Exception (IOException, throwIO, try)
+import Data.ByteString (ByteString)
+import Data.Char (isSpace)
+import Data.List (intercalate)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import GHC.IO.Exception (ExitCode (..))
+
+import System.Process (CmdSpec (..), CreateProcess (..))
+import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.Process.ListLike (proc)
+
+-------------------------------------------------------------------------------
+data Report
+    = RunIpNetns !NetNsCommand !Binary.Report
+    deriving (Show)
+
+-------------------------------------------------------------------------------
+
+-- | A persistent network namespace, by the name @ip netns@ knows it by.
+newtype NetNs = NetNs {netnsName :: Text}
+    deriving (Eq, Ord, Show)
+
+{- | Where @ip netns add@ bind-mounts the namespace, and what systemd's
+@NetworkNamespacePath=@ (or @nsenter --net=@) wants.
+-}
+netnsPath :: NetNs -> FilePath
+netnsPath ns = "/run/netns/" <> Text.unpack ns.netnsName
+
+{- | Why a namespace name would be refused: it becomes a file name under
+@\/run\/netns@, so it must be one path component (non-empty, no @\/@, not
+@.@ or @..@, at most 255 bytes) and, since it is also shell-quoted and shown
+in reports, carries no whitespace or control characters. Empty when fine.
+-}
+netnsNameProblems :: Text -> [Text]
+netnsNameProblems n =
+    concat
+        [ ["namespace name is empty" | Text.null n]
+        , ["namespace name is . or .." | n `elem` [".", ".."]]
+        , ["namespace name contains /" | Text.any (== '/') n]
+        , ["namespace name contains whitespace or a control character" | Text.any badChar n]
+        , ["namespace name is longer than 255 bytes" | utf8Length n > 255]
+        ]
+
+{- | Why an interface name would be refused, following the kernel's
+@dev_valid_name@: non-empty, shorter than @IFNAMSIZ@ (16, so at most 15
+bytes), not @.@ or @..@, and no @\/@, @:@ or whitespace. Empty when fine.
+-}
+devNameProblems :: Text -> [Text]
+devNameProblems d =
+    concat
+        [ ["interface name is empty" | Text.null d]
+        , ["interface name is . or .." | d `elem` [".", ".."]]
+        , ["interface name contains / or :" | Text.any (`elem` ['/', ':']) d]
+        , ["interface name contains whitespace or a control character" | Text.any badChar d]
+        , ["interface name is longer than 15 bytes" | utf8Length d > 15]
+        ]
+
+badChar :: Char -> Bool
+badChar c = isSpace c || c < ' ' || c == '\DEL'
+
+utf8Length :: Text -> Int
+utf8Length = sum . map (\c -> let o = fromEnum c in if o < 0x80 then 1 else if o < 0x800 then 2 else if o < 0x10000 then 3 else 4) . Text.unpack
+
+refuse :: String -> [Text] -> IO ()
+refuse _ [] = pure ()
+refuse what ps = throwIO (userError (what <> ": " <> Text.unpack (Text.intercalate "; " ps)))
+
+-------------------------------------------------------------------------------
+
+{- | Creates a persistent, named network namespace (@ip netns add NAME@).
+
+'check' lists the namespaces (@ip netns list@) and is 'Success' when the
+name is there. 'down' deletes it (@ip netns delete NAME@) when it is listed
+and does nothing otherwise. Deleting a namespace destroys the virtual
+devices still inside it and sends physical ones back to the initial
+namespace; 'moveInterface' declares the namespace as its predecessor so that
+its own 'down' (moving the device back out) runs first.
+-}
+netns :: Reporter Report -> Track' (Binary "ip") -> NetNs -> Op
+netns = netnsVia id
+
+{- | 'netns', with every process the node starts passed through a wrapper
+first. @netns = netnsVia id@. The tests use it to run each command inside a
+disposable container (@podman exec@); 'ref', 'help' and 'notes' do not depend
+on the wrapper.
+-}
+netnsVia :: (CreateProcess -> CreateProcess) -> Reporter Report -> Track' (Binary "ip") -> NetNs -> Op
+netnsVia wrap r ip ns =
+    withBinary ip cmd (AddNetNs ns) $ \add ->
+        op "netns" nodeps $ \actions ->
+            actions
+                { help = "creates network namespace " <> ns.netnsName
+                , ref = mkRef "netns" ns.netnsName
+                , check = checkNetNs wrap ns
+                , up = refuse "netns" (netnsNameProblems ns.netnsName) >> add r'
+                , down = do
+                    present <- checkNetNs wrap ns
+                    case present of
+                        Success -> Binary.untrackedExec cmd (DeleteNetNs ns) "" (contramap (RunIpNetns (DeleteNetNs ns)) r)
+                        _ -> pure ()
+                }
+  where
+    cmd = wrapped wrap netnsCommand
+    r' = contramap (RunIpNetns (AddNetNs ns)) r
+
+{- | Moves an already-existing interface into a namespace (@ip link set dev
+DEV netns NAME@).
+
+Depends on the namespace ('netns') and on the 'Op' that creates the
+interface, which the caller passes in: this module cannot know whether the
+device is a WireGuard interface, a veth end or a dummy.
+
+'check' is 'Success' when the namespace is listed and @ip link show dev DEV@
+answers inside it (see 'checkInterfaceIn'). 'down' moves the device back to
+the namespace of PID 1 (@nsenter --net=\/run\/netns\/NAME ip link set dev DEV
+netns 1@), when it is still inside, so that the creating 'Op''s own 'down'
+finds it where it made it. PID 1's namespace is the host's on a host, and the
+container's in a container.
+-}
+moveInterface :: Reporter Report -> Track' (Binary "ip") -> NetNs -> DevName -> Op -> Op
+moveInterface = moveInterfaceVia id
+
+-- | 'moveInterface' with a wrapper on every process, as 'netnsVia'.
+moveInterfaceVia :: (CreateProcess -> CreateProcess) -> Reporter Report -> Track' (Binary "ip") -> NetNs -> DevName -> Op -> Op
+moveInterfaceVia wrap r ip ns dev iface =
+    withBinary ip cmd (MoveInto ns dev) $ \move ->
+        op "netns-interface" (deps [netnsVia wrap r ip ns, iface]) $ \actions ->
+            actions
+                { help = "moves interface " <> dev <> " into network namespace " <> ns.netnsName
+                , ref = mkRef "netns-interface" (ns.netnsName, dev)
+                , check = checkInterfaceIn wrap ns dev
+                , up = do
+                    refuse "netns-interface" (netnsNameProblems ns.netnsName <> devNameProblems dev)
+                    move r'
+                , down = do
+                    inside <- checkInterfaceIn wrap ns dev
+                    case inside of
+                        Success -> Binary.untrackedExec cmd (MoveOut ns dev) "" (contramap (RunIpNetns (MoveOut ns dev)) r)
+                        _ -> pure ()
+                }
+  where
+    cmd = wrapped wrap netnsCommand
+    r' = contramap (RunIpNetns (MoveInto ns dev)) r
+
+wrapped :: (CreateProcess -> CreateProcess) -> Command x a -> Command x a
+wrapped wrap (Command f) = Command (wrap . f)
+
+-------------------------------------------------------------------------------
+
+{- | Rewrites a process to run inside a namespace via @ip netns exec NAME@.
+A 'ShellCommand' becomes @ip netns exec NAME sh -c STRING@. Every other field
+(environment, working directory, standard streams) is kept.
+
+@ip netns exec@ needs @cap_sys_admin@ (it enters the namespace and remounts
+@\/sys@, and bind-mounts @\/etc\/netns\/NAME\/*@ over @\/etc@ when present):
+the rewritten process is not wrapped in @capsh@, since that would hand
+@cap_sys_admin@ to whatever runs inside as an ambient capability. Run it as
+root, or wrap it yourself.
+-}
+inNetNamespace :: NetNs -> CreateProcess -> CreateProcess
+inNetNamespace ns cp = case cmdspec cp of
+    RawCommand path args -> cp{cmdspec = RawCommand "ip" (["netns", "exec", name, path] <> args)}
+    ShellCommand s -> cp{cmdspec = RawCommand "ip" ["netns", "exec", name, "sh", "-c", s]}
+  where
+    name = Text.unpack ns.netnsName
+
+{- | 'inNetNamespace' at the 'Command' level: every process the wrapped
+'Command' prepares runs inside the namespace. A builtin that closes over its
+own 'Command' (e.g. @Routes.route@) has to expose it before it can be wrapped
+(step 2 of the spec).
+-}
+wrapCommand :: NetNs -> Command sym arg -> Command sym arg
+wrapCommand ns (Command f) = Command (inNetNamespace ns . f)
+
+-------------------------------------------------------------------------------
+
+{- | The 'check' of 'netns': 'Success' when @ip netns list@ names the
+namespace, 'Failure' when it does not, 'Unknown' when @ip@ cannot be started
+or exits non-zero. An invalid name is a 'Failure' without running anything.
+-}
+checkNetNs :: (CreateProcess -> CreateProcess) -> NetNs -> IO CheckResult
+checkNetNs wrap ns
+    | (p : _) <- netnsNameProblems ns.netnsName = pure (Failure p)
+    | otherwise = do
+        res <- try (readCreateProcessWithExitCode (wrap listCommand) "")
+        pure $ case res of
+            Left (_ :: IOException) -> Unknown
+            Right (ExitSuccess, out, _)
+                | ns.netnsName `elem` listedNamespaces (decode out) -> Success
+                | otherwise -> Failure ("no network namespace " <> ns.netnsName)
+            Right (ExitFailure _, _, _) -> Unknown
+
+{- | The 'check' of 'moveInterface': the namespace must be listed
+('checkNetNs'), then @ip link show dev DEV@ is asked inside it
+('linkProbeCommand') and its answer read by 'interpretLinkProbe'.
+-}
+checkInterfaceIn :: (CreateProcess -> CreateProcess) -> NetNs -> DevName -> IO CheckResult
+checkInterfaceIn wrap ns dev
+    | (p : _) <- devNameProblems dev = pure (Failure p)
+    | otherwise = do
+        present <- checkNetNs wrap ns
+        case present of
+            Success -> do
+                res <- try (readCreateProcessWithExitCode (wrap (linkProbeCommand ns dev)) "")
+                pure $ case res of
+                    Left (_ :: IOException) -> Unknown
+                    Right (code, _, err) -> interpretLinkProbe ns dev code (decode err)
+            other -> pure other
+
+{- | Reads the probe's answer. Exit 0: 'Success'. A non-zero exit whose
+standard error says the device does not exist: 'Failure' (the device is not
+inside). Any other non-zero exit (the probe could not enter the namespace,
+missing privileges): 'Unknown', it ran and could not tell; @run up@ then runs
+'up', which fails loudly if the privilege is what is missing.
+-}
+interpretLinkProbe :: NetNs -> DevName -> ExitCode -> Text -> CheckResult
+interpretLinkProbe ns dev code err = case code of
+    ExitSuccess -> Success
+    ExitFailure _
+        | "does not exist" `Text.isInfixOf` err -> Failure ("interface " <> dev <> " is not in network namespace " <> ns.netnsName)
+        | otherwise -> Unknown
+
+{- | The names in @ip netns list@'s output: the first word of each non-empty
+line (iproute2 prints @NAME@ or @NAME (id: N)@).
+-}
+listedNamespaces :: Text -> [Text]
+listedNamespaces out = [w | l <- Text.lines out, (w : _) <- [Text.words l]]
+
+decode :: ByteString -> Text
+decode = Text.decodeUtf8With Text.lenientDecode
+
+-------------------------------------------------------------------------------
+data NetNsCommand
+    = AddNetNs NetNs
+    | DeleteNetNs NetNs
+    | MoveInto NetNs DevName
+    | MoveOut NetNs DevName
+    deriving (Show)
+
+-- | The capabilities raised for every changing command.
+netnsCaps :: [String]
+netnsCaps = ["cap_net_admin", "cap_sys_admin"]
+
+-- | Every changing command, through 'capshAmbientCaps' (see the module header).
+netnsCommand :: Command "ip" NetNsCommand
+netnsCommand = Command $ \c -> capshAmbientCaps netnsCaps (rawArgs c)
+
+-- | The argv each command runs under @capsh@, program first.
+rawArgs :: NetNsCommand -> [String]
+rawArgs c = case c of
+    AddNetNs ns -> ["ip", "netns", "add", name ns]
+    DeleteNetNs ns -> ["ip", "netns", "delete", name ns]
+    MoveInto ns dev -> ["ip", "link", "set", "dev", Text.unpack dev, "netns", name ns]
+    MoveOut ns dev -> ["nsenter", "--net=" <> netnsPath ns, "ip", "link", "set", "dev", Text.unpack dev, "netns", "1"]
+  where
+    name :: NetNs -> String
+    name n = Text.unpack n.netnsName
+
+-- | @ip netns list@: reads @\/run\/netns@, needs no capability.
+listCommand :: CreateProcess
+listCommand = proc "ip" ["netns", "list"]
+
+-- | @ip link show dev DEV@ inside the namespace, via @nsenter@ under @capsh@.
+linkProbeCommand :: NetNs -> DevName -> CreateProcess
+linkProbeCommand ns dev =
+    capshAmbientCaps netnsCaps ["nsenter", "--net=" <> netnsPath ns, "ip", "link", "show", "dev", Text.unpack dev]
+
+{- | @capsh --inh=CAPS --addamb=CAPS -- -c 'ARGV...'@, each word single-quoted
+for the shell @capsh -c@ hands the string to. 'LinuxBridge.capshAmbient'
+with a list of capabilities and the program named in the argv.
+-}
+capshAmbientCaps :: [String] -> [String] -> CreateProcess
+capshAmbientCaps caps argv =
+    proc
+        "capsh"
+        [ "--inh=" <> intercalate "," caps
+        , "--addamb=" <> intercalate "," caps
+        , "--"
+        , "-c"
+        , unwords (map shellQuote argv)
+        ]
