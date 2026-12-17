@@ -201,21 +201,90 @@ through the admin console without this one restarting the service underneath
 it. See @SreBox.PostgresPair@, which owns one.
 -}
 setup :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
-setup r systemctl pgbouncerBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig (systemdConfig cfg)
+setup = setupWith Systemd.noHardening
+
+{- | 'setup' with 'hardening' applied to its unit. Opt-in: a declaration that
+switches from 'setup' to this one changes @pgbouncer.service@'s bytes, so
+the next pass rewrites the unit and restarts the service (dropping its
+clients), once.
+-}
+setupHardened :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
+setupHardened = setupWith hardening
+
+-- | 'setup' with the given sandboxing on its unit ('systemdConfigWith').
+setupWith :: Systemd.Hardening -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
+setupWith h r systemctl pgbouncerBin cfg =
+    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig (systemdConfigWith h cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps [configFiles cfg, justInstall pgbouncerBin]) id
 
+{- | PgBouncer's sandboxing profile (phase 2 of @specs/service-sandboxing.md@),
+for 'setupHardened'. Data, so a caller amends it with a record update.
+
+What pgbouncer needs, under the ini 'renderIni' writes: it /reads/ the ini,
+the auth file and the routing file (wherever they are: read-only is enough),
+/listens/ on TCP and on a unix socket, and /connects/ to its upstreams over
+TCP. It writes no file: 'renderIni' sets no @logfile@ (it logs to stderr,
+hence the journal) and no @pidfile@ (that is for @-d@, and the unit runs it
+in the foreground). Hence:
+
+* @ProtectSystem=strict@, @ProtectHome=yes@: the whole tree read-only, home
+  directories hidden. No @ReadWritePaths=@ is needed, since nothing is
+  written outside @\/tmp@.
+* @PrivateTmp=yes@: 'renderIni' sets no @unix_socket_dir@, so pgbouncer puts
+  its socket in its compiled-in default, @\/tmp@, which @strict@ would make
+  read-only (a refused bind). With a private @\/tmp@ the bind succeeds but
+  __the socket is only visible inside the service__: local clients must use
+  TCP. A caller that needs the socket shared sets @harden_private_tmp =
+  False@ and @harden_read_write_paths = ["\/tmp"]@ instead.
+* @NoNewPrivileges=yes@, and @CapabilityBoundingSet=@ empty: the owner's
+  decision (2026-09-26) that PgBouncer starts from no capabilities. It runs
+  as @postgres@ and needs none, unless told to listen below port 1024, which
+  this profile does not allow (it would need @CAP_NET_BIND_SERVICE@ in the
+  bounding set and as an ambient capability).
+* @RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6@: its listeners and its
+  upstream connections. No @AF_NETLINK@: a host-name upstream still
+  resolves (Debian's pgbouncer resolves with c-ares; hand-run, see below).
+* @ProtectHostname=yes@, @PrivateIPC=yes@: it uses neither.
+
+It does not join a network namespace or take @PrivateNetwork=@: clients and
+upstreams are on the host's network.
+
+Hand-run as a system unit (systemd in a podman container, Debian's
+pgbouncer 1.24.1): it starts, serves the admin console and pools a query to
+a Postgres upstream; @resources\/module-notes.md@ says what was and was not run.
+-}
+hardening :: Systemd.Hardening
+hardening =
+    Systemd.noHardening
+        { Systemd.harden_protect_system = Just Systemd.ProtectStrict
+        , Systemd.harden_protect_home = True
+        , Systemd.harden_private_tmp = True
+        , Systemd.harden_no_new_privileges = True
+        , Systemd.harden_capability_bounding_set = Just []
+        , Systemd.harden_restrict_address_families = ["AF_UNIX", "AF_INET", "AF_INET6"]
+        , Systemd.harden_protect_hostname = True
+        , Systemd.harden_private_ipc = True
+        }
+
 -- | The unit 'setup' writes (@pgbouncer.service@), unhardened ('Systemd.noHardening').
 systemdConfig :: BouncerConfig -> Systemd.Config
-systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
+systemdConfig = systemdConfigWith Systemd.noHardening
+
+-- | The unit 'setupHardened' writes: 'systemdConfig' with 'hardening'.
+hardenedSystemdConfig :: BouncerConfig -> Systemd.Config
+hardenedSystemdConfig = systemdConfigWith hardening
+
+-- | @pgbouncer.service@ with the given sandboxing; 'Systemd.noHardening' is 'systemdConfig'.
+systemdConfigWith :: Systemd.Hardening -> BouncerConfig -> Systemd.Config
+systemdConfigWith h cfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
   where
     unit :: Systemd.Unit
     unit = Systemd.Unit "PgBouncer (from Salmon)" "network-online.target"
 
     svc :: Systemd.Service
-    svc = Systemd.Service Systemd.Simple "postgres" "postgres" "0022" start Systemd.OnFailure Systemd.Process cfg.bouncer_config_dir Systemd.noHardening
+    svc = Systemd.Service Systemd.Simple "postgres" "postgres" "0022" start Systemd.OnFailure Systemd.Process cfg.bouncer_config_dir h
 
     start :: Systemd.Start
     start = Systemd.Start "/usr/sbin/pgbouncer" [Text.pack (configPath cfg)]

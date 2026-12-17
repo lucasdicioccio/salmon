@@ -7485,6 +7485,34 @@ unit fails the start, 218/CAPABILITIES). So a user-scope Layer 2 test here would
 and none was written. **Not run:** any directive's effect on a real system-scope service (needs root), any
 hardened recipe, `salmon-personal-apps` (not in this checkout; the experimental package and its tests were
 built through a project file listing the four packages, and its Layer 0 tests pass).
+**`PgBouncer.hardening`, the first recipe profile** (feature `d7b20b92`, phase 2 of `specs/service-sandboxing.md`).
+Opt-in: `setupHardened` (= `setupWith hardening`) and `hardenedSystemdConfig`; `setup` is `setupWith noHardening` and
+`systemdConfig` is `systemdConfigWith noHardening`, so the existing unit renders the bytes `PgBouncerSpec` pinned
+(switching a declaration to `setupHardened` rewrites `pgbouncer.service` and restarts it once). The profile:
+`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`, `CapabilityBoundingSet=` (empty, the owner's
+2026-09-26 decision), `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ProtectHostname`, `PrivateIPC`; no
+`ReadWritePaths=`, because under `renderIni`'s ini pgbouncer writes nothing but its socket (no `logfile`, no
+`pidfile`). **The socket is the tradeoff**: the ini sets no `unix_socket_dir`, so it goes to the compiled default
+`/tmp`, which `strict` makes read-only; with `PrivateTmp` the bind succeeds but the socket is visible only inside
+the service, so **local clients must use TCP** (a caller that needs it shared sets `harden_private_tmp = False`,
+`harden_read_write_paths = ["/tmp"]`). Same nodes, refs and notes as `setup`; only the unit's bytes differ.
+**Run:** Layer 0 (`PgBouncerSpec`): the hardened unit's bytes pinned; the profile's capabilities, paths and network
+fields; `setupHardened`'s service notes equal `setup`'s; QuickCheck over config dirs that `systemdConfigWith
+noHardening` is `systemdConfig`, that `systemdConfig` is the pre-change unit with the dir substituted, and that the
+hardened unit is the plain one with `render_hardening hardening` after `WorkingDirectory=`. By hand, those exact
+bytes as a **system-scope** unit under systemd as PID 1 in a rootless podman container (Debian trixie, its
+`pgbouncer` 1.24.1 and `postgresql` 17): `systemd-analyze verify` clean; `systemd-analyze security` 5.4 MEDIUM
+(the same unit without the profile: 9.2 UNSAFE); the service started and stayed up, and its `/proc/PID` showed
+`CapBnd`/`CapEff` 0, `NoNewPrivs: 1`, `Seccomp: 2`, `/` mounted `ro`, `/home` and `/root` `ro`, a private
+writable `/tmp` (no socket in the container's `/tmp`); over TCP the admin console answered `SHOW VERSION` and
+`PAUSE`/`RELOAD`/`RESUME`, and a query on `app` reached the upstream through a host-name upstream (`localhost`,
+c-ares resolved it to `::1` with no `AF_NETLINK`). Two things the run needed that are not about the profile: the
+container needs `--cap-add SYS_ADMIN` (without it systemd cannot build the namespaces and the start fails 217/USER),
+and Postgres 17's default `scram-sha-256` hba refused pgbouncer's md5 userlist ("wrong password type") until the
+hba said `md5`, which `PgBouncer.renderUserlist` already implies. **Not run:** a hardened pgbouncer on a real host
+or VM (the container's kernel is this host's, but its systemd is in a user namespace), salmon itself driving
+`setupHardened` (the unit was copied in by hand), a low listen port (the profile cannot bind one), a user-scope
+run (proves nothing here, see above), Layer 2/3 tests.
 **`Hardening` also carries `harden_network_namespace_path :: Maybe FilePath`** (feature `5a2323f5`, §3 of
 `specs/netns-traffic-pinning.md`): `NetworkNamespacePath=`, the service joins the namespace that file names
 (`/run/netns/NAME` for an `ip netns add` one; `NetNamespace.netnsPath` in the unmerged NetNamespace builtin, PR #346,

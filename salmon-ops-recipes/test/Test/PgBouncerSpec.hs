@@ -11,10 +11,13 @@ restart, and a restart drops every client the bouncer is holding.
 -}
 module Test.PgBouncerSpec (tests) where
 
-import Data.List (isInfixOf)
+import Data.List (intercalate, isInfixOf)
+import Data.Text (Text)
 import qualified Data.Text as Text
+import Test.QuickCheck (Gen, elements, forAll, listOf1, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -35,6 +38,38 @@ tests =
                 ""
                 "[Unit]\nDescription=PgBouncer (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=postgres\nGroup=postgres\nUMask=0022\nExecStart=/usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/etc/pgbouncer\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
                 (Systemd.render_config (PgBouncer.systemdConfig cfg))
+        , -- feature d7b20b92: the hardened unit is opt-in, so 'setup' and
+          -- 'systemdConfig' keep the bytes pinned above, and the profile's
+          -- lines come after WorkingDirectory= in render_hardening's order.
+          -- These are the bytes hand-run under systemd (see the module notes).
+          testCase "the hardened unit file's bytes (feature d7b20b92)" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=PgBouncer (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=postgres\nGroup=postgres\nUMask=0022\nExecStart=/usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/etc/pgbouncer\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nNoNewPrivileges=yes\nCapabilityBoundingSet=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nProtectHostname=yes\nPrivateIPC=yes\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                (Systemd.render_config (PgBouncer.hardenedSystemdConfig cfg))
+        , testCase "the profile: no capabilities, nothing writable outside a private /tmp, the host's network" $ do
+            assertEqual "capabilities" (Just []) (Systemd.harden_capability_bounding_set PgBouncer.hardening)
+            assertEqual "read-write paths" [] (Systemd.harden_read_write_paths PgBouncer.hardening)
+            assertEqual "network namespace" Nothing (Systemd.harden_network_namespace_path PgBouncer.hardening)
+            assertBool "private network" (not (Systemd.harden_private_network PgBouncer.hardening))
+        , testCase "the hardened setup carries the same service notes as setup" $
+            assertEqual
+                ""
+                (authoredServiceNotes (PgBouncer.setup silent ignoreTrack ignoreTrack cfg))
+                (authoredServiceNotes (PgBouncer.setupHardened silent ignoreTrack ignoreTrack cfg))
+        , testProperty "systemdConfigWith noHardening is systemdConfig, byte for byte, for any config dir" $
+            forAll genConfigDir $ \dir ->
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                 in Systemd.render_config (PgBouncer.systemdConfigWith Systemd.noHardening c) === Systemd.render_config (PgBouncer.systemdConfig c)
+        , testProperty "the unhardened unit is the pinned one with only the config dir substituted (setup renders what it did before d7b20b92)" $
+            forAll genConfigDir $ \dir ->
+                Systemd.render_config (PgBouncer.systemdConfig cfg{PgBouncer.bouncer_config_dir = dir}) === legacyUnit dir
+        , testProperty "the hardened unit is the unhardened one with the profile's lines after WorkingDirectory=, for any config dir" $
+            forAll genConfigDir $ \dir ->
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                    (before, after) = break ("WorkingDirectory=" `Text.isPrefixOf`) (Text.lines (Systemd.render_config (PgBouncer.systemdConfig c)))
+                 in Text.lines (Systemd.render_config (PgBouncer.hardenedSystemdConfig c))
+                        === before <> take 1 after <> Systemd.render_hardening PgBouncer.hardening <> drop 1 after
         , testCase "a database line says where its upstream is" $
             assertBool ini ("app = host=10.0.0.1 port=5432 dbname=app" `isInfixOf` ini)
         , testCase "the admin console is opened to the users named, and nobody else" $ do
@@ -55,6 +90,21 @@ tests =
   where
     ini = Text.unpack (PgBouncer.renderIni cfg)
     minimalIni = Text.unpack (PgBouncer.renderIni cfg{PgBouncer.bouncer_admin_users = [], PgBouncer.bouncer_routing_file = Nothing})
+
+-- | Absolute directories of plain path segments, which 'Systemd.quoteArg' leaves unquoted.
+genConfigDir :: Gen FilePath
+genConfigDir = ('/' :) . intercalate "/" <$> listOf1 (listOf1 (elements "abcxyz019_-."))
+
+-- | The unit 'PgBouncer.systemdConfig' rendered before feature d7b20b92, for a config dir.
+legacyUnit :: FilePath -> Text
+legacyUnit dir =
+    Text.concat
+        [ "[Unit]\nDescription=PgBouncer (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=postgres\nGroup=postgres\nUMask=0022\nExecStart=/usr/sbin/pgbouncer "
+        , Text.pack dir
+        , "/pgbouncer.ini\nRestart=on-failure\nKillMode=process\nWorkingDirectory="
+        , Text.pack dir
+        , "\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+        ]
 
 cfg :: PgBouncer.BouncerConfig
 cfg =
