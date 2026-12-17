@@ -3068,6 +3068,40 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   against three in-process warp fakes (`Test/PatroniRollingMaintenanceSpec.hs`). **Never run
   against a real Patroni or the three-VM harness**: `/patroni`'s `server_version`/`patroni.name`
   and `/restart`'s `role` condition are from Patroni's docs, not observed.
+  `rollingMaintenanceAfter`/`rollingReplicasAfter` put the replicas node after given nodes; with `[]`
+  they are the old functions node for node (pinned in `Test/PatroniClusterConfigSpec.hs`).
+  `Nodes/Patroni/ClusterConfig.hs` (`clusterConfig`, spec "The cluster-wide config node", feature
+  `faf72bf8`) is `ALTER SYSTEM`'s replacement: declared DCS keys (`Setting`: a path and a value,
+  `Null` = absent; `parameter`, `dcsKey`, `absent`). Three layers, so the owner's 2026-09-26
+  decision is edges and a gate: `patroni-cluster-config-patch` (check `GET /config` from the first
+  declared member answering, comparing **only the declared keys**, scalars by their text so `"200"`
+  = `200` but `"on"` /= `true`; an empty config is `Unknown`; `up` is one `PATCH /config` to that
+  member, a wait of `loop_wait` + 2 s, a read-back), then `RollingMaintenance` after it (its
+  `cc_restarts` value: pass the same one as any `rollingMaintenance` declared for the scope, so the
+  two fold together), then `patroni-cluster-config` on top (check: keys in place **and** no member
+  `pending_restart`, an unreadable member `Unknown`; `up` only verifies; `Window.disruptive` so that
+  outside a window it is held with the leader's restart rather than failed). `ref`s are the scope plus
+  the sorted declared key paths (two declarations owning different keys do not collide); the values
+  and members are in `notes`, so **do not declare a secret here**. A **decrease** of
+  `max_connections`, `max_prepared_transactions`, `max_locks_per_transaction`,
+  `max_worker_processes` or `max_wal_senders` (absent = Patroni's default), or a value there that is
+  not an integer, is refused by `up` with nothing sent (`ConfigRefused`): it needs the leader
+  restarted in place first, which nothing here does; the operator does it by hand. Run: Layer 0
+  (`Test/PatroniClusterConfigSpec.hs`: patch body, comparison, decrease guard, verdicts, properties
+  incl. "after Patroni's merge no declared key differs" and "patching twice is patching once", node
+  shape/text, and `check`/`up` against an in-process warp fake) and **Layer 2, T4 on a real Patroni**
+  (`sandboxTests`, in the serialized heavy group): two members and
+  one etcd in one container (Debian trixie's `patroni`, no systemd, no `restapi.authentication`),
+  each REST API published to the host (`Harness.withContainerPorts`) and the nodes run from the
+  test process with `runUp`. A restart-only `shared_buffers` and an increase of `max_connections`
+  are patched; the replica restarts first (`pg_postmaster_start_time` before the leader's), the
+  leader moves by the switchover, both show the new values, the top check reaches `Success`; a second
+  `runUp` restarts nothing and keeps the leader (T3's half); a decrease is refused and `/config` is
+  unchanged. This is the first run of `RollingMaintenance`'s `POST /restart {"role":"replica"}` and
+  `POST /switchover` against a real Patroni: both behaved as its docs say.
+  **Not run:** T4 on the three-VM harness (Layer 3: blocked, no qemu on the machine it was written
+  on), `restapi.authentication` (the Layer 2 cluster has none, so the credentials file path is only
+  exercised against the fake), `run serve` and an actual `--maintenance-window`.
   `Nodes/PgBackRest.hs` is the continuous archive (pgBackRest chosen over WAL-G), i.e. PITR, which
   `SreBox.PostgresBackup`'s `pg_dump` cannot give. `pgbackrest.conf` is rendered (no credential:
   bucket keys and the cipher passphrase are a pre-provisioned `*.conf` fragment, only `chown`ed,

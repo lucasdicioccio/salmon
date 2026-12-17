@@ -114,6 +114,15 @@ This is `ALTER SYSTEM`'s replacement. Patroni keeps
   that answers an empty config is not initialised yet, so the patch is skipped
   for it, which for us is `Unknown`, not `Failure`.
 
+*In as `Salmon.Builtin.Nodes.Patroni.ClusterConfig` (`clusterConfig`): a
+patch node (`GET`/`PATCH /config` on the declared keys, then `loop_wait` + 2s),
+`RollingMaintenance` after it for the restarts (replicas first, the leader by a
+switchover behind the window), and a top node whose check also wants no
+member `pending_restart`. A decrease of one of the parameters above is refused
+with nothing sent: restarting a leader in place is not done here. T4 ran on
+two real Patroni members under podman (Layer 2); not on the three VMs. See
+`resources/module-notes.md`.*
+
 ### Routing to the leader
 
 Three options, from least to most machinery. The recipe should offer the

@@ -37,6 +37,7 @@ module Test.Harness (
     -- * podman-backed sandboxes (Layer 2)
     podmanTrack,
     withContainer,
+    withContainerPorts,
     freeTcpPort,
     freshContainerName,
     podmanFailures,
@@ -74,7 +75,7 @@ import Control.Monad.Identity (Identity, runIdentity)
 import qualified Data.ByteString.Char8 as ByteString
 import Data.IORef
 import qualified Data.ByteString.Lazy as LByteString
-import Data.List (isInfixOf)
+import Data.List (intercalate, isInfixOf)
 import qualified Data.List as List
 import Data.Maybe (mapMaybe)
 import qualified Data.Text as Text
@@ -292,7 +293,11 @@ podmanTrack = ignoreTrack
 -- the container is torn down — since removing shared image cache on every
 -- test run would be needlessly destructive and slow subsequent runs down.
 withContainer :: Podman.Image -> Podman.PortMapping -> (String -> IO a) -> IO a
-withContainer img pm act =
+withContainer img pm = withContainerPorts img [pm]
+
+-- | 'withContainer' publishing several ports.
+withContainerPorts :: Podman.Image -> [Podman.PortMapping] -> (String -> IO a) -> IO a
+withContainerPorts img pms act =
     bracket bringUp cleanup (act . fst)
   where
     cleanup :: (String, Op) -> IO ()
@@ -303,7 +308,7 @@ withContainer img pm act =
         cname <- freshContainerName
         (reporter, readBack) <- capture
         let reg = Podman.dockerRegistry
-            opts = Podman.noRunOptions{Podman.runPorts = [pm]}
+            opts = Podman.noRunOptions{Podman.runPorts = pms}
             pullOp = Podman.pullImage reporter podmanTrack reg img
             runOp = Podman.runContainer reporter podmanTrack reg img cname opts
             failWith what = do
@@ -329,7 +334,7 @@ withContainer img pm act =
     portHint failures
         | any ("address already in use" `isInfixOf`) failures =
             "\n  host port "
-                <> Text.unpack (Podman.portOnHost pm)
+                <> intercalate "/" (fmap (Text.unpack . Podman.portOnHost) pms)
                 <> " is taken: another run of the suite on this host, or a container left over from a killed one"
                 <> " (podman ps -a --filter name=salmon-ops-recipes-test-)"
         | otherwise = ""
