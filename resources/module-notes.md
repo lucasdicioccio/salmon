@@ -408,8 +408,8 @@ suites (no edge image here).
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
-(The workspace also holds the tunnel's join kit, `rs/salmon-tunnel-kit`: its own section below.
-What follows is about the two client crates.)
+(The workspace also holds the tunnel's join kit, `rs/salmon-tunnel-kit`, and PID 1,
+`rs/salmon-init`: each has its own section below. What follows is about the two client crates.)
 
 A cargo workspace at the top of the tree, **outside `cabal.project`**: no cabal build needs a
 Rust toolchain, and nothing here is built by `cabal build all` or by the release workflow (which
@@ -647,6 +647,73 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
   unchanged, the edge dials 8080 and gets nginx's page from port 80), passing with the host build and with the
   kit image rebuilt from this branch; and Layer 2 end to end, `Test.TunnelLayer2Spec` (see there).
   **Not run:** a real edge over a real network; `compose.yaml` with a remapped `join.json`.
+
+## `rs/salmon-init`: PID 1, milestone 1 of `specs/salmon-as-init.md` (feature `390c873a`)
+
+A member of the `rs/` workspace (and of its `default-members`: it needs only libc, so a plain
+`cd rs && cargo test` runs it), **outside `cabal.project`** like the rest of `rs/`. The binary is
+meant to be built static: `cargo build -p salmon-init --release --target x86_64-unknown-linux-musl`
+gives a `static-pie` ELF of about 600 KB. Nothing packages it into an image yet.
+
+- **What it does.** Stage 0 (`stage0.rs`): `reboot(RB_DISABLE_CAD)`, the signal handlers, mounts
+  `/proc`, `/sys`, `/dev` (devtmpfs), `/dev/pts` (`gid=5,mode=0620,ptmxmode=0666`), `/run` (tmpfs,
+  `mode=0755`), each `nosuid`, each skipped when its target is already a mount point (the stock
+  Debian initrd moves its own in; checked by comparing `st_dev` with the parent's), fds 0-2 on
+  `/dev/console` if any is closed, `lo` up. **No step can stop the boot**: a failure is one console
+  line and the next step runs. Then the console (`/sbin/agetty -L ttyS0 115200 vt100`), started
+  before the loop. The loop (`init.rs`): start the console if its backoff is over, `sigtimedwait`
+  at most 1 s, act, reap with `waitpid(-1, WNOHANG)` until `0` or `ECHILD`, move a shutdown along.
+- **Signals** follow busybox init: `SIGTERM` and `SIGINT` (ctrl-alt-del, once CAD is disabled)
+  reboot, `SIGUSR1` halts, `SIGUSR2` powers off, `SIGHUP` is logged and ignored (there is no conf
+  to re-read before milestone 2). Each of the six has a real (empty) handler, because the kernel
+  drops a signal whose disposition is the default for PID 1, and all six are blocked and collected
+  with `sigtimedwait`, so no code runs in a signal handler. Every other signal has no handler and
+  is dropped by the kernel. A second shutdown signal does not change the command already chosen.
+- **Shutdown** is `kill(-1, SIGTERM)` + `SIGCONT`, up to 5 s (`TERM_GRACE`) for `ECHILD`,
+  `kill(-1, SIGKILL)` (repeated each turn), up to 2 s (`KILL_GRACE`), then `sync` and `reboot(2)`.
+  There is no unmount: ordered shutdown is milestone 6. If `reboot(2)` fails PID 1 says so with
+  `!!!` and stays `Parked`: still reaping, never respawning, never exiting.
+- **The console's backoff** (`backoff.rs`) is the spec's PID-1 backoff with the spec's
+  compiled-in defaults (100 ms, ×2, 30 s ceiling, reset after a 10 s run, shout after 5 quick
+  failures in a row). It never gives up. The multiplier is an integer: no float parsing in PID 1.
+  A failed `fork`/`exec` counts as a run of zero length.
+- **Never exiting, never panicking.** The library denies `unwrap`/`expect`/`panic!` through clippy;
+  `main` catches an unwinding panic around boot and around each turn (and sleeps a second after
+  one, so a panic every turn cannot spin). Logging goes to stderr with `write_all` and ignores the
+  error (`eprintln!` would panic with no console). As PID 1 argv is not parsed at all, so a stray
+  kernel cmdline word (`single`, `1`) cannot stop the boot; anywhere else the binary refuses (exit
+  2) unless given `--pretend`.
+- **The seam.** Every effect goes through `sys::Sys`; `host::Host` is the only `unsafe` code.
+  Between `fork` and `exec` the child only calls `sigprocmask` (the blocked set would otherwise be
+  inherited across `exec`), `setsid`, `execv` and `_exit`; argv is built before the fork. `execv`
+  does not search `PATH`, so `--pretend -- CMD` needs an absolute `CMD`.
+- **`--pretend [-- CMD ARGS...]`** runs the same loop as a workstation process: it sets
+  `PR_SET_CHILD_SUBREAPER` so orphans below it come to its reaper; mounts, `mkdir`, the console
+  fds, `lo`, `sync` and `reboot(2)` are logged as "would ..."; "every process" is its own children
+  (found by `ppid` in `/proc/<pid>/stat`) and their process groups, never `kill(-1)`. A pretend
+  `reboot(2)` "succeeds", and that is where the pretend process exits 0.
+- **What was run** (`cargo test -p salmon-init`, Rust 1.99.1, Linux, unprivileged): `tests/pure.rs`
+  (proptest properties: the backoff is never zero and never above its ceiling for any policy and
+  any run lengths, grows on quick failures and resets on a stable run; wait statuses decode; the
+  `/proc/<pid>/stat` parse survives any command name; PID 1 ignores every argv, elsewhere only
+  `--pretend` runs; unhandled signals are ignored; the mount table's order and `nosuid`);
+  `tests/init_loop.rs` (the whole loop against a recording fake with a virtual monotonic clock:
+  stage-0 order, already-mounted targets, every stage-0 failure reported and the console still
+  started, the console's backoff to the 30 s ceiling and on for ever, orphans reaped, each signal to
+  its `reboot(2)` command, `SIGKILL` after the grace period, survivors of `SIGKILL` not blocking
+  the reboot, a failed `reboot(2)` parking, and a property: whatever orphans and console, a
+  shutdown signal ends in one `sync` then one `reboot(2)` with every orphan reaped once);
+  `tests/pretend.rs` (the real binary under `--pretend` with real signals and children: refusal
+  without `--pretend`, an orphan reaped with no zombie left, `SIGUSR2`/`SIGTERM`/`SIGINT`/`SIGUSR1`
+  each ending in its "would reboot(2)", a console ignoring `SIGTERM` killed after 5 s, a crashing
+  and a missing console restarted with backoff). `cargo clippy` clean on the gnu and musl targets;
+  the musl release build links static.
+- **What was not run.** It has **never run as PID 1**: not in qemu (none on the machine it was
+  written on), not in an unprivileged PID namespace (refused there: `unshare --user` is blocked by
+  AppArmor's `apparmor_restrict_unprivileged_userns`). So the real mounts, `RB_DISABLE_CAD`,
+  `/dev/console`, `lo` up, `kill(-1)`, `reboot(2)` and agetty on `ttyS0` are untested; the tests
+  exercise the decisions and the pretend stand-ins only. The qemu boot and the image packaging are
+  the features after this one.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

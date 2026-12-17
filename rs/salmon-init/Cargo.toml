@@ -1,0 +1,17 @@
+[package]
+name = "salmon-init"
+description = "salmon's PID 1 (specs/salmon-as-init.md, milestone 1): stage-0 mounts, explicit signal handling, the reaper, a getty on ttyS0, reboot/poweroff"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The trusted base is this crate and libc, nothing else: every dependency of
+# PID 1 is panic surface at a point where a panic is a kernel panic.
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+# Properties of the pure parts (backoff, wait statuses, /proc parsing, mode
+# decision). Test-only: it is not linked into the binary.
+proptest = { version = "1", default-features = false, features = ["std"] }

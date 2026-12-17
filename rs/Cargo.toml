@@ -1,16 +1,17 @@
-# The Rust side of salmon: experimental clients of `run serve --http`, and the
-# self-hosted tunnel's join kit (`salmon-tunnel-kit`).
+# The Rust side of salmon: experimental clients of `run serve --http`, the
+# self-hosted tunnel's join kit (`salmon-tunnel-kit`), and `salmon-init`, the
+# PID 1 of specs/salmon-as-init.md.
 #
 # Nothing here is part of the cabal build (`cabal.project` does not know this
 # directory), and nothing in the cabal build needs a Rust toolchain.
 #
-# `default-members` is the protocol crate and the join kit, so a plain
+# `default-members` is the protocol crate, the join kit and salmon-init, so a plain
 # `cargo test` in this directory needs no windowing or GPU library. The GPUI
 # window is built by name: `cargo build -p salmon-gpui`.
 [workspace]
 resolver = "2"
-members = ["salmon-serve-client", "salmon-gpui", "salmon-tunnel-kit"]
-default-members = ["salmon-serve-client", "salmon-tunnel-kit"]
+members = ["salmon-serve-client", "salmon-gpui", "salmon-tunnel-kit", "salmon-init"]
+default-members = ["salmon-serve-client", "salmon-tunnel-kit", "salmon-init"]
 
 [workspace.package]
 version = "0.0.0"
