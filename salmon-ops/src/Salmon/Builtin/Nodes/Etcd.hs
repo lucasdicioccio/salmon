@@ -156,6 +156,7 @@ unitConfig cfg =
             Systemd.OnFailure
             Systemd.Process
             cfg.etcd_data_dir
+            Systemd.noHardening
     install = Systemd.Install "multi-user.target"
 
 -------------------------------------------------------------------------------

@@ -179,7 +179,7 @@ service d name =
     Systemd.Config Systemd.System d name unit svc install
   where
     unit = Systemd.Unit "a service" "network-online.target"
-    svc = Systemd.Service Systemd.Simple "nobody" "nogroup" "0022" (Systemd.Start "/bin/true" []) Systemd.OnFailure Systemd.Process "/"
+    svc = Systemd.Service Systemd.Simple "nobody" "nogroup" "0022" (Systemd.Start "/bin/true" []) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
     install = Systemd.Install "multi-user.target"
 
 {- | A service's config file leaves no trace in anything systemd knows, so
@@ -636,7 +636,7 @@ userTests =
 disablingPass :: (String -> IO ()) -> FilePath -> Text -> IO ()
 disablingPass step unitDir name = do
     let cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
-        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/"
+        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
         -- the default since feature 1760ba6f: no amendment
         disabling = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
         -- the opt-out: the plain systemctl stop of before
@@ -672,7 +672,7 @@ samePass :: (String -> IO ()) -> FilePath -> FilePath -> [Text] -> IO ()
 samePass step unitDir tmp names = do
     let confOf n = tmp </> Text.unpack n <> ".conf"
         cfgOf n = (service unitDir n){Systemd.config_scope = Systemd.User, Systemd.config_service = sleeper, Systemd.config_install = Systemd.Install "default.target"}
-        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/"
+        sleeper = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" ["infinity"]) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
         svc v n =
             Systemd.systemdServiceWatchingFresh
                 Systemd.PlainDigest

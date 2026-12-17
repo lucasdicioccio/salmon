@@ -184,7 +184,7 @@ setupWithGrace grace r rTap systemctl qemuBin ip cfg =
         Systemd.User -> "default.target"
 
     svc :: Systemd.Service
-    svc = Systemd.Service Systemd.Simple cfg.vm_user cfg.vm_group "0022" start Systemd.OnFailure Systemd.Process cfg.vm_working_dir
+    svc = Systemd.Service Systemd.Simple cfg.vm_user cfg.vm_group "0022" start Systemd.OnFailure Systemd.Process cfg.vm_working_dir Systemd.noHardening
 
     start :: Systemd.Start
     start = Systemd.Start "/usr/bin/qemu-system-x86_64" (qemuArgs cfg)

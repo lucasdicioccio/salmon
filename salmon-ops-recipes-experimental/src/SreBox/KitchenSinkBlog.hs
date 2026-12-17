@@ -165,7 +165,7 @@ systemdKitchenSinkBlog r arg =
     unit = Systemd.Unit "Kitchen-Sink from Salmon" "network-online.target"
 
     service :: Systemd.Service
-    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process blogSrcDir
+    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process blogSrcDir Systemd.noHardening
 
     start :: Systemd.Start
     start =

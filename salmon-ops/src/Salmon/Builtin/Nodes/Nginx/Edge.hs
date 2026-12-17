@@ -333,7 +333,7 @@ systemdConfig :: EdgeConfig -> Systemd.Config
 systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" cfg.edge_unit unit svc install
   where
     unit = Systemd.Unit "nginx TLS edge (from Salmon)" "network-online.target"
-    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process cfg.edge_config_dir
+    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process cfg.edge_config_dir Systemd.noHardening
     start = Systemd.Start "/usr/sbin/nginx" ["-c", Text.pack (mainPath cfg)]
     install = Systemd.Install "multi-user.target"
 

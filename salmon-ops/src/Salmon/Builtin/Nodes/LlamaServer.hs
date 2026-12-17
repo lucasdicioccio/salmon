@@ -329,6 +329,7 @@ llamaServerSystemd r systemctl s =
                 Systemd.OnFailure
                 Systemd.Process
                 (llamaInstallDir s.lsRelease)
+                Systemd.noHardening
             )
             (Systemd.Install "multi-user.target")
     trackConfig :: Track' Systemd.Config

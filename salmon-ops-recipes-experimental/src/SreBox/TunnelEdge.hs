@@ -1256,7 +1256,7 @@ serveUnitConfig s = Systemd.Config Systemd.System "/etc/systemd/system" (serveUn
   where
     p = servePaths s
     unit = Systemd.Unit ("salmon-tunnel " <> s.edge_name <> ": the edge directive under run serve (from Salmon)") "network-online.target"
-    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process p.serve_dir
+    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process p.serve_dir Systemd.noHardening
     start = Systemd.Start p.serve_binary ["run", "serve", "--up-directive", Text.pack p.serve_directive, "--listen", Text.pack p.serve_socket]
     install = Systemd.Install "multi-user.target"
 

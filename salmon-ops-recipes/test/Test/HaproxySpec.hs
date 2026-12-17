@@ -16,6 +16,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Test.Harness (runUp)
 import Salmon.Builtin.Extension (ignoreTrack)
 import Salmon.Reporter (silent)
@@ -27,6 +28,13 @@ tests =
         "Salmon.Builtin.Nodes.Haproxy"
         [ testCase "run down disables haproxy.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
             assertEqual "" [["run down disables haproxy.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/haproxy.service does not dangle"]] (authoredServiceNotes (Haproxy.setup silent ignoreTrack ignoreTrack cfg))
+        , -- Systemd.Service grew a hardening field (feature 2c7439ad); noHardening must render
+          -- nothing, since a changed unit file restarts the running service.
+          testCase "the unit file renders the bytes it rendered before Systemd.Service had hardening (feature 2c7439ad)" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=HAProxy (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=haproxy\nGroup=haproxy\nUMask=0022\nExecStart=/usr/sbin/haproxy -W -db -f /etc/haproxy/haproxy.cfg\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/etc/haproxy\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                (Systemd.render_config (Haproxy.systemdConfig cfg))
         , testCase "the leader port and the replica port, over the same members" $
             assertEqual "" golden (Haproxy.renderConfig cfg)
         , testCase "each role asks Patroni's own endpoint" $

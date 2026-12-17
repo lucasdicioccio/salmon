@@ -43,3 +43,7 @@ The card is in [`Salmon.Builtin.Cards`](../../salmon-ops/src/Salmon/Builtin/Card
 ## Notes
 
 A service whose *config file* changed is not restarted by this node alone: the check looks at the unit file. Use `systemdServiceWatching` with the files the service reads at start.
+
+## Hardening
+
+`Service`'s last field, `service_hardening`, is systemd's own sandboxing for the service (`ProtectSystem=`, `ProtectHome=`, `PrivateTmp=`, `NoNewPrivileges=`, `ReadWritePaths=`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=`, `ProtectHostname=`, `PrivateIPC=`, `PrivateNetwork=`). Only the fields that differ from `noHardening` are written, at the end of `[Service]`, so a service declared with `noHardening` renders the unit it rendered before the field existed. Every existing declaration uses `noHardening`. Turning a directive on changes the unit file, which restarts the service: opt in per recipe, with a record update of `noHardening`.

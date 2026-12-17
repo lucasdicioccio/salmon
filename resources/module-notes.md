@@ -7010,6 +7010,42 @@ clean, then the opt-out's `up`/`down` leaving the link dangling and the default 
 exact name. **Not run:** system scope for real (argv only), any recipe's `down` against a real systemd (they share
 the code path the Layer 2 case runs), `LlamaServer`/`Qemu`/`Postgrest`/`MicroDNS`/`KitchenSinkBlog`/`MultiSites`
 graphs at Layer 0 (they go through the same `authoredService`; their notes were not pinned one by one).
+**`Systemd.Service` has a `service_hardening :: Hardening`** (feature `2c7439ad`, Tier A of
+`specs/service-sandboxing.md`, phase 1). `Hardening` carries ten of `systemd.exec(5)`'s directives
+(`ProtectSystem=` as `Maybe ProtectSystemLevel` with `ProtectReadOnly`/`ProtectFull`/`ProtectStrict` for
+`yes`/`full`/`strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`, `ReadWritePaths` one line per path quoted
+by `quoteArg`, `CapabilityBoundingSet`, `RestrictAddressFamilies`, `ProtectHostname`, `PrivateIPC`,
+`PrivateNetwork`); `render_hardening` writes one line per field that differs from `noHardening`, appended after
+`WorkingDirectory=`, in both scopes. **`noHardening` renders nothing**, and it is what every existing
+declaration now passes (the positional constructors in `PgBouncer`, `Haproxy`, `Etcd`, `Patroni`, `LlamaServer`,
+`Nginx.Edge`, `Qemu`, `SreBox.Postgrest`, `SreBox.MicroDNS`, and in the experimental package `KitchenSinkBlog`,
+`KitchenSinkEdge`, `KitchenSinkMultiSites`, `TunnelEdge`, `TunnelHost`), so no unit file changes and nothing
+restarts. One departure from the spec's sketch: `harden_capability_bounding_set` is `Maybe [Text]`, since an
+empty list cannot both mean "drop all" (`CapabilityBoundingSet=`, which `Just []` writes) and be the default that
+writes nothing (`Nothing`). `PgBouncer.systemdConfig` and `Haproxy.systemdConfig` are now top-level (they were
+`where`-bound in `setup`; same value) so their bytes can be pinned and so a hardening card can amend them. No
+recipe is hardened yet: that is the PgBouncer card (`d7b20b92`, no capabilities per the owner's 2026-09-26
+decision, needs `ReadWritePaths=` for its socket dir), and it must stay opt-in, since adding a directive changes
+the unit file and restarts the service. Not done: `AmbientCapabilities=` (a non-root service that must bind a low
+port needs it, the bounding set alone does not grant), `SystemCallFilter=` (a non-goal), `PrivateDevices=`, the
+`ProtectKernel*` family; `%` specifiers in a `ReadWritePaths` path are not escaped. **Run:** Layer 0
+(`Test/SystemdHardeningSpec.hs`): QuickCheck properties that a `noHardening` service renders what a verbatim copy
+of the previous `render_service` (master c922262) renders, for random services in both scopes, and so does
+`render_config`; that a hardened service is the old section with `render_hardening`'s lines appended; that the
+lines are empty exactly for `noHardening`, one per non-default field, each a known directive, and read back
+(quotes undone) as the `Hardening` they came from; same lines in either scope; pinned lines for every directive and
+the three levels, and one hardened unit's bytes. Pins of the unhardened unit files' bytes, taken from master before
+the change: `PgBouncerSpec`, `HaproxySpec`, `EtcdSpec`, `PatroniSpec` (new), plus the existing ones in
+`NginxEdgeSpec`, `SystemdSpec`, `KitchenSinkEdgeSpec` and the tunnel specs. By hand, not in the suite: `systemd-analyze verify`
+(system and `--user`, systemd 259) accepted a unit carrying every directive as `render_hardening` writes them,
+with no warning on any of them (a `ProtectSystem=bogus` is reported, so the check reads them); a `systemd-run --user` with
+`ProtectSystem=strict`, `PrivateTmp`, `ReadWritePaths` **did not sandbox anything on this host**: Ubuntu's
+`kernel.apparmor_restrict_unprivileged_userns=1` denies the user manager the namespaces, and systemd starts the
+service unconfined (for `ProtectHostname` it logs "ignoring namespace setup"; `CapabilityBoundingSet=` in a user
+unit fails the start, 218/CAPABILITIES). So a user-scope Layer 2 test here would pass without proving anything,
+and none was written. **Not run:** any directive's effect on a real system-scope service (needs root), any
+hardened recipe, `salmon-personal-apps` (not in this checkout; the experimental package and its tests were
+built through a project file listing the four packages, and its Layer 0 tests pass).
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`

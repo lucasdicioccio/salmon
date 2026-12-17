@@ -335,7 +335,10 @@ insufficient for some concrete case.
 1. Tier A: add `Hardening`/`ProtectSystemLevel`/`noHardening` to
    `Systemd.hs`, thread `service_hardening` through `Service`'s existing
    4-ish call sites with `noHardening` (behavior-preserving), confirm
-   `cabal build`+existing tests still pass.
+   `cabal build`+existing tests still pass. **Done** (feature `2c7439ad`):
+   fourteen call sites, and `harden_capability_bounding_set` is a
+   `Maybe [Text]` (`Nothing` writes nothing, `Just []` drops all); see the
+   module notes.
 2. Write `appInstanceHardening` (or similar) and apply it by hand to one
    real service (e.g. `PgBouncer.setup`'s call site, or once it exists, the
    internaltool-instance recipe from `specs/pg-ha-control-plane.md`) — hand-test

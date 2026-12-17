@@ -108,6 +108,7 @@ import qualified Test.TunnelSidecarSpec as TunnelSidecarSpec
 import qualified Test.SharedDirSpec as SharedDirSpec
 import qualified Test.SystemdJobSpec as SystemdJobSpec
 import qualified Test.SystemdSpec as SystemdSpec
+import qualified Test.SystemdHardeningSpec as SystemdHardeningSpec
 import qualified Test.UiTailTemplateSpec as UiTailTemplateSpec
 import qualified Test.UpDownTextSpec as UpDownTextSpec
 import qualified Test.UpTreeSpec as UpTreeSpec
@@ -289,6 +290,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , SharedDirSpec.tests
             , SystemdJobSpec.tests
             , SystemdSpec.tests
+            , SystemdHardeningSpec.tests
             , UpDownTextSpec.tests
             , UpTreeSpec.tests
             , UpkeepSpec.tests

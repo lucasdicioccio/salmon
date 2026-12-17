@@ -211,6 +211,7 @@ test-suite salmon-ops-recipes-test
                     , Test.SharedDirSpec
                     , Test.SystemdJobSpec
                     , Test.SystemdSpec
+                    , Test.SystemdHardeningSpec
                     , Test.UiTailTemplateSpec
                     , Test.UpDownTextSpec
                     , Test.UpTreeSpec

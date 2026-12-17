@@ -273,7 +273,7 @@ hostServeUnitConfig h = Systemd.Config Systemd.System "/etc/systemd/system" (hos
   where
     p = hostPaths h
     unit = Systemd.Unit ("salmon-tunnel host " <> h.follow_peer <> ": its spoke document under run serve --follow (from Salmon)") "network-online.target"
-    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process p.host_dir
+    svc = Systemd.Service Systemd.Simple "root" "root" "0022" start Systemd.OnFailure Systemd.Process p.host_dir Systemd.noHardening
     start = Systemd.Start p.host_binary (hostServeArgs h)
     install = Systemd.Install "multi-user.target"
 

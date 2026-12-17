@@ -178,19 +178,20 @@ it. See @SreBox.PostgresPair@, which owns one.
 -}
 setup :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
 setup r systemctl pgbouncerBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig systemdCfg
+    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps [configFiles cfg, justInstall pgbouncerBin]) id
 
-    systemdCfg :: Systemd.Config
-    systemdCfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
-
+-- | The unit 'setup' writes (@pgbouncer.service@), unhardened ('Systemd.noHardening').
+systemdConfig :: BouncerConfig -> Systemd.Config
+systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
+  where
     unit :: Systemd.Unit
     unit = Systemd.Unit "PgBouncer (from Salmon)" "network-online.target"
 
     svc :: Systemd.Service
-    svc = Systemd.Service Systemd.Simple "postgres" "postgres" "0022" start Systemd.OnFailure Systemd.Process cfg.bouncer_config_dir
+    svc = Systemd.Service Systemd.Simple "postgres" "postgres" "0022" start Systemd.OnFailure Systemd.Process cfg.bouncer_config_dir Systemd.noHardening
 
     start :: Systemd.Start
     start = Systemd.Start "/usr/sbin/pgbouncer" [Text.pack (configPath cfg)]
