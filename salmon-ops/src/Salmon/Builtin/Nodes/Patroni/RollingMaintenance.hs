@@ -64,6 +64,8 @@ module Salmon.Builtin.Nodes.Patroni.RollingMaintenance (
     defaultSettleSeconds,
     rollingMaintenance,
     rollingReplicas,
+    rollingMaintenanceAfter,
+    rollingReplicasAfter,
 
     -- * What is observed
     MemberStatus (..),
@@ -159,8 +161,16 @@ addresses and the target version are in @notes@, so a changed declaration is a
 changed representative.
 -}
 rollingMaintenance :: RollingMaintenance -> Op
-rollingMaintenance c =
-    op "patroni-rolling-leader" (deps [rollingReplicas c]) $ \actions ->
+rollingMaintenance = rollingMaintenanceAfter []
+
+{- | 'rollingMaintenance' with the replicas node (so both nodes) after the
+given nodes: what "Salmon.Builtin.Nodes.Patroni.ClusterConfig" uses so that a
+patch of the DCS lands before anything is restarted for it. With @[]@ it is
+'rollingMaintenance', node for node.
+-}
+rollingMaintenanceAfter :: [Op] -> RollingMaintenance -> Op
+rollingMaintenanceAfter before c =
+    op "patroni-rolling-leader" (deps [rollingReplicasAfter before c]) $ \actions ->
         Window.disruptive
             actions
                 { help = "Patroni scope " <> c.rm_scope <> ": switch the leader over to a safe candidate and restart it, after the replicas"
@@ -177,8 +187,12 @@ rollingMaintenance c =
 
 -- | Step 1 alone: the replicas, one at a time. 'rollingMaintenance' depends on it.
 rollingReplicas :: RollingMaintenance -> Op
-rollingReplicas c =
-    op "patroni-rolling-replicas" nodeps $ \actions ->
+rollingReplicas = rollingReplicasAfter []
+
+-- | 'rollingReplicas' after the given nodes.
+rollingReplicasAfter :: [Op] -> RollingMaintenance -> Op
+rollingReplicasAfter before c =
+    op "patroni-rolling-replicas" (deps before) $ \actions ->
         actions
             { help = "Patroni scope " <> c.rm_scope <> ": restart the replicas that need it, one at a time"
             , notes = phaseNotes c <> ["never restarts the member that leads"]

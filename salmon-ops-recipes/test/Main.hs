@@ -73,6 +73,7 @@ import qualified Test.HaproxySpec as HaproxySpec
 import qualified Test.NginxEdgeSpec as NginxEdgeSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
+import qualified Test.PatroniClusterConfigSpec as PatroniClusterConfigSpec
 import qualified Test.PatroniPreferredLeaderSpec as PatroniPreferredLeaderSpec
 import qualified Test.PatroniRollingMaintenanceSpec as PatroniRollingMaintenanceSpec
 import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
@@ -167,6 +168,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , PostgresUserSpec.sandboxTests
                 , MigratorTemplateSpec.tests
                 , PgBackRestSpec.sandboxTests
+                , PatroniClusterConfigSpec.sandboxTests
                 , PgTextSearchSpec.sandboxTests
                 , PgVectorDemoSpec.sandboxTests
                 , PeerDBSpec.sandboxTests
@@ -259,6 +261,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , NginxEdgeSpec.tests
             , EtcdSpec.tests
             , PatroniSpec.tests
+            , PatroniClusterConfigSpec.tests
             , PatroniPreferredLeaderSpec.tests
             , PatroniRollingMaintenanceSpec.tests
             , PatroniArchiveVmsSpec.tests
