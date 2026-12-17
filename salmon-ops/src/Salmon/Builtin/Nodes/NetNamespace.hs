@@ -42,6 +42,13 @@ module Salmon.Builtin.Nodes.NetNamespace (
     inNetNamespace,
     wrapCommand,
 
+    -- * Where a builtin acts: the host's network or a namespace's
+    NetSite (..),
+    enterNetNs,
+    atSite,
+    siteCommand,
+    siteSuffix,
+
     -- * Checks
     checkNetNs,
     checkInterfaceIn,
@@ -248,6 +255,55 @@ own 'Command' (e.g. @Routes.route@) has to expose it before it can be wrapped
 -}
 wrapCommand :: NetNs -> Command sym arg -> Command sym arg
 wrapCommand ns (Command f) = Command (inNetNamespace ns . f)
+
+-------------------------------------------------------------------------------
+
+{- | Which network stack a builtin acts on (step 2 of
+@specs/netns-traffic-pinning.md@): the one salmon itself runs in, or a named
+namespace's. @Routes.routeAt@ and @WireGuard.ifaceAt@ take one; their
+'HostNetwork' variant renders exactly what @Routes.route@ and
+@WireGuard.iface@ always did.
+-}
+data NetSite
+    = HostNetwork
+    | InNetNs NetNs
+    deriving (Eq, Ord, Show)
+
+{- | Rewrites a process to run inside a namespace the way this module's own
+probes do: @capsh@ raising 'netnsCaps', then @nsenter --net=\/run\/netns\/NAME@,
+then the original argv (a 'ShellCommand' runs under @sh -c@). Environment,
+working directory and standard streams are kept.
+
+Unlike 'inNetNamespace' (@ip netns exec@) it does not remount @\/sys@ or
+bind-mount @\/etc\/netns\/NAME@, so it works in a rootless container, and
+it is enough for netlink commands (@ip route@, @ip link@, @ip address@).
+The command inside gets @cap_net_admin@ and @cap_sys_admin@ as ambient
+capabilities, which is why it is meant for @ip@ and not for a service.
+-}
+enterNetNs :: NetNs -> CreateProcess -> CreateProcess
+enterNetNs ns cp = cp{cmdspec = cmdspec (capshAmbientCaps netnsCaps (nsenter <> argv))}
+  where
+    nsenter = ["nsenter", "--net=" <> netnsPath ns]
+    argv = case cmdspec cp of
+        RawCommand p args -> p : args
+        ShellCommand s -> ["sh", "-c", s]
+
+-- | 'enterNetNs' for a namespace, the process unchanged for 'HostNetwork'.
+atSite :: NetSite -> CreateProcess -> CreateProcess
+atSite HostNetwork = id
+atSite (InNetNs ns) = enterNetNs ns
+
+-- | 'atSite' on every process a 'Command' prepares.
+siteCommand :: NetSite -> Command sym arg -> Command sym arg
+siteCommand site = wrapped (atSite site)
+
+{- | What a node's @help@ gets appended for its site: nothing on the host
+(so existing declarations render as before), @" in network namespace NAME"@
+otherwise.
+-}
+siteSuffix :: NetSite -> Text
+siteSuffix HostNetwork = ""
+siteSuffix (InNetNs ns) = " in network namespace " <> ns.netnsName
 
 -------------------------------------------------------------------------------
 

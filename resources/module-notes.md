@@ -2848,8 +2848,8 @@ module; nothing existing renders differently and no existing builtin calls it ye
 - **`inNetNamespace ns cp`** rewrites `RawCommand p args` to `ip netns exec NAME p args` and `ShellCommand s` to
   `ip netns exec NAME sh -c s`, keeping env/cwd/streams; `wrapCommand` applies it to every process a `Command`
   prepares. It is deliberately **not** under `capsh` (that would hand `cap_sys_admin` ambient to whatever runs
-  inside): it needs root. `Routes.route` etc. still close over their `Command`, so step 2 of the spec (exposing
-  it) is needed before `wrapCommand` composes with them.
+  inside): it needs root. Step 2 (`Routes.routeAt`, `WireGuard.ifaceAt`, below) does **not** use it: it
+  enters with `enterNetNs` (`capsh` + `nsenter`) instead.
 - Names are validated (`netnsNameProblems`: one path component, no whitespace/control, <= 255 bytes;
   `devNameProblems`: kernel `dev_valid_name`, <= 15 bytes, no `/`, `:`, whitespace). `up` throws, `check` fails,
   nothing runs.
@@ -2874,6 +2874,55 @@ deleted; a second `run down` succeeded. **Not run**: anything on the host (unpri
 here: "write failed /proc/self/uid_map"), `capsh` with file capabilities as a non-root user, `inNetNamespace`
 against a real process (`ip netns exec` needs the `/sys` remount a rootless container refuses), a WireGuard
 interface, a systemd unit joined to a namespace.
+
+## `Routes.routeAt`, `WireGuard.ifaceAt`: `ip` inside a namespace (feature `7558ee2e`)
+
+Step 2 of `specs/netns-traffic-pinning.md`: the builtins that closed over their `ip` `Command` take a site.
+
+- **`NetSite = HostNetwork | InNetNs NetNs`** (in `NetNamespace`), `atSite`, `siteCommand`, `siteSuffix`.
+  `enterNetNs ns` turns argv into `capsh --inh/--addamb=cap_net_admin,cap_sys_admin -- -c 'nsenter'
+  '--net=/run/netns/NAME' ARGV...` (a shell command: `... 'sh' '-c' S`), keeping env/cwd/streams. Chosen over the
+  spec's `wrapCommand` (`ip netns exec`) because that one remounts `/sys`, which a rootless container refuses (seen
+  again here: "mount of /sys failed"), and because it is how this module's own probes and `MoveOut` already enter.
+  Same privilege story: root, or `capsh` with both file capabilities.
+- **`Routes.route = routeAt HostNetwork`**, `routeIn ns = routeAt (InNetNs ns)`, `routeThrough wrap site` (a wrapper
+  after the site's, the tests' `podman exec`), `routeCommand site`, `routeRef site`. On the host nothing renders
+  differently: same argv, `ref` `("ip-route", (dst, dev, via))`, `help`, no `notes`; `up` is the same command (the
+  site check is `pure ()`). In a namespace the `ref` is `("ip-route", (ns, dst, dev, via))` and `help` ends with
+  ` in network namespace NAME`, so a host route and the same route in a namespace (or two namespaces) are distinct
+  effect sites rather than a fold `Conflicting`. A namespace name `netnsNameProblems` refuses fails `up` before
+  anything runs.
+- **`WireGuard.iface = ifaceAt HostNetwork`**, `ifaceIn`, `ifaceVia wrap site`, `ifaceCommand site`, `ifaceRef`,
+  `linkExistsVia`, `checkIfaceVia` (`linkExists`/`checkIface` unchanged, the host probes). In a namespace **both
+  the three commands and the two `check` probes** run inside; `ref` `("wg-iface", (ns, name))`, `help` suffixed.
+  `ifaceIn` *creates* the link inside, so its UDP socket lives in the namespace (WireGuard keeps the socket in the
+  namespace of creation). The other pattern (host `iface` then `NetNamespace.moveInterface`) still has the
+  problem that the host `iface`'s `check` loses the link once it is moved (so `serve` would re-create it on the
+  host); that is unchanged and not solved here. Only `ip` is site-aware: `wg` nodes (`server`, `client`, peers)
+  still run on the host, so a WireGuard interface inside a namespace cannot yet be configured with keys/peers by
+  salmon.
+- **No edges added**: like `route` on the host, `routeIn`/`ifaceIn` do not depend on the namespace or the device;
+  the caller orders them after `netns`/`moveInterface` and after the link is up (a down device fails `ip route
+  replace` with "Device for nexthop is not up"). `route` has no `check` (Immaterial), unchanged.
+- No Invoker variant (`withInvoker`): the site's `capsh` wrapping is the privilege story, as in `NetNamespace`.
+
+**Run (2026-12-17, the author's workstation, rootless podman 5.7, kernel 7.0):** the test binary with `-p '/NetSite/
+|| /Salmon.Builtin.Nodes.Routes/ || /Salmon.Builtin.Nodes.NetNamespace/ || /Salmon.Builtin.Nodes.WireGuard/'
+--quickcheck-tests=500`, 99 passed; the WireGuardMesh/WireGuardVpn/tunnel Layer 0 groups, 70 passed (they build
+hosts' routes and interfaces through `route`/`iface`). `Test.NetSiteSpec`: 10 HUnit (host argv/`ref`/`help` pinned
+literally for both builtins, namespace argv/`ref`/`help`, host + two namespaces fold to three nodes with no
+conflict, `up` and `check` seen running the entered argv through a recording wrapper, a bad namespace name fails
+`up` with nothing run, `enterNetNs` on a shell command keeps env/cwd) and 8 QuickCheck (host variant = the old
+rendering, argv/`ref`/`help` for any route/interface; namespace argv = `capsh` + `nsenter` + host argv; refs differ
+host vs namespace and between namespaces; wrapper-independent `ref`/`help`; `atSite HostNetwork` is `id`).
+**Layer 2** (1, in `Test.NetNamespaceSpec`'s privileged alpine container, every process through `podman exec`,
+`capsh` included): a dummy moved into a namespace and set up, `routeIn` put `default` and `10.99.0.0/24` on it
+inside (seen with `nsenter ... ip route show`), not in the container's own table, a second `run up` succeeded;
+`ifaceIn` created a **kernel WireGuard link inside** the namespace with its address and up, `checkIfaceVia` at the
+site `Success`, absent from the container's namespace, a second `run up` skipped it; `run down` deleted the
+namespace. **Not run:** anything on the host itself (no root), `capsh` with file capabilities as a non-root user,
+`wg` configuration of a link inside a namespace (not site-aware), a service joined to the namespace sending
+traffic over the route.
 
 ## `SreBox.TerraformState`: reading a captured `terraform output -json` (feature `58d0431b`)
 

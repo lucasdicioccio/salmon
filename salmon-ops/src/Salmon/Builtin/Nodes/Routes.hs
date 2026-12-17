@@ -7,11 +7,15 @@ import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
 
+import Salmon.Builtin.Nodes.NetNamespace (NetNs (..), NetSite (..))
+import qualified Salmon.Builtin.Nodes.NetNamespace as NetNs
+
+import Control.Exception (throwIO)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
 import System.Process (readProcess)
-import System.Process.ListLike (proc)
+import System.Process.ListLike (CreateProcess, proc)
 
 -------------------------------------------------------------------------------
 data Report
@@ -44,25 +48,101 @@ The 'Ref' is (destination, device, gateway): two routes over the same device
 and gateway to different destinations (the @0.0.0.0\/1@ + @128.0.0.0\/1@ pair
 of a full tunnel) are two effect sites. 'Default' and @RawNetwork "default"@
 are the same site, as they are for the kernel.
+
+@route = 'routeAt' 'HostNetwork'@: the routing table of the network stack
+salmon runs in. For a namespace's table, see 'routeIn'.
 -}
 route ::
     Reporter Report ->
     Track' (Binary "ip") ->
     Route ->
     Op
-route r ip netroute =
-    withBinary ip ipcommand cmd $ \addroute ->
+route = routeAt HostNetwork
+
+{- | 'route' inside a named network namespace (@ip route replace ...@ run
+through @nsenter --net=\/run\/netns\/NAME@ under @capsh@, see
+'NetNs.enterNetNs'): how a namespace gets its own default route once an
+interface has been moved in (@specs/netns-traffic-pinning.md@ section 2).
+
+The 'Ref' is (namespace, destination, device, gateway), so the same route on
+the host and in a namespace, or in two namespaces, are distinct nodes; @help@
+ends with @" in network namespace NAME"@.
+
+The node has no edge to the namespace or to the device: as with 'route', the
+caller orders it after whatever brings the device in and up (typically
+@NetNamespace.moveInterface@, then the link set up), or @up@ fails (@ip@:
+"Cannot find device", or "Device for nexthop is not up"). Needs root, or
+@capsh@ with @cap_net_admin@ and @cap_sys_admin@ file capabilities.
+-}
+routeIn ::
+    NetNs ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    Route ->
+    Op
+routeIn ns = routeAt (InNetNs ns)
+
+-- | 'route' or 'routeIn', by site.
+routeAt ::
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    Route ->
+    Op
+routeAt = routeThrough id
+
+{- | 'routeAt' with every process the node starts passed through a wrapper
+after the site's own (the tests' @podman exec@). @routeAt = routeThrough id@;
+'ref', 'help' and 'notes' do not depend on the wrapper.
+-}
+routeThrough ::
+    (CreateProcess -> CreateProcess) ->
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    Route ->
+    Op
+routeThrough wrap site r ip netroute =
+    withBinary ip (wrapped (routeCommand site)) cmd $ \addroute ->
         op "ip-route" nodeps $ \actions ->
             actions
-                { help = mconcat ["route ", dst, " dev ", netroute.routeDevice, via]
-                , ref = mkRef "ip-route" (dst, netroute.routeDevice, netroute.routeVia)
-                , up = addroute r'
+                { help = mconcat ["route ", dst, " dev ", netroute.routeDevice, via, NetNs.siteSuffix site]
+                , ref = routeRef site netroute
+                , up = refuseSite site >> addroute r'
                 }
   where
     cmd = ReplaceRoute netroute
     r' = contramap (RunIp cmd) r
-    dst = case netroute.routeDestination of Default -> "default"; RawNetwork d -> d
+    dst = destinationText netroute.routeDestination
     via = maybe "" (\gw -> " via " <> gw) netroute.routeVia
+    wrapped (Command f) = Command (wrap . f)
+
+{- | The 'Ref' of a route at a site. On the host it is what 'route' has
+always used, @("ip-route", (destination, device, gateway))@; in a namespace
+the namespace's name comes first.
+-}
+routeRef :: NetSite -> Route -> Ref
+routeRef site netroute = case site of
+    HostNetwork -> mkRef "ip-route" (dst, netroute.routeDevice, netroute.routeVia)
+    InNetNs ns -> mkRef "ip-route" (ns.netnsName, dst, netroute.routeDevice, netroute.routeVia)
+  where
+    dst = destinationText netroute.routeDestination
+
+-- | The destination as @ip@ takes it, and as the 'Ref' and @help@ show it.
+destinationText :: DestinationNetwork -> Text
+destinationText Default = "default"
+destinationText (RawNetwork d) = d
+
+-- | 'ipcommand' run at a site: unchanged on the host, 'NetNs.enterNetNs' in a namespace.
+routeCommand :: NetSite -> Command "ip" IpCommand
+routeCommand site = NetNs.siteCommand site ipcommand
+
+-- | A namespace whose name could not be one fails @up@ before anything runs.
+refuseSite :: NetSite -> IO ()
+refuseSite HostNetwork = pure ()
+refuseSite (InNetNs ns) = case NetNs.netnsNameProblems ns.netnsName of
+    [] -> pure ()
+    ps -> throwIO (userError ("ip-route: " <> Text.unpack (Text.intercalate "; " ps)))
 
 data IpCommand
     = ReplaceRoute Route
@@ -78,7 +158,7 @@ ipcommand = Command $ \cmd -> case cmd of
                 , maybe [] (\gw -> ["via", Text.unpack gw]) via
                 ]
       where
-        dst = case dstnet of Default -> "default"; RawNetwork d -> Text.unpack d
+        dst = Text.unpack (destinationText dstnet)
 
 {- | Discovers the (gateway, device) the kernel currently uses to reach a given
 host, by shelling out to @ip route get@. Useful to pin a host route to its

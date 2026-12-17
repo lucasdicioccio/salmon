@@ -9,6 +9,8 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), CommandIO (..), checkExitCode, justInstall, untrackedExec, withBinary, withBinaryIO)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Builtin.Nodes.NetNamespace (NetNs (..), NetSite (..))
+import qualified Salmon.Builtin.Nodes.NetNamespace as NetNs
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -189,22 +191,74 @@ iface ::
     WgName ->
     IpNet ->
     Op
-iface r ip wg net =
+iface = ifaceAt HostNetwork
+
+{- | 'iface' created directly inside a named network namespace: every @ip@
+command and both probes of its 'check' run through @nsenter
+--net=\/run\/netns\/NAME@ under @capsh@ ('NetNs.enterNetNs').
+
+A WireGuard interface keeps its UDP socket in the namespace it was created
+in, so this one sends and receives its encrypted traffic through the
+namespace's own interfaces. The other way round (created on the host, moved
+in by @NetNamespace.moveInterface@, the socket staying on the host) is
+'iface' plus @moveInterface@, but then the host-side 'iface''s 'check' no
+longer finds the link once it is moved.
+
+The 'Ref' is @("wg-iface", (namespace, name))@ and @help@ ends with @" in
+network namespace NAME"@, so the same name on the host and in a namespace
+are two nodes. No edge to the namespace: the caller orders it after
+@NetNamespace.netns@. Only @ip@ runs inside; the @wg@ nodes ('server',
+'client', 'peer'...) still run on the host.
+-}
+ifaceIn ::
+    NetNs ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    WgName ->
+    IpNet ->
+    Op
+ifaceIn ns = ifaceAt (InNetNs ns)
+
+-- | 'iface' or 'ifaceIn', by site.
+ifaceAt ::
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    WgName ->
+    IpNet ->
+    Op
+ifaceAt = ifaceVia id
+
+{- | 'ifaceAt' with every process (commands and probes) passed through a
+wrapper after the site's own (the tests' @podman exec@). 'ref', 'help' and
+'notes' do not depend on the wrapper.
+-}
+ifaceVia ::
+    (CreateProcess -> CreateProcess) ->
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    WgName ->
+    IpNet ->
+    Op
+ifaceVia wrap site r ip wg net =
     withCommand (AddWg wg) $ \addwg ->
         withCommand (SetWgAddr wg net) $ \setAddr ->
             withCommand (UpWg wg) $ \activate ->
                 op "wireguard-iface" nodeps $ \actions ->
                     actions
-                        { help = "wireguard interface " <> wg <> " at " <> nettxt net
-                        , ref = mkRef "wg-iface" wg
-                        , check = checkIface wg net
+                        { help = "wireguard interface " <> wg <> " at " <> nettxt net <> NetNs.siteSuffix site
+                        , ref = ifaceRef site wg
+                        , check = checkIfaceVia probe wg net
                         , up = do
-                            exists <- linkExists wg
+                            refuseSite site
+                            exists <- linkExistsVia probe wg
                             unless exists addwg
                             setAddr
                             activate
                         }
   where
+    probe = wrap . NetNs.atSite site
     r' cmd = contramap (RunIp cmd) r
     withCommand :: IpCommand -> (IO () -> Op) -> Op
     withCommand cmd f =
@@ -212,18 +266,46 @@ iface r ip wg net =
             g :: (Reporter Binary.Report -> IO ()) -> Op
             g callbin = f (callbin (r' cmd))
          in
-            withBinary ip ipcommand cmd g
+            withBinary ip (ifaceCommandVia probe) cmd g
+
+-- | 'ipcommand' run at a site: unchanged on the host, 'NetNs.enterNetNs' in a namespace.
+ifaceCommand :: NetSite -> Command "ip" IpCommand
+ifaceCommand site = ifaceCommandVia (NetNs.atSite site)
+
+ifaceCommandVia :: (CreateProcess -> CreateProcess) -> Command "ip" IpCommand
+ifaceCommandVia w = let Command f = ipcommand in Command (w . f)
+
+{- | The 'Ref' of 'ifaceAt': @("wg-iface", name)@ on the host, as 'iface'
+always had; @("wg-iface", (namespace, name))@ in a namespace.
+-}
+ifaceRef :: NetSite -> WgName -> Ref
+ifaceRef HostNetwork wg = mkRef "wg-iface" wg
+ifaceRef (InNetNs ns) wg = mkRef "wg-iface" (ns.netnsName, wg)
+
+refuseSite :: NetSite -> IO ()
+refuseSite HostNetwork = pure ()
+refuseSite (InNetNs ns) = case NetNs.netnsNameProblems ns.netnsName of
+    [] -> pure ()
+    ps -> throwIO (userError ("wg-iface: " <> Text.unpack (Text.intercalate "; " ps)))
 
 -- | Does @ip link show dev NAME@ know the link?
 linkExists :: WgName -> IO Bool
-linkExists wg = do
-    (code, _, _) <- readCreateProcessWithExitCode (proc "ip" ["link", "show", "dev", Text.unpack wg]) ""
+linkExists = linkExistsVia id
+
+-- | 'linkExists' with the probe passed through a wrapper (e.g. 'NetNs.atSite').
+linkExistsVia :: (CreateProcess -> CreateProcess) -> WgName -> IO Bool
+linkExistsVia wrap wg = do
+    (code, _, _) <- readCreateProcessWithExitCode (wrap (proc "ip" ["link", "show", "dev", Text.unpack wg])) ""
     pure (code == ExitSuccess)
 
 checkIface :: WgName -> IpNet -> IO CheckResult
-checkIface wg net = do
-    (lcode, lout, _) <- readCreateProcessWithExitCode (proc "ip" ["-o", "link", "show", "dev", Text.unpack wg]) ""
-    (acode, aout, _) <- readCreateProcessWithExitCode (proc "ip" ["-o", "-4", "address", "show", "dev", Text.unpack wg]) ""
+checkIface = checkIfaceVia id
+
+-- | 'checkIface' with both probes passed through a wrapper (e.g. 'NetNs.atSite').
+checkIfaceVia :: (CreateProcess -> CreateProcess) -> WgName -> IpNet -> IO CheckResult
+checkIfaceVia wrap wg net = do
+    (lcode, lout, _) <- readCreateProcessWithExitCode (wrap (proc "ip" ["-o", "link", "show", "dev", Text.unpack wg])) ""
+    (acode, aout, _) <- readCreateProcessWithExitCode (wrap (proc "ip" ["-o", "-4", "address", "show", "dev", Text.unpack wg])) ""
     pure $ case (lcode, acode) of
         (ExitSuccess, ExitSuccess) -> interpretIface wg net (Text.decodeUtf8 lout) (Text.decodeUtf8 aout)
         (ExitFailure _, _) -> Failure ("no such link: " <> wg)
