@@ -126,7 +126,7 @@ layer0 =
             (Bwrap.bwrapArgs Bwrap.defaultBwrapConfig <> ["--", "/usr/sbin/pgbouncer", "/etc/pgbouncer/a.ini"])
             s.start_args
     , testCase "the ExecStart= line of a wrapped service" $ do
-        let svc = Systemd.Service Systemd.Simple "app" "app" "0022" (Bwrap.wrapStart Bwrap.bwrapExecutable full (Systemd.Start "/bin/sh" ["-c", "echo a b"])) Systemd.OnFailure Systemd.Process "/"
+        let svc = Systemd.Service Systemd.Simple "app" "app" "0022" (Bwrap.wrapStart Bwrap.bwrapExecutable full (Systemd.Start "/bin/sh" ["-c", "echo a b"])) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
             execStart = [l | l <- Text.lines (Systemd.render_service Systemd.System svc), "ExecStart=" `Text.isPrefixOf` l]
         assertEqual
             ""
@@ -303,7 +303,7 @@ userService = testCase "a wrapped ExecStart= runs under systemd --user, sandboxe
         Just bwrap -> withTempDir $ \dir -> withFreshName unitDir $ \name -> do
             let sandbox = Bwrap.defaultBwrapConfig{bwrap_uts = OwnUts (Just "salmon-unit"), bwrap_binds = [BindMount dir dir ReadWrite]}
                 start = Bwrap.wrapStart bwrap sandbox (Systemd.Start "/bin/sh" ["-c", Text.pack ("cd " <> dir <> " && cat /proc/sys/kernel/hostname > hostname.tmp && touch /etc/salmon-bwrap-test 2>denied; mv hostname.tmp hostname; exec sleep infinity")])
-                svc = Systemd.Service Systemd.Simple "" "" "0022" start Systemd.OnFailure Systemd.Process "/"
+                svc = Systemd.Service Systemd.Simple "" "" "0022" start Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
                 cfg = Systemd.Config Systemd.User unitDir name (Systemd.Unit "bwrap test" "default.target") svc (Systemd.Install "default.target")
                 node = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
             assertBool "up failed" =<< runUp node
