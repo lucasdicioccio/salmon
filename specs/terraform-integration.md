@@ -233,7 +233,8 @@ handling machinery needed.
    possible slice, immediately unblocks the pg-ha control-plane spec's
    "where do machine addresses come from" question.
 2. Wire a `TerraformSource` into `ControlPlaneSeed` (from the pg-ha spec)
-   as an alternative to hand-typed machine addresses.
+   as an alternative to hand-typed machine addresses. (Done: `cp_terraform`,
+   `ControlPlane.Terraform`; see its entry in `resources/module-notes.md`.)
 3. Live shell-out variant (`terraform output -json`, not just a captured
    file), once the captured-file path has been exercised for real.
 4. Model B (`Terraform.apply`, §3), only if/when there's a concrete need

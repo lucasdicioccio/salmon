@@ -25,18 +25,34 @@ module ControlPlane.Seed (
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Options.Applicative (help, helper, long, metavar, strOption, (<**>))
+import Options.Applicative (help, helper, long, metavar, optional, strOption, (<**>))
 import Options.Generic (ParseRecord (..))
 
+import ControlPlane.Terraform (TerraformAddresses)
 import qualified SreBox.PostgresPair as Pair
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 -- | The command line of @config@: where the declaration is.
-newtype Seed = Seed {seedFile :: FilePath}
+data Seed
+    = Seed
+    { seedFile :: FilePath
+    , seedTerraformOutputs :: Maybe FilePath
+    -- ^ a captured @terraform output -json@ read in place of the one the
+    -- declaration's @cp_terraform@ names (which must be there).
+    }
 
 instance ParseRecord Seed where
     parseRecord =
-        (Seed <$> strOption (long "file" <> metavar "PATH" <> help "the deployment's declaration, as JSON"))
+        ( Seed
+            <$> strOption (long "file" <> metavar "PATH" <> help "the deployment's declaration, as JSON")
+            <*> optional
+                ( strOption
+                    ( long "terraform-outputs"
+                        <> metavar "PATH"
+                        <> help "a captured `terraform output -json`, in place of the file named by the declaration's cp_terraform"
+                    )
+                )
+        )
             <**> helper
 
 -- | One deployment: a pair, its applications, the load balancers in front.
@@ -70,6 +86,10 @@ data ControlPlaneSeed
     , cp_apps :: [AppSeed]
     , cp_lb :: LbSeed
     , cp_dns :: Maybe DnsSeed
+    , cp_terraform :: Maybe TerraformAddresses
+    -- ^ machine addresses the declaration leaves out, read from a captured
+    -- @terraform output -json@ when the declaration is loaded (see
+    -- "ControlPlane.Terraform"). The derivation does not look at it.
     }
     deriving (Eq, Show, Generic)
 

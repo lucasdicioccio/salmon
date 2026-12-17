@@ -18,10 +18,13 @@ Every secret is pre-provisioned on the machine that reads it: the pair's
 passfiles where "SreBox.PostgresPairPrereqs" says, and each application
 role's @.pgpass@ under the declared directories. This binary moves none.
 -}
-module ControlPlane (main, configure, loadSeed) where
+module ControlPlane (main, configure, loadSeed, loadSeedWith) where
 
 import Control.Exception (throwIO)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.Aeson.Types as Aeson
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
 import Options.Applicative (execParser, fullDesc, header, info, progDesc)
@@ -34,8 +37,10 @@ import qualified Salmon.Builtin.CommandLine as CLI
 import qualified Salmon.Builtin.Nodes.Self as Self
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Reporter (reportPrint)
+import SreBox.TerraformState (OutputsHandle (..), TerraformSource (..), readOutputs, renderReadError)
 
 import qualified ControlPlane.Gen as Gen
+import qualified ControlPlane.Terraform as Terraform
 import ControlPlane.Ops (program)
 import ControlPlane.Seed
 import ControlPlane.Spec
@@ -54,7 +59,7 @@ problem) before anything is printed that a @run up@ could act on.
 -}
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> do
-    result <- loadSeed seed.seedFile
+    result <- loadSeedWith seed.seedTerraformOutputs seed.seedFile
     cp <- either (\why -> throwIO (userError ("salmon-control-plane: " <> why))) pure result
     self <- Self.readSelfPath_linux
     case Gen.gen self cp of
@@ -62,14 +67,41 @@ configure = Configure $ \seed -> do
         Left problems -> throwIO (userError ("salmon-control-plane: " <> Text.unpack (Text.intercalate "; " problems)))
 
 {- | The declaration in a file, the applications' binaries anchored at its
-directory when relative.
+directory when relative, and the addresses it leaves to Terraform filled
+in (see "ControlPlane.Terraform").
 -}
 loadSeed :: FilePath -> IO (Either String ControlPlaneSeed)
-loadSeed path = do
+loadSeed = loadSeedWith Nothing
+
+{- | 'loadSeed', with a captured @terraform output -json@ in place of the
+one the declaration names. A relative path in the declaration is read from
+the declaration's directory; one given here, from the current directory.
+-}
+loadSeedWith :: Maybe FilePath -> FilePath -> IO (Either String ControlPlaneSeed)
+loadSeedWith outputsOverride path = do
     bytes <- LByteString.readFile path
     home <- takeDirectory <$> makeAbsolute path
-    pure (anchored home <$> Aeson.eitherDecode bytes)
+    override <- traverse makeAbsolute outputsOverride
+    case Aeson.eitherDecode bytes >>= Aeson.parseEither terraformOf of
+        Left why -> pure (Left why)
+        Right (decl, tf) -> do
+            filled <- case (tf, override) of
+                (Nothing, Nothing) -> pure (Right decl)
+                (Nothing, Just _) -> pure (Left "--terraform-outputs was given, but the declaration has no cp_terraform naming what to read from it")
+                (Just t, _) -> do
+                    let t' = t{Terraform.tf_outputs = withSource (maybe (anchorSource home) (const . CapturedOutputs) override) t.tf_outputs}
+                    r <- readOutputs t'.tf_outputs
+                    pure $ do
+                        outs <- first (Text.unpack . renderReadError) r
+                        v <- first (Text.unpack . Text.intercalate "; ") (Terraform.fillFromOutputs outs t' decl)
+                        pure (setKey "cp_terraform" (Aeson.toJSON t') v)
+            pure (anchored home <$> (filled >>= Aeson.parseEither Aeson.parseJSON))
   where
+    terraformOf v = Aeson.withObject "ControlPlaneSeed" (\o -> (,) v <$> o Aeson..:? "cp_terraform") v
+    withSource f h = h{handleSource = f h.handleSource}
+    anchorSource home (CapturedOutputs p) = CapturedOutputs (anchor home p)
+    setKey k x (Aeson.Object o) = Aeson.Object (KeyMap.insert k x o)
+    setKey _ _ v = v
     anchored home cp = cp{cp_apps = [app{app_binary = anchor home app.app_binary} | app <- cp.cp_apps]}
     anchor home p
         | null p || isAbsolute p = p

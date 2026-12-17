@@ -3092,7 +3092,8 @@ shell-out and the wiring into the control-plane seed are later cards.
   no sensitive value in any public text (including truncated documents and every lookup's error), a renamed
   lookup being the lookup under Terraform's name, JSON round-trip of handles and references, and `readSensitive`
   returning every written value. **Not run:** no `terraform` binary was run and no document came from a real
-  `terraform output -json`; nothing calls the module yet (no seed, binary or recipe uses it).
+  `terraform output -json`. Its first caller is `salmon-control-plane`'s declaration (see "`cp_terraform`" under
+  `salmon-control-plane`); no recipe uses it.
 
 ## Build
 
@@ -8261,6 +8262,43 @@ in `nginx:alpine` (podman, no network). **Not run:** anything against a machine:
 self-calls, an app connecting through a bouncer, nginx on a box, a Cloud DNS call. **Not done:** the Patroni tier
 (the owner's choice for real traffic: the seed has only the pair), `Tier`/`HardwareProfile` (phase 6), monitoring
 (phase 7), microdns publication of the fan-out, per-machine ssh options.
+
+### `cp_terraform`: machine addresses from a captured `terraform output -json` (`ControlPlane.Terraform`, feature `7a797aee`)
+
+Step 2 of `specs/terraform-integration.md`. An optional `cp_terraform` in the declaration: an `OutputsHandle`
+(`tf_outputs`, with its name mapping) and `tf_addresses`, bindings `{"member": "A"|"B" | "bouncer": NAME | "app":
+APP, "instance": LABEL | "lb_box": LABEL, "field": F, "output": NAME[, "index": I]}`. Bindable fields:
+`member_host`, `member_ssh_host`, `bouncer_ssh_host`, `ba_for_members`, `ba_for_apps`, `inst_ssh_host`,
+`inst_lb_host`, `box_address`, `box_ssh_host`; anything else is refused, as is a field bound twice.
+
+- **Override, else read, on the JSON.** `loadSeedWith` reads the file as a `Value`, reads the captured outputs
+  (relative path: from the declaration's directory; `config --terraform-outputs PATH` replaces the file), fills
+  each bound field the declaration leaves out or writes `null` (`fillAddresses`), then decodes the seed. Done on
+  the JSON because the fields are required `Text` in `Pair.Member`/`Pair.Bouncer`/... and those types are
+  shared with `salmon-pgpair`: no type changed. A written field wins and its output is not looked at (a hand
+  override works while an output is missing). `ba_for_*` for a bouncer with no `cp_bouncer_addresses` entry adds
+  one. After filling the seed is the hand-typed one, so `Gen.gen` (unchanged, does not read `cp_terraform`)
+  derives and refuses as usual, and the directive is byte-identical to the hand-typed declaration's.
+- **Refusals** (all collected, at `config` time, naming the machine, the field, the output and the file): a
+  missing output, a sensitive one (an address is not a secret, `SensitiveRefused`), not a string, `index` on a
+  non-list or out of range, an empty value, a machine the declaration does not have. No value of the document is
+  in any of them beyond the type decoder's message for a non-sensitive output.
+- A declaration without `cp_terraform` loads as before (the error text of a malformed file now comes from
+  decoding a `Value` first). The seed's `ToJSON` now has a `cp_terraform` key (`null`); the seed's JSON is not
+  part of the directive.
+
+**Run:** Layer 0, `Test.ControlPlaneTerraformSpec` in `salmon-apps-test` (`-p ControlPlane`, 81 cases with
+`Test.ControlPlaneSpec`, also at `--quickcheck-tests 1000`): filling the example's addresses gives the
+hand-typed seed and plan; overrides, `null`, optional fields, the added bouncer entry, list elements, the
+handle's renaming; 13 refusals, every refusal reported, no sensitive value in one; `loadSeed`/`loadSeedWith` through temporary files
+(relative captured path, `--terraform-outputs`, a missing file, the flag without `cp_terraform`, an old
+declaration); properties over generated seeds (left-out addresses read back give the hand-typed seed and plan,
+with renamed and list outputs; with every address written nothing is read; filling is idempotent; a declaration
+without the key decodes as before; binding JSON round trip; no sensitive value in any refusal). By hand: `config`
+of a declaration with member, bouncer and box addresses left to a fixture outputs file printed the same bytes
+as the hand-typed declaration; a short outputs file was refused naming four bindings. **Not run:** no
+`terraform` binary, no output document from a real root; the live `terraform output -json` variant (step 3)
+is not done.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

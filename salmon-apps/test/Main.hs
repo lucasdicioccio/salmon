@@ -5,6 +5,7 @@ import Test.Tasty (defaultMain, testGroup)
 import qualified Test.ClickHouseToySpec as ClickHouseToySpec
 import qualified Test.CloudrunSpec as CloudrunSpec
 import qualified Test.ControlPlaneSpec as ControlPlaneSpec
+import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
 import qualified Test.DevHostSpec as DevHostSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
 import qualified Test.FleetSpec as FleetSpec
@@ -22,6 +23,7 @@ main =
             [ ClickHouseToySpec.tests
             , CloudrunSpec.tests
             , ControlPlaneSpec.tests
+            , ControlPlaneTerraformSpec.tests
             , DevHostSpec.tests
             , GuestFixturesSpec.tests
             , FleetSpec.tests

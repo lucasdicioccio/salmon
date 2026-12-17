@@ -32,6 +32,7 @@ library
                     ControlPlane.Ops
                     ControlPlane.Seed
                     ControlPlane.Spec
+                    ControlPlane.Terraform
                     PgPair
                     QemuPgHaToy
                     PatroniRootfs
@@ -235,6 +236,7 @@ test-suite salmon-apps-test
     hs-source-dirs:   test
     other-modules:    Test.ClickHouseToySpec
                     , Test.ControlPlaneSpec
+                    , Test.ControlPlaneTerraformSpec
                     , Test.CloudrunSpec
                     , Test.DevHostSpec
                     , Test.GuestFixturesSpec

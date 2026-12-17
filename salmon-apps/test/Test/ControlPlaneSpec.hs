@@ -2,7 +2,7 @@
 ("ControlPlane.Gen") as data, and the directive's graphs ("ControlPlane.Ops")
 folded. Nothing here reaches a machine: no ssh, no rsync, no gcloud, no nginx.
 -}
-module Test.ControlPlaneSpec (tests) where
+module Test.ControlPlaneSpec (tests, seed0, genSeed, planOf) where
 
 import qualified Data.Aeson as Aeson
 import Data.Either (isRight)
@@ -361,6 +361,7 @@ seed0 =
         , cp_apps = [tool, reports]
         , cp_lb = LbSeed [LbBox "lb1" "203.0.113.2" "admin" "10.0.2.1", LbBox "lb2" "203.0.113.1" "admin" "10.0.2.2"] 80 "/etc/nginx/conf.d"
         , cp_dns = Just (DnsSeed "my-project" "example-zone" "example.com." 300)
+        , cp_terraform = Nothing
         }
   where
     member host = Pair.Member "root" host "main" 5432 Nothing Nothing
