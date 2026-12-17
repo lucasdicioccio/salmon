@@ -32,6 +32,7 @@ import qualified Test.PgVectorSpec as PgVectorSpec
 import qualified Test.PgVectorDemoSpec as PgVectorDemoSpec
 import qualified Test.PlakarSpec as PlakarSpec
 import qualified Test.WireGuardMeshSpec as WireGuardMeshSpec
+import qualified Test.DnsFanoutSpec as DnsFanoutSpec
 import qualified Test.WireGuardSpec as WireGuardSpec
 import qualified Test.NetbirdSpec as NetbirdSpec
 import qualified Test.PortMappingSpec as PortMappingSpec
@@ -228,6 +229,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PlakarSpec.tests
             , WireGuardSpec.tests
             , WireGuardMeshSpec.tests
+            , DnsFanoutSpec.tests
             , NetbirdSpec.tests
             , PortMappingSpec.tests
             , RsyncSpec.tests

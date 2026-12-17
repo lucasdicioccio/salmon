@@ -26,6 +26,7 @@ library
                    , SreBox.Environment
                    , SreBox.Initialize
                    , SreBox.DNSRegistration
+                   , SreBox.DnsFanout
                    , SreBox.MicroDNS
                    , SreBox.PostgresInit
                    , SreBox.Postgrest
@@ -116,6 +117,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PlakarSpec
                     , Test.WireGuardSpec
                     , Test.WireGuardMeshSpec
+                    , Test.DnsFanoutSpec
                     , Test.NetbirdSpec
                     , Test.PortMappingSpec
                     , Test.RsyncSpec

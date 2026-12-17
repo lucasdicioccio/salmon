@@ -7557,6 +7557,44 @@ so dicioccio.fr kept serving the old Let's Encrypt cert. Its unit now watches ev
 fallback (or last-resort) pair, keyed. A renewal restarts the one process serving every site (a short outage for all of
 them). Run: deployed to the box (2026-11-12); dicioccio.fr then served the renewed cert.
 
+## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
+
+Step 4 of `specs/pg-ha-control-plane.md`'s plan, §6's "DNS fan-out first": one name answered with every
+load-balancer box's address, clients choosing among them. Pure; the nodes that publish it are the existing ones.
+
+- **Why not `SreBox.DNSRegistration`.** microdns keeps one *dynamic* record per name: `POST /register/auto/NAME`
+  (and `/register/a/...`) replaces every earlier dynamic record of that fqdn (`insertRR` in microdns's
+  `DynamicRegistration`, read on GitHub, 2026-12-17). Two LB boxes running the registration cron for one name would
+  take turns each minute, not add up. So `DNSRegistration` is unchanged and a fan-out name is not registered
+  dynamically; it goes into microdns's **zone file**, whose `A` lines for one name microdns answers together.
+- **microdns.** `zoneWithFanouts fanouts base` appends, per fan-out, a `-- salmon fan-out: NAME.` comment and one
+  `A NAME. ADDRESS` line per address to the zone text a caller already passes (`microdns_cfg_zonefileContents`).
+  No fan-out returns `base` unchanged (byte for byte), so a caller that adds none renders what it rendered. microdns
+  reads the zone once, at start: a deployment whose fan-out changes should set `MicroDNS.unit_watch_zone` (which
+  rewrites the unit's watch line once, so one restart when turned on). Not done for anyone here: there is no caller.
+- **Cloud DNS.** `cloudDnsRecordSet zone ttl fanout` is one `CloudDns.RecordSet` of type A holding every address, for
+  the existing `CloudDns.recordSet` (whose check compares data as a set, and whose effect site is name+type: it
+  takes over what is there).
+- **Canonical.** Addresses are parsed strictly (dotted decimal, no leading zero, each octet <= 255), sorted
+  numerically and deduplicated, so instance order or a repeated address changes neither the zone lines nor the record
+  set (nor, so, any `notes`). Refusals (public text): no address, a non-IPv4 address, an empty/over-long label or
+  name, a character outside `[A-Za-z0-9_-]`, a `*` that is not the whole leftmost label, and two fan-outs for one
+  name (`fanoutsProblems`). IPv6/AAAA is not supported.
+- **The LBs.** `FrontLb` (a name, `[LbInstance label address]`, one `Nginx.NginxConfig`): `frontFanout` is the
+  instances' addresses under the name, `frontInstances` pairs every instance with the same config (each box runs
+  `Nginx.setup` on it, unchanged), `frontProblems` adds two instances with one label or one address, and no vhost
+  whose `server_name` is the name (nginx would answer with its default server). Nothing here decides an instance is
+  dead or drops it from the list; VRRP/keepalived stays future work.
+
+**Run:** Layer 0 only, `Test.DnsFanoutSpec` (24 cases, QuickCheck properties also at 1000 tests): the zone lines and
+their order, the appended zone, the wildcard, the refusals, the JSON round trip, the IPv4 parser (render/parse
+identity, >255 and leading-zero refusals), the record set and `CloudDns.interpretRecordDescribe` taking the live set
+in another order as `Success`, the record data equal to the zone lines' addresses, order/repeat invariance of both
+renderings, and the front-LB derivation and refusals. **Not run:** microdns loading a zone with these lines (its
+parser's `A` syntax and multi-record answers were read in its source, not exercised), any `dig` against it, nginx
+on two boxes, any Cloud DNS call. No recipe or binary uses the module yet (the control-plane seed, `459c95e2`, is
+the intended caller).
+
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
 `Test.AcmeMicrodnsSpec` (experimental package's test suite, Layer 2) orders certificates through
