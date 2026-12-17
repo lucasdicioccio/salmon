@@ -6716,6 +6716,49 @@ and neither password. As a `CREATEDB CREATEROLE` admin: the same shape converges
 `Unknown` and a second walk evaluates only that node. Not run: Cloud SQL or any managed server,
 HAProxy/VIP routing to a Patroni leader, `sslmode`/TLS options, PostgreSQL other than 16, Layer 3.
 
+**Routing to the leader with libpq multi-host strings** (`Nodes/Postgres/MultiHost.hs`, the
+`admin_routing` of `Remote.Admin`, `PgBouncer.leaderUpstream`; projectz feature `02c7b43b`,
+`specs/pg-patroni.md` "Routing to the leader" option 1). A `MultiHost` is every member (`Server`s,
+in the order libpq tries them) plus a `target_session_attrs`; `leader` is `read-write`. Nothing names
+a primary: after a failover the same text reaches the new leader at the next connect. What is
+load-bearing:
+- **Opt-in, nothing existing renders differently.** `Remote.admin` sets `admin_routing = Nothing`,
+  and such an admin's conninfo, `help` and refs are what they were (pinned in
+  `Test.PostgresMultiHostSpec`, besides the existing `PostgresRemoteSpec` pins). `Admin`'s JSON
+  omits a `Nothing` routing (`omitNothingFields`), so an old directive reads and an unrouted admin
+  writes the same keys. `Postgres.connstring`/`connstringWithoutPassword` and `PgBouncer.renderIni`
+  are untouched and now pinned byte for byte.
+- **A routed admin** (`routedAdmin`) replaces the connection string's server (no longer used) with
+  `host='a,b,c' port='p1,p2,p3' target_session_attrs='…'`, after the options, so an option cannot
+  redirect it. Its nodes are keyed by `siteText` (`a:5432,b:5432 (read-write)`) instead of
+  `(host, port)`: the routed endpoint is another effect site than any one member, as a VIP already is.
+  A list that cannot be rendered (`multiHostProblems`: no member, an empty host, a host with `,`,
+  whitespace or URL structure, a port outside 1..65535, a member twice) makes `up` throw and every
+  check `Unknown` without running psql.
+- **The URL form** (`multiHostConnstring`, `…WithoutPassword`) percent-encodes user, password and
+  database (the single-server `connstring` does not, and is left so) and brackets IPv6 hosts. It
+  holds the password: for a file written at `up`, never for `help`/`notes`/argv. No recipe uses it yet.
+- **PgBouncer cannot do this.** PgBouncer 1.24.1 (Debian trixie, checked in a container) takes
+  `host=a,b` but round-robins over it with no role check, and refuses `target_session_attrs`
+  ("unrecognized connection parameter"; the ini then fails to load). So a member list in an
+  `UpstreamDb` would send writes to replicas. `leaderUpstream host listener db` builds the upstream
+  from a HAProxy listener and refuses any but a `/primary` one: the ini is the same text across a
+  failover, so the bouncer is not restarted. Nothing refuses a comma in a hand-built `UpstreamDb`.
+- libpq routes at connect time only: a session already open on a demoted leader stays there.
+Run: Layer 0 in `Test.PostgresMultiHostSpec` (exact keyword/value, URL and site renders; target
+spellings; QuickCheck: percent-encoding decodes back, no password in the password-less URL,
+member order kept, JSON round-trip, generated members have no problem and a separator or URL
+character is refused, libpq's reading of a routed conninfo gives the declared hosts/ports/target
+whatever the options say, refs depend on the members and target only; refs and help of all five
+routed nodes; a bad list fails `up` and checks `Unknown`; `leaderUpstream` accepts only `Primary`;
+the pins above). Layer 2 in the same module: two `postgres:16-alpine` containers, the first listed
+set `default_transaction_read_only=on` by `ALTER SYSTEM` (which `read-write` refuses as it refuses a
+standby); a routed `remoteDatabase` is missing, then created on the writable one only; after the two
+swap roles by `ALTER SYSTEM` and a reload, a second database lands on the other, the declaration
+unchanged. **Not run:** a real Patroni failover through it (Layer 3, the T2/T6 scenarios), a
+bouncer behind HAProxy, a server in recovery (rather than read-only by default), `prefer-standby`
+or the other targets against a server, the URL form with any client.
+
 Streaming replication (`primaryReplicationSetup`/`standbyReplicationSetup`, and the switchover
 recipe sketched in `specs/pg-switchover.md` on top of them). **`standbyReplicationSetup` is the
 one builtin in the tree whose `up` runs `rm -rf` on somebody's data**, so what guards it is the

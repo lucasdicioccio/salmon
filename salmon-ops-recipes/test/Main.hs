@@ -89,6 +89,7 @@ import qualified Test.AppInstanceSpec as AppInstanceSpec
 import qualified Test.PostgresPairPrereqsSpec as PostgresPairPrereqsSpec
 import qualified Test.PostgresSwitchoverSpec as PostgresSwitchoverSpec
 import qualified Test.PostgresTemplateSpec as PostgresTemplateSpec
+import qualified Test.PostgresMultiHostSpec as PostgresMultiHostSpec
 import qualified Test.PostgresRemoteSpec as PostgresRemoteSpec
 import qualified Test.PostgresUserSpec as PostgresUserSpec
 import qualified Test.PostgresTlsSpec as PostgresTlsSpec
@@ -177,6 +178,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , PostgresTemplateSpec.sandboxTests
                 , PostgresUserSpec.sandboxTests
                 , PostgresRemoteSpec.sandboxTests
+                , PostgresMultiHostSpec.sandboxTests
                 , MigratorTemplateSpec.tests
                 , PgBackRestSpec.sandboxTests
                 , PatroniClusterConfigSpec.sandboxTests
@@ -290,6 +292,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PostgresTemplateSpec.tests
             , PostgresUserSpec.tests
             , PostgresRemoteSpec.tests
+            , PostgresMultiHostSpec.tests
             , PostgresTlsSpec.tests
             , PostgrestCloudRunSpec.tests
             , QemuResolveKernelSpec.tests

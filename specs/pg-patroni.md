@@ -131,6 +131,12 @@ first and one of the others:
 1. **libpq multi-host connection strings:**
    `host=a,b,c target_session_attrs=read-write`. No new process; works only
    for libpq clients and only at connect time.
+   **Done** as `Salmon.Builtin.Nodes.Postgres.MultiHost` (`leader members`)
+   and the opt-in `Remote.routedAdmin`: the connection-string admin nodes
+   reach whichever member accepts writes. Not for PgBouncer, which refuses
+   `target_session_attrs` and round-robins a host list: a bouncer's upstream
+   is the HAProxy primary listener (`PgBouncer.leaderUpstream`). Shown on two
+   containers swapping read-only roles (Layer 2), not across a real failover.
 2. **`vip-manager`:** a floating IP that follows the leader key in etcd.
    Needs one L2 segment.
 3. **HAProxy** with `option httpchk` on `GET /primary` (port 8008): the
