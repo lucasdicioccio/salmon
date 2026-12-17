@@ -1,10 +1,15 @@
-module Salmon.Builtin.Nodes.User where
+module Salmon.Builtin.Nodes.User (
+    module Salmon.Builtin.Nodes.User,
+    User (..),
+    Group (..),
+) where
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
+import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -27,9 +32,6 @@ data Report
     deriving (Show)
 
 -------------------------------------------------------------------------------
-
-newtype Group = Group {groupName :: Text}
-    deriving (Show, Eq, Ord)
 
 group :: Reporter Report -> Track' (Binary "groupadd") -> Group -> Op
 group r groupadd grp =
@@ -71,9 +73,6 @@ skipIfGroupExists grp = do
         _ -> Failure ("no such group: " <> grp.groupName)
 
 -------------------------------------------------------------------------------
-
-newtype User = User {userName :: Text}
-    deriving (Show, Eq, Ord)
 
 data NewUser = NewUser {newUser :: User, groups :: [Group]}
 

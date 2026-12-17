@@ -111,6 +111,8 @@ library
                    , Salmon.Builtin.Nodes.Git
                    , Salmon.Builtin.Nodes.User
                    , Salmon.Builtin.Nodes.RunAs
+                   , Salmon.Builtin.Nodes.RunAs.Core
+                   , Salmon.Builtin.Nodes.User.Identity
                    , Salmon.Builtin.Nodes.Keys
                    , Salmon.Builtin.Nodes.Deferred
                    , Salmon.Builtin.Nodes.Bwrap

@@ -5,6 +5,16 @@ module Salmon.Builtin.Nodes.Binary (
     justInstall,
     Command (..),
     withBinary,
+
+    -- * Whose identity a command runs under
+    Invoker (..),
+    asSelf,
+    withInvoker,
+    withInvokerStdin,
+    withInvokerStdinTapped,
+    withInvokerStdinAtUp,
+    withInvokerArgAtUp,
+    withInvokerIO,
     withBinaryStdin,
     withBinaryStdinAtUp,
     withBinaryArgAtUp,
@@ -45,6 +55,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.NodeLog (Channel (..))
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Filesystem
+import Salmon.Builtin.Nodes.RunAs.Core (RunAs (..), applyRunAs)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
@@ -115,12 +126,88 @@ data Command (wellKnownName :: Symbol) arg
 
 {- | Captures the property that, to use a binary one needs to inherit the
 dependencies from the binary provider.
+
+It is 'withInvoker' of 'asSelf': the command runs as the salmon process
+itself, exactly as rendered, and depends on the binary and nothing else.
 -}
 withBinary :: Track' (Binary x) -> Command x arg -> arg -> ((Reporter Report -> IO ()) -> Op) -> Op
-withBinary = withBinaryWith captured
+withBinary t = withInvoker (asSelf t)
 
+-- | 'withInvokerStdin' of 'asSelf'.
 withBinaryStdin :: Track' (Binary x) -> Command x arg -> arg -> ByteString -> ((Reporter Report -> IO ()) -> Op) -> Op
-withBinaryStdin = withBinaryStdinWith captured
+withBinaryStdin t = withInvokerStdin (asSelf t)
+
+-------------------------------------------------------------------------------
+
+{- | Everything needed to invoke a binary: where the binary comes from, whose
+identity it runs under, and how that identity is provisioned (L1 of
+@specs/multi-user-privilege-separation.md@). 'asSelf' is what every
+'withBinary' is; "Salmon.Builtin.Nodes.RunAs" has the rest of the
+vocabulary and re-exports this.
+
+A node whose identity is chosen by its caller (it takes an 'Invoker' rather
+than building one) must put 'invoker_runAs' in its 'mkRef' key: two
+declarations of one command under two identities are two effect sites, and
+with one key the fold would keep only one of them. 'RunAs' is 'Hashable'
+for that. 'withInvoker' does not do it: the node, not the invoker, owns its
+'ref'.
+-}
+data Invoker (x :: Symbol)
+    = Invoker
+    { invoker_binary :: Track' (Binary x)
+    -- ^ The binary, as for 'withBinary'.
+    , invoker_runAs :: RunAs
+    -- ^ Whose identity the command runs under; 'applyRunAs' renders it.
+    , invoker_identity :: Track' RunAs
+    {- ^ Provisions what switching to 'invoker_runAs' needs (the wrapper
+    binary, the target account), made a predecessor of the node.
+    'ignoreTrack' when both exist already. Never run for 'RunAsSelf', which
+    switches nothing and so needs nothing.
+    -}
+    }
+
+{- | The identity invoker: the binary, no identity switch, nothing more to
+provision. @'withInvoker' ('asSelf' t)@ is @'withBinary' t@: same rendered
+command, same dependencies, same node.
+-}
+asSelf :: Track' (Binary x) -> Invoker x
+asSelf t = Invoker t RunAsSelf ignoreTrack
+
+{- | 'tracking' the invoker's binary, then making its identity's
+provisioning a predecessor too, unless it is 'RunAsSelf': that adds no
+predecessor at all (not even an empty one), so that 'asSelf' leaves the
+graph exactly as 'withBinary' always made it.
+-}
+trackingInvoker :: Invoker x -> (a -> (b, Binary x)) -> a -> (b -> Op) -> Op
+trackingInvoker inv mk arg use =
+    case inv.invoker_runAs of
+        RunAsSelf -> used
+        r -> used `inject` run inv.invoker_identity r
+  where
+    used = tracking inv.invoker_binary mk arg use
+
+-- | The command as the invoker runs it: every rendering through 'applyRunAs'.
+invokedCommand :: Invoker x -> Command x arg -> Command x arg
+invokedCommand inv cmd = Command (applyRunAs inv.invoker_runAs . prepare cmd)
+
+{- | 'withBinary' under an 'Invoker': the command is rewritten by
+'applyRunAs' before it is closed over (so its 'CommandStart',
+'CommandStopped' and 'CommandFailed' name the wrapper, which is what ran),
+and the invoker's identity provisioning is a predecessor beside the binary.
+Output is 'captured', stdin is the given bytes (here none) on a pipe, never
+this process's own.
+
+The wrapper adds the account name (and for 'ViaSetpriv' the group name) to
+argv and nothing else: an invoker never carries secret bytes, and whatever
+the command itself puts in argv is as public as it always was.
+-}
+withInvoker :: Invoker x -> Command x arg -> arg -> ((Reporter Report -> IO ()) -> Op) -> Op
+withInvoker inv cmd arg consumeIO =
+    withInvokerStdinTapped captured plainLines inv cmd arg "" consumeIO
+
+-- | 'withBinaryStdin' under an 'Invoker'; see 'withInvoker'.
+withInvokerStdin :: Invoker x -> Command x arg -> arg -> ByteString -> ((Reporter Report -> IO ()) -> Op) -> Op
+withInvokerStdin = withInvokerStdinTapped captured plainLines
 
 -- | 'withBinary' with a say in where the command's output goes; see 'Routing'.
 withBinaryWith :: Routing -> Track' (Binary x) -> Command x arg -> arg -> ((Reporter Report -> IO ()) -> Op) -> Op
@@ -164,9 +251,17 @@ lines and the node's log. Without a 'Stream' sink in the 'Routing' there are
 no lines and the tap is never called.
 -}
 withBinaryStdinTapped :: Routing -> LineTap -> Track' (Binary x) -> Command x arg -> arg -> ByteString -> ((Reporter Report -> IO ()) -> Op) -> Op
-withBinaryStdinTapped routing tap t cmd arg stdin consumeIO =
+withBinaryStdinTapped routing tap t = withInvokerStdinTapped routing tap (asSelf t)
+
+{- | 'withBinaryStdinTapped' under an 'Invoker'; see 'withInvoker'. Every
+@withBinary*@ and @withInvoker*@ running a 'Command' whose argument and
+stdin are known at graph build is this one.
+-}
+withInvokerStdinTapped :: Routing -> LineTap -> Invoker x -> Command x arg -> arg -> ByteString -> ((Reporter Report -> IO ()) -> Op) -> Op
+withInvokerStdinTapped routing tap inv cmd0 arg stdin consumeIO =
     -- we use laziness here so that the Ref we add as Referral is the Ref from the enclosed Op (which has a circular dep itself)
-    let mk a = (untrackedExecWith routing cmd a stdin, Binary)
+    let cmd = invokedCommand inv cmd0
+        mk a = (untrackedExecWith routing cmd a stdin, Binary)
         -- wrap consumer by capturing the reporter being passed around
         fconsume :: (Reporter Report -> IO ()) -> Op
         fconsume f =
@@ -175,7 +270,7 @@ withBinaryStdinTapped routing tap t cmd arg stdin consumeIO =
                 g r = f (nodeLogTap tap (opAct ret) (contramap (Requested (opAct ret)) r))
              in
                 consumeIO g
-        ret = tracking t mk arg fconsume
+        ret = trackingInvoker inv mk arg fconsume
      in ret
 
 {- | 'withBinaryStdin' for a command whose stdin can only be made at @up@
@@ -186,12 +281,17 @@ need fresh randomness on each application (a salted verifier, see
 carry. Output is 'captured'.
 -}
 withBinaryStdinAtUp :: Track' (Binary x) -> Command x arg -> arg -> ((ByteString -> Reporter Report -> IO ()) -> Op) -> Op
-withBinaryStdinAtUp t cmd arg consumeIO =
-    let mk a = (\stdin -> untrackedExecWith captured cmd a stdin, Binary)
+withBinaryStdinAtUp t = withInvokerStdinAtUp (asSelf t)
+
+-- | 'withBinaryStdinAtUp' under an 'Invoker'; see 'withInvoker'.
+withInvokerStdinAtUp :: Invoker x -> Command x arg -> arg -> ((ByteString -> Reporter Report -> IO ()) -> Op) -> Op
+withInvokerStdinAtUp inv cmd0 arg consumeIO =
+    let cmd = invokedCommand inv cmd0
+        mk a = (\stdin -> untrackedExecWith captured cmd a stdin, Binary)
         fconsume :: (ByteString -> Reporter Report -> IO ()) -> Op
         fconsume f =
             consumeIO (\stdin r -> f stdin (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
-        ret = tracking t mk arg fconsume
+        ret = trackingInvoker inv mk arg fconsume
      in ret
 
 {- | 'withBinary' for a command whose argument can only be made at @up@
@@ -202,11 +302,16 @@ see "Salmon.Builtin.Nodes.Podman".@pushImageId@), which a value fixed at
 graph build cannot carry. Output is 'captured', stdin is empty.
 -}
 withBinaryArgAtUp :: Track' (Binary x) -> Command x arg -> ((arg -> Reporter Report -> IO ()) -> Op) -> Op
-withBinaryArgAtUp t cmd consumeIO =
-    let mk () = (\a -> untrackedExecWith captured cmd a "", Binary)
+withBinaryArgAtUp t = withInvokerArgAtUp (asSelf t)
+
+-- | 'withBinaryArgAtUp' under an 'Invoker'; see 'withInvoker'.
+withInvokerArgAtUp :: Invoker x -> Command x arg -> ((arg -> Reporter Report -> IO ()) -> Op) -> Op
+withInvokerArgAtUp inv cmd0 consumeIO =
+    let cmd = invokedCommand inv cmd0
+        mk () = (\a -> untrackedExecWith captured cmd a "", Binary)
         fconsume f =
             consumeIO (\a r -> f a (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
-        ret = tracking t mk () fconsume
+        ret = trackingInvoker inv mk () fconsume
      in ret
 
 {- | Sends the lines of a streamed command to "Salmon.Builtin.NodeLog" under
@@ -485,9 +590,17 @@ data CommandIO (wellKnownName :: Symbol) arg ioarg
     }
 
 withBinaryIO :: Track' (Binary x) -> CommandIO x arg ioarg -> arg -> ((ioarg -> IO RunningCommand) -> Op) -> Op
-withBinaryIO t cmd arg consumeIO =
-    let mk a = (untrackedExecIO cmd a, Binary)
-     in tracking t mk arg consumeIO
+withBinaryIO t = withInvokerIO (asSelf t)
+
+{- | 'withBinaryIO' under an 'Invoker': the 'CreateProcess' the 'CommandIO'
+makes is rewritten by 'applyRunAs' once made, so the two ways of rendering a
+command do not diverge. Standard input is detached as for 'withBinaryIO'.
+-}
+withInvokerIO :: Invoker x -> CommandIO x arg ioarg -> arg -> ((ioarg -> IO RunningCommand) -> Op) -> Op
+withInvokerIO inv cmd0 arg consumeIO =
+    let cmd = CommandIO (\a io -> applyRunAs inv.invoker_runAs <$> prepareIO cmd0 a io)
+        mk a = (untrackedExecIO cmd a, Binary)
+     in trackingInvoker inv mk arg consumeIO
 
 {- | Starts the command. A command that says nothing about its standard
 input gets @\/dev\/null@, not this process's own (see 'detachedStdin'); one
