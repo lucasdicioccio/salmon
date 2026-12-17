@@ -7046,6 +7046,24 @@ unit fails the start, 218/CAPABILITIES). So a user-scope Layer 2 test here would
 and none was written. **Not run:** any directive's effect on a real system-scope service (needs root), any
 hardened recipe, `salmon-personal-apps` (not in this checkout; the experimental package and its tests were
 built through a project file listing the four packages, and its Layer 0 tests pass).
+**`Hardening` also carries `harden_network_namespace_path :: Maybe FilePath`** (feature `5a2323f5`, §3 of
+`specs/netns-traffic-pinning.md`): `NetworkNamespacePath=`, the service joins the namespace that file names
+(`/run/netns/NAME` for an `ip netns add` one; `NetNamespace.netnsPath` in the unmerged NetNamespace builtin, PR #346,
+gives that path, and its `netns` op must be a dependency of the service node, nothing in the type enforces it). It
+is a `Hardening` field, not the spec's separate `Service` field, so that `noHardening` (`Nothing`) covers every
+existing declaration with no construction site touched and it sits by `harden_private_network`, which systemd
+ignores once the path is set. Written last in `render_hardening`, `%` doubled, never quoted. Load-bearing, from
+`systemd-analyze verify` (systemd 259) on hand-written units: systemd keeps quotes literally (a quoted value is
+"not absolute, ignoring"), so `quoteArg` must not be used here; a relative path is **ignored with only a warning
+and the service starts in the host's namespace**: nothing in salmon refuses one; spaces are accepted unquoted; `%n`
+would be expanded as a specifier, hence the doubling. A newline in the path is not guarded (nor in any other
+field). **Run:** Layer 0 only (`Test/SystemdHardeningSpec.hs`, extended): the generator now sets the field, so the
+existing properties (empty exactly for `noHardening`, one line per field, read-back, same in either scope, appended
+to the old section) cover it; plus properties that `Nothing` writes no line and `Just` exactly one, appended last
+whatever else is set, and pins of the escaping and of one unit's bytes. The four recipe byte pins from #347
+(`PgBouncerSpec`, `HaproxySpec`, `EtcdSpec`, `PatroniSpec`) still pass. **Not run:** a service actually joining a
+namespace (needs root to create one in `/run/netns`; in user scope systemd needs unprivileged user namespaces,
+which this host's AppArmor denies, so a user unit would prove nothing).
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`

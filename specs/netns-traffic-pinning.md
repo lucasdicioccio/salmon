@@ -148,6 +148,13 @@ data Service
     }
 ```
 
+> **As built (feature `5a2323f5`):** the field is `Hardening`'s
+> `harden_network_namespace_path :: Maybe FilePath`, not a new `Service`
+> field. `noHardening` sets it to `Nothing`, so no construction site changes,
+> and it sits next to `harden_private_network`, which systemd ignores once the
+> path is set. `render_hardening` writes it last, with `%` doubled and no
+> quoting.
+
 `render_service` emits `NetworkNamespacePath=<path>` only when `Just`. The
 namespace itself, and everything inside it, is provisioned by an ordinary
 `Op` dependency (§1/§2 above) the same way `PgBouncer.setup`'s config files
