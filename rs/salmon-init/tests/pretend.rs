@@ -17,6 +17,11 @@ struct Running {
 
 impl Running {
     fn start(console: &[&str]) -> Running {
+        Running::start_with(&[], console)
+    }
+
+    /// `--pretend OPTS... -- CONSOLE...`
+    fn start_with(opts: &[&str], console: &[&str]) -> Running {
         let log = std::env::temp_dir().join(format!(
             "salmon-init-test-{}-{}.log",
             std::process::id(),
@@ -25,6 +30,7 @@ impl Running {
         let file = File::create(&log).unwrap();
         let child = Command::new(BIN)
             .arg("--pretend")
+            .args(opts)
             .arg("--")
             .args(console)
             .stdin(std::process::Stdio::null())
@@ -202,12 +208,12 @@ fn a_crashing_console_is_restarted_with_backoff() {
 }
 
 #[test]
-fn sighup_is_logged_and_nothing_else_then_sigusr1_halts() {
+fn sighup_without_a_conf_changes_nothing_then_sigusr1_halts() {
     let mut r = Running::start(&["/bin/sleep", "30"]);
     assert!(r.wait_log("console: started", Duration::from_secs(5)));
     r.signal(libc::SIGHUP);
     assert!(
-        r.wait_log("SIGHUP: nothing to reload", Duration::from_secs(5)),
+        r.wait_log("SIGHUP: re-reading the config", Duration::from_secs(5)),
         "{}",
         r.log()
     );
@@ -234,4 +240,91 @@ fn a_missing_console_binary_does_not_stop_it() {
         .wait_exit(Duration::from_secs(10))
         .expect("exits")
         .success());
+}
+
+/// A scratch file removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str, text: &str) -> Scratch {
+        let p = std::env::temp_dir().join(format!(
+            "salmon-init-test-{}-{}-{tag}",
+            std::process::id(),
+            rand_suffix()
+        ));
+        std::fs::write(&p, text).unwrap();
+        Scratch(p)
+    }
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The feature's "an exit-immediately binary is rate-limited", as close to
+/// PID 1 as an unprivileged test gets: a real `/bin/false` as the
+/// supervisor, real fork/exec/waitpid, the real monotonic clock.
+#[test]
+fn an_exit_immediately_supervisor_is_rate_limited_and_never_dropped() {
+    let conf = Scratch::new(
+        "conf",
+        "# test\n[slot.supervisor]\ncommand = /bin/false\nmax_delay = 1s\n",
+    );
+    let mut r = Running::start_with(&["--conf", conf.path()], &["/bin/sleep", "30"]);
+    std::thread::sleep(Duration::from_millis(4_000));
+    let log = r.log();
+    let starts = log.matches("supervisor: started /bin/false").count();
+    // 0, 0.1, 0.3, 0.7, 1.5, 2.5, 3.5, (4.5) seconds
+    assert!((5..=8).contains(&starts), "{starts} starts:\n{log}");
+    assert!(log.contains("restarting in 1000ms"), "{log}");
+    assert!(log.contains("!!! supervisor: /bin/false"), "{log}");
+    assert_eq!(log.matches("console: started").count(), 1, "{log}");
+    r.signal(libc::SIGUSR2);
+    assert!(r
+        .wait_exit(Duration::from_secs(10))
+        .expect("exits")
+        .success());
+}
+
+#[test]
+fn sighup_rereads_the_conf_and_a_cmdline_file_overrides_it() {
+    let conf = Scratch::new("conf", "initial_delay = 2s\n");
+    let cmdline = Scratch::new("cmdline", "root=vroot salmon_init.max_delay=7s quiet\n");
+    let r = Running::start_with(
+        &["--conf", conf.path(), "--cmdline", cmdline.path()],
+        &["/bin/sleep", "30"],
+    );
+    assert!(
+        r.wait_log(
+            "config: console: initial_delay=2s multiplier=2 max_delay=7s",
+            Duration::from_secs(5)
+        ),
+        "{}",
+        r.log()
+    );
+    std::fs::write(&conf.0, "initial_delay = 3s\nbogus line\n").unwrap();
+    r.signal(libc::SIGHUP);
+    assert!(
+        r.wait_log(
+            "1 bad line(s); keeping the previous values",
+            Duration::from_secs(5)
+        ),
+        "{}",
+        r.log()
+    );
+    std::fs::write(&conf.0, "initial_delay = 3s\n").unwrap();
+    r.signal(libc::SIGHUP);
+    assert!(
+        r.wait_log(
+            "config: console: initial_delay=3s multiplier=2 max_delay=7s",
+            Duration::from_secs(5)
+        ),
+        "{}",
+        r.log()
+    );
 }

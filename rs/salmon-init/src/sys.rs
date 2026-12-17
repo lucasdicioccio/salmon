@@ -114,6 +114,9 @@ pub trait Sys {
     /// `CLOCK_MONOTONIC`, never the wall clock (the spec's "Clock" section).
     fn now(&mut self) -> Duration;
 
+    /// Read at most `max` bytes of a file (the config file, `/proc/cmdline`).
+    fn read_file(&mut self, path: &str, max: usize) -> crate::config::FileRead;
+
     /// Is `path` already a mount point? (The stock Debian initrd moves its
     /// `/proc`, `/sys`, `/dev` and `/run` into the new root.)
     fn is_mountpoint(&mut self, path: &str) -> bool;

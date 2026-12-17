@@ -15,8 +15,11 @@
 //!   `SIGUSR2` (power off): `SIGTERM`+`SIGCONT` to everyone, a grace period,
 //!   `SIGKILL`, `sync`, `reboot(2)`.
 //!
-//! No convergence, no config file, no spawn protocol: those are the next
-//! milestones. Every syscall with an effect outside the process goes through
+//! Milestone 2 adds PID 1's own knobs ([`config`]): `/etc/salmon-init.conf`,
+//! `salmon_init.*` words on the kernel cmdline, `SIGHUP` re-reading the file,
+//! per-slot backoff that defers rather than refuses, and a supervisor slot
+//! (when the file names one) whose backoff is capped and never gives up. No
+//! convergence and no spawn protocol: those are later milestones. Every syscall with an effect outside the process goes through
 //! [`sys::Sys`], so the boot sequence, the reaper and the shutdown dispatch
 //! are tested against a recording fake ([`init::Init`] is the whole loop),
 //! and `--pretend` runs the same loop on a workstation as a child subreaper
@@ -29,6 +32,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod backoff;
+pub mod config;
 pub mod host;
 pub mod init;
 pub mod mode;

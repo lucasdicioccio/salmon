@@ -25,7 +25,7 @@ fn main() {
     };
     let pretend = matches!(mode, Mode::Pretend { .. });
     let mut host = Host::new(pretend);
-    let mut init = Init::new(mode.console());
+    let mut init = Init::with_sources(mode.console(), mode.sources());
 
     if catch_unwind(AssertUnwindSafe(|| init.boot(&mut host))).is_err() {
         host.log("!!! panic during stage 0; carrying on to the loop");

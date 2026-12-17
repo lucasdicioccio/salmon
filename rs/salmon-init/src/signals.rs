@@ -3,9 +3,8 @@
 //! The conventions are busybox init's, which is what `kill -TERM 1`,
 //! `kill -USR2 1` and the `reboot`/`halt`/`poweroff` of a busybox userland
 //! send: `SIGTERM` reboots, `SIGUSR1` halts, `SIGUSR2` powers off. `SIGINT` is
-//! ctrl-alt-del once `RB_DISABLE_CAD` is set, and reboots. `SIGHUP` is "re-read
-//! the config" in the spec; this milestone has no config, so it is logged and
-//! otherwise ignored. Every other signal has no handler and the kernel drops
+//! ctrl-alt-del once `RB_DISABLE_CAD` is set, and reboots. `SIGHUP` re-reads
+//! `/etc/salmon-init.conf`, keeping the previous values if it does not parse. Every other signal has no handler and the kernel drops
 //! it, which is what PID 1 wants.
 
 use crate::sys::RebootCmd;
@@ -26,7 +25,7 @@ pub enum Event {
     Child,
     /// Shut the machine down, then hand this to `reboot(2)`.
     Shutdown(RebootCmd),
-    /// Re-read configuration (nothing to re-read yet).
+    /// Re-read the config file.
     Reload,
     /// Not a signal PID 1 acts on.
     Ignore,

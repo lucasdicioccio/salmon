@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::config::FileRead;
 use crate::signals::HANDLED;
 use crate::sys::{Command, Errno, ExitStatus, Mount, Reaped, RebootCmd, Sys};
 
@@ -120,6 +121,21 @@ impl Sys for Host {
             ts.tv_sec.max(0) as u64,
             ts.tv_nsec.clamp(0, 999_999_999) as u32,
         )
+    }
+
+    fn read_file(&mut self, path: &str, max: usize) -> FileRead {
+        use std::io::Read;
+        match std::fs::File::open(path) {
+            Ok(f) => {
+                let mut buf = Vec::new();
+                match f.take(max as u64).read_to_end(&mut buf) {
+                    Ok(_) => FileRead::Bytes(buf),
+                    Err(e) => FileRead::Failed(Errno(e.raw_os_error().unwrap_or(libc::EIO))),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileRead::Missing,
+            Err(e) => FileRead::Failed(Errno(e.raw_os_error().unwrap_or(libc::EIO))),
+        }
     }
 
     fn is_mountpoint(&mut self, path: &str) -> bool {

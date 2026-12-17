@@ -32,7 +32,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
   half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
   self-hosted tunnel's join kit: user-space WireGuard, inbound TCP spliced to loopback), and
-  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`, milestone 1: never yet run as PID 1).
+  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`, milestone 1 and the config file/backoff part of 2: never yet run as PID 1).
   See "`rs/`", "`rs/salmon-tunnel-kit`" and "`rs/salmon-init`" in the notes.
 
 ## Build and test
@@ -197,7 +197,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | qemu harness and live demo | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms` | `specs/qemu-test-vms.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
-| PID 1 (Rust): stage 0, reaper, signals, getty, reboot | `rs/salmon-init/` | `specs/salmon-as-init.md` |
+| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff | `rs/salmon-init/` | `specs/salmon-as-init.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

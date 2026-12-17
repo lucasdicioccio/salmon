@@ -4,9 +4,13 @@ Status: milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,
 the reaper, signals, a getty on `ttyS0`, reboot/poweroff), tested in-process
 and under `--pretend` but **never yet run as PID 1**: booting it in a qemu VM
 and packaging it into the `Debootstrap` image are still to do (see
-"`rs/salmon-init`" in `resources/module-notes.md`). Milestones 2 to 6 (the
-spawn protocol, `/etc/salmon-init.conf`, a `SalmonInit.service` node, ordered
-shutdown) have no code. All four prerequisites it consumes have
+"`rs/salmon-init`" in `resources/module-notes.md`). Of milestone 2, the
+config file, the `salmon_init.*` cmdline overrides, `SIGHUP` re-reading,
+per-slot deferral (`Deferred { until }`) and a supervisor slot that is
+capped and never gives up exist as code (feature `5db85b5d`; same notes
+section for what differs from the sketch below). The spawn protocol, a
+`SalmonInit.service` node and ordered shutdown (milestones 2 to 6's rest)
+have no code. All four prerequisites it consumes have
 shipped: 0a supervision (`Nodes/Daemon.hs`, `Op/Supervision.hs`,
 `Actions/Upkeep.hs`, `Actions/Serve.hs`'s tending loop), 0b history
 retention, 0c the serve-language socket (`run serve --listen`,

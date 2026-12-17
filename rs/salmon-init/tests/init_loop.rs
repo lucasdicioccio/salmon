@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use fake::{Call, ConsoleSpec, Fake};
 use proptest::prelude::*;
-use salmon_init::init::{Control, Init, Phase, KILL_GRACE, TERM_GRACE};
+use salmon_init::config::FileRead;
+use salmon_init::init::{Control, Init, Phase, Sources, KILL_GRACE, TERM_GRACE};
 use salmon_init::sys::{ExitStatus, RebootCmd};
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
@@ -51,7 +52,7 @@ fn boot_runs_stage_zero_in_order_then_the_console() {
     }
     expected.extend([Call::EnsureConsole, Call::LoopbackUp, Call::Spawn(100)]);
     assert_eq!(f.calls(), expected);
-    assert_eq!(i.slot.pid, Some(100));
+    assert_eq!(i.console().and_then(|s| s.pid), Some(100));
     assert!(f.logs.iter().any(|l| l == "stage 0 done, 0 step(s) failed"));
 }
 
@@ -168,7 +169,7 @@ fn a_console_that_cannot_start_is_retried_forever() {
     let i = run_until(&mut f, S(200));
     assert!(f.spawns().len() > 10);
     assert!(*f.spawns().last().unwrap() > S(150));
-    assert_eq!(i.slot.pid, None);
+    assert_eq!(i.console().and_then(|s| s.pid), None);
 }
 
 #[test]
@@ -298,10 +299,7 @@ fn sighup_changes_nothing() {
         .calls()
         .iter()
         .any(|c| matches!(c, Call::KillEveryone(_) | Call::Sync)));
-    assert!(f
-        .logs
-        .iter()
-        .any(|l| l == "SIGHUP: nothing to reload in this version"));
+    assert!(f.logs.iter().any(|l| l == "SIGHUP: re-reading the config"));
 }
 
 #[test]
@@ -373,5 +371,295 @@ proptest! {
         // nothing is spawned after the shutdown began
         let term = f.calls.iter().position(|(_, c)| *c == Call::KillEveryone(libc::SIGTERM)).unwrap();
         prop_assert!(!f.calls[term..].iter().any(|(_, c)| matches!(c, Call::Spawn(_))));
+    }
+}
+
+// ---- milestone 2: the config file, the cmdline, the supervisor slot ----
+
+const CONF: &str = "/etc/salmon-init.conf";
+const CMDLINE: &str = "/proc/cmdline";
+const SUP: &str = "/sbin/sup";
+const GETTY: &str = "/sbin/agetty";
+
+fn configured() -> Init {
+    Init::with_sources(vec![GETTY.into(), "ttyS0".into()], Sources::pid1())
+}
+
+fn tick_until(i: &mut Init, f: &mut Fake, until: Duration) {
+    while f.clock < until {
+        let _ = i.tick(f);
+    }
+}
+
+fn gaps(spawns: &[Duration]) -> Vec<Duration> {
+    spawns.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+fn crashing() -> ConsoleSpec {
+    ConsoleSpec {
+        lifetime: Some(Duration::ZERO),
+        ..ConsoleSpec::default()
+    }
+}
+
+fn set_file(f: &mut Fake, path: &str, text: &str) {
+    f.files.retain(|(p, _)| p != path);
+    f.files
+        .push((path.into(), FileRead::Bytes(text.as_bytes().to_vec())));
+}
+
+#[test]
+fn with_no_conf_and_no_cmdline_the_boot_is_milestone_ones() {
+    let mut old = Fake::new();
+    init().boot(&mut old);
+    let mut new = Fake::new();
+    let i = {
+        let mut i = configured();
+        i.boot(&mut new);
+        i
+    };
+    assert_eq!(old.calls(), new.calls());
+    assert!(i.supervisor().is_none());
+    assert_eq!(i.console().map(|s| s.policy), Some(Default::default()));
+    assert!(new
+        .logs
+        .iter()
+        .any(|l| l == "/etc/salmon-init.conf: none; compiled-in defaults"));
+}
+
+#[test]
+fn an_exit_immediately_supervisor_is_rate_limited_capped_at_five_seconds_and_never_dropped() {
+    let mut f = Fake::new().file(
+        CONF,
+        &format!("[slot.supervisor]\ncommand = {SUP} --init\n"),
+    );
+    f.programs.push((SUP.into(), crashing()));
+    let mut i = configured();
+    i.boot(&mut f);
+    // the console first, then the supervisor
+    assert_eq!(f.spawned.first().map(|(_, p)| p.as_str()), Some(GETTY));
+    tick_until(&mut i, &mut f, S(120));
+    let g = gaps(&f.spawns_of(SUP));
+    assert_eq!(
+        &g[..7],
+        &[MS(100), MS(200), MS(400), MS(800), MS(1600), MS(3200), S(5)]
+    );
+    assert!(g.iter().all(|d| *d <= S(5) && *d >= MS(100)), "{g:?}");
+    assert!(*f.spawns_of(SUP).last().unwrap() > S(110), "never gives up");
+    assert!(f.logs.iter().any(|l| l.starts_with("!!! supervisor:")));
+    // the console is untouched by the supervisor's crash loop
+    assert_eq!(f.spawns_of(GETTY).len(), 1);
+}
+
+#[test]
+fn slot_sections_override_the_defaults_for_that_slot_only() {
+    let mut f = Fake::new().file(
+        CONF,
+        &format!("initial_delay = 1s\nmultiplier = 3\n[slot.supervisor]\ncommand = {SUP}\nmax_delay = 9s\n"),
+    );
+    f.programs.push((SUP.into(), crashing()));
+    f.console = crashing();
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(200));
+    assert_eq!(&gaps(&f.spawns_of(SUP))[..4], &[S(1), S(3), S(9), S(9)]);
+    assert_eq!(
+        &gaps(&f.spawns_of(GETTY))[..5],
+        &[S(1), S(3), S(9), S(27), S(30)]
+    );
+}
+
+#[test]
+fn cmdline_backoff_off_escapes_an_enormous_ceiling() {
+    let mut f = Fake::new()
+        .file(
+            CONF,
+            &format!("initial_delay = 2h\nmax_delay = 1000h\n[slot.supervisor]\ncommand = {SUP}\n"),
+        )
+        .file(
+            CMDLINE,
+            "BOOT_IMAGE=/vmlinuz root=vroot salmon_init.backoff=off quiet",
+        );
+    f.programs.push((SUP.into(), crashing()));
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(3));
+    let g = gaps(&f.spawns_of(SUP));
+    assert!(g.len() > 20);
+    assert!(g.iter().all(|d| *d == MS(100)), "{g:?}");
+}
+
+#[test]
+fn cmdline_values_win_over_the_file_and_supervisor_off_drops_it() {
+    let mut f = Fake::new()
+        .file(
+            CONF,
+            &format!("max_delay = 1h\n[slot.supervisor]\ncommand = {SUP}\n"),
+        )
+        .file(
+            CMDLINE,
+            "salmon_init.max_delay=2s salmon_init.supervisor=off",
+        );
+    let mut i = configured();
+    i.boot(&mut f);
+    assert!(i.supervisor().is_none());
+    assert_eq!(i.console().unwrap().policy.max_delay, S(2));
+    assert!(f.spawns_of(SUP).is_empty());
+}
+
+#[test]
+fn cmdline_conf_off_does_not_read_the_file() {
+    let mut f = Fake::new()
+        .file(CONF, &format!("[slot.supervisor]\ncommand = {SUP}\n"))
+        .file(CMDLINE, "salmon_init.conf=off");
+    let mut i = configured();
+    i.boot(&mut f);
+    assert!(i.supervisor().is_none());
+    assert!(f.logs.iter().any(|l| l.contains("conf=off: not reading")));
+}
+
+#[test]
+fn a_bad_file_at_boot_is_the_defaults_and_the_console_still_starts() {
+    for read in [
+        FileRead::Bytes(vec![0xff, 0xfe, b'\n']),
+        FileRead::Bytes(vec![b'#'; salmon_init::config::MAX_BYTES + 10]),
+        FileRead::Failed(salmon_init::sys::Errno(libc::EACCES)),
+    ] {
+        let mut f = Fake::new();
+        f.files.push((CONF.into(), read));
+        let mut i = configured();
+        i.boot(&mut f);
+        assert_eq!(f.spawns_of(GETTY).len(), 1);
+        assert_eq!(i.console().map(|s| s.policy), Some(Default::default()));
+        assert!(
+            f.logs.iter().any(|l| l.contains("ignored (")),
+            "{:?}",
+            f.logs
+        );
+    }
+}
+
+#[test]
+fn bad_lines_at_boot_are_reported_and_the_good_ones_used() {
+    let mut f = Fake::new().file(CONF, "initial_delay = 1s\nwhat is this\nmultiplier = 1.5\n");
+    let mut i = configured();
+    i.boot(&mut f);
+    let p = i.console().unwrap().policy;
+    assert_eq!(p.initial_delay, S(1));
+    assert_eq!(p.multiplier, 2);
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l.starts_with("/etc/salmon-init.conf:2: skipped")));
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l.starts_with("/etc/salmon-init.conf:3: skipped")));
+}
+
+#[test]
+fn sighup_rereads_and_pulls_a_long_deferral_in() {
+    let mut f = Fake::new().file(CONF, "initial_delay = 1h\nmax_delay = 1h\n");
+    f.console = crashing();
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(9));
+    assert_eq!(f.spawns_of(GETTY).len(), 1, "waiting an hour");
+    set_file(&mut f, CONF, "initial_delay = 100ms\n");
+    f.signals.push_back((S(10), libc::SIGHUP));
+    tick_until(&mut i, &mut f, S(60));
+    let spawns = f.spawns_of(GETTY);
+    assert!(spawns.len() > 3, "{spawns:?}");
+    assert_eq!(
+        spawns[1],
+        S(10) + MS(100),
+        "pulled in to the new initial delay"
+    );
+    assert_eq!(i.console().unwrap().policy.initial_delay, MS(100));
+}
+
+#[test]
+fn sighup_keeps_the_previous_values_when_the_new_file_has_a_bad_line() {
+    let mut f = Fake::new().file(CONF, "initial_delay = 2s\nmultiplier = 1\n");
+    f.console = crashing();
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(5));
+    set_file(&mut f, CONF, "initial_delay = 100ms\nmultiplier = x\n");
+    f.signals.push_back((S(6), libc::SIGHUP));
+    tick_until(&mut i, &mut f, S(30));
+    assert_eq!(i.console().unwrap().policy.initial_delay, S(2));
+    assert!(gaps(&f.spawns_of(GETTY)).iter().all(|g| *g == S(2)));
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l.contains("1 bad line(s); keeping the previous values")));
+}
+
+#[test]
+fn sighup_keeps_the_previous_values_when_the_file_cannot_be_read() {
+    let mut f = Fake::new().file(CONF, "initial_delay = 2s\n");
+    let mut i = configured();
+    i.boot(&mut f);
+    f.files.retain(|(p, _)| p != CONF);
+    f.files.push((CONF.into(), FileRead::Bytes(vec![0xff])));
+    i.on_signal(&mut f, libc::SIGHUP);
+    assert_eq!(i.console().unwrap().policy.initial_delay, S(2));
+    // a file that is gone is the defaults again
+    f.files.clear();
+    i.on_signal(&mut f, libc::SIGHUP);
+    assert_eq!(i.console().unwrap().policy, Default::default());
+}
+
+#[test]
+fn sighup_adds_a_supervisor_and_removing_it_stops_its_restarts() {
+    let mut f = Fake::new();
+    f.files.push((CONF.into(), FileRead::Missing));
+    f.programs.push((
+        SUP.into(),
+        ConsoleSpec {
+            lifetime: Some(S(3)),
+            ..ConsoleSpec::default()
+        },
+    ));
+    let mut i = configured();
+    i.boot(&mut f);
+    set_file(
+        &mut f,
+        CONF,
+        &format!("[slot.supervisor]\ncommand = {SUP}\n"),
+    );
+    f.signals.push_back((S(1), libc::SIGHUP));
+    tick_until(&mut i, &mut f, S(2));
+    assert_eq!(f.spawns_of(SUP).len(), 1);
+    // the cmdline was read at boot only, and is kept across reloads
+    set_file(&mut f, CONF, "");
+    f.signals.push_back((S(3), libc::SIGHUP));
+    tick_until(&mut i, &mut f, S(30));
+    assert_eq!(f.spawns_of(SUP).len(), 1, "not started again once removed");
+    assert!(i.supervisor().is_some_and(|s| s.pid.is_none()));
+}
+
+proptest! {
+    /// Whatever the supervisor's configured ceiling and however it crashes,
+    /// PID 1 keeps starting it, never more often than the initial delay and
+    /// never waiting longer than the ceiling.
+    #[test]
+    fn the_supervisor_is_always_restarted_within_its_ceiling(max_s in 1u64..20, initial_ms in 1u64..2_000, life_ms in 0u64..3_000) {
+        let mut f = Fake::new().file(
+            CONF,
+            &format!("initial_delay = {initial_ms}ms\n[slot.supervisor]\ncommand = {SUP}\nmax_delay = {max_s}s\n"),
+        );
+        f.programs.push((SUP.into(), ConsoleSpec { lifetime: Some(MS(life_ms)), ..ConsoleSpec::default() }));
+        let mut i = configured();
+        i.boot(&mut f);
+        tick_until(&mut i, &mut f, S(120));
+        let spawns = f.spawns_of(SUP);
+        let ceiling = S(max_s).max(MS(initial_ms));
+        for g in gaps(&spawns) {
+            prop_assert!(g >= MS(initial_ms).min(ceiling));
+            prop_assert!(g <= MS(life_ms) + ceiling, "gap {:?}", g);
+        }
+        prop_assert!(*spawns.last().unwrap() + MS(life_ms) + ceiling >= S(120) - MS(1_100));
     }
 }

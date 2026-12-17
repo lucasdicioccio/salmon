@@ -119,7 +119,7 @@ proptest! {
         args.extend(rest.iter().cloned());
         let mut console = vec![cmd];
         console.extend(rest);
-        prop_assert_eq!(decide(pid, &args), Ok(Mode::Pretend { console }));
+        prop_assert_eq!(decide(pid, &args), Ok(Mode::Pretend { console, conf: None, cmdline: None }));
     }
 
     #[test]
@@ -141,11 +141,36 @@ fn pretend_defaults_to_the_getty_and_rejects_relative_commands() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(
         decide(42, &s(&["--pretend"])),
-        Ok(Mode::Pretend { console: s(&GETTY) })
+        Ok(Mode::Pretend {
+            console: s(&GETTY),
+            conf: None,
+            cmdline: None
+        })
     );
     assert!(decide(42, &s(&["--pretend", "--", "sh"])).is_err());
     assert!(decide(42, &s(&["--pretend", "--"])).is_err());
     assert!(decide(42, &s(&["--pretend", "x"])).is_err());
+    assert_eq!(
+        decide(
+            42,
+            &s(&[
+                "--pretend",
+                "--cmdline",
+                "c",
+                "--conf",
+                "f",
+                "--",
+                "/bin/sh"
+            ])
+        ),
+        Ok(Mode::Pretend {
+            console: s(&["/bin/sh"]),
+            conf: Some("f".into()),
+            cmdline: Some("c".into())
+        })
+    );
+    assert!(decide(42, &s(&["--pretend", "--conf", "a", "--conf", "b"])).is_err());
+    assert!(decide(42, &s(&["--pretend", "--conf"])).is_err());
     assert_eq!(Mode::Init.console(), s(&GETTY));
 }
 

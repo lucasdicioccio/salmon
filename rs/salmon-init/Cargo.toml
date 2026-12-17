@@ -1,6 +1,6 @@
 [package]
 name = "salmon-init"
-description = "salmon's PID 1 (specs/salmon-as-init.md, milestone 1): stage-0 mounts, explicit signal handling, the reaper, a getty on ttyS0, reboot/poweroff"
+description = "salmon's PID 1 (specs/salmon-as-init.md, milestones 1 and part of 2): stage-0 mounts, explicit signal handling, the reaper, a getty on ttyS0, reboot/poweroff, /etc/salmon-init.conf and per-slot backoff"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
