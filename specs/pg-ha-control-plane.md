@@ -4,9 +4,11 @@ Status: draft / not implemented as a whole. Of the phased plan, only the
 first half of phase 1 exists: the operator-driven pair of
 `specs/pg-switchover.md` (`SreBox.PostgresPair`, `salmon-pgpair`); the
 Patroni half is still a sketch. Phase 3 has its recipe (`SreBox.AppInstance`:
-one instance against one bouncer of a pair, Layer 0 only, no binary yet), and
-phases 4–7 (LB and DNS wiring, `ControlPlaneSeed`, hardware profiles,
-monitoring) have no code.
+one instance against one bouncer of a pair), phase 4 its pure fan-out
+(`SreBox.DnsFanout`), and phase 5 a first slice, `salmon-control-plane`
+(`ControlPlane.*`, on the pair only; see "`salmon-control-plane`" in
+`resources/module-notes.md`), all Layer 0 only. Phases 6–7 (hardware
+profiles, monitoring) have no code.
 This is a design sketch to react to, not a committed plan.
 
 The database tier (§1–2) has moved to `pg-switchover.md` (operator-driven,

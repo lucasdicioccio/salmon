@@ -1,0 +1,368 @@
+{- | The control plane's fan-out: one 'ControlPlaneSeed' unfolded into the
+pair's applications, the instances' bouncers, the bouncers' routes, the
+load balancers' upstreams and the DNS fan-out (@specs\/pg-ha-control-plane.md@,
+§4). Pure: no file is read and no machine is asked, so the whole derivation
+is testable as data.
+
+What is derived, and how:
+
+* __One role and one database per application__, shared by its instances.
+  The role is the application's name with @-@ made @_@ ('roleOf'); the
+  database is declared or is the role's name ('databaseOf'). The role's
+  passfile is @DIR\/ROLE.pgpass@, on the members ('cp_member_passfile_dir')
+  and on the application machines ('cp_app_passfile_dir'). Per-instance
+  roles were the spec's sketch; they are not done here, because one
+  database's tables are owned by one role and "SreBox.PostgresPairPrereqs"
+  grants nothing to another.
+* __Every bouncer routes every application's database__ (alias and name
+  both the database's), added to whatever it already routes. An instance can
+  then be moved to another bouncer by an edit, without the bouncers changing.
+* __Each instance uses one bouncer__: the one it names, or else the pair's
+  bouncers taken in turn, in declaration order, over the application's
+  instances that name none ('assignBouncers'). Removing an unpinned instance
+  can move the ones listed after it (their connection strings change, and
+  they restart); pin the bouncer to avoid that.
+* __The members accept each application's role from every bouncer__
+  (@pg_hba.conf@ lines, through 'Prereqs.Application').
+* __Every load-balancer box runs one configuration__: one vhost per
+  application, its upstreams every instance at the application's port,
+  sorted.
+* __Each application's name fans out to every box's address__ in DNS
+  ("SreBox.DnsFanout").
+
+Every refusal is collected, not the first one; the text is public.
+-}
+module ControlPlane.Gen (
+    gen,
+    problems,
+    roleOf,
+    databaseOf,
+    instanceNameOf,
+    assignBouncers,
+    derivedPair,
+    derivedPrereqs,
+    lbSetup,
+    fanouts,
+) where
+
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
+import Data.List (nub, sort, (\\))
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import System.FilePath ((</>))
+
+import qualified Salmon.Builtin.Nodes.Gcp.CloudDns as CloudDns
+import Salmon.Builtin.Nodes.Gcp.Core (Project (..))
+import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified SreBox.AppInstance as App
+import qualified SreBox.DnsFanout as Fanout
+import qualified SreBox.PostgresPair as Pair
+import qualified SreBox.PostgresPairPrereqs as Prereqs
+
+import ControlPlane.Seed
+import ControlPlane.Spec
+
+-- | The plan, or everything wrong with the seed.
+gen :: Self.SelfPath -> ControlPlaneSeed -> Either [Text] Plan
+gen self cp = case problems cp of
+    [] ->
+        Right
+            Plan
+                { plan_name = cp.cp_name
+                , plan_pair = derivedPair cp
+                , plan_prereqs = derivedPrereqs cp
+                , plan_instances = plannedInstances cp
+                , plan_lbs =
+                    [ PlannedLb
+                        { plb_label = box.box_label
+                        , plb_ssh_user = box.box_ssh_user
+                        , plb_ssh_host = box.box_ssh_host
+                        , plb_setup = lbSetup cp
+                        }
+                    | box <- cp.cp_lb.lb_boxes
+                    ]
+                , plan_dns =
+                    fmap
+                        ( \d ->
+                            PlannedDns
+                                { pd_project = d.dns_project
+                                , pd_zone = d.dns_zone
+                                , pd_zone_dns_name = d.dns_zone_dns_name
+                                , pd_ttl = d.dns_ttl
+                                , pd_fanouts = fanouts cp
+                                }
+                        )
+                        cp.cp_dns
+                , plan_self = self
+                }
+    ps -> Left ps
+
+-------------------------------------------------------------------------------
+-- Derivations
+
+-- | An application's role: its name, @-@ made @_@.
+roleOf :: AppSeed -> Text
+roleOf app = Text.replace "-" "_" app.app_name
+
+-- | The database an application owns: declared, or its role's name.
+databaseOf :: AppSeed -> Text
+databaseOf app = fromMaybe (roleOf app) app.app_database
+
+-- | @APP.LABEL@: the instance's unit, run directory and nodes are named by it.
+instanceNameOf :: AppSeed -> InstanceSeed -> Text
+instanceNameOf app i = app.app_name <> "." <> i.inst_label
+
+{- | The bouncer of each instance: its pin, or else the given bouncers in
+turn over the instances without one. No bouncer leaves those 'Nothing'.
+-}
+assignBouncers :: [Text] -> [Maybe Text] -> [Maybe Text]
+assignBouncers [] pins = pins
+assignBouncers bouncers pins = go (cycle bouncers) pins
+  where
+    go _ [] = []
+    go rr (Just p : rest) = Just p : go rr rest
+    go (b : rr) (Nothing : rest) = Just b : go rr rest
+    go [] (Nothing : rest) = Nothing : go [] rest
+
+-- | The declared pair, each bouncer also routing every application's database.
+derivedPair :: ControlPlaneSeed -> Pair.Pair
+derivedPair cp = cp.cp_pair{Pair.pair_bouncers = map route cp.cp_pair.pair_bouncers}
+  where
+    dbs = nub (map databaseOf cp.cp_apps)
+    route :: Pair.Bouncer -> Pair.Bouncer
+    route b
+        | null missing = b
+        | otherwise =
+            b{Pair.bouncer_more_databases = Just (fromMaybe [] b.bouncer_more_databases <> [Pair.RoutedDatabase d d | d <- missing])}
+      where
+        missing = [d | d <- dbs, d `notElem` map Pair.routed_alias (Pair.routedDatabases b)]
+
+-- | The declared prerequisites, with one application per declared one.
+derivedPrereqs :: ControlPlaneSeed -> Prereqs.Prereqs
+derivedPrereqs cp =
+    cp.cp_prereqs
+        { Prereqs.prereq_applications =
+            [ Prereqs.Application
+                { Prereqs.app_role = roleOf app
+                , Prereqs.app_database = databaseOf app
+                , Prereqs.app_passfile = cp.cp_member_passfile_dir </> passfileName app
+                , Prereqs.app_clients = nub [forMembers cp b | b <- cp.cp_pair.pair_bouncers]
+                , Prereqs.app_hba_method = cp.cp_hba_method
+                }
+            | app <- cp.cp_apps
+            ]
+        }
+
+passfileName :: AppSeed -> FilePath
+passfileName app = Text.unpack (roleOf app) <> ".pgpass"
+
+addressOf :: ControlPlaneSeed -> Pair.Bouncer -> Maybe BouncerAddress
+addressOf cp b = case [a | a <- cp.cp_bouncer_addresses, a.ba_bouncer == b.bouncer_name] of
+    (a : _) -> Just a
+    [] -> Nothing
+
+forMembers :: ControlPlaneSeed -> Pair.Bouncer -> Text
+forMembers cp b = fromMaybe b.bouncer_ssh_host (addressOf cp b >>= (.ba_for_members))
+
+forApps :: ControlPlaneSeed -> Text -> Maybe Text
+forApps cp name = case [b | b <- cp.cp_pair.pair_bouncers, b.bouncer_name == name] of
+    (b : _) -> addressOf cp b >>= (.ba_for_apps)
+    [] -> Nothing
+
+plannedInstances :: ControlPlaneSeed -> [PlannedInstance]
+plannedInstances cp = concatMap forApp cp.cp_apps
+  where
+    bouncerNames = map Pair.bouncer_name cp.cp_pair.pair_bouncers
+    forApp :: AppSeed -> [PlannedInstance]
+    forApp app =
+        [ PlannedInstance
+            { pi_instance =
+                App.AppInstance
+                    { App.app_name = instanceNameOf app i
+                    , App.app_ssh_user = i.inst_ssh_user
+                    , App.app_ssh_host = i.inst_ssh_host
+                    , App.app_bouncer = fromMaybe "" assigned
+                    , App.app_bouncer_host = assigned >>= forApps cp
+                    , App.app_database = Just (databaseOf app)
+                    , App.app_role = roleOf app
+                    , App.app_passfile = cp.cp_app_passfile_dir </> passfileName app
+                    , App.app_args = app.app_args
+                    , App.app_connstring_flag = app.app_connstring_flag
+                    }
+            , pi_binary = app.app_binary
+            }
+        | (i, assigned) <- zip app.app_instances (assignBouncers bouncerNames (map (.inst_bouncer) app.app_instances))
+        ]
+
+-- | What every box runs: one vhost per application, upstreams sorted.
+lbSetup :: ControlPlaneSeed -> LbSetup
+lbSetup cp =
+    LbSetup
+        { lbs_sites_dir = cp.cp_lb.lb_sites_dir
+        , lbs_vhosts =
+            [ VHostSpec
+                { vh_server_name = app.app_server_name
+                , vh_listen_port = cp.cp_lb.lb_listen_port
+                , vh_upstreams = upstreamsOf app
+                }
+            | app <- cp.cp_apps
+            ]
+        }
+
+upstreamsOf :: AppSeed -> [UpstreamSpec]
+upstreamsOf app = sort [UpstreamSpec (fromMaybe i.inst_ssh_host i.inst_lb_host) app.app_http_port | i <- app.app_instances]
+
+-- | Each application's name, with every box's address.
+fanouts :: ControlPlaneSeed -> [Fanout.Fanout]
+fanouts cp = [Fanout.Fanout app.app_server_name boxAddresses | app <- cp.cp_apps]
+  where
+    boxAddresses = map (.box_address) cp.cp_lb.lb_boxes
+
+-------------------------------------------------------------------------------
+-- Refusals
+
+-- | Everything wrong with a seed; empty exactly when 'gen' succeeds.
+problems :: ControlPlaneSeed -> [Text]
+problems cp =
+    concat
+        [ ["the deployment's name " <> quoted cp.cp_name <> " is not made of letters, digits, '.', '_' and '-'" | not (nameWord cp.cp_name)]
+        , [ "cp_prereqs.prereq_applications must be empty: the applications are derived from cp_apps"
+          | not (null cp.cp_prereqs.prereq_applications)
+          ]
+        , [ "the pair " <> cp.cp_pair.pair_name <> " has no bouncer for the applications to connect through"
+          | not (null cp.cp_apps)
+          , null cp.cp_pair.pair_bouncers
+          ]
+        , concatMap bouncerAddressProblems cp.cp_bouncer_addresses
+        , ["two addresses declared for the bouncer " <> quoted n | n <- repeated (map (.ba_bouncer) cp.cp_bouncer_addresses)]
+        , concatMap appProblems cp.cp_apps
+        , ["two applications named " <> quoted n | n <- repeated (map (.app_name) cp.cp_apps)]
+        , ["two applications with the role " <> quoted r | r <- repeated [Text.replace "-" "_" n | n <- nub (map (.app_name) cp.cp_apps)]]
+        , ["two applications own the database " <> quoted d | d <- repeated (map databaseOf cp.cp_apps)]
+        , ["two applications are served as " <> quoted n | n <- repeated (map (CloudDns.fqdn . (.app_server_name)) cp.cp_apps)]
+        , routeConflicts
+        , ["the load balancers' port " <> showT cp.cp_lb.lb_listen_port <> " is not a port" | not (port cp.cp_lb.lb_listen_port)]
+        , ["the load balancers' sites directory " <> quoted (Text.pack cp.cp_lb.lb_sites_dir) <> " is not an absolute path" | not (plainPath cp.cp_lb.lb_sites_dir)]
+        , concatMap boxProblems cp.cp_lb.lb_boxes
+        , -- the boxes' labels and addresses, and the names: per application, as the fan-out sees them
+          concat
+            [ Fanout.frontProblems (Fanout.FrontLb app.app_server_name instances (toNginx (lbSetup cp)))
+            | app <- cp.cp_apps
+            , let instances = [Fanout.LbInstance b.box_label b.box_address | b <- cp.cp_lb.lb_boxes]
+            ]
+        , concat
+            [ either id (const []) (Fanout.cloudDnsRecordSet (zoneOf d) d.dns_ttl f)
+            | Just d <- [cp.cp_dns]
+            , f <- fanouts cp
+            ]
+        , -- what the recipes themselves refuse, on what was derived
+          Pair.securityProblems pair
+        , Pair.bouncerProblems pair
+        , Prereqs.validate pair (derivedPrereqs cp)
+        , concatMap (App.instanceProblems pair . (.pi_instance)) (plannedInstances cp)
+        ]
+  where
+    pair = derivedPair cp
+    bouncerNames = map Pair.bouncer_name cp.cp_pair.pair_bouncers
+
+    bouncerAddressProblems :: BouncerAddress -> [Text]
+    bouncerAddressProblems a =
+        [ "an address is declared for " <> quoted a.ba_bouncer <> ", which is not a bouncer of the pair"
+        | a.ba_bouncer `notElem` bouncerNames
+        ]
+            <> [ "the bouncer " <> quoted a.ba_bouncer <> "'s address " <> quoted h <> " is not a host"
+               | Just h <- [a.ba_for_members, a.ba_for_apps]
+               , not (hostName h)
+               ]
+
+    appProblems :: AppSeed -> [Text]
+    appProblems app =
+        concat
+            [ [who <> "the name is not lower-case letters, digits, '-' and '_' starting with a letter" | not (appName app.app_name)]
+            , [who <> "has no instance (its vhost would have no upstream)" | null app.app_instances]
+            , [who <> "the binary path is empty or has a line break" | null app.app_binary || any (`elem` ("\n\r" :: String)) app.app_binary]
+            , [who <> "the port " <> showT app.app_http_port <> " is not a port" | not (port app.app_http_port)]
+            , concat
+                [ [who <> "the instance label " <> quoted i.inst_label <> " is not lower-case letters, digits, '-' and '_'" | not (labelWord i.inst_label)]
+                    <> [who <> "the load balancers' address of " <> quoted i.inst_label <> " is not a host" | Just h <- [i.inst_lb_host], not (hostName h)]
+                | i <- app.app_instances
+                ]
+            , [who <> "two instances labelled " <> quoted l | l <- repeated (map (.inst_label) app.app_instances)]
+            , [ who <> "two instances at " <> u.up_host <> ":" <> showT u.up_port
+              | u <- repeated (upstreamsOf app)
+              ]
+            ]
+      where
+        who = "application " <> quoted app.app_name <> ": "
+
+    -- an alias the bouncer already routes to another database
+    routeConflicts =
+        [ "bouncer " <> b.bouncer_name <> " routes " <> quoted d <> " to " <> quoted r.routed_dbname <> ", not to the application's database"
+        | b <- cp.cp_pair.pair_bouncers
+        , d <- nub (map databaseOf cp.cp_apps)
+        , r <- Pair.routedDatabases b
+        , r.routed_alias == d
+        , r.routed_dbname /= d
+        ]
+
+    boxProblems :: LbBox -> [Text]
+    boxProblems b =
+        [ "load balancer " <> quoted b.box_label <> ": the ssh user " <> quoted b.box_ssh_user <> " is not a user name"
+        | not (accountName b.box_ssh_user)
+        ]
+            <> [ "load balancer " <> quoted b.box_label <> ": the ssh host " <> quoted b.box_ssh_host <> " is not a host"
+               | not (hostName b.box_ssh_host)
+               ]
+            <> [ "load balancer " <> quoted b.box_label <> ": the label is not lower-case letters, digits, '-' and '_'"
+               | not (labelWord b.box_label)
+               ]
+
+    zoneOf :: DnsSeed -> CloudDns.ManagedZone
+    zoneOf d = CloudDns.ManagedZone d.dns_zone (Project d.dns_project) d.dns_zone_dns_name ""
+
+repeated :: (Ord a) => [a] -> [a]
+repeated xs = nub (sort (xs \\ nub xs))
+
+quoted :: Text -> Text
+quoted t = "\"" <> t <> "\""
+
+showT :: Int -> Text
+showT = Text.pack . show
+
+port :: Int -> Bool
+port p = p >= 1 && p <= 65535
+
+nameWord :: Text -> Bool
+nameWord t =
+    not (Text.null t)
+        && Text.length t <= 64
+        && Text.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ("._-" :: String)) t
+
+appName :: Text -> Bool
+appName t =
+    not (Text.null t)
+        && Text.length t <= 40
+        && isAsciiLower (Text.head t)
+        && Text.all (\c -> isAsciiLower c || isDigit c || c `elem` ("_-" :: String)) t
+
+labelWord :: Text -> Bool
+labelWord t =
+    not (Text.null t)
+        && Text.length t <= 20
+        && Text.all (\c -> isAsciiLower c || isDigit c || c `elem` ("_-" :: String)) t
+
+accountName :: Text -> Bool
+accountName t =
+    not (Text.null t)
+        && Text.all (\c -> isAsciiLower c || isDigit c || c `elem` ("_-" :: String)) t
+        && Text.head t /= '-'
+
+hostName :: Text -> Bool
+hostName t =
+    not (Text.null t)
+        && Text.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` (".-:" :: String)) t
+        && Text.head t /= '-'
+
+plainPath :: FilePath -> Bool
+plainPath p = take 1 p == "/" && all (`notElem` ("\n\r" :: String)) p
