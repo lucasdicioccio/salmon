@@ -82,6 +82,7 @@ import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
 import qualified Test.PatroniHarnessSpec as PatroniHarnessSpec
 import qualified Test.PgPairDemoSpec as PgPairDemoSpec
 import qualified Test.PostgresPairSpec as PostgresPairSpec
+import qualified Test.AppInstanceSpec as AppInstanceSpec
 import qualified Test.PostgresPairPrereqsSpec as PostgresPairPrereqsSpec
 import qualified Test.PostgresSwitchoverSpec as PostgresSwitchoverSpec
 import qualified Test.PostgresTemplateSpec as PostgresTemplateSpec
@@ -277,6 +278,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PgBackRestSpec.tests
             , PostgresPairSpec.tests
             , PostgresPairPrereqsSpec.tests
+            , AppInstanceSpec.tests
             , PostgresTemplateSpec.tests
             , PostgresUserSpec.tests
             , PostgresRemoteSpec.tests

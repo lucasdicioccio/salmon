@@ -3,8 +3,10 @@
 Status: draft / not implemented as a whole. Of the phased plan, only the
 first half of phase 1 exists: the operator-driven pair of
 `specs/pg-switchover.md` (`SreBox.PostgresPair`, `salmon-pgpair`); the
-Patroni half is still a sketch, and phases 3–7 (app-instance recipe, LB and
-DNS wiring, `ControlPlaneSeed`, hardware profiles, monitoring) have no code.
+Patroni half is still a sketch. Phase 3 has its recipe (`SreBox.AppInstance`:
+one instance against one bouncer of a pair, Layer 0 only, no binary yet), and
+phases 4–7 (LB and DNS wiring, `ControlPlaneSeed`, hardware profiles,
+monitoring) have no code.
 This is a design sketch to react to, not a committed plan.
 
 The database tier (§1–2) has moved to `pg-switchover.md` (operator-driven,
@@ -266,6 +268,10 @@ Two independently-shippable pieces, not one:
 - **Monitoring stack**: Prometheus + node_exporter + something for alerts
   (Alertmanager? a hosted service?) — needs a decision before §5 can be
   more than a stub.
+- (Decided for phase 3, see "`SreBox.AppInstance`" in `resources/module-notes.md`:
+  a generic app instance of which internaltool is one, and one connection
+  string to one named bouncer, since every bouncer of a `PostgresPair` routes
+  to the declared primary. The two questions below are kept as they were asked.)
 - **"Internaltool" vs. generic app-instance**: is `SreBox.Postgrest` close enough
   to fork/mirror directly, or does internaltool need meaningfully different
   shape (its own migrations, non-PostgREST HTTP surface, different secret
