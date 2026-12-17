@@ -179,6 +179,7 @@ test-suite salmon-ops-recipes-test
                     , Test.EtcdSpec
                     , Test.PatroniSpec
                     , Test.PatroniClusterConfigSpec
+                    , Test.SingleMemberJobsSpec
                     , Test.PatroniPreferredLeaderSpec
                     , Test.PatroniRollingMaintenanceSpec
                     , Test.PgPairDemoSpec

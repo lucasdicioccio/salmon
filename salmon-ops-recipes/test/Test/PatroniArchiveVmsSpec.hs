@@ -118,6 +118,7 @@ memberFor version name addr etcdAddr =
         , Patroni.pat_binary = "/usr/bin/patroni"
         , Patroni.pat_ready_timeout_seconds = 120
         , Patroni.pat_archive = Just (patroniArchive (archiveFor version))
+        , Patroni.pat_tags = Patroni.noTags
         }
   where
     bridgeNet = testBridgeCidr.cidrAddr `withLastOctet` "0" <> "/24"

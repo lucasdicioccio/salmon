@@ -76,6 +76,7 @@ import qualified Test.NginxEdgeSpec as NginxEdgeSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
 import qualified Test.PatroniClusterConfigSpec as PatroniClusterConfigSpec
+import qualified Test.SingleMemberJobsSpec as SingleMemberJobsSpec
 import qualified Test.PatroniPreferredLeaderSpec as PatroniPreferredLeaderSpec
 import qualified Test.PatroniRollingMaintenanceSpec as PatroniRollingMaintenanceSpec
 import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
@@ -272,6 +273,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , EtcdSpec.tests
             , PatroniSpec.tests
             , PatroniClusterConfigSpec.tests
+            , SingleMemberJobsSpec.tests
             , PatroniPreferredLeaderSpec.tests
             , PatroniRollingMaintenanceSpec.tests
             , PatroniArchiveVmsSpec.tests
