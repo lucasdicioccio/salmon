@@ -685,8 +685,7 @@ gives a `static-pie` ELF of about 600 KB. Nothing packages it into an image yet.
   before the loop. The loop (`init.rs`): start the console if its backoff is over, `sigtimedwait`
   at most 1 s, act, reap with `waitpid(-1, WNOHANG)` until `0` or `ECHILD`, move a shutdown along.
 - **Signals** follow busybox init: `SIGTERM` and `SIGINT` (ctrl-alt-del, once CAD is disabled)
-  reboot, `SIGUSR1` halts, `SIGUSR2` powers off, `SIGHUP` is logged and ignored (there is no conf
-  to re-read before milestone 2). Each of the six has a real (empty) handler, because the kernel
+  reboot, `SIGUSR1` halts, `SIGUSR2` powers off, `SIGHUP` re-reads the config file (below). Each of the six has a real (empty) handler, because the kernel
   drops a signal whose disposition is the default for PID 1, and all six are blocked and collected
   with `sigtimedwait`, so no code runs in a signal handler. Every other signal has no handler and
   is dropped by the kernel. A second shutdown signal does not change the command already chosen.
@@ -735,6 +734,63 @@ gives a `static-pie` ELF of about 600 KB. Nothing packages it into an image yet.
   `/dev/console`, `lo` up, `kill(-1)`, `reboot(2)` and agetty on `ttyS0` are untested; the tests
   exercise the decisions and the pretend stand-ins only. The qemu boot and the image packaging are
   the features after this one.
+
+### `rs/salmon-init`, milestone 2's config and backoff (feature `5db85b5d`)
+
+- **`config.rs`** reads `/etc/salmon-init.conf` (`key = value`, `#` comments, `[slot.<name>]`,
+  names `[a-z0-9_-]{1,32}`) and the `salmon_init.*` words of `/proc/cmdline`. Keys:
+  `initial_delay`, `multiplier`, `max_delay`, `stable_after`, `report_after`, `give_up`, and
+  `command` under `[slot.supervisor]` only. Durations are `<digits>ms|s|m|h`; the multiplier is a
+  whole number (`2` and `2.0` are read, `1.5` is a bad line): no float parsing. Layering, last wins:
+  compiled-in, file defaults, file `[slot.x]`, cmdline defaults, cmdline `salmon_init.slot.x.key`,
+  then `salmon_init.backoff=off` (every slot a flat 100 ms, the compiled-in initial delay, whatever
+  the file says). Also `salmon_init.conf=off` (do not read the file) and `salmon_init.supervisor=off`
+  (no supervisor slot). Other cmdline words are not looked at.
+- **Boot never fails on it.** Missing file: defaults, one line. A bad file (unreadable, over 64 KiB,
+  not UTF-8, a NUL byte): one line, defaults. A bad line: `PATH:N: skipped: why`, the rest used.
+  Echoed text is cut at 60 characters with control characters replaced. Each slot's resulting policy
+  is logged as `config: <slot>: initial_delay=... give_up=never`.
+- **`SIGHUP`** re-reads the file only (the cmdline is read once, at boot, and kept). A file that
+  cannot be read, is bad, or has **any** bad line keeps the previous values entirely (stricter than
+  boot, on purpose: the old values were working); a file that is gone is the defaults again. A
+  changed policy restarts the slot's ladder at its initial delay and pulls a scheduled start in to
+  `now + initial_delay` (the way out of a slot parked behind an enormous ceiling); an unchanged
+  policy changes nothing. A supervisor `command` added on reload starts a supervisor slot; a changed
+  one is used from its next start; a removed one is not started again (the running process is left).
+- **`give_up` accepts only `never`.** Departure from the sketch, which lists it as a knob: PID 1
+  "defers, never refuses" and "never decides whether something should run", and the only slots
+  PID 1 respawns by itself are the console and the supervisor, both of which must never give up.
+  Giving up is the supervisor's policy (`supGiveUpAfter`). An owner question in the PR.
+- **Slots** (`backoff.rs`): `Slot::new` is respawned by PID 1 (console, supervisor);
+  `Slot::on_request` is for the spawn protocol (not built): idle after its process ends until
+  `request(now)`, which answers `Now`, `Running(pid)` or `Deferred { until }` and, deferred, starts
+  by itself at `until` with no second request. `query()` is `Running`/`Deferred`/`Idle`. Nothing
+  calls `request`/`query` from outside yet; the spawn protocol (feature `cbd05b12`) is meant to.
+- **The supervisor slot** exists only when the file sets `[slot.supervisor] command = /abs/path
+  args...` (whitespace-split, no quoting, absolute first word). Compiled-in ceiling 5 s, never gives
+  up, `!!!` on the console from the `report_after`-th quick failure in a row. It is started after the
+  console. There is no compiled-in default command: an owner question.
+- **`--pretend --conf FILE --cmdline FILE`** stand in for the two paths; without them a pretend run
+  reads neither (the workstation's `/etc` and cmdline are not its own).
+- **What was run** (`cargo test -p salmon-init`, Rust 1.99.1, unprivileged; `cargo clippy` gnu
+  `--all-targets` and musl clean; the musl release build still links `static-pie`):
+  `tests/config.rs` (the spec's example parses with no problem; bad lines by number; whole-file
+  failures; cmdline words; layering; proptest: durations round-trip, a rendered file parses back to
+  itself, any text/any bytes parse without panic with short control-free problems, every resolved
+  policy is usable and `backoff=off` is flat 100 ms, non-`salmon_init.` words are ignored, a request
+  is never refused and a deferral ends exactly when the slot is due, a reload never delays a start);
+  `tests/init_loop.rs` (with no conf and no cmdline the boot's calls equal milestone 1's; an
+  exit-immediately supervisor spaced 100 ms ... 3.2 s then 5 s for ever and shouted, the console
+  untouched; per-slot sections; `backoff=off` escaping a 2 h initial delay; cmdline over file and
+  `supervisor=off`; `conf=off`; bad files at boot; `SIGHUP` pulling a 1 h deferral in, keeping old
+  values on a bad line or an unreadable file, defaults when the file is gone, adding and removing
+  the supervisor; a property that the supervisor is always restarted within its ceiling);
+  `tests/pretend.rs` (the real binary: `/bin/false` as the supervisor with `max_delay = 1s` is
+  restarted 5 to 8 times in 4 s, `restarting in 1000ms`, `!!!`, one console start; `SIGHUP` with a
+  bad line keeps the values, a fixed file applies them, a `--cmdline` file's `max_delay` wins).
+- **What was not run**: the feature's VM test (an exit-immediately binary rate-limited under a
+  real PID 1): no qemu on the machine. The `--pretend` test is the stand-in. Reading the real
+  `/proc/cmdline` and `/etc/salmon-init.conf` as PID 1 is untested, like the rest of PID 1.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

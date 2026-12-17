@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use salmon_init::config::FileRead;
 use salmon_init::sys::{Command, Errno, ExitStatus, Mount, Reaped, RebootCmd, Sys};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,12 @@ pub struct Fake {
     pub reaped: Vec<(i32, ExitStatus)>,
     pub next_pid: i32,
     pub console: ConsoleSpec,
+    /// How a command other than the console behaves, by its argv[0].
+    pub programs: Vec<(String, ConsoleSpec)>,
+    /// What `read_file` answers; a path not listed is missing.
+    pub files: Vec<(String, FileRead)>,
+    /// argv[0] of every spawn, in order.
+    pub spawned: Vec<(Duration, String)>,
 }
 
 impl Fake {
@@ -88,6 +95,21 @@ impl Fake {
             console: false,
         });
         pid
+    }
+
+    pub fn file(mut self, path: &str, text: &str) -> Fake {
+        self.files
+            .push((path.to_string(), FileRead::Bytes(text.as_bytes().to_vec())));
+        self
+    }
+
+    /// When `program` was spawned.
+    pub fn spawns_of(&self, program: &str) -> Vec<Duration> {
+        self.spawned
+            .iter()
+            .filter(|(_, p)| p == program)
+            .map(|(t, _)| *t)
+            .collect()
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -182,15 +204,29 @@ impl Sys for Fake {
             }
         }
     }
-    fn spawn(&mut self, _cmd: &Command) -> Result<i32, Errno> {
-        if self.console.spawn_fails {
+    fn read_file(&mut self, path: &str, max: usize) -> FileRead {
+        match self.files.iter().find(|(p, _)| p == path) {
+            Some((_, FileRead::Bytes(b))) => FileRead::Bytes(b.iter().take(max).copied().collect()),
+            Some((_, r)) => r.clone(),
+            None => FileRead::Missing,
+        }
+    }
+    fn spawn(&mut self, cmd: &Command) -> Result<i32, Errno> {
+        let program = cmd.argv.first().cloned().unwrap_or_default();
+        self.spawned.push((self.clock, program.clone()));
+        let spec = self
+            .programs
+            .iter()
+            .find(|(p, _)| *p == program)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_else(|| self.console.clone());
+        if spec.spawn_fails {
             self.record(Call::Spawn(-1));
             return Err(Errno(libc::ENOENT));
         }
         let pid = self.next_pid;
         self.next_pid += 1;
         self.record(Call::Spawn(pid));
-        let spec = self.console.clone();
         self.children.push(Child {
             pid,
             exits_at: spec.lifetime.map(|l| self.clock + l),

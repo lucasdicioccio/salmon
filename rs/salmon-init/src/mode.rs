@@ -6,6 +6,8 @@
 //! run unless asked for `--pretend`, because becoming init by accident on a
 //! workstation would be memorable.
 
+use crate::init::Sources;
+
 /// The getty PID 1 keeps on the serial console.
 pub const GETTY: [&str; 5] = ["/sbin/agetty", "-L", "ttyS0", "115200", "vt100"];
 
@@ -14,47 +16,94 @@ pub enum Mode {
     /// PID 1 on a real (virtual) machine.
     Init,
     /// A development run: a child subreaper, no mounts, no `reboot(2)`, no
-    /// `kill(-1)`. `console` replaces the getty.
-    Pretend { console: Vec<String> },
+    /// `kill(-1)`. `console` replaces the getty; `conf` and `cmdline` stand
+    /// for `/etc/salmon-init.conf` and `/proc/cmdline`, which a pretend run
+    /// does not read (the workstation's are not its own).
+    Pretend {
+        console: Vec<String>,
+        conf: Option<String>,
+        cmdline: Option<String>,
+    },
 }
 
 impl Mode {
     pub fn console(&self) -> Vec<String> {
         match self {
-            Mode::Init => GETTY.iter().map(|s| s.to_string()).collect(),
-            Mode::Pretend { console } => console.clone(),
+            Mode::Init => getty(),
+            Mode::Pretend { console, .. } => console.clone(),
+        }
+    }
+
+    pub fn sources(&self) -> Sources {
+        match self {
+            Mode::Init => Sources::pid1(),
+            Mode::Pretend { conf, cmdline, .. } => Sources {
+                conf: conf.clone(),
+                cmdline: cmdline.clone(),
+            },
         }
     }
 }
 
-pub const USAGE: &str = "usage: salmon-init                       (as PID 1 only; arguments are ignored)\n       salmon-init --pretend [-- CMD ARGS...]  (development: CMD replaces the getty)";
+fn getty() -> Vec<String> {
+    GETTY.iter().map(|s| s.to_string()).collect()
+}
+
+pub const USAGE: &str = "usage: salmon-init                       (as PID 1 only; arguments are ignored)\n       salmon-init --pretend [--conf FILE] [--cmdline FILE] [-- CMD ARGS...]\n                                         (development: CMD replaces the getty, FILEs stand for\n                                          /etc/salmon-init.conf and /proc/cmdline)";
 
 /// `pid` is `getpid()`, `args` excludes argv\[0\].
 pub fn decide(pid: i32, args: &[String]) -> Result<Mode, String> {
     if pid == 1 {
         return Ok(Mode::Init);
     }
-    match args.split_first() {
-        Some((flag, rest)) if flag == "--pretend" => match rest.split_first() {
-            None => Ok(Mode::Pretend {
-                console: GETTY.iter().map(|s| s.to_string()).collect(),
-            }),
-            Some((dashes, cmd)) if dashes == "--" && !cmd.is_empty() => {
+    let Some((flag, mut rest)) = args.split_first() else {
+        return Err(refusal(pid));
+    };
+    if flag != "--pretend" {
+        return Err(refusal(pid));
+    }
+    let mut conf = None;
+    let mut cmdline = None;
+    loop {
+        match rest {
+            [opt, file, more @ ..] if opt == "--conf" || opt == "--cmdline" => {
+                let slot = if opt == "--conf" {
+                    &mut conf
+                } else {
+                    &mut cmdline
+                };
+                if slot.is_some() {
+                    return Err(format!("{opt} given twice\n{USAGE}"));
+                }
+                *slot = Some(file.clone());
+                rest = more;
+            }
+            [] => {
+                return Ok(Mode::Pretend {
+                    console: getty(),
+                    conf,
+                    cmdline,
+                })
+            }
+            [dashes, cmd @ ..] if dashes == "--" && !cmd.is_empty() => {
                 // execv, not execvp: no PATH lookup between fork and exec
-                if cmd.first().is_some_and(|p| p.starts_with('/')) {
+                return if cmd.first().is_some_and(|p| p.starts_with('/')) {
                     Ok(Mode::Pretend {
                         console: cmd.to_vec(),
+                        conf,
+                        cmdline,
                     })
                 } else {
                     Err(format!(
                         "the console command must be an absolute path\n{USAGE}"
                     ))
-                }
+                };
             }
-            _ => Err(format!("unexpected arguments after --pretend\n{USAGE}")),
-        },
-        _ => Err(format!(
-            "refusing to run: not PID 1 (pid {pid}) and no --pretend\n{USAGE}"
-        )),
+            _ => return Err(format!("unexpected arguments after --pretend\n{USAGE}")),
+        }
     }
+}
+
+fn refusal(pid: i32) -> String {
+    format!("refusing to run: not PID 1 (pid {pid}) and no --pretend\n{USAGE}")
 }
