@@ -28,6 +28,7 @@ import qualified Test.ClipCppSpec as ClipCppSpec
 import qualified Test.LlamaServerSpec as LlamaServerSpec
 import qualified Test.KitchenSinkRefreshSpec as KitchenSinkRefreshSpec
 import qualified Test.ServeApiSpec as ServeApiSpec
+import qualified Test.TerraformStateSpec as TerraformStateSpec
 import qualified Test.PgTextSearchSpec as PgTextSearchSpec
 import qualified Test.PgVectorSpec as PgVectorSpec
 import qualified Test.PgVectorDemoSpec as PgVectorDemoSpec
@@ -205,6 +206,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , CheckSpec.tests
             , AmendNodeSpec.tests
             , CardTemplateSpec.tests
+            , TerraformStateSpec.tests
             , BuiltinCardsSpec.tests
             , HttpServerFlagSpec.tests
             , ClientModelSpec.tests
