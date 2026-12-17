@@ -384,6 +384,7 @@ t4 = requireExecutable "podman" $ do
                     , Patroni.pat_binary = "/usr/bin/patroni"
                     , Patroni.pat_ready_timeout_seconds = 60
                     , Patroni.pat_archive = Nothing
+                    , Patroni.pat_tags = Patroni.noTags
                     }
             lay name port rest = do
                 let m = member name port rest

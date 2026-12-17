@@ -129,4 +129,5 @@ cfg =
         , pat_binary = "/usr/bin/patroni"
         , pat_ready_timeout_seconds = 60
         , pat_archive = Nothing
+        , pat_tags = noTags
         }

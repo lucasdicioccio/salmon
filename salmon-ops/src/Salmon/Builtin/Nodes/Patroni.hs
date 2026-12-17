@@ -69,6 +69,7 @@ import Network.HTTP.Client (
     responseTimeoutMicro,
  )
 import Network.HTTP.Types.Status (statusCode)
+import Network.HTTP.Types.URI (renderSimpleQuery)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import qualified System.Posix.Types as Posix
@@ -126,6 +127,8 @@ data PatroniConfig
     -- ^ how long @up@ waits for the check to pass
     , pat_archive :: Maybe Archive
     -- ^ a continuous archive to build replicas from and to archive WAL into; 'Nothing' is base backups from the leader only
+    , pat_tags :: MemberTags
+    -- ^ this member's Patroni @tags@; 'noTags' renders no @tags@ section at all
     }
     deriving (Show)
 
@@ -165,6 +168,99 @@ data BootstrapMethod
     , bm_command :: Text
     }
     deriving (Eq, Show)
+
+{- | A member's Patroni @tags@ (@specs\/pg-patroni.md@, "Nodes that must run on
+exactly one member"): what an operator declares about /this/ member, never
+about which member leads.
+
+The use this module has for them is the member dedicated to a job
+('dedicatedMember'): @nofailover@, so that Patroni neither elects it nor lets it
+bootstrap a new cluster (a @nofailover@ member never runs @initdb@), plus a
+custom tag naming the job, which a scheduled command asks Patroni about
+('memberGateUrl'). Such a member is therefore a replica or nothing, and stays
+the one replica carrying the tag across a failover of the others.
+
+Custom tag values are rendered as YAML /strings/: Patroni compares a
+@tag_KEY=VALUE@ query parameter with the string as written (and with the
+lowercased @str()@ of anything else, which is why the predefined booleans read
+as @true@). A custom key that is one of Patroni's own tags
+('reservedTagNames') is not rendered, nor is a later duplicate of a key.
+-}
+data MemberTags
+    = MemberTags
+    { tag_nofailover :: Bool
+    -- ^ never elected leader, never bootstraps
+    , tag_noloadbalance :: Bool
+    -- ^ @GET \/replica@ answers 503 (so a 'ReplicaTagged' gate never opens on this member)
+    , tag_nosync :: Bool
+    -- ^ never chosen as a synchronous standby
+    , tag_custom :: [(Text, Text)]
+    -- ^ operator-defined tags, as strings
+    }
+    deriving (Eq, Show)
+
+-- | No tags: what every declaration rendered before tags existed.
+noTags :: MemberTags
+noTags = MemberTags False False False []
+
+{- | The member a job is dedicated to: @nofailover@ and the custom tag
+@job: "true"@. 'dedicatedGate' with the same name is the gate that opens on it
+alone.
+-}
+dedicatedMember :: Text -> MemberTags
+dedicatedMember job = noTags{tag_nofailover = True, tag_custom = [(job, "true")]}
+
+-- | Patroni's own tag names, never rendered from 'tag_custom'.
+reservedTagNames :: [Text]
+reservedTagNames = ["clonefrom", "nofailover", "noloadbalance", "nosync", "nostream", "failover_priority"]
+
+-- | The custom tags that are rendered: reserved names and later duplicates dropped, order kept.
+customTags :: MemberTags -> [(Text, Text)]
+customTags t = go [] t.tag_custom
+  where
+    go _ [] = []
+    go seen ((k, v) : rest)
+        | k `elem` reservedTagNames || k `elem` seen = go seen rest
+        | otherwise = (k, v) : go (k : seen) rest
+
+-- | The @tags@ entries, in a stable order; empty for 'noTags'.
+renderedTags :: MemberTags -> [(Text, Y)]
+renderedTags t =
+    [("nofailover", YB True) | t.tag_nofailover]
+        <> [("noloadbalance", YB True) | t.tag_noloadbalance]
+        <> [("nosync", YB True) | t.tag_nosync]
+        <> [(k, YS v) | (k, v) <- customTags t]
+
+{- | Which member a scheduled command runs on, asked of the member's own REST
+API when the command fires, so that nothing in the declaration names a member
+for a role and the same schedule is declared on every member.
+
+* 'OnLeader' is @GET \/primary@: whichever member leads at that moment (tags
+  are ignored by Patroni on that endpoint). Exactly one member across a
+  failover, the new leader taking over the next firing.
+* 'ReplicaTagged' is @GET \/replica?tag_KEY=VALUE...@: a running replica that
+  is not @noloadbalance@ and carries every listed tag with that value. With
+  no tag it opens on every replica, which is one member only in a pair.
+-}
+data MemberGate
+    = OnLeader
+    | ReplicaTagged [(Text, Text)]
+    deriving (Eq, Show)
+
+-- | The gate that opens on the member declared with @'dedicatedMember' job@.
+dedicatedGate :: Text -> MemberGate
+dedicatedGate job = ReplicaTagged [(job, "true")]
+
+-- | The URL a scheduled command asks; 2xx means "run here". The member's own 'pat_rest_connect_address', plain HTTP.
+memberGateUrl :: PatroniConfig -> MemberGate -> Text
+memberGateUrl c g = "http://" <> c.pat_rest_connect_address <> path
+  where
+    path = case g of
+        OnLeader -> "/primary"
+        ReplicaTagged ts ->
+            "/replica"
+                <> Text.decodeUtf8
+                    (renderSimpleQuery True [(Text.encodeUtf8 ("tag_" <> k), Text.encodeUtf8 v) | (k, v) <- ts])
 
 -- | @wal_log_hints@ is restart-only and what @pg_rewind@ needs, so it has to be set before there is data to lose.
 defaultBootstrapParameters :: [(Text, Text)]
@@ -263,6 +359,7 @@ renderPatroni c =
                     <> maybe [] archive c.pat_archive
             )
         ]
+            <> [("tags", YM tags) | let tags = renderedTags c.pat_tags, not (null tags)]
   where
     -- local parameters, not the DCS's: they hold on a cluster bootstrapped
     -- before the archive was declared, and archive_mode (restart-only) then

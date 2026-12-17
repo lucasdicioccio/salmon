@@ -69,36 +69,67 @@ crontask :: Track' CronTask -> CronTask -> Op
 crontask t task =
     op "crontask" (deps [run t task]) $ \actions ->
         actions
-            { help = "setup " <> cmd <> " at " <> Text.pack path
+            { help = "setup " <> Text.pack task.command <> " at " <> Text.pack path
             , ref = mkRef "crontask" path
-            , up = up
+            , up = ByteString.writeFile path $ Text.encodeUtf8 (renderCronFile Nothing task)
             , down = removeFile path
             }
   where
-    path :: FilePath
-    path = platformCronPath </> Text.unpack (mconcat ["salmon-", task.name])
+    path = cronPath task
 
-    cmd :: Text
-    cmd = Text.pack task.command
+{- | A condition the job asks when it fires, on the machine that runs it,
+before its command: run only when this URL answers 2xx.
 
-    up :: IO ()
-    up = ByteString.writeFile path $ Text.encodeUtf8 contents
+It is what lets one schedule be declared on every member of a cluster and run
+on one of them ("Salmon.Builtin.Nodes.Patroni"'s @memberGateUrl@), without
+anything in the declaration naming that member.
 
-    contents :: Text
-    contents =
-        Text.unlines
-            [ "# salmon-task: " <> task.name
-            , renderTask task
-            ]
+A closed gate is told apart from a gate that could not be asked: @curl -f@
+exits 22 on an HTTP error status, and only that skips the run silently (exit
+0). Any other failure (nothing listening, @curl@ missing) is the job's exit
+status, so cron reports it instead of every member skipping forever.
+-}
+newtype Gate = Gate {gateUrl :: Text}
+    deriving (Eq, Show)
 
-    renderTask :: CronTask -> Text
-    renderTask task =
-        Text.unwords
+{- | 'crontask' with a 'Gate'. Same file and same @ref@ (one cron entry per
+name, gated or not); the gate's URL is in @notes@, so adding, changing or
+removing a gate is a change of representative.
+-}
+gatedCrontask :: Track' CronTask -> Gate -> CronTask -> Op
+gatedCrontask t gate task =
+    op "crontask" (deps [run t task]) $ \actions ->
+        actions
+            { help = "setup " <> Text.pack task.command <> " at " <> Text.pack path
+            , notes = ["runs only when " <> gate.gateUrl <> " answers 2xx"]
+            , ref = mkRef "crontask" path
+            , up = ByteString.writeFile path $ Text.encodeUtf8 (renderCronFile (Just gate) task)
+            , down = removeFile path
+            }
+  where
+    path = cronPath task
+
+cronPath :: CronTask -> FilePath
+cronPath task = platformCronPath </> Text.unpack (mconcat ["salmon-", task.name])
+
+-- | The @\/etc\/cron.d@ file. Without a gate, exactly what 'crontask' always wrote.
+renderCronFile :: Maybe Gate -> CronTask -> Text
+renderCronFile gate task =
+    Text.unlines
+        [ "# salmon-task: " <> task.name
+        , renderTask
+        ]
+  where
+    renderTask :: Text
+    renderTask =
+        Text.unwords $
             [ renderSchedule task.schedule
             , task.user
-            , cmd
-            , Text.unwords task.commandArgs
             ]
+                <> maybe [] (\g -> [gateCommand g]) gate
+                <> [ Text.pack task.command
+                   , Text.unwords task.commandArgs
+                   ]
 
     renderSchedule :: Schedule -> Text
     renderSchedule sched =
@@ -109,3 +140,16 @@ crontask t task =
             , sched.month
             , sched.dayOfWeek
             ]
+
+{- | The shell words put before the command (cron runs the line with
+@\/bin\/sh@). The URL is single-quoted for the shell, and every @%@ in it is
+escaped, since cron turns a bare @%@ of the command into a newline.
+-}
+gateCommand :: Gate -> Text
+gateCommand g =
+    "curl -sf -o /dev/null "
+        <> cronEscape (singleQuote g.gateUrl)
+        <> " || { rc=$?; [ \"$rc\" -eq 22 ] && exit 0; exit \"$rc\"; };"
+  where
+    singleQuote u = "'" <> Text.replace "'" "'\\''" u <> "'"
+    cronEscape = Text.replace "%" "\\%"

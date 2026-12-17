@@ -3312,6 +3312,37 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   these 9p-root guests etcd cannot keep its data under `/var/lib` (bbolt's `mmap` fails) nor on
   `/run` (smaller than its 64 MB WAL preallocation); it uses `/dev/shm`. The Patroni harness uses
   its own addresses (`10.99.0.11`-`.13`), apart from the other VM specs' `.2`-`.5`.
+  **Jobs that run on exactly one member** (spec "Nodes that must run on exactly one member").
+  `Patroni.pat_tags :: MemberTags` renders a top-level `tags:` section *appended* after everything
+  else, and none at all for `noTags`, so an untagged member's `patroni.yml` is byte-identical to
+  before (property-tested: the untagged render is a prefix of every tagged one). Predefined
+  `nofailover`/`noloadbalance`/`nosync` are rendered only when true; custom tags are YAML strings
+  (`customTags` drops reserved names and later duplicates). `dedicatedMember job` = `nofailover` +
+  `job: "true"`. `MemberGate`/`memberGateUrl` is what a scheduled command asks on the member's own
+  `pat_rest_connect_address` (plain HTTP): `OnLeader` = `/primary`, `ReplicaTagged` =
+  `/replica?tag_K=V...`, `dedicatedGate job` the one matching `dedicatedMember job`. Read from
+  Patroni 4.0.7's `api.py`/`tags.py` (Debian trixie package, inspected in a container): the query prefix is `tag_`; non-string tag values compare as
+  lowercased `str()` (`true`); `/primary` ignores tags; `/replica` is 503 on a `noloadbalance`
+  member, so that tag must not be on a dedicated member; a `nofailover` member never bootstraps a
+  new cluster nor is elected, so it is a replica or nothing and keeps the tag across a failover of
+  the others. `CronTask.gatedCrontask ... (Gate url)` writes the same `/etc/cron.d` file and `ref`
+  as `crontask` with `curl -sf -o /dev/null 'url' || { rc=$?; [ "$rc" -eq 22 ] && exit 0; exit
+  "$rc"; };` before the command (`%` escaped for cron): only an HTTP error status (curl 22) skips
+  silently, anything else (nothing listening, no `curl`) fails the run so cron reports it. The URL
+  is in `notes`; `help`/`ref` match the ungated node, and `crontask`'s own render is unchanged
+  (`renderCronFile Nothing`, property-tested against the old formula). Not changed: PgBackRest's
+  `backupScript` keeps its own `|| exit 0` gate (changing it would change a rendered script), and
+  `SreBox.PostgresBackup` (pg_dump) has no gate (its `recentBackup` freshness node is per member
+  and would dump everywhere anyway). Run: `Test/SingleMemberJobsSpec.hs` (Layer 0: renders, a pin,
+  QuickCheck properties, and the rendered cron command run by `/bin/sh` + real `curl` against two
+  in-process warp fakes of `/primary` and `/replica` written to Patroni's code as read: each gate
+  opens on exactly one of a leader and a dedicated replica, a closed gate exits 0, nobody listening
+  exits 7). Also run against a real Patroni 4.0.7 (Debian trixie, podman): `Test/PgBackRestSpec.hs`'s
+  two-member case now declares member `b` as `dedicatedMember "backup"` and runs the rendered cron
+  command on both members as `postgres`: `OnLeader` opens on `a` only, `dedicatedGate "backup"` on
+  `b` only, an unknown tag on neither, each exiting 0. **Never run**: under a real cron daemon
+  (the line is run by `sh -c` after cron's `\%` un-escaping is imitated), across a real failover,
+  or with the REST API on TLS (not supported).
 - **`Actions/UpDown.hs`** implements graph execution. Both directions run the same way: `expand`
   the `OpGraph` to a `Cofree Graph`, collapse that to a `Ref`-keyed DAG with `Salmon.Op.Dag`
   (below), then walk it. `upDag` walks it in dependency order — a node is applied once everything

@@ -184,6 +184,7 @@ patroniCfg archive =
         , Patroni.pat_binary = "/usr/bin/patroni"
         , Patroni.pat_ready_timeout_seconds = 60
         , Patroni.pat_archive = archive
+        , Patroni.pat_tags = Patroni.noTags
         }
 
 -- The shapes below are pgBackRest 2.x's @info --output=json@, cut down to what is read plus a few fields that are not.
@@ -241,6 +242,8 @@ patroniReplicaFromArchive = requireExecutable "podman" $
                     , Patroni.pat_pg_hba = ["local all all peer", "host all all 127.0.0.1/32 scram-sha-256", "host replication replicator 127.0.0.1/32 scram-sha-256"]
                     , Patroni.pat_config_dir = "/etc/patroni-" <> name
                     , Patroni.pat_secrets_file = "/etc/patroni-" <> name <> "/secrets.yml"
+                    , -- b is the member a scheduled job is dedicated to (spec: "exactly one member")
+                      Patroni.pat_tags = if name == "b" then Patroni.dedicatedMember "backup" else Patroni.noTags
                     }
             lay name port rest = do
                 let m = member name port rest
@@ -290,6 +293,22 @@ patroniReplicaFromArchive = requireExecutable "podman" $
         waitFor cid 5433 "SELECT pg_is_in_recovery()" "t"
         waitFor cid 5433 "SELECT string_agg(v, ',') FROM canary" "archived"
         waitFor cid 5432 "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'" "1"
+
+        -- one schedule declared on both members: the rendered cron command, run on each, acts on exactly one
+        let probe = Cron.CronTask "probe" "postgres" (Cron.Schedule "*" "*" "*" "*" "*") "/bin/echo" ["ran"]
+            fire m g = do
+                let line = Text.lines (Cron.renderCronFile (Just (Cron.Gate (Patroni.memberGateUrl m g))) probe) !! 1
+                    cmd = Text.replace "\\%" "%" (Text.drop (Text.length "* * * * * postgres ") line)
+                (code, out, err) <- argv cid "postgres" ["sh", "-c", Text.unpack cmd]
+                assertEqual ("gate " <> show g <> " on " <> Text.unpack (Patroni.pat_name m) <> ": " <> err) ExitSuccess code
+                pure (Patroni.pat_name m, out == "ran\n")
+            members = [member "a" 5432 8008, member "b" 5433 8009]
+        onLeader <- mapM (`fire` Patroni.OnLeader) members
+        assertEqual "the leader gate" [("a", True), ("b", False)] onLeader
+        onDedicated <- mapM (`fire` Patroni.dedicatedGate "backup") members
+        assertEqual "the dedicated gate" [("a", False), ("b", True)] onDedicated
+        onOther <- mapM (`fire` Patroni.dedicatedGate "vacuum") members
+        assertEqual "a tag nobody carries" [("a", False), ("b", False)] onOther
   where
     secretsFragment =
         unlines

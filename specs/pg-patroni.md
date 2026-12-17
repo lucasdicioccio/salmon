@@ -182,6 +182,16 @@ would otherwise run on every member.
   member dedicated to them. The scheduled command gates itself with
   `curl -sf localhost:8008/replica`, skipping when the member is not a
   replica.
+
+  **Implemented** (`Patroni.pat_tags`, `dedicatedMember`, `memberGateUrl`,
+  `CronTask.gatedCrontask`): the member is `nofailover` plus a custom tag
+  named after the job, and the cron line asks
+  `/replica?tag_JOB=true` (Patroni's query syntax is `tag_` prefixed) or,
+  for a job that must write, `/primary`. A closed gate skips with exit 0;
+  a gate that cannot be asked fails the run. Shown against a fake REST API
+  and on two real Patroni members in a container (each gate opens on
+  exactly one); not under a real cron daemon nor across a failover. See
+  the module notes.
 - **PITR:** `SreBox.PostgresBackup` is `pg_dump`, which has no point-in-time
   recovery and no use to Patroni. A continuous archive (pgBackRest or WAL-G,
   both packaged by Debian) earns its place twice: as the disaster recovery
