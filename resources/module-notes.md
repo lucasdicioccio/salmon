@@ -2865,7 +2865,12 @@ closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrappe
   `invoker_identity` is never run for `RunAsSelf` (switching nothing needs nothing). `applyRunAs RunAsSelf` is the
   identity on the `CreateProcess`, so argv, cwd, env and streams are as rendered.
 - The invoker does **not** touch the node's `ref`/`help`. A node whose caller chooses the identity must put
-  `invoker_runAs` in its `mkRef` key itself (the spec's step 5 puts that rule in CLAUDE.md).
+  `invoker_runAs` in its `mkRef` key itself (a CLAUDE.md node-author convention since feature `21033f27`, the
+  spec's step 5). `mkRef` hashes the whole key, so adding `RunAsSelf` to an existing node's key still changes its
+  `ref`: a node converted from `withBinary` keeps its old key for `RunAsSelf` and extends it only for `RunAsUser`.
+  The `runs as` note below does not replace this: two identities under one key are still one `Ref`, so one is
+  dropped as `Conflicting`. The same convention: a node that sets `cwd` under an `Invoker` makes that directory
+  enterable by the target identity (`applyRunAs` leaves `cwd` alone; the parent applies it before the wrapper).
 - **`runs as <identity>` note** (owner, 2026-12-17, PR #358's question a): for any `RunAsUser`, `trackingInvoker`
   `amendNode`s `runsAsNote r` onto the node the consumer returns, appending `runs as postgres via runuser`
   (`describeRunAs`) to its `notes`, so `serve` sees a node moved to another identity as a changed representative.
