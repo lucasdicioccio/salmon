@@ -78,12 +78,16 @@ requirePgVmPrereqs act = do
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
 
-{- | The fixture binary isn't on PATH; resolve its build location via cabal
+{- | The container-built fixture when there is one ('guestBinary'); else,
+since the fixture binary isn't on PATH, its build location via cabal
 itself rather than hardcoding a dist-newstyle path that'd break on a
 different GHC\/cabal version.
 -}
 resolveFixtureBinary :: IO FilePath
-resolveFixtureBinary = do
+resolveFixtureBinary = guestBinary "salmon-postgres-replication-fixture" hostFixtureBinary
+
+hostFixtureBinary :: IO FilePath
+hostFixtureBinary = do
     (code, out, err) <- readProcessWithExitCode "cabal" ["list-bin", "salmon-postgres-replication-fixture"] ""
     case code of
         -- `cabal` can print extra notices before the path on stdout (e.g. as

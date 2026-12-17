@@ -71,7 +71,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, 
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
 
-import Test.Harness (VmAccess (..), hasVmPrivileges, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
+import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -303,11 +303,11 @@ anyExists paths = or <$> traverse doesFileExist paths
 skip :: String -> IO ()
 skip why = putStrLn ("SKIPPED: " <> why)
 
-{- | @cabal list-bin@, taking the last non-blank line: under sudo, cabal
-prints notices before the path.
+{- | The container build ('guestBinary'), else @cabal list-bin@, taking the
+last non-blank line: under sudo, cabal prints notices before the path.
 -}
 resolveBinary :: IO FilePath
-resolveBinary = do
+resolveBinary = guestBinary "salmon-pg-backup" $ do
     (code, out, err) <- readProcessWithExitCode "cabal" ["list-bin", "salmon-pg-backup"] ""
     case (code, reverse (filter (not . null) (lines out))) of
         (ExitSuccess, path : _) -> pure path

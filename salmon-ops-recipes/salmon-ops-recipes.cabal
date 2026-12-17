@@ -49,6 +49,7 @@ library
                    , SreBox.Gcp.PreviewEnvironment
                    , SreBox.Gcp.PlakarGcsBackup
                    , SreBox.TerraformState
+                   , SreBox.GuestFixtures
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
