@@ -72,6 +72,7 @@ import qualified Test.ClickHouseClusterSpec as ClickHouseClusterSpec
 import qualified Test.ClickHouseBackupSpec as ClickHouseBackupSpec
 import qualified Test.PeerDBSpec as PeerDBSpec
 import qualified Test.PgBouncerSpec as PgBouncerSpec
+import qualified Test.PgBouncerSandboxSpec as PgBouncerSandboxSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
 import qualified Test.HaproxySpec as HaproxySpec
 import qualified Test.NginxEdgeSpec as NginxEdgeSpec
@@ -172,7 +173,10 @@ main = JWTSigningSpec.unlessSigningChild $ do
         testGroup
             "salmon-ops-recipes"
             [ heavy $
-                [ DebootstrapSpec.tests
+                [ -- first, so a -p on it pulls in nothing before it; a
+                  -- container of its own, no PATH shim
+                  PgBouncerSandboxSpec.tests
+                , DebootstrapSpec.tests
                 , -- these two shim PATH, which is process-global
                   PostgresInitSpec.tests
                 , PostgresTemplateSpec.sandboxTests

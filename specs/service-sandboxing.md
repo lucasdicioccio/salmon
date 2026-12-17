@@ -358,6 +358,9 @@ insufficient for some concrete case.
    systemd's own directives plus a bwrap-wrapped `ExecStart` compose, since
    systemd applies its sandboxing to whatever process `ExecStart` names,
    which by then is `bwrap` itself wrapping the real binary).
+   **Done** (feature `0b614d85`): `PgBouncer.setupSandboxed`. One exception to "they
+   compose": `ProtectHostname=yes` makes bwrap's `--proc` fail, so the Tier A part drops it
+   and bwrap's `--unshare-uts` replaces it; see `resources/module-notes.md`.
 5. Firejail (Tier C), only if a concrete need shows up.
 
 ## Future work

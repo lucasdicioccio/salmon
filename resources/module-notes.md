@@ -7513,6 +7513,41 @@ hba said `md5`, which `PgBouncer.renderUserlist` already implies. **Not run:** a
 or VM (the container's kernel is this host's, but its systemd is in a user namespace), salmon itself driving
 `setupHardened` (the unit was copied in by hand), a low listen port (the profile cannot bind one), a user-scope
 run (proves nothing here, see above), Layer 2/3 tests.
+**`PgBouncer.setupSandboxed`: Tier A and Tier B together** (feature `0b614d85`, phase 4 of
+`specs/service-sandboxing.md`). Opt-in, like `setupHardened` (`setup` and `setupHardened` render the bytes they did and
+have the graphs they had): its unit is `sandboxedSystemdConfig`, i.e. `sandboxedHardening` for systemd's directives and
+`ExecStart=` passed through `Bwrap.wrapStart Bwrap.bwrapExecutable sandbox`; the `bwrap` install (a new
+`Track' (Binary "bwrap")` argument) is a dependency of the `pgbouncer-setup` node, next to pgbouncer's. Same service
+node, ref and notes as `setup`. `systemdConfigWrapped h wrap` is the general form (`systemdConfigWith h` is it with
+`id`). `sandbox` is `defaultBwrapConfig` plus `--bind /tmp /tmp` (bwrap's read-only root would cover the `/tmp`
+systemd gives the service, where the socket goes; the bind hands that same `/tmp` back, so private-or-shared stays
+`PrivateTmp=`'s decision), `--unshare-pid` (what no systemd directive gives) and `--unshare-uts`. **Load-bearing:
+`sandboxedHardening` is `hardening` without `ProtectHostname=yes`**: that directive has systemd mount
+`/proc/sys/kernel/{hostname,domainname}` read-only over the service's procfs, and the kernel refuses a fresh procfs
+(bwrap's `--proc`) in a user namespace when a procfs is partly covered: the unit fails with `bwrap: Can't mount proc
+on /proc: Operation not permitted` and gives up after its restarts. Found by removing the profile's directives one at a
+time (only that one mattered); bwrap's `--unshare-uts` takes its place. The same rule is why the container below needs
+`--security-opt unmask=ALL` (podman covers parts of `/proc`). Composition facts seen in the run: systemd's main PID is
+`bwrap`; with `KillMode=process` a stop signals bwrap only and the sandbox goes with it (nothing left, checked); the
+unprivileged bwrap's user namespace works under `NoNewPrivileges=yes` and an empty `CapabilityBoundingSet=` (pgbouncer
+ends with `CapBnd`/`CapEff` 0, `NoNewPrivs` 1). **Run:** Layer 0 (`PgBouncerSpec`): the sandboxed unit's bytes pinned;
+the two profiles (everything else default, `sandboxedHardening` = `hardening` minus one line); same service notes as
+`setup`; the graph's refs are `setup`'s plus bwrap's install and `setupHardened`'s are `setup`'s; QuickCheck over
+config dirs that the sandboxed unit is the hardened one minus `ProtectHostname=yes` with `ExecStart=` behind bwrap,
+that after `--` comes the plain `ExecStart=` word for word, and that `systemdConfigWrapped _ id` gives the old units.
+Layer 2 (`Test.PgBouncerSandboxSpec`, first in `heavy`, ~10 s with the image cached, ~35 s building it): those bytes as
+a **system-scope** unit under systemd 257 as PID 1 in a rootless podman container (Debian trixie, pgbouncer 1.24.1,
+Postgres 17, bubblewrap from trixie; `--cap-add SYS_ADMIN SYS_PTRACE --security-opt unmask=ALL`), the ini and
+userlist from `renderIni`/`renderUserlist` copied in: the admin console answers, a query is pooled to Postgres
+(md5 role and hba, as in the phase-2 run; upstream `127.0.0.1`, the container's loopback has no `::1`), main PID is
+bwrap, pgbouncer has its own mount/IPC/user/PID/UTS namespaces and the host's network, a read-only `/` and `/home`
+and a writable `/tmp`, and a stop leaves no process; then the same unit with `ProtectHostname=yes` fails with bwrap's
+proc error in the journal and nothing serves (kept so a systemd that changes this is noticed). By hand on that unit:
+`systemd-analyze verify` clean, `systemd-analyze security` 5.4 MEDIUM (it rates the unit's directives; bwrap's
+namespaces are not counted). **Not run:** salmon driving `setupSandboxed` (its file nodes write `/etc` on the host,
+which needs root; the files were copied in), a real host or VM (no root, no VM privileges here), another systemd
+than 257, a kernel or AppArmor policy refusing unprivileged user namespaces to the service (bwrap would exit non-zero
+and the unit fail), the socket shared (`PrivateTmp=no`) under bwrap, a user-scope unit (proves nothing on this host).
 **`Hardening` also carries `harden_network_namespace_path :: Maybe FilePath`** (feature `5a2323f5`, §3 of
 `specs/netns-traffic-pinning.md`): `NetworkNamespacePath=`, the service joins the namespace that file names
 (`/run/netns/NAME` for an `ip netns add` one; `NetNamespace.netnsPath` in the unmerged NetNamespace builtin, PR #346,
@@ -8068,8 +8103,8 @@ Tier B of `specs/service-sandboxing.md` (step 3 of its phased plan). No node and
   serialized user-systemd group): a `systemdService` whose `Start` is `wrapStart`ed comes up active, sees its own
   hostname, gets `Read-only file system` writing `/etc`, writes into its one read-write bind, and `run down`
   stops it. (Being last in that `AllFinish` group, `-p Bwrap` pulls in every heavy test before it; it was run
-  with the group lifted out of `heavy` locally.) **Not run**: a system-scope unit, a wrapped real service (PgBouncer/Nginx/Postgrest), Tier A and B
-  together, a kernel with unprivileged user namespaces disabled, `NoRoot` with a hand-bound command.
+  with the group lifted out of `heavy` locally.) **Not run** here: a system-scope unit, a wrapped real service, Tier A and B
+  together (since run with PgBouncer, feature `0b614d85`: `PgBouncer.setupSandboxed` above), a kernel with unprivileged user namespaces disabled, `NoRoot` with a hand-bound command.
 
 ## `DevHost` and `salmon-dev-host`: the dev host's prerequisites (feature `70194c67`)
 
