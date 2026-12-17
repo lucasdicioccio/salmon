@@ -345,6 +345,10 @@ insufficient for some concrete case.
    that the service still starts and does its job with `ProtectSystem=
    strict`/`ReadWritePaths=`/etc. actually applied, not just that it
    compiles.
+   **Done for PgBouncer** (feature `d7b20b92`): `PgBouncer.hardening`,
+   opt-in through `setupHardened`, hand-run as a system unit under systemd
+   in a podman container; it needs no `ReadWritePaths=` and hides the unix
+   socket in a private `/tmp`. See the module notes.
 3. `Salmon.Builtin.Nodes.Bwrap` (Tier B): `BwrapConfig`, `wrapStart`,
    `bwrapArgs`. Hand-validate the rendered argv against a trivial command
    first (`bwrap --ro-bind / / --unshare-net -- echo hi`-shaped), the same
