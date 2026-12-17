@@ -7744,3 +7744,44 @@ kitchen-sink-0.3.0.0, `SreBox.KitchenSinkMultiSites` does not compile (`SiteStan
 `Maybe ForwardAuthConfig`), on master too. Not run: Let's Encrypt (staging or production), the
 edge's own `postTxt`, microdns's `tls` subcommand, a renewal, CAA checking (pebble does not), any
 of it on a real edge.
+
+## `Nodes/Bwrap.hs`: bubblewrap argv, `wrapStart`, `runSandboxed` (feature `b03d23ed`)
+
+Tier B of `specs/service-sandboxing.md` (step 3 of its phased plan). No node and no state: a sandbox is an argv.
+
+- **`BwrapConfig`** names everything: `bwrap_root` (`RootReadOnly` is `--ro-bind / /`, `NoRoot` is an empty root),
+  `bwrap_dev`/`bwrap_proc` (`--dev /dev`, `--proc /proc`), `bwrap_tmpfs`, `bwrap_binds` (`BindMount host guest
+  ReadOnly|ReadWrite`, `--ro-bind`/`--bind`), the `--unshare-net|pid|ipc|cgroup` flags, `bwrap_uts`, and
+  `--die-with-parent`/`--new-session`. `defaultBwrapConfig` renders `--ro-bind / / --dev /dev --proc /proc
+  --die-with-parent --new-session`: the network is shared on purpose (the spec's network-namespace tradeoff).
+  Deviations from the spec's sketch: `bwrap_uts :: Uts` (`SharedUts | OwnUts (Maybe Text)`) replaces the spec's
+  `bwrap_unshare_uts` flag plus `bwrap_hostname`, because bwrap refuses `--hostname` without `--unshare-uts`
+  (checked by hand); root, `/dev`, `/proc` and tmpfs mounts are fields rather than fixed.
+- **`bwrapArgs`** renders in mount order (root, `/dev`, `/proc`, tmpfs, binds in list order, so a bind may land
+  inside a tmpfs and a later bind covers an earlier one), then namespaces, then process flags. An off flag renders
+  nothing. **`sandboxedArgv`** adds `--`, the command and its arguments.
+- **`wrapStart bwrapPath cfg start`** is a pure `Systemd.Start -> Systemd.Start`; the spec's sketch also took a
+  `Track' (Binary "bwrap")` it could not use (a `Start` carries no dependency). Install bwrap as a dependency of
+  the service yourself. `bwrapExecutable = "/usr/bin/bwrap"` (Debian/Ubuntu). An unwrapped `Start` renders as
+  before: nothing existing changes, no existing recipe calls `wrapStart` yet (step 4 of the plan is open).
+- **`runSandboxed cfg cmd`** keeps the `Command`'s type (it still names the wrapped binary) and swaps the
+  `CreateProcess`'s `cmdspec` for `bwrap` from `PATH` (`sandboxCreateProcess` takes the path); a `ShellCommand`
+  becomes `/bin/sh -c` inside. Working directory, environment and streams are kept, so the stdin rule is the
+  runner's as before. **`withSandboxedBinary bwrapTrack cfg binTrack cmd arg k`** is `withBinary` on it, with the
+  `bwrap` install `inject`ed into the continuation's node (not into the wrapped binary's install, whose
+  representative would change).
+- **Not here**: no check that unprivileged user namespaces are allowed (bwrap exits non-zero and the runner
+  throws, as the spec leans), no seccomp, no `--setenv`/`--chdir`/`--ro-bind-try`, no firejail.
+- **Run** (`Test.BwrapSpec`, bwrap 0.11.1, this machine): Layer 0 pins of the default and full argv, the
+  `ExecStart=` line of a wrapped service, `runSandboxed` on raw and shell commands, `withSandboxedBinary`'s
+  predecessors; QuickCheck: the argv parses back to the config with an independent parser (the one ambiguous case,
+  a first `--ro-bind / /` bind under `NoRoot`, is the same mount as `RootReadOnly` and is excluded), and the
+  wrappers leave the command, cwd and env intact. Layer 2 with a real bwrap: output comes back, a shell command,
+  read-only root refuses a write, a read-write bind writes through to the host, a read-only bind inside a tmpfs
+  refuses one, `OwnUts` hostname, `--unshare-net` leaves only `lo` in `/proc/net/dev`, `--unshare-pid`, and
+  `exit 3` surfaces as `CommandFailed` 3. Layer 2 under the user's own systemd manager (`userTests`, in the
+  serialized user-systemd group): a `systemdService` whose `Start` is `wrapStart`ed comes up active, sees its own
+  hostname, gets `Read-only file system` writing `/etc`, writes into its one read-write bind, and `run down`
+  stops it. (Being last in that `AllFinish` group, `-p Bwrap` pulls in every heavy test before it; it was run
+  with the group lifted out of `heavy` locally.) **Not run**: a system-scope unit, a wrapped real service (PgBouncer/Nginx/Postgrest), Tier A and B
+  together, a kernel with unprivileged user namespaces disabled, `NoRoot` with a hand-bound command.

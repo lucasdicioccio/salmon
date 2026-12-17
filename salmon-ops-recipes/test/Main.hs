@@ -121,6 +121,7 @@ import qualified Test.WindowSpec as WindowSpec
 import qualified Test.InjectChainSpec as InjectChainSpec
 import qualified Test.WrapperOrderingSpec as WrapperOrderingSpec
 import qualified Test.AppArmorSpec as AppArmorSpec
+import qualified Test.BwrapSpec as BwrapSpec
 import qualified Test.SysctlSpec as SysctlSpec
 import qualified Test.RoutesSpec as RoutesSpec
 
@@ -194,6 +195,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                          QuadletUserSpec.tests
                        , SystemdJobSpec.userTests
                        , SystemdSpec.userTests
+                       , BwrapSpec.userTests
                        ]
             , HeavyLeaseSpec.tests
             , CheckSpec.tests
@@ -308,5 +310,6 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , InjectChainSpec.tests
             , AppArmorSpec.tests
             , SysctlSpec.tests
+            , BwrapSpec.tests
             , RoutesSpec.tests
             ]
