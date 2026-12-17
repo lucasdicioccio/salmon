@@ -37,11 +37,19 @@ import System.Directory (
     pathIsSymbolicLink,
     removeFile,
  )
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified System.Posix.Files as Posix
+import System.Posix.Types (FileMode)
 import qualified System.Posix.User as PosixUser
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.QuickCheck (Gen, elements, forAll, listOf, listOf1, oneof, (.&&.), (===), (=/=), (==>))
+import Test.Tasty.QuickCheck (testProperty)
+import Data.Foldable (toList)
+import Data.Functor.Identity (runIdentity)
+import Data.List (isSuffixOf)
+import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Ref (Ref)
 
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
 import Salmon.Builtin.Extension (Extension, Op, opAct)
@@ -93,6 +101,51 @@ tests =
             , testCase "root, top-level, relative and dotted paths are refused" scratchPathRefusals
             , testCase "the home directory and its ancestors are refused" scratchRefusesHome
             , testCase "dir's rendering is unchanged by the new variant" dirRenderingUnchanged
+            ]
+        , testGroup
+            "Ownership at creation: dirWith and filecontentsWith"
+            [ testCase "filecontents' rendering is pinned" filecontentsRenderingUnchanged
+            , testProperty "dirWith noOwnership is dir" $
+                forAll genPath $ \p ->
+                    describe (FS.dirWith FS.noOwnership (FS.Directory p)) === describe (FS.dir (FS.Directory p))
+            , testProperty "filecontentsWith noOwnership is filecontents" $
+                forAll genPath $ \p -> forAll genBody $ \b ->
+                    let fc = FS.FileContents p b
+                     in describe (FS.filecontentsWith FS.noOwnership fc) === describe (FS.filecontents fc)
+                            .&&. predecessorRefs (FS.filecontentsWith FS.noOwnership fc) === predecessorRefs (FS.filecontents fc)
+            , testProperty "an ownership keeps the ref, help and kind, and shows in the notes" $
+                forAll genPath $ \p -> forAll genOwnership $ \o ->
+                    let plain = describe (FS.dir (FS.Directory p))
+                        owned = describe (FS.dirWith o (FS.Directory p))
+                     in (o /= FS.noOwnership) ==>
+                            (fmap keyOf owned === fmap keyOf plain)
+                                .&&. (fmap notesOf owned =/= fmap notesOf plain)
+                                .&&. fmap (endsWith (FS.ownershipNotes o) . notesOf) owned === Just True
+            , testProperty "the same for a file, which still stands on a plain dir of its directory" $
+                forAll genPath $ \p -> forAll genBody $ \b -> forAll genOwnership $ \o ->
+                    let fc = FS.FileContents p b
+                        owned = FS.filecontentsWith o fc
+                     in (o /= FS.noOwnership) ==>
+                            (fmap keyOf (describe owned) === fmap keyOf (describe (FS.filecontents fc)))
+                                .&&. (fmap notesOf (describe owned) =/= fmap notesOf (describe (FS.filecontents fc)))
+                                .&&. predecessorRefs owned === [mkRef "directory" (takeDirectory p)]
+            , testProperty "different ownerships render different notes" $
+                forAll genOwnership $ \o1 -> forAll genOwnership $ \o2 ->
+                    (o1 /= o2) ==> FS.ownershipNotes o1 =/= FS.ownershipNotes o2
+            , testProperty "the temporary file is a hidden sibling, never the path itself" $
+                forAll genPath $ \p ->
+                    let t = FS.ownedTempPath p
+                     in (takeDirectory t === takeDirectory p) .&&. (t =/= p) .&&. (take 1 (takeFileName t) === ".")
+            , testCase "dirWith creates the leaf with the exact mode, past the umask, and owner" dirWithCreates
+            , testCase "dirWith sets the mode of a directory that already exists" dirWithFixesExisting
+            , testCase "dirWith refuses a symlink at the path and leaves its target alone" dirWithRefusesSymlink
+            , testCase "filecontentsWith writes a 0400 file whole, and a second pass skips it" fileWithReadOnly
+            , testCase "filecontentsWith sets a mode the umask would narrow" fileWithPastUmask
+            , testCase "a mode changed behind salmon's back is noticed and put back" fileWithModeDrift
+            , testCase "with no mode, an existing file's mode is kept, not widened" fileWithKeepsMode
+            , testCase "a symlink at the path is replaced, its target untouched" fileWithReplacesSymlink
+            , testCase "a stale temporary file is cleared; none is left behind" fileWithClearsTemp
+            , testCase "a failed up leaves the old file and no temporary file" fileWithFailureLeavesOld
             ]
         ]
 
@@ -487,3 +540,185 @@ dirRenderingUnchanged =
                 , "reapplies rather than parking under supervision; see supReapply"
                 ]
                 (notes (extension act))
+
+-------------------------------------------------------------------------------
+-- Ownership at creation (L2 of specs/multi-user-privilege-separation.md)
+
+describe :: Op -> Maybe (Text, Ref, Text, [Text])
+describe o = fmap (\act -> (shorthand act, ref (extension act), help (extension act), notes (extension act))) (opAct o)
+
+keyOf :: (Text, Ref, Text, [Text]) -> (Text, Ref, Text)
+keyOf (a, b, c, _) = (a, b, c)
+
+notesOf :: (Text, Ref, Text, [Text]) -> [Text]
+notesOf (_, _, _, n) = n
+
+-- | The node's notes end with the ownership's (the dir) or carry them just
+-- before the content hash (the file).
+endsWith :: [Text] -> [Text] -> Bool
+endsWith suffix xs = suffix `isSuffixOf` filter (not . Text.isPrefixOf "content-hash: ") xs
+
+predecessorRefs :: Op -> [Ref]
+predecessorRefs o = [ref (extension act) | p <- toList (runIdentity o.predecessors), Just act <- [opAct p]]
+
+genPath :: Gen FilePath
+genPath = do
+    segs <- listOf1 (listOf1 (elements "abcxyz-_."))
+    pure ("/" <> foldr1 (\a b -> a <> "/" <> b) segs)
+
+genBody :: Gen Text
+genBody = Text.pack <$> listOf (elements "ab\n=#")
+
+genOwnership :: Gen FS.Ownership
+genOwnership =
+    FS.Ownership
+        <$> oneof [pure Nothing, Just . Text.pack <$> listOf1 (elements "abpostgres-_")]
+        <*> oneof [pure Nothing, Just . Text.pack <$> listOf1 (elements "abpostgres-_")]
+        <*> oneof [pure Nothing, Just <$> elements [0o400, 0o600, 0o640, 0o644, 0o700, 0o750, 0o755, 0o2770]]
+
+-- | 'filecontents' as it rendered before 'FS.filecontentsWith' existed.
+filecontentsRenderingUnchanged :: IO ()
+filecontentsRenderingUnchanged =
+    assertEqual
+        ""
+        ( Just
+            ( "file-contents"
+            , mkRef "file-contents" ("/srv/x/a.conf" :: FilePath)
+            , "writes /srv/x/a.conf with some contents"
+            , ["depends on the enclosing directory", "content-hash: " <> FS.hashBytes "hello\n"]
+            )
+        )
+        (describe (FS.filecontents (contentsAt "/srv/x/a.conf" "hello\n")))
+
+modeOf :: FilePath -> IO FileMode
+modeOf p = (.&. 0o7777) . Posix.fileMode <$> Posix.getSymbolicLinkStatus p
+
+selfOwned :: Maybe FileMode -> IO FS.Ownership
+selfOwned m = do
+    (user, group) <- selfOwnership
+    pure (FS.Ownership (Just user) (Just group) m)
+
+assertSelfOwned :: FilePath -> IO ()
+assertSelfOwned p = do
+    st <- Posix.getSymbolicLinkStatus p
+    uid <- PosixUser.getEffectiveUserID
+    gid <- PosixUser.getEffectiveGroupID
+    assertEqual "owner" uid (Posix.fileOwner st)
+    assertEqual "group" gid (Posix.fileGroup st)
+
+dirWithCreates :: IO ()
+dirWithCreates = withTempDir $ \d -> do
+    -- 0777: any usual umask (022, 002) narrows a plain mkdir. The umask is
+    -- not set here: it is process-wide and the suite runs groups in parallel.
+    o <- selfOwned (Just 0o777)
+    let path = d </> "a" </> "leaf"
+    assertBool "missing before up" . isFailure =<< FS.checkDirOwnership o path
+    assertBool "up succeeded" =<< runUp (FS.dirWith o (FS.Directory path))
+    assertEqual "exact mode, past the umask" 0o777 =<< modeOf path
+    assertSelfOwned path
+    assertEqual "check" Success =<< FS.checkDirOwnership o path
+
+dirWithFixesExisting :: IO ()
+dirWithFixesExisting = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o710)
+    let path = d </> "there"
+    createDirectory path
+    Posix.setFileMode path 0o755
+    assertBool "wrong mode is a Failure" . isFailure =<< FS.checkDirOwnership o path
+    assertBool "up succeeded" =<< runUp (FS.dirWith o (FS.Directory path))
+    assertEqual "mode set" 0o710 =<< modeOf path
+    assertEqual "check" Success =<< FS.checkDirOwnership o path
+
+dirWithRefusesSymlink :: IO ()
+dirWithRefusesSymlink = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o700)
+    let target = d </> "target"
+        link = d </> "link"
+    createDirectory target
+    Posix.setFileMode target 0o755
+    createDirectoryLink target link
+    assertBool "a symlink is not a directory for the check" . isFailure =<< FS.checkDirOwnership o link
+    ok <- runUp (FS.dirWith o (FS.Directory link))
+    assertBool "up refused" (not ok)
+    assertEqual "target untouched" 0o755 =<< modeOf target
+
+fileWithReadOnly :: IO ()
+fileWithReadOnly = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o400)
+    let fc = contentsAt (d </> "secret") "s3cr3t\n"
+    first <- runUpCapturing (FS.filecontentsWith o fc)
+    assertEqual "written" ["file-contents"] (evals first)
+    assertEqual "mode" 0o400 =<< modeOf (d </> "secret")
+    assertSelfOwned (d </> "secret")
+    assertEqual "bytes" "s3cr3t\n" =<< C8.readFile (d </> "secret")
+    assertEqual "check" Success =<< FS.checkFileContentsWith o fc
+    second <- runUpCapturing (FS.filecontentsWith o fc)
+    assertEqual "skipped" ["file-contents"] (skips second)
+    -- and new contents replace a file nobody may write to
+    assertBool "rewrite" =<< runUp (FS.filecontentsWith o (contentsAt (d </> "secret") "other\n"))
+    assertEqual "new bytes" "other\n" =<< C8.readFile (d </> "secret")
+    assertEqual "mode kept" 0o400 =<< modeOf (d </> "secret")
+
+fileWithPastUmask :: IO ()
+fileWithPastUmask = withTempDir $ \d -> do
+    -- as in dirWithCreates: 0666 is what any usual umask narrows.
+    o <- selfOwned (Just 0o666)
+    assertBool "up succeeded" =<< runUp (FS.filecontentsWith o (contentsAt (d </> "shared.conf") "x\n"))
+    assertEqual "exact mode, past the umask" 0o666 =<< modeOf (d </> "shared.conf")
+
+fileWithModeDrift :: IO ()
+fileWithModeDrift = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o640)
+    let path = d </> "script.sql"
+        fc = contentsAt path "select 1;\n"
+    assertBool "up" =<< runUp (FS.filecontentsWith o fc)
+    Posix.setFileMode path 0o644
+    verdict <- FS.checkFileContentsWith o fc
+    assertBool "drift is a Failure" (isFailure verdict)
+    assertBool "and does not quote the contents" (not (substr "select" (Text.pack (show verdict))))
+    reports <- runUpCapturing (FS.filecontentsWith o fc)
+    assertEqual "rewritten" ["file-contents"] (evals reports)
+    assertEqual "mode restored" 0o640 =<< modeOf path
+
+fileWithKeepsMode :: IO ()
+fileWithKeepsMode = withTempDir $ \d -> do
+    o <- selfOwned Nothing
+    let path = d </> "key"
+    writeFile path "old\n"
+    Posix.setFileMode path 0o600
+    assertBool "up" =<< runUp (FS.filecontentsWith o (contentsAt path "new\n"))
+    assertEqual "bytes" "new\n" =<< C8.readFile path
+    assertEqual "mode kept" 0o600 =<< modeOf path
+
+fileWithReplacesSymlink :: IO ()
+fileWithReplacesSymlink = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o600)
+    let target = d </> "elsewhere"
+        path = d </> "conf"
+    writeFile target "theirs\n"
+    Posix.setFileMode target 0o644
+    createFileLink target path
+    assertBool "up" =<< runUp (FS.filecontentsWith o (contentsAt path "ours\n"))
+    assertBool "no longer a symlink" . not =<< pathIsSymbolicLink path
+    assertEqual "ours" "ours\n" =<< C8.readFile path
+    assertEqual "target bytes untouched" "theirs\n" =<< C8.readFile target
+    assertEqual "target mode untouched" 0o644 =<< modeOf target
+
+fileWithClearsTemp :: IO ()
+fileWithClearsTemp = withTempDir $ \d -> do
+    o <- selfOwned (Just 0o600)
+    let path = d </> "f"
+    writeFile (FS.ownedTempPath path) "stale, from an interrupted up\n"
+    assertBool "up" =<< runUp (FS.filecontentsWith o (contentsAt path "fresh\n"))
+    assertEqual "fresh" "fresh\n" =<< C8.readFile path
+    assertBool "no temporary file left" . not =<< doesFileExist (FS.ownedTempPath path)
+
+fileWithFailureLeavesOld :: IO ()
+fileWithFailureLeavesOld = withTempDir $ \d -> do
+    let path = d </> "f"
+        o = FS.Ownership (Just "salmon-no-such-user-for-tests") Nothing (Just 0o600)
+    writeFile path "old\n"
+    ok <- runUp (FS.filecontentsWith o (contentsAt path "new\n"))
+    assertBool "up failed" (not ok)
+    assertEqual "old bytes" "old\n" =<< C8.readFile path
+    assertBool "no temporary file left" . not =<< doesFileExist (FS.ownedTempPath path)

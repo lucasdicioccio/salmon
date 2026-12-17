@@ -3084,6 +3084,36 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   temp dirs (`Test/FilesystemSpec.hs`: acceptance up/fill/down/down, pre-existing, copied claim,
   symlinks, deleted claim, path refusals, home, and a pin of what `dir` renders). Not run: the
   cross-device refusal (needs a mount) and any use under `serve`.
+  **Owner and mode at creation** (`Filesystem.Ownership`, `dirWith`, `filecontentsWith`; L2 of
+  `specs/multi-user-privilege-separation.md`, feature `25b64031`). The spec's open question was
+  settled as it leaned: separate `…With` constructors, so no existing call site changes;
+  `dirWith noOwnership` *is* `dir` and `filecontentsWith noOwnership` *is* `filecontents` (pinned
+  literally and by QuickCheck). `Ownership` carries user and group as names (`Maybe Text`, resolved
+  at `up`/`check`, like `FileOwnership`), not `User.Owner` as the spec sketched, because `User`
+  imports `Filesystem`; it derives nothing from the unmerged `RunAs` branch (PR #341). A set
+  ownership keeps the node's `ref`, `help` and kind (turning a `dir` into a `dirWith` is a changed
+  representative of the same node, not a teardown) and adds `owner …`/`group …`/`mode 0o…` notes so
+  the change is seen. `dirWith`: parents as `dir`, the leaf by `mkdir(path, mode)`, then opened
+  `O_DIRECTORY|O_NOFOLLOW` and `fchown` then `fchmod` (also on an existing directory, so `up` is a
+  set); a symlink at the path is refused (`dir` follows it); it has a real `check` (lstat: a
+  directory, owner, group, mode) and so no `supReapply`. `filecontentsWith`: never writes into the
+  existing inode; a hidden sibling (`.NAME.salmon-new`, stale one removed first) is opened
+  `O_CREAT|O_EXCL|O_CLOEXEC` with the mode, `fchown`/`fchmod`ed, written through the descriptor and
+  renamed over the path, so the bytes never sit under the process's defaults and a `0400` file can be
+  rewritten. Consequences for an existing path: a symlink there becomes a regular file (target left
+  alone), hard links stop sharing; with no mode given the old file's permission bits are kept, with no
+  owner the new inode is the process's. Its `check` is `checkFileContents` plus owner/group/mode, so a
+  mode changed behind salmon's back is rewritten. The `O_CLOEXEC` also keeps the write fd out of
+  children (the ETXTBSY shape noted under the test suite), for this path only; `filecontents` is
+  unchanged. Run: Layer 0 in temp dirs (`Test/FilesystemSpec.hs`, "Ownership at creation"), as an
+  unprivileged user owning to *itself*: exact modes past the umask (0777/0666, which a usual umask
+  narrows; the umask itself is not set, it is process-wide), an existing directory fixed, the
+  symlink refusal, a 0400 file written/skipped/rewritten, mode drift noticed and restored, mode kept
+  when unset, a symlinked path replaced, stale temp cleared, a failed `up` (unknown user) leaving the
+  old file and no temp; QuickCheck on rendering and `ownedTempPath`. **Not run:** a `chown` to another
+  user (needs root), that no other process could ever observe the intermediate state (asserted by
+  construction, not observed), anything under `serve`, and no call site uses these yet (the Postgres
+  admin-script migration is the spec's next step).
   `Nodes/Patroni.hs` (`patroniMember`, `specs/pg-patroni.md`) is Patroni as a member: Patroni owns
   Postgres, so nothing in it starts/promotes a cluster or names a primary in a `ref`/`help`/`notes`.
   It uses postgresql-common's layout and **masks** Debian's `postgresql@V-C` unit
