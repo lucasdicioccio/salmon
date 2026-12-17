@@ -26,7 +26,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
-  restore drill, under rootless podman).
+  restore drill, under rootless podman), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
+  test layers need on a dev host).
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
   half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
