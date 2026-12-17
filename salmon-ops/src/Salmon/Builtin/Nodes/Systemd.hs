@@ -1183,7 +1183,8 @@ render_protect_system ProtectFull = "full"
 render_protect_system ProtectStrict = "strict"
 
 {- | systemd's own sandboxing for one service: Tier A of
-@specs/service-sandboxing.md@. Each field is one @[Service]@ directive of
+@specs/service-sandboxing.md@, plus the network namespace a service joins
+(@specs/netns-traffic-pinning.md@ §3). Each field is one @[Service]@ directive of
 @systemd.exec(5)@, and 'render_service' writes a directive __only when its
 field differs from 'noHardening'__, so a service declared with
 'noHardening' renders the bytes it rendered before this type existed (a
@@ -1235,6 +1236,19 @@ data Hardening
     -- ^ @PrivateNetwork=yes@ when set: the service sees a loopback
     -- interface only. See the spec's "network-namespace tradeoff" before
     -- setting it on anything that talks to a peer.
+    , harden_network_namespace_path :: Maybe FilePath
+    -- ^ @NetworkNamespacePath=@: the service joins the network namespace
+    -- that file names (a persistent @ip netns@ one is
+    -- @\/run\/netns\/NAME@, see @NetNamespace.netnsPath@), so its only
+    -- interfaces are the ones placed there
+    -- (@specs/netns-traffic-pinning.md@ §3). 'Nothing' writes nothing (the
+    -- host's namespace). Written as given but for @%@, doubled so systemd
+    -- does not expand it as a specifier; never quoted (systemd would keep
+    -- the quotes). The path must be absolute: systemd __ignores__ a
+    -- relative one with a warning and starts the service in the host's
+    -- namespace. The namespace must exist when the service starts: make
+    -- the op that creates it a dependency of the service's node. With it
+    -- set, systemd ignores 'harden_private_network'.
     }
     deriving (Eq, Show)
 
@@ -1255,6 +1269,7 @@ noHardening =
         , harden_protect_hostname = False
         , harden_private_ipc = False
         , harden_private_network = False
+        , harden_network_namespace_path = Nothing
         }
 
 {- | The @[Service]@ lines a 'Hardening' adds, in a fixed order, one per
@@ -1274,6 +1289,7 @@ render_hardening h =
         , flag "ProtectHostname" h.harden_protect_hostname
         , flag "PrivateIPC" h.harden_private_ipc
         , flag "PrivateNetwork" h.harden_private_network
+        , ["NetworkNamespacePath=" <> Text.replace "%" "%%" (Text.pack p) | Just p <- [h.harden_network_namespace_path]]
         ]
   where
     flag :: Text -> Bool -> [Text]

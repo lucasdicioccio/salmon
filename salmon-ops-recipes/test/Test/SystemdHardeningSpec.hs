@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Layer 0 coverage for 'Systemd.Hardening' (feature @2c7439ad@, Tier A of
-@specs/service-sandboxing.md@).
+@specs/service-sandboxing.md@; its @harden_network_namespace_path@ is
+feature @5a2323f5@, §3 of @specs/netns-traffic-pinning.md@).
 
 The load-bearing property is the first one: a 'Systemd.Service' declared
 with 'Systemd.noHardening' renders exactly what 'Systemd.render_service'
@@ -79,6 +80,7 @@ tests =
                 , "ProtectHostname=yes"
                 , "PrivateIPC=yes"
                 , "PrivateNetwork=yes"
+                , "NetworkNamespacePath=/run/netns/ns-internaltool-a-0"
                 ]
                 (Systemd.render_hardening everything)
         , testCase "the three ProtectSystem levels" $
@@ -86,6 +88,26 @@ tests =
                 ""
                 [["ProtectSystem=yes"], ["ProtectSystem=full"], ["ProtectSystem=strict"]]
                 [Systemd.render_hardening Systemd.noHardening{Systemd.harden_protect_system = Just l} | l <- [Systemd.ProtectReadOnly, Systemd.ProtectFull, Systemd.ProtectStrict]]
+        , testProperty "NetworkNamespacePath: Nothing writes no line, Just one line, whatever else is set" $
+            forAll genHardening $ \h ->
+                let count = length . filter ((== "NetworkNamespacePath") . directiveOf) . Systemd.render_hardening
+                 in (count h{Systemd.harden_network_namespace_path = Nothing} === 0)
+                        .&&. (count h{Systemd.harden_network_namespace_path = Just "/run/netns/x"} === 1)
+        , testProperty "NetworkNamespacePath: setting it only appends its line, last, to what the rest renders" $
+            forAll genHardening $ \h ->
+                let without = h{Systemd.harden_network_namespace_path = Nothing}
+                 in Systemd.render_hardening h{Systemd.harden_network_namespace_path = Just "/run/netns/ns-a"}
+                        === Systemd.render_hardening without <> ["NetworkNamespacePath=/run/netns/ns-a"]
+        , testCase "NetworkNamespacePath: '%' is doubled, whitespace and quotes are left as written (systemd keeps quotes)" $
+            assertEqual
+                ""
+                [["NetworkNamespacePath=/run/netns/100%%n"], ["NetworkNamespacePath=/run/netns/with space"], ["NetworkNamespacePath=/run/netns/\"q\""]]
+                [Systemd.render_hardening Systemd.noHardening{Systemd.harden_network_namespace_path = Just p} | p <- ["/run/netns/100%n", "/run/netns/with space", "/run/netns/\"q\""]]
+        , testCase "a unit joining a network namespace only, pinned: one line at the end of [Service]" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=a service\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=nobody\nGroup=nogroup\nUMask=0022\nExecStart=/bin/true\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\nNetworkNamespacePath=/run/netns/ns-internaltool-a-0\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                (Systemd.render_config (pinnedConfig Systemd.noHardening{Systemd.harden_network_namespace_path = Just "/run/netns/ns-internaltool-a-0"}))
         , testCase "an empty capability set is written as the empty assignment, which drops every capability" $
             assertEqual "" ["CapabilityBoundingSet="] (Systemd.render_hardening Systemd.noHardening{Systemd.harden_capability_bounding_set = Just []})
         , testCase "a hardened unit, pinned: the directives sit at the end of [Service]" $
@@ -107,6 +129,7 @@ tests =
             , Systemd.harden_protect_hostname = True
             , Systemd.harden_private_ipc = True
             , Systemd.harden_private_network = True
+            , Systemd.harden_network_namespace_path = Just "/run/netns/ns-internaltool-a-0"
             }
     profile =
         Systemd.noHardening
@@ -207,8 +230,11 @@ genHardening =
         <*> bool
         <*> bool
         <*> bool
+        <*> oneof [pure Nothing, Just <$> genNsPath]
   where
     bool = elements [False, True]
+    -- No newline (nothing guards one, in any field); '%' and spaces are in.
+    genNsPath = ('/' :) <$> listOf (elements "abz09-_/. %\"'\\")
     genPath = ('/' :) <$> listOf (elements "abz09-_/. \"'\\")
 
 -------------------------------------------------------------------------------
@@ -226,6 +252,7 @@ directiveNames =
     , "ProtectHostname"
     , "PrivateIPC"
     , "PrivateNetwork"
+    , "NetworkNamespacePath"
     ]
 
 directiveOf :: Text -> Text
@@ -248,6 +275,7 @@ expectedLines h =
             , h.harden_protect_hostname
             , h.harden_private_ipc
             , h.harden_private_network
+            , isJust h.harden_network_namespace_path
             ]
         )
         + length h.harden_read_write_paths
@@ -270,6 +298,9 @@ readBack ls =
         , Systemd.harden_protect_hostname = yes "ProtectHostname"
         , Systemd.harden_private_ipc = yes "PrivateIPC"
         , Systemd.harden_private_network = yes "PrivateNetwork"
+        , Systemd.harden_network_namespace_path = case values "NetworkNamespacePath" of
+            [] -> Nothing
+            vs -> Just (Text.unpack (unpercent (last vs)))
         }
   where
     values name = [valueOf l | l <- ls, directiveOf l == name]
@@ -278,6 +309,10 @@ readBack ls =
     level "full" = Systemd.ProtectFull
     level "strict" = Systemd.ProtectStrict
     level other = error ("not a ProtectSystem level: " <> Text.unpack other)
+
+-- | Undoes the @%@ doubling (systemd's specifier escape): @%%@ is @%@.
+unpercent :: Text -> Text
+unpercent = Text.replace "%%" "%"
 
 -- | Undoes 'Systemd.quoteArg'.
 unquote :: Text -> Text
