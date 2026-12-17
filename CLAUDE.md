@@ -140,6 +140,11 @@ None enforced by types; every builtin follows them.
 - **Do not change what existing declarations render.** New options default to rendering nothing
   (same file, `ref`, `help`, `notes`), usually pinned by hash in the specs, because a changed
   representative or unit file restarts running services.
+- **A node that takes an `Invoker` puts `invoker_runAs` in its `mkRef` key** (`RunAs` is `Hashable`):
+  `withInvoker` leaves `ref` alone, and one key for two identities is one effect site, so the fold keeps
+  one and reports the other `Conflicting`. The `runs as` note only makes a change of identity visible.
+  Converting an existing `withBinary` node, keep its old key for `RunAsSelf`. If it sets `cwd`, the
+  target identity must be able to enter that directory (notes, `Nodes/RunAs.hs`).
 - Directories shared by many nodes are their own node, created and never removed.
 - `run down` removes the packages a node declared (`Debian.systemctl` is a `systemd` package node); a recipe whose
   packages are shared system packages wraps its graph in `Debian.Package.packagesKept` so a down keeps them. Not
