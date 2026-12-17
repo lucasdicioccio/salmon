@@ -382,7 +382,7 @@ systemdKitchenSink r setup =
     unit = Systemd.Unit "Kitchen-Sink from Salmon" "network-online.target"
 
     service :: Systemd.Service
-    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process ksRunDir
+    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process ksRunDir Systemd.noHardening
 
     start :: Systemd.Start
     start =

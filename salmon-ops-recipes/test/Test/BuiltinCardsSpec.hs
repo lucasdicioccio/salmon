@@ -271,7 +271,7 @@ unitCfg :: Systemd.Config
 unitCfg = Systemd.Config Systemd.System "/etc/systemd/system" "demo.service" unit svc install
   where
     unit = Systemd.Unit "a service" "network-online.target"
-    svc = Systemd.Service Systemd.Simple "nobody" "nogroup" "0022" (Systemd.Start "/bin/true" []) Systemd.OnFailure Systemd.Process "/"
+    svc = Systemd.Service Systemd.Simple "nobody" "nogroup" "0022" (Systemd.Start "/bin/true" []) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
     install = Systemd.Install "multi-user.target"
 
 tests :: TestTree

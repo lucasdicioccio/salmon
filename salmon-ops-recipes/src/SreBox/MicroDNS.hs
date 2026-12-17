@@ -238,7 +238,7 @@ systemdMicroDNSWith r opts arg =
     unit = Systemd.Unit "MicroDNS from Salmon" "network-online.target"
 
     service :: Systemd.Service
-    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/microdns"
+    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/microdns" Systemd.noHardening
 
     start :: Systemd.Start
     start =

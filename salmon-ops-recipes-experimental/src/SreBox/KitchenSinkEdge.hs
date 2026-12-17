@@ -299,7 +299,7 @@ systemdConfig :: KsEdgeConfig -> Systemd.Config
 systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" cfg.ks_edge_unit unit svc install
   where
     unit = Systemd.Unit "kitchen-sink TLS edge (from Salmon)" "network-online.target"
-    svc = Systemd.Service Systemd.Simple "root" "root" "0077" start Systemd.OnFailure Systemd.Process cfg.ks_edge_dir
+    svc = Systemd.Service Systemd.Simple "root" "root" "0077" start Systemd.OnFailure Systemd.Process cfg.ks_edge_dir Systemd.noHardening
     start = Systemd.Start cfg.ks_edge_binary (startArgs cfg)
     install = Systemd.Install "multi-user.target"
 

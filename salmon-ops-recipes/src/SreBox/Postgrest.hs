@@ -222,7 +222,7 @@ systemdPostgrest r paths setup =
     unit = Systemd.Unit (mconcat ["Postgrest from Salmon (", setup.postgrest_setup_serviceName, ")"]) "network-online.target"
 
     service :: Systemd.Service
-    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/postgrest"
+    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/postgrest" Systemd.noHardening
 
     start :: Systemd.Start
     start =

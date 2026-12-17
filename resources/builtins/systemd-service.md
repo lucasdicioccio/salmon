@@ -43,3 +43,11 @@ The card is in [`Salmon.Builtin.Cards`](../../salmon-ops/src/Salmon/Builtin/Card
 ## Notes
 
 A service whose *config file* changed is not restarted by this node alone: the check looks at the unit file. Use `systemdServiceWatching` with the files the service reads at start.
+
+## Hardening
+
+`Service`'s last field, `service_hardening`, is systemd's own sandboxing for the service (`ProtectSystem=`, `ProtectHome=`, `PrivateTmp=`, `NoNewPrivileges=`, `ReadWritePaths=`, `CapabilityBoundingSet=`, `RestrictAddressFamilies=`, `ProtectHostname=`, `PrivateIPC=`, `PrivateNetwork=`). Only the fields that differ from `noHardening` are written, at the end of `[Service]`, so a service declared with `noHardening` renders the unit it rendered before the field existed. Every existing declaration uses `noHardening`. Turning a directive on changes the unit file, which restarts the service: opt in per recipe, with a record update of `noHardening`.
+
+## Network namespace
+
+`Hardening`'s `harden_network_namespace_path` (`NetworkNamespacePath=`) makes the service join the network namespace a file names, such as `/run/netns/NAME` for one made by `ip netns add`. `Nothing`, the value in `noHardening`, writes nothing. The path must be absolute: systemd ignores a relative one with only a warning, and the service then starts in the host's namespace. The namespace must exist when the service starts, so the op that creates it must be a dependency of the service's node.

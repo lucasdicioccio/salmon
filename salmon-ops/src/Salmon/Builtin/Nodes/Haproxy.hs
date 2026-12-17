@@ -311,19 +311,20 @@ process runs in the foreground in master-worker mode (@-W -db@) as
 -}
 setup :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "haproxy") -> HaproxyConfig -> Op
 setup r systemctl haproxyBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg] r systemctl trackConfig systemdCfg
+    Systemd.systemdServiceWatching [configPath cfg] r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "haproxy-setup" (deps [configFiles cfg, justInstall haproxyBin]) id
 
-    systemdCfg :: Systemd.Config
-    systemdCfg = Systemd.Config Systemd.System "/etc/systemd/system" "haproxy.service" unit svc install
-
+-- | The unit 'setup' writes (@haproxy.service@), unhardened ('Systemd.noHardening').
+systemdConfig :: HaproxyConfig -> Systemd.Config
+systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" "haproxy.service" unit svc install
+  where
     unit :: Systemd.Unit
     unit = Systemd.Unit "HAProxy (from Salmon)" "network-online.target"
 
     svc :: Systemd.Service
-    svc = Systemd.Service Systemd.Simple cfg.haproxy_user cfg.haproxy_group "0022" start Systemd.OnFailure Systemd.Process cfg.haproxy_config_dir
+    svc = Systemd.Service Systemd.Simple cfg.haproxy_user cfg.haproxy_group "0022" start Systemd.OnFailure Systemd.Process cfg.haproxy_config_dir Systemd.noHardening
 
     start :: Systemd.Start
     start = Systemd.Start "/usr/sbin/haproxy" ["-W", "-db", "-f", Text.pack (configPath cfg)]

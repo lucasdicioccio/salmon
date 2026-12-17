@@ -319,6 +319,7 @@ unitConfig c =
             -- Process: restarting Patroni must not take Postgres down with it
             Systemd.Process
             "/var/lib/postgresql"
+            Systemd.noHardening
     install = Systemd.Install "multi-user.target"
 
 -------------------------------------------------------------------------------

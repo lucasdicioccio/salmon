@@ -1122,6 +1122,9 @@ data Service
     , service_restart :: RestartDirective
     , service_killmode :: KillMode
     , service_working_dir :: FilePath
+    , service_hardening :: Hardening
+    -- ^ systemd's sandboxing directives; 'noHardening' renders none, so
+    -- every existing declaration renders what it did before the field.
     }
 
 render_service :: Scope -> Service -> Text
@@ -1139,6 +1142,7 @@ render_service scope s =
                 , "KillMode=" <> render_killmode s.service_killmode
                 , "WorkingDirectory=" <> Text.pack s.service_working_dir
                 ]
+            , render_hardening s.service_hardening
             ]
   where
     render_type :: ServiceType -> Text
@@ -1160,6 +1164,136 @@ render_service scope s =
 
     render_killmode :: KillMode -> Text
     render_killmode Process = "process"
+
+{- | How far systemd confines a service's view of the filesystem
+(@ProtectSystem=@, @systemd.exec(5)@). 'ProtectReadOnly' is systemd's @yes@
+(@\/usr@ and the boot loader directories read-only), 'ProtectFull' adds
+@\/etc@, 'ProtectStrict' makes the whole tree read-only but for the API
+file systems and 'harden_read_write_paths'.
+-}
+data ProtectSystemLevel
+    = ProtectReadOnly
+    | ProtectFull
+    | ProtectStrict
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+render_protect_system :: ProtectSystemLevel -> Text
+render_protect_system ProtectReadOnly = "yes"
+render_protect_system ProtectFull = "full"
+render_protect_system ProtectStrict = "strict"
+
+{- | systemd's own sandboxing for one service: Tier A of
+@specs/service-sandboxing.md@, plus the network namespace a service joins
+(@specs/netns-traffic-pinning.md@ §3). Each field is one @[Service]@ directive of
+@systemd.exec(5)@, and 'render_service' writes a directive __only when its
+field differs from 'noHardening'__, so a service declared with
+'noHardening' renders the bytes it rendered before this type existed (a
+changed unit file restarts the running service). Opt in per recipe with a
+record update of 'noHardening'.
+
+The directives are rendered in both scopes. In a 'User' unit systemd
+implements the file-system ones (@ProtectSystem=@, @ProtectHome=@,
+@PrivateTmp=@, @ReadWritePaths=@) with a user namespace, and refuses or
+ignores some others for lack of privilege (a user manager cannot shrink a
+capability bounding set it does not hold: the start fails); salmon renders
+what it is told. Where unprivileged user namespaces are denied (Ubuntu's
+@kernel.apparmor_restrict_unprivileged_userns=1@) a user unit's file-system
+directives are skipped and the service runs unconfined, so a user-scope run
+proves nothing about them.
+
+Paths in 'harden_read_write_paths' are written one directive each, quoted as
+'quoteArg' does when they hold whitespace. Capability and address family
+names are written as given (@CAP_NET_BIND_SERVICE@, @AF_UNIX@); nothing
+checks them.
+-}
+data Hardening
+    = Hardening
+    { harden_protect_system :: Maybe ProtectSystemLevel
+    -- ^ @ProtectSystem=@; 'Nothing' writes nothing (systemd's default, @no@).
+    , harden_protect_home :: Bool
+    -- ^ @ProtectHome=yes@ when set.
+    , harden_private_tmp :: Bool
+    -- ^ @PrivateTmp=yes@ when set.
+    , harden_no_new_privileges :: Bool
+    -- ^ @NoNewPrivileges=yes@ when set.
+    , harden_read_write_paths :: [FilePath]
+    -- ^ One @ReadWritePaths=@ line per path; the exceptions to
+    -- @ProtectSystem=strict@. Empty writes nothing.
+    , harden_capability_bounding_set :: Maybe [Text]
+    -- ^ @CapabilityBoundingSet=@. 'Nothing' writes nothing (the service
+    -- keeps systemd's default, every capability); @'Just' []@ writes the
+    -- empty assignment, which drops them all; @'Just' caps@ keeps exactly
+    -- those. (The spec's sketch had a bare list with empty meaning "drop
+    -- all", which cannot also be the default that writes nothing.)
+    , harden_restrict_address_families :: [Text]
+    -- ^ @RestrictAddressFamilies=@ with these families, space-separated.
+    -- Empty writes nothing (no restriction).
+    , harden_protect_hostname :: Bool
+    -- ^ @ProtectHostname=yes@ when set (a UTS namespace).
+    , harden_private_ipc :: Bool
+    -- ^ @PrivateIPC=yes@ when set (systemd >= 248; an IPC namespace).
+    , harden_private_network :: Bool
+    -- ^ @PrivateNetwork=yes@ when set: the service sees a loopback
+    -- interface only. See the spec's "network-namespace tradeoff" before
+    -- setting it on anything that talks to a peer.
+    , harden_network_namespace_path :: Maybe FilePath
+    -- ^ @NetworkNamespacePath=@: the service joins the network namespace
+    -- that file names (a persistent @ip netns@ one is
+    -- @\/run\/netns\/NAME@, see @NetNamespace.netnsPath@), so its only
+    -- interfaces are the ones placed there
+    -- (@specs/netns-traffic-pinning.md@ §3). 'Nothing' writes nothing (the
+    -- host's namespace). Written as given but for @%@, doubled so systemd
+    -- does not expand it as a specifier; never quoted (systemd would keep
+    -- the quotes). The path must be absolute: systemd __ignores__ a
+    -- relative one with a warning and starts the service in the host's
+    -- namespace. The namespace must exist when the service starts: make
+    -- the op that creates it a dependency of the service's node. With it
+    -- set, systemd ignores 'harden_private_network'.
+    }
+    deriving (Eq, Show)
+
+{- | Every field off or empty: 'render_service' writes no hardening
+directive at all, which is what every service rendered before 'Hardening'
+existed. Every existing declaration uses it.
+-}
+noHardening :: Hardening
+noHardening =
+    Hardening
+        { harden_protect_system = Nothing
+        , harden_protect_home = False
+        , harden_private_tmp = False
+        , harden_no_new_privileges = False
+        , harden_read_write_paths = []
+        , harden_capability_bounding_set = Nothing
+        , harden_restrict_address_families = []
+        , harden_protect_hostname = False
+        , harden_private_ipc = False
+        , harden_private_network = False
+        , harden_network_namespace_path = Nothing
+        }
+
+{- | The @[Service]@ lines a 'Hardening' adds, in a fixed order, one per
+field that differs from 'noHardening' (one per path for
+'harden_read_write_paths'). @'render_hardening' 'noHardening' == []@.
+-}
+render_hardening :: Hardening -> [Text]
+render_hardening h =
+    mconcat
+        [ ["ProtectSystem=" <> render_protect_system lvl | Just lvl <- [h.harden_protect_system]]
+        , flag "ProtectHome" h.harden_protect_home
+        , flag "PrivateTmp" h.harden_private_tmp
+        , flag "NoNewPrivileges" h.harden_no_new_privileges
+        , ["ReadWritePaths=" <> quoteArg (Text.pack p) | p <- h.harden_read_write_paths]
+        , ["CapabilityBoundingSet=" <> Text.unwords caps | Just caps <- [h.harden_capability_bounding_set]]
+        , ["RestrictAddressFamilies=" <> Text.unwords fams | let fams = h.harden_restrict_address_families, not (null fams)]
+        , flag "ProtectHostname" h.harden_protect_hostname
+        , flag "PrivateIPC" h.harden_private_ipc
+        , flag "PrivateNetwork" h.harden_private_network
+        , ["NetworkNamespacePath=" <> Text.replace "%" "%%" (Text.pack p) | Just p <- [h.harden_network_namespace_path]]
+        ]
+  where
+    flag :: Text -> Bool -> [Text]
+    flag name on = [name <> "=yes" | on]
 
 {- | One word of a command line as systemd splits it: quoted when it holds
 whitespace or a character the splitter reads, left alone otherwise. It does
