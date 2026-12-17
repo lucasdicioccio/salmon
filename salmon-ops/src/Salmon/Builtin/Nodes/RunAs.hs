@@ -57,6 +57,12 @@ module Salmon.Builtin.Nodes.RunAs (
     withInvokerStdinAtUp,
     withInvokerArgAtUp,
     withInvokerIO,
+    runsAsNote,
+
+    -- * When the identity switch itself fails
+    WrapperFailed (..),
+    WrapperFailure (..),
+    wrapperRefused,
 ) where
 
 import Salmon.Builtin.Nodes.Binary (
@@ -70,6 +76,10 @@ import Salmon.Builtin.Nodes.Binary (
     withInvokerStdin,
     withInvokerStdinAtUp,
     withInvokerStdinTapped,
+    runsAsNote,
+    WrapperFailed (..),
+    WrapperFailure (..),
+    wrapperRefused,
  )
 import Salmon.Builtin.Nodes.RunAs.Core
 

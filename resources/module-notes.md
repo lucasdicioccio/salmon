@@ -2808,8 +2808,25 @@ closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrappe
   leave the shape exactly `Connect (Vertices [binary]) <own predecessors>`, as `tracking` always made it. So
   `invoker_identity` is never run for `RunAsSelf` (switching nothing needs nothing). `applyRunAs RunAsSelf` is the
   identity on the `CreateProcess`, so argv, cwd, env and streams are as rendered.
-- The invoker does **not** touch the node's `ref`/`help`/`notes`: the node owns them. A node whose caller chooses
-  the identity must put `invoker_runAs` in its `mkRef` key itself (the spec's step 5 puts that rule in CLAUDE.md).
+- The invoker does **not** touch the node's `ref`/`help`. A node whose caller chooses the identity must put
+  `invoker_runAs` in its `mkRef` key itself (the spec's step 5 puts that rule in CLAUDE.md).
+- **`runs as <identity>` note** (owner, 2026-12-17, PR #358's question a): for any `RunAsUser`, `trackingInvoker`
+  `amendNode`s `runsAsNote r` onto the node the consumer returns, appending `runs as postgres via runuser`
+  (`describeRunAs`) to its `notes`, so `serve` sees a node moved to another identity as a changed representative.
+  Only that node (not the binary or identity nodes; an `Actionless` result carries nothing). **`RunAsSelf` adds no
+  note and no `amendNode`**: a self declaration renders exactly as before (ref, help, notes, dynamics, shape).
+- **A failed wrapper is `WrapperFailed`, not `CommandFailed`** (owner, 2026-12-17, question b). `guardWrapper` (on
+  every `withInvoker*` exec, never for `RunAsSelf`) rethrows a `CommandFailed` as
+  `WrapperFailed r (WrapperRefused code) firstStderrLine` when `wrapperRefused` says so, and an `IOException` as
+  `WrapperFailed r WrapperMissing ""` when `findExecutable` cannot find the wrapper. `wrapperRefused` is a
+  **heuristic** on one process's exit: non-zero, and stderr's first line is the wrapper's own (`sudo: `,
+  `runuser: `, `setpriv: `; for sudo also `… is not in the sudoers file` and `Sorry, user …`), but not "could not
+  start the command" (`failed to execute`, `: command not found`), which stays the command's failure. A command
+  printing such a first line itself is misread. Its `Show` (the report's failure text) is fixed text: identity,
+  exit, a per-mechanism hint; never the stderr (kept in `wrapperFailed_stderr`, not shown). No report constructor
+  or JSON field changes: a failure is still `{"kind":"failed","error":<show>}`, so `/openapi.json` is unchanged.
+  `withInvokerIO` can only raise `WrapperMissing` (its caller reads the exit code). Existing `catch CommandFailed`
+  sites see no change: none goes through a non-self invoker.
 - The wrapper adds the account name (and `ViaSetpriv`'s group name) to argv, nothing else; no secret byte passes
   through an invoker. stdin handling is unchanged: the `Command` paths still feed a pipe holding the node's bytes,
   `withInvokerIO` still goes through `untrackedExecIO` (`detachedStdin`).
@@ -2819,7 +2836,13 @@ closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrappe
   non-zero exit thrown as `CommandFailed` with stderr kept); another identity (`runuser`, `nobody`) puts its
   provisioning before the binary and renders `runuser -u nobody -- sh -c ...`, observed by a reporter that throws on
   `CommandStart`, so **no wrapper was executed**. Every existing suite that goes through `withBinary` (all pins
-  and goldens) now exercises `asSelf`. **Not run**: an identity switch on a real box.
+  and goldens) now exercises `asSelf`. Follow-up (the owner's a/b): QuickCheck over the five `withInvoker*` shapes
+  (self: representative, ref and graph shape identical to the bare node's; other identity: only the note
+  appended), the note's text per mechanism and that only the consumer's node carries it, a `wrapperRefused` table,
+  `WrapperFailed`'s text never holding stderr, and the **real** `runuser` and `setpriv` refusing a non-root caller
+  (exit 1 / 127) surfacing as `WrapperFailed (WrapperRefused _)` (skipped as root or without the binary).
+  **Not run**: an identity switch on a real box that succeeds; `sudo` refusing (never executed in tests);
+  `WrapperMissing` (every wrapper is installed here).
 
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 

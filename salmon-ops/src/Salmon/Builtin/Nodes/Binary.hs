@@ -15,6 +15,10 @@ module Salmon.Builtin.Nodes.Binary (
     withInvokerStdinAtUp,
     withInvokerArgAtUp,
     withInvokerIO,
+    runsAsNote,
+    WrapperFailed (..),
+    WrapperFailure (..),
+    wrapperRefused,
     withBinaryStdin,
     withBinaryStdinAtUp,
     withBinaryArgAtUp,
@@ -55,7 +59,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.NodeLog (Channel (..))
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Filesystem
-import Salmon.Builtin.Nodes.RunAs.Core (RunAs (..), applyRunAs)
+import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), applyRunAs, describeRunAs, wrapper)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
@@ -63,7 +67,7 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 import Control.Concurrent.Async (concurrently)
-import Control.Exception (Exception, IOException, onException, throwIO, try)
+import Control.Exception (Exception, Handler (..), IOException, catches, onException, throwIO, try)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
@@ -76,6 +80,7 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as Text
 import GHC.IO.Exception (ExitCode (..))
 import GHC.TypeLits (Symbol)
+import System.Directory (findExecutable)
 
 import GHC.IO.Handle (Handle)
 import System.IO (IOMode (..), hClose, hIsEOF, openFile)
@@ -173,18 +178,31 @@ command, same dependencies, same node.
 asSelf :: Track' (Binary x) -> Invoker x
 asSelf t = Invoker t RunAsSelf ignoreTrack
 
-{- | 'tracking' the invoker's binary, then making its identity's
-provisioning a predecessor too, unless it is 'RunAsSelf': that adds no
-predecessor at all (not even an empty one), so that 'asSelf' leaves the
-graph exactly as 'withBinary' always made it.
+{- | 'tracking' the invoker's binary, then, unless it is 'RunAsSelf', adding
+'runsAsNote' to the node and making its identity's provisioning a
+predecessor too. 'RunAsSelf' adds no predecessor at all (not even an empty
+one) and no note, so that 'asSelf' leaves the graph and the node exactly as
+'withBinary' always made them.
 -}
 trackingInvoker :: Invoker x -> (a -> (b, Binary x)) -> a -> (b -> Op) -> Op
 trackingInvoker inv mk arg use =
     case inv.invoker_runAs of
         RunAsSelf -> used
-        r -> used `inject` run inv.invoker_identity r
+        r -> amendNode (runsAsNote r) used `inject` run inv.invoker_identity r
   where
     used = tracking inv.invoker_binary mk arg use
+
+{- | Appends @runs as \<identity\>@ ('describeRunAs': @postgres via
+runuser@) to the node's 'notes'; nothing for 'RunAsSelf'. 'withInvoker'
+does this to the node its consumer returns, so that @serve@, which compares
+'notes' and not closures, sees a node moved to another identity as a
+changed representative (owner's decision, 2026-12-17). Only the
+consumer's own node is amended ('amendNode'): its dependencies are not, and
+an 'Actionless' result has nowhere to carry the note.
+-}
+runsAsNote :: RunAs -> Extension -> Extension
+runsAsNote RunAsSelf e = e
+runsAsNote r e = e{notes = e.notes <> ["runs as " <> describeRunAs r]}
 
 -- | The command as the invoker runs it: every rendering through 'applyRunAs'.
 invokedCommand :: Invoker x -> Command x arg -> Command x arg
@@ -196,6 +214,10 @@ invokedCommand inv cmd = Command (applyRunAs inv.invoker_runAs . prepare cmd)
 and the invoker's identity provisioning is a predecessor beside the binary.
 Output is 'captured', stdin is the given bytes (here none) on a pipe, never
 this process's own.
+
+For any identity but 'RunAsSelf', the node the consumer returns also gets
+'runsAsNote', and a wrapper that is missing or refuses to switch is thrown
+as 'WrapperFailed' rather than 'CommandFailed' (see 'wrapperRefused').
 
 The wrapper adds the account name (and for 'ViaSetpriv' the group name) to
 argv and nothing else: an invoker never carries secret bytes, and whatever
@@ -261,7 +283,7 @@ withInvokerStdinTapped :: Routing -> LineTap -> Invoker x -> Command x arg -> ar
 withInvokerStdinTapped routing tap inv cmd0 arg stdin consumeIO =
     -- we use laziness here so that the Ref we add as Referral is the Ref from the enclosed Op (which has a circular dep itself)
     let cmd = invokedCommand inv cmd0
-        mk a = (untrackedExecWith routing cmd a stdin, Binary)
+        mk a = (guardWrapper inv.invoker_runAs . untrackedExecWith routing cmd a stdin, Binary)
         -- wrap consumer by capturing the reporter being passed around
         fconsume :: (Reporter Report -> IO ()) -> Op
         fconsume f =
@@ -287,7 +309,7 @@ withBinaryStdinAtUp t = withInvokerStdinAtUp (asSelf t)
 withInvokerStdinAtUp :: Invoker x -> Command x arg -> arg -> ((ByteString -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerStdinAtUp inv cmd0 arg consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk a = (\stdin -> untrackedExecWith captured cmd a stdin, Binary)
+        mk a = (\stdin -> guardWrapper inv.invoker_runAs . untrackedExecWith captured cmd a stdin, Binary)
         fconsume :: (ByteString -> Reporter Report -> IO ()) -> Op
         fconsume f =
             consumeIO (\stdin r -> f stdin (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
@@ -308,7 +330,7 @@ withBinaryArgAtUp t = withInvokerArgAtUp (asSelf t)
 withInvokerArgAtUp :: Invoker x -> Command x arg -> ((arg -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerArgAtUp inv cmd0 consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk () = (\a -> untrackedExecWith captured cmd a "", Binary)
+        mk () = (\a -> guardWrapper inv.invoker_runAs . untrackedExecWith captured cmd a "", Binary)
         fconsume f =
             consumeIO (\a r -> f a (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
         ret = trackingInvoker inv mk () fconsume
@@ -577,6 +599,109 @@ checkExitCode :: String -> ExitCode -> IO ()
 checkExitCode _ ExitSuccess = pure ()
 checkExitCode label (ExitFailure n) = throwIO (CommandFailedSimple label n)
 
+-------------------------------------------------------------------------------
+
+{- | Thrown in place of 'CommandFailed' (or of the 'IOException' a missing
+program raises) by a 'withInvoker' node whose identity switch failed: the
+wrapper (@sudo@, @runuser@, @setpriv@) could not be started, or started and
+refused, so the command itself never ran. Telling the two apart matters to
+the operator: a failed command is the node's business, a failed wrapper is
+the box's (a sudoers rule, a missing account, salmon not running as root).
+Never thrown for 'RunAsSelf', which has no wrapper.
+
+Its 'Show', which is what a report's failure text is, names the identity,
+the wrapper's exit code and a fixed hint per mechanism, and nothing that
+the command or the wrapper printed: 'wrapperFailed_stderr' keeps the
+wrapper's first line of standard error for a caller that wants it, but it
+is not public text.
+-}
+data WrapperFailed
+    = WrapperFailed
+    { wrapperFailed_runAs :: RunAs
+    , wrapperFailed_failure :: WrapperFailure
+    , wrapperFailed_stderr :: ByteString
+    }
+
+-- | How an identity switch failed.
+data WrapperFailure
+    = -- | The wrapper program could not be started: it is not on @PATH@.
+      WrapperMissing
+    | -- | The wrapper ran and refused to switch, with this exit code.
+      WrapperRefused !Int
+    deriving (Show, Eq)
+
+instance Show WrapperFailed where
+    show e =
+        mconcat
+            [ "identity switch failed, the command did not run: could not run as "
+            , Text.unpack (describeRunAs e.wrapperFailed_runAs)
+            , " ("
+            , case e.wrapperFailed_failure of
+                WrapperMissing -> prog <> " is not on this process's PATH"
+                WrapperRefused n -> prog <> " refused, exit " <> show n <> "; " <> hint
+            , ")"
+            ]
+      where
+        prog = maybe "the wrapper" fst (wrapper e.wrapperFailed_runAs)
+        hint = case e.wrapperFailed_runAs of
+            RunAsSelf -> "no wrapper"
+            RunAsUser m _ -> case m of
+                ViaSudo -> "it needs a sudoers rule allowing this without a password, and an existing account"
+                ViaRunuser -> "it needs salmon to run as root, and an existing account"
+                ViaSetpriv _ -> "it needs salmon to run as root (or with CAP_SETUID and CAP_SETGID), and an existing account and group"
+
+instance Exception WrapperFailed
+
+{- | Whether a non-zero exit of a command run under this 'RunAs' is its
+wrapper refusing rather than the command failing, from the exit code and
+the command's standard error. A heuristic, since both come back as one
+process's exit: the first line of standard error must be the wrapper's own
+(@sudo: @, @runuser: @, @setpriv: @; for @sudo@ also its unprefixed
+@… is not in the sudoers file@ and @Sorry, user …@), and not the wrapper
+saying it could not start the command (@failed to execute@, @command not
+found@), which is the command's failure under that identity. A command that
+itself prints such a first line and fails is misread as its wrapper.
+'RunAsSelf' never is.
+-}
+wrapperRefused :: RunAs -> Int -> ByteString -> Bool
+wrapperRefused r code err =
+    case (r, wrapper r) of
+        (RunAsUser m _, Just (prog, _)) | code /= 0 ->
+            case take 1 (C8.lines err) of
+                [l] -> (own prog l || sudoOwn m l) && not (couldNotStart l)
+                _ -> False
+        _ -> False
+  where
+    own prog l = (C8.pack prog <> ": ") `C8.isPrefixOf` l
+    sudoOwn ViaSudo l = "is not in the sudoers file" `C8.isInfixOf` l || "Sorry, user " `C8.isPrefixOf` l
+    sudoOwn _ _ = False
+    couldNotStart l = "failed to execute " `C8.isInfixOf` l || ": command not found" `C8.isSuffixOf` C8.dropWhileEnd (== '\r') l
+
+{- | Runs a command under a 'RunAs', turning a failure of its wrapper into
+'WrapperFailed': a 'CommandFailed' that 'wrapperRefused' reads as the
+wrapper's, or an 'IOException' raised while the wrapper program cannot be
+found on @PATH@. Every other exception passes through unchanged, and
+'RunAsSelf' is the action itself.
+-}
+guardWrapper :: RunAs -> IO a -> IO a
+guardWrapper RunAsSelf act = act
+guardWrapper r act = case wrapper r of
+    Nothing -> act
+    Just (prog, _) ->
+        act
+            `catches` [ Handler $ \(e :: CommandFailed) ->
+                            if wrapperRefused r e.commandFailed_exitCode e.commandFailed_stderr
+                                then throwIO (WrapperFailed r (WrapperRefused e.commandFailed_exitCode) (firstLine e.commandFailed_stderr))
+                                else throwIO e
+                      , Handler $ \(e :: IOException) -> do
+                            found <- findExecutable prog
+                            case found of
+                                Nothing -> throwIO (WrapperFailed r WrapperMissing "")
+                                Just _ -> throwIO e
+                      ]
+  where
+    firstLine = mconcat . take 1 . C8.lines
+
 type RunningCommand = (Maybe Handle, Maybe Handle, Maybe Handle, ProcessHandle)
 
 {- | A more general Command where more side-effects are allowed to generate the command and more information is returned.
@@ -595,11 +720,16 @@ withBinaryIO t = withInvokerIO (asSelf t)
 {- | 'withBinaryIO' under an 'Invoker': the 'CreateProcess' the 'CommandIO'
 makes is rewritten by 'applyRunAs' once made, so the two ways of rendering a
 command do not diverge. Standard input is detached as for 'withBinaryIO'.
+
+The caller waits for the process and reads its exit code itself, so of
+'WrapperFailed' only 'WrapperMissing' can be raised here (when the wrapper
+cannot be started); a wrapper that starts and refuses is the caller's
+non-zero exit, as any command's.
 -}
 withInvokerIO :: Invoker x -> CommandIO x arg ioarg -> arg -> ((ioarg -> IO RunningCommand) -> Op) -> Op
 withInvokerIO inv cmd0 arg consumeIO =
     let cmd = CommandIO (\a io -> applyRunAs inv.invoker_runAs <$> prepareIO cmd0 a io)
-        mk a = (untrackedExecIO cmd a, Binary)
+        mk a = (guardWrapper inv.invoker_runAs . untrackedExecIO cmd a, Binary)
      in trackingInvoker inv mk arg consumeIO
 
 {- | Starts the command. A command that says nothing about its standard
