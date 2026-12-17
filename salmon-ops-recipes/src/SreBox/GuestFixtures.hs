@@ -40,6 +40,25 @@ Pins (change them together, and the 'builderTag' with them):
   the guest is fine; only a newer one breaks.
 * 'ghcupVersion' and its sha256, 'ghcVersion', 'cabalVersion': what the
   repository builds with on the host.
+
+== The musl static flavour (feature @66e9e0e1@)
+
+'MuslStatic' builds the same targets fully statically linked against musl,
+in an Alpine container ('muslBase', pinned by digest; GHC from ghcup's
+Alpine bindist at the same pins), so a binary loads on any x86_64 Linux
+guest whatever its libc. Not static glibc: glibc's NSS @dlopen@s modules
+for user and host lookups at run time and needs a matching glibc for them.
+musl has no NSS: it reads @\/etc\/passwd@, @\/etc\/group@, @\/etc\/hosts@
+and @\/etc\/resolv.conf@ itself, which is what a debootstrapped guest has
+(no LDAP or @systemd-resolved@ @nss@ module is consulted, so a user or host
+only such a module knows is not found).
+
+It has its own Containerfile directory ('builderDirFor'), image tag, cabal
+volume, container name and output directory ('releaseDir'), so the two
+flavours never share a store or an output, and 'DebianTrixie' renders what
+it rendered before this flavour existed. The build passes
+@--enable-executable-static@ and refuses (before copying) a binary that
+still has a program interpreter (@readelf -l@ shows @INTERP@).
 -}
 module SreBox.GuestFixtures (
     -- * Pins
@@ -52,6 +71,21 @@ module SreBox.GuestFixtures (
     cabalVolume,
     guestRelease,
     buildContainerName,
+
+    -- * Flavours
+    Flavour (..),
+    muslBase,
+    muslRelease,
+    muslBuilderTag,
+    muslCabalVolume,
+    muslBuildContainerName,
+    flavourBase,
+    flavourTag,
+    flavourVolume,
+    flavourContainerName,
+    releaseDir,
+    renderContainerfileFor,
+    staticBuildScript,
 
     -- * The build
     GuestBuild (..),
@@ -68,6 +102,8 @@ module SreBox.GuestFixtures (
     defaultOutputRoot,
     outputDirFor,
     containerfileFor,
+    flavourOutputDirFor,
+    builderDirFor,
     lookupGuestBinary,
 ) where
 
@@ -126,15 +162,90 @@ buildContainerName :: Text
 buildContainerName = "salmon-guest-fixtures-build"
 
 -------------------------------------------------------------------------------
+-- Flavours
+
+-- | Which libc the guest fixtures are built against.
+data Flavour
+    = -- | dynamically linked against Debian 13's glibc (the default)
+      DebianTrixie
+    | -- | statically linked against musl, in an Alpine container
+      MuslStatic
+    deriving (Eq, Show, Bounded, Enum)
+
+-- | Alpine 3.22.8, as @podman image inspect@ gave its digest on 2026-12-17.
+muslBase :: Text
+muslBase = "docker.io/library/alpine:3.22@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63"
+
+-- | The static outputs' directory name under the output root: no release, they load on any.
+muslRelease :: Text
+muslRelease = "musl-static"
+
+muslBuilderTag :: Text
+muslBuilderTag = "localhost/salmon-guest-builder:alpine3.22-musl-ghc" <> ghcVersion <> "-cabal" <> cabalVersion
+
+muslCabalVolume :: Text
+muslCabalVolume = "salmon-guest-fixtures-cabal-alpine3.22-musl-ghc" <> ghcVersion
+
+muslBuildContainerName :: Text
+muslBuildContainerName = "salmon-guest-fixtures-build-musl"
+
+flavourBase :: Flavour -> Text
+flavourBase DebianTrixie = builderBase
+flavourBase MuslStatic = muslBase
+
+flavourTag :: Flavour -> Text
+flavourTag DebianTrixie = builderTag
+flavourTag MuslStatic = muslBuilderTag
+
+flavourVolume :: Flavour -> Text
+flavourVolume DebianTrixie = cabalVolume
+flavourVolume MuslStatic = muslCabalVolume
+
+flavourContainerName :: Flavour -> Text
+flavourContainerName DebianTrixie = buildContainerName
+flavourContainerName MuslStatic = muslBuildContainerName
+
+-- | The outputs' directory name under the output root.
+releaseDir :: Flavour -> Text
+releaseDir DebianTrixie = guestRelease
+releaseDir MuslStatic = muslRelease
+
+renderContainerfileFor :: Flavour -> Text
+renderContainerfileFor DebianTrixie = renderContainerfile
+renderContainerfileFor MuslStatic = renderMuslContainerfile
+
+{- | The static libraries are what a static link needs (@gmp-static@,
+@zlib-static@, @ncurses-static@ for @terminfo@); the ghcup binary is the
+same static one the Debian builder checks, and on Alpine it installs GHC's
+Alpine bindist.
+-}
+renderMuslContainerfile :: Text
+renderMuslContainerfile =
+    Text.unlines
+        [ "FROM " <> muslBase
+        , "RUN apk add --no-cache bash binutils build-base ca-certificates curl git gmp-dev gmp-static libffi-dev ncurses-dev ncurses-static numactl-dev perl pkgconf tar xz zlib-dev zlib-static"
+        , "ENV GHCUP_INSTALL_BASE_PREFIX=/opt"
+        , "ENV PATH=/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        , "RUN curl -fsSL -o /usr/local/bin/ghcup https://downloads.haskell.org/~ghcup/" <> ghcupVersion <> "/x86_64-linux-ghcup-" <> ghcupVersion <> " \\"
+        , " && echo '" <> ghcupSha256 <> "  /usr/local/bin/ghcup' | sha256sum -c - \\"
+        , " && chmod +x /usr/local/bin/ghcup"
+        , "RUN ghcup install ghc " <> ghcVersion <> " --set \\"
+        , " && ghcup install cabal " <> cabalVersion <> " --set \\"
+        , " && ghcup gc --cache --tmpdirs"
+        , "ENV CABAL_DIR=/cabal"
+        ]
+
+-------------------------------------------------------------------------------
 -- The build
 
 data GuestBuild = GuestBuild
     { gbSource :: FilePath
     -- ^ the repository checkout (absolute), mounted read-only
     , gbOutputRoot :: FilePath
-    -- ^ binaries land in @'outputDirFor' root@ (absolute)
+    -- ^ binaries land in @'flavourOutputDirFor' flavour root@ (absolute)
     , gbTargets :: [Text]
     -- ^ cabal executable names; each is copied out under that name
+    , gbFlavour :: Flavour
     }
     deriving (Eq, Show)
 
@@ -147,8 +258,9 @@ defaultTargets =
     , "salmon-migrator"
     ]
 
+-- | The Debian flavour.
 guestBuild :: FilePath -> FilePath -> GuestBuild
-guestBuild src out = GuestBuild src out defaultTargets
+guestBuild src out = GuestBuild src out defaultTargets DebianTrixie
 
 renderContainerfile :: Text
 renderContainerfile =
@@ -187,25 +299,53 @@ buildScript targets =
         , "done"
         ]
   where
-    ts = Text.unwords [quote t | t <- targets]
-    quote t = "'" <> t <> "'"
+    ts = quoteTargets targets
+
+quoteTargets :: [Text] -> Text
+quoteTargets targets = Text.unwords ["'" <> t <> "'" | t <- targets]
+
+{- | 'buildScript' for 'MuslStatic': the executables linked static, and a
+binary that still names a program interpreter (a dynamic link that slipped
+through) stops the build before it is copied out.
+-}
+staticBuildScript :: [Text] -> Text
+staticBuildScript targets =
+    Text.unlines
+        [ "set -eu"
+        , "cd /"
+        , "cabal update"
+        , "cd /src"
+        , "cabal build --builddir=/cabal/builddir --enable-executable-static " <> ts
+        , "for t in " <> ts <> "; do"
+        , "  bin=$(cabal list-bin --builddir=/cabal/builddir --enable-executable-static \"$t\" | tail -n 1)"
+        , "  if readelf -l \"$bin\" | grep -q INTERP; then echo \"$t: not statically linked\" >&2; exit 1; fi"
+        , "  cp \"$bin\" \"/out/.$t.tmp\""
+        , "  mv \"/out/.$t.tmp\" \"/out/$t\""
+        , "done"
+        ]
+  where
+    ts = quoteTargets targets
+
+scriptFor :: Flavour -> [Text] -> Text
+scriptFor DebianTrixie = buildScript
+scriptFor MuslStatic = staticBuildScript
 
 runArgs :: GuestBuild -> [String]
 runArgs gb =
     [ "run"
     , "--rm"
     , "--name"
-    , Text.unpack buildContainerName
+    , Text.unpack (flavourContainerName gb.gbFlavour)
     , "-v"
     , gb.gbSource <> ":/src:ro"
     , "-v"
-    , Text.unpack cabalVolume <> ":/cabal"
+    , Text.unpack (flavourVolume gb.gbFlavour) <> ":/cabal"
     , "-v"
-    , outputDirFor gb.gbOutputRoot <> ":/out"
-    , Text.unpack builderTag
+    , flavourOutputDirFor gb.gbFlavour gb.gbOutputRoot <> ":/out"
+    , Text.unpack (flavourTag gb.gbFlavour)
     , "bash"
     , "-c"
-    , Text.unpack (buildScript gb.gbTargets)
+    , Text.unpack (scriptFor gb.gbFlavour gb.gbTargets)
     ]
 
 data Report
@@ -223,25 +363,28 @@ buildGuestFixtures r podman gb =
     Binary.withBinaryWith Binary.streamed podman runBuildCommand (RunBuild gb) $ \build ->
         op "guest-fixtures-build" (deps [image, outDir]) $ \actions ->
             actions
-                { help = "builds the Layer 3 guest fixtures in a " <> guestRelease <> " container: " <> Text.intercalate ", " gb.gbTargets
+                { help = helpFor gb.gbFlavour <> Text.intercalate ", " gb.gbTargets
                 , notes =
                     [ "source (read-only): " <> Text.pack gb.gbSource
-                    , "output: " <> Text.pack (outputDirFor gb.gbOutputRoot)
-                    , "cabal store, index and build directory: podman volume " <> cabalVolume <> " (kept by down)"
+                    , "output: " <> Text.pack out
+                    , "cabal store, index and build directory: podman volume " <> flavourVolume gb.gbFlavour <> " (kept by down)"
                     , "no check: the build is incremental, so up always runs it"
                     ]
-                , ref = mkRef "guest-fixtures-build" (outputDirFor gb.gbOutputRoot)
+                , ref = mkRef "guest-fixtures-build" out
                 , up = build (contramap (BuildFixtures gb.gbTargets) r)
                 }
   where
+    out = flavourOutputDirFor gb.gbFlavour gb.gbOutputRoot
+    helpFor DebianTrixie = "builds the Layer 3 guest fixtures in a " <> guestRelease <> " container: "
+    helpFor MuslStatic = "builds the Layer 3 guest fixtures statically linked against musl, in an Alpine container: "
     image =
         Podman.buildImage
             (contramap BuildImage r)
             podman
-            (FS.generateFileContents renderContainerfile (containerfileFor gb.gbOutputRoot))
-            builderTag
+            (FS.generateFileContents (renderContainerfileFor gb.gbFlavour) (builderDirFor gb.gbFlavour gb.gbOutputRoot </> "Containerfile"))
+            (flavourTag gb.gbFlavour)
     -- shared: it holds the outputs, which down leaves
-    outDir = FS.sharedDir (FS.Directory (outputDirFor gb.gbOutputRoot))
+    outDir = FS.sharedDir (FS.Directory out)
 
 -------------------------------------------------------------------------------
 -- Where the harness looks
@@ -261,15 +404,29 @@ defaultOutputRoot =
 directory would otherwise be sent to podman with it.
 -}
 containerfileFor :: FilePath -> FilePath
-containerfileFor root = root </> "builder" </> "Containerfile"
+containerfileFor root = builderDirFor DebianTrixie root </> "Containerfile"
 
+-- | The Debian flavour's 'flavourOutputDirFor'.
 outputDirFor :: FilePath -> FilePath
-outputDirFor root = root </> Text.unpack guestRelease
+outputDirFor = flavourOutputDirFor DebianTrixie
 
--- | The container-built binary of that name, if one was built.
+flavourOutputDirFor :: Flavour -> FilePath -> FilePath
+flavourOutputDirFor f root = root </> Text.unpack (releaseDir f)
+
+-- | The build context: @builder@ for Debian (as before the musl flavour), @builder-musl@ for musl.
+builderDirFor :: Flavour -> FilePath -> FilePath
+builderDirFor DebianTrixie root = root </> "builder"
+builderDirFor MuslStatic root = root </> "builder-musl"
+
+{- | The container-built binary of that name, if one was built: the Debian
+build first (exactly the guests' glibc), else the musl static one.
+-}
 lookupGuestBinary :: String -> IO (Maybe FilePath)
 lookupGuestBinary name = do
     root <- defaultOutputRoot
-    let path = outputDirFor root </> name
-    present <- doesFileExist path
-    pure (if present then Just path else Nothing)
+    firstPresent [flavourOutputDirFor f root </> name | f <- [DebianTrixie, MuslStatic]]
+  where
+    firstPresent [] = pure Nothing
+    firstPresent (p : ps) = do
+        present <- doesFileExist p
+        if present then pure (Just p) else firstPresent ps

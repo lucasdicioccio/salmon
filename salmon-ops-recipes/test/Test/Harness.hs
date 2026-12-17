@@ -889,7 +889,8 @@ quoteForRemoteShell s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [
 
 {- | The binary to copy into a guest: the one built in a container of the
 guests' Debian release ("SreBox.GuestFixtures", @salmon-guest-fixtures@)
-when there is one, else the host's build from the given action, said
+when there is one, else the musl static one (@salmon-guest-fixtures config
+build --static@), else the host's build from the given action, said
 loudly. A host build links against the host's glibc, and one newer than
 the guest's (Ubuntu 26.04's 2.43 against Debian 13's 2.41) does not load
 there (bug @4c42a9dc@). Every guest the specs boot is Debian. The

@@ -8529,3 +8529,44 @@ host-built WireGuard fixture fails with `` version `GLIBC_2.43' not found ``. **
 here), so `guestBinary` has not been exercised on a guest and no Layer 3 spec has passed with these binaries;
 the other VM specs (`Test.PatroniVms`, `Test.PgPairDemoSpec`) run their salmon binary on the host and copy none, so
 they are not wired; `salmon-toy-qemu-pg-ha` was not looked at.
+
+### `GuestFixtures --static`: the guest fixtures linked statically against musl (feature `66e9e0e1`)
+
+Option 3 above, which the owner asked for beside option 1 ("the two things should be feasible"). A second
+`Flavour` of `SreBox.GuestFixtures`, `MuslStatic`, selected by `salmon-guest-fixtures config build --static` (the
+directive gains `"specStatic": true`; without the flag the key is absent, so a Debian directive, and everything the
+Debian flavour renders, is what it was: the same Containerfile path, tag, volume, container name, `help`, `notes`
+and `ref`s, pinned by `Test.GuestFixturesSpec`).
+
+- **Builder**: `docker.io/library/alpine:3.22@sha256:9db29348...` (Alpine 3.22.8, digest from `podman image inspect`
+  on 2026-12-17), `apk add` with `gmp-static`, `zlib-static`, `ncurses-static` (vty-unix's terminfo, linked through
+  `salmon-apps`) and `build-base`/`binutils`; the same ghcup (same sha256) installs GHC 9.10.3's Alpine bindist
+  and cabal 3.16.1.0. Tag `localhost/salmon-guest-builder:alpine3.22-musl-ghc9.10.3-cabal3.16.1.0`, volume
+  `salmon-guest-fixtures-cabal-alpine3.22-musl-ghc9.10.3`, container `salmon-guest-fixtures-build-musl`, context
+  `<out>/builder-musl/`, outputs `<out>/musl-static/`: nothing is shared with the Debian flavour, so both can be
+  declared together without a `Conflicting` (tested).
+- **Build**: the Debian script plus `--enable-executable-static` on `cabal build` and `cabal list-bin`, and a
+  `readelf -l | grep INTERP` refusal before each copy, so a binary that is still dynamic never lands in `/out`.
+- **Harness**: `lookupGuestBinary` (so `Test.Harness.guestBinary`) takes `debian-trixie/NAME` first (exactly the
+  guests' glibc), then `musl-static/NAME`, then the host build; the `NOTE:` line names the path, hence the flavour.
+- **Lookups.** musl has no NSS: `getpwnam`/`getgrnam` read `/etc/passwd` and `/etc/group`, `getaddrinfo` reads
+  `/etc/hosts` and `/etc/resolv.conf`, itself. On a debootstrapped guest (files-only `nsswitch.conf`) that is what
+  glibc would do. What a static musl binary cannot see: a user, group or host known only to an NSS module (LDAP,
+  `sss`, `systemd`'s `nss-myhostname`/`nss-resolve`, e.g. the guest's own hostname when it is not in `/etc/hosts`).
+  No fixture is known to rely on one; not checked on a guest.
+- **Which fixtures can't go static**: none of the four default targets; all linked static with no source change and
+  no extra C dependency (crypton's and zlib's C are bundled or `zlib-static`; no libpq: the Postgres nodes shell out
+  to `psql`).
+
+**Run (2026-12-17, Ubuntu 26.04, rootless podman 5.7.0):** Layer 0, `Test.GuestFixturesSpec` (12 cases, 6 of them
+new: the Debian directive unchanged and old directives decode, the Alpine pin and static packages, the musl mounts
+and names, the static script and its interpreter check before the copy, both flavours in one graph without conflicts,
+and a QuickCheck property that both scripts build and copy every target). The image built by hand from the same text,
+then `salmon-guest-fixtures run up` of a `--static` directive (every image layer a cache hit, then the full dependency
+build in the fresh volume, about 14 minutes) produced the four binaries: `file` says "statically linked" and `ldd`
+"not a dynamic executable" for each. Each runs and prints its usage in `debian:bookworm-slim` (glibc 2.36, older than
+the guests') and in `busybox` (no libc at all). A separate static probe from the same image and store
+(`getUserEntryForName`, `getGroupEntryForName`, `getAddrInfo`), run in `debian:bookworm-slim`, resolved a user and a
+group made by `useradd`/`groupadd`, `nobody`/`nogroup`, a name added to `/etc/hosts`, and `deb.debian.org` over DNS.
+**Not run:** any VM (no qemu, no sudo here): no Layer 3 spec has run with these binaries, and no fixture's `up` has
+run statically against a real guest's users or hosts.
