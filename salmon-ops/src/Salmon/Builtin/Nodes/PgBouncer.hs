@@ -10,6 +10,7 @@ module Salmon.Builtin.Nodes.PgBouncer where
 
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
+import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -211,13 +212,33 @@ clients), once.
 setupHardened :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
 setupHardened = setupWith hardening
 
+{- | 'setup' with both tiers of @specs\/service-sandboxing.md@ on its unit:
+'sandboxedHardening' (systemd's directives, Tier A) and pgbouncer started
+inside bwrap with 'sandbox' (Tier B); see 'sandboxedSystemdConfig'. Opt-in,
+like 'setupHardened': switching a declaration to it rewrites
+@pgbouncer.service@ and restarts the service once. The @bwrap@ install is a
+dependency of the setup node, next to pgbouncer's.
+-}
+setupSandboxed :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "bwrap") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
+setupSandboxed r systemctl bwrapBin pgbouncerBin cfg =
+    setupUnit [justInstall bwrapBin] (sandboxedSystemdConfig cfg) r systemctl pgbouncerBin cfg
+
 -- | 'setup' with the given sandboxing on its unit ('systemdConfigWith').
 setupWith :: Systemd.Hardening -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
 setupWith h r systemctl pgbouncerBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig (systemdConfigWith h cfg)
+    setupUnit [] (systemdConfigWith h cfg) r systemctl pgbouncerBin cfg
+
+{- | The service node for a given unit, watching the ini and the userlist; the
+extra ops are dependencies of the setup node, after the config files and
+pgbouncer's install (none for 'setup' and 'setupHardened', whose graphs are
+the ones they had).
+-}
+setupUnit :: [Op] -> Systemd.Config -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
+setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
+    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
-    trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps [configFiles cfg, justInstall pgbouncerBin]) id
+    trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
 
 {- | PgBouncer's sandboxing profile (phase 2 of @specs/service-sandboxing.md@),
 for 'setupHardened'. Data, so a caller amends it with a record update.
@@ -276,9 +297,62 @@ systemdConfig = systemdConfigWith Systemd.noHardening
 hardenedSystemdConfig :: BouncerConfig -> Systemd.Config
 hardenedSystemdConfig = systemdConfigWith hardening
 
+{- | Tier A for a pgbouncer that also runs under 'sandbox': 'hardening'
+without @ProtectHostname=yes@, whose UTS namespace 'sandbox' takes over
+(@--unshare-uts@).
+
+Not a choice of taste. @ProtectHostname=yes@ has systemd mount
+@\/proc\/sys\/kernel\/hostname@ and @domainname@ read-only over the
+service's procfs, and the kernel refuses a fresh procfs (bwrap's @--proc@,
+needed by @--unshare-pid@) to a user namespace in which some procfs is
+partly covered: the unit fails with @bwrap: Can't mount proc on \/proc:
+Operation not permitted@, restarts, and gives up. Found by bisecting the
+profile's directives under systemd 257 (Debian trixie); the other seven
+compose with bwrap. @resources\/module-notes.md@ says what was run.
+-}
+sandboxedHardening :: Systemd.Hardening
+sandboxedHardening = hardening{Systemd.harden_protect_hostname = False}
+
+{- | Tier B for pgbouncer: bwrap's 'Bwrap.defaultBwrapConfig' (the tree
+read-only, a fresh @\/dev@ and @\/proc@, the host's network,
+@--die-with-parent@, @--new-session@) and:
+
+* @\/tmp@ bound read-write onto itself: bwrap's read-only root covers the
+  @\/tmp@ systemd gives the service, where pgbouncer puts its unix socket
+  (see 'hardening'). The bind gives that same @\/tmp@ back, so whether the
+  socket is private or shared stays Tier A's decision (@PrivateTmp=@).
+* @--unshare-pid@: its own PID namespace, which no systemd directive gives
+  (the reason Tier B exists, in the spec): pgbouncer sees only its sandbox's
+  processes and can signal nothing outside it. systemd follows the service
+  by its cgroup, so stopping still works: @KillMode=process@ signals bwrap,
+  whose death takes the sandbox down (@--die-with-parent@, and pgbouncer is
+  in a PID namespace whose init is gone).
+* @--unshare-uts@: its own hostname namespace, in place of
+  @ProtectHostname=@ (see 'sandboxedHardening').
+
+The network is the host's: clients and upstreams are reached as before.
+-}
+sandbox :: Bwrap.BwrapConfig
+sandbox =
+    Bwrap.defaultBwrapConfig
+        { Bwrap.bwrap_binds = [Bwrap.BindMount "/tmp" "/tmp" Bwrap.ReadWrite]
+        , Bwrap.bwrap_unshare_pid = True
+        , Bwrap.bwrap_uts = Bwrap.OwnUts Nothing
+        }
+
+{- | The unit 'setupSandboxed' writes: 'sandboxedHardening', and @ExecStart=@
+is pgbouncer's command line run by 'Bwrap.bwrapExecutable' under 'sandbox'.
+-}
+sandboxedSystemdConfig :: BouncerConfig -> Systemd.Config
+sandboxedSystemdConfig = systemdConfigWrapped sandboxedHardening (Bwrap.wrapStart Bwrap.bwrapExecutable sandbox)
+
 -- | @pgbouncer.service@ with the given sandboxing; 'Systemd.noHardening' is 'systemdConfig'.
 systemdConfigWith :: Systemd.Hardening -> BouncerConfig -> Systemd.Config
-systemdConfigWith h cfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
+systemdConfigWith h = systemdConfigWrapped h id
+
+-- | 'systemdConfigWith', its @ExecStart=@ passed through a wrapper ('id' for none).
+systemdConfigWrapped :: Systemd.Hardening -> (Systemd.Start -> Systemd.Start) -> BouncerConfig -> Systemd.Config
+systemdConfigWrapped h wrap cfg = Systemd.Config Systemd.System "/etc/systemd/system" "pgbouncer.service" unit svc install
   where
     unit :: Systemd.Unit
     unit = Systemd.Unit "PgBouncer (from Salmon)" "network-online.target"
@@ -287,7 +361,7 @@ systemdConfigWith h cfg = Systemd.Config Systemd.System "/etc/systemd/system" "p
     svc = Systemd.Service Systemd.Simple "postgres" "postgres" "0022" start Systemd.OnFailure Systemd.Process cfg.bouncer_config_dir h
 
     start :: Systemd.Start
-    start = Systemd.Start "/usr/sbin/pgbouncer" [Text.pack (configPath cfg)]
+    start = wrap $ Systemd.Start "/usr/sbin/pgbouncer" [Text.pack (configPath cfg)]
 
     install :: Systemd.Install
     install = Systemd.Install "multi-user.target"

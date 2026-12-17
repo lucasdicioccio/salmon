@@ -199,6 +199,7 @@ test-suite salmon-ops-recipes-test
                     , Test.ClickHouseBackupSpec
                     , Test.PeerDBSpec
                     , Test.PgBouncerSpec
+                    , Test.PgBouncerSandboxSpec
                     , Test.ClickHouseMigrationsSpec
                     , Test.HaproxySpec
                     , Test.NginxEdgeSpec

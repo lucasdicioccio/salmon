@@ -12,16 +12,23 @@ restart, and a restart drops every client the bouncer is holding.
 module Test.PgBouncerSpec (tests) where
 
 import Data.List (intercalate, isInfixOf)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Test.QuickCheck (Gen, elements, forAll, listOf1, (===))
+import Test.QuickCheck (Gen, counterexample, elements, forAll, listOf1, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
+import Salmon.Builtin.Extension (Extension (..), Op, Track', evalDeps, ignoreTrack, nodeps, op)
+import Salmon.Builtin.Nodes.Bwrap (Access (..), BindMount (..), Uts (..))
+import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Salmon.Builtin.Extension (ignoreTrack)
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import Test.SystemdSpec (authoredServiceNotes)
 
@@ -70,6 +77,69 @@ tests =
                     (before, after) = break ("WorkingDirectory=" `Text.isPrefixOf`) (Text.lines (Systemd.render_config (PgBouncer.systemdConfig c)))
                  in Text.lines (Systemd.render_config (PgBouncer.hardenedSystemdConfig c))
                         === before <> take 1 after <> Systemd.render_hardening PgBouncer.hardening <> drop 1 after
+        , -- feature 0b614d85: Tier A and Tier B together (phase 4 of
+          -- specs/service-sandboxing.md). These are the bytes run under systemd
+          -- in Test.PgBouncerSandboxSpec and by hand (see the module notes).
+          testCase "the sandboxed unit file's bytes: Tier A without ProtectHostname=, ExecStart= under bwrap (feature 0b614d85)" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=PgBouncer (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=postgres\nGroup=postgres\nUMask=0022\nExecStart=/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --bind /tmp /tmp --unshare-pid --unshare-uts --die-with-parent --new-session -- /usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/etc/pgbouncer\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nNoNewPrivileges=yes\nCapabilityBoundingSet=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nPrivateIPC=yes\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                (Systemd.render_config (PgBouncer.sandboxedSystemdConfig cfg))
+        , testCase "the sandbox profile: the default bwrap config plus /tmp given back read-write, its own PID and UTS namespaces, the host's network" $ do
+            assertEqual "binds" [BindMount "/tmp" "/tmp" ReadWrite] (Bwrap.bwrap_binds PgBouncer.sandbox)
+            assertBool "pid" (Bwrap.bwrap_unshare_pid PgBouncer.sandbox)
+            assertEqual "uts" (OwnUts Nothing) (Bwrap.bwrap_uts PgBouncer.sandbox)
+            assertBool "net" (not (Bwrap.bwrap_unshare_net PgBouncer.sandbox))
+            assertEqual
+                "everything else is the default"
+                Bwrap.defaultBwrapConfig
+                PgBouncer.sandbox{Bwrap.bwrap_binds = [], Bwrap.bwrap_unshare_pid = False, Bwrap.bwrap_uts = SharedUts}
+        , -- ProtectHostname= covers part of /proc, and the kernel then refuses
+          -- bwrap's fresh /proc (found under systemd 257; the module notes).
+          testCase "the Tier A under bwrap is the hardening profile without ProtectHostname=, and nothing else differs" $ do
+            assertBool "ProtectHostname" (not (Systemd.harden_protect_hostname PgBouncer.sandboxedHardening))
+            assertEqual "" PgBouncer.hardening{Systemd.harden_protect_hostname = False} PgBouncer.sandboxedHardening
+            assertEqual
+                "its lines are the profile's minus one"
+                (filter (/= "ProtectHostname=yes") (Systemd.render_hardening PgBouncer.hardening))
+                (Systemd.render_hardening PgBouncer.sandboxedHardening)
+        , testCase "the sandboxed setup carries the same service notes as setup" $
+            assertEqual
+                ""
+                (authoredServiceNotes (PgBouncer.setup silent ignoreTrack ignoreTrack cfg))
+                (authoredServiceNotes (PgBouncer.setupSandboxed silent ignoreTrack ignoreTrack ignoreTrack cfg))
+        , testCase "the sandboxed setup's graph is setup's plus bwrap's install, and setup's and setupHardened's have no bwrap" $ do
+            let plain = graphRefs (PgBouncer.setup silent (installs "systemctl") (installs "pgbouncer") cfg)
+                hardened = graphRefs (PgBouncer.setupHardened silent (installs "systemctl") (installs "pgbouncer") cfg)
+                sandboxed = graphRefs (PgBouncer.setupSandboxed silent (installs "systemctl") (installs "bwrap") (installs "pgbouncer") cfg)
+            assertBool "setup installs pgbouncer" (Set.member (installRef "pgbouncer") plain)
+            assertEqual "setupHardened: same nodes as setup" plain hardened
+            assertEqual "setupSandboxed: setup's nodes and bwrap's install" (Set.insert (installRef "bwrap") plain) sandboxed
+        , testProperty "the sandboxed unit is the hardened one minus ProtectHostname=, with ExecStart= run by bwrap, for any config dir" $
+            forAll genConfigDir $ \dir ->
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                    hardened = Text.lines (Systemd.render_config (PgBouncer.hardenedSystemdConfig c))
+                    swap l
+                        | "ExecStart=" `Text.isPrefixOf` l = "ExecStart=/usr/bin/bwrap " <> Text.unwords (Bwrap.bwrapArgs PgBouncer.sandbox) <> " -- " <> Text.drop (Text.length "ExecStart=") l
+                        | otherwise = l
+                 in Text.lines (Systemd.render_config (PgBouncer.sandboxedSystemdConfig c))
+                        === map swap (filter (/= "ProtectHostname=yes") hardened)
+        , testProperty "after bwrap's --, the sandboxed ExecStart= is the plain unit's, word for word, for any config dir" $
+            forAll genConfigDir $ \dir ->
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                    start = Systemd.service_execStart . Systemd.config_service
+                    sandboxed = start (PgBouncer.sandboxedSystemdConfig c)
+                    plain = start (PgBouncer.systemdConfig c)
+                    (opts, rest) = break (== "--") (Systemd.start_args sandboxed)
+                 in counterexample (show (Systemd.start_path sandboxed, Systemd.start_args sandboxed)) $
+                        Systemd.start_path sandboxed === Bwrap.bwrapExecutable
+                            .&&. opts === Bwrap.bwrapArgs PgBouncer.sandbox
+                            .&&. rest === ("--" : Text.pack (Systemd.start_path plain) : Systemd.start_args plain)
+        , testProperty "the sandboxed unit changes nothing for setup and setupHardened: their units are what they were, for any config dir" $
+            forAll genConfigDir $ \dir ->
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                 in Systemd.render_config (PgBouncer.systemdConfigWrapped Systemd.noHardening id c) === legacyUnit dir
+                        .&&. Systemd.render_config (PgBouncer.systemdConfigWrapped PgBouncer.hardening id c) === Systemd.render_config (PgBouncer.hardenedSystemdConfig c)
         , testCase "a database line says where its upstream is" $
             assertBool ini ("app = host=10.0.0.1 port=5432 dbname=app" `isInfixOf` ini)
         , testCase "the admin console is opened to the users named, and nobody else" $ do
@@ -90,6 +160,17 @@ tests =
   where
     ini = Text.unpack (PgBouncer.renderIni cfg)
     minimalIni = Text.unpack (PgBouncer.renderIni cfg{PgBouncer.bouncer_admin_users = [], PgBouncer.bouncer_routing_file = Nothing})
+
+-- | A binary's install as a node with a ref of its own, so a graph shows which ones it carries.
+installs :: Text -> Track' a
+installs name = Track (\_ -> op "install" nodeps (\a -> a{ref = installRef name}))
+
+installRef :: Text -> Ref
+installRef = mkRef "install"
+
+-- | Every 'Ref' of a graph, once each.
+graphRefs :: Op -> Set.Set Ref
+graphRefs g = Map.keysSet (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
 
 -- | Absolute directories of plain path segments, which 'Systemd.quoteArg' leaves unquoted.
 genConfigDir :: Gen FilePath
