@@ -1,0 +1,237 @@
+//! The real binary, real signals, real children, under `--pretend`: a child
+//! subreaper with mounts, `reboot(2)` and `kill(-1)` swapped for harmless
+//! stand-ins. This is as close to PID 1 as an unprivileged test gets; it does
+//! not run as PID 1 (see the module notes for what that leaves untested).
+
+use std::fs::File;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_salmon-init");
+
+struct Running {
+    child: Child,
+    log: PathBuf,
+}
+
+impl Running {
+    fn start(console: &[&str]) -> Running {
+        let log = std::env::temp_dir().join(format!(
+            "salmon-init-test-{}-{}.log",
+            std::process::id(),
+            console.join("_").len() + console.len() * 1000 + rand_suffix()
+        ));
+        let file = File::create(&log).unwrap();
+        let child = Command::new(BIN)
+            .arg("--pretend")
+            .arg("--")
+            .args(console)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(file)
+            .spawn()
+            .unwrap();
+        Running { child, log }
+    }
+
+    fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+
+    fn signal(&self, sig: i32) {
+        assert_eq!(unsafe { libc::kill(self.pid(), sig) }, 0);
+    }
+
+    fn wait_exit(&mut self, within: Duration) -> Option<ExitStatus> {
+        let start = Instant::now();
+        while start.elapsed() < within {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Wait for a line containing `needle`.
+    fn wait_log(&self, needle: &str, within: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < within {
+            if self.log().contains(needle) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The pids `salmon-init` logged as console starts.
+    fn console_pids(&self) -> Vec<i32> {
+        self.log()
+            .lines()
+            .filter_map(|l| l.split("(pid ").nth(1))
+            .filter_map(|r| r.trim_end_matches(')').parse().ok())
+            .collect()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // leave nothing behind: a pretend power-off takes its children along
+        if self.child.try_wait().ok().flatten().is_none() {
+            unsafe { libc::kill(self.pid(), libc::SIGUSR2) };
+            if self.wait_exit(Duration::from_secs(10)).is_none() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+fn rand_suffix() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    N.fetch_add(1, Ordering::SeqCst) * 1_000_000
+}
+
+fn alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Children of `pid` that are zombies.
+fn zombies_under(pid: i32) -> Vec<i32> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+            continue;
+        };
+        let Some(close) = stat.rfind(')') else {
+            continue;
+        };
+        let mut f = stat[close + 1..].split_whitespace();
+        let (state, ppid) = (f.next(), f.next().and_then(|p| p.parse::<i32>().ok()));
+        if state == Some("Z") && ppid == Some(pid) {
+            out.push(e.file_name().to_string_lossy().parse().unwrap_or(-1));
+        }
+    }
+    out
+}
+
+#[test]
+fn refuses_to_run_when_not_pid_1() {
+    for args in [&[][..], &["single"][..], &["--pretend", "x"][..]] {
+        let out = Command::new(BIN).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("salmon-init:"));
+    }
+}
+
+#[test]
+fn reaps_orphans_then_powers_off_on_sigusr2() {
+    // the subshell exits at once, so `sleep 0.3` is orphaned onto salmon-init
+    let mut r = Running::start(&["/bin/sh", "-c", "(/bin/sleep 0.3 &); exec /bin/sleep 30"]);
+    assert!(
+        r.wait_log("reaped pid", Duration::from_secs(5)),
+        "{}",
+        r.log()
+    );
+    assert!(zombies_under(r.pid()).is_empty());
+    let console = r.console_pids();
+    assert_eq!(console.len(), 1, "{}", r.log());
+    assert!(alive(console[0]));
+
+    r.signal(libc::SIGUSR2);
+    let status = r
+        .wait_exit(Duration::from_secs(10))
+        .expect("exits after a pretend power-off");
+    assert!(status.success(), "{status:?}\n{}", r.log());
+    let log = r.log();
+    assert!(
+        log.contains("SIGUSR2: power off: sending SIGTERM to every process"),
+        "{log}"
+    );
+    assert!(log.contains("would reboot(2): power off"), "{log}");
+    assert!(!log.contains("SIGKILL"), "sleep goes on SIGTERM: {log}");
+    assert!(!alive(console[0]), "the console was terminated and reaped");
+}
+
+#[test]
+fn a_console_ignoring_sigterm_is_killed_after_the_grace_period() {
+    let mut r = Running::start(&["/bin/sh", "-c", "trap '' TERM; exec /bin/sleep 60"]);
+    assert!(r.wait_log("console: started", Duration::from_secs(5)));
+    let console = r.console_pids()[0];
+    let start = Instant::now();
+    r.signal(libc::SIGTERM);
+    let status = r.wait_exit(Duration::from_secs(15)).expect("exits");
+    assert!(status.success());
+    assert!(
+        start.elapsed() >= Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    let log = r.log();
+    assert!(log.contains("grace period over: sending SIGKILL"), "{log}");
+    assert!(log.contains("would reboot(2): reboot"), "{log}");
+    assert!(!alive(console));
+}
+
+#[test]
+fn a_crashing_console_is_restarted_with_backoff() {
+    let mut r = Running::start(&["/bin/false"]);
+    std::thread::sleep(Duration::from_millis(2_000));
+    let starts = r.log().matches("console: started").count();
+    // 0, 0.1, 0.3, 0.7, 1.5, (3.1) seconds
+    assert!((3..=6).contains(&starts), "{starts} starts:\n{}", r.log());
+    assert!(
+        r.log().contains("exited 1; restarting in 400ms"),
+        "{}",
+        r.log()
+    );
+    r.signal(libc::SIGINT);
+    assert!(r
+        .wait_exit(Duration::from_secs(10))
+        .expect("exits")
+        .success());
+    assert!(r.log().contains("would reboot(2): reboot"));
+}
+
+#[test]
+fn sighup_is_logged_and_nothing_else_then_sigusr1_halts() {
+    let mut r = Running::start(&["/bin/sleep", "30"]);
+    assert!(r.wait_log("console: started", Duration::from_secs(5)));
+    r.signal(libc::SIGHUP);
+    assert!(
+        r.wait_log("SIGHUP: nothing to reload", Duration::from_secs(5)),
+        "{}",
+        r.log()
+    );
+    assert!(r.child.try_wait().unwrap().is_none(), "still running");
+    r.signal(libc::SIGUSR1);
+    assert!(r
+        .wait_exit(Duration::from_secs(10))
+        .expect("exits")
+        .success());
+    assert!(r.log().contains("would reboot(2): halt"));
+}
+
+#[test]
+fn a_missing_console_binary_does_not_stop_it() {
+    let mut r = Running::start(&["/nonexistent/getty"]);
+    // execv fails in the child, which exits 127; salmon-init keeps going
+    assert!(
+        r.wait_log("exited 127; restarting in 200ms", Duration::from_secs(5)),
+        "{}",
+        r.log()
+    );
+    r.signal(libc::SIGUSR2);
+    assert!(r
+        .wait_exit(Duration::from_secs(10))
+        .expect("exits")
+        .success());
+}

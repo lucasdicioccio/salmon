@@ -1,8 +1,12 @@
 # Salmon as PID 1: an init system whose unit graph is a real DAG
 
-Status: the init system itself is not implemented — milestones 1 to 6
-(the Rust `salmon-init`, the spawn protocol, a `SalmonInit.service` node,
-ordered shutdown) have no code. All four prerequisites it consumes have
+Status: milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,
+the reaper, signals, a getty on `ttyS0`, reboot/poweroff), tested in-process
+and under `--pretend` but **never yet run as PID 1**: booting it in a qemu VM
+and packaging it into the `Debootstrap` image are still to do (see
+"`rs/salmon-init`" in `resources/module-notes.md`). Milestones 2 to 6 (the
+spawn protocol, `/etc/salmon-init.conf`, a `SalmonInit.service` node, ordered
+shutdown) have no code. All four prerequisites it consumes have
 shipped: 0a supervision (`Nodes/Daemon.hs`, `Op/Supervision.hs`,
 `Actions/Upkeep.hs`, `Actions/Serve.hs`'s tending loop), 0b history
 retention, 0c the serve-language socket (`run serve --listen`,
@@ -723,6 +727,12 @@ for something whose failure mode is "the VM does not boot".
    + `reboot`/`poweroff`, no convergence at all, boots to a shell in a qemu VM.
    Proves the PID-1 mechanics and the test harness end to end, and establishes
    the Rust build/packaging path into the `Debootstrap` image.
+   *Partly done:* the crate is `rs/salmon-init` (static musl, libc only,
+   outside every cabal build). Signal conventions are busybox's: `SIGTERM`
+   and `SIGINT` (ctrl-alt-del) reboot, `SIGUSR1` halts, `SIGUSR2` powers off;
+   `SIGHUP` is logged and ignored until there is a conf to re-read. The getty
+   respawns on this section's backoff defaults, compiled in. Not done: the
+   image packaging and the qemu boot, which are their own features.
 2. **The spawn protocol, `/etc/salmon-init.conf`, and PID-1 backoff**, with a
    hardcoded service list and the supervisor slot. Proves the process topology
    — "kill the supervisor, services survive, supervisor comes back and
