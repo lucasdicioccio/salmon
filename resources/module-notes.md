@@ -674,7 +674,7 @@ crate of the `rs/` workspace and one of its `default-members` (it needs no syste
 A member of the `rs/` workspace (and of its `default-members`: it needs only libc, so a plain
 `cd rs && cargo test` runs it), **outside `cabal.project`** like the rest of `rs/`. The binary is
 meant to be built static: `cargo build -p salmon-init --release --target x86_64-unknown-linux-musl`
-gives a `static-pie` ELF of about 600 KB. Nothing packages it into an image yet.
+gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section below) places it into an image.
 
 - **What it does.** Stage 0 (`stage0.rs`): `reboot(RB_DISABLE_CAD)`, the signal handlers, mounts
   `/proc`, `/sys`, `/dev` (devtmpfs), `/dev/pts` (`gid=5,mode=0620,ptmxmode=0666`), `/run` (tmpfs,
@@ -791,6 +791,58 @@ gives a `static-pie` ELF of about 600 KB. Nothing packages it into an image yet.
 - **What was not run**: the feature's VM test (an exit-immediately binary rate-limited under a
   real PID 1): no qemu on the machine. The `--pretend` test is the stand-in. Reading the real
   `/proc/cmdline` and `/etc/salmon-init.conf` as PID 1 is untested, like the rest of PID 1.
+## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
+
+`specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
+as an `Op`. `assemble r tree img` is an `init-image` node (ref: the tree's path) over one
+`init-image-file` node per placed file (ref: the file's host path, after `guestPath` normalises the
+guest path), each standing on `tree` (the node that makes the root, e.g. `ensureVm9pBoot` injected
+after `rootTree`; `realNoop` for a tree made elsewhere). `initPlacement` is `/sbin/salmon-init`
+mode `0755`; `imageExtras` takes anything else (a supervisor, a `Literal` `/etc/salmon-init.conf`).
+`initKernelArgs` (`init=/sbin/salmon-init`) goes in `vm_extra_kernel_args`.
+
+- **Inputs are built already**: the binary is a host path; nothing here runs cargo (a root fixture
+  would need root's cargo). Bytes are read at `up`/`check` time. **Not for secrets**: a `Literal`
+  is shown in `notes` (so a changed conf is a changed representative); a `FromHostFile`'s bytes are
+  not (only its path), so a rebuilt binary is not a changed representative, but `check` compares
+  bytes and `up` replaces it.
+- **`check`** is `Success` for a regular file (by `lstat`) with the source's exact bytes and mode.
+  **`up`** writes `.NAME.salmon-tmp` beside the target, `chmod`s, renames over it (a 9p guest never
+  sees half a binary). **`down`** removes only a regular file whose bytes are still the source's;
+  anything else is reported `LeftInPlace`.
+- **Containment**: the target's directory must exist (nothing is created) and, after
+  `canonicalizePath`, be inside the canonical root. Debian's relative `sbin -> usr/sbin` passes; an
+  absolute symlink out of the tree is refused, not followed onto the host.
+- **`Qemu` additions** (nothing `setup` renders changed): `kernelCmdlineWith` (what `kernelCmdline`
+  now calls; a property pins the old literal rendering), `ConsoleBoot`/`consoleBootArgs` (no unit, no
+  bridge, `-nodefaults`, no NIC, monitor then serial on unix sockets, the serial `wait=on` so no
+  output is lost, `-no-shutdown` so a power-off stays visible; a reboot still reboots), and
+  `poweredOff`/`interpretPoweredOff` (`VM status: paused (shutdown)`; `runState` still reads that as
+  `Paused`, through the shared `askStatus`/`statusLine`).
+- **Fixture** `salmon-qemu-init-rootfs-fixture BINARY [ROOT]` (root; default
+  `/var/lib/salmon-test-vms/init/root`): `rootTree` with only `linux-image-amd64`, `ensureVm9pBoot`,
+  `assemble`, and a fixture-local node emptying root's password (`chroot passwd -d root`) so the
+  getty leads to a shell. The guest has no network device at all.
+- **`Test.InitBootVmSpec`** (Layer 3, outside the `heavy` group: no bridge, no fixed address, so a
+  `-p` on it pulls in nothing): boots that tree with `consoleBootArgs`, expects salmon-init's
+  `console: started /sbin/agetty` line and `login: `, logs in as root, checks
+  `pid1=$(cat /proc/1/comm)` is `salmon-init`, sends `kill -USR2 1`, and waits for `poweredOff` on
+  the monitor, then `sync, then` on the console. Skipped loudly without qemu, without root or
+  `cap_dac_override` on qemu (the 9p export is `passthrough` of a root-owned tree), or without the
+  tree. KVM when `/dev/kvm` opens, TCG otherwise.
+- **What was run** (unprivileged, no qemu): `Test.InitImageSpec`, Layer 0 (guest paths, refs,
+  help/notes pinned, graph shape by `foldDag`, changed representatives, kernel args,
+  `consoleBootArgs` pinned with and without KVM, the power-off parser; QuickCheck: `guestPath`
+  normal/idempotent/under the root, `..` refused, ref independent of spelling, `kernelCmdline`
+  unchanged, half a status line is no answer) and Layer 1 in a temp tree (place, skip, replace,
+  mode repair, literal conf, symlink escape refused, missing parent refused, `down` only what it
+  placed, a property over random bytes and modes), and the real static musl `salmon-init` placed
+  into a temp tree and executed from there (it refuses: not PID 1, exit 2).
+- **What was not run**: the fixture (needs root: not built here), and **the boot test, never**:
+  qemu is not installed on the machine this was written on. So agetty-on-`ttyS0` login, the empty
+  password reaching a shell under Debian's PAM, `-no-shutdown` reporting `paused (shutdown)`
+  after salmon-init's `reboot(RB_POWER_OFF)`, and the 9p boot of this tree are all unverified.
+  salmon-init has still never run as PID 1.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

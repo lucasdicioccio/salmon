@@ -203,7 +203,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | qemu harness and live demo | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms` | `specs/qemu-test-vms.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
-| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff | `rs/salmon-init/` | `specs/salmon-as-init.md` |
+| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly and boot test | `rs/salmon-init/`, `Nodes/InitImage.hs`, `Test.InitBootVmSpec` | `specs/salmon-as-init.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

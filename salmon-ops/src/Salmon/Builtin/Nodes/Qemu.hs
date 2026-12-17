@@ -240,7 +240,11 @@ qemuArgs cfg =
         ]
 
 kernelCmdline :: VmConfig -> Text
-kernelCmdline cfg =
+kernelCmdline cfg = kernelCmdlineWith cfg.vm_extra_kernel_args
+
+-- | The kernel command line every guest of this tier boots with, then @extra@.
+kernelCmdlineWith :: [Text] -> Text
+kernelCmdlineWith extra =
     Text.unwords $
         mconcat
             [
@@ -252,8 +256,83 @@ kernelCmdline cfg =
                 , "net.ifnames=0"
                 , "biosdevname=0"
                 ]
-            , cfg.vm_extra_kernel_args
+            , extra
             ]
+
+-------------------------------------------------------------------------------
+
+{- | A guest booted for its serial console rather than as a service: no
+network, no systemd unit, the serial port and the monitor each on a unix
+socket. What a test of an init system needs ("Test.InitBootVmSpec" boots
+@salmon-init@ with it, @specs/salmon-as-init.md@ Testing 1-2), and nothing
+'setup' renders changes for it.
+
+The root is the same 9p export, kernel and initrd as 'setup' ('qemuArgs'),
+with 'kernelCmdlineWith' the extra args.
+-}
+data ConsoleBoot = ConsoleBoot
+    { cb_name :: VmName
+    , cb_memory_mb :: Int
+    , cb_rootfs :: FilePath
+    , cb_kernel :: FilePath
+    , cb_initrd :: FilePath
+    , cb_extra_kernel_args :: [Text]
+    , cb_serial_socket :: FilePath
+    -- ^ qemu listens here and waits for one client before it starts the guest
+    , cb_monitor_socket :: MonitorSocket
+    , cb_enable_kvm :: Bool
+    }
+    deriving (Eq, Show)
+
+{- | The command line for a 'ConsoleBoot' (without the program name).
+
+* @-nodefaults -display none@: no default serial, monitor, NIC or display;
+  only the devices named here. The guest has no network at all.
+* The monitor comes before the serial port, so its socket exists by the time
+  qemu blocks waiting for a client on the serial one (@wait=on@: nothing the
+  guest prints is lost to a late reader).
+* @-no-shutdown@: a guest that powers itself off leaves qemu in the
+  @shutdown@ state rather than exiting, so the power-off is something the
+  monitor can be asked about ('poweredOff'). A guest /reboot/ still reboots
+  (no @-no-reboot@), so a reboot is never mistaken for a power-off.
+-}
+consoleBootArgs :: ConsoleBoot -> [Text]
+consoleBootArgs cb =
+    mconcat
+        [
+            [ "-name"
+            , cb.cb_name
+            , "-m"
+            , Text.pack (show cb.cb_memory_mb)
+            , "-smp"
+            , "1"
+            , "-nodefaults"
+            , "-display"
+            , "none"
+            , "-no-shutdown"
+            ]
+        ,
+            [ "-fsdev"
+            , "local,id=root,path=" <> Text.pack cb.cb_rootfs <> ",security_model=passthrough"
+            , "-device"
+            , "virtio-9p-pci,fsdev=root,mount_tag=vroot"
+            ]
+        ,
+            [ "-kernel"
+            , Text.pack cb.cb_kernel
+            , "-initrd"
+            , Text.pack cb.cb_initrd
+            , "-append"
+            , kernelCmdlineWith cb.cb_extra_kernel_args
+            ]
+        ,
+            [ "-monitor"
+            , "unix:" <> Text.pack cb.cb_monitor_socket <> ",server=on,wait=off"
+            , "-serial"
+            , "unix:" <> Text.pack cb.cb_serial_socket <> ",server=on,wait=on"
+            ]
+        , if cb.cb_enable_kvm then ["-enable-kvm", "-cpu", "host"] else []
+        ]
 
 -------------------------------------------------------------------------------
 
@@ -328,7 +407,19 @@ talked to or said nothing 'interpretStatus' recognises within two seconds:
 "cannot tell", which is not the same as "not running".
 -}
 runState :: MonitorSocket -> IO (Maybe RunState)
-runState sock = do
+runState = askStatus interpretStatus
+
+{- | Whether the guest has powered itself off, for a qemu started with
+@-no-shutdown@ ('consoleBootArgs'): the monitor then says
+@VM status: paused (shutdown)@. 'Nothing' as for 'runState'. ('runState'
+reads that same line as 'Paused'.)
+-}
+poweredOff :: MonitorSocket -> IO (Maybe Bool)
+poweredOff = askStatus interpretPoweredOff
+
+-- | Sends @info status@ and reads the answer with @interpret@, up to two seconds.
+askStatus :: (BS.ByteString -> Maybe a) -> MonitorSocket -> IO (Maybe a)
+askStatus interpret sock = do
     answer <- newIORef Nothing
     _ <- withMonitor sock $ \s -> do
         SocketBS.sendAll s (Text.encodeUtf8 "info status\n")
@@ -341,9 +432,17 @@ runState sock = do
     collect answer s acc = do
         bs <- SocketBS.recv s 4096
         let acc' = acc <> bs
-        case interpretStatus acc' of
+        case interpret acc' of
             Just st -> writeIORef answer (Just st)
             Nothing -> if BS.null bs then pure () else collect answer s acc'
+
+{- | 'True' for @VM status: paused (shutdown)@, 'False' for any other whole
+status line, 'Nothing' until one has arrived.
+-}
+interpretPoweredOff :: BS.ByteString -> Maybe Bool
+interpretPoweredOff bytes = isShutdown <$> statusLine bytes
+  where
+    isShutdown rest = Text.words rest == ["paused", "(shutdown)"]
 
 {- | Reads @VM status: running@ \/ @VM status: paused (...)@ out of whatever
 the monitor printed around it. 'Nothing' until a whole status line is there,
@@ -351,12 +450,19 @@ so a partial read is not mistaken for an answer.
 -}
 interpretStatus :: BS.ByteString -> Maybe RunState
 interpretStatus bytes =
-    case [Text.drop (Text.length marker) found | l <- completeLines, let found = snd (Text.breakOn marker l), not (Text.null found)] of
-        [] -> Nothing
-        (rest : _) -> Just $ case Text.words rest of
+    case statusLine bytes of
+        Nothing -> Nothing
+        Just rest -> Just $ case Text.words rest of
             ("running" : _) -> Running
             ("paused" : _) -> Paused
             _ -> OtherState (Text.strip rest)
+
+-- | What follows @VM status: @ on the first whole line that has it.
+statusLine :: BS.ByteString -> Maybe Text
+statusLine bytes =
+    case [Text.drop (Text.length marker) found | l <- completeLines, let found = snd (Text.breakOn marker l), not (Text.null found)] of
+        [] -> Nothing
+        (rest : _) -> Just rest
   where
     marker = "VM status: "
     txt = Text.decodeUtf8With (\_ _ -> Just '?') bytes

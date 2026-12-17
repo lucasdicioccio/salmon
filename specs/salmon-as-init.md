@@ -735,8 +735,12 @@ for something whose failure mode is "the VM does not boot".
    outside every cabal build). Signal conventions are busybox's: `SIGTERM`
    and `SIGINT` (ctrl-alt-del) reboot, `SIGUSR1` halts, `SIGUSR2` powers off;
    `SIGHUP` is logged and ignored until there is a conf to re-read. The getty
-   respawns on this section's backoff defaults, compiled in. Not done: the
-   image packaging and the qemu boot, which are their own features.
+   respawns on this section's backoff defaults, compiled in. Image packaging:
+   `Salmon.Builtin.Nodes.InitImage.assemble` places the built binary at
+   `/sbin/salmon-init` in a `RootTree` (an `Op`, Layer 0/1 tested),
+   `salmon-qemu-init-rootfs-fixture` builds the test tree, and
+   `Test.InitBootVmSpec` boots it to a shell over serial and powers it off.
+   *Not done:* that boot test has **never run** (written without qemu).
 2. **The spawn protocol, `/etc/salmon-init.conf`, and PID-1 backoff**, with a
    hardcoded service list and the supervisor slot. Proves the process topology
    — "kill the supervisor, services survive, supervisor comes back and
