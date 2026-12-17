@@ -291,7 +291,8 @@ requireWgVmPrereqs act = do
             | not hasL -> skip ("no VM rootfs at " <> leftRootfs <> " (see Test.WireGuardMeshVmsSpec)")
             | not hasR -> skip ("no VM rootfs at " <> rightRootfs <> " (see Test.WireGuardMeshVmsSpec)")
         Nothing -> skip "salmon-wireguard-mesh-fixture not on PATH (cabal test puts it there)"
-        Just bin -> act bin
+        -- the container build when there is one: the host's may need a newer glibc than the guest's
+        Just bin -> guestBinary "salmon-wireguard-mesh-fixture" (pure bin) >>= act
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
 

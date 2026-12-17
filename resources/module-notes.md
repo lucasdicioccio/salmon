@@ -8091,7 +8091,7 @@ tree`/`run dag` unprivileged. **`run up` has not been run**: no root on the mach
 verified: that debootstrap of Debian `stable` from Ubuntu 26.04 with that keyring succeeds, that the grants then
 satisfy `hasVmPrivileges`, and that the Layer 3 specs pass afterwards.
 
-### Guest fixtures and glibc (bug `4c42a9dc`): open, the owner's choice
+### Guest fixtures and glibc (bug `4c42a9dc`): option 1 chosen, see `GuestFixtures` below
 
 `salmon-postgres-replication-fixture` (and the WireGuard mesh fixture of PR #340) is built on the host and
 copied into a guest. Linked on Ubuntu 26.04 it needs `GLIBC_2.43` (libm float symbols GHC's `base` references);
@@ -8111,3 +8111,54 @@ a Debian stable guest has 2.41, so it does not load. `salmon-dev-host` does not 
 
 Recommended: 1 if the guests should stay Debian (what production runs), 2 if speed of getting a first Layer 3
 run matters more. Either is a change to the harness and the rootfs builders, not to this binary.
+
+### `GuestFixtures` and `salmon-guest-fixtures`: the guest fixtures built in a Debian container (feature `07b258be`)
+
+Option 1 above, the owner's choice (the musl/static option 3 is a separate card, `66e9e0e1`). The nodes are
+`SreBox.GuestFixtures` (salmon-ops-recipes, so the test harness can import the path convention); the binary is
+`salmon-apps/src/GuestFixtures.hs`, the usual seed -> directive -> ops shape, **unprivileged**:
+
+```sh
+t=$(cabal list-bin salmon-guest-fixtures)
+$t config build > gf.json     # from the checkout; --source DIR, --out DIR, --target NAME (repeatable)
+$t run up < gf.json           # first run: the image (~GHC download) and a full dependency build
+```
+
+- **Three nodes**: the Containerfile (`<out>/builder/Containerfile`, a directory of its own because it is the build
+  context), `Podman.buildImage` of `localhost/salmon-guest-builder:trixie-ghc9.10.3-cabal3.16.1.0`, and
+  `guest-fixtures-build` (ref: the output directory): `podman run --rm --name salmon-guest-fixtures-build` with the
+  checkout at `/src:ro`, the named volume `salmon-guest-fixtures-cabal-trixie-ghc9.10.3` at `/cabal` (`CABAL_DIR`:
+  index, store and `--builddir`, so rebuilds are incremental) and `<out>/debian-trixie` at `/out`. The script runs
+  `cabal update` from `/` (inside `/src` it tries to create `/src/dist-newstyle` on the read-only mount), `cabal build`
+  of the targets, then copies each `cabal list-bin` to `/out/.NAME.tmp` and renames it. Rootless, so the outputs are
+  the invoking user's.
+- **Pins**, all in `SreBox.GuestFixtures`: base `docker.io/library/debian:trixie@sha256:1c2fd309...` (Debian 13.8,
+  glibc 2.41), ghcup 0.2.6.2 checked by sha256, GHC 9.10.3, cabal 3.16.1.0 (the host's). **Trixie, not
+  `debian:stable`**: a guest rootfs debootstrapped from `stable` today stays trixie after `stable` moves, and only a
+  builder newer than the guest breaks. The tag names the pins; change them together.
+- **Default targets**: every binary a Layer 3 spec copies into a guest: `salmon-postgres-replication-fixture`
+  (`Test.PostgresVms`), `salmon-wireguard-mesh-fixture` (`Test.WireGuardMeshVmsSpec`), `salmon-pg-backup`
+  (`Test.PgBackupSpec`), `salmon-migrator` (`Test.MigratorTemplateSpec`).
+- **Harness wiring**: `Test.Harness.guestBinary NAME hostBuild` returns `$SALMON_GUEST_FIXTURES_DIR` (else
+  `$XDG_CACHE_HOME/salmon/guest-fixtures`) `/debian-trixie/NAME` when it exists, else runs the spec's old resolution
+  (`cabal list-bin` or the PATH lookup); either way it prints a `NOTE:` line naming which one. All four specs above go
+  through it, after their own prerequisites, so a machine without qemu prints nothing new. Every guest is Debian
+  (`Debootstrap.Stable`), so there is no per-guest choice. Under `sudo`, set `SALMON_GUEST_FIXTURES_DIR` (the cache
+  would be root's).
+- **Not checked against the source**: a container build is as fresh as its last `run up`; nothing compares it with
+  the checkout. The build node has no `check` (asking costs what the incremental build costs), so each `run up`
+  rebuilds. `run down` removes the Containerfile and the builder image (the builtin's `down`), and leaves the outputs
+  (`sharedDir`) and the volume (`podman volume rm` by hand). A run killed mid-build can leave the named container:
+  `podman rm -f salmon-guest-fixtures-build`.
+
+**Run (2026-12-17, Ubuntu 26.04, rootless podman 5.7.0):** Layer 0, `Test.GuestFixturesSpec` (6 cases: the digest
+pin, the toolchain pins, the mounts, the targets and the copy-through-rename, the graph's order and no conflicts, the
+directive's JSON). The image built (first build by hand from the same Containerfile text, then the node reused its
+layers). The four default targets built in the container (first by a hand-run `podman run` of the same image and
+volume, then `salmon-guest-fixtures run up`, which found them up to date and copied them out). `objdump -T`: the
+highest `GLIBC_` version each of the four needs is **2.34**; the host build of the WireGuard fixture needs **2.43**.
+In a clean `debian:trixie` container (same digest), each container-built binary loads and prints its usage, while the
+host-built WireGuard fixture fails with `` version `GLIBC_2.43' not found ``. **Not run:** any VM (no qemu, no sudo
+here), so `guestBinary` has not been exercised on a guest and no Layer 3 spec has passed with these binaries;
+the other VM specs (`Test.PatroniVms`, `Test.PgPairDemoSpec`) run their salmon binary on the host and copy none, so
+they are not wired; `salmon-toy-qemu-pg-ha` was not looked at.

@@ -49,7 +49,7 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
-import Test.Harness (VmAccess (..), hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
+import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -241,9 +241,9 @@ requirePrereqs act = do
 skip :: String -> IO ()
 skip why = putStrLn ("SKIPPED: " <> why)
 
--- | @cabal list-bin@, last non-blank line: under sudo, cabal prints notices first.
+-- | The container build ('guestBinary'), else @cabal list-bin@, last non-blank line: under sudo, cabal prints notices first.
 resolveBinary :: IO FilePath
-resolveBinary = do
+resolveBinary = guestBinary "salmon-migrator" $ do
     (code, out, err) <- readProcessWithExitCode "cabal" ["list-bin", "salmon-migrator"] ""
     case (code, reverse (filter (not . null) (lines out))) of
         (ExitSuccess, path : _) -> pure path

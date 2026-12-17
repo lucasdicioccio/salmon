@@ -67,6 +67,7 @@ module Test.Harness (
     sshArgv,
     quoteForRemoteShell,
     scpToVm,
+    guestBinary,
     testHarnessUser,
     hasVmPrivileges,
 ) where
@@ -95,6 +96,7 @@ import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Qemu as Qemu
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import qualified SreBox.GuestFixtures as GuestFixtures
 import Salmon.Reporter (Reporter, ReporterM (..))
 import System.CPUTime (getCPUTime)
 import System.Directory (XdgDirectory (XdgConfig), canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, findExecutable, getTemporaryDirectory, getXdgDirectory, renameFile)
@@ -883,6 +885,32 @@ argument you specifically want to arrive remotely as a single word.
 -}
 quoteForRemoteShell :: String -> String
 quoteForRemoteShell s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) s <> "'"
+
+{- | The binary to copy into a guest: the one built in a container of the
+guests' Debian release ("SreBox.GuestFixtures", @salmon-guest-fixtures@)
+when there is one, else the host's build from the given action, said
+loudly. A host build links against the host's glibc, and one newer than
+the guest's (Ubuntu 26.04's 2.43 against Debian 13's 2.41) does not load
+there (bug @4c42a9dc@). Every guest the specs boot is Debian. The
+container build is as fresh as its last @run up@: the line printed names
+it, and nothing checks it against the source.
+-}
+guestBinary :: String -> IO FilePath -> IO FilePath
+guestBinary name hostBuild = do
+    found <- GuestFixtures.lookupGuestBinary name
+    case found of
+        Just path -> do
+            hPutStrLn stderr ("NOTE: guest binary " <> name <> ": the container build at " <> path <> " (rebuild: salmon-guest-fixtures run up)")
+            pure path
+        Nothing -> do
+            hPutStrLn
+                stderr
+                ( "NOTE: guest binary "
+                    <> name
+                    <> ": no container build (salmon-guest-fixtures config build | salmon-guest-fixtures run up), using the host build;"
+                    <> " it will not load on the guest if the host's glibc is newer than the guest's"
+                )
+            hostBuild
 
 -- | Copies a local file onto the VM at the given remote path, using the
 -- same identity\/options as 'sshToVm' (never an agent\/default identity).

@@ -43,8 +43,9 @@ nothing in the code uses them, since guests boot @-kernel@\/@-initrd@ over a
 
 Not addressed here: __guest fixtures and glibc__. A fixture binary built on
 this host links against its glibc (2.43 on Ubuntu 26.04) and does not load
-on a Debian stable guest (2.41). How fixtures should be built is a choice
-for the owner; @resources\/module-notes.md@ ("DevHost") lists the options.
+on a Debian stable guest (2.41). @salmon-guest-fixtures@ ("GuestFixtures")
+builds them in a Debian container instead; @resources\/module-notes.md@
+("DevHost") has the options and what was chosen.
 
 Every package node is a 'Package.deb' with its @dpkg-query@ check, so a
 second @run up@ installs nothing; the grants have their @getcap@ check and
