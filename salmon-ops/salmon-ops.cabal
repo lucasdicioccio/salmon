@@ -133,6 +133,7 @@ library
                    , Salmon.Builtin.Nodes.PgBackRest
                    , Salmon.Builtin.Nodes.Postgres
                    , Salmon.Builtin.Nodes.Postgres.Logical
+                   , Salmon.Builtin.Nodes.Postgres.MultiHost
                    , Salmon.Builtin.Nodes.Postgres.Remote
                    , Salmon.Builtin.Nodes.PeerDB
                    , Salmon.Builtin.Nodes.ClickHouse

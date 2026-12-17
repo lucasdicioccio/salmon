@@ -10,7 +10,7 @@ the declarations render. Layer 2: the nodes against PostgreSQL 16 in a
 podman container reached only over TCP from the host's psql, as a superuser
 admin and as a @CREATEDB CREATEROLE@ admin (the shape of a managed server).
 -}
-module Test.PostgresRemoteSpec (tests, sandboxTests) where
+module Test.PostgresRemoteSpec (tests, sandboxTests, parseConninfo) where
 
 import Control.Exception (bracket, try)
 import Control.Monad (forM_, void)

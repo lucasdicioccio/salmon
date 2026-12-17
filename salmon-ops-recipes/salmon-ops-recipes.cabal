@@ -219,6 +219,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PostgresTemplateSpec
                     , Test.PostgresUserSpec
                     , Test.PostgresRemoteSpec
+                    , Test.PostgresMultiHostSpec
                     , Test.PostgresTlsSpec
                     , Test.PostgrestCloudRunSpec
                     , Test.QemuResolveKernelSpec

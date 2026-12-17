@@ -11,6 +11,7 @@ module Salmon.Builtin.Nodes.PgBouncer where
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -33,6 +34,29 @@ data UpstreamDb
     , upstream_dbname :: Text
     }
     deriving (Show)
+
+{- | The upstream of a database that must reach whichever member of a Patroni
+cluster leads: the HAProxy listener that asks each member @GET \/primary@
+('Haproxy.Primary'), reached at @host@ (the listener's bind address may be
+@*@, which is no address to connect to).
+
+PgBouncer cannot route by itself: it takes a multi-host @host=a,b,c@ but
+round-robins over it with no role check, and refuses libpq's
+@target_session_attrs@, so a list of members would send writes to replicas.
+The routed endpoint is the same text before and after a failover, so the ini
+does not change and the bouncer is not restarted; HAProxy's
+@on-marked-down shutdown-sessions@ closes the server connections to a demoted
+leader, and the pool reconnects through the listener to the new one.
+
+'Left' when the listener routes to anything else than the leader. Opt-in: an
+'UpstreamDb' built directly renders as before.
+-}
+leaderUpstream :: Text -> Haproxy.Listener -> Text -> Either Text UpstreamDb
+leaderUpstream host listener dbname
+    | listener.listener_role /= Haproxy.Primary =
+        Left ("listener " <> listener.listener_name <> " does not route to the leader (it asks " <> Haproxy.checkPath listener.listener_role <> ")")
+    | Text.null host = Left "the listener's host is empty"
+    | otherwise = Right (UpstreamDb host listener.listener_port dbname)
 
 data BouncerDatabase
     = BouncerDatabase

@@ -31,12 +31,20 @@ What they share:
 * __A real check__ on every node, so a rerun of a converged graph runs
   nothing. A check that cannot reach the server is 'Unknown'.
 * __Nothing is dropped__: @down@ is nothing, as for the local nodes.
+
+__Routing to the leader__ is opt-in ('admin_routing', 'routedAdmin'): a
+'MultiHost' replaces the connection string's one server with every member
+and @target_session_attrs@, so the statements reach whichever member accepts
+writes when they run, and no directive names it. Such a node is keyed by the
+member list (another effect site than any one member's), and refuses to run
+when the list cannot be rendered ('adminProblems'). An 'Admin' without it
+renders, and is keyed, exactly as before.
 -}
 module Salmon.Builtin.Nodes.Postgres.Remote where
 
 import Control.Exception (IOException, try)
 import qualified Crypto.Random as Random
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON, omitNothingFields)
 import qualified Data.ByteString as ByteString
 import Data.Char (isAscii)
 import Data.Text (Text)
@@ -78,6 +86,7 @@ import Salmon.Builtin.Nodes.Postgres (
     scramSaltBytes,
     scramVerifier,
  )
+import Salmon.Builtin.Nodes.Postgres.MultiHost (MultiHost, conninfoPairs, multiHostProblems, siteText)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -104,15 +113,42 @@ data Admin = Admin
     { admin_conn :: ConnString FilePath
     , admin_options :: [(Text, Text)]
     -- ^ extra libpq keywords, e.g. @("sslmode", "verify-full")@. Public: they are in argv.
+    , admin_routing :: Maybe MultiHost
+    -- ^ opt-in: every member of the cluster and what libpq must find among
+    -- them, in place of 'admin_conn''s server (which is then not used). Absent
+    -- from the JSON when 'Nothing', so an existing directive reads and
+    -- writes the same.
     }
     deriving (Generic)
 
-instance ToJSON Admin
-instance FromJSON Admin
+instance ToJSON Admin where
+    toJSON = genericToJSON defaultOptions{omitNothingFields = True}
+    toEncoding = genericToEncoding defaultOptions{omitNothingFields = True}
+instance FromJSON Admin where
+    parseJSON = genericParseJSON defaultOptions{omitNothingFields = True}
 
--- | An 'Admin' with no extra libpq keyword.
+-- | An 'Admin' with no extra libpq keyword, reaching the connection string's one server.
 admin :: ConnString FilePath -> Admin
-admin c = Admin c []
+admin c = Admin c [] Nothing
+
+{- | An 'Admin' reaching whichever member the 'MultiHost' selects (for
+Patroni, @MultiHost.leader members@: the one accepting writes), as the
+connection string's user, with its password file and database. The
+connection string's server is not used.
+-}
+routedAdmin :: MultiHost -> ConnString FilePath -> Admin
+routedAdmin m c = Admin c [] (Just m)
+
+-- | Why this admin's connection string cannot be rendered; empty for an unrouted one.
+adminProblems :: Admin -> [Text]
+adminProblems a = maybe [] multiHostProblems a.admin_routing
+
+{- | The effect site a node is keyed on: the @(host, port)@ of an unrouted
+admin (the key every existing declaration has), or the routed endpoint's
+'siteText'.
+-}
+atSite :: Admin -> ((Text, Port) -> r) -> (Text -> r) -> r
+atSite a direct routed = maybe (direct (adminHost a, adminPort a)) (routed . siteText) a.admin_routing
 
 adminHost :: Admin -> Text
 adminHost a = a.admin_conn.connstring_server.serverHost
@@ -120,13 +156,14 @@ adminHost a = a.admin_conn.connstring_server.serverHost
 adminPort :: Admin -> Port
 adminPort a = a.admin_conn.connstring_server.serverPort
 
--- | @host:port@, for @help@.
+-- | @host:port@, or the members and target of a routed admin, for @help@.
 adminSite :: Admin -> Text
-adminSite a = adminHost a <> ":" <> Text.pack (show (adminPort a))
+adminSite a = atSite a (\(h, p) -> h <> ":" <> Text.pack (show p)) id
 
 {- | The libpq keyword/value connection string: the extra options first (but
 never a @password@), then host, port, user and dbname, so the declared ones
-win (libpq keeps the last of a repeated keyword).
+win (libpq keeps the last of a repeated keyword). A routed admin's host and
+port are the members' lists, followed by its @target_session_attrs@.
 -}
 conninfo :: Admin -> Text
 conninfo a =
@@ -134,9 +171,13 @@ conninfo a =
         [ k <> "=" <> quoteConnValue v
         | (k, v) <-
             filter ((/= "password") . Text.toLower . fst) a.admin_options
-                <> [ ("host", adminHost a)
-                   , ("port", Text.pack (show (adminPort a)))
-                   , ("user", a.admin_conn.connstring_user.userRole)
+                <> maybe
+                    [ ("host", adminHost a)
+                    , ("port", Text.pack (show (adminPort a)))
+                    ]
+                    conninfoPairs
+                    a.admin_routing
+                <> [ ("user", a.admin_conn.connstring_user.userRole)
                    , ("dbname", a.admin_conn.connstring_db.getDatabase)
                    ]
         ]
@@ -191,19 +232,24 @@ authentication refused, a permission missing), which the checks read as
 'Unknown'.
 -}
 remoteQuery :: Admin -> Text -> IO (Either Text Text)
-remoteQuery a sql = do
-    pass <- try (readAdminPassword a) :: IO (Either IOException Password)
-    case pass of
-        Left _ -> pure (Left "the admin password file cannot be read")
-        Right p -> do
-            (code, out, err) <- readCreateProcessWithExitCode (psqlRemoteProcess a ["-tA", "-F", "|", "-v", "ON_ERROR_STOP=1"]) (adminStdin p sql)
-            pure $ case code of
-                ExitSuccess -> Right (Text.decodeUtf8With TextError.lenientDecode out)
-                ExitFailure _ -> Left (Text.decodeUtf8With TextError.lenientDecode err)
+remoteQuery a sql
+    | not (null (adminProblems a)) = pure (Left (Text.intercalate "; " (adminProblems a)))
+    | otherwise = do
+        pass <- try (readAdminPassword a) :: IO (Either IOException Password)
+        case pass of
+            Left _ -> pure (Left "the admin password file cannot be read")
+            Right p -> do
+                (code, out, err) <- readCreateProcessWithExitCode (psqlRemoteProcess a ["-tA", "-F", "|", "-v", "ON_ERROR_STOP=1"]) (adminStdin p sql)
+                pure $ case code of
+                    ExitSuccess -> Right (Text.decodeUtf8With TextError.lenientDecode out)
+                    ExitFailure _ -> Left (Text.decodeUtf8With TextError.lenientDecode err)
 
 -- | Runs a statement at @up@: reads the admin password then, and sends it with the script.
 upWith :: Admin -> IO Text -> (ByteString.ByteString -> Reporter Binary.Report -> IO ()) -> Reporter Binary.Report -> IO ()
 upWith a mkSql run r = do
+    case adminProblems a of
+        [] -> pure ()
+        ps -> ioError (userError (Text.unpack (Text.intercalate "; " ps)))
     pass <- readAdminPassword a
     sql <- mkSql
     run (adminStdin pass sql) r
@@ -230,7 +276,7 @@ remoteDatabase r psql a db =
     withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateDB name) $ \up ->
         op "pg-remote-database" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-remote-db" (adminHost a, adminPort a, name)
+                { ref = atSite a (\(h, p) -> mkRef "pg-remote-db" (h, p, name)) (\site -> mkRef "pg-remote-db" (site, name))
                 , help = Text.unwords ["create db", name, "at", adminSite a]
                 , check = existsCheck a (databaseExistsSql name) ("database " <> name <> " does not exist")
                 , up = upWith a (pure (createDatabaseSql name)) up r'
@@ -283,7 +329,7 @@ remoteUserWith r psql a readPass u amend =
         op "pg-remote-user" nodeps $ \actions ->
             amend
                 actions
-                    { ref = mkRef "pg-remote-user" (adminHost a, adminPort a, name)
+                    { ref = atSite a (\(h, p) -> mkRef "pg-remote-user" (h, p, name)) (\site -> mkRef "pg-remote-user" (site, name))
                     , check = remoteCheckUserPassword a name readPass
                     , up = upWith a (loginRoleSqlAtUp name =<< readPass) up r'
                     }
@@ -352,7 +398,7 @@ remoteGroup r psql a g =
     withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateGroupRole name) $ \up ->
         op "pg-remote-group" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-remote-group" (adminHost a, adminPort a, name)
+                { ref = atSite a (\(h, p) -> mkRef "pg-remote-group" (h, p, name)) (\site -> mkRef "pg-remote-group" (site, name))
                 , help = Text.unwords ["creates group", name, "at", adminSite a]
                 , check = existsCheck a (roleExistsSql name) ("role " <> name <> " does not exist")
                 , up = upWith a (pure (createRoleIfMissingSql name "")) up r'
@@ -370,7 +416,7 @@ remoteGroupMember r psql a g role u =
     withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteAddMember g.groupRole member) $ \up ->
         op "pg-remote-member" (deps [remoteGroup r psql a g, run role u]) $ \actions ->
             actions
-                { ref = mkRef "pg-remote-member" (adminHost a, adminPort a, g.groupRole, member)
+                { ref = atSite a (\(h, p) -> mkRef "pg-remote-member" (h, p, g.groupRole, member)) (\site -> mkRef "pg-remote-member" (site, g.groupRole, member))
                 , help = Text.unwords ["add", member, "to", g.groupRole, "at", adminSite a]
                 , check = existsCheck a (membershipSql g.groupRole member) (member <> " is not a member of " <> g.groupRole)
                 , up = upWith a (pure (addMemberSql g.groupRole member)) up r'
@@ -407,7 +453,7 @@ remoteGrant r psql a mkdb role acl =
     withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteGrantOn acl) $ \up ->
         op "pg-remote-grant" (deps [run mkdb acl.access_database, run role acl.access_role]) $ \actions ->
             actions
-                { ref = mkRef "pg-remote-grant" (adminHost a, adminPort a, dbname, grantee)
+                { ref = atSite a (\(h, p) -> mkRef "pg-remote-grant" (h, p, dbname, grantee)) (\site -> mkRef "pg-remote-grant" (site, dbname, grantee))
                 , help = Text.unwords ["grant", rightsText acl.access_rights, "on", dbname, "to", grantee, "at", adminSite a]
                 , check =
                     if null acl.access_rights
