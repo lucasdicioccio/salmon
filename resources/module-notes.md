@@ -2767,11 +2767,14 @@ Step 1 of L1 in `specs/multi-user-privilege-separation.md`: `RunAs` (`RunAsSelf`
 `runAsUser`, and the pure rewrite `applyRunAs :: RunAs -> CreateProcess -> CreateProcess`, with `runAsProcess`
 keeping the original `CmdSpec` beside the result (`RunAsProcess`) for a report that wants what the node author wrote
 rather than the wrapper, `describeRunAs` (`postgres via runuser`), and `commandAs`/`commandIOAs` applying it to every
-rendering of a `Command`/`CommandIO`. **No call site uses any of it yet** and nothing that exists renders
-differently; `Invoker`/`withInvoker` (the wrapper and the account as graph predecessors) is the next card.
+rendering of a `Command`/`CommandIO`. Nothing that exists renders differently.
 
 - **Its own module, not `Binary.hs`** (as the feature card said): it names `User.User`/`User.Group`, and `User.hs`
-  imports `Binary.hs`. `User` and `Group` gained `deriving (Show, Eq, Ord)` for it (additive).
+  imports `Binary.hs`. `User` and `Group` gained `deriving (Show, Eq, Ord)` for it (additive). Since step 2 the
+  types and the rewrite are in `RunAs/Core.hs` and `User`/`Group` in `User/Identity.hs` (re-exported by `User.hs`,
+  which gained an export list `(module Salmon.Builtin.Nodes.User, User (..), Group (..))`), so that `Binary.hs`
+  can import them; `RunAs.hs` re-exports the core, `commandAs`/`commandIOAs` and the `Invoker` API. Every import
+  that existed still resolves.
 - **Load-bearing renderings**, pinned in `Test/RunAsSpec.hs`: `runuser -u U -- cmd args`, `sudo -n -u U -- cmd args`,
   `setpriv --reuid U --regid G --init-groups -- cmd args`. The `--` always ends the wrapper's options. `-n` on sudo
   (not in the spec's sketch) makes a rule that would prompt fail at once; a node's stdin is never a terminal anyway.
@@ -2788,6 +2791,35 @@ differently; `Invoker`/`withInvoker` (the wrapper and the account as graph prede
   distinct identities render distinctly and key distinct `Ref`s). **Not run**: no wrapper was ever executed, as
   root or otherwise; whether `runuser`/`sudo -n`/`setpriv` behave as documented on a real box (PATH lookup, env,
   PAM) is untested until a node uses this under Layer 2.
+
+**Step 2: `Invoker`, `asSelf`, `withInvoker`** (feature `55fcdde5`), in `Binary.hs` and re-exported by `RunAs.hs`.
+`Invoker x = Invoker {invoker_binary :: Track' (Binary x), invoker_runAs :: RunAs, invoker_identity :: Track' RunAs}`
+(the spec's sketch); `asSelf t = Invoker t RunAsSelf ignoreTrack`. `withInvoker`, `withInvokerStdin`,
+`withInvokerStdinTapped` (routing + line tap, the general one), `withInvokerStdinAtUp`, `withInvokerArgAtUp` and
+`withInvokerIO` are the `withBinary*` family under an invoker: the `Command` goes through `applyRunAs` before it is
+closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrapper argv: what ran), and
+`run invoker_identity runAs` is `inject`ed after the binary's track.
+
+- **`withBinary t = withInvoker (asSelf t)`**, literally; likewise `withBinaryStdin`, `withBinaryStdinTapped` (so
+  `withBinaryWith`/`withBinaryStdinWith`), `withBinaryStdinAtUp`, `withBinaryArgAtUp`, `withBinaryIO`. Every call
+  site goes through the invoker; none changed.
+- **Load-bearing: a `RunAsSelf` invoker injects nothing**, not even the `realNoop` that `ignoreTrack` would add.
+  An extra `Actionless` predecessor on every `withBinary` node would change every expanded graph; `asSelf` must
+  leave the shape exactly `Connect (Vertices [binary]) <own predecessors>`, as `tracking` always made it. So
+  `invoker_identity` is never run for `RunAsSelf` (switching nothing needs nothing). `applyRunAs RunAsSelf` is the
+  identity on the `CreateProcess`, so argv, cwd, env and streams are as rendered.
+- The invoker does **not** touch the node's `ref`/`help`/`notes`: the node owns them. A node whose caller chooses
+  the identity must put `invoker_runAs` in its `mkRef` key itself (the spec's step 5 puts that rule in CLAUDE.md).
+- The wrapper adds the account name (and `ViaSetpriv`'s group name) to argv, nothing else; no secret byte passes
+  through an invoker. stdin handling is unchanged: the `Command` paths still feed a pipe holding the node's bytes,
+  `withInvokerIO` still goes through `untrackedExecIO` (`detachedStdin`).
+- **Run**: Layer 0/1, `Test/InvokerSpec.hs`: `asSelf`'s graph pinned against the shape `withBinary` always made; a
+  `RunAsSelf` invoker with a non-trivial identity track renders the same graph as `asSelf`; real `sh` children
+  through `asSelf` (cmdspec as rendered, no cwd/env, descriptor 0 a pipe holding exactly the given bytes, a
+  non-zero exit thrown as `CommandFailed` with stderr kept); another identity (`runuser`, `nobody`) puts its
+  provisioning before the binary and renders `runuser -u nobody -- sh -c ...`, observed by a reporter that throws on
+  `CommandStart`, so **no wrapper was executed**. Every existing suite that goes through `withBinary` (all pins
+  and goldens) now exercises `asSelf`. **Not run**: an identity switch on a real box.
 
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 
