@@ -30,7 +30,7 @@ import Salmon.Builtin.Nodes.Filesystem (File (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import Salmon.Builtin.Nodes.RunAs (Invoker (..), Mechanism (..), RunAs (..), commandAs)
-import Salmon.Builtin.Nodes.User.Identity (User (..))
+import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
@@ -43,6 +43,7 @@ tests =
         [ testGroup "argv" argvTests
         , testGroup "nodes" nodeTests
         , testGroup "adminScript" adminScriptTests
+        , testGroup "another invoker (the As variants)" invokerTests
         ]
 
 -------------------------------------------------------------------------------
@@ -306,6 +307,79 @@ adminScriptTests =
         assertBool "nothing in the graph mentions chmod" (not (any (\a -> any ("chmod" `Text.isInfixOf`) (a.extension.help : a.extension.notes)) (Map.elems ns)))
     , testCase "the ownership: group postgres reads, nobody else, the owner left to the process" $
         assertEqual "" (FS.Ownership Nothing (Just "postgres") (Just 0o640)) Postgres.adminScriptOwnership
+    ]
+
+-------------------------------------------------------------------------------
+
+viaSudo :: RunAs
+viaSudo = RunAsUser ViaSudo (User "postgres")
+
+sudoInvoker :: Invoker "psql"
+sudoInvoker = Postgres.postgresAdminVia ViaSudo ignoreTrack
+
+runsAsSudo :: [Text]
+runsAsSudo = ["runs as postgres via sudo"]
+
+{- | The owner's answer on PR 376: the admin nodes take an 'Invoker' (their
+@As@ variants), so a salmon that is not root can run them through @sudo@.
+The default keeps the old 'Ref's; any other identity is a 'Ref' of its own.
+-}
+invokerTests :: [TestTree]
+invokerTests =
+    [ testCase "postgresAdminVia ViaRunuser is the default invoker" $
+        assertEqual "" Postgres.postgresAdminRunAs (Postgres.postgresAdminVia ViaRunuser ignoreTrack).invoker_runAs
+    , testProperty "the default keeps the bare key; another identity carries it" $ forAll genName $ \k ->
+        (Postgres.postgresAdminRef (Postgres.postgresAdmin ignoreTrack) "pg-user" k === mkRef "pg-user" k)
+            .&&. (Postgres.postgresAdminRef sudoInvoker "pg-user" k === mkRef "pg-user" (k, viaSudo))
+            .&&. (Postgres.postgresAdminRef (Invoker ignoreTrack RunAsSelf ignoreTrack) "pg-user" k === mkRef "pg-user" (k, RunAsSelf))
+    , testProperty "every command through sudo is sudo -n -u postgres -- and the bare command" $
+        forAll genPort $ \port -> forAllShow genAdmin showAdmin $ \c ->
+            argvOf (prepare (commandAs viaSudo (Postgres.psqlAdminRun port)) c)
+                === ["sudo", "-n", "-u", "postgres", "--"] <> bareArgv port c
+    , testProperty "database, user, userPassFile, replicationUser through sudo: their own Ref, the sudo note" $ forAll genName $ \n ->
+        (renderedAt (mkRef "pg-db" ((5432 :: Int, n), viaSudo)) (Postgres.databaseAs silent ignoreTrack sudoInvoker 5432 (Postgres.Database n)) === Just ("create db " <> n, runsAsSudo))
+            .&&. (renderedAt (mkRef "pg-user" (n, viaSudo)) (Postgres.userAs silent ignoreTrack sudoInvoker 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create user " <> n, runsAsSudo))
+            .&&. ( renderedAt (mkRef "pg-user" (n, viaSudo)) (Postgres.userPassFileAs silent ignoreTrack sudoInvoker 5432 (PreExisting "/run/secrets/x.pass") (Postgres.User n))
+                    === Just ("set user password for " <> n <> " from file at /run/secrets/x.pass", runsAsSudo)
+                 )
+            .&&. (renderedAt (mkRef "pg-replication-user" (n, viaSudo)) (Postgres.replicationUserAs silent ignoreTrack sudoInvoker 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create replication user " <> n, runsAsSudo))
+    , testProperty "group, grant, ownership, membership through sudo" $ forAll genName $ \g -> forAll genName $ \u ->
+        let member = Postgres.groupMemberAs silent ignoreTrack sudoInvoker 5432 (Postgres.Group g) ignoreTrack (Postgres.UserRole (Postgres.User u))
+            acl = Postgres.AccessRight (Postgres.Database g) (Postgres.UserRole (Postgres.User u)) [Postgres.CONNECT]
+         in (renderedAt (mkRef "pg-member" ((g, u), viaSudo)) member === Just ("add " <> u <> " to " <> g, runsAsSudo))
+                .&&. (renderedAt (mkRef "pg-group" (g, viaSudo)) member === Just ("creates group " <> g, runsAsSudo))
+                .&&. (renderedAt (mkRef "pg-grant" (u, viaSudo)) (Postgres.grantAs silent sudoInvoker 5432 ignoreTrack acl) === Just ("grant " <> u, runsAsSudo))
+                .&&. ( renderedAt
+                        (mkRef "pg-ownership" ((g, u), viaSudo))
+                        (Postgres.databaseOnwershipAs silent ignoreTrack sudoInvoker 5432 ignoreTrack (Postgres.Database g) ignoreTrack (Postgres.UserRole (Postgres.User u)))
+                        === Just ("grant " <> g <> " ownership to " <> u, runsAsSudo)
+                     )
+    , testProperty "alterSystemSet, reloadConf, replicationSlot through sudo" $ forAll genPort $ \port -> forAll genName $ \n ->
+        (renderedAt (mkRef "pg-alter-system" ((port, n), viaSudo)) (Postgres.alterSystemSetAs silent sudoInvoker port n "on") === Just ("ALTER SYSTEM SET " <> n <> " = on", runsAsSudo))
+            .&&. (fmap snd (renderedAt (mkRef "pg-reload-conf" (port, viaSudo)) (Postgres.reloadConfAs silent sudoInvoker port)) === Just runsAsSudo)
+            .&&. (renderedAt (mkRef "pg-replication-slot" (n, viaSudo)) (Postgres.replicationSlotAs silent sudoInvoker port n) === Just ("ensure replication slot " <> n, runsAsSudo))
+    , testProperty "the As variant with the default invoker is the old node" $ forAll genName $ \n ->
+        let viaDefault = Postgres.postgresAdmin ignoreTrack
+         in (renderedAt (mkRef "pg-user" n) (Postgres.userAs silent ignoreTrack viaDefault 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create user " <> n, runsAs))
+                .&&. (renderedAt (mkRef "pg-db" (5432 :: Int, n)) (Postgres.databaseAs silent ignoreTrack viaDefault 5432 (Postgres.Database n)) === Just ("create db " <> n, runsAs))
+    , testCase "one database declared by runuser and by sudo is two nodes" $ do
+        let o = op "both" (deps [Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "app"), Postgres.databaseAs silent ignoreTrack sudoInvoker 5432 (Postgres.Database "app")]) id
+            ns = nodesOf o
+        assertBool "the runuser one" (Map.member (mkRef "pg-db" (5432 :: Int, "app" :: Text)) ns)
+        assertBool "the sudo one" (Map.member (mkRef "pg-db" ((5432 :: Int, "app" :: Text), viaSudo)) ns)
+    , testCase "adminScript through sudo: its own Ref; the copy is the same file, group postgres, 0640" $ do
+        let path = "migrations/001.sql"
+            tgt = "/opt/salmon/postgres/migrations/admin" </> path
+            o = Postgres.adminScriptAs silent sudoInvoker 5432 ignoreTrack "appdb" (PreExisting path)
+        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, runsAsSudo)) (renderedAt (mkRef "pg-admin-script" (path, viaSudo)) o)
+        assertEqual
+            "the copy"
+            (Just ("copies " <> Text.pack path <> " " <> Text.pack tgt, ["replaced whole, created with its owner and mode", "group postgres", "mode 0o640"]))
+            (renderedAt (mkRef "file-copy" (path, tgt)) o)
+    , testCase "the copy's group is the identity's: the account, the setpriv group, none for self" $ do
+        assertEqual "sudo" (FS.Ownership Nothing (Just "pgadmin") (Just 0o640)) (Postgres.adminScriptOwnershipFor (RunAsUser ViaSudo (User "pgadmin")))
+        assertEqual "setpriv" (FS.Ownership Nothing (Just "pgops") (Just 0o640)) (Postgres.adminScriptOwnershipFor (RunAsUser (ViaSetpriv (Group "pgops")) (User "postgres")))
+        assertEqual "self" (FS.Ownership Nothing Nothing (Just 0o640)) (Postgres.adminScriptOwnershipFor RunAsSelf)
     ]
 
 -- | 'Postgres.PsqlAdmin' has no 'Show' (it may hold a password): a
