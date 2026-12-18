@@ -29,10 +29,12 @@ import System.Process.ListLike (CreateProcess (..), proc)
 import Salmon.Actions.UpDown (CheckResult (..))
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), justInstall, untrackedExec, withBinary, withBinaryStdin, withBinaryStdinAtUp)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), guardWrapper, justInstall, runsAsNote, untrackedExec, withBinary, withBinaryStdin, withInvoker, withInvokerStdinAtUp)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem (File, withFile)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Builtin.Nodes.RunAs (RunAs, commandAs, runAsUser)
+import qualified Salmon.Builtin.Nodes.User.Identity as Identity
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -51,7 +53,6 @@ data Report
     | PGDatabaseOwnership !Database !Role !Binary.Report
     | PGScript !FilePath !Binary.Report
     | PGAdminScript !FilePath !Binary.Report
-    | PGChmod !FilePath !Binary.Report
     | PGCreateReplicationUser !User !Binary.Report
     | PGClusterOp !PgCtl !Binary.Report
     | PGAlterSystem !Text !Text !Binary.Report
@@ -287,7 +288,7 @@ newtype Database = Database {getDatabase :: DatabaseName}
 
 database :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Port -> Database -> Op
 database r server psql port db =
-    withBinary psql (psqlAdminRun_Sudo port) (CreateDB db.getDatabase) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (CreateDB db.getDatabase) $ \up ->
         op "pg-database" (deps [run server localServer]) $ \actions ->
             actions
                 { -- keyed by port as well as name, for the reason given at
@@ -325,7 +326,7 @@ plaintext. See 'psqlAdminStdinSalted'.
 -}
 user :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Port -> User -> Password -> Op
 user r server psql port user pwd =
-    withBinaryStdinAtUp psql (psqlAdminRun_Sudo port) createUser $ \up ->
+    withInvokerStdinAtUp (postgresAdmin psql) (psqlAdminRun port) createUser $ \up ->
         op "pg-user" (deps [run server localServer]) $ \actions ->
             actions
                 { ref = mkRef "pg-user" user.userRole
@@ -348,20 +349,26 @@ userPassFile :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Po
 userPassFile r server psql port genpass user =
     withFile genpass $ \passfile ->
         op "pg-user" (deps [runningServer, justInstall psql]) $ \actions ->
-            actions
-                { ref = mkRef "pg-user" user.userRole
-                , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
-                , check = checkUserPassword port user.userRole (readPassword passfile)
-                , up = do
-                    up =<< fmap Password (Text.readFile passfile)
-                }
+            runsAsNote postgresAdminRunAs $
+                actions
+                    { ref = mkRef "pg-user" user.userRole
+                    , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
+                    , check = checkUserPassword port user.userRole (readPassword passfile)
+                    , up = do
+                        up =<< fmap Password (Text.readFile passfile)
+                    }
   where
     r' = contramap (PGSetUserPass user) r
     runningServer = run server localServer
+    -- not through 'withInvoker' (the password is read at @up@, and this
+    -- node's dependencies are spelled out above), so the identity switch,
+    -- its note and its 'Binary.WrapperFailed' are applied here by hand, as
+    -- 'withInvokerStdinAtUp' does for 'user'.
     up pass = do
         let cmd = CreateUser user.userRole pass
         stdin <- psqlAdminStdin cmd
-        untrackedExec (psqlAdminRun_Sudo port) cmd stdin r'
+        guardWrapper postgresAdminRunAs $
+            untrackedExec (commandAs postgresAdminRunAs (psqlAdminRun port)) cmd stdin r'
 
 {- | The check of a @pg-user@ node: does the role exist, may it log in, and
 is its password the declared one.
@@ -502,7 +509,7 @@ instance FromJSON Group
 
 group :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Port -> Group -> Op
 group r server psql port group =
-    withBinary psql (psqlAdminRun_Sudo port) (CreateGroup group.groupRole) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (CreateGroup group.groupRole) $ \up ->
         op "pg-group" (deps [run server localServer]) $ \actions ->
             actions
                 { ref = mkRef "pg-group" group.groupRole
@@ -542,7 +549,7 @@ instance FromJSON AccessRight
 
 grant :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' Role -> AccessRight -> Op
 grant r psql port role acl =
-    withBinary psql (psqlAdminRun_Sudo port) (Grant acl) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (Grant acl) $ \up ->
         op "pg-grant" (deps [dbrole]) $ \actions ->
             actions
                 { ref = mkRef "pg-grant" (roleName acl.access_role)
@@ -564,7 +571,7 @@ databaseOnwership ::
     Role ->
     Op
 databaseOnwership r server psql port mkdb db role u =
-    withBinary psql (psqlAdminRun_Sudo port) (DatabaseOwnership db.getDatabase (roleName u)) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (DatabaseOwnership db.getDatabase (roleName u)) $ \up ->
         op "pg-member" (deps [run mkdb db, dbuser]) $ \actions ->
             actions
                 { ref = mkRef "pg-ownership" (db.getDatabase, roleName u)
@@ -577,7 +584,7 @@ databaseOnwership r server psql port mkdb db role u =
 
 groupMember :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Port -> Group -> Track' Role -> Role -> Op
 groupMember r server psql port g role u =
-    withBinary psql (psqlAdminRun_Sudo port) (GroupMembership g.groupRole (roleName u)) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (GroupMembership g.groupRole (roleName u)) $ \up ->
         op "pg-member" (deps [dbgroup, dbuser]) $ \actions ->
             actions
                 { ref = mkRef "pg-member" (g.groupRole, roleName u)
@@ -589,6 +596,17 @@ groupMember r server psql port g role u =
     dbgroup = group r server psql port g
     dbuser = run role u
 
+{- | Runs an admin script (@psql -f@) as the @postgres@ OS account against
+@dbname@.
+
+The script is copied into 'adminScriptDir' readable by group @postgres@
+only (@0640@, owned by the salmon process, root in production;
+'adminScriptOwnership'), with that owner and mode from the moment the copy
+exists ('FS.fileCopyWith'), so that @psql@ running as @postgres@ can read it
+and nobody else on the box can. It used to be copied with the process's
+defaults and then @chmod a+r@ed (a @ChmodAdminScript@ command), which made
+every admin script world-readable.
+-}
 adminScript ::
     Reporter Report ->
     Track' (Binary "psql") ->
@@ -599,23 +617,47 @@ adminScript ::
     Op
 adminScript r psql port mkdb dbname file =
     withFile file $ \path ->
-        let accessiblePath = adminDir </> path
-         in withBinary psql (psqlAdminRun_Sudo port) (ChmodAdminScript accessiblePath) $ \chmod ->
-                withBinary psql (psqlAdminRun_Sudo port) (AdminScript dbname accessiblePath) $ \up ->
-                    op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopy path accessiblePath `inject` enclosingdir]) $ \actions ->
-                        actions
-                            { ref = mkRef "pg-admin-script" path
-                            , up = chmod (r1 accessiblePath) >> up (r2 accessiblePath)
-                            , help = Text.unwords ["runs pg script", Text.pack path]
-                            }
+        let accessiblePath = adminScriptDir </> path
+         in withInvoker (postgresAdmin psql) (psqlAdminRun port) (AdminScript dbname accessiblePath) $ \up ->
+                op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopyWith adminScriptOwnership path accessiblePath `inject` enclosingdir]) $ \actions ->
+                    actions
+                        { ref = mkRef "pg-admin-script" path
+                        , up = up (r2 accessiblePath)
+                        , help = Text.unwords ["runs pg script", Text.pack path]
+                        }
   where
-    adminDir :: FilePath
-    adminDir = "/opt/salmon/postgres/migrations/admin"
     enclosingdir :: Op
-    enclosingdir = FS.dir (FS.Directory adminDir)
+    enclosingdir = FS.dir (FS.Directory adminScriptDir)
 
-    r1 path = contramap (PGChmod path) r
     r2 path = contramap (PGAdminScript path) r
+
+-- | Where 'adminScript' copies a script before @psql@ reads it.
+adminScriptDir :: FilePath
+adminScriptDir = "/opt/salmon/postgres/migrations/admin"
+
+{- | The owner and mode of an 'adminScript' copy: group @postgres@ (the
+account the script runs as) may read it, nobody else; the owning user is
+left to the process (root in production), which keeps the write bit.
+-}
+adminScriptOwnership :: FS.Ownership
+adminScriptOwnership = FS.Ownership{FS.ownershipUser = Nothing, FS.ownershipGroup = Just "postgres", FS.ownershipMode = Just 0o640}
+
+{- | The identity every 'PsqlAdmin' command runs under: the @postgres@ OS
+account, which peer authentication maps to the cluster's superuser on a
+Debian install, switched to by the deployment's default mechanism
+('Salmon.Builtin.Nodes.RunAs.defaultMechanism', @runuser@, which needs the
+salmon process to be root). Fixed by these nodes, not chosen by their
+callers, so their 'Ref's do not carry it.
+-}
+postgresAdminRunAs :: RunAs
+postgresAdminRunAs = runAsUser (Identity.User "postgres")
+
+{- | The 'Invoker' of the admin nodes: their @psql@ binary, run as
+'postgresAdminRunAs'. Nothing more is provisioned for the switch: the
+account comes with the @postgresql@ package and @runuser@ with util-linux.
+-}
+postgresAdmin :: Track' (Binary "psql") -> Invoker "psql"
+postgresAdmin psql = Invoker psql postgresAdminRunAs ignoreTrack
 
 {- | commands to bootstrap PG roles and dbs as admin
 expected to run as user "postgres" in Debian to handle the nopassword initial state
@@ -629,7 +671,6 @@ data PsqlAdmin
     | GroupMembership RoleName RoleName
     | AdminScript DatabaseName FilePath
     | DatabaseOwnership DatabaseName RoleName
-    | ChmodAdminScript FilePath
     | AlterSystemSet Text Text
     | ReloadConf
     | EnsurePhysicalReplicationSlot Text
@@ -641,30 +682,26 @@ whichever cluster happens to be on the default port, i.e. "main" — see
 CLAUDE.md for why this matters once more than one named cluster exists on a
 box).
 
-todo: workaround chmod and sudo hack with some calling preference
-- we'll need to request more than a Track' (Binary "psql") but some more complex logic
-with sudo, the user, and the right binary
+Renders the bare command (@psql ...@, or @bash -c ...@ for 'CreateDB'): the
+admin nodes run it as the @postgres@ account through 'postgresAdmin', which
+prefixes @runuser -u postgres --@. It used to have @sudo -u postgres@ in
+every case.
 -}
-psqlAdminRun_Sudo :: Port -> Command "psql" PsqlAdmin
-psqlAdminRun_Sudo port = Command go
+psqlAdminRun :: Port -> Command "psql" PsqlAdmin
+psqlAdminRun port = Command go
   where
     portArgs :: [String]
     portArgs = ["-p", show port]
 
-    go (ChmodAdminScript path) =
-        proc "chmod" ["a+r", path]
     go (AdminScript name path) =
-        proc "sudo" (["-u", "postgres", "psql"] <> portArgs <> ["-f", path, Text.unpack name])
+        proc "psql" (portArgs <> ["-f", path, Text.unpack name])
     -- CREATE DATABASE can't run inside a transaction/DO block (a hard Postgres
     -- restriction), so unlike the role-creation commands below, idempotency
     -- has to be a shell-level check-then-create rather than a SQL one.
     go (CreateDB name) =
         proc
-            "sudo"
-            [ "-u"
-            , "postgres"
-            , "bash"
-            , "-c"
+            "bash"
+            [ "-c"
             , mconcat
                 [ "psql -p "
                 , show port
@@ -690,18 +727,16 @@ psqlAdminRun_Sudo port = Command go
     go (CreateReplicationUser _ _) = psqlFromStdin
     go (AlterSystemSet param val) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> ["-c", unwords ["ALTER SYSTEM SET", Text.unpack param, "=", "'" <> Text.unpack val <> "'"]]
             )
     go ReloadConf =
-        proc "sudo" (["-u", "postgres", "psql"] <> portArgs <> ["-c", "SELECT pg_reload_conf();"])
+        proc "psql" (portArgs <> ["-c", "SELECT pg_reload_conf();"])
     go (EnsurePhysicalReplicationSlot slot) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> [ "-c"
                    , mconcat
                         [ "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '"
@@ -714,9 +749,8 @@ psqlAdminRun_Sudo port = Command go
             )
     go (CreateGroup name) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> [ "-c"
                    , mconcat
                         [ "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '"
@@ -729,9 +763,8 @@ psqlAdminRun_Sudo port = Command go
             )
     go (GroupMembership g u) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> [ "-c"
                    , unwords
                         [ "ALTER GROUP"
@@ -743,9 +776,8 @@ psqlAdminRun_Sudo port = Command go
             )
     go (DatabaseOwnership d u) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> [ "-c"
                    , unwords
                         [ "ALTER DATABASE"
@@ -757,9 +789,8 @@ psqlAdminRun_Sudo port = Command go
             )
     go (Grant acl) =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> [ "-c"
                    , unwords
                         [ "GRANT"
@@ -775,9 +806,8 @@ psqlAdminRun_Sudo port = Command go
     psqlFromStdin :: CreateProcess
     psqlFromStdin =
         proc
-            "sudo"
-            ( ["-u", "postgres", "psql"]
-                <> portArgs
+            "psql"
+            ( portArgs
                 <> ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse", "-f", "-"]
             )
 
@@ -788,7 +818,7 @@ psqlAdminRun_Sudo port = Command go
     commaList :: [Text] -> Text
     commaList = Text.intercalate ","
 
-{- | What 'psqlAdminRun_Sudo' sends on psql's stdin: the role commands' SQL,
+{- | What 'psqlAdminRun' sends on psql's stdin: the role commands' SQL,
 which holds the password (or a verifier of it), and nothing for every other
 command (they keep their SQL in @-c@, having no secret in it). Draws a fresh
 16-byte SCRAM salt each time, so it runs at @up@ time; 'psqlAdminStdinSalted'
@@ -1206,7 +1236,7 @@ password, sent in plaintext; see 'psqlAdminStdinSalted'.
 -}
 replicationUser :: Reporter Report -> Track' Server -> Track' (Binary "psql") -> Port -> User -> Password -> Op
 replicationUser r server psql port u pwd =
-    withBinaryStdinAtUp psql (psqlAdminRun_Sudo port) createUser $ \up ->
+    withInvokerStdinAtUp (postgresAdmin psql) (psqlAdminRun port) createUser $ \up ->
         op "pg-replication-user" (deps [run server localServer]) $ \actions ->
             actions
                 { ref = mkRef "pg-replication-user" u.userRole
@@ -1219,7 +1249,7 @@ replicationUser r server psql port u pwd =
 
 alterSystemSet :: Reporter Report -> Track' (Binary "psql") -> Port -> Text -> Text -> Op
 alterSystemSet r psql port param val =
-    withBinary psql (psqlAdminRun_Sudo port) (AlterSystemSet param val) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (AlterSystemSet param val) $ \up ->
         op "pg-alter-system" nodeps $ \actions ->
             actions
                 { -- keyed by port as well as parameter: a box running two
@@ -1235,7 +1265,7 @@ alterSystemSet r psql port param val =
 
 reloadConf :: Reporter Report -> Track' (Binary "psql") -> Port -> Op
 reloadConf r psql port =
-    withBinary psql (psqlAdminRun_Sudo port) ReloadConf $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) ReloadConf $ \up ->
         op "pg-reload-conf" nodeps $ \actions ->
             actions
                 { -- same reasoning as 'alterSystemSet': one reload per
@@ -1249,7 +1279,7 @@ reloadConf r psql port =
 -- | Ensures a physical replication slot exists on the primary (idempotent: skips if already present).
 replicationSlot :: Reporter Report -> Track' (Binary "psql") -> Port -> ReplicationSlotName -> Op
 replicationSlot r psql port slot =
-    withBinary psql (psqlAdminRun_Sudo port) (EnsurePhysicalReplicationSlot slot) $ \up ->
+    withInvoker (postgresAdmin psql) (psqlAdminRun port) (EnsurePhysicalReplicationSlot slot) $ \up ->
         op "pg-replication-slot" nodeps $ \actions ->
             actions
                 { ref = mkRef "pg-replication-slot" slot

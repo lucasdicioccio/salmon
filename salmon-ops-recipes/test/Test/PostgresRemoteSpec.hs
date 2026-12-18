@@ -364,7 +364,8 @@ declarationTests =
     , testCase "the existing local declarations render as before" $ do
         let local = actAt (mkRef "pg-db" (5432 :: Int, "appdb" :: Text)) (Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "appdb"))
         assertEqual "help" "create db appdb" local.extension.help
-        assertEqual "notes" [] local.extension.notes
+        -- the one note is the identity its psql runs as (feature f5e260b9)
+        assertEqual "notes" ["runs as postgres via runuser"] local.extension.notes
     ]
   where
     -- the one node whose shorthand starts with pg-remote-, the declared one

@@ -917,6 +917,40 @@ fileCopy src tgt =
     enclosingdir :: Op
     enclosingdir = dir (Directory $ takeDirectory tgt)
 
+{- | 'fileCopy' whose target has its owner and mode ('Ownership') from the
+moment it exists: the source's bytes are written as 'filecontentsWith'
+writes (a fresh temporary file created with the mode, given its owner, then
+renamed over the target), so the copy is never readable under the
+process's defaults. For a file another identity must read and nobody else
+should (a script run as @postgres@, see
+"Salmon.Builtin.Nodes.Postgres".@adminScript@).
+
+Same 'ref', @help@, predecessor and @down@ as 'fileCopy', so turning a
+'fileCopy' into a 'fileCopyWith' is a changed representative of the same
+node (its notes gain 'ownershipNotes'), not a teardown of the old copy.
+Unlike 'fileCopy' it has a @check@: the target holds the source's bytes
+with the wanted owner and mode ('checkFileContentsWith'); 'Unknown' when
+the source cannot be read. 'noOwnership' gives 'fileCopy' itself.
+-}
+fileCopyWith :: Ownership -> FilePath -> FilePath -> Op
+fileCopyWith ownership src tgt
+    | ownership == noOwnership = fileCopy src tgt
+    | otherwise =
+        op "file-copy" (deps [enclosingdir]) $ \actions ->
+            actions
+                { help = Text.pack $ "copies " <> src <> " " <> tgt
+                , notes = "replaced whole, created with its owner and mode" : ownershipNotes ownership
+                , ref = mkRef "file-copy" (src, tgt)
+                , check = do
+                    r <- try (checkFileContentsWith ownership (FileContents tgt (ByteString.readFile src))) :: IO (Either IOException CheckResult)
+                    pure (either (const Unknown) id r)
+                , up = writeFileWith ownership tgt =<< ByteString.readFile src
+                , down = removeFileIfPresent tgt
+                }
+  where
+    enclosingdir :: Op
+    enclosingdir = dir (Directory $ takeDirectory tgt)
+
 -------------------------------------------------------------------------------
 moveDirectory :: FilePath -> FilePath -> (Extension -> Extension) -> Op
 moveDirectory src tgt modActions =

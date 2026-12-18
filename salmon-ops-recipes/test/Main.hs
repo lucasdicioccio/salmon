@@ -100,6 +100,7 @@ import qualified Test.PostgresMultiHostSpec as PostgresMultiHostSpec
 import qualified Test.PostgresRemoteSpec as PostgresRemoteSpec
 import qualified Test.PostgresTemplateRemoteSpec as PostgresTemplateRemoteSpec
 import qualified Test.PostgresUserSpec as PostgresUserSpec
+import qualified Test.PostgresAdminInvokerSpec as PostgresAdminInvokerSpec
 import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
 import qualified Test.InitBootVmSpec as InitBootVmSpec
@@ -313,6 +314,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , AppInstanceSpec.tests
             , PostgresTemplateSpec.tests
             , PostgresUserSpec.tests
+            , PostgresAdminInvokerSpec.tests
             , PostgresRemoteSpec.tests
             , PostgresTemplateRemoteSpec.tests
             , PostgresMultiHostSpec.tests

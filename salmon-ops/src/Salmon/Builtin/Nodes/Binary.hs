@@ -19,6 +19,7 @@ module Salmon.Builtin.Nodes.Binary (
     withInvokerArgAtUp,
     withInvokerIO,
     runsAsNote,
+    guardWrapper,
     WrapperFailed (..),
     WrapperFailure (..),
     wrapperRefused,
