@@ -365,11 +365,21 @@ privatePipe = do
     forM_ [r, w] $ \fd -> setFdOption fd CloseOnExec True
     (,) <$> fdToHandle r <*> fdToHandle w
 
+{- | A manager over the unix socket that opens one connection per request,
+as @Test.ServeHttpSpec@'s does (feature @e771bfed@): with
+@managerIdleConnectionCount = 0@ no idle keep-alive connection is pooled,
+so no request is sent on a reused one (the first request on a reused
+connection was now and then never read by the server; why is
+@32c8e978@'s question). An @\/events@ stream is one connection by nature,
+held for as long as 'withEvents' reads it; nothing here changes that.
+Each socket is close-on-exec.
+-}
 unixManager :: FilePath -> IO HTTP.Manager
 unixManager path =
     HTTP.newManager
         HTTP.defaultManagerSettings
-            { HTTP.managerRawConnection = pure $ \_ _ _ -> do
+            { HTTP.managerIdleConnectionCount = 0
+            , HTTP.managerRawConnection = pure $ \_ _ _ -> do
                 sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
                 Socket.withFdSocket sock $ \fd -> setFdOption (Fd fd) CloseOnExec True
                 Socket.connect sock (Socket.SockAddrUnix path)
