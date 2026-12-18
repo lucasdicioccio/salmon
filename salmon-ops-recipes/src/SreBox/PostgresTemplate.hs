@@ -71,7 +71,6 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin, withBinaryStdinAtUp)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Postgres.Remote as Remote
-import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
 
@@ -122,13 +121,15 @@ template r cluster psql server tpl build =
             batch (Postgres.dropTemplateSql name) $ \dropIt ->
                 op "pg-template" (deps [run cluster server]) $ \actions ->
                     actions
-                        { -- the same key as 'Postgres.cloneDatabase': a template is a
-                          -- database at that site, and declaring a template and a
-                          -- clone under one name is a collision worth reporting.
-                          -- 'Postgres.database' shared it until its 'Ref' took
-                          -- the invoker's identity (feature 063ed470); this one
-                          -- was left alone, its down drops the template.
-                          ref = mkRef "pg-db" (port, name)
+                        { -- the same site as 'Postgres.cloneDatabase' and
+                          -- 'Postgres.database' (through the default invoker): a
+                          -- template is a database at that site, and declaring a
+                          -- template and a clone or database under one name is a
+                          -- collision worth reporting. 'Postgres.cloneSiteRef'
+                          -- depends on the port and name only, so the 'Ref' never
+                          -- changes within a serve process (its down drops the
+                          -- template; see the haddock there).
+                          ref = Postgres.cloneSiteRef psql port name
                         , help = Text.unwords ["builds template database", name]
                         , notes = templateNotes tpl
                         , check = Postgres.checkTemplate port name tpl.template_fingerprint

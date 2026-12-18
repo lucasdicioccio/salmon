@@ -351,7 +351,7 @@ declarationTests =
         assertEqual "grant" "grant CONNECT on appdb to app at pg-primary.internal:5000" gr.extension.help
         forM_ [db, g, u, m, gr] $ \a -> assertEqual "notes" [] a.extension.notes
     , testCase "a local and a remote database of the same name are not the same node" $
-        assertBool "" (mkRef "pg-db" (5432 :: Int, "appdb" :: Text) /= mkRef "pg-remote-db" ("127.0.0.1" :: Text, 5432 :: Int, "appdb" :: Text))
+        assertBool "" (mkRef "pg-db" ((5432 :: Int, "appdb" :: Text), Postgres.postgresAdminRunAs) /= mkRef "pg-remote-db" ("127.0.0.1" :: Text, 5432 :: Int, "appdb" :: Text))
     , testProperty "the ref is stable: the same declaration, the same ref; another server, another ref" $
         forAll genName $ \n -> forAll genName $ \h ->
             let refOf a = (actAt' (Remote.remoteGroup silent ignoreTrack a (Postgres.Group n))).extension.ref
