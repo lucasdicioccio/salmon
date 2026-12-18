@@ -1022,9 +1022,17 @@ not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no
   the hardcoded service list, one `SalmonInit.service` node on slot `sleeper` (`/bin/busybox sleep 86400`), kept by
   `Upkeep.withUpkeep` over `newSystemClient` (the fd-3 channel); each node report is one console line,
   `salmon-init-supervisor-fixture: spawned|attached|started|exited SLOT pid=N [status=...]` (`renderReport`,
-  `parseReportLine`). Built static by `salmon-guest-fixtures config build --static --target
-  salmon-init-supervisor-fixture` (**not** added to `defaultTargets`, so the Debian and musl directives render as
-  before; an owner question in the PR).
+  `parseReportLine`). It is one of `GuestFixtures.defaultTargets` (the owner's answer on PR #389), so a plain
+  `salmon-guest-fixtures config build --static | salmon-guest-fixtures run up` builds it and the VM cases no longer
+  skip for want of it. Given any argument (`--help`, as `QemuSmokeSpec`'s second case runs every built fixture) it
+  prints `usage: ...` to stderr and exits 1 without starting; with none (how salmon-init runs it) it tends.
+- **What that changed for anyone running the default guest-fixtures directive** (both flavours): one more target
+  built and copied out, `salmon-init-supervisor-fixture`, so `specTargets` in `config build` output gains it; the
+  `guest-fixtures-build` node's `help` (which lists the targets) gains `, salmon-init-supervisor-fixture`, so its
+  representative changes and the next `run up` runs it (it has no check and always runs anyway). Its `ref`
+  (the output directory) and `notes` are unchanged, and so is every other node (Containerfile, image, volume,
+  output directory). A directive saved before, with its own `specTargets`, renders as it did. The Debian-flavour
+  build of it is a glibc binary no spec uses (the guest of `InitReattachVmSpec` has no libc; it reads the musl one).
 - **Three boots** (a `sequentialTestGroup`, ~8 s each under KVM): *Reattach*: the conf's bad line 5 is reported and
   skipped; the service is PID 1's child; `kill -9` the supervisor; PID 1 restarts it; the new one reports `attached
   sleeper pid=S` (same pid, nothing started); the same `sleep` still runs, still PID 1's child, one of it; `kill S`
@@ -1045,6 +1053,13 @@ not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no
   synthetic headers and arbitrary bytes. Seen on the way: as PID 1 under Debian's initrd every stage-0 mount is
   already there (`already mounted` x5); on power-off PID 1 logs `hanging up on a client that is not reading` for the
   supervisor's connection while it is being stopped (harmless, but noisy).
+- **Run (2026-12-18, after the owner's answers, rebased on master `06b1622`)**: `salmon-guest-fixtures config build
+  --static --out DIR | ... run up` (no `--target`; cached Alpine image and volume) built the five stripped static
+  binaries; with `SALMON_GUEST_FIXTURES_DIR=DIR` and no `SALMON_INIT_SUPERVISOR_FIXTURE`, `-p '/services survive/'`
+  passed all 17 cases twice (~25 s), nothing skipped. On the host, the musl fixture with `--help` prints its
+  `usage:` line and exits 1. **Not run to a pass**: `QemuSmokeSpec`'s second case with the new fixture in it: on
+  that day the smoke guest never answered SSH (`withVm: "root@10.99.0.2" never answered SSH`), in the first case
+  too, which copies no fixture, so the guest's `--help` of the new binary was not seen.
 - **Not run**: a supervisor that is a real `run serve` binary (the fixture is Upkeep alone: no seeds, no `World`);
   `status` from the new supervisor (milestone 5's check); a user switch; agetty/PAM login (the stand-in shell replaces
   them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them);
