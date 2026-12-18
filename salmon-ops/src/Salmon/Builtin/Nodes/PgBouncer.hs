@@ -79,9 +79,12 @@ where its password comes from.
 'AuthUserPasswordFile' is the one to use: the password is the content of a
 pre-provisioned file, read when the auth file is rendered, that is at @up@
 and @check@ time, never when the graph is built. The path is public (it may
-be in a failure text); the content, and any digest of it, never is: a
-declaration with such a user writes its auth file @0600@
-@postgres:postgres@ and keys the unit's watch line (see 'protectedUserlist').
+be in a failure text); the content never is. Under 'ScramAuth' the auth file
+is written @0600@ @postgres:postgres@ and the unit's watch line is keyed
+(see 'protectedUserlist'). Under 'Md5Auth' a file user's entry is written and
+watched exactly like an 'AuthUser' md5 entry (default mode, plain digest):
+the owner's decision for this change, with tightening every md5 auth file
+left to a separate card.
 
 'AuthUser' carries the password itself, so it is in memory (and in the
 directive, for a caller that builds one from JSON) from the moment the graph
@@ -120,11 +123,6 @@ userPassword (AuthUserPasswordFile user path) = do
         -- the decoding error shows the offending byte: not repeated here
         Left _ -> throwIO (userError (Text.unpack ("pgbouncer auth file: the password file of user " <> user <> " (" <> Text.pack path <> ") is not UTF-8")))
         Right password -> pure password
-
--- | Whether a user's password is read from a file ('AuthUserPasswordFile').
-hasPasswordFile :: AuthUser -> Bool
-hasPasswordFile AuthUserPasswordFile{} = True
-hasPasswordFile AuthUser{} = False
 
 data PoolMode
     = SessionPooling
@@ -253,15 +251,17 @@ configFiles cfg =
 
 {- | Whether the auth file is written @0600@ @postgres:postgres@
 ('userlistOwnership') and watched by the unit with the keyed line
-('Systemd.KeyedDigest'): under 'ScramAuth' (it holds cleartext), and under
-'Md5Auth' as soon as one user's password comes from a file
-('AuthUserPasswordFile': an md5 entry answers pgbouncer's md5 challenge, so
-it is as good as the password there, and a plain digest of it in the
-world-readable unit is a guessing aid). 'Md5Auth' with 'AuthUser's only is
-what it always was: the process's default mode, the plain line.
+('Systemd.KeyedDigest'): under 'ScramAuth' only (it holds cleartext).
+
+'Md5Auth' keeps the process's default mode and the plain line, whatever the
+users' password source: an 'AuthUserPasswordFile' user's md5 entry is
+written and watched exactly like an 'AuthUser' one with the same password.
+An md5 entry answers pgbouncer's md5 challenge, so this is weaker than the
+secrets rule asks; the owner chose it deliberately for 'Md5Auth' and filed a
+separate card to tighten every md5 auth file (one restart) later.
 -}
 protectedUserlist :: BouncerConfig -> Bool
-protectedUserlist cfg = cfg.bouncer_auth == ScramAuth || any hasPasswordFile cfg.bouncer_users
+protectedUserlist cfg = cfg.bouncer_auth == ScramAuth
 
 -- | The auth file's owner and mode when 'protectedUserlist': readable by pgbouncer's user alone.
 userlistOwnership :: FS.Ownership
@@ -402,10 +402,9 @@ setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
 
-    -- a plain digest of a file of cleartext passwords (or of md5 entries
-    -- from a password file), in a world-readable unit, is a guessing aid
-    -- ('BouncerAuth', 'protectedUserlist'); 'Md5Auth' with 'AuthUser's only
-    -- keeps its line.
+    -- a plain digest of a file of cleartext passwords, in a world-readable
+    -- unit, is a guessing aid ('BouncerAuth', 'protectedUserlist');
+    -- 'Md5Auth' keeps its plain line (owner's decision, see there).
     digest :: Systemd.WatchDigest
     digest
         | protectedUserlist cfg = Systemd.KeyedDigest

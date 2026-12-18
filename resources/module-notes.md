@@ -8503,18 +8503,24 @@ part of it, as `Postgres.userPassFile` reads it to set the role's password) and 
 an `IO` file node gives no content-derived note. Under `Md5Auth` the content goes to `openssl` on stdin. Failures name
 the user and the path, never the content: a newline/NUL under `ScramAuth` (so a file ending in `\n` is refused there,
 with a hint), invalid UTF-8 (the decoder's message, which shows the byte, is dropped), a missing file. **What a file
-user changes:** `protectedUserlist` is `ScramAuth` *or* any file user; when it holds, the userlist is written `0600`
-`postgres:postgres` and the unit's watch line is keyed (`KeyedDigest`), also under `Md5Auth`, since an md5 entry
-answers pgbouncer's md5 challenge (password-equivalent there) and a plain SHA-256 of it in a world-readable unit is a
-guessing aid. A rotated file reaches the bouncer the way any userlist change does: the userlist node's `check` re-reads it and
-the userlist is rewritten, then the unit's keyed watch line over the userlist changes (a restart; with
-`systemdServiceWatching`'s one pass of lag), and no digest of the content is public on the way. A declaration with `AuthUser`s only
-under `Md5Auth` is not protected: default mode, plain line, the graph it had (pinned). There were no in-tree callers
+user changes:** nothing but where the password comes from. `protectedUserlist` is `ScramAuth` alone: there the
+userlist is written `0600` `postgres:postgres` and the unit's watch line is keyed (`KeyedDigest`), file user or not.
+Under `Md5Auth` a file user's userlist is written and watched exactly like an `AuthUser` md5 userlist with the same
+password (default mode, plain digest of the userlist in the unit; same graph, same bytes, pinned). **This is a
+deliberate exception to the Secrets rule:** an md5 entry answers pgbouncer's md5 challenge (password-equivalent
+there), so a plain SHA-256 of it in a world-readable unit is a guessing aid; the owner chose the plain digest and
+default mode for `Md5Auth` on PR https://github.com/lucasdicioccio/salmon/pull/384 and filed a separate card to
+tighten every md5 userlist (`AuthUser` or file, one restart) later. Do not tighten it here piecemeal. A rotated file
+reaches the bouncer the way any userlist change does: the userlist node's `check` re-reads it and the userlist is
+rewritten, then the unit's watch line over the userlist changes (a restart; with `systemdServiceWatching`'s one pass
+of lag); under `ScramAuth` no digest of the content is public on the way. There were no in-tree callers
 outside tests (`SreBox.PostgresPair` passes `bouncer_users = []` and a pre-provisioned auth file); the experimental
 package has none. **Run:** Layer 0 (`PgBouncerSpec`, group "AuthUserPasswordFile"): `AuthUser`'s md5 userlist pinned
 byte for byte; a file renders the md5 and cleartext userlists the inline password does; a rotated file renders the new
 password; graph build and fold of `setup` with a missing file reads nothing; no ref/help/note differs with the
-file's content or holds it; the protected node notes and graph under `Md5Auth` with a file user; the refusals.
+file's content or holds it; under `Md5Auth` a file user's graph (every ref, help, note) equals the inline one and its
+userlist is the inline user's md5 byte for byte; under `ScramAuth` a file user's graph equals the inline one (0600,
+keyed); the refusals.
 Layer 2: `Test.PgBouncerScramSpec`'s last step, `ScramAuth` with the password from a file on the host, pools a
 query through pgbouncer 1.24.1 to Postgres 17 in rootless podman. **Not run:** an `Md5Auth` file user against a live
 bouncer (rendered output is equal to the inline one, which is what the md5 spec feeds pgbouncer), salmon's file node
