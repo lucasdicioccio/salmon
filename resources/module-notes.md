@@ -3192,6 +3192,16 @@ module; nothing existing renders differently and no existing builtin calls it ye
   `notes` do not depend on it.
 - Not done: `VethPair`/`vethIntoBridge` (step 5), `/etc/netns/NAME/resolv.conf`. Step 3 (`NetworkNamespacePath=`)
   landed separately as `Hardening`'s `harden_network_namespace_path` (#349); pass it `netnsPath`.
+- **`loopbackUp r ip ns`** (feature `cb486976`, `loopbackUpVia wrap`): a new namespace's `lo` exists but is down,
+  so nothing inside reaches `127.0.0.1`. `up` is `nsenter --net=/run/netns/NAME ip link set dev lo up` under the
+  same `capsh` (`LoopbackUp`): the owner asked for `ip -n NS link set lo up`, which is the same netlink request, but
+  `ip -n` remounts `/sys` like `ip netns exec` (see above), so the module's `nsenter` form is used. `deps [netns]`;
+  `ref` `("netns-loopback", name)`, `help` "brings loopback up in network namespace NAME", no `notes`. `check`
+  (`checkLoopbackUp`): namespace listed, then `ip -o link show dev lo` inside, `interpretLoopbackProbe`: `UP` among
+  the `<...>` flags `Success` (a fresh one says `<LOOPBACK>`; `LOWER_UP` alone is not `UP`), otherwise `Failure`,
+  non-zero probe exit `Unknown`. No `down`: deleting the namespace removes it, and taking `lo` down under a running
+  service would only break it. Layer 2 in `Test.NetNamespaceSpec` (fresh `lo` is `Failure`, `run up`, `Success`,
+  `ping 127.0.0.1` inside, second `run up` skips, `lo` set down by hand is noticed and restored).
 
 **Run (2026-12-17, the author's workstation, rootless podman, kernel 7.0):** `cabal test salmon-ops-recipes -p
 NetNamespace`, 23 passed. Layer 0 (14 HUnit): argv of every command and probe, `netnsPath`, `ref`/`help`/`notes`
@@ -3282,27 +3292,30 @@ Step 4 of `specs/netns-traffic-pinning.md`, the worked example made real. Nothin
   namespace); `ref`s gain the namespace first (`("wg-server", (ns, name))`, `("wg-client", (ns, name, path))`,
   `("wg-peer"|"wg-peer-value", (ns, name, key))`); `help` gains ` in network namespace NS` (the host `server`/`client`
   keep their empty `help`). `peersExactly` and `SetEndpoint`-based nodes are still host-only.
-- **The recipe** `pinnedEgress r bins spec` (`pinnedEgressVia wrap`): `netns` -> `ifaceFromHostIn` -> `clientAt`
+- **The recipe** `pinnedEgress r bins spec` (`pinnedEgressVia wrap`): `netns` (and `NetNamespace.loopbackUp` after
+  it, a dependency of the top node) -> `ifaceFromHostIn` -> `clientAt`
   (private key) -> `peerWithAt` (one peer, `PeerKeyValue`, endpoint, `allowed_ips` default `0.0.0.0/0`, optional
   keepalive) -> `routeIn` default dev the link (also after the link); optional `/etc/netns/NS/resolv.conf`
   (`FS.filecontents`, plus its directory node); a top node `pinned-egress` (`ref` `("pinned-egress", ns)`, `help`,
-  notes: endpoint, allowed-ips). `joinNamespace spec h` sets `harden_network_namespace_path` to `/run/netns/NS`;
-  declare the unit as a dependant of `pinnedEgress`. JSON spec `{netns, iface, address, prefix, private_key_path,
+  notes: endpoint, allowed-ips). `joinNamespace spec h` sets `harden_network_namespace_path` to `/run/netns/NS`
+  and, when `resolv_conf` is given, appends `BindPath /etc/netns/NS/resolv.conf (Just /etc/resolv.conf)` to
+  `harden_bind_read_only_paths` (binds already there are kept); declare the unit as a dependant of `pinnedEgress`
+  (which depends on the file node). JSON spec `{netns, iface, address, prefix, private_key_path,
   peer_public_key, peer_endpoint, allowed_ips?, keepalive?, resolv_conf?}`. `pinnedProblems` validates names/prefix
   for a `Configure` step; the top node throws them at `up`, after its predecessors (each refuses a bad namespace
   name itself first).
 - **No leak by construction**: the namespace holds `lo` and the link and nothing else; no firewall rule, no policy
   route. With the peer gone or the link down a connection fails; nothing else can carry it.
-- **Not done**: bringing `lo` up inside the namespace (a new namespace's loopback is down; a service binding
-  127.0.0.1 needs it: no builtin sets it today); systemd does not bind `/etc/netns/NS/resolv.conf` (only `ip netns
-  exec` does) and `Hardening` renders no `BindReadOnlyPaths=`, so a joined unit does not get the namespace's
-  resolver; IPv6 (`routeIn` is the IPv4 default; with no v6 route v6 simply fails inside).
+- **Owner's answers (2026-12-18)**: the Layer 2 test is the bar for done (no Layer 3 VM); `lo` is brought up by a
+  new node (`NetNamespace.loopbackUp`) the recipe depends on; `Hardening` gained `BindReadOnlyPaths=` (renders
+  nothing by default) and `joinNamespace` uses it for the resolv.conf.
+- **Not done**: IPv6 (`routeIn` is the IPv4 default; with no v6 route v6 simply fails inside).
 - **AppArmor (found here)**: Ubuntu ships `/etc/apparmor.d/wg`, attached by path to `/usr/bin/wg`, allowing file
   reads only under `/etc/wireguard/`. It applies inside rootless containers too (path-based attachment):
   `wg set ... private-key /k` fails with `fopen: Permission denied`, even as root and even for `/dev/stdin`. Keep
   WireGuard private keys under `/etc/wireguard/` on Ubuntu hosts.
 
-**Run (2026-12-18, the author's workstation, rootless podman, kernel 7.0):** test binary `-p '/SreBox.PinnedEgress/'
+**Run (2026-12-18, first round, before the owner's answers; the second round is below):** test binary `-p '/SreBox.PinnedEgress/'
 --quickcheck-tests=500`, 22 passed: Layer 0 (11 HUnit: host `server`/`client`/`peerWith` ref/help/notes pinned
 literally and `wgCommandVia id` = `wgcommand`; namespace refs/help/argv; `clientVia`/`peerWithVia` `up`/`down` argv
 seen through a recording wrapper; `ifaceFromHostVia`'s `up` sequence (probe inside, add from the host unentered,
@@ -3329,6 +3342,18 @@ user-scope systemd cannot join a root-owned namespace); a Layer 3 VM (the featur
 the host itself (no root); `serverAt` against a real link (only `clientAt` is used by the recipe); the
 resolv.conf file read by anything; the experimental package's build (its tests use `WireGuard` only through
 unchanged functions).
+
+**Run (2026-12-18, second round, after the owner's answers; rebased on master 63d09c6):** test binary
+`-p '/SreBox.PinnedEgress/ || /NetNamespace/ || /hardening/' --quickcheck-tests=500`, 82 passed, including both
+Layer 2 groups: the PinnedEgress end-to-end (now also: loopback check `Success` inside and `ping 127.0.0.1` from the
+joined process; the second `run up` also skips `netns-loopback`) and `Test.NetNamespaceSpec`'s new `loopbackUp`
+Layer 2. Regressions: `(/PgBouncer/ || /Haproxy/ || /Etcd/ || /Patroni/ || /Salmon.Builtin.Nodes.Systemd/ ||
+/NginxEdge/ || /WireGuard/ || /NetSite/) && !/Layer 2/ && !/Layer 3/`, 535 of 536 passed (the failure is the known,
+unrelated `Systemd.Job` quadlet-generator test); `cabal build all`. By hand: `systemd-analyze verify` (systemd 259)
+on a unit holding every pinned `BindReadOnlyPaths=` form plus `NetworkNamespacePath=`: accepted. **Not run**: a
+systemd unit joined to the namespace or one with a `BindReadOnlyPaths=` started (no root; no systemd in the
+container); the resolv.conf read by anything; a Layer 3 VM (the owner settled Layer 2 as the bar); the
+experimental package's build (it builds `Service` with `noHardening` only).
 
 ## `SreBox.TerraformState`: reading a captured `terraform output -json` (feature `58d0431b`)
 
@@ -8153,6 +8178,23 @@ whatever else is set, and pins of the escaping and of one unit's bytes. The four
 (`PgBouncerSpec`, `HaproxySpec`, `EtcdSpec`, `PatroniSpec`) still pass. **Not run:** a service actually joining a
 namespace (needs root to create one in `/run/netns`; in user scope systemd needs unprivileged user namespaces,
 which this host's AppArmor denies, so a user unit would prove nothing).
+**`Hardening` also carries `harden_bind_read_only_paths :: [BindPath]`** (feature `cb486976`, so a unit joined to
+a pinned namespace can see `/etc/netns/NS/resolv.conf` as `/etc/resolv.conf`: `NetworkNamespacePath=` does not do
+the bind `ip netns exec` does). `BindPath {bind_source, bind_destination :: Maybe FilePath}`; one
+`BindReadOnlyPaths=SRC[:DST]` line per entry, written right after `ReadWritePaths=` (so `NetworkNamespacePath=`
+stays last); empty (the `noHardening` default) writes nothing, so every existing unit is byte-identical (the
+legacy-renderer properties and the recipe byte pins still pass). `render_bind_path`, load-bearing, found with
+`systemd-analyze verify` (systemd 259) on hand-written units: `%` doubled in each part (specifiers are expanded);
+`:` is **always** written `\:`, because systemd splits `SRC:DST` on a colon even inside double quotes (`"/a:b":/c`
+is refused as "path is not absolute: b"); a part with whitespace, a quote, a backslash, `$` or a backtick is
+double-quoted, a backslash written `\\`, and a double quote written `"'"'"` (close, single-quoted `"`, reopen):
+systemd **refuses `\"`** in this directive ("Failed to parse BindReadOnlyPaths, ignoring") and drops the line with
+only a warning. Every form pinned in `SystemdHardeningSpec` was accepted by `verify` (which only says whether it
+parsed, not what path it read). A source starting with `-` would mean "ignore if missing" (not guarded; paths are
+meant to be absolute). The source must exist at start, so its writer must be a dependency of the service node. **Run:** Layer 0
+(`SystemdHardeningSpec`: the generator sets the field, so emptiness, line count, read-back with a `SRC[:DST]`
+splitter and scope-independence cover it; a count property; pins of the escaping and of one unit with
+`NetworkNamespacePath=` and a resolv.conf bind). **Not run:** a unit with the directive actually started.
 **`Systemd.restartServiceWatching` is the same question for a unit salmon does not write** (one a
 package owns: `google-cloud-ops-agent` and its `config.yaml`). `restartService` has no check (it
 restarts every pass) and `systemdServiceWatching` writes the unit, so neither fits. Its `check`

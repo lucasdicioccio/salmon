@@ -178,16 +178,17 @@ layer0 =
             dependsOn a b = refOf b `elem` Map.findWithDefault [] (refOf a) (Dag.dagDependencies dag)
         assertEqual
             "nodes"
-            (sort ["ip-route", "netns", "pinned-egress", "wireguard-client", "wireguard-iface", "wireguard-peer"])
+            (sort ["ip-route", "netns", "netns-loopback", "pinned-egress", "wireguard-client", "wireguard-iface", "wireguard-peer"])
             (sort [n.shorthand | n <- Map.elems (Dag.dagNodes dag)])
         assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
         assertBool "link after the namespace" ("wireguard-iface" `dependsOn` "netns")
+        assertBool "loopback after the namespace" ("netns-loopback" `dependsOn` "netns")
         assertBool "key after the link" ("wireguard-client" `dependsOn` "wireguard-iface")
         assertBool "peer after the link" ("wireguard-peer" `dependsOn` "wireguard-iface")
         assertBool "peer after the key" ("wireguard-peer" `dependsOn` "wireguard-client")
         assertBool "route after the peer" ("ip-route" `dependsOn` "wireguard-peer")
         assertBool "route after the link" ("ip-route" `dependsOn` "wireguard-iface")
-        mapM_ (\s -> assertBool ("top after " <> Text.unpack s) ("pinned-egress" `dependsOn` s)) ["ip-route", "wireguard-peer", "wireguard-client", "wireguard-iface", "netns"]
+        mapM_ (\s -> assertBool ("top after " <> Text.unpack s) ("pinned-egress" `dependsOn` s)) ["ip-route", "wireguard-peer", "wireguard-client", "wireguard-iface", "netns-loopback", "netns"]
         assertEqual "route" (mkRef "ip-route" ("ns-app-0" :: Text, "default" :: Text, "wgp0" :: Text, Nothing :: Maybe Text)) (refOf "ip-route")
         assertEqual "peer" (mkRef "wg-peer-value" ("ns-app-0" :: Text, "wgp0" :: Text, "FARPUB=" :: Text)) (refOf "wireguard-peer")
         assertEqual "top" (mkRef "pinned-egress" ("ns-app-0" :: Text)) (refOf "pinned-egress")
@@ -199,6 +200,19 @@ layer0 =
         assertEqual "the file" ["writes /etc/netns/ns-app-0/resolv.conf with some contents"] [n.extension.help | n <- Map.elems (Dag.dagNodes dag), n.shorthand == "file-contents"]
     , testCase "joinNamespace: the unit gets NetworkNamespacePath=/run/netns/NAME and nothing else" $
         assertEqual "" ["NetworkNamespacePath=/run/netns/ns-app-0"] (Systemd.render_hardening (Pinned.joinNamespace spec0 Systemd.noHardening))
+    , testCase "joinNamespace with a resolv.conf: it is bound read-only over /etc/resolv.conf" $
+        assertEqual
+            ""
+            ["BindReadOnlyPaths=/etc/netns/ns-app-0/resolv.conf:/etc/resolv.conf", "NetworkNamespacePath=/run/netns/ns-app-0"]
+            (Systemd.render_hardening (Pinned.joinNamespace spec0{pinned_resolv_conf = Just "nameserver 10.66.0.1\n"} Systemd.noHardening))
+    , testCase "joinNamespace keeps binds already declared, its own last" $
+        assertEqual
+            ""
+            [Systemd.BindPath "/srv/ro" Nothing, Systemd.BindPath "/etc/netns/ns-app-0/resolv.conf" (Just "/etc/resolv.conf")]
+            ( Pinned.joinNamespace
+                spec0{pinned_resolv_conf = Just "nameserver 10.66.0.1\n"}
+                Systemd.noHardening{Systemd.harden_bind_read_only_paths = [Systemd.BindPath "/srv/ro" Nothing]}
+            ).harden_bind_read_only_paths
     , testCase "JSON: allowed_ips defaults to 0.0.0.0/0; keepalive and resolv_conf are optional" $ do
         let doc = "{\"netns\":\"ns-app-0\",\"iface\":\"wgp0\",\"address\":\"10.66.0.2\",\"prefix\":24,\"private_key_path\":\"/etc/wireguard/app.key\",\"peer_public_key\":\"FARPUB=\",\"peer_endpoint\":\"192.0.2.1:51820\"}"
         assertEqual "" (Right spec0{pinned_keepalive = Nothing}) (Aeson.eitherDecode doc)
@@ -269,11 +283,11 @@ properties =
                 === (theNode "wireguard-iface" (WG.ifaceIn (NetNs n) silent ignoreTrack wg (WG.Ipv4Cidr "10.0.0.1" 24))).ref
                 QC..&&. cmdspec (prepare WG.ipcommand (WG.AddWgInto wg (NetNs n)))
                 === RawCommand "ip" ["link", "add", "dev", Text.unpack wg, "netns", Text.unpack n, "type", "wireguard"]
-    , testProperty "the recipe for any valid spec: six nodes (eight with resolv.conf and its directory), no conflict, no problem" $
+    , testProperty "the recipe for any valid spec: seven nodes (nine with resolv.conf and its directory), no conflict, no problem" $
         forAll genSpec $ \sp ->
             let dag = dagOf (Pinned.pinnedEgress silent noBins sp)
              in Pinned.pinnedProblems sp === []
-                    QC..&&. Map.size (Dag.dagNodes dag) === maybe 6 (const 8) sp.pinned_resolv_conf
+                    QC..&&. Map.size (Dag.dagNodes dag) === maybe 7 (const 9) sp.pinned_resolv_conf
                     QC..&&. length (Dag.dagConflicts dag) === 0
     , testProperty "two pinned egresses in two namespaces share no node" $
         forAll ((,) <$> genSpec <*> genName) $ \(sp, n2) ->
@@ -282,9 +296,11 @@ properties =
                  in filter (`elem` refsOf sp) (refsOf sp{pinned_netns = n2, pinned_resolv_conf = Nothing}) === []
     , testProperty "JSON round trip" $
         forAll genSpec $ \sp -> Aeson.eitherDecode (Aeson.encode sp) === Right sp
-    , testProperty "joinNamespace only sets NetworkNamespacePath to /run/netns/NAME" $
+    , testProperty "joinNamespace sets NetworkNamespacePath to /run/netns/NAME, and binds the resolv.conf only when declared" $
         forAll genSpec $ \sp ->
-            Systemd.render_hardening (Pinned.joinNamespace sp Systemd.noHardening) === ["NetworkNamespacePath=/run/netns/" <> sp.pinned_netns]
+            Systemd.render_hardening (Pinned.joinNamespace sp Systemd.noHardening)
+                === ["BindReadOnlyPaths=/etc/netns/" <> sp.pinned_netns <> "/resolv.conf:/etc/resolv.conf" | Just _ <- [sp.pinned_resolv_conf]]
+                    <> ["NetworkNamespacePath=/run/netns/" <> sp.pinned_netns]
     ]
 
 wgRefs :: NetSite -> Text -> [Ref]
@@ -480,6 +496,9 @@ layer2 =
             routes <- must name (pinned ["ip", "route", "show"])
             assertBool ("default route on the tunnel: " <> routes) ("default dev wgp0" `isInfixOf` routes)
             WG.checkIfaceVia (inContainer name . NetNs.atSite site) "wgp0" net >>= assertEqual "iface check inside" "Success" . show
+            NetNs.checkLoopbackUp (inContainer name) (NetNs "salmon-pin") >>= assertEqual "loopback up inside" "Success" . show
+            (lo, _, loErr) <- inside name (pinned ["ping", "-c", "1", "-W", "2", "127.0.0.1"])
+            assertEqual ("the service reaches 127.0.0.1 inside: " <> loErr) ExitSuccess lo
 
             (code, seen) <- ask name service
             assertEqual "the service reaches the far end" ExitSuccess code
@@ -491,8 +510,8 @@ layer2 =
             reports <- runUpCapturing node
             assertEqual
                 "a second run up skips what has a check"
-                ["netns", "wireguard-iface", "wireguard-peer"]
-                (sort [a.shorthand | Skip a <- reports, a.shorthand `elem` ["netns", "wireguard-iface", "wireguard-peer"]])
+                ["netns", "netns-loopback", "wireguard-iface", "wireguard-peer"]
+                (sort [a.shorthand | Skip a <- reports, a.shorthand `elem` ["netns", "netns-loopback", "wireguard-iface", "wireguard-peer"]])
 
             -- tunnel down at the far end: the peer is gone, nothing answers
             appPub <- Text.unpack . Text.strip . Text.pack <$> must name ["cat", "/etc/wireguard/app.pub"]

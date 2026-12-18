@@ -1249,8 +1249,52 @@ data Hardening
     -- namespace. The namespace must exist when the service starts: make
     -- the op that creates it a dependency of the service's node. With it
     -- set, systemd ignores 'harden_private_network'.
+    , harden_bind_read_only_paths :: [BindPath]
+    -- ^ One @BindReadOnlyPaths=@ line per entry: a read-only bind mount of
+    -- a host path into the service's mount namespace, e.g. a network
+    -- namespace's @\/etc\/netns\/NAME\/resolv.conf@ over @\/etc\/resolv.conf@
+    -- (systemd's @NetworkNamespacePath=@ does not do that bind the way
+    -- @ip netns exec@ does). Empty writes nothing. Rendered by
+    -- 'render_bind_path'. The source must exist when the service starts
+    -- (systemd fails the start otherwise): make the op that writes it a
+    -- dependency of the service's node.
     }
     deriving (Eq, Show)
+
+{- | One read-only bind mount: @bind_source@ (a path in the host's tree)
+mounted at @bind_destination@ in the service's view, or at the same path when
+'Nothing'. Both must be absolute paths.
+-}
+data BindPath = BindPath
+    { bind_source :: FilePath
+    , bind_destination :: Maybe FilePath
+    }
+    deriving (Eq, Show)
+
+{- | A 'BindPath' as systemd reads @BindReadOnlyPaths=@ (@SOURCE[:DEST]@).
+In each part @%@ is doubled (systemd expands specifiers there) and @:@ is
+written @\\:@: quotes do not protect it, systemd splits the parts on @:@
+inside quotes too. A part holding whitespace, a quote, a backslash, @$@ or a
+backtick is double-quoted, a backslash written @\\\\@ and a double quote
+@\"'\"'\"@ (out of the double quotes, a single-quoted one, back in):
+systemd refuses the usual @\\\"@ in this directive. Each form was accepted by
+@systemd-analyze verify@ (systemd 259); see the module notes.
+-}
+render_bind_path :: BindPath -> Text
+render_bind_path b = word b.bind_source <> maybe "" ((":" <>) . word) b.bind_destination
+  where
+    word :: FilePath -> Text
+    word p
+        | quoted = "\"" <> Text.concatMap inQuotes t <> "\""
+        | otherwise = Text.replace ":" "\\:" t
+      where
+        t = Text.replace "%" "%%" (Text.pack p)
+        quoted = Text.any (`elem` (" \t\"'$`\\" :: String)) t
+    inQuotes :: Char -> Text
+    inQuotes '\\' = "\\\\"
+    inQuotes ':' = "\\:"
+    inQuotes '"' = "\"'\"'\""
+    inQuotes c = Text.singleton c
 
 {- | Every field off or empty: 'render_service' writes no hardening
 directive at all, which is what every service rendered before 'Hardening'
@@ -1270,11 +1314,12 @@ noHardening =
         , harden_private_ipc = False
         , harden_private_network = False
         , harden_network_namespace_path = Nothing
+        , harden_bind_read_only_paths = []
         }
 
 {- | The @[Service]@ lines a 'Hardening' adds, in a fixed order, one per
 field that differs from 'noHardening' (one per path for
-'harden_read_write_paths'). @'render_hardening' 'noHardening' == []@.
+'harden_read_write_paths' and 'harden_bind_read_only_paths'). @'render_hardening' 'noHardening' == []@.
 -}
 render_hardening :: Hardening -> [Text]
 render_hardening h =
@@ -1284,6 +1329,7 @@ render_hardening h =
         , flag "PrivateTmp" h.harden_private_tmp
         , flag "NoNewPrivileges" h.harden_no_new_privileges
         , ["ReadWritePaths=" <> quoteArg (Text.pack p) | p <- h.harden_read_write_paths]
+        , ["BindReadOnlyPaths=" <> render_bind_path b | b <- h.harden_bind_read_only_paths]
         , ["CapabilityBoundingSet=" <> Text.unwords caps | Just caps <- [h.harden_capability_bounding_set]]
         , ["RestrictAddressFamilies=" <> Text.unwords fams | let fams = h.harden_restrict_address_families, not (null fams)]
         , flag "ProtectHostname" h.harden_protect_hostname
