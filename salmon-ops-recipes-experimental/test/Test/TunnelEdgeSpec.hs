@@ -41,6 +41,7 @@ import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
+import qualified Salmon.Op.Ledger as Ledger
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
@@ -76,6 +77,7 @@ tests =
         , testGroup "under run serve (F10)" serveTests
         , testGroup "run down keeps (escalation 5fed85bb)" downTests
         , testGroup "run down deletes the interface and the nft table (feature fbe643eb)" teardownTests
+        , testGroup "the table and its chain are checked; a rename under serve (feature 133a1b15)" teardownCheckTests
         , testGroup "AppArmor's wg profile (card 3494b183)" apparmorTests
         , testGroup "an uploaded microdns (feature 4c244621)" microdnsUploadTests
         , testGroup "the ACME renewal window (feature 291943db)" renewalWindowTests
@@ -643,6 +645,61 @@ teardownTests =
     notesOf dag r = maybe [] (\act -> act.extension.notes) (Map.lookup r (Dag.dagNodes dag))
     helpOf :: Dag.Dag Extension -> Ref -> Text
     helpOf dag r = maybe "" (\act -> act.extension.help) (Map.lookup r (Dag.dagNodes dag))
+
+-------------------------------------------------------------------------------
+
+teardownCheckTests :: [TestTree]
+teardownCheckTests =
+    [ testCase "the table's check, from the read its down makes: there (whoever made it) is Success, absent is Failure" $ do
+        let present = tablePresence "salmon:tunnel:tun"
+            listing extra = "{\"nftables\": [{\"table\": {\"family\": \"inet\", \"name\": \"tunnel_tun\", \"handle\": 1" <> extra <> "}}]}"
+        assertEqual "ours" Success (present ExitSuccess (listing ", \"comment\": \"salmon:tunnel:tun\"") "")
+        assertEqual "an operator's: the up would add nothing" Success (present ExitSuccess (listing "") "")
+        case present (ExitFailure 1) "" "Error: No such file or directory\nlist table inet tunnel_tun\n" of
+            Failure _ -> pure ()
+            other -> assertFailure ("absent is a failure: " <> show other)
+        assertEqual "a read that cannot tell" Unknown (present (ExitFailure 1) "" "Error: Could not process rule: Operation not permitted")
+    , testCase "the web-port chain's check, from nft list chain" $ do
+        assertEqual "argv" ["list", "chain", "inet", "tunnel_tun", "microdns-web"] (chainShowArgv base)
+        assertEqual "listed" Success (chainPresence ExitSuccess "")
+        case chainPresence (ExitFailure 1) "Error: No such file or directory\nlist chain inet tunnel_tun microdns-web\n" of
+            Failure _ -> pure ()
+            other -> assertFailure ("absent is a failure: " <> show other)
+        assertEqual "a read that cannot tell" Unknown (chainPresence (ExitFailure 1) "Error: Could not process rule: Operation not permitted")
+    , testCase "under serve, a rename that keeps the interface name: one wg-iface node, still wanted once the old declaration is retracted" $ do
+        let renamed = base{edge_name = "tun2"}
+            ledger =
+                Ledger.retract ("old" :: String) $
+                    Ledger.declare "new" (Ledger.contribution (foldEdge renamed)) $
+                        Ledger.declare "old" (Ledger.contribution (foldEdge base)) Ledger.emptyLedger
+            desired = Ledger.desired ledger
+            oldTable = mkRef "nft-table" ("tunnel_tun" :: Text)
+            newTable = mkRef "nft-table" ("tunnel_tun2" :: Text)
+        assertEqual "the renamed directive is sound" [] (problems renamed)
+        assertEqual "it keeps the interface" "wg-tun" renamed.edge_wg_iface
+        assertBool "the interface stays wanted (serve keeps it TurnUp)" (ifaceRef `Set.member` desired)
+        assertBool "so do the server and the peers on it" (all (`Set.member` desired) (mkRef "wg-server" ("wg-tun" :: Text) : edgePeerRefs renamed))
+        assertBool "the old table is known and not wanted: it goes down" (oldTable `Set.member` Ledger.knownRefs ledger && not (oldTable `Set.member` desired))
+        assertBool "the new table is wanted" (newTable `Set.member` desired)
+        -- the caveat: the interface still carries the old name's alias (the new run up found it
+        -- there and did not mark it), so a later run down of the new declaration leaves it
+        assertEqual
+            "the new declaration does not own the old name's interface"
+            Foreign
+            (ifaceOwnership (edgeMarker renamed) ExitSuccess "[{\"ifname\":\"wg-tun\",\"ifalias\":\"salmon:tunnel:tun\"}]" "")
+    , testCase "under serve, a rename with the default interface name moves the interface: wg-tun goes down, wg-tun2 comes up" $ do
+        let renamed = (edgeSpec "tun2" "tun.example.com" "203.0.113.7" "ops@example.com"){edge_spokes = base.edge_spokes}
+            ledger =
+                Ledger.retract ("old" :: String) $
+                    Ledger.declare "new" (Ledger.contribution (foldEdge renamed)) $
+                        Ledger.declare "old" (Ledger.contribution (foldEdge base)) Ledger.emptyLedger
+            desired = Ledger.desired ledger
+        assertEqual "the default interface follows the name" "wg-tun2" renamed.edge_wg_iface
+        assertBool "wg-tun is not wanted" (not (ifaceRef `Set.member` desired))
+        assertBool "wg-tun2 is wanted" (mkRef "wg-iface" ("wg-tun2" :: Text) `Set.member` desired)
+    ]
+  where
+    ifaceRef = mkRef "wg-iface" ("wg-tun" :: Text)
 
 -------------------------------------------------------------------------------
 

@@ -126,6 +126,9 @@ module SreBox.TunnelEdge (
     Ownership (..),
     ifaceOwnership,
     tableOwnership,
+    tablePresence,
+    chainShowArgv,
+    chainPresence,
     edgeKeptNote,
     edgePackagesNote,
     microdnsDirNote,
@@ -1028,6 +1031,34 @@ tableCreateArgv s = ["add", "table", "inet", Text.unpack (edgeTableName s), "{",
 tableDeleteArgv :: EdgeSpec -> [String]
 tableDeleteArgv s = ["delete", "table", "inet", Text.unpack (edgeTableName s)]
 
+-- | @nft list chain inet TABLE microdns-web@: whether the web-port chain is there (its @check@).
+chainShowArgv :: EdgeSpec -> [String]
+chainShowArgv s = let c = webPortChain s in ["list", "chain", "inet", Text.unpack (Nft.tableName (Nft.chainTable c)), Text.unpack (Nft.chainName c)]
+
+{- | The table's @check@ (feature @133a1b15@), from the same read as its
+@down@: there, whoever made it, is 'Success' (the @up@ would add nothing);
+absent is 'Failure', so @run up@ and @serve@'s tending create it again (with
+the marker); a read that fails otherwise is 'Unknown'.
+-}
+tablePresence :: Text -> ExitCode -> ByteString.ByteString -> ByteString.ByteString -> CheckResult
+tablePresence marker code out err = case tableOwnership marker code out err of
+    Absent -> Failure "no such nft table"
+    Undetermined _ -> Unknown
+    _ -> Success
+
+{- | The web-port chain's @check@ (feature @133a1b15@), from @nft list chain@:
+listed is 'Success'; @No such file or directory@ (no chain, or no table) is
+'Failure'; anything else is 'Unknown'. Without it the chain is 'Immaterial'
+and a table deleted under @serve@ came back empty, the drop rule failing on
+the missing chain for ever.
+-}
+chainPresence :: ExitCode -> ByteString.ByteString -> CheckResult
+chainPresence code err = case code of
+    ExitSuccess -> Success
+    ExitFailure _
+        | "No such file or directory" `Text.isInfixOf` Text.decodeUtf8With Text.lenientDecode err -> Failure "no such nft chain"
+        | otherwise -> Unknown
+
 -- | Whose an interface or a table is, as far as @run down@ can tell.
 data Ownership
     = -- | it carries 'edgeMarker'
@@ -1131,7 +1162,12 @@ the whole graph so every occurrence of a node says the same thing:
 * @nft-table@ @tunnel_NAME@: its @up@ creates the table with the marker as
   its comment when it is absent, and is the plain @nft add table@ otherwise;
   its @down@ is the interface's, on the comment ('tableOwnership').
-  'tableTeardownNote' is added.
+  'tableTeardownNote' is added. Its @check@ ('tablePresence', feature
+  @133a1b15@) notices it missing, as the interface's own check does.
+* the @microdns-web@ chain in that table: a @check@ ('chainPresence'), so a
+  table deleted under @serve@ comes back with its chain and then the drop
+  rule (whose check already lists the chain). Only @check@ changes, which is
+  not part of a node's representative.
 * the edge's peers ('edgePeerRefs'): their @down@ (@wg set IFACE peer K
   remove@) does nothing when the interface is gone, so a second @run down@
   succeeds. Only @down@ changes, not their representatives.
@@ -1154,6 +1190,7 @@ tunnelTeardown r s = fmap (fmap amend)
   where
     ifaceRef = mkRef "wg-iface" s.edge_wg_iface
     tableRef = mkRef "nft-table" (edgeTableName s)
+    chainRef = mkRef "nft-chain" (edgeTableName s, Nft.chainName (webPortChain s))
     peers = edgePeerRefs s
     iface = s.edge_wg_iface
     marker = edgeMarker s
@@ -1177,6 +1214,15 @@ tunnelTeardown r s = fmap (fmap amend)
                         _ -> ext.up
                 , down = teardown "nft table " (edgeTableName s) "nft" (tableShowArgv s) tableOwnership (tableDeleteArgv s) "its comment"
                 , notes = ext.notes <> [tableTeardownNote s | tableTeardownNote s `notElem` ext.notes]
+                , check = do
+                    (code, out, err) <- readCreateProcessWithExitCode (proc "nft" (tableShowArgv s)) ""
+                    pure (tablePresence marker code out err)
+                }
+        | ext.ref == chainRef =
+            ext
+                { check = do
+                    (code, _, err) <- readCreateProcessWithExitCode (proc "nft" (chainShowArgv s)) ""
+                    pure (chainPresence code err)
                 }
         | ext.ref `elem` peers =
             ext{down = WG.linkExists iface >>= \present -> when present ext.down}

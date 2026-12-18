@@ -403,7 +403,11 @@ if it carries the marker `salmon:tunnel:NAME` that the `run up` creating it set 
 the table's comment); one without it is left and reported, and one already gone is nothing to do, so a
 second `run down` succeeds. Spokes are other declarations on other machines and are not ordered before
 it: taking the edge down cuts every live spoke (said in the root's help and notes). The mesh's
-`mesh_IFACE` table stays (module notes, "`SreBox.TunnelEdge`", "What `run down` deletes last"). With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
+`mesh_IFACE` table stays (module notes, "`SreBox.TunnelEdge`", "What `run down` deletes last"). Since
+feature `133a1b15` the edge's table and its `microdns-web` chain have a `check` (absent is `Failure`), so
+`run up` and `serve`'s tending notice a deleted table and make it again, marked; under `serve`, renaming
+the edge while keeping `edge_wg_iface` keeps the interface (same ref, one node, still wanted), but it
+keeps the old name's marker, so the renamed declaration's `run down` leaves it and reports it. With `edge.gcp` (F7's second slice, 2026-12-12), `run down` deletes the instance and the two
 firewall rules, each only if it carries the tunnel's ownership mark (the label `salmon-tunnel=NAME` on the
 instance, the description `salmon:tunnel:NAME` on a rule; one without it is left), and keeps the address, the CA
 and its metadata; the edge itself is not called. Layer 0 only.
