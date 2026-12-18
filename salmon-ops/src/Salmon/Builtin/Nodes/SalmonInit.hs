@@ -31,9 +31,17 @@ noticing. The node talks to PID 1 over its spawn protocol
 * __Cancelling the action is @signal@__: 'Daemon.stop_signal' to the slot's
   process group, 'Daemon.stop_grace' for its @exited@ event, then @SIGKILL@
   and as long again. A signal to a deferred slot withdraws the pending start.
-* __@up@ throws 'Daemon.NeedsSupervisor' and @down@ is @pure ()@__, exactly
-  as 'Daemon.daemon': only a driver that can hold a running action
-  (@run serve@) brings this node up.
+* __@up@ throws 'Daemon.NeedsSupervisor'__, exactly as 'Daemon.daemon':
+  only a driver that can hold a running action (@run serve@) brings this
+  node up.
+* __@down@ stops the slot through PID 1__ ('downService'): @query@, and if
+  the slot is running or deferred, the same @signal@, grace and @SIGKILL@ as
+  a cancellation (a deferred start is withdrawn). A slot already idle is
+  left alone, so @down@ is idempotent; a PID 1 that cannot be reached, or a
+  stop that cannot be confirmed, throws. This is what a one-shot @run down@
+  does. Under @run serve@ a managed node is skipped by both passes, and the
+  stop is the cancellation of its machine when the declaration goes
+  (@settleManaged@), so @down@ is not called there.
 
 The node carries 'Reattach' ("Salmon.Op.Reattach"), so
 "Salmon.Actions.Upkeep" holds its action even when its check already says
@@ -46,19 +54,32 @@ PID 1 accepts at most 32 connections on its control socket (the
 supervisor's own channel not counted) and up to 256 slots, so a node does
 not open a connection of its own: every node given one 'Client' shares that
 client's connection, and a reader thread routes replies by request id and
-events by slot. 'systemClient' is the process's own client: the channel PID
-1 handed this process on fd 3 (named by @SALMON_INIT_FD@) if there is one,
-else @\/run\/salmon-init\/control@. A client opens its connection on first
-use, and opens a new one on the next use after it is lost.
+events by slot. There is no process-wide client: a binary makes one at
+start ('newSystemClient': the channel PID 1 handed this process on fd 3,
+named by @SALMON_INIT_FD@, if there is one, else
+@\/run\/salmon-init\/control@) and passes it to its 'Salmon.Op.Track.Track''
+as an argument, which keeps the track pure. A client opens its connection on
+first use, and opens a new one on the next use after it is lost.
 
 = What is public
 
 @help@ names the slot; @notes@ hold the argv, working directory, account,
-group and umask, and the /names/ of the environment variables, not their
+group and umask, and the /names/ of the environment variables, never their
 values: a changed command is a changed representative (and so a restart
-under @run serve@), a changed value alone is not. Per the repository's
-convention no secret is in a declaration at all, but an environment is the
-first place one would be put.
+under @run serve@). Per the repository's convention no secret is in a
+declaration at all, but an environment is the first place one would be put.
+
+So that a changed value is a changed representative too, a service with an
+environment carries a keyed fingerprint of it, as
+"Salmon.Builtin.Nodes.Podman.Quadlet" does for its watched files: the note
+@env-values: hmac-sha256:BASE64@, an HMAC-SHA256 of the entries under an
+'EnvKey' ('service_envKey', from 'loadEnvKey': 32 random bytes in an
+owner-only file, made once and never replaced). A plain digest of the values
+would let anyone reading the notes test guesses offline; the HMAC says
+nothing without the key. A service with an environment and no key is
+refused by its @managed@ action ('EnvWithoutKey') rather than run with values
+no change of which would ever restart it. A service without an environment
+needs no key and renders exactly as it did before the key existed.
 -}
 module Salmon.Builtin.Nodes.SalmonInit (
     -- * The node
@@ -67,6 +88,10 @@ module Salmon.Builtin.Nodes.SalmonInit (
     service,
     serviceRef,
     serviceNotes,
+    EnvKey,
+    envKey,
+    loadEnvKey,
+    EnvWithoutKey (..),
     Daemon.Stop (..),
     Daemon.defaultStop,
     Daemon.NeedsSupervisor (..),
@@ -74,6 +99,7 @@ module Salmon.Builtin.Nodes.SalmonInit (
     -- * Its actions, for building your own node on
     runService,
     checkService,
+    downService,
     exitCodeOf,
 
     -- * Observing
@@ -82,12 +108,13 @@ module Salmon.Builtin.Nodes.SalmonInit (
     LostExit (..),
     Refused (..),
     Disconnected (..),
+    NotStopped (..),
 
     -- * The client
     Client,
     newClient,
     closeClient,
-    systemClient,
+    newSystemClient,
     request,
     Transport (..),
     socketTransport,
@@ -101,8 +128,11 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, withMVar)
 import Control.Concurrent.STM hiding (check)
 import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, catch, mask, onException, throwIO, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM_, void, when)
+import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Char8 as C8
 import Data.Dynamic (toDyn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
@@ -110,13 +140,13 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import Data.Unique (Unique, newUnique)
 import qualified Network.Socket as Socket
 import qualified Network.Socket.ByteString as SocketBS
 import Numeric (showOct)
 import System.Environment (lookupEnv, unsetEnv)
 import System.Exit (ExitCode (..))
-import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Signals (sigKILL)
 import Text.Read (readMaybe)
 
@@ -125,6 +155,7 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Daemon as Daemon
 import Salmon.Builtin.Nodes.SalmonInit.Protocol (Answer (..), Event (..), Message (..), Reply (..), Request (..), RequestId, Slot, SlotReport (..), Spawn (..))
 import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as P
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Reattach (Reattach (..))
 import Salmon.Op.Ref (Ref, mkRef)
@@ -139,11 +170,45 @@ data Service = Service
     -- ^ what to start; its 'spawn_slot' names the node ('serviceRef'): the
     -- slot is the effect site.
     , service_stop :: !Daemon.Stop
+    , service_envKey :: !(Maybe EnvKey)
+    -- ^ the key of the environment's fingerprint; needed only when
+    -- 'spawn_env' is set (see the module header).
     }
 
--- | 'Daemon.defaultStop': @SIGTERM@, five seconds, @SIGKILL@.
+-- | 'Daemon.defaultStop': @SIGTERM@, five seconds, @SIGKILL@; no 'EnvKey'.
 defaultService :: Spawn -> Service
-defaultService s = Service s Daemon.defaultStop
+defaultService s = Service s Daemon.defaultStop Nothing
+
+{- | The key of the environment's fingerprint. Its 'Show' shows nothing of
+it, and nothing derived from it but the HMAC is ever public.
+-}
+newtype EnvKey = EnvKey ByteString.ByteString
+
+instance Show EnvKey where
+    show _ = "EnvKey <hidden>"
+
+-- | A key from its bytes (a test, or a key kept elsewhere).
+envKey :: ByteString.ByteString -> EnvKey
+envKey = EnvKey
+
+{- | The key at this path, made first if there is none
+('Systemd.ensureWatchKeyAt': 32 random bytes, @0600@, put in place so that
+of two processes making it at once both read the same one; an existing key
+is never replaced, since a new key is a new fingerprint, and so a restart,
+for every service with an environment). A binary loads it once at start, as
+it makes its 'Client', and puts it in its 'Service's; the node never reads
+it. Throws 'Systemd.WatchKeyUnusable' when it cannot be read.
+-}
+loadEnvKey :: FilePath -> IO EnvKey
+loadEnvKey path = do
+    Systemd.ensureWatchKeyAt path
+    EnvKey <$> Systemd.readWatchKeyAt path
+
+-- | An environment was declared with no 'EnvKey' to fingerprint it.
+newtype EnvWithoutKey = EnvWithoutKey Slot
+    deriving (Show)
+
+instance Exception EnvWithoutKey
 
 serviceRef :: Service -> Ref
 serviceRef s = mkRef "salmon-init" s.service_spawn.spawn_slot
@@ -151,8 +216,9 @@ serviceRef s = mkRef "salmon-init" s.service_spawn.spawn_slot
 slotOf :: Service -> Slot
 slotOf s = s.service_spawn.spawn_slot
 
-{- | What the node shows: everything that makes the command, but only the
-names of its environment variables. See the module header.
+{- | What the node shows: everything that makes the command, the names of
+its environment variables, and, under an 'EnvKey', a keyed fingerprint of
+their values. See the module header.
 -}
 serviceNotes :: Service -> [Text]
 serviceNotes s =
@@ -162,15 +228,27 @@ serviceNotes s =
         , maybe [] (\u -> ["user: " <> u.userName]) sp.spawn_user
         , maybe [] (\g -> ["group: " <> g.groupName]) sp.spawn_group
         , maybe [] (\m -> ["umask: 0o" <> Text.pack (showOct m "")]) sp.spawn_umask
-        , maybe [] (\env -> ["env: " <> Text.intercalate ", " (fmap envKey env)]) sp.spawn_env
+        , maybe [] (\env -> ["env: " <> Text.intercalate ", " (fmap envName env)]) sp.spawn_env
+        , case (sp.spawn_env, s.service_envKey) of
+            (Just env, Just k) -> ["env-values: " <> envFingerprint k env]
+            _ -> []
         ]
   where
     sp = s.service_spawn
-    envKey = Text.takeWhile (/= '=')
+    envName = Text.takeWhile (/= '=')
     quote a
         | Text.null a || Text.any (\c -> c == ' ' || c == '"' || c == '\t') a =
             "\"" <> Text.replace "\"" "\\\"" a <> "\""
         | otherwise = a
+
+{- | @hmac-sha256:BASE64@ of the entries, each framed by its length so that
+no two environments frame alike, in their order (PID 1 passes them in it).
+-}
+envFingerprint :: EnvKey -> [Text] -> Text
+envFingerprint (EnvKey k) env =
+    "hmac-sha256:" <> Text.decodeUtf8 (Base64.encode (SHA256.hmac k (ByteString.concat ("salmon-init-env\0" : concatMap frame env))))
+  where
+    frame e = let b = Text.encodeUtf8 e in [C8.pack (show (ByteString.length b) <> ":"), b]
 
 service :: Reporter Report -> Client -> Service -> Op
 service r client s =
@@ -184,9 +262,9 @@ service r client s =
             , dynamics = toDyn Reattach : actions.dynamics
             , -- loud rather than a silent no-op, as "Salmon.Builtin.Nodes.Daemon"
               up = throwIO (Daemon.NeedsSupervisor (slotOf s))
-            , -- PID 1 holds the process and a one-shot teardown holds nothing:
-              -- under @run serve@ cancelling the machine is the stop.
-              down = pure ()
+            , -- under @run serve@ never called: cancelling the machine is
+              -- the stop there (see the module header).
+              down = downService r client s
             }
 
 -------------------------------------------------------------------------------
@@ -240,6 +318,12 @@ newtype Disconnected = Disconnected Text
 
 instance Exception Disconnected
 
+-- | @down@ could not stop the slot, or could not see it stop.
+data NotStopped = NotStopped !Slot !Text
+    deriving (Show)
+
+instance Exception NotStopped
+
 {- | A status as a restart policy reads it: the same 'ExitCode' a
 'Salmon.Builtin.Nodes.Daemon' would yield. A raw wait status is passed
 through, except that a raw @0@ (which no exit is) is read as a failure.
@@ -270,7 +354,7 @@ cancellation, stop it through PID 1. See the module header.
 runService :: Reporter Report -> Client -> Service -> Output -> IO ExitCode
 runService r client s out =
     mask $ \restore ->
-        restore (current client >>= first)
+        restore (refuseUnkeyedEnv s >> current client >>= first)
             `catch` \(e :: SomeAsyncException) -> do
                 stopSlot r client s
                 throwIO e
@@ -327,12 +411,36 @@ runService r client s out =
                 AnswerError e -> throwIO (Refused slot e)
                 other -> throwIO (Refused slot ("unexpected answer to attach: " <> Text.pack (show other)))
 
+refuseUnkeyedEnv :: Service -> IO ()
+refuseUnkeyedEnv s = case (s.service_spawn.spawn_env, s.service_envKey) of
+    (Just (_ : _), Nothing) -> throwIO (EnvWithoutKey (slotOf s))
+    _ -> pure ()
+
+{- | The node's @down@: stop the slot if PID 1 says it is running or
+deferred, and do nothing if it is idle. Throws when PID 1 cannot be asked
+('Disconnected'), refuses ('Refused'), or the stop is not confirmed
+('NotStopped'): a one-shot @run down@ that leaves the service running says
+so.
+-}
+downService :: Reporter Report -> Client -> Service -> IO ()
+downService r client s =
+    request client (P.OpQuery (Just slot)) >>= \case
+        AnswerReport Idle -> pure ()
+        AnswerError e -> throwIO (Refused slot e)
+        _ -> stopping r client s >>= maybe (pure ()) (throwIO . NotStopped slot)
+  where
+    slot = slotOf s
+
 {- | Signal the slot, wait out the grace for its exit, then @SIGKILL@ and
 wait as long again. Best effort: a failure is reported, never thrown (this
 runs while a cancellation is in flight).
 -}
 stopSlot :: Reporter Report -> Client -> Service -> IO ()
-stopSlot r client s = do
+stopSlot r client s = void (stopping r client s)
+
+-- | 'stopSlot', answering why the stop is not confirmed, if it is not.
+stopping :: Reporter Report -> Client -> Service -> IO (Maybe Text)
+stopping r client s = do
     outcome <- try @SomeException $ do
         conn <- current client
         withSubscription conn slot $ \q -> do
@@ -345,17 +453,19 @@ stopSlot r client s = do
                     runReporter r (Signalling slot sig)
                     gone <- exitWithin conn q pid grace
                     if gone
-                        then runReporter r (Reaped slot)
+                        then ok (Reaped slot)
                         else do
                             runReporter r (Killing slot)
                             _ <- requestOn client conn (P.OpSignal slot (fromIntegral sigKILL))
                             gone' <- exitWithin conn q pid grace
-                            runReporter r (if gone' then Reaped slot else StopFailed slot "no exit seen after SIGKILL")
-                AnswerWithdrawn -> runReporter r (Withdrawn slot)
-                AnswerError e -> runReporter r (StopFailed slot e)
-                _ -> pure () -- idle: nothing to stop
-    either (runReporter r . StopFailed slot . Text.pack . show) pure outcome
+                            if gone' then ok (Reaped slot) else failed "no exit seen after SIGKILL"
+                AnswerWithdrawn -> ok (Withdrawn slot)
+                AnswerError e -> failed e
+                _ -> pure Nothing -- idle: nothing to stop
+    either (failed . Text.pack . show) pure outcome
   where
+    ok x = runReporter r x >> pure Nothing
+    failed why = runReporter r (StopFailed slot why) >> pure (Just why)
     slot = slotOf s
     sig = fromIntegral s.service_stop.stop_signal
     grace = s.service_stop.stop_grace
@@ -421,13 +531,13 @@ closeClient c = modifyMVar c.clientConn $ \mc -> do
     forM_ mc (\conn -> loseConn conn "closed by this client")
     pure (Nothing, ())
 
-{- | This process's client: 'connectDefault'. Shared by every node that
-uses it, so one supervisor holds one connection however many services it
-keeps.
+{- | This process's client: 'connectDefault'. Make one at start and give
+the same one to every node, so one supervisor holds one connection however
+many services it keeps (PID 1 accepts 32). Call it once: the fd-3 channel
+can be taken by one client only.
 -}
-systemClient :: Client
-systemClient = unsafePerformIO (connectDefault >>= newClient)
-{-# NOINLINE systemClient #-}
+newSystemClient :: IO Client
+newSystemClient = connectDefault >>= newClient
 
 -- | Where PID 1 listens: @\/run\/salmon-init\/control@ (root only).
 controlPath :: FilePath

@@ -6,10 +6,11 @@
 {- | "Salmon.Builtin.Nodes.SalmonInit": the @SalmonInit.service@ node.
 
 Layer 0: the node's shape ('Ref', @help@, @notes@ with environment names
-but never values, @up@ refusing, the 'Reattach' marker) and the exit-status
-mapping, with QuickCheck properties.
+but never values, the keyed fingerprint of the values (pinned), @up@
+refusing, the 'Reattach' marker) and the exit-status mapping, with QuickCheck
+properties.
 
-Layer 1: the node's @check@ and @managed@ action against a fake PID 1 that
+Layer 1: the node's @check@, @managed@ action and @down@ against a fake PID 1 that
 speaks the spawn protocol over real @SOCK_SEQPACKET@ socketpairs (and once
 over a listening socket, through 'connectControl'), including a lost
 connection and cancellation; then the node under "Salmon.Actions.Upkeep",
@@ -26,7 +27,9 @@ import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (SomeException, bracket, fromException, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
+import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (isLeft)
@@ -35,6 +38,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Network.Socket as Socket
 import qualified Network.Socket.ByteString as SocketBS
 import System.Directory (doesFileExist, doesPathExist)
@@ -45,7 +49,7 @@ import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, terminateProcess, waitForProcess)
 import System.Exit (ExitCode (..))
 import System.Timeout (timeout)
-import Test.QuickCheck (Gen, Property, chooseInt, counterexample, elements, forAll, listOf, listOf1, (===), (.&&.))
+import Test.QuickCheck (Gen, Property, chooseInt, counterexample, elements, forAll, listOf, listOf1, (===), (=/=), (.&&.))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
@@ -74,7 +78,11 @@ tests =
         [ testGroup
             "Layer 0"
             [ testCase "help, ref and notes" shape
-            , testCase "up refuses, down does nothing, and the node re-attaches" oneShot
+            , testCase "up refuses, down needs PID 1, and the node re-attaches" oneShot
+            , testCase "an environment under a key: names and an HMAC, pinned" keyedShape
+            , testProperty "no environment renders the same with or without a key" noEnvUnchanged
+            , testProperty "a keyed fingerprint follows the values and shows none of them" envFingerprintFollowsValues
+            , testProperty "the fingerprint depends on the key" envFingerprintKeyed
             , testCase "a Daemon does not carry the re-attach marker" daemonUnmarked
             , testProperty "the ref is the slot's alone" refIsSlot
             , testProperty "notes name environment variables but never show their values" envValuesHidden
@@ -95,6 +103,12 @@ tests =
             , testCase "a lost connection re-attaches and keeps following" reconnects
             , testCase "a slot that ended while disconnected is LostExit" lostExit
             , testCase "nodes share one connection" sharesConnection
+            , testCase "down stops a running slot" downStops
+            , testCase "down on an idle slot only asks" downIdle
+            , testCase "down withdraws a deferred start" downWithdraws
+            , testCase "down kills a service ignoring the stop signal" downKills
+            , testCase "down throws when the stop is not seen" downNotStopped
+            , testCase "managed refuses an environment without a key" refusesUnkeyedEnv
             ]
         , testGroup
             "Layer 1, under Upkeep"
@@ -103,7 +117,7 @@ tests =
             ]
         , testGroup
             "Layer 2 (the real salmon-init under --pretend; SALMON_INIT_BIN)"
-            [ testCase "spawn, exit status, cancel, and a new supervisor re-attaching" realPretend
+            [ testCase "spawn, exit status, cancel, down, and a new supervisor re-attaching" realPretend
             ]
         ]
 
@@ -165,11 +179,78 @@ oneShot = do
     case r of
         Left (_ :: Daemon.NeedsSupervisor) -> pure ()
         Right () -> assertFailure "up returned"
-    e.down
+    d <- try e.down
+    assertBool "down with no PID 1 to ask throws" (isLeft (d :: Either SomeException ()))
     assertBool "managed" (isJust e.managed)
     assertBool "carries Reattach" (reattaches e)
     v <- e.check
     assertEqual "an unreachable PID 1 is Unknown" Unknown v
+
+testKey :: EnvKey
+testKey = envKey "0123456789abcdef0123456789abcdef"
+
+keyedShape :: IO ()
+keyedShape = do
+    let keyed = sample{service_envKey = Just testKey}
+    assertEqual
+        "notes: the names, then the HMAC (pinned)"
+        [ "argv: /usr/bin/web --port 8080 \"two words\""
+        , "cwd: /srv/web"
+        , "user: web"
+        , "group: www"
+        , "umask: 0o27"
+        , "env: PORT, TOKEN"
+        , "env-values: hmac-sha256:" <> pinnedHmac
+        ]
+        (serviceNotes keyed)
+    assertEqual "ref unchanged by the key" (serviceRef sample) (serviceRef keyed)
+    c <- offline
+    let e = extOf (node c keyed)
+    assertEqual "help unchanged by the key" "keeps web running under salmon-init" e.help
+    let public = Text.unlines (e.help : e.notes)
+        plain = Text.decodeUtf8 (Base64.encode (SHA256.hash "hunter2"))
+    assertBool "no value in public text" (not ("hunter2" `Text.isInfixOf` public))
+    assertBool "no plain digest of a value" (not (plain `Text.isInfixOf` public))
+    assertBool "the key's Show shows nothing" (not ("0123" `Text.isInfixOf` Text.pack (show testKey)))
+  where
+    pinnedHmac = Text.decodeUtf8 (Base64.encode (SHA256.hmac "0123456789abcdef0123456789abcdef" "salmon-init-env\0\&9:PORT=808013:TOKEN=hunter2"))
+
+noEnvUnchanged :: Property
+noEnvUnchanged =
+    forAll (genSpawn "s") $ \sp ->
+        let s = svc sp
+         in (serviceNotes s{service_envKey = Just testKey} === serviceNotes s)
+                .&&. (serviceNotes s === ["argv: " <> Text.unwords (fmap quoteArg sp.spawn_argv)])
+  where
+    quoteArg a
+        | Text.null a || Text.any (\c -> c == ' ' || c == '"' || c == '\t') a = "\"" <> Text.replace "\"" "\\\"" a <> "\""
+        | otherwise = a
+
+genEnv :: Gen [Text]
+genEnv = listOf1 ((\k n -> k <> "=s3cr3t-" <> Text.pack (show n)) <$> genKey <*> chooseInt (0, 1000000))
+  where
+    genKey = Text.pack <$> listOf1 (elements ("ABCXYZ_" :: String))
+
+keyedWith :: EnvKey -> [Text] -> Service
+keyedWith k env = (svc (P.spawn "svc" ["/bin/svc"]){spawn_env = Just env}){service_envKey = Just k}
+
+envFingerprintFollowsValues :: Property
+envFingerprintFollowsValues =
+    forAll genEnv $ \a -> forAll genEnv $ \b ->
+        let na = serviceNotes (keyedWith testKey a)
+            nb = serviceNotes (keyedWith testKey b)
+            public = Text.unlines na
+            values = fmap (Text.drop 1 . Text.dropWhile (/= '=')) a
+            plains = fmap (\v -> Text.decodeUtf8 (Base64.encode (SHA256.hash (Text.encodeUtf8 v)))) (a <> values)
+         in counterexample (Text.unpack public) $
+                ((a == b) === (na == nb))
+                    .&&. all (\v -> not (v `Text.isInfixOf` public)) values
+                    .&&. all (\d -> not (d `Text.isInfixOf` public)) plains
+
+envFingerprintKeyed :: Property
+envFingerprintKeyed =
+    forAll genEnv $ \env ->
+        serviceNotes (keyedWith testKey env) =/= serviceNotes (keyedWith (envKey "another key, another digest....") env)
 
 daemonUnmarked :: IO ()
 daemonUnmarked = do
@@ -588,6 +669,72 @@ sharesConnection = withFake $ \f -> withClient f $ \c -> do
     n <- readTVarIO f.fConnects
     assertEqual "one connection" 1 n
 
+-- | The node's @down@, as a one-shot @run down@ calls it.
+downOf :: Client -> Service -> IO ()
+downOf c s = (extOf (node c s)).down
+
+downStops :: IO ()
+downStops = withFake $ \f -> withClient f $ \c -> do
+    atomically (setSlot f "web" (FRunning 42))
+    within 10 (downOf c (quick webSpawn))
+    l <- reverse <$> readTVarIO f.fLog
+    assertEqual "query, attach, SIGTERM" [P.OpQuery (Just "web"), P.OpAttach "web", P.OpSignal "web" 15] l
+    slots <- readTVarIO f.fSlots
+    assertEqual "gone" (Just FIdle) (Map.lookup "web" slots)
+    -- a second down: idempotent, it only asks
+    within 10 (downOf c (quick webSpawn))
+    l' <- reverse <$> readTVarIO f.fLog
+    assertEqual "then one query only" (l <> [P.OpQuery (Just "web")]) l'
+
+downIdle :: IO ()
+downIdle = withFake $ \f -> withClient f $ \c -> do
+    within 10 (downOf c (quick webSpawn))
+    l <- readTVarIO f.fLog
+    assertEqual "one query, no signal" [P.OpQuery (Just "web")] l
+
+downWithdraws :: IO ()
+downWithdraws = withFake $ \f -> withClient f $ \c -> do
+    atomically (setSlot f "web" FDeferred)
+    within 10 (downOf c (quick webSpawn))
+    slots <- readTVarIO f.fSlots
+    assertEqual "nothing pending" (Just FIdle) (Map.lookup "web" slots)
+    next <- readTVarIO f.fNextPid
+    assertEqual "never started" 100 next
+
+downKills :: IO ()
+downKills = withFake $ \f -> withClient f $ \c -> do
+    atomically (writeTVar f.fObeys (== 9) >> setSlot f "web" (FRunning 42))
+    (reps, r) <- collecting
+    within 10 ((extOf (service r c (quick webSpawn))).down)
+    l <- reverse <$> readTVarIO f.fLog
+    assertEqual "SIGTERM, then SIGKILL" [P.OpSignal "web" 15, P.OpSignal "web" 9] [o | o@(P.OpSignal _ _) <- l]
+    rs <- readTVarIO reps
+    assertBool ("killed: " <> show rs) (Killing "web" `elem` rs && Reaped "web" `elem` rs)
+
+downNotStopped :: IO ()
+downNotStopped = withFake $ \f -> withClient f $ \c -> do
+    atomically (writeTVar f.fObeys (const False) >> setSlot f "web" (FRunning 42))
+    res <- within 10 (try (downOf c (quick webSpawn)))
+    case res of
+        Left (NotStopped "web" _) -> pure ()
+        Right () -> assertFailure "down returned with the service still running"
+
+refusesUnkeyedEnv :: IO ()
+refusesUnkeyedEnv = withFake $ \f -> withClient f $ \c -> do
+    let s = svc webSpawn{spawn_env = Just ["A=1"]}
+    res <- within 10 (try (runService silent c s (const (pure ()))))
+    case res of
+        Left (EnvWithoutKey "web") -> pure ()
+        other -> assertFailure ("expected EnvWithoutKey, got " <> show other)
+    l <- readTVarIO f.fLog
+    assertEqual "nothing asked of PID 1" [] l
+    -- under a key it runs
+    withAsync (runService silent c s{service_envKey = Just testKey} (const (pure ()))) $ \a -> do
+        awaitSlot f "web" isRunning
+        fakeExit f "web" (P.Exited 0)
+        code <- within 10 (wait a)
+        assertEqual "exit code" ExitSuccess code
+
 -------------------------------------------------------------------------------
 -- Under Upkeep
 
@@ -644,6 +791,13 @@ realPretend = do
             within 20 (cancel a)
             v <- checkService c1 sleeper
             assertEqual "stopped" (Failure "sleeper is not running") v
+            -- a one-shot down stops a running service, and a second does nothing
+            _ <- request c1 (P.OpSpawn sleeper.service_spawn)
+            within 20 (untilM ((== Success) <$> checkService c1 sleeper))
+            within 20 ((extOf (node c1 sleeper)).down)
+            vd <- checkService c1 sleeper
+            assertEqual "down stopped it" (Failure "sleeper is not running") vd
+            within 20 ((extOf (node c1 sleeper)).down)
             -- a supervisor that went away: the service stays with PID 1
             started <- request c1 (P.OpSpawn (P.spawn "kept" ["/bin/sleep", "600"]))
             pid0 <- case started of
