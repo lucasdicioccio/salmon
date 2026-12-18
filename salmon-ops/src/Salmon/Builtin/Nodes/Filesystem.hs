@@ -902,7 +902,8 @@ hashBytes = Text.take 12 . Text.decodeUtf8 . Base64.URL.encode . SHA256.hash
 {- | Copies @src@ to @tgt@ on every @up@. Its @down@ removes @tgt@, and
 succeeds when it is already gone (as 'filecontents' and 'dir' do), so a
 second @run down@ does not fail here; a plain 'removeFile' did (seen on the
-tunnel edge, feature @fbe643eb@).
+tunnel edge, feature @fbe643eb@). It never removes @tgt@ when that is
+@src@ itself ('removeCopyUnlessSource').
 -}
 fileCopy :: FilePath -> FilePath -> Op
 fileCopy src tgt =
@@ -911,7 +912,7 @@ fileCopy src tgt =
             { help = Text.pack $ "copies " <> src <> " " <> tgt
             , ref = mkRef "file-copy" (src, tgt)
             , up = copyFile src tgt
-            , down = removeFileIfPresent tgt
+            , down = removeCopyUnlessSource src tgt
             }
   where
     enclosingdir :: Op
@@ -945,7 +946,7 @@ fileCopyWith ownership src tgt
                     r <- try (checkFileContentsWith ownership (FileContents tgt (ByteString.readFile src))) :: IO (Either IOException CheckResult)
                     pure (either (const Unknown) id r)
                 , up = writeFileWith ownership tgt =<< ByteString.readFile src
-                , down = removeFileIfPresent tgt
+                , down = removeCopyUnlessSource src tgt
                 }
   where
     enclosingdir :: Op
@@ -1025,6 +1026,24 @@ removeFileIfPresent :: FilePath -> IO ()
 removeFileIfPresent path = do
     exists <- doesFileExist path
     when exists (removeFile path)
+
+{- | The @down@ of 'fileCopy' and 'fileCopyWith': removes the copy @tgt@,
+unless it is the source @src@ itself (the same path once normalised, or
+once both are canonicalised, which resolves symlinks), in which case there
+is no copy to undo and the file is left alone. A copy onto its own source
+was what @Postgres.adminScript@ declared for an absolute script path before
+feature @7d6a4d9b@; its @down@ deleted the source.
+-}
+removeCopyUnlessSource :: FilePath -> FilePath -> IO ()
+removeCopyUnlessSource src tgt = do
+    same <- sameFile
+    unless same (removeFileIfPresent tgt)
+  where
+    sameFile
+        | equalFilePath src tgt = pure True
+        | otherwise = do
+            r <- try ((,) <$> canonicalizePath src <*> canonicalizePath tgt) :: IO (Either IOException (FilePath, FilePath))
+            pure (either (const False) (uncurry equalFilePath) r)
 
 -- | 'removeDirectory', tolerating a directory that is already gone.
 removeDirectoryIfPresent :: FilePath -> IO ()

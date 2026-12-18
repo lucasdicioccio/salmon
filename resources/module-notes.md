@@ -3100,11 +3100,35 @@ of the old renderer by QuickCheck).
   `fchown`, rename); notes gain `ownershipNotes`; it has a `check` (bytes, owner, group, mode; `Unknown` when the
   source cannot be read), so a widened mode or an edited source is noticed. `noOwnership` is `fileCopy` itself.
   The admin directory stays a plain `dir` (root, 0755 under the usual umask, so `postgres` can traverse it).
-  **Pre-existing, unchanged, flagged**: the target is `adminScriptDir </> path`, and `</>` with an absolute `path`
-  returns `path` itself, so an absolute script path is "copied" onto itself (and the copy's `down` removes the
-  source). Before, that file was `chmod a+r`ed in place; now it is rewritten in place as a new inode, owned by the
-  process, group `postgres`, `0640`. Not changed here, because moving the target changes the copy's `Ref` and the
-  old node's `down` would remove the source.
+  **Pre-existing, flagged here, fixed by feature `7d6a4d9b`** (below): the target was `adminScriptDir </> path`, and
+  `</>` with an absolute `path` returns `path` itself, so an absolute script path was "copied" onto itself (and the
+  copy's `down` removed the source).
+- **`adminScript` with an absolute path** (feature `7d6a4d9b`, owner's option b). The target is
+  `adminScriptCopyPath path`: `adminScriptDir </> path` for a relative path (unchanged, pinned), and for an absolute
+  one `adminScriptDir/absolute/<tag>/<file name>`, `<tag>` the 12-character URL-safe base64 SHA-256 of the path
+  (`FS.hashBytes`; the path, not the content, and the path is already in `help`), so two absolute scripts with the
+  same file name do not share a copy. The `pg-admin-script` node keeps its `ref` and `help`; its `psql -f` argument
+  and its copy node change: `("file-copy", (path, path))` becomes `("file-copy", (path, newTarget))`, plus a
+  `directory` node for `.../absolute/<tag>`.
+  **Transition, read before rolling out**: affected are declarations whose script path is absolute, i.e.
+  `SreBox.PostgresMigrations.applyAdminScriptMigration`/`MigrateAdminScript` (`salmon-migrator`'s superuser
+  migrations) with an absolute migration root; relative-root declarations render as before. The old copy node is
+  `("file-copy", (src, src))`, whose `down` (as built before this change) deletes `src`, the migration file itself. A
+  `down` of that old node, run by a binary built before this change (e.g. a `serve` still on the old binary
+  retiring the old declaration, or an old `run down`), deletes the source once. With this change the source is not
+  deleted by the new binary: no declaration renders a self-copy any more, and `FS.fileCopy`/`fileCopyWith`'s `down`
+  is now `removeCopyUnlessSource`, which leaves a target that is its own source (same path by `equalFilePath`, or
+  after `canonicalizePath` of both, so a symlink too). `serve` keeps no node across a restart, so upgrading the
+  binary drops the old node without running its `down`. To be safe anyway: keep a copy of the migration tree (it is
+  usually in git) before rolling out, and do not `down` an old declaration with the old binary. Also, since PR 376,
+  the old in-place "copy" rewrote the source with the process as owner, group `postgres`, mode `0640`; the source
+  keeps that owner and mode after the transition (nothing puts it back).
+  `removeCopyUnlessSource` changes no render (only `down`'s behaviour for a self-copy).
+  **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (`adminScriptCopyPath` pinned for relative and absolute paths;
+  the absolute node's `ref`, `help`, copy `ref`/notes, no self-copy, its directory node; the existing relative pin
+  unchanged); Layer 1, `Test/FilesystemSpec.hs` (`down` of a self-copy, a differently spelled one, a symlinked
+  source, under `fileCopy` and `fileCopyWith`, keeps the file; a real copy is still removed). **Not run**: an
+  absolute-path `adminScript` end to end (`/opt` needs root here), nor a transition from an old binary.
 - **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (QuickCheck: every `PsqlAdmin` command's argv is the old
   `sudo` one with `runuser -u postgres --` for `sudo -u postgres`; the bare command names `psql`/`bash`; the port is
   in every command; no password in argv; each of the twelve nodes keeps its `ref` and `help` and has exactly the

@@ -307,6 +307,27 @@ adminScriptTests =
         assertBool "nothing in the graph mentions chmod" (not (any (\a -> any ("chmod" `Text.isInfixOf`) (a.extension.help : a.extension.notes)) (Map.elems ns)))
     , testCase "the ownership: group postgres reads, nobody else, the owner left to the process" $
         assertEqual "" (FS.Ownership Nothing (Just "postgres") (Just 0o640)) Postgres.adminScriptOwnership
+    , -- feature 7d6a4d9b: a relative path renders exactly as before.
+      testCase "a relative path is copied under the admin directory, as before" $ do
+        assertEqual "" "/opt/salmon/postgres/migrations/admin/migrations/001.sql" (Postgres.adminScriptCopyPath "migrations/001.sql")
+        assertEqual "" "/opt/salmon/postgres/migrations/admin/001.sql" (Postgres.adminScriptCopyPath "001.sql")
+        assertEqual "" "/opt/salmon/postgres/migrations/admin/./m/../001.sql" (Postgres.adminScriptCopyPath "./m/../001.sql")
+    , testCase "an absolute path is copied into a directory of its own, never onto itself" $ do
+        assertEqual "pinned" "/opt/salmon/postgres/migrations/admin/absolute/jr5vC5YRO2sk/001.sql" (Postgres.adminScriptCopyPath "/srv/migrations/001.sql")
+        assertEqual "same name, another directory" "/opt/salmon/postgres/migrations/admin/absolute/19U1-k49KZhg/001.sql" (Postgres.adminScriptCopyPath "/srv/other/001.sql")
+    , testCase "an absolute script's node keeps its ref and help; its copy moves off the source" $ do
+        let path = "/srv/migrations/001.sql"
+            tgt = "/opt/salmon/postgres/migrations/admin/absolute/jr5vC5YRO2sk/001.sql"
+            o = Postgres.adminScript silent ignoreTrack 5432 ignoreTrack "appdb" (PreExisting path)
+            ns = nodesOf o
+        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, runsAs)) (renderedAt (mkRef "pg-admin-script" path) o)
+        assertEqual
+            "the copy"
+            (Just ("copies " <> Text.pack path <> " " <> Text.pack tgt, ["replaced whole, created with its owner and mode", "group postgres", "mode 0o640"]))
+            (renderedAt (mkRef "file-copy" (path, tgt)) o)
+        assertBool "no copy onto the source" (not (Map.member (mkRef "file-copy" (path, path)) ns))
+        assertBool "its own directory is a node" (Map.member (mkRef "directory" ("/opt/salmon/postgres/migrations/admin/absolute/jr5vC5YRO2sk" :: FilePath)) ns)
+        assertBool "the admin directory is still a node" (Map.member (mkRef "directory" ("/opt/salmon/postgres/migrations/admin" :: FilePath)) ns)
     ]
 
 -------------------------------------------------------------------------------
