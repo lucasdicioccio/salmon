@@ -259,6 +259,7 @@ defaultTargets =
     , "salmon-pg-backup"
     , "salmon-migrator"
     , "salmon-init-supervisor-fixture"
+    , "salmon-interrupted-up-fixture"
     ]
 
 -- | The Debian flavour.
