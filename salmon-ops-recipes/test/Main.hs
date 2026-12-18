@@ -77,6 +77,7 @@ import qualified Test.PgBouncerSpec as PgBouncerSpec
 import qualified Test.PgBouncerSandboxSpec as PgBouncerSandboxSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
 import qualified Test.HaproxySpec as HaproxySpec
+import qualified Test.MonitoringSpec as MonitoringSpec
 import qualified Test.NginxEdgeSpec as NginxEdgeSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
@@ -288,6 +289,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PgBouncerSpec.tests
             , ClickHouseMigrationsSpec.tests
             , HaproxySpec.tests
+            , MonitoringSpec.tests
             , NginxEdgeSpec.tests
             , EtcdSpec.tests
             , PatroniSpec.tests

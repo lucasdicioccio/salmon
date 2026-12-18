@@ -6536,6 +6536,35 @@ collects what HAProxy would refuse (duplicate names/ports, names or hosts that s
 `configFiles` throws them rather than write the file. `patroniRouter` is the usual 5000/5001 pair. No `check` beyond
 the unit's, no TLS, no recipe or binary wiring it to `patroniMember` yet; see `Test/HaproxySpec.hs` (Layer 0 only).
 
+`Nodes/Monitoring.hs` is `specs/pg-ha-control-plane.md` §5 at its stub scope (feature 4229c8d5): a metrics agent per
+machine and a scrape-target list, **no collector, alert rules or dashboards** (the stack is still an open question
+there). Two pieces in `Haproxy.hs`'s shape. The agent is Prometheus' node_exporter (`AgentConfig`, `nodeExporter addr`,
+`setup`): it has no config file, so `agentArgs` (listen address, `--collector.X`/`--no-collector.X`,
+`--collector.disable-defaults`, verbatim extra flags) go into salmon's own unit, named like Debian's packaged
+`prometheus-node-exporter.service` so it replaces that one in `/etc/systemd/system` rather than fighting it for :9100;
+a changed flag is a changed unit, hence a restart. `validateAgent` collects objections (non-absolute executable, bad
+host/port, collector names outside `[a-z0-9_]`, a collector both enabled and disabled, extra flags that are not one
+`--flag[=value]` word free of `" ' \ % $ ;`, so systemd passes them through untouched) and `setup` then puts a refusing
+node (`monitoring-invalid-agent`, notes = the objections) before the unit, so nothing is installed or written. The
+scrape targets are a Prometheus `file_sd_configs` JSON file (`ScrapeTargets`, `scrapeTargets`, pure `renderTargets`:
+groups and targets in declared order, labels sorted, strings escaped by aeson, IPv6 hosts bracketed), written with
+`filecontentsInSharedDir`: the collector re-reads the file itself, so a change needs no restart and nothing here knows
+how the collector runs; `down` removes the file (targets gone), never the directory. `validateTargets` refuses bad
+label names (`__`-prefixed ones like `__metrics_path__` are allowed), hosts, ports and duplicate targets in a group;
+the node throws them (`monitoring-invalid-scrape-targets`) and writes nothing. `agentTarget host cfg` joins the two.
+Nothing is secret (plain HTTP, no auth): where the agent listens is the caller's choice. No hardening by default
+(`agent_hardening = noHardening`): a profile for node_exporter (it reads `/proc`, `/sys` and statfs's every mount) was
+not worked out. **Run**: Layer 0, `Test/MonitoringSpec.hs` (unit-file and file_sd goldens, refusals, graph shape, a
+real up/down of the target file in a temp directory; QuickCheck: the file parses back as JSON to the declared labels
+and targets with quotes, backslashes, newlines and non-ASCII in values, generated lists validate and a bad port is
+caught, a target's host/port read back from its rendering, a valid agent's `ExecStart=` is one unquoted word per
+argument). Hand-run once (2026-12-18, rootless podman, host network, upstream `prom/node-exporter` and
+`prom/prometheus` images, latest): node_exporter started with `agentArgs`'s output (collector flags honoured, no
+`node_md_`/`promhttp_` series), and Prometheus with `file_sd_configs` on `renderTargets`'s output discovered and
+scraped it (`health: up`, the quoted/accented label intact), then dropped it without a restart when the file became
+`[]`. **Not run**: `setup` itself (salmon's unit under systemd, Debian's package, the `prometheus` user), `run down`,
+anything under `serve`, a collector reading a YAML-named file, any control-plane wiring (none exists).
+
 `Nodes/ClickHouse.hs` is a ClickHouse server and what lives in it. The server is the official image as a system-scope
 quadlet (`serverOp`/`serverContainer`): a data directory bound at `/var/lib/clickhouse` (created if missing, never
 removed, the entrypoint chowns it), and two drop-ins salmon writes in `serverConfigDir` and binds read-only, which are

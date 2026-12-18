@@ -125,6 +125,7 @@ library
                    , Salmon.Builtin.Nodes.Npm
                    , Salmon.Builtin.Nodes.PgBouncer
                    , Salmon.Builtin.Nodes.Haproxy
+                   , Salmon.Builtin.Nodes.Monitoring
                    , Salmon.Builtin.Nodes.PortMapping
                    , Salmon.Builtin.Nodes.PortMapping.Upnpc
                    , Salmon.Builtin.Nodes.Etcd
