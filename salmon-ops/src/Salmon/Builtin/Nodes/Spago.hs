@@ -57,8 +57,8 @@ bundleApp = bundleAppWith noOwnership
 'Ownership' ('ownedOutputDir'), for an invoker running as another identity
 (pass 'Binary.invokerOwnership' of it). 'noOwnership' is 'bundleApp'
 exactly. A target with no directory part (@app.js@) is refused rather than
-handing over salmon's working directory; an existing directory holding
-entries of another owner is refused, not re-owned.
+handing over salmon's working directory; what is already in the directory
+is re-owned to the account too.
 -}
 bundleAppWith :: Ownership -> Reporter Report -> Invoker "spago" -> Spago -> MainModule -> FilePath -> Op
 bundleAppWith ownership r spago s m path =
