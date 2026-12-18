@@ -15,12 +15,19 @@ What the cluster needs that this does /not/ make: etcd (the cluster's
 and @restapi.authentication@), the applications' role passfiles on the
 members and the application machines, and each role's password as a plain
 file on each bouncer ('cp_bouncer_password_dir').
+
+The path of a connection: application → its bouncer ('cp_bouncers', chosen
+by label hash) → that bouncer's HAProxy box ('cp_haproxy_boxes', chosen by
+hash of the bouncer's name) → whichever member answers @GET \/primary@.
+HAProxy runs on its own boxes, not on the bouncers (the owner's answer on PR
+388).
 -}
 module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
     ClusterSeed (..),
     ClusterMemberSeed (..),
     BouncerSeed (..),
+    HaproxyBoxSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -36,9 +43,13 @@ data PatroniControlPlaneSeed
     { cp_name :: Text
     -- ^ names the deployment's grouping node; nothing else.
     , cp_patroni :: ClusterSeed
+    , cp_haproxy_boxes :: [HaproxyBoxSeed]
+    -- ^ each a machine running HAProxy, routing to whichever member answers
+    -- @\/primary@. The bouncers connect through these; the members see the
+    -- applications' connections coming from them.
     , cp_bouncers :: [BouncerSeed]
-    -- ^ each a machine running HAProxy (routing to whichever member leads)
-    -- and PgBouncer in front of it. The applications connect to these.
+    -- ^ each a machine running PgBouncer, routing through one HAProxy box.
+    -- The applications connect to these.
     , cp_hba_method :: Text
     -- ^ @md5@ or @scram-sha-256@: how the members authenticate the
     -- applications' roles (coming through the bouncers).
@@ -111,23 +122,47 @@ data ClusterMemberSeed
     -- ^ a login with passwordless sudo (the self-call runs under @sudo@).
     , cm_ssh_host :: Text
     , cm_address :: Maybe Text
-    -- ^ the address other members, the bouncers' HAProxy and the member's
-    -- own check reach it at. Absent: 'cm_ssh_host'.
+    -- ^ the address other members, the HAProxy boxes and the member's own
+    -- check reach it at. Absent: 'cm_ssh_host'.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON ClusterMemberSeed
 instance ToJSON ClusterMemberSeed
 
--- | A bouncer machine: HAProxy to the leader on 127.0.0.1, PgBouncer in front.
+{- | A HAProxy box: one listener sending to whichever member answers
+@GET \/primary@ (every member is checked; none is named).
+-}
+data HaproxyBoxSeed
+    = HaproxyBoxSeed
+    { hb_name :: Text
+    , hb_ssh_user :: Text
+    -- ^ a login with passwordless sudo.
+    , hb_ssh_host :: Text
+    , hb_for_members :: Maybe Text
+    -- ^ the address the members see its connections come from (each
+    -- application role's @pg_hba.conf@ line names it). Absent: 'hb_ssh_host'.
+    , hb_for_bouncers :: Maybe Text
+    -- ^ the address bouncers connect to. Absent: 'hb_ssh_host'.
+    , hb_listen_port :: Maybe Int
+    -- ^ the leader listener's, on every address. Absent: 5000.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON HaproxyBoxSeed
+instance ToJSON HaproxyBoxSeed
+
+-- | A bouncer machine: PgBouncer, routing every database through one HAProxy box.
 data BouncerSeed
     = BouncerSeed
     { pb_name :: Text
     , pb_ssh_user :: Text
     -- ^ a login with passwordless sudo.
     , pb_ssh_host :: Text
-    , pb_for_members :: Maybe Text
-    -- ^ the address the members see its connections come from. Absent: 'pb_ssh_host'.
+    , pb_haproxy :: Maybe Text
+    -- ^ the HAProxy box (by 'hb_name') this bouncer routes through. Absent:
+    -- the one with the highest hash of this bouncer's name and the box's
+    -- (the same rendezvous hashing as instances to bouncers).
     , pb_for_apps :: Maybe Text
     -- ^ the address application machines connect to. Absent: 'pb_ssh_host'.
     , pb_listen_port :: Maybe Int

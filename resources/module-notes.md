@@ -9346,13 +9346,30 @@ The owner's answer on PR 373 ("file a Patroni card"): a declaration with a `cp_p
 a Patroni cluster as its database tier. Same applications, load balancers, DNS fan-out and profile as the pair's
 declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupFor`, `planLbs`, `planDns`,
 `appListProblems`, `lbProblems`, `profileProblems`, `tierProblemsOn`; the box and DNS nodes moved to
-`ControlPlane.Front`, unchanged). Three new `Spec` constructors: `PatroniControlPlane PatroniPlan`,
-`PatroniMemberTarget MemberSetup`, `PatroniBouncerTarget BouncerSetup`.
+`ControlPlane.Front`, unchanged). Four new `Spec` constructors, appended (the others' encoding unchanged):
+`PatroniControlPlane PatroniPlan`, `PatroniMemberTarget MemberSetup`, `PatroniBouncerTarget BouncerSetup`,
+`PatroniHaproxyTarget HaproxySetup`.
 
 - **Nothing names a leader.** Each member is a self-call running `Patroni.patroniMember` (`patroniConfigOf`: every
-  member renders the same `patroni.yml` but for its name and addresses, property-tested). Each bouncer machine
-  runs `Haproxy.setup` with one listener on `127.0.0.1:5000` asking `/primary` of every member, and `PgBouncer.setup`
-  routing every application's database to it through `PgBouncer.leaderUpstream`. A failover changes no file.
+  member renders the same `patroni.yml` but for its name and addresses, property-tested).
+- **HAProxy on its own boxes** (owner's answer on PR 388, "Separate HAProxy boxes"): `cp_haproxy_boxes`, each
+  `hb_name`, `hb_ssh_user`, `hb_ssh_host`, optional `hb_for_members` (the source address members see; the role's
+  `pg_hba` lines name it), `hb_for_bouncers` (what bouncers connect to), `hb_listen_port` (5000). Each box is a
+  self-call (`haproxyTargetOp`) running `Haproxy.setup`, one listener on `*` asking `/primary` of every member;
+  every box renders the same `haproxy.cfg` but for its name and port. Each bouncer machine (`bouncerTargetOp`) now
+  runs only `PgBouncer.setup`, every database to its box's listener through `PgBouncer.leaderUpstream`. A failover
+  changes no file. `pb_for_members` is gone (members no longer see bouncers); the `pg_hba` lines are per role and
+  **HAProxy box** (TCP passthrough: the member sees the box). A box and a bouncer may share a machine on distinct
+  ports (same port refused).
+- **A bouncer's box: one, by hash of its name** (`haproxyOfBouncer`: the rendezvous hash over box names keyed by
+  the bouncer's name, the same `labelHashBouncer`), unless it pins one (`pb_haproxy`). Chosen as the conservative
+  form: `UpstreamDb`/`leaderUpstream` carry one host, and PgBouncer's multi-host `host=a,b` would be a new
+  rendering and a version dependency. Cost: a box that is down takes its bouncers' traffic with it until the
+  declaration pins them elsewhere or drops the box (removing a box moves only its bouncers, property-tested).
+  Owner question on PR 388: list every box in PgBouncer's `host=` instead.
+- **HAProxy's `maxconn`** (global and per member) is what *every* bouncer may open (sum of `default_pool_size` times
+  the roles over the bouncers, 100 minimum), so one box left alone never queues what PgBouncer may open, and moving
+  a bouncer between boxes changes no box's file (tested).
 - **No `16/main` from the package**: every member package is installed after a postgresql-common drop-in
   (`/etc/postgresql-common/createcluster.d/salmon-patroni.conf`, `create_main_cluster = false`), since Debian's
   `postgresql-V` otherwise creates and starts `V/main`, whose data directory Patroni would adopt. A machine where
@@ -9362,19 +9379,20 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   Patroni, `patroni-cluster-applications` runs the pair's own statements (`Prereqs.applicationStatements`, extracted
   from `applicationsScript` without changing its text) through `runuser -u postgres -- psql`, only if
   `pg_is_in_recovery()` answers `f`; `t` does nothing and succeeds (as the pair's replica does), anything else (no
-  answer) fails. Each role's `pg_hba.conf` line per bouncer (as the members see it, `Prereqs.hbaLines`) is appended
+  answer) fails. Each role's `pg_hba.conf` line per HAProxy box (as the members see it, `Prereqs.hbaLines`) is appended
   to the declared `cluster_pg_hba`, which Patroni writes on every member; the declaration must hold `local all
   postgres peer` (refused otherwise).
 - **Bouncer choice by label hash** (`labelHashBouncer`, owner's decision): rendezvous hashing, FNV-1a 64 of
   `APP.LABEL`, NUL, bouncer name, written out so a dependency cannot move it; pins win. Adding/removing instances
   moves none; removing a bouncer moves only its instances (properties). The pair variant still round-robins:
-  switching it is feature `a1b1c35f`, and would change existing declarations' connection strings.
+  switching it is feature `a1b1c35f` (held by the owner), and would change existing declarations' connection strings.
 - **Order**: each instance's remote call after every member's call (whichever led made the role) and after its own
-  bouncer's call, not the others'. Members and bouncers wait for nothing.
+  bouncer's call, not the others'; each bouncer's call after its own HAProxy box's. Members and boxes wait for nothing.
 - **Secrets**: Patroni's credentials fragment (`cluster_secrets_file`, inside the config dir, refused otherwise),
   the role `.pgpass` files on members and app machines, and on each bouncer a raw password file per role
   (`cp_bouncer_password_dir/ROLE`, `AuthUserPasswordFile`, read verbatim, so a trailing newline is part of it):
-  all pre-provisioned. Bouncers use `ScramAuth` (cleartext auth file `0600`), so md5 and scram upstream lines both work.
+  all pre-provisioned (the raw bouncer files were accepted by the owner on PR 388). Bouncers use `ScramAuth`
+  (cleartext auth file `0600`), so md5 and scram upstream lines both work.
 - **Sizes**: profile pool sizes on bouncers that leave them unset (then the pair's defaults 200/20); profile
   settings go to the *bootstrap* parameters under `cluster_bootstrap_parameters`. After bootstrap Patroni reads
   them from etcd: changing them needs `Patroni/ClusterConfig.clusterConfig`, **not wired**.
@@ -9382,25 +9400,28 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   refused (Terraform addresses not read for this shape yet). A pair declaration still gives the same directive
   bytes (the PR 373 fixture, still compared).
 
-- HAProxy's `maxconn` (global and per member) is at least `default_pool_size` times the roles (100 minimum, as
-  `patroniRouter`), so HAProxy never queues what PgBouncer may open behind it.
-
-**Run:** Layer 0, `Test.ControlPlanePatroniSpec` in `salmon-apps-test` (`-p ControlPlane`, 167 cases with the
-pair's and Terraform's, also at `--quickcheck-tests 1000`): the derivation, the rendered `patroni.yml`,
-`haproxy.cfg` (and `Haproxy.validate`) and a `pgbouncer.ini` golden, 21 refusals, the folded deployment (no
-conflict, instance after every member and its own bouncer only), member and bouncer target graphs, declaration
-loading, properties (generated seeds unfold and fold, hash order-independence and stability, pins, spread, hba
-lines, JSON round trips), and the members' applications script run by `sh` against a stand-in `runuser` (not in
+**Run:** Layer 0, `Test.ControlPlanePatroniSpec` in `salmon-apps-test` (`-p ControlPlane`, with the pair's and
+Terraform's, also at `--quickcheck-tests 1000`): the derivation, the rendered `patroni.yml`, `haproxy.cfg` (and
+`Haproxy.validate`) and a `pgbouncer.ini` golden, the refusals (HAProxy boxes' among them), the folded deployment
+(no conflict, instance after every member and its own bouncer only, bouncer after its own box only), member,
+HAProxy-box and bouncer target graphs, declaration loading, properties (generated seeds unfold and fold, hash
+order-independence and stability for instances and for bouncers' boxes, pins, spread, hba lines, JSON round trips), and the members' applications script run by `sh` against a stand-in `runuser` (not in
 recovery: statements run with the password on stdin only; in recovery: nothing; no answer: fails; missing
 passfile: fails naming the path). By hand: `config` of `test/fixtures/control-plane-patroni-declaration.json` and
 `run tree` of its directive; the pair's fixture declaration still configures to the pinned bytes (modulo the self
 path); the rendered `haproxy.cfg` passed `haproxy -c` (HAProxy 3.4, alpine, podman) and the rendered
 `pgbouncer.ini` loaded and listened (PgBouncer 1.26.1, alpine, with a stand-in auth file; no upstream behind it).
+After the separate-boxes change, again by hand: `config`/`run tree` of the fixture declaration (two boxes, each
+bouncer after its box), a box's rendered `haproxy.cfg` (`bind *:5000`) passed `haproxy -c` (HAProxy 3.2.29, alpine
+3.22, podman), and a bouncer's `pgbouncer.ini` (its box's host replaced by `127.0.0.1`) loaded and listened
+(PgBouncer 1.24.0, alpine 3.22, stand-in auth file, no upstream).
 **Not run:** anything on a machine: no etcd or Patroni started from these files, no HAProxy routing to a member, no self-call, no app through a bouncer to a leader, no failover. Layer 2 was
 not attempted (the member and bouncer targets need systemd, sudo and ssh self-calls; the existing Patroni container
-harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Not done:**
-etcd deployment (taken as existing, plain HTTP, no TLS), `cluster_config`/`rollingMaintenance` wiring for settings
-after bootstrap, Terraform addresses, a replica (`/replica`) listener for read traffic, monitoring.
+harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Follow-ups,
+filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as existing, plain HTTP, no TLS
+(feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
+(feature `a0bacc4c`); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`); a
+`/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`).
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

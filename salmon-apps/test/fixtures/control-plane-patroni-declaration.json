@@ -16,6 +16,10 @@
       {"cm_name": "pg3", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.3"}
     ]
   },
+  "cp_haproxy_boxes": [
+    {"hb_name": "haproxy-a", "hb_ssh_user": "admin", "hb_ssh_host": "10.0.0.6"},
+    {"hb_name": "haproxy-b", "hb_ssh_user": "admin", "hb_ssh_host": "10.0.0.7"}
+  ],
   "cp_bouncers": [
     {"pb_name": "bouncer-a", "pb_ssh_user": "admin", "pb_ssh_host": "10.0.0.4"},
     {"pb_name": "bouncer-b", "pb_ssh_user": "admin", "pb_ssh_host": "10.0.0.5"}
