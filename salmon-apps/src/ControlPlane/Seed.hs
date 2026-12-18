@@ -53,7 +53,7 @@ instance ParseRecord Seed where
                 ( strOption
                     ( long "terraform-outputs"
                         <> metavar "PATH"
-                        <> help "a captured `terraform output -json`, in place of the file named by the declaration's cp_terraform"
+                        <> help "a captured `terraform output -json`, in place of the source (captured file or live root) named by the declaration's cp_terraform"
                     )
                 )
         )

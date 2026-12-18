@@ -1,11 +1,15 @@
 {- | Reading Terraform outputs into typed seed values (step 1 of
 @specs/terraform-integration.md@, the read-only "Model A").
 
-Terraform is run by whoever already runs it; salmon only reads a captured
-@terraform -chdir=ROOT output -json > FILE@. Nothing here runs @terraform@,
-is an 'Salmon.Builtin.Extension.Op', or writes anything: it is derivation
-logic for a 'Salmon.Op.Configure.Configure' step (@gen@), so a missing
-output is an error at seed-to-directive time, before any node runs.
+Terraform is run by whoever already runs it; salmon only reads its
+outputs, either from a captured @terraform -chdir=ROOT output -json > FILE@
+('CapturedOutputs') or by running @terraform -chdir=ROOT output -json@
+itself ('LiveWorkdir', step 3 of the spec). @output@ only reads the state:
+nothing here runs @apply@, selects a workspace (the workspace is given in
+@TF_WORKSPACE@, which changes nothing on disk), is an
+'Salmon.Builtin.Extension.Op', or writes anything: it is derivation logic
+for a 'Salmon.Op.Configure.Configure' step (@gen@), so a missing output is
+an error at seed-to-directive time, before any node runs.
 
 The naming contract is the spec's: a dependent asks for the names /it/
 uses (@machine_ab_0_ip@) through an 'OutputsHandle', which maps them to
@@ -14,7 +18,9 @@ edits a @.tf@ file to be readable.
 
 Sensitive outputs. @terraform output -json@ prints a @sensitive@ output's
 value in clear, so a captured file is secret material and is handled like
-any other pre-provisioned secret file. 'parseOutputs' keeps only the fact
+any other pre-provisioned secret file, and a live run's standard output
+is held in memory only, never reported and never quoted in an error.
+'parseOutputs' keeps only the fact
 that a sensitive output exists: its value is dropped and is not in
 'Outputs', its 'Show', or any 'ReadError'. 'output' refuses it.
 'sensitiveOutput' checks at @gen@ time that it exists and returns a
@@ -30,6 +36,12 @@ module SreBox.TerraformState (
     capturedOutputs,
     renaming,
     sourceDescription,
+    liveWorkdir,
+
+    -- * Running @terraform output -json@
+    terraformOutputArgs,
+    terraformOutputEnv,
+    terraformOutputProcess,
 
     -- * Reading
     Outputs,
@@ -37,6 +49,7 @@ module SreBox.TerraformState (
     outputNames,
     sensitiveNames,
     readOutputs,
+    readOutputsWith,
     parseOutputs,
 
     -- * Looking outputs up
@@ -44,6 +57,7 @@ module SreBox.TerraformState (
     sensitiveOutput,
     SensitiveOutput (..),
     readSensitive,
+    readSensitiveWith,
     Secret,
     revealSecret,
 
@@ -63,19 +77,41 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import System.Environment (getEnvironment)
+import System.Exit (ExitCode (..))
+import System.Process (CreateProcess (..), proc)
+import System.Process.ByteString (readCreateProcessWithExitCode)
 
--- | Where a root's outputs are read from. Only a captured file for now; a
--- live @terraform output -json@ is a later step of the spec.
-newtype TerraformSource
+-- | Where a root's outputs are read from.
+data TerraformSource
     = -- | a @terraform output -json > FILE@ snapshot
       CapturedOutputs FilePath
+    | {- | a Terraform root directory, read by running
+      @terraform -chdir=DIR output -json@ each time the outputs are read
+      (at @gen@, and again by 'readSensitive' at @up@\/@check@), with
+      @TF_WORKSPACE@ set to the workspace when one is given
+      -}
+      LiveWorkdir FilePath (Maybe Text)
     deriving (Eq, Ord, Show)
 
+-- | @{"captured_outputs": FILE}@, or @{"live_workdir": DIR}@ with an optional @"workspace"@.
 instance ToJSON TerraformSource where
     toJSON (CapturedOutputs path) = Aeson.object ["captured_outputs" .= path]
+    toJSON (LiveWorkdir dir ws) = Aeson.object (("live_workdir" .= dir) : maybe [] (\w -> ["workspace" .= w]) ws)
 
 instance FromJSON TerraformSource where
-    parseJSON = Aeson.withObject "TerraformSource" $ \o -> CapturedOutputs <$> o .: "captured_outputs"
+    parseJSON = Aeson.withObject "TerraformSource" $ \o -> do
+        captured <- o .:? "captured_outputs"
+        live <- o .:? "live_workdir"
+        ws <- o .:? "workspace"
+        case (captured, live, ws) of
+            (Just path, Nothing, Nothing) -> pure (CapturedOutputs path)
+            (Nothing, Just dir, _) -> pure (LiveWorkdir dir ws)
+            (Just _, Nothing, Just _) -> fail "\"workspace\" goes with \"live_workdir\", not with \"captured_outputs\""
+            (Just _, Just _, _) -> fail "a Terraform source is either \"captured_outputs\" or \"live_workdir\", not both"
+            (Nothing, Nothing, _) -> fail "a Terraform source needs \"captured_outputs\" (a file) or \"live_workdir\" (a root directory)"
 
 {- | A root's outputs as a dependent sees them: the source, and a mapping
 from the name salmon asks for to the name in the Terraform root. A name
@@ -99,13 +135,41 @@ instance FromJSON OutputsHandle where
 capturedOutputs :: FilePath -> OutputsHandle
 capturedOutputs path = OutputsHandle (CapturedOutputs path) Map.empty
 
+-- | A root read live, every name asked for as is.
+liveWorkdir :: FilePath -> Maybe Text -> OutputsHandle
+liveWorkdir dir ws = OutputsHandle (LiveWorkdir dir ws) Map.empty
+
 -- | Ask for salmon's first name under Terraform's second one (the last pair wins).
 renaming :: [(Text, Text)] -> OutputsHandle -> OutputsHandle
 renaming pairs h = h{handleNames = Map.union (Map.fromList pairs) h.handleNames}
 
--- | How errors name the root: the path of the captured file.
+-- | How errors name the root: the path of the captured file, or the root directory and its workspace.
 sourceDescription :: TerraformSource -> Text
 sourceDescription (CapturedOutputs path) = "terraform outputs captured in " <> Text.pack path
+sourceDescription (LiveWorkdir dir ws) =
+    "terraform outputs of the root in " <> Text.pack dir <> maybe "" (\w -> " (workspace \"" <> w <> "\")") ws
+
+-- | The arguments of @terraform@ that print a root's outputs: @-chdir=DIR output -json@.
+terraformOutputArgs :: FilePath -> [String]
+terraformOutputArgs dir = ["-chdir=" <> dir, "output", "-json"]
+
+{- | The environment @terraform output -json@ runs in, from the current one:
+unchanged without a workspace (an ambient @TF_WORKSPACE@ is then honoured,
+as it would be for a human); with one, @TF_WORKSPACE@ set to it (replacing
+any ambient one). @terraform workspace select@ is not used because it
+writes the selection into the root's @.terraform@ directory.
+-}
+terraformOutputEnv :: Maybe Text -> [(String, String)] -> Maybe [(String, String)]
+terraformOutputEnv Nothing _ = Nothing
+terraformOutputEnv (Just ws) env = Just (("TF_WORKSPACE", Text.unpack ws) : filter ((/= "TF_WORKSPACE") . fst) env)
+
+{- | The process 'LiveWorkdir' runs, with @terraform@ the given program.
+Its standard input is given by the caller ('readSource' passes an empty
+pipe that is closed at once, as "Salmon.Builtin.Nodes.Binary"'s
+@execDetached@ does): it never inherits salmon's.
+-}
+terraformOutputProcess :: FilePath -> FilePath -> Maybe Text -> [(String, String)] -> CreateProcess
+terraformOutputProcess program dir ws env = (proc program (terraformOutputArgs dir)){env = terraformOutputEnv ws env}
 
 terraformName :: OutputsHandle -> Text -> Text
 terraformName h asked = Map.findWithDefault asked asked h.handleNames
@@ -136,7 +200,7 @@ here carries an output's value, nor the document's text: the rendered
 error is public.
 -}
 data ReadError
-    = -- | the file could not be read (the reason is the IO error's)
+    = -- | the file could not be read (the reason is the IO error's), or a live @terraform output -json@ could not be run or failed (its exit code and stderr, never its stdout)
       CannotRead TerraformSource Text
     | -- | the file is not JSON at all (the parser's message is not kept: it may quote the file)
       NotJson TerraformSource
@@ -152,7 +216,8 @@ data ReadError
 
 renderReadError :: ReadError -> Text
 renderReadError err = case err of
-    CannotRead src why -> sourceDescription src <> ": cannot read the file: " <> why
+    CannotRead src@(CapturedOutputs _) why -> sourceDescription src <> ": cannot read the file: " <> why
+    CannotRead src@(LiveWorkdir _ _) why -> sourceDescription src <> ": cannot read the outputs: " <> why
     NotJson src -> sourceDescription src <> ": not JSON"
     NotOutputs src why -> sourceDescription src <> ": not a `terraform output -json` document: " <> why
     MissingOutput src asked tf -> sourceDescription src <> ": no output " <> named asked tf
@@ -166,18 +231,43 @@ renderReadError err = case err of
         | otherwise = quoted tf <> " (asked for as " <> quoted asked <> ")"
     quoted t = "\"" <> t <> "\""
 
--- | Read and parse the handle's captured file.
+-- | Read and parse the handle's outputs: its captured file, or a live @terraform output -json@ (the @terraform@ on @PATH@).
 readOutputs :: OutputsHandle -> IO (Either ReadError Outputs)
-readOutputs h = do
-    r <- readSource h.handleSource
+readOutputs = readOutputsWith "terraform"
+
+-- | 'readOutputs' with the program to run for a 'LiveWorkdir' (a path, or a name looked up on @PATH@).
+readOutputsWith :: FilePath -> OutputsHandle -> IO (Either ReadError Outputs)
+readOutputsWith program h = do
+    r <- readSource program h.handleSource
     pure (r >>= parseOutputs h)
 
-readSource :: TerraformSource -> IO (Either ReadError ByteString.ByteString)
-readSource src@(CapturedOutputs path) = do
+{- | The bytes of a source. A live run's failure is 'CannotRead' with the
+exit code and what @terraform@ wrote on its standard error (its
+diagnostics, cut to 'stderrKept' characters); its standard output, which
+holds sensitive values in clear, is in no error.
+-}
+readSource :: FilePath -> TerraformSource -> IO (Either ReadError ByteString.ByteString)
+readSource _ src@(CapturedOutputs path) = do
     r <- try (ByteString.readFile path)
     pure $ case r of
         Left (e :: IOException) -> Left (CannotRead src (Text.pack (show e)))
         Right bytes -> Right bytes
+readSource program src@(LiveWorkdir dir ws) = do
+    env <- getEnvironment
+    r <- try (readCreateProcessWithExitCode (terraformOutputProcess program dir ws env) "")
+    pure $ case r of
+        Left (e :: IOException) -> Left (CannotRead src ("cannot run " <> Text.pack program <> ": " <> Text.pack (show e)))
+        Right (ExitSuccess, out, _) -> Right out
+        Right (ExitFailure n, _, err) ->
+            Left (CannotRead src (Text.pack program <> " output -json exited with code " <> Text.pack (show n) <> diagnostics err))
+  where
+    diagnostics err = case Text.strip (Text.decodeUtf8With Text.lenientDecode err) of
+        "" -> ""
+        t -> ": " <> Text.takeEnd stderrKept t
+
+-- | How much of a failed @terraform output -json@'s standard error an error keeps (its end).
+stderrKept :: Int
+stderrKept = 2000
 
 {- | Parse the bytes of a @terraform output -json@ document: an object of
 outputs, each an object with a boolean @sensitive@ and a @value@ (and a
@@ -267,12 +357,17 @@ instance Show (Secret a) where
 revealSecret :: Secret a -> a
 revealSecret (Secret a) = a
 
-{- | Read a 'SensitiveOutput''s value from its source, for @up@ or @check@.
+{- | Read a 'SensitiveOutput''s value from its source, for @up@ or @check@
+(a 'LiveWorkdir' runs @terraform output -json@ again).
 A type mismatch says only that it is one, not what the decoder said.
 -}
 readSensitive :: (FromJSON a) => SensitiveOutput -> IO (Either ReadError (Secret a))
-readSensitive s = do
-    r <- readSource src
+readSensitive = readSensitiveWith "terraform"
+
+-- | 'readSensitive' with the program to run for a 'LiveWorkdir'.
+readSensitiveWith :: (FromJSON a) => FilePath -> SensitiveOutput -> IO (Either ReadError (Secret a))
+readSensitiveWith program s = do
+    r <- readSource program src
     pure $ do
         bytes <- r
         doc <- maybe (Left (NotJson src)) Right (Aeson.decodeStrict bytes)

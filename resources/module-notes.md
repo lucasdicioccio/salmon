@@ -3424,11 +3424,12 @@ experimental package's build (it builds `Service` with `noHardening` only).
 ## `SreBox.TerraformState`: reading a captured `terraform output -json` (feature `58d0431b`)
 
 Step 1 of `specs/terraform-integration.md` (the read-only "Model A"): derivation logic for a `Configure` step,
-not an `Op`. Nothing here runs `terraform`, writes, or has an `up`/`down`; the live `terraform output -json`
-shell-out and the wiring into the control-plane seed are later cards.
+not an `Op`. Nothing here writes or has an `up`/`down`; the only `terraform` it runs is the read-only
+`output -json` of a `LiveWorkdir` (step 3, below).
 
-- **Source and handle.** `TerraformSource` has one constructor, `CapturedOutputs FilePath` (JSON
-  `{"captured_outputs": PATH}`). An `OutputsHandle` is a source plus the spec's naming contract: a map from the
+- **Source and handle.** `TerraformSource` is `CapturedOutputs FilePath` (JSON
+  `{"captured_outputs": PATH}`, unchanged) or `LiveWorkdir FilePath (Maybe Text)` (JSON `{"live_workdir": DIR}`
+  plus an optional `"workspace"`; both keys, neither, or a workspace with a captured file are refused). An `OutputsHandle` is a source plus the spec's naming contract: a map from the
   name salmon asks for to the Terraform output's name, identity for an unmapped name (`capturedOutputs`,
   `renaming`, last pair wins; JSON `{"source": ..., "names": {...}}`, `names` optional).
 - **Parsing.** `parseOutputs`/`readOutputs` accept an object of `{sensitive, type, value}`. A missing or
@@ -3441,7 +3442,31 @@ shell-out and the wiring into the control-plane seed are later cards.
   is dropped, so `Outputs`'s derived `Show` and every `ReadError` are public. `output` refuses one
   (`SensitiveRefused`). `sensitiveOutput` checks existence at `gen` time and returns a `SensitiveOutput` (source
   and names, no value, with JSON instances so it can travel in a directive); `readSensitive` re-reads the file at
-  `up`/`check` time and returns a `Secret a` whose `Show` is a fixed string (`revealSecret` takes it out). A
+  `up`/`check` time and returns a `Secret a` whose `Show` is a fixed string (`revealSecret` takes it out).
+- **Live root (`LiveWorkdir`, feature `28b93fc4`, step 3).** Reading runs `terraform -chdir=DIR output -json`
+  (the `terraform` on `PATH`; `readOutputsWith`/`readSensitiveWith` take another program) at `gen`, and
+  `readSensitive` runs it again at `up`/`check`. The workspace goes in `TF_WORKSPACE` (replacing an ambient one;
+  without a workspace the environment is untouched), not `terraform workspace select`, which would write the
+  selection into the root's `.terraform`. Stdin is an empty pipe closed at once (what `Binary.execDetached`
+  does); stdout, which holds sensitive values in clear, is only held in memory and is in no error. A failed run
+  is `CannotRead` with the exit code and the last 2000 characters of terraform's stderr (its diagnostics are
+  taken to be public; an owner question in the PR); a missing program is `CannotRead "cannot run ..."`. Not
+  `Binary.untrackedExecOutput`: its `CommandFailed` carries stdout. `salmon-control-plane` anchors a relative
+  `live_workdir` at the declaration's directory; `--terraform-outputs` still replaces either source with a file.
+  **Run (2026-12-18, the author's workstation):** `-p TerraformState` (40 cases, `--quickcheck-tests 300`) with
+  13 new ones against a stub `terraform` shell script written by the test (argv, `TF_WORKSPACE`, empty stdin,
+  `readSensitive` re-running it, a failing run's error carrying stderr and no stdout, not-JSON stdout, a missing
+  program; properties: source JSON round trip with the captured encoding unchanged, the workspace environment, a
+  live read equal to `parseOutputs` of the stub's stdout and no sensitive value in a failed one's error), and
+  `-p ControlPlane` in `salmon-apps-test` (82, one new: a relative `live_workdir` anchored and named in the
+  refusal). By hand: a real `terraform` 1.9 (the `hashicorp/terraform` image under rootless podman,
+  `--network=none`, local state, no provider, through a `terraform` wrapper script on `PATH`) applied a root
+  with the example's outputs plus a sensitive one in workspace `blue`; `salmon-control-plane config` of the example
+  declaration with `{"live_workdir": "cp-root", "workspace": "blue"}` printed the same bytes as the hand-typed
+  declaration, the root's selected workspace stayed `default`, the default workspace (no outputs) was refused
+  naming every binding, and a missing root was refused with the exit code and stderr (podman's, through the
+  wrapper). **Not run:** `terraform` installed natively; a remote backend or one needing credentials; a root
+  whose `output` prompts or needs `init`. A
   sensitive value of the wrong type is `WrongType ... Nothing`: aeson's message is dropped. A file that is not
   JSON is `NotJson` with no parser message, because aeson's may quote the text. No digest of a value is
   computed. This differs from the spec's §4 sketch ("surface them as plain values at `gen` time"): a plain value
