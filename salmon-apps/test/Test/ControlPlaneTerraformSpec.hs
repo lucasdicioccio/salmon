@@ -193,6 +193,15 @@ loadTests =
             case r of
                 Left why -> assertBool why ("tf-outputs.json: cannot read the file" `Text.isInfixOf` Text.pack why)
                 Right _ -> assertFailure "loaded"
+    , testCase "a relative live_workdir is the declaration's directory, and a failed run is refused naming it" $
+        withSystemTempDirectory "salmon-cp-tf" $ \dir -> do
+            let live = tf0{tf_outputs = handle0{handleSource = LiveWorkdir "infra" (Just "prod")}}
+            LByteString.writeFile (dir </> "d.json") (Aeson.encode (stripped seedT{cp_terraform = Just live}))
+            -- no such root: whether or not a terraform is on PATH, reading fails
+            r <- loadSeed (dir </> "d.json")
+            case r of
+                Left why -> assertBool why (("terraform outputs of the root in " <> Text.pack (dir </> "infra") <> " (workspace \"prod\"): cannot read") `Text.isPrefixOf` Text.pack why)
+                Right _ -> assertFailure "loaded"
     , testCase "--terraform-outputs without a cp_terraform is refused" $
         withSystemTempDirectory "salmon-cp-tf" $ \dir -> do
             LByteString.writeFile (dir </> "d.json") (Aeson.encode seed0)

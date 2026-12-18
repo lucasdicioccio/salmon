@@ -74,7 +74,8 @@ loadSeed :: FilePath -> IO (Either String ControlPlaneSeed)
 loadSeed = loadSeedWith Nothing
 
 {- | 'loadSeed', with a captured @terraform output -json@ in place of the
-one the declaration names. A relative path in the declaration is read from
+source the declaration names (a captured file or a live root). A relative
+path in the declaration (a captured file, or a @live_workdir@) is read from
 the declaration's directory; one given here, from the current directory.
 -}
 loadSeedWith :: Maybe FilePath -> FilePath -> IO (Either String ControlPlaneSeed)
@@ -100,6 +101,7 @@ loadSeedWith outputsOverride path = do
     terraformOf v = Aeson.withObject "ControlPlaneSeed" (\o -> (,) v <$> o Aeson..:? "cp_terraform") v
     withSource f h = h{handleSource = f h.handleSource}
     anchorSource home (CapturedOutputs p) = CapturedOutputs (anchor home p)
+    anchorSource home (LiveWorkdir d ws) = LiveWorkdir (anchor home d) ws
     setKey k x (Aeson.Object o) = Aeson.Object (KeyMap.insert k x o)
     setKey _ _ v = v
     anchored home cp = cp{cp_apps = [app{app_binary = anchor home app.app_binary} | app <- cp.cp_apps]}
