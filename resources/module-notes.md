@@ -8525,6 +8525,49 @@ Layer 2: `Test.PgBouncerScramSpec`'s last step, `ScramAuth` with the password fr
 query through pgbouncer 1.24.1 to Postgres 17 in rootless podman. **Not run:** an `Md5Auth` file user against a live
 bouncer (rendered output is equal to the inline one, which is what the md5 spec feeds pgbouncer), salmon's file node
 writing the userlist as `postgres` (needs root), a rotation restarting a real unit, a real host or VM.
+**`PgBouncer.AuthQueryAuth`: pgbouncer's `auth_query`, no per-user secret stored** (feature `f39c7280`, the
+owner's decision on PR https://github.com/lucasdicioccio/salmon/pull/375). Opt-in, a third `BouncerAuth` constructor
+carrying an `AuthQuery` (`authQuery user path` gives the defaults): the ini is `ScramAuth`'s plus `auth_user`,
+`auth_query = SELECT usename, passwd FROM <schema>.<function>($1)` and, if set, `auth_dbname` (pgbouncer 1.20+),
+right after `auth_file`; `Md5Auth`/`ScramAuth` render nothing new (their ini pins are unchanged). pgbouncer looks a
+user missing from the auth file up through the lookup role, authenticates the client against the verifier, and logs
+in upstream with the client's own SCRAM keys (pass-through), so salmon and pgbouncer store no password, verifier or
+hash for those users. The auth file holds `bouncer_users` (still needed for the admin console's users) and, last, the
+lookup role, whose password is a pre-provisioned file read verbatim at `up`/`check` (`renderAuthQueryUserlist`
+reuses `AuthUserPasswordFile`): so `protectedUserlist` is now "not `Md5Auth`" (0600 `postgres:postgres`, keyed watch
+line), and the graph is `ScramAuth`'s (same refs, pinned). Names are written unquoted in the ini, so
+`authQueryProblems` refuses a name that is not `[a-z_][a-z0-9_]*` (63 max), the lookup role also in `bouncer_users`,
+and an `auth_dbname` that is no declared alias; the refusal is thrown by the auth file node's `IO` contents before any
+file is read (so at `up`, and pgbouncer is not set up on that config), its text names what it refuses (no secret is
+involved). The Postgres side is a new module, `Salmon.Builtin.Nodes.PgBouncer.AuthQuery` (kept out of `PgBouncer`,
+which does not import `Postgres`): `lookupRole` is `Postgres.userPassFile` on the same password file, and
+`lookupFunction` (ref `pgbouncer-auth-query-function` (port, db, schema, function); after the database and the role)
+runs one transaction as the `postgres` OS user in one database: refuse a schema or function of those names whose
+comment lacks `salmon-pgbouncer-auth-query:` (never adopted), `CREATE SCHEMA IF NOT EXISTS`, mark it, `REVOKE ALL ...
+FROM PUBLIC`, `GRANT USAGE` to the role; `CREATE OR REPLACE FUNCTION ... LANGUAGE sql STABLE SECURITY DEFINER SET
+search_path = pg_catalog, pg_temp`, every name qualified, returning `pg_authid`'s verifier only for a login,
+non-superuser role whose password is stored as SCRAM and whose `VALID UNTIL` has not passed (an md5 hash is
+password-equivalent; a superuser never comes through the bouncer); mark it with the role's name, revoke `EXECUTE` from
+`PUBLIC`, grant it to the role alone. Its check compares marker+role, body (`prosrc`), `prosecdef`, `proconfig`,
+`PUBLIC`'s `EXECUTE` (a NULL ACL counts as granted) and the role's; `down` drops a marked function and refuses an
+unmarked one, the schema stays. Defaults chosen conservatively (owner questions on the PR): schema `pgbouncer` (as
+pgbouncer's docs), function `salmon_user_lookup` (salmon's own, so a hand-made `user_lookup` is untouched), a
+`pgbouncer` schema salmon did not make is refused, the function owned by the `postgres` role that creates it, no
+`auth_dbname` (pgbouncer's default: declare the function in every database a client may ask for). **Run:** Layer 0
+(`PgBouncerSpec`, group "AuthQueryAuth"): the ini pinned against `ScramAuth`'s, `auth_dbname` only when set, the
+auth file (lookup role last, rotation, escaping), the graph equal to `ScramAuth`'s with the userlist 0600 and keyed,
+graph build reads no file and nothing in ref/help/notes follows its content, the refusals before any read, the
+function's SQL and check verdicts, the function node's ref/help/notes/predecessors. Layer 2 (`PgBouncerScramSpec`'s
+second case, its own container, ~10 s cached): Postgres 17 and pgbouncer 1.24.1, default hba; `lookupFunctionSql`
+applied twice, `inspectLookupFunctionSql` read back as `Success`; asked as `postgres` the function gives `alice`'s
+SCRAM verifier and nothing for a superuser, an md5-stored role or an unknown name; `alice` cannot run it; a
+hand-made schema is refused; the auth file holds the lookup role alone, and `alice` (in no auth file) queries
+through the bouncer with `require_auth=scram-sha-256`; the superuser, the md5 role and a wrong password are refused;
+with `auth_dbname = app` she gets in on `app2`, whose database has no function; `dropLookupFunctionSql` leaves the
+check at "does not exist". **Not run:** the two nodes through salmon itself (they use `sudo -u postgres`; the test
+feeds their SQL to `psql` in the container), the auth file written by salmon's file node as `postgres`, the unit
+under systemd with this ini, a real host or VM, pgbouncer older than 1.24.1, `lookupRole` (it is
+`Postgres.userPassFile`, whose own specs stand).
 **`PgBouncer.setupSandboxed`: Tier A and Tier B together** (feature `0b614d85`, phase 4 of
 `specs/service-sandboxing.md`). Opt-in, like `setupHardened` (`setup` and `setupHardened` render the bytes they did and
 have the graphs they had): its unit is `sandboxedSystemdConfig`, i.e. `sandboxedHardening` for systemd's directives and
