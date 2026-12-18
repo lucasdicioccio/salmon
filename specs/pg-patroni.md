@@ -323,6 +323,12 @@ one of them, or on a fourth VM.
 | T6 | Create a database and a clone through the routed endpoint, fail over, repeat | both work on each leader; no admin node ever ran against a replica |
 | T7 | Add a fourth member | etcd's join phase runs, not a bootstrap; Patroni builds the replica from the archive if one is configured |
 
+*T1 and T3 run at Layer 2 (two members and an etcd in one podman container,
+the leader's processes killed) and are written, not run, for the three VMs
+(`Test/PatroniFailoverSpec.hs`); the members' own graph is not run, only what
+its `up` would find is checked. HAProxy is not in it. See
+`resources/module-notes.md`.*
+
 T3 is the test the whole design rests on, and the reason "the primary never
 appears in a directive" is a rule rather than a guideline.
 
