@@ -96,6 +96,7 @@ import qualified Test.PostgresSwitchoverSpec as PostgresSwitchoverSpec
 import qualified Test.PostgresTemplateSpec as PostgresTemplateSpec
 import qualified Test.PostgresMultiHostSpec as PostgresMultiHostSpec
 import qualified Test.PostgresRemoteSpec as PostgresRemoteSpec
+import qualified Test.PostgresTemplateRemoteSpec as PostgresTemplateRemoteSpec
 import qualified Test.PostgresUserSpec as PostgresUserSpec
 import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
@@ -189,6 +190,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , PostgresTemplateSpec.sandboxTests
                 , PostgresUserSpec.sandboxTests
                 , PostgresRemoteSpec.sandboxTests
+                , PostgresTemplateRemoteSpec.sandboxTests
                 , PostgresMultiHostSpec.sandboxTests
                 , MigratorTemplateSpec.tests
                 , PgBackRestSpec.sandboxTests
@@ -307,6 +309,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PostgresTemplateSpec.tests
             , PostgresUserSpec.tests
             , PostgresRemoteSpec.tests
+            , PostgresTemplateRemoteSpec.tests
             , PostgresMultiHostSpec.tests
             , PostgresTlsSpec.tests
             , PostgrestCloudRunSpec.tests

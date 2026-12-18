@@ -31,11 +31,22 @@ when a build finishes and compared by the check, and it goes into the node's
 @notes@ so that under @run serve@ a re-declaration with new inputs is seen
 as a change to the node (see "Salmon.Actions.Serve"'s @Stale@) rather than
 as the same node declared again.
+
+= Over a connection string
+
+'remoteTemplate' is the same node reaching the server through libpq as a
+named admin role ("Salmon.Builtin.Nodes.Postgres.Remote".@Admin@: a routed
+endpoint, a VIP, a managed server) rather than as the @postgres@ OS user:
+the same SQL and marker guards, the same fingerprint check, the same opaque
+build. Clones of it are
+"Salmon.Builtin.Nodes.Postgres.Remote".@remoteCloneDatabase@.
 -}
 module SreBox.PostgresTemplate (
     Report (..),
     Template (..),
     template,
+    remoteTemplate,
+    templateNotes,
     fingerprint,
     fileFingerprintParts,
 ) where
@@ -57,8 +68,9 @@ import GHC.Generics (Generic)
 import qualified Salmon.Actions.Dot as Dot
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin)
+import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin, withBinaryStdinAtUp)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import qualified Salmon.Builtin.Nodes.Postgres.Remote as Remote
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -68,6 +80,7 @@ import Salmon.Reporter
 data Report
     = TemplateSql !Postgres.Report
     | Build !Postgres.DatabaseName !(UpDown.Report Extension)
+    | RemoteTemplateSql !Remote.Report
     deriving (Show)
 
 -------------------------------------------------------------------------------
@@ -114,7 +127,7 @@ template r cluster psql server tpl build =
                           -- clone under one name is a collision worth reporting.
                           ref = mkRef "pg-db" (port, name)
                         , help = Text.unwords ["builds template database", name]
-                        , notes = ["built from inputs " <> tpl.template_fingerprint, "rebuilt from nothing whenever the inputs change"]
+                        , notes = templateNotes tpl
                         , check = Postgres.checkTemplate port name tpl.template_fingerprint
                         , up = do
                             prepare r'
@@ -132,6 +145,53 @@ template r cluster psql server tpl build =
     port = server.serverPort
     r' = contramap (TemplateSql . Postgres.PGTemplate name) r
     batch sql = withBinaryStdin psql (Postgres.psqlBatchRun_Sudo port) Postgres.PsqlBatch (Text.encodeUtf8 sql)
+
+-- | A template's @notes@: the inputs it is built from (not a secret), and how a change is handled.
+templateNotes :: Template -> [Text]
+templateNotes tpl = ["built from inputs " <> tpl.template_fingerprint, "rebuilt from nothing whenever the inputs change"]
+
+{- | 'template' over a connection string: the database is built, stamped and
+locked at the admin's server, the build again a nested walk from inside
+@up@. @build@ reaches the database by its own means (a remote migration
+graph, normally, connecting to 'template_database').
+
+There is no cluster dependency: the server is not salmon's to set up here.
+Add one with @inject@ if it is. The admin's password file is read at @up@
+and @check@, never at graph build, and goes to psql on stdin.
+
+Keyed by "Salmon.Builtin.Nodes.Postgres.Remote".@databaseRef@, like a
+@remoteDatabase@ or a @remoteCloneDatabase@ of the same name at the same
+site. Through a routed admin, the prepare and the lock each go to whichever
+member accepts writes when they run; a failover between them makes the lock
+fail (the database is not on the new leader, or is half-built there), and
+the next pass starts over.
+-}
+remoteTemplate ::
+    Reporter Report ->
+    Track' (Binary "psql") ->
+    Remote.Admin ->
+    Template ->
+    Op ->
+    Op
+remoteTemplate r psql a tpl build =
+    withBinaryStdinAtUp psql (Remote.psqlRemoteRun a) (Remote.RemoteTemplateStep name) $ \batch ->
+        op "pg-remote-template" nodeps $ \actions ->
+            actions
+                { ref = Remote.databaseRef a name
+                , help = Text.unwords ["builds template database", name, "at", Remote.adminSite a]
+                , notes = templateNotes tpl
+                , check = Remote.remoteCheckTemplate a name tpl.template_fingerprint
+                , up = do
+                    Remote.upWith a (pure (Postgres.prepareTemplateSql name)) batch r'
+                    ok <- UpDown.upTree (contramap (Build name) r) (pure . runIdentity) build
+                    unless ok (throwIO (userError ("building template " <> Text.unpack name <> " failed")))
+                    Remote.upWith a (pure (Postgres.lockTemplateSql name tpl.template_fingerprint)) batch r'
+                , down = Remote.upWith a (pure (Postgres.dropTemplateSql name)) batch r'
+                , dynamics = [toDyn (Dot.OpaqueNode "template build")]
+                }
+  where
+    name = tpl.template_database
+    r' = contramap (RemoteTemplateSql . Remote.RemoteTemplateBatch name) r
 
 -------------------------------------------------------------------------------
 

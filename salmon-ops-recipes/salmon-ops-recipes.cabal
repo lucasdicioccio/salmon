@@ -222,6 +222,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PostgresTemplateSpec
                     , Test.PostgresUserSpec
                     , Test.PostgresRemoteSpec
+                    , Test.PostgresTemplateRemoteSpec
                     , Test.PostgresMultiHostSpec
                     , Test.PostgresTlsSpec
                     , Test.PostgrestCloudRunSpec
