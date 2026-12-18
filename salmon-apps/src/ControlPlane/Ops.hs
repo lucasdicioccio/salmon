@@ -29,29 +29,25 @@ module ControlPlane.Ops (
     lbTargetOp,
 ) where
 
-import Control.Exception (throwIO)
 import qualified Data.Text as Text
 
-import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (justInstall)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
-import qualified Salmon.Builtin.Nodes.Gcp.CloudDns as CloudDns
-import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
 import qualified Salmon.Builtin.Nodes.Nginx as Nginx
-import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
-import Salmon.Op.Track (Track (..), trackedGraph)
+import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
 
 import qualified SreBox.AppInstance as App
-import qualified SreBox.DnsFanout as Fanout
 import qualified SreBox.PostgresPair as Pair
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
+import ControlPlane.Front (dnsNodes, lbNode)
+import qualified ControlPlane.Patroni.Ops as Patroni
 import ControlPlane.Spec
 
 -- | Each shape of the directive, on the machine that evaluates it.
@@ -60,6 +56,9 @@ program = Track $ \spec -> case spec of
     ControlPlane plan -> planOp program plan
     AppTarget setup -> App.systemdAppInstance reportPrint App.defaultFilePaths setup
     LbTarget setup -> lbTargetOp setup
+    PatroniControlPlane plan -> Patroni.patroniPlanOp program plan
+    PatroniMemberTarget setup -> Patroni.memberTargetOp setup
+    PatroniBouncerTarget setup -> Patroni.bouncerTargetOp setup
 
 {- | The deployment. The first argument is the program the machines run
 (this binary's 'program'), given so that a test can fold the graph.
@@ -94,49 +93,9 @@ planOp self plan =
         | planned <- plan.plan_instances
         ]
 
-    lbs = map lbNode plan.plan_lbs
+    lbs = map (lbNode self plan.plan_name plan.plan_self) plan.plan_lbs
 
-    lbNode :: PlannedLb -> Op
-    lbNode lb =
-        op "control-plane-lb" (deps [trackedGraph call]) $ \actions ->
-            actions
-                { ref = mkRef "control-plane-lb" (plan.plan_name, lb.plb_label)
-                , help = Text.unwords ["load balancer", lb.plb_label, "on", lb.plb_ssh_user <> "@" <> lb.plb_ssh_host]
-                , notes = ["serves " <> v.vh_server_name <> " to " <> Text.pack (show (length v.vh_upstreams)) <> " upstreams" | v <- lb.plb_setup.lbs_vhosts]
-                }
-      where
-        call =
-            Self.uploadAndCallSelfAsSudo
-                reportPrint
-                reportPrint
-                "tmp"
-                (Self.Remote lb.plb_ssh_user lb.plb_ssh_host)
-                plan.plan_self
-                Ssh.preExistingRemoteMachine
-                self
-                CLI.Up
-                (LbTarget lb.plb_setup)
-
-    dns = case plan.plan_dns of
-        Nothing -> []
-        Just d ->
-            [ foldl inject (recordSetOf d f) lbs
-            | f <- d.pd_fanouts
-            ]
-
-    recordSetOf :: PlannedDns -> Fanout.Fanout -> Op
-    recordSetOf d f =
-        case Fanout.cloudDnsRecordSet (CloudDns.ManagedZone d.pd_zone (Core.Project d.pd_project) d.pd_zone_dns_name "") d.pd_ttl f of
-            Right rs -> CloudDns.recordSet reportPrint Core.gcloud rs
-            Left problems ->
-                -- 'ControlPlane.Gen.gen' refuses these; a directive written by hand may not
-                op "control-plane-dns" nodeps $ \actions ->
-                    actions
-                        { ref = mkRef "control-plane-dns" (Fanout.fanoutName f)
-                        , help = "the fan-out of " <> Fanout.fanoutName f <> " (refused)"
-                        , notes = problems
-                        , up = throwIO (userError (Text.unpack (Text.intercalate "; " problems)))
-                        }
+    dns = dnsNodes plan.plan_dns lbs
 
 -- | One load-balancer box: nginx, its vhost files, a restart when they change.
 lbTargetOp :: LbSetup -> Op

@@ -1,0 +1,143 @@
+{-# LANGUAGE DeriveGeneric #-}
+
+{- | The Patroni variant of a @salmon-control-plane@ declaration: the same
+applications, load balancers, DNS zone and profile as "ControlPlane.Seed",
+in front of a Patroni cluster instead of an operator-driven pair.
+
+A declaration is this shape when it has a @cp_patroni@ key (and no
+@cp_pair@). Its other keys are named as in the pair's declaration where
+they mean the same thing (@cp_name@, @cp_apps@, @cp_lb@, @cp_dns@,
+@cp_profile@, @cp_hba_method@, the passfile directories).
+
+What the cluster needs that this does /not/ make: etcd (the cluster's
+'cluster_etcd_hosts' are already there), Patroni's credentials fragment
+('cluster_secrets_file', on each member, carrying @postgresql.authentication@
+and @restapi.authentication@), the applications' role passfiles on the
+members and the application machines, and each role's password as a plain
+file on each bouncer ('cp_bouncer_password_dir').
+-}
+module ControlPlane.Patroni.Seed (
+    PatroniControlPlaneSeed (..),
+    ClusterSeed (..),
+    ClusterMemberSeed (..),
+    BouncerSeed (..),
+) where
+
+import Data.Aeson (FromJSON, ToJSON)
+import Data.Map.Strict (Map)
+import Data.Text (Text)
+import GHC.Generics (Generic)
+
+import ControlPlane.Seed (AppSeed, DnsSeed, HardwareProfile, LbSeed)
+
+-- | One deployment: a Patroni cluster, its bouncers, the applications, the load balancers.
+data PatroniControlPlaneSeed
+    = PatroniControlPlaneSeed
+    { cp_name :: Text
+    -- ^ names the deployment's grouping node; nothing else.
+    , cp_patroni :: ClusterSeed
+    , cp_bouncers :: [BouncerSeed]
+    -- ^ each a machine running HAProxy (routing to whichever member leads)
+    -- and PgBouncer in front of it. The applications connect to these.
+    , cp_hba_method :: Text
+    -- ^ @md5@ or @scram-sha-256@: how the members authenticate the
+    -- applications' roles (coming through the bouncers).
+    , cp_member_passfile_dir :: FilePath
+    -- ^ where, on /each member/, the application roles' @.pgpass@ files were
+    -- left: @DIR\/ROLE.pgpass@. Pre-provisioned; read where a member that is
+    -- not in recovery sets the role's password.
+    , cp_app_passfile_dir :: FilePath
+    -- ^ where, on /each application machine/, the same files were left.
+    , cp_bouncer_password_dir :: FilePath
+    -- ^ where, on /each bouncer/, each role's password was left as a file
+    -- holding the password alone (@DIR\/ROLE@, read verbatim: a trailing
+    -- newline is part of the password). PgBouncer's 'AuthUserPasswordFile'.
+    , cp_apps :: [AppSeed]
+    , cp_lb :: LbSeed
+    , cp_dns :: Maybe DnsSeed
+    , cp_profile :: Maybe HardwareProfile
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PatroniControlPlaneSeed
+instance ToJSON PatroniControlPlaneSeed
+
+{- | The cluster. Nothing in it says which member leads: Patroni decides, and
+everything routed to the leader asks Patroni's REST API at connect time.
+-}
+data ClusterSeed
+    = ClusterSeed
+    { cluster_scope :: Text
+    -- ^ Patroni's scope: the cluster's name in etcd.
+    , cluster_namespace :: Maybe Text
+    -- ^ the etcd key prefix. Absent: @\/service\/@.
+    , cluster_etcd_hosts :: [Text]
+    -- ^ @host:port@ of an etcd (v3 API) that already runs; plain HTTP.
+    , cluster_pg_version :: Text
+    -- ^ the Debian major version, e.g. @16@.
+    , cluster_pg_cluster :: Maybe Text
+    -- ^ postgresql-common's cluster name. Absent: @main@.
+    , cluster_pg_port :: Maybe Int
+    -- ^ absent: 5432.
+    , cluster_rest_port :: Maybe Int
+    -- ^ Patroni's REST API. Absent: 8008.
+    , cluster_config_dir :: Maybe FilePath
+    -- ^ the directory Patroni is started on. Absent: @\/etc\/patroni@.
+    , cluster_secrets_file :: FilePath
+    -- ^ Patroni's pre-provisioned credentials fragment, inside the config
+    -- directory, on every member.
+    , cluster_pg_hba :: [Text]
+    -- ^ @pg_hba.conf@ lines for the cluster itself (replication between
+    -- members, the local superuser); a line per application role and
+    -- bouncer is appended. Must hold @local all postgres peer@ (or @local
+    -- all all peer@): the applications' roles are made through it.
+    , cluster_bootstrap_parameters :: Maybe (Map Text Text)
+    -- ^ @postgresql.parameters@ at bootstrap, over the profile's settings.
+    , cluster_packages :: Maybe [Text]
+    -- ^ Debian packages each member needs besides @patroni@. Absent:
+    -- @postgresql-VERSION@ and @python3-etcd@.
+    , cluster_members :: [ClusterMemberSeed]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ClusterSeed
+instance ToJSON ClusterSeed
+
+data ClusterMemberSeed
+    = ClusterMemberSeed
+    { cm_name :: Text
+    -- ^ Patroni's member name, unique in the scope.
+    , cm_ssh_user :: Text
+    -- ^ a login with passwordless sudo (the self-call runs under @sudo@).
+    , cm_ssh_host :: Text
+    , cm_address :: Maybe Text
+    -- ^ the address other members, the bouncers' HAProxy and the member's
+    -- own check reach it at. Absent: 'cm_ssh_host'.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ClusterMemberSeed
+instance ToJSON ClusterMemberSeed
+
+-- | A bouncer machine: HAProxy to the leader on 127.0.0.1, PgBouncer in front.
+data BouncerSeed
+    = BouncerSeed
+    { pb_name :: Text
+    , pb_ssh_user :: Text
+    -- ^ a login with passwordless sudo.
+    , pb_ssh_host :: Text
+    , pb_for_members :: Maybe Text
+    -- ^ the address the members see its connections come from. Absent: 'pb_ssh_host'.
+    , pb_for_apps :: Maybe Text
+    -- ^ the address application machines connect to. Absent: 'pb_ssh_host'.
+    , pb_listen_port :: Maybe Int
+    -- ^ PgBouncer's. Absent: 6432.
+    , pb_max_client_conn :: Maybe Int
+    -- ^ absent: the profile's, else the pair's default.
+    , pb_default_pool_size :: Maybe Int
+    -- ^ absent: the profile's, else the pair's default.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON BouncerSeed
+instance ToJSON BouncerSeed

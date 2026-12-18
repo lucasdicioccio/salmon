@@ -28,8 +28,12 @@ library
                     Tui
                     Migrator
                     ControlPlane
+                    ControlPlane.Front
                     ControlPlane.Gen
                     ControlPlane.Ops
+                    ControlPlane.Patroni.Gen
+                    ControlPlane.Patroni.Ops
+                    ControlPlane.Patroni.Seed
                     ControlPlane.Seed
                     ControlPlane.Spec
                     ControlPlane.Terraform
@@ -236,6 +240,7 @@ test-suite salmon-apps-test
     hs-source-dirs:   test
     other-modules:    Test.ClickHouseToySpec
                     , Test.ControlPlaneSpec
+                    , Test.ControlPlanePatroniSpec
                     , Test.ControlPlaneTerraformSpec
                     , Test.CloudrunSpec
                     , Test.DevHostSpec

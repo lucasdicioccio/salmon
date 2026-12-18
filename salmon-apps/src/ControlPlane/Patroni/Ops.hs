@@ -1,0 +1,317 @@
+{- | The Patroni variant's nodes: a 'PatroniPlan' as a graph, composing the
+existing builtins and recipes.
+
+On the commanding machine ('patroniPlanOp'):
+
+* each member: this program called on it with a 'PatroniMemberTarget';
+* each bouncer machine: this program called on it with a
+  'PatroniBouncerTarget';
+* each application instance ("SreBox.AppInstance".'App.setupAppInstanceAfter':
+  the binary pushed, then this program called with an 'AppTarget'), after
+  every member's call (so that the member leading at the time made the role
+  and database) and after its bouncer's;
+* the load-balancer boxes and the DNS fan-out, exactly as in the pair
+  variant ("ControlPlane.Front".'lbNode', 'dnsNodes').
+
+On a member ('memberTargetOp'): the packages, Patroni
+("Salmon.Builtin.Nodes.Patroni".'Patroni.patroniMember'), then the
+applications' roles and databases ('applicationsScript'), made only if this
+member is not in recovery when the node runs.
+
+On a bouncer machine ('bouncerTargetOp'): HAProxy ('Haproxy.setup') on
+@127.0.0.1@ to whichever member answers @GET \/primary@, and PgBouncer
+('PgBouncer.setup') routing every application's database through it.
+
+Nothing here names a leader, in a @ref@, a @help@, a @note@ or a file.
+-}
+module ControlPlane.Patroni.Ops (
+    patroniPlanOp,
+    memberTargetOp,
+    bouncerTargetOp,
+    applicationsScript,
+    instanceConfig,
+) where
+
+import Control.Exception (throwIO)
+import Data.List (sort)
+import qualified Data.Text as Text
+import System.Exit (ExitCode (..))
+import System.Process (proc, readCreateProcessWithExitCode)
+
+import qualified Salmon.Builtin.CommandLine as CLI
+import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (Binary)
+import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
+import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb)
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
+import qualified Salmon.Builtin.Nodes.Patroni as Patroni
+import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import Salmon.Op.OpGraph (inject)
+import Salmon.Op.Ref (mkRef)
+import Salmon.Op.Track (Track (..), trackedGraph)
+import Salmon.Reporter (reportPrint)
+
+import qualified SreBox.AppInstance as App
+import qualified SreBox.PostgresPairPrereqs as Prereqs
+
+import ControlPlane.Front (dnsNodes, lbNode)
+import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, patroniConfigOf)
+import ControlPlane.Spec
+
+{- | The deployment. The first argument is the program the machines run
+(this binary's 'ControlPlane.Ops.program'), given so that a test can fold
+the graph.
+-}
+patroniPlanOp :: Track' Spec -> PatroniPlan -> Op
+patroniPlanOp self plan =
+    op "control-plane-patroni" (deps (members <> bouncers <> apps <> lbs <> dns)) $ \actions ->
+        actions
+            { ref = mkRef "control-plane-patroni" plan.ppl_name
+            , help = "the deployment " <> plan.ppl_name <> ", on the Patroni cluster " <> plan.ppl_cluster.cs_scope
+            , notes =
+                [ Text.pack (show (length plan.ppl_members)) <> " Patroni members, leader decided by Patroni"
+                , Text.pack (show (length plan.ppl_bouncers)) <> " bouncers, each through HAProxy to the leader"
+                , Text.pack (show (length plan.ppl_instances)) <> " application instances"
+                , Text.pack (show (length plan.ppl_lbs)) <> " load balancers"
+                , maybe "no DNS zone" (\d -> "DNS zone " <> d.pd_zone <> " in " <> d.pd_project) plan.ppl_dns
+                ]
+            }
+  where
+    members = map memberNode plan.ppl_members
+    bouncerNodes = [(b.pbo_name, bouncerNode b) | b <- plan.ppl_bouncers]
+    bouncers = map snd bouncerNodes
+
+    memberNode :: PlannedMember -> Op
+    memberNode pm =
+        op "control-plane-patroni-member" (deps [trackedGraph call]) $ \actions ->
+            actions
+                { ref = mkRef "control-plane-patroni-member" (plan.ppl_name, m.ms_name)
+                , help = Text.unwords ["Patroni member", m.ms_name, "of", plan.ppl_cluster.cs_scope, "on", m.ms_ssh_user <> "@" <> m.ms_ssh_host]
+                , notes =
+                    [ "reached at " <> m.ms_address
+                    , Text.pack (show (length pm.pm_setup.mset_applications)) <> " application roles, made here only while this member is not in recovery"
+                    ]
+                }
+      where
+        m = pm.pm_member
+        call = selfCall m.ms_ssh_user m.ms_ssh_host (PatroniMemberTarget pm.pm_setup)
+
+    bouncerNode :: PlannedBouncer -> Op
+    bouncerNode b =
+        op "control-plane-patroni-bouncer" (deps [trackedGraph call]) $ \actions ->
+            actions
+                { ref = mkRef "control-plane-patroni-bouncer" (plan.ppl_name, b.pbo_name)
+                , help = Text.unwords ["bouncer", b.pbo_name, "of", plan.ppl_cluster.cs_scope, "on", b.pbo_ssh_user <> "@" <> b.pbo_ssh_host]
+                , notes =
+                    [ "PgBouncer on port " <> Text.pack (show b.pbo_setup.bset_listen_port) <> ", reached by the applications at " <> b.pbo_for_apps
+                    , "HAProxy on 127.0.0.1:" <> Text.pack (show b.pbo_setup.bset_leader_port) <> ", to whichever member answers /primary"
+                    , "routes " <> Text.intercalate ", " b.pbo_setup.bset_databases
+                    ]
+                }
+      where
+        call = selfCall b.pbo_ssh_user b.pbo_ssh_host (PatroniBouncerTarget b.pbo_setup)
+
+    apps = map instanceNode plan.ppl_instances
+
+    instanceNode :: PatroniInstance -> Op
+    instanceNode i = case instanceConfig i of
+        Right cfg ->
+            App.setupAppInstanceAfter
+                (members <> [n | (name, n) <- bouncerNodes, name == i.pin_bouncer])
+                reportPrint
+                Ssh.preExistingRemoteMachine
+                self
+                plan.ppl_self
+                AppTarget
+                (App.uploadBinary reportPrint i.pin_binary)
+                cfg
+        Left problems ->
+            -- 'ControlPlane.Patroni.Gen.genPatroni' refuses these; a directive written by hand may not
+            op "app-instance" nodeps $ \actions ->
+                actions
+                    { ref = mkRef "app-instance" i.pin_name
+                    , help = Text.unwords ["app instance", i.pin_name, "(refused)"]
+                    , notes = problems
+                    , up = throwIO (userError (Text.unpack (Text.intercalate "; " problems)))
+                    }
+
+    lbs = map (lbNode self plan.ppl_name plan.ppl_self) plan.ppl_lbs
+
+    dns = dnsNodes plan.ppl_dns lbs
+
+    selfCall user host directive =
+        Self.uploadAndCallSelfAsSudo
+            reportPrint
+            reportPrint
+            "tmp"
+            (Self.Remote user host)
+            plan.ppl_self
+            Ssh.preExistingRemoteMachine
+            self
+            CLI.Up
+            directive
+
+{- | What the commanding machine pushes for one instance, or why not: an
+instance whose bouncer is not in the plan has no connection string.
+-}
+instanceConfig :: PatroniInstance -> Either [Text.Text] App.AppInstanceConfig
+instanceConfig i
+    | Text.null i.pin_bouncer_host = Left ["app instance \"" <> i.pin_name <> "\": no bouncer named \"" <> i.pin_bouncer <> "\""]
+    | otherwise =
+        Right
+            App.AppInstanceConfig
+                { App.app_cfg_name = i.pin_name
+                , App.app_cfg_remote = Self.Remote i.pin_ssh_user i.pin_ssh_host
+                , App.app_cfg_connection =
+                    Postgres.ConnString
+                        { Postgres.connstring_server = Postgres.Server i.pin_bouncer_host i.pin_bouncer_port
+                        , Postgres.connstring_user = Postgres.User i.pin_role
+                        , Postgres.connstring_user_pass = i.pin_passfile
+                        , Postgres.connstring_db = Postgres.Database i.pin_database
+                        }
+                , App.app_cfg_args = i.pin_args
+                , App.app_cfg_connstringFlag = i.pin_connstring_flag
+                }
+
+-------------------------------------------------------------------------------
+-- On a member
+
+{- | One member: Debian's packages, Patroni, then the applications' roles and
+databases. A directive naming a member the cluster does not have refuses.
+-}
+memberTargetOp :: MemberSetup -> Op
+memberTargetOp setup = case [m | m <- c.cs_members, m.ms_name == setup.mset_member] of
+    [m] ->
+        let member = Patroni.patroniMember reportPrint Debian.systemctl (patroniPackages c) (patroniConfigOf c m)
+         in applicationsNode setup `inject` member
+    _ ->
+        op "patroni-control-plane-member" nodeps $ \actions ->
+            actions
+                { ref = mkRef "patroni-control-plane-member" (c.cs_scope, setup.mset_member)
+                , help = "member " <> setup.mset_member <> " of " <> c.cs_scope <> " (refused)"
+                , notes = [refusal]
+                , up = throwIO (userError (Text.unpack refusal))
+                }
+  where
+    c = setup.mset_cluster
+    refusal = "the cluster " <> c.cs_scope <> " has no single member named " <> setup.mset_member
+
+{- | Patroni's package and the ones it needs (Postgres itself, etcd's client),
+as the binary 'Patroni.patroniMember' installs.
+
+Each package is installed after 'noMainCluster': Debian's @postgresql-V@
+otherwise creates (and starts) a cluster @V\/main@ on installation, whose
+data directory Patroni would then adopt instead of bootstrapping or cloning
+one. A machine where that already happened keeps its cluster: nothing here
+removes a data directory.
+-}
+patroniPackages :: ClusterSpec -> Track' (Binary "patroni")
+patroniPackages c = Track $ \_ ->
+    op "patroni-packages" (deps [deb (Package p) `inject` noMainCluster | p <- pkgs]) $ \actions ->
+        actions
+            { ref = mkRef "patroni-packages" pkgs
+            , help = "Debian packages for a Patroni member: " <> Text.unwords pkgs
+            }
+  where
+    pkgs = sort ("patroni" : c.cs_packages)
+
+{- | postgresql-common's drop-in saying that installing a server package
+creates no cluster (@createcluster.conf@'s own @create_main_cluster@, read
+from @createcluster.d@ as well).
+-}
+noMainCluster :: Op
+noMainCluster =
+    FS.filecontentsInSharedDir
+        (FS.FileContents "/etc/postgresql-common/createcluster.d/salmon-patroni.conf" ("# salmon: Patroni makes the cluster\ncreate_main_cluster = false\n" :: Text.Text))
+
+{- | The applications' roles, passwords and databases, made on this member if
+it is not in recovery when the node runs; on a replica it does nothing, as
+the pair's applications node does: the rows arrive through the WAL from
+whichever member made them. There is no @check@: every statement is
+compare-then-set, and asking costs what doing costs.
+-}
+applicationsNode :: MemberSetup -> Op
+applicationsNode setup =
+    op "patroni-cluster-applications" nodeps $ \actions ->
+        actions
+            { ref = mkRef "patroni-cluster-applications" (c.cs_scope, setup.mset_member)
+            , help = Text.unwords ["applications of", c.cs_scope, "on member", setup.mset_member, "(made only where not in recovery)"]
+            , notes =
+                [ Text.unwords ["role", a.ca_role, "owns database", a.ca_database <> ",", "password from", Text.pack a.ca_passfile]
+                | a <- setup.mset_applications
+                ]
+            , up = runScript (applicationsScript setup)
+            }
+  where
+    c = setup.mset_cluster
+
+{- | The script 'applicationsNode' runs, as root, on the member: whether the
+local server is in recovery, then the pair's statements
+('Prereqs.applicationStatements') if it is not. A server that does not
+answer fails the script; it is not read as a replica.
+-}
+applicationsScript :: MemberSetup -> String
+applicationsScript setup =
+    unlines $
+        [ "set -e"
+        , "export LANG=C LC_ALL=C"
+        , "salmon_recovery=$(" <> psqlBase <> " -c 'SELECT pg_is_in_recovery()')"
+        , "if [ \"$salmon_recovery\" = f ]; then"
+        ]
+            <> concatMap (map ("  " <>) . Prereqs.applicationStatements psqlBase . asApplication) setup.mset_applications
+            <> [ "  :"
+               , "elif [ \"$salmon_recovery\" = t ]; then"
+               , "  echo 'in recovery: the roles and databases are made where the server is not'"
+               , "else"
+               , "  echo \"unexpected answer from pg_is_in_recovery(): $salmon_recovery\" >&2"
+               , "  exit 1"
+               , "fi"
+               ]
+  where
+    c = setup.mset_cluster
+    psqlBase = "runuser -u postgres -- psql -p " <> show c.cs_pg_port <> " -tAX -v ON_ERROR_STOP=1 -d postgres"
+    asApplication :: ClusterApplication -> Prereqs.Application
+    asApplication a =
+        Prereqs.Application
+            { Prereqs.app_role = a.ca_role
+            , Prereqs.app_database = a.ca_database
+            , Prereqs.app_passfile = a.ca_passfile
+            , Prereqs.app_clients = []
+            , Prereqs.app_hba_method = ""
+            }
+
+-- | @sh -s@ with the script on standard input (never this process's own).
+runScript :: String -> IO ()
+runScript script = do
+    (code, out, err) <- readCreateProcessWithExitCode (proc "sh" ["-s"]) script
+    case code of
+        ExitSuccess -> pure ()
+        ExitFailure n ->
+            throwIO (userError ("the applications' script exited " <> show n <> ": " <> err <> out))
+
+-------------------------------------------------------------------------------
+-- On a bouncer machine
+
+-- | HAProxy and PgBouncer. A directive whose databases cannot be routed to the leader refuses.
+bouncerTargetOp :: BouncerSetup -> Op
+bouncerTargetOp s = case bouncerConfigOf s of
+    Right cfg ->
+        op "patroni-control-plane-bouncer" (deps [haproxy, PgBouncer.setup reportPrint Debian.systemctl Debian.pgbouncer cfg]) $ \actions ->
+            actions
+                { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
+                , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through HAProxy, to whichever member leads"
+                }
+    Left refusal ->
+        op "patroni-control-plane-bouncer" nodeps $ \actions ->
+            actions
+                { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
+                , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> " (refused)"
+                , notes = [refusal]
+                , up = throwIO (userError (Text.unpack refusal))
+                }
+  where
+    haproxy = Haproxy.setup reportPrint Debian.systemctl (Debian.installWith "haproxy") (haproxyConfigOf s)

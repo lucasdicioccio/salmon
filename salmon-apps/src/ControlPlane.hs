@@ -11,20 +11,22 @@ the directive from it (pure), "ControlPlane.Spec" is the directive, and
 
 The database tier is the operator-driven pair ("SreBox.PostgresPair"), which
 by the owner's decision (spec, open questions) is the tier for tests,
-disaster drills and low-SLA services; the Patroni tier for real traffic is
-not wired here yet.
+disaster drills and low-SLA services, or, for a declaration with a
+@cp_patroni@ key, a Patroni cluster ("ControlPlane.Patroni.Gen"), the
+tier for real traffic.
 
 Every secret is pre-provisioned on the machine that reads it: the pair's
 passfiles where "SreBox.PostgresPairPrereqs" says, and each application
 role's @.pgpass@ under the declared directories. This binary moves none.
 -}
-module ControlPlane (main, configure, loadSeed, loadSeedWith) where
+module ControlPlane (main, configure, Declaration (..), loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith) where
 
 import Control.Exception (throwIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import Data.Bifunctor (first)
+import Data.List (intercalate)
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
 import Options.Applicative (execParser, fullDesc, header, info, progDesc)
@@ -40,6 +42,9 @@ import Salmon.Reporter (reportPrint)
 import SreBox.TerraformState (OutputsHandle (..), TerraformSource (..), readOutputs, renderReadError)
 
 import qualified ControlPlane.Gen as Gen
+import qualified ControlPlane.Patroni.Gen as PatroniGen
+import ControlPlane.Patroni.Seed (PatroniControlPlaneSeed)
+import qualified ControlPlane.Patroni.Seed as PatroniSeed
 import qualified ControlPlane.Terraform as Terraform
 import ControlPlane.Ops (program)
 import ControlPlane.Seed
@@ -59,12 +64,49 @@ problem) before anything is printed that a @run up@ could act on.
 -}
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> do
-    result <- loadSeedWith seed.seedTerraformOutputs seed.seedFile
-    cp <- either (\why -> throwIO (userError ("salmon-control-plane: " <> why))) pure result
+    result <- loadDeclarationWith seed.seedTerraformOutputs seed.seedFile
+    decl <- either (\why -> throwIO (userError ("salmon-control-plane: " <> why))) pure result
     self <- Self.readSelfPath_linux
-    case Gen.gen self cp of
-        Right plan -> pure (ControlPlane plan)
-        Left problems -> throwIO (userError ("salmon-control-plane: " <> Text.unpack (Text.intercalate "; " problems)))
+    case decl of
+        PairDeclaration cp -> either refuse (pure . ControlPlane) (Gen.gen self cp)
+        PatroniDeclaration cp -> either refuse (pure . PatroniControlPlane) (PatroniGen.genPatroni self cp)
+  where
+    refuse problems = throwIO (userError ("salmon-control-plane: " <> Text.unpack (Text.intercalate "; " problems)))
+
+-- | A declaration, by its database tier.
+data Declaration
+    = PairDeclaration ControlPlaneSeed
+    | PatroniDeclaration PatroniControlPlaneSeed
+    deriving (Eq, Show)
+
+-- | 'loadDeclarationWith' with the declaration's own Terraform outputs, if any.
+loadDeclaration :: FilePath -> IO (Either String Declaration)
+loadDeclaration = loadDeclarationWith Nothing
+
+{- | The declaration in a file: a Patroni one when it has a @cp_patroni@ key
+(its binaries anchored as 'loadSeed' anchors them), else a pair's, read by
+'loadSeedWith'. A Patroni declaration does not read @cp_terraform@ yet: one
+that has it, or @cp_pair@, or a @--terraform-outputs@, is refused rather
+than half-read.
+-}
+loadDeclarationWith :: Maybe FilePath -> FilePath -> IO (Either String Declaration)
+loadDeclarationWith outputsOverride path = do
+    bytes <- LByteString.readFile path
+    home <- takeDirectory <$> makeAbsolute path
+    case Aeson.eitherDecode bytes of
+        Right (Aeson.Object o)
+            | KeyMap.member "cp_patroni" o ->
+                pure $ case refusals o of
+                    [] -> PatroniDeclaration . anchoredPatroni home <$> Aeson.parseEither Aeson.parseJSON (Aeson.Object o)
+                    rs -> Left (intercalate "; " rs)
+        _ -> fmap PairDeclaration <$> loadSeedWith outputsOverride path
+  where
+    present k o = maybe False (/= Aeson.Null) (KeyMap.lookup k o)
+    refusals o =
+        [ "a declaration with cp_patroni has no cp_pair: the database tier is one or the other" | present "cp_pair" o]
+            <> ["cp_terraform is not read for a Patroni declaration yet: write its addresses" | present "cp_terraform" o]
+            <> ["--terraform-outputs was given, but a Patroni declaration does not read Terraform outputs yet" | Just _ <- [outputsOverride]]
+    anchoredPatroni home cp = cp{PatroniSeed.cp_apps = [app{app_binary = anchorPath home app.app_binary} | app <- cp.cp_apps]}
 
 {- | The declaration in a file, the applications' binaries anchored at its
 directory when relative, and the addresses it leaves to Terraform filled
@@ -105,6 +147,10 @@ loadSeedWith outputsOverride path = do
     setKey k x (Aeson.Object o) = Aeson.Object (KeyMap.insert k x o)
     setKey _ _ v = v
     anchored home cp = cp{cp_apps = [app{app_binary = anchor home app.app_binary} | app <- cp.cp_apps]}
-    anchor home p
-        | null p || isAbsolute p = p
-        | otherwise = home </> p
+    anchor = anchorPath
+
+-- | A relative path, read from the declaration's directory.
+anchorPath :: FilePath -> FilePath -> FilePath
+anchorPath home p
+    | null p || isAbsolute p = p
+    | otherwise = home </> p

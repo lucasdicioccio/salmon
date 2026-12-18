@@ -1,0 +1,537 @@
+{- | The Patroni variant's fan-out: one 'PatroniControlPlaneSeed' unfolded into
+a Patroni cluster's members, bouncer machines (HAProxy and PgBouncer),
+application instances, load balancers and DNS fan-out. Pure, like
+"ControlPlane.Gen", whose application, load-balancer, DNS and profile
+derivations it reuses unchanged.
+
+What differs from the pair's derivation, and why:
+
+* __Nothing names a leader.__ Every member renders the same @patroni.yml@ but
+  for its own name and address; which one leads is Patroni's to decide.
+  Every bouncer machine runs HAProxy, listening on @127.0.0.1@ and sending to
+  whichever member answers @GET \/primary@ ('Haproxy.Primary'), and PgBouncer
+  routes every application's database to that listener
+  ('PgBouncer.leaderUpstream'). A failover changes no file anywhere.
+* __Roles and databases are made on a member, where it is not in recovery__
+  (the same rule as the pair's applications node: catalog rows travel through
+  the WAL). Every member runs the node; only the one leading at that moment
+  acts. Each application's @pg_hba.conf@ lines (one per bouncer, as the members
+  see it) are appended to the declared ones, which Patroni writes on every
+  member.
+* __One role and one database per application__, as in the pair variant
+  ('roleOf', 'databaseOf'), the owner's decision on PR 373.
+* __An instance's bouncer is chosen by its label__ ('labelHashBouncer'): the
+  bouncer with the highest hash of @APP.LABEL@ and the bouncer's name
+  (rendezvous hashing), unless the instance pins one. Adding or removing an
+  instance moves no other instance; removing a bouncer moves only the
+  instances that were on it, and adding one moves about one in N. The pair
+  variant still takes its bouncers in turn: changing that would change what
+  existing declarations render (see the module notes).
+* __Sizes__: the profile's pool sizes go to every bouncer that leaves them
+  unset (then the pair's defaults); its server settings to the cluster's
+  /bootstrap/ parameters, under the ones the cluster declares. After the
+  cluster exists, Patroni reads its parameters from etcd, not from this file:
+  changing them is the cluster-config node's job
+  ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), not wired here.
+-}
+module ControlPlane.Patroni.Gen (
+    genPatroni,
+    patroniProblems,
+    clusterSpecOf,
+    clusterHbaLines,
+    plannedBouncers,
+    plannedInstances,
+    labelHashBouncer,
+    rendezvousScore,
+    databaseMachines,
+    patroniConfigOf,
+    haproxyConfigOf,
+    bouncerConfigOf,
+    leaderListener,
+    defaultLeaderPort,
+    defaultBouncerPort,
+) where
+
+import Data.Bits (xor)
+import Data.Char (isAsciiLower, isDigit)
+import Data.List (maximumBy, nub)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import Data.Ord (Down (..), comparing)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.ByteString as ByteString
+import Data.Word (Word64)
+import System.FilePath (takeDirectory, takeFileName, (</>))
+
+import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
+import qualified Salmon.Builtin.Nodes.Patroni as Patroni
+import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified SreBox.AppInstance as App
+import qualified SreBox.PostgresPair as Pair
+import qualified SreBox.PostgresPairPrereqs as Prereqs
+
+import ControlPlane.Gen (
+    accountName,
+    appListProblems,
+    databaseOf,
+    hostName,
+    instanceNameOf,
+    labelWord,
+    lbProblems,
+    nameWord,
+    passfileName,
+    planDns,
+    planLbs,
+    plainPath,
+    port,
+    profileProblems,
+    quoted,
+    repeated,
+    roleOf,
+    showT,
+    tierProblemsOn,
+ )
+import ControlPlane.Patroni.Seed
+import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
+import ControlPlane.Spec
+
+-- | The plan, or everything wrong with the seed.
+genPatroni :: Self.SelfPath -> PatroniControlPlaneSeed -> Either [Text] PatroniPlan
+genPatroni self cp = case patroniProblems cp of
+    [] ->
+        Right
+            PatroniPlan
+                { ppl_name = cp.cp_name
+                , ppl_cluster = cluster
+                , ppl_members =
+                    [ PlannedMember m (MemberSetup cluster m.ms_name (clusterApplications cp))
+                    | m <- cluster.cs_members
+                    ]
+                , ppl_bouncers = plannedBouncers cp
+                , ppl_instances = plannedInstances cp
+                , ppl_lbs = planLbs cp.cp_lb cp.cp_apps
+                , ppl_dns = planDns cp.cp_lb cp.cp_apps cp.cp_dns
+                , ppl_self = self
+                }
+    ps -> Left ps
+  where
+    cluster = clusterSpecOf cp
+
+-------------------------------------------------------------------------------
+-- Defaults
+
+-- | HAProxy's leader listener on a bouncer machine, on @127.0.0.1@.
+defaultLeaderPort :: Int
+defaultLeaderPort = 5000
+
+-- | PgBouncer's, when a bouncer declares none.
+defaultBouncerPort :: Int
+defaultBouncerPort = 6432
+
+-------------------------------------------------------------------------------
+-- Derivations
+
+-- | The cluster as every member renders it.
+clusterSpecOf :: PatroniControlPlaneSeed -> ClusterSpec
+clusterSpecOf cp =
+    ClusterSpec
+        { cs_scope = c.cluster_scope
+        , cs_namespace = fromMaybe "/service/" c.cluster_namespace
+        , cs_etcd_hosts = c.cluster_etcd_hosts
+        , cs_pg_version = c.cluster_pg_version
+        , cs_pg_cluster = fromMaybe "main" c.cluster_pg_cluster
+        , cs_pg_port = fromMaybe 5432 c.cluster_pg_port
+        , cs_rest_port = fromMaybe 8008 c.cluster_rest_port
+        , cs_config_dir = fromMaybe "/etc/patroni" c.cluster_config_dir
+        , cs_secrets_file = c.cluster_secrets_file
+        , cs_pg_hba = c.cluster_pg_hba <> [l | l <- clusterHbaLines cp, l `notElem` c.cluster_pg_hba]
+        , cs_bootstrap_parameters =
+            Map.unions
+                [ fromMaybe Map.empty c.cluster_bootstrap_parameters
+                , fromMaybe Map.empty (cp.cp_profile >>= (.profile_pg_settings))
+                , Map.fromList Patroni.defaultBootstrapParameters
+                ]
+        , cs_packages = fromMaybe ["postgresql-" <> c.cluster_pg_version, "python3-etcd"] c.cluster_packages
+        , cs_members =
+            [ MemberSpec
+                { ms_name = m.cm_name
+                , ms_ssh_user = m.cm_ssh_user
+                , ms_ssh_host = m.cm_ssh_host
+                , ms_address = fromMaybe m.cm_ssh_host m.cm_address
+                }
+            | m <- c.cluster_members
+            ]
+        }
+  where
+    c = cp.cp_patroni
+
+{- | One @pg_hba.conf@ line per application role and bouncer machine (as the
+members see it): the pair's own rendering ('Prereqs.hbaLines').
+-}
+clusterHbaLines :: PatroniControlPlaneSeed -> [Text]
+clusterHbaLines cp =
+    Prereqs.hbaLines
+        Prereqs.defaultPrereqs
+            { Prereqs.prereq_applications =
+                [ Prereqs.Application
+                    { Prereqs.app_role = roleOf app
+                    , Prereqs.app_database = databaseOf app
+                    , Prereqs.app_passfile = cp.cp_member_passfile_dir </> passfileName app
+                    , Prereqs.app_clients = nub [fromMaybe b.pb_ssh_host b.pb_for_members | b <- cp.cp_bouncers]
+                    , Prereqs.app_hba_method = cp.cp_hba_method
+                    }
+                | app <- cp.cp_apps
+                ]
+            }
+
+clusterApplications :: PatroniControlPlaneSeed -> [ClusterApplication]
+clusterApplications cp =
+    [ ClusterApplication (roleOf app) (databaseOf app) (cp.cp_member_passfile_dir </> passfileName app)
+    | app <- cp.cp_apps
+    ]
+
+-- | Every bouncer machine, routing every application's database to the leader.
+plannedBouncers :: PatroniControlPlaneSeed -> [PlannedBouncer]
+plannedBouncers cp =
+    [ PlannedBouncer
+        { pbo_name = b.pb_name
+        , pbo_ssh_user = b.pb_ssh_user
+        , pbo_ssh_host = b.pb_ssh_host
+        , pbo_for_apps = fromMaybe b.pb_ssh_host b.pb_for_apps
+        , pbo_setup =
+            BouncerSetup
+                { bset_name = b.pb_name
+                , bset_scope = cluster.cs_scope
+                , bset_members = cluster.cs_members
+                , bset_pg_port = cluster.cs_pg_port
+                , bset_rest_port = cluster.cs_rest_port
+                , bset_leader_port = defaultLeaderPort
+                , bset_listen_port = fromMaybe defaultBouncerPort b.pb_listen_port
+                , bset_databases = nub (map databaseOf cp.cp_apps)
+                , bset_users = [BouncerUser (roleOf app) (cp.cp_bouncer_password_dir </> Text.unpack (roleOf app)) | app <- cp.cp_apps]
+                , bset_max_client_conn = sized b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
+                , bset_default_pool_size = sized b.pb_default_pool_size (.profile_bouncer_default_pool_size) Pair.defaultPoolSize
+                }
+        }
+    | b <- cp.cp_bouncers
+    ]
+  where
+    cluster = clusterSpecOf cp
+    sized declared fromProfile def = fromMaybe def (maybe declared (\p -> orElse declared (fromProfile p)) cp.cp_profile)
+    orElse (Just x) _ = Just x
+    orElse Nothing y = y
+
+-- | Every instance, named @APP.LABEL@, its bouncer pinned or chosen by 'labelHashBouncer'.
+plannedInstances :: PatroniControlPlaneSeed -> [PatroniInstance]
+plannedInstances cp =
+    [ PatroniInstance
+        { pin_name = name
+        , pin_ssh_user = i.inst_ssh_user
+        , pin_ssh_host = i.inst_ssh_host
+        , pin_bouncer = bouncer
+        , pin_bouncer_host = maybe "" (.pbo_for_apps) resolved
+        , pin_bouncer_port = maybe 0 (.pbo_setup.bset_listen_port) resolved
+        , pin_database = databaseOf app
+        , pin_role = roleOf app
+        , pin_passfile = cp.cp_app_passfile_dir </> passfileName app
+        , pin_args = app.app_args
+        , pin_connstring_flag = app.app_connstring_flag
+        , pin_binary = app.app_binary
+        }
+    | app <- cp.cp_apps
+    , i <- app.app_instances
+    , let name = instanceNameOf app i
+          bouncer = fromMaybe "" (maybe (labelHashBouncer bouncerNames name) Just i.inst_bouncer)
+          resolved = case [b | b <- bouncers, b.pbo_name == bouncer] of
+            (b : _) -> Just b
+            [] -> Nothing
+    ]
+  where
+    bouncers = plannedBouncers cp
+    bouncerNames = map (.pbo_name) bouncers
+
+{- | The bouncer an instance named @APP.LABEL@ uses when it pins none: the
+one with the highest 'rendezvousScore' (ties to the smaller name). 'Nothing'
+only without bouncers. Depends on the instance's name and the set of
+bouncers, not on their order nor on the other instances.
+-}
+labelHashBouncer :: [Text] -> Text -> Maybe Text
+labelHashBouncer [] _ = Nothing
+labelHashBouncer bouncers name =
+    Just (maximumBy (comparing (\b -> (rendezvousScore name b, Down b))) (nub bouncers))
+
+{- | FNV-1a (64 bits) of the instance's name, a NUL, and the bouncer's name,
+as UTF-8. Written out rather than taken from a library: the choice is part of
+what a declaration renders, so it must not move with a dependency's version.
+-}
+rendezvousScore :: Text -> Text -> Word64
+rendezvousScore name bouncer =
+    ByteString.foldl' step 14695981039346656037 (Text.encodeUtf8 (name <> "\0" <> bouncer))
+  where
+    step h w = (h `xor` fromIntegral w) * 1099511628211
+
+-- | The machines of the database tier, by every name the declaration reaches them at.
+databaseMachines :: PatroniControlPlaneSeed -> [Text]
+databaseMachines cp =
+    nub $
+        concat [m.cm_ssh_host : maybe [] pure m.cm_address | m <- cp.cp_patroni.cluster_members]
+            <> map (.pb_ssh_host) cp.cp_bouncers
+
+-------------------------------------------------------------------------------
+-- What the targets run, as the builtins take it
+
+-- | The builtin's configuration for one member.
+patroniConfigOf :: ClusterSpec -> MemberSpec -> Patroni.PatroniConfig
+patroniConfigOf c m =
+    Patroni.PatroniConfig
+        { Patroni.pat_scope = c.cs_scope
+        , Patroni.pat_namespace = c.cs_namespace
+        , Patroni.pat_name = m.ms_name
+        , Patroni.pat_etcd_hosts = c.cs_etcd_hosts
+        , Patroni.pat_etcd_tls = Nothing
+        , Patroni.pat_rest_listen = "0.0.0.0:" <> showT c.cs_rest_port
+        , Patroni.pat_rest_connect_address = hostPort m.ms_address c.cs_rest_port
+        , Patroni.pat_pg_version = c.cs_pg_version
+        , Patroni.pat_pg_cluster = c.cs_pg_cluster
+        , Patroni.pat_pg_listen = "0.0.0.0:" <> showT c.cs_pg_port
+        , Patroni.pat_pg_connect_address = hostPort m.ms_address c.cs_pg_port
+        , Patroni.pat_pg_hba = c.cs_pg_hba
+        , Patroni.pat_bootstrap_parameters = Map.toList c.cs_bootstrap_parameters
+        , Patroni.pat_config_dir = c.cs_config_dir
+        , Patroni.pat_secrets_file = c.cs_secrets_file
+        , Patroni.pat_user = "postgres"
+        , Patroni.pat_binary = "/usr/bin/patroni"
+        , Patroni.pat_ready_timeout_seconds = 120
+        , Patroni.pat_archive = Nothing
+        , Patroni.pat_tags = Patroni.noTags
+        }
+
+hostPort :: Text -> Int -> Text
+hostPort h p
+    | ":" `Text.isInfixOf` h = "[" <> h <> "]:" <> showT p
+    | otherwise = h <> ":" <> showT p
+
+-- | HAProxy's leader listener on a bouncer machine.
+leaderListener :: BouncerSetup -> Haproxy.Listener
+leaderListener s = Haproxy.Listener "leader" "127.0.0.1" s.bset_leader_port Haproxy.Primary
+
+{- | HAProxy on a bouncer machine: one listener, to whichever member leads.
+Its connection limit (also each member's) is at least what PgBouncer may open
+behind it, a pool per role and database, so that HAProxy never queues what
+PgBouncer was told it could have.
+-}
+haproxyConfigOf :: BouncerSetup -> Haproxy.HaproxyConfig
+haproxyConfigOf s =
+    (Haproxy.patroniRouter members)
+        { Haproxy.haproxy_listeners = [leaderListener s]
+        , Haproxy.haproxy_maxconn = max 100 (s.bset_default_pool_size * max 1 (length s.bset_users))
+        }
+  where
+    members = [Haproxy.Member m.ms_name m.ms_address s.bset_pg_port s.bset_rest_port | m <- s.bset_members]
+
+{- | PgBouncer on a bouncer machine: every database through the leader
+listener, every role's password from its file ('PgBouncer.ScramAuth', so it
+answers an @md5@ or a @scram-sha-256@ upstream), transaction pooling as the
+pair's bouncers.
+-}
+bouncerConfigOf :: BouncerSetup -> Either Text PgBouncer.BouncerConfig
+bouncerConfigOf s = do
+    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstream "127.0.0.1" (leaderListener s) d) s.bset_databases
+    pure
+        PgBouncer.BouncerConfig
+            { PgBouncer.bouncer_config_dir = "/etc/pgbouncer"
+            , PgBouncer.bouncer_listen_addr = "*"
+            , PgBouncer.bouncer_listen_port = s.bset_listen_port
+            , PgBouncer.bouncer_databases = dbs
+            , PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile u.bu_role u.bu_password_file | u <- s.bset_users]
+            , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
+            , PgBouncer.bouncer_max_client_conn = s.bset_max_client_conn
+            , PgBouncer.bouncer_default_pool_size = s.bset_default_pool_size
+            , PgBouncer.bouncer_admin_users = []
+            , PgBouncer.bouncer_routing_file = Nothing
+            , PgBouncer.bouncer_auth = PgBouncer.ScramAuth
+            }
+
+-------------------------------------------------------------------------------
+-- Refusals
+
+-- | Everything wrong with a seed; empty exactly when 'genPatroni' succeeds.
+patroniProblems :: PatroniControlPlaneSeed -> [Text]
+patroniProblems cp =
+    concat
+        [ ["the deployment's name " <> quoted cp.cp_name <> " is not made of letters, digits, '.', '_' and '-'" | not (nameWord cp.cp_name)]
+        , clusterProblems
+        , [ "the cluster " <> quoted c.cluster_scope <> " has no bouncer for the applications to connect through"
+          | not (null cp.cp_apps)
+          , null cp.cp_bouncers
+          ]
+        , concatMap bouncerProblems cp.cp_bouncers
+        , ["two bouncers named " <> quoted n | n <- repeated (map (.pb_name) cp.cp_bouncers)]
+        , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
+        , [ field <> " " <> quoted (Text.pack d) <> " is not an absolute path"
+          | (field, d) <- [("cp_member_passfile_dir", cp.cp_member_passfile_dir), ("cp_app_passfile_dir", cp.cp_app_passfile_dir), ("cp_bouncer_password_dir", cp.cp_bouncer_password_dir)]
+          , not (plainPath d)
+          ]
+        , appListProblems cp.cp_apps
+        , [ "application " <> quoted app.app_name <> ": the database " <> quoted (databaseOf app) <> " is not a plain identifier"
+          | app <- cp.cp_apps
+          , not (identifier (databaseOf app))
+          ]
+        , [ "application " <> quoted app.app_name <> ": the role " <> quoted (roleOf app) <> " is the cluster's superuser"
+          | app <- cp.cp_apps
+          , roleOf app == "postgres"
+          ]
+        , [ "application " <> quoted app.app_name <> ": the instance " <> quoted i.inst_label <> " pins " <> quoted b <> ", which is not a bouncer"
+          | app <- cp.cp_apps
+          , i <- app.app_instances
+          , Just b <- [i.inst_bouncer]
+          , b `notElem` map (.pb_name) cp.cp_bouncers
+          ]
+        , concatMap instanceProblems (plannedInstances cp)
+        , lbProblems cp.cp_lb cp.cp_apps cp.cp_dns
+        , foldMap (profileProblems cp.cp_apps) cp.cp_profile
+        , tierProblemsOn (databaseMachines cp) cp.cp_profile cp.cp_apps
+        , -- what the builtins refuse, on what was derived
+          concat [Haproxy.validate (haproxyConfigOf b.pbo_setup) | b <- plannedBouncers cp, not (null b.pbo_setup.bset_members)]
+        , ["bouncer " <> b.pbo_name <> ": " <> e | b <- plannedBouncers cp, Left e <- [bouncerConfigOf b.pbo_setup]]
+        ]
+  where
+    c = cp.cp_patroni
+    cluster = clusterSpecOf cp
+
+    clusterProblems =
+        concat
+            [ ["the cluster's scope " <> quoted c.cluster_scope <> " is not made of letters, digits, '.', '_' and '-'" | not (nameWord c.cluster_scope)]
+            , [ "the cluster's namespace " <> quoted cluster.cs_namespace <> " is not a /path/ of letters, digits, '.', '_' and '-'"
+              | not (namespaceWord cluster.cs_namespace)
+              ]
+            , ["the cluster has no etcd host" | null c.cluster_etcd_hosts]
+            , ["the etcd host " <> quoted h <> " is not host:port" | h <- c.cluster_etcd_hosts, not (hostPortWord h)]
+            , ["the cluster's Postgres version " <> quoted c.cluster_pg_version <> " is not a major version" | Text.null c.cluster_pg_version || not (Text.all isDigit c.cluster_pg_version)]
+            , ["the cluster's Postgres cluster name " <> quoted cluster.cs_pg_cluster <> " is not lower-case letters, digits, '-' and '_'" | not (labelWord cluster.cs_pg_cluster)]
+            , [field <> " " <> showT p <> " is not a port" | (field, p) <- [("cluster_pg_port", cluster.cs_pg_port), ("cluster_rest_port", cluster.cs_rest_port)], not (port p)]
+            , ["cluster_pg_port and cluster_rest_port are both " <> showT cluster.cs_pg_port | cluster.cs_pg_port == cluster.cs_rest_port]
+            , ["the cluster's config directory " <> quoted (Text.pack cluster.cs_config_dir) <> " is not an absolute path" | not (plainPath cluster.cs_config_dir)]
+            , [ "the cluster's secrets file " <> quoted (Text.pack c.cluster_secrets_file) <> " is not a file of its config directory " <> quoted (Text.pack cluster.cs_config_dir)
+              | not (plainPath c.cluster_secrets_file) || takeDirectory c.cluster_secrets_file /= stripSlash cluster.cs_config_dir || takeFileName c.cluster_secrets_file == "patroni.yml"
+              ]
+            , ["a pg_hba line has a line break or is empty: " <> quoted l | l <- c.cluster_pg_hba, Text.null (Text.strip l) || Text.any (`elem` ("\n\r" :: String)) l]
+            , [ "cluster_pg_hba has no \"local all postgres peer\" line (or \"local all all peer\"): the applications' roles are made through it"
+              | not (any localPeer c.cluster_pg_hba)
+              ]
+            , ["the bootstrap parameter " <> quoted k <> " is not a setting name" | k <- Map.keys cluster.cs_bootstrap_parameters, not (settingName k)]
+            , ["the bootstrap parameter " <> quoted k <> " is Patroni's own" | k <- Map.keys cluster.cs_bootstrap_parameters, k `elem` patroniOwned]
+            , ["the bootstrap parameter " <> quoted k <> "'s value has a line break" | (k, v) <- Map.toList cluster.cs_bootstrap_parameters, Text.any (`elem` ("\n\r" :: String)) v]
+            , ["a package name " <> quoted p <> " is not a Debian package name" | p <- cluster.cs_packages, not (packageName p)]
+            , ["the cluster has no member" | null c.cluster_members]
+            , concatMap memberProblems c.cluster_members
+            , ["two members named " <> quoted n | n <- repeated (map (.cm_name) c.cluster_members)]
+            , ["two members at " <> quoted a | a <- repeated (map (.ms_address) cluster.cs_members)]
+            ]
+
+    memberProblems :: ClusterMemberSeed -> [Text]
+    memberProblems m =
+        concat
+            [ [who <> "the name is not lower-case letters, digits, '-' and '_'" | not (labelWord m.cm_name)]
+            , [who <> "the ssh user " <> quoted m.cm_ssh_user <> " is not a user name" | not (accountName m.cm_ssh_user)]
+            , [who <> "the ssh host " <> quoted m.cm_ssh_host <> " is not a host" | not (hostName m.cm_ssh_host)]
+            , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [m.cm_address], not (hostName a)]
+            ]
+      where
+        who = "member " <> quoted m.cm_name <> ": "
+
+    bouncerProblems :: BouncerSeed -> [Text]
+    bouncerProblems b =
+        concat
+            [ [who <> "the name is not lower-case letters, digits, '-' and '_'" | not (labelWord b.pb_name)]
+            , [who <> "the ssh user " <> quoted b.pb_ssh_user <> " is not a user name" | not (accountName b.pb_ssh_user)]
+            , [who <> "the ssh host " <> quoted b.pb_ssh_host <> " is not a host" | not (hostName b.pb_ssh_host)]
+            , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [b.pb_for_members, b.pb_for_apps], not (hostName a)]
+            , [who <> "the port " <> showT p <> " is not a port" | Just p <- [b.pb_listen_port], not (port p)]
+            , [who <> "the port " <> showT p <> " is HAProxy's leader listener" | let p = fromMaybe defaultBouncerPort b.pb_listen_port, p == defaultLeaderPort]
+            , [who <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- [("max_client_conn", b.pb_max_client_conn), ("default_pool_size", b.pb_default_pool_size)], n <= 0]
+            ]
+                <> [ who <> "default_pool_size " <> showT s.bset_default_pool_size <> " is above max_client_conn " <> showT s.bset_max_client_conn
+                   | pb <- plannedBouncers cp
+                   , pb.pbo_name == b.pb_name
+                   , let s = pb.pbo_setup
+                   , s.bset_default_pool_size > 0
+                   , s.bset_max_client_conn > 0
+                   , s.bset_default_pool_size > s.bset_max_client_conn
+                   ]
+      where
+        who = "bouncer " <> quoted b.pb_name <> ": "
+
+    -- what the instance's own target refuses, said here before anything moves
+    instanceProblems :: PatroniInstance -> [Text]
+    instanceProblems i =
+        concat
+            [ ["app instance " <> quoted i.pin_name <> ": the ssh user " <> quoted i.pin_ssh_user <> " is not a user name" | not (accountName i.pin_ssh_user)]
+            , ["app instance " <> quoted i.pin_name <> ": the ssh host " <> quoted i.pin_ssh_host <> " is not a host" | not (hostName i.pin_ssh_host)]
+            , if Text.null i.pin_bouncer_host then [] else App.setupProblems (instanceSetup i)
+            ]
+
+-- | The directive an instance's machine gets ('App.systemdAppInstance'), its binary where the push leaves it.
+instanceSetup :: PatroniInstance -> App.AppInstanceSetup
+instanceSetup i =
+    App.AppInstanceSetup
+        { App.app_setup_name = i.pin_name
+        , App.app_setup_localBinPath = "tmp" </> takeFileName i.pin_binary
+        , App.app_setup_connection =
+            Postgres.ConnString
+                { Postgres.connstring_server = Postgres.Server i.pin_bouncer_host i.pin_bouncer_port
+                , Postgres.connstring_user = Postgres.User i.pin_role
+                , Postgres.connstring_user_pass = i.pin_passfile
+                , Postgres.connstring_db = Postgres.Database i.pin_database
+                }
+        , App.app_setup_args = i.pin_args
+        , App.app_setup_connstringFlag = i.pin_connstring_flag
+        }
+
+-- | Settings Patroni sets itself from the member's configuration.
+patroniOwned :: [Text]
+patroniOwned = ["listen_addresses", "port", "data_directory", "config_file", "hba_file", "ident_file", "unix_socket_directories"]
+
+localPeer :: Text -> Bool
+localPeer l = case Text.words l of
+    ["local", "all", who, "peer"] -> who `elem` ["postgres", "all"]
+    _ -> False
+
+identifier :: Text -> Bool
+identifier t =
+    not (Text.null t)
+        && Text.length t <= 63
+        && Text.all (\ch -> isAsciiLower ch || isDigit ch || ch == '_') t
+        && not (isDigit (Text.head t))
+
+settingName :: Text -> Bool
+settingName t = not (Text.null t) && Text.all (\ch -> isAsciiLower ch || isDigit ch || ch `elem` ("_." :: String)) t
+
+packageName :: Text -> Bool
+packageName t = Text.length t >= 2 && Text.all (\ch -> isAsciiLower ch || isDigit ch || ch `elem` ("+-." :: String)) t && Text.head t /= '-'
+
+namespaceWord :: Text -> Bool
+namespaceWord t =
+    Text.isPrefixOf "/" t
+        && Text.isSuffixOf "/" t
+        && Text.length t >= 3
+        && all nameWord (filter (not . Text.null) (Text.splitOn "/" t))
+
+hostPortWord :: Text -> Bool
+hostPortWord t = case Text.breakOnEnd ":" t of
+    (hostColon, p) ->
+        not (Text.null p)
+            && Text.all isDigit p
+            && Text.length p <= 5
+            && port (read (Text.unpack p))
+            && Text.length hostColon >= 2
+            && hostName (Text.dropEnd 1 hostColon)
+
+stripSlash :: FilePath -> FilePath
+stripSlash p
+    | length p > 1 && last p == '/' = init p
+    | otherwise = p

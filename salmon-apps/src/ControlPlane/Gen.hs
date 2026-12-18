@@ -53,6 +53,27 @@ module ControlPlane.Gen (
     tierProblems,
     lbSetup,
     fanouts,
+
+    -- * Shared with the Patroni variant ("ControlPlane.Patroni.Gen")
+    passfileName,
+    upstreamsOf,
+    lbSetupFor,
+    fanoutsFor,
+    planLbs,
+    planDns,
+    appListProblems,
+    lbProblems,
+    profileProblems,
+    tierProblemsOn,
+    repeated,
+    quoted,
+    showT,
+    port,
+    nameWord,
+    labelWord,
+    accountName,
+    hostName,
+    plainPath,
 ) where
 
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
@@ -84,27 +105,8 @@ gen self cp = case problems cp of
                 , plan_pair = derivedPair cp
                 , plan_prereqs = derivedPrereqs cp
                 , plan_instances = plannedInstances cp
-                , plan_lbs =
-                    [ PlannedLb
-                        { plb_label = box.box_label
-                        , plb_ssh_user = box.box_ssh_user
-                        , plb_ssh_host = box.box_ssh_host
-                        , plb_setup = lbSetup cp
-                        }
-                    | box <- cp.cp_lb.lb_boxes
-                    ]
-                , plan_dns =
-                    fmap
-                        ( \d ->
-                            PlannedDns
-                                { pd_project = d.dns_project
-                                , pd_zone = d.dns_zone
-                                , pd_zone_dns_name = d.dns_zone_dns_name
-                                , pd_ttl = d.dns_ttl
-                                , pd_fanouts = fanouts cp
-                                }
-                        )
-                        cp.cp_dns
+                , plan_lbs = planLbs cp.cp_lb cp.cp_apps
+                , plan_dns = planDns cp.cp_lb cp.cp_apps cp.cp_dns
                 , plan_self = self
                 }
     ps -> Left ps
@@ -236,27 +238,61 @@ plannedInstances cp = concatMap forApp cp.cp_apps
 
 -- | What every box runs: one vhost per application, upstreams sorted.
 lbSetup :: ControlPlaneSeed -> LbSetup
-lbSetup cp =
+lbSetup cp = lbSetupFor cp.cp_lb cp.cp_apps
+
+-- | 'lbSetup', from the boxes and the applications alone.
+lbSetupFor :: LbSeed -> [AppSeed] -> LbSetup
+lbSetupFor lb apps =
     LbSetup
-        { lbs_sites_dir = cp.cp_lb.lb_sites_dir
+        { lbs_sites_dir = lb.lb_sites_dir
         , lbs_vhosts =
             [ VHostSpec
                 { vh_server_name = app.app_server_name
-                , vh_listen_port = cp.cp_lb.lb_listen_port
+                , vh_listen_port = lb.lb_listen_port
                 , vh_upstreams = upstreamsOf app
                 }
-            | app <- cp.cp_apps
+            | app <- apps
             ]
         }
+
+-- | Every box, each running 'lbSetupFor'.
+planLbs :: LbSeed -> [AppSeed] -> [PlannedLb]
+planLbs lb apps =
+    [ PlannedLb
+        { plb_label = box.box_label
+        , plb_ssh_user = box.box_ssh_user
+        , plb_ssh_host = box.box_ssh_host
+        , plb_setup = lbSetupFor lb apps
+        }
+    | box <- lb.lb_boxes
+    ]
+
+-- | The zone's fan-outs, when there is a zone.
+planDns :: LbSeed -> [AppSeed] -> Maybe DnsSeed -> Maybe PlannedDns
+planDns lb apps =
+    fmap
+        ( \d ->
+            PlannedDns
+                { pd_project = d.dns_project
+                , pd_zone = d.dns_zone
+                , pd_zone_dns_name = d.dns_zone_dns_name
+                , pd_ttl = d.dns_ttl
+                , pd_fanouts = fanoutsFor lb apps
+                }
+        )
 
 upstreamsOf :: AppSeed -> [UpstreamSpec]
 upstreamsOf app = sort [UpstreamSpec (fromMaybe i.inst_ssh_host i.inst_lb_host) app.app_http_port | i <- app.app_instances]
 
 -- | Each application's name, with every box's address.
 fanouts :: ControlPlaneSeed -> [Fanout.Fanout]
-fanouts cp = [Fanout.Fanout app.app_server_name boxAddresses | app <- cp.cp_apps]
+fanouts cp = fanoutsFor cp.cp_lb cp.cp_apps
+
+-- | 'fanouts', from the boxes and the applications alone.
+fanoutsFor :: LbSeed -> [AppSeed] -> [Fanout.Fanout]
+fanoutsFor lb apps = [Fanout.Fanout app.app_server_name boxAddresses | app <- apps]
   where
-    boxAddresses = map (.box_address) cp.cp_lb.lb_boxes
+    boxAddresses = map (.box_address) lb.lb_boxes
 
 -------------------------------------------------------------------------------
 -- Refusals
@@ -275,27 +311,10 @@ problems cp =
           ]
         , concatMap bouncerAddressProblems cp.cp_bouncer_addresses
         , ["two addresses declared for the bouncer " <> quoted n | n <- repeated (map (.ba_bouncer) cp.cp_bouncer_addresses)]
-        , concatMap appProblems cp.cp_apps
-        , ["two applications named " <> quoted n | n <- repeated (map (.app_name) cp.cp_apps)]
-        , ["two applications with the role " <> quoted r | r <- repeated [Text.replace "-" "_" n | n <- nub (map (.app_name) cp.cp_apps)]]
-        , ["two applications own the database " <> quoted d | d <- repeated (map databaseOf cp.cp_apps)]
-        , ["two applications are served as " <> quoted n | n <- repeated (map (CloudDns.fqdn . (.app_server_name)) cp.cp_apps)]
+        , appListProblems cp.cp_apps
         , routeConflicts
-        , ["the load balancers' port " <> showT cp.cp_lb.lb_listen_port <> " is not a port" | not (port cp.cp_lb.lb_listen_port)]
-        , ["the load balancers' sites directory " <> quoted (Text.pack cp.cp_lb.lb_sites_dir) <> " is not an absolute path" | not (plainPath cp.cp_lb.lb_sites_dir)]
-        , concatMap boxProblems cp.cp_lb.lb_boxes
-        , -- the boxes' labels and addresses, and the names: per application, as the fan-out sees them
-          concat
-            [ Fanout.frontProblems (Fanout.FrontLb app.app_server_name instances (toNginx (lbSetup cp)))
-            | app <- cp.cp_apps
-            , let instances = [Fanout.LbInstance b.box_label b.box_address | b <- cp.cp_lb.lb_boxes]
-            ]
-        , concat
-            [ either id (const []) (Fanout.cloudDnsRecordSet (zoneOf d) d.dns_ttl f)
-            | Just d <- [cp.cp_dns]
-            , f <- fanouts cp
-            ]
-        , foldMap profileProblems cp.cp_profile
+        , lbProblems cp.cp_lb cp.cp_apps cp.cp_dns
+        , foldMap (profileProblems cp.cp_apps) cp.cp_profile
         , tierProblems cp
         , -- what the recipes themselves refuse, on what was derived
           Pair.securityProblems pair
@@ -318,6 +337,27 @@ problems cp =
                , not (hostName h)
                ]
 
+    -- an alias the bouncer already routes to another database
+    routeConflicts =
+        [ "bouncer " <> b.bouncer_name <> " routes " <> quoted d <> " to " <> quoted r.routed_dbname <> ", not to the application's database"
+        | b <- cp.cp_pair.pair_bouncers
+        , d <- nub (map databaseOf cp.cp_apps)
+        , r <- Pair.routedDatabases b
+        , r.routed_alias == d
+        , r.routed_dbname /= d
+        ]
+
+-- | The applications, each and together: names, binaries, ports, instances.
+appListProblems :: [AppSeed] -> [Text]
+appListProblems apps =
+    concat
+        [ concatMap appProblems apps
+        , ["two applications named " <> quoted n | n <- repeated (map (.app_name) apps)]
+        , ["two applications with the role " <> quoted r | r <- repeated [Text.replace "-" "_" n | n <- nub (map (.app_name) apps)]]
+        , ["two applications own the database " <> quoted d | d <- repeated (map databaseOf apps)]
+        , ["two applications are served as " <> quoted n | n <- repeated (map (CloudDns.fqdn . (.app_server_name)) apps)]
+        ]
+  where
     appProblems :: AppSeed -> [Text]
     appProblems app =
         concat
@@ -338,16 +378,26 @@ problems cp =
       where
         who = "application " <> quoted app.app_name <> ": "
 
-    -- an alias the bouncer already routes to another database
-    routeConflicts =
-        [ "bouncer " <> b.bouncer_name <> " routes " <> quoted d <> " to " <> quoted r.routed_dbname <> ", not to the application's database"
-        | b <- cp.cp_pair.pair_bouncers
-        , d <- nub (map databaseOf cp.cp_apps)
-        , r <- Pair.routedDatabases b
-        , r.routed_alias == d
-        , r.routed_dbname /= d
+-- | The load-balancer boxes, the fan-out and the zone.
+lbProblems :: LbSeed -> [AppSeed] -> Maybe DnsSeed -> [Text]
+lbProblems lb apps dns =
+    concat
+        [ ["the load balancers' port " <> showT lb.lb_listen_port <> " is not a port" | not (port lb.lb_listen_port)]
+        , ["the load balancers' sites directory " <> quoted (Text.pack lb.lb_sites_dir) <> " is not an absolute path" | not (plainPath lb.lb_sites_dir)]
+        , concatMap boxProblems lb.lb_boxes
+        , -- the boxes' labels and addresses, and the names: per application, as the fan-out sees them
+          concat
+            [ Fanout.frontProblems (Fanout.FrontLb app.app_server_name instances (toNginx (lbSetupFor lb apps)))
+            | app <- apps
+            , let instances = [Fanout.LbInstance b.box_label b.box_address | b <- lb.lb_boxes]
+            ]
+        , concat
+            [ either id (const []) (Fanout.cloudDnsRecordSet (zoneOf d) d.dns_ttl f)
+            | Just d <- [dns]
+            , f <- fanoutsFor lb apps
+            ]
         ]
-
+  where
     boxProblems :: LbBox -> [Text]
     boxProblems b =
         [ "load balancer " <> quoted b.box_label <> ": the ssh user " <> quoted b.box_ssh_user <> " is not a user name"
@@ -360,26 +410,27 @@ problems cp =
                | not (labelWord b.box_label)
                ]
 
-    profileProblems :: HardwareProfile -> [Text]
-    profileProblems p =
-        concat
-            [ ["the profile's " <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- sizes, n <= 0]
-            , [ "application " <> quoted app.app_name <> ": the profile runs " <> showT n <> " instances of each application, it declares " <> showT (length app.app_instances)
-              | Just n <- [p.profile_app_instance_count]
-              , n > 0
-              , app <- cp.cp_apps
-              , length app.app_instances /= n
-              ]
-            ]
-      where
-        sizes =
-            [ ("profile_bouncer_max_client_conn", p.profile_bouncer_max_client_conn)
-            , ("profile_bouncer_default_pool_size", p.profile_bouncer_default_pool_size)
-            , ("profile_app_instance_count", p.profile_app_instance_count)
-            ]
-
     zoneOf :: DnsSeed -> CloudDns.ManagedZone
     zoneOf d = CloudDns.ManagedZone d.dns_zone (Project d.dns_project) d.dns_zone_dns_name ""
+
+-- | A profile's sizes, and its instance count against the applications.
+profileProblems :: [AppSeed] -> HardwareProfile -> [Text]
+profileProblems apps p =
+    concat
+        [ ["the profile's " <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- sizes, n <= 0]
+        , [ "application " <> quoted app.app_name <> ": the profile runs " <> showT n <> " instances of each application, it declares " <> showT (length app.app_instances)
+          | Just n <- [p.profile_app_instance_count]
+          , n > 0
+          , app <- apps
+          , length app.app_instances /= n
+          ]
+        ]
+  where
+    sizes =
+        [ ("profile_bouncer_max_client_conn", p.profile_bouncer_max_client_conn)
+        , ("profile_bouncer_default_pool_size", p.profile_bouncer_default_pool_size)
+        , ("profile_app_instance_count", p.profile_app_instance_count)
+        ]
 
 {- | What the profile's 'Tier' refuses about where the instances run. A
 machine is known by the name it is reached at ('inst_ssh_host', the members'
@@ -388,7 +439,17 @@ names is not noticed. Whether another deployment uses the machine cannot be
 seen from one declaration. 'Shared', or no profile, refuses nothing.
 -}
 tierProblems :: ControlPlaneSeed -> [Text]
-tierProblems cp = case (.profile_tier) <$> cp.cp_profile of
+tierProblems cp = tierProblemsOn databaseMachines cp.cp_profile cp.cp_apps
+  where
+    pair = cp.cp_pair
+    databaseMachines =
+        nub $
+            concat [[m.member_host, Pair.memberSshHost m] | m <- [pair.pair_a, pair.pair_b]]
+                <> map Pair.bouncer_ssh_host pair.pair_bouncers
+
+-- | 'tierProblems', given the database's machines by the names they are reached at.
+tierProblemsOn :: [Text] -> Maybe HardwareProfile -> [AppSeed] -> [Text]
+tierProblemsOn databaseMachines profile apps = case (.profile_tier) <$> profile of
     Just Dedicated ->
         [ "tier dedicated: " <> Text.intercalate ", " names <> " share the machine " <> quoted h
         | (h, names) <- Map.toList byHost
@@ -400,13 +461,8 @@ tierProblems cp = case (.profile_tier) <$> cp.cp_profile of
                ]
     _ -> []
   where
-    instances = sortOn fst [(i.inst_ssh_host, instanceNameOf app i) | app <- cp.cp_apps, i <- app.app_instances]
+    instances = sortOn fst [(i.inst_ssh_host, instanceNameOf app i) | app <- apps, i <- app.app_instances]
     byHost = Map.fromListWith (flip (<>)) [(h, [n]) | (h, n) <- instances]
-    pair = cp.cp_pair
-    databaseMachines =
-        nub $
-            concat [[m.member_host, Pair.memberSshHost m] | m <- [pair.pair_a, pair.pair_b]]
-                <> map Pair.bouncer_ssh_host pair.pair_bouncers
 
 repeated :: (Ord a) => [a] -> [a]
 repeated xs = nub (sort (xs \\ nub xs))
