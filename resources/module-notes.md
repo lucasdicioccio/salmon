@@ -3146,7 +3146,8 @@ takes an `Invoker x` and calls `withInvoker`; callers (`SreBox.CabalBuilding`, `
   `cabal`/`npm`/`spago` build as `builder`, in one graph with root's nodes, ordered by ordinary edges, one process,
   `serve` unchanged. Not expressible by these nodes alone: (a) **environment**: salmon's own environment reaches the
   build (`runuser` set `HOME` to the account's and kept `PATH` and `CABAL_DIR`, observed): the guest-builder image's `CABAL_DIR=/cabal` made
-  `cabal build` as `builder` fail until the test overrode it; no `env` policy on `Invoker` (owner, 2026-09-26);
+  `cabal build` as `builder` fail until the test overrode it; no `env` policy on `Invoker` (owner, 2026-09-26;
+  since feature `efd34790` an opt-in one, below);
   (b) **directories the node does not own**: `Cabal.install`'s `installdir`, `Spago.bundleApp`'s output directory
   and `Cabal.sdist`'s are plain `dir`s made by root; giving them away is not the node's call (`/opt/builds/bin` is
   then executed by root), and a caller's `dirWith` of the same path collides with the node's `dir` (same `Ref`);
@@ -3221,6 +3222,61 @@ under another identity) uses `ownedOutputDir` too (RunAsUser only; self unchange
   (`podman unshare <test-binary> -p '/as root/'`). **Not run**: the other-filesystem refusal (needs a mount); `cabal
   install`, `cabal sdist` or `spago bundle-app` actually run as another account into a directory made this way (the
   step 6 container check covers clone and build only); a salmon process as real root; `serve` (the walk on every check).
+
+**Environment policy: `invoker_env`** (feature `efd34790`, owner 2026-12-17/18: cover gap (a) above with a small
+policy instead of L3). `Nodes/RunAs/Env.hs`, re-exported by `RunAs.hs`. `EnvPolicy` = `InheritEnv` (`inheritEnv`,
+the default) | `ControlledEnv EnvSpec` (`cleanEnv allow`, `explicitEnv set unset`, `settingEnv`, `unsettingEnv`,
+`keepingCallerIdentity`). `EnvSpec` = base (`FromCaller` | `OnlyFromCaller names`), target identity (`HOME`,
+`USER`, `LOGNAME` of the account, on by default in both constructors), unset, set; `resolveEnv` applies them in
+that order (set wins, one entry per name, sorted; a caller's duplicate name keeps its first entry, as `getenv`).
+
+- **`Invoker` gained a fourth field, `invoker_env`; the constructor is now `InvokerWith`.** `Invoker b r i` is a
+  bidirectional pattern synonym bundled with the type (`Invoker (..)` brings it) that fills in `inheritEnv`, so
+  every positional `Invoker b r i` (tests, `CabalBuilding`, PR #376's `postgresAdmin`) compiles unchanged.
+  Matching `Invoker` drops the policy: rebuild with `InvokerWith` or `withEnvPolicy`.
+- **`inheritEnv` renders and computes nothing**: `invokedCommand` uses `applyRunAsEnv r inheritEnv = applyRunAs r`,
+  the spawn step is `pure`, no `amendNode` (QuickCheck over every `withInvoker*` and every identity).
+- **Values are computed at spawn time and travel only as the process environment.** `envAtSpawn` reads salmon's
+  environment (or the command's own `env`, if it set one) when the command starts, looks the account up
+  (`getUserEntryForName`; for self, the effective uid) only when the identity variables are asked for, and sets
+  `env`. `untrackedExecSpawning atSpawn` (what `untrackedExecWith` is with `pure`) reports `CommandStart`,
+  `CommandStopped` and `CommandFailed` with the *rendered* `CreateProcess`, so no value reaches report text.
+  `withInvokerIO` applies it inside the `CommandIO` (nothing reports that one).
+- **Wrappers keep what they are given** (`envWrapper`, names only): `runuser -m -u U --` (without `-m` runuser
+  resets `HOME`/`USER`/`LOGNAME` itself), `setpriv` unchanged (never touches env), `sudo -n --preserve-env[=names]`
+  (the list is allow-list ∪ identity ∪ set minus unset-not-set; bare `--preserve-env` over `FromCaller`). sudo is
+  **best effort**: without `SETENV`/`env_keep` it refuses (`sudo: sorry, you are not allowed to preserve the
+  environment`, read as `WrapperFailed` by the existing heuristic), and `env_delete`/`secure_path`/
+  `always_set_home` still apply.
+- **PATH**: the wrapper (or a self command) is found on salmon's own `PATH` (the process library searches the
+  caller's; observed: `env` started with a clean env and no `PATH`); the command behind a wrapper is found on the
+  computed `PATH` (glibc's default `/bin:/usr/bin` when absent). Keep `PATH` in a `cleanEnv` list.
+- **Applies to `RunAsSelf` too** (opt-in, so nothing existing changes); the identity variables are then salmon's own
+  account's.
+- **Notes, not `Ref`**: a controlled policy appends `describeEnvPolicy` (`environment: clean, keeping PATH; HOME,
+  USER, LOGNAME of the target`, names only) after the `runs as` note, once, so `serve` sees a policy change as a
+  changed representative. **A changed `explicitEnv` value is not seen** (values are never in notes, nor a digest).
+  The policy is not in `invokerRef`'s key: one command under two policies is one effect site (`Conflicting`).
+- **Failures before anything starts** are `EnvPolicyFailed` (names only): an invalid name (empty, `=`, `,`, NUL),
+  a NUL in a set value, an account with no database entry when its `HOME` was asked for.
+- `explicitEnv` values are part of the declaration: not for secrets (a secret is read at `up` from a file).
+- Not done: no recipe uses a policy yet (`cabalRepoOnlyBuildAs` is unchanged; a caller passes
+  `withEnvPolicy (cleanEnv ["PATH"])` itself); `SHELL` is not among the identity variables.
+- **Run**: `Test/InvokerEnvSpec.hs`. Layer 0 (QuickCheck, 500 cases): `applyRunAsEnv r inheritEnv` is `applyRunAs r`;
+  an `inheritEnv` invoker renders every `withInvoker*` node (representative, `Ref`, shape) as one without a policy,
+  for self and every mechanism; `resolveEnv` (unique sorted names, set/unset, clean keeps only allowed/identity/set
+  names, every value's provenance, identity variables, the empty spec is the caller's env); no value in argv, the
+  note or `Show`; a controlled policy only appends its note. HUnit: each mechanism's argv, note texts, invalid
+  names. Layer 1 (real children, as self, no wrapper): `env` by name under `cleanEnv` with no `PATH` sees only
+  `HOME`/`USER`/`LOGNAME` of the account, `CommandStart`/`CommandStopped` carry `env = Nothing`; `explicitEnv` over a
+  command's own `env`; `withInvokerIO`; an invalid name and an unknown account fail with nothing started. Layer 2
+  (rootless podman, the guest-builder image, root in the container): the rendered `runuser -m` and `setpriv` argv,
+  started with exactly `resolveEnv`'s environment (`podman exec … env -i`), hand the command exactly that
+  environment; under `inheritEnv` runuser passes the image's `CABAL_DIR` and `cabal build` as `builder` fails; under
+  `cleanEnv ["PATH"]` it succeeds and `dist-newstyle` is `builder`'s. **Not run**: `sudo` at all (none here, Layer 0
+  argv only); `envAtSpawn`'s account lookup for another account succeeding (the account exists only in the
+  container; the container check computes the same `resolveEnv` with the account's home given); a salmon process
+  running a policy node as root; `serve`.
 
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 

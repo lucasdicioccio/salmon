@@ -21,7 +21,9 @@ What the rewrite does, for every 'Mechanism':
   root can enter may be closed to the target account): no @cwd@\/@env@
   policy is part of 'RunAs' (owner's decision, 2026-09-26), so a node that
   sets either and switches identity must make them hold for the target
-  account itself.
+  account itself. An 'Invoker' may carry an environment policy
+  ('invoker_env', "Salmon.Builtin.Nodes.RunAs.Env": 'cleanEnv',
+  'explicitEnv'); the default, 'inheritEnv', is this rewrite unchanged.
 * The wrapper's own options always end with a @--@, so a command (or a
   first argument) starting with @-@ is never read as an option of the
   wrapper.
@@ -51,6 +53,29 @@ module Salmon.Builtin.Nodes.RunAs (
     -- * Invoking a binary under an identity
     Invoker (..),
     asSelf,
+    withEnvPolicy,
+    envPolicyNote,
+
+    -- * The environment of an invoked command
+    EnvPolicy (..),
+    EnvSpec (..),
+    EnvBase (..),
+    inheritEnv,
+    cleanEnv,
+    explicitEnv,
+    settingEnv,
+    unsettingEnv,
+    keepingCallerIdentity,
+    isInheritEnv,
+    AccountVars (..),
+    resolveEnv,
+    identityNames,
+    invalidNames,
+    envWrapper,
+    applyRunAsEnv,
+    describeEnvPolicy,
+    EnvPolicyFailed (..),
+    envAtSpawn,
     invokerRef,
     invokerOwnership,
     runAsOwnership,
@@ -73,6 +98,8 @@ import Salmon.Builtin.Nodes.Binary (
     CommandIO (..),
     Invoker (..),
     asSelf,
+    envPolicyNote,
+    withEnvPolicy,
     invokerRef,
     invokerOwnership,
     runAsOwnership,
@@ -88,6 +115,7 @@ import Salmon.Builtin.Nodes.Binary (
     wrapperRefused,
  )
 import Salmon.Builtin.Nodes.RunAs.Core
+import Salmon.Builtin.Nodes.RunAs.Env
 
 -------------------------------------------------------------------------------
 

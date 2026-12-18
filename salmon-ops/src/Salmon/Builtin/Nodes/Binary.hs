@@ -7,8 +7,10 @@ module Salmon.Builtin.Nodes.Binary (
     withBinary,
 
     -- * Whose identity a command runs under
-    Invoker (..),
+    Invoker (.., Invoker),
     asSelf,
+    withEnvPolicy,
+    envPolicyNote,
     invokerRef,
     invokerOwnership,
     runAsOwnership,
@@ -44,6 +46,7 @@ module Salmon.Builtin.Nodes.Binary (
     plainLines,
     withBinaryStdinTapped,
     untrackedExecWith,
+    untrackedExecSpawning,
     runRouted,
     tailOf,
     CommandIO (..),
@@ -64,6 +67,7 @@ import Salmon.Builtin.NodeLog (Channel (..))
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), applyRunAs, describeRunAs, wrapper)
+import Salmon.Builtin.Nodes.RunAs.Env (EnvPolicy, applyRunAsEnv, describeEnvPolicy, envAtSpawn, inheritEnv)
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph
@@ -162,9 +166,14 @@ declarations of one command under two identities are two effect sites, and
 with one key the fold would keep only one of them. 'RunAs' is 'Hashable'
 for that. 'withInvoker' does not do it: the node, not the invoker, owns its
 'ref'.
+
+@'Invoker' binary runAs identity@ (a pattern) is the invoker with the
+default environment policy, 'inheritEnv'; 'InvokerWith' names all four
+fields, and 'withEnvPolicy' changes the policy of one. Matching 'Invoker'
+ignores the policy: rebuild with 'InvokerWith' to keep it.
 -}
 data Invoker (x :: Symbol)
-    = Invoker
+    = InvokerWith
     { invoker_binary :: Track' (Binary x)
     -- ^ The binary, as for 'withBinary'.
     , invoker_runAs :: RunAs
@@ -175,7 +184,26 @@ data Invoker (x :: Symbol)
     'ignoreTrack' when both exist already. Never run for 'RunAsSelf', which
     switches nothing and so needs nothing.
     -}
+    , invoker_env :: EnvPolicy
+    {- ^ What environment the command gets ("Salmon.Builtin.Nodes.RunAs.Env").
+    'inheritEnv' (the default) renders and computes nothing; any other
+    policy applies to 'RunAsSelf' too, and is described by name in the
+    node's notes ('envPolicyNote'), never by value. Not part of
+    'invokerRef': the same command under two policies is one effect site.
+    -}
     }
+
+-- | The invoker with the default environment policy, 'inheritEnv'.
+pattern Invoker :: Track' (Binary x) -> RunAs -> Track' RunAs -> Invoker x
+pattern Invoker b r i <- InvokerWith b r i _
+    where
+        Invoker b r i = InvokerWith b r i inheritEnv
+
+{-# COMPLETE Invoker #-}
+
+-- | The same invoker under another environment policy.
+withEnvPolicy :: EnvPolicy -> Invoker x -> Invoker x
+withEnvPolicy pol inv = inv{invoker_env = pol}
 
 {- | The identity invoker: the binary, no identity switch, nothing more to
 provision. @'withInvoker' ('asSelf' t)@ is @'withBinary' t@: same rendered
@@ -225,15 +253,35 @@ invokerOwnership inv = runAsOwnership inv.invoker_runAs
 'runsAsNote' to the node and making its identity's provisioning a
 predecessor too. 'RunAsSelf' adds no predecessor at all (not even an empty
 one) and no note, so that 'asSelf' leaves the graph and the node exactly as
-'withBinary' always made them.
+'withBinary' always made them. An environment policy other than
+'inheritEnv' adds 'envPolicyNote' (after the identity's), for self too;
+'inheritEnv' adds nothing and does not 'amendNode' at all.
 -}
 trackingInvoker :: Invoker x -> (a -> (b, Binary x)) -> a -> (b -> Op) -> Op
 trackingInvoker inv mk arg use =
     case inv.invoker_runAs of
-        RunAsSelf -> used
-        r -> amendNode (runsAsNote r) used `inject` run inv.invoker_identity r
+        RunAsSelf -> noted id
+        r -> noted (runsAsNote r) `inject` run inv.invoker_identity r
   where
     used = tracking inv.invoker_binary mk arg use
+    noted f = case describeEnvPolicy inv.invoker_env of
+        Nothing -> case inv.invoker_runAs of
+            RunAsSelf -> used
+            _ -> amendNode f used
+        Just _ -> amendNode (envPolicyNote inv.invoker_env . f) used
+
+{- | Appends 'describeEnvPolicy' (@environment: clean, keeping PATH; …@,
+names only) to the node's 'notes', once; nothing for 'inheritEnv'. Like
+'runsAsNote', it is what lets @serve@ see a node whose policy changed as a
+changed representative. A changed /value/ of an 'explicitEnv' variable is
+not seen: values are never in notes.
+-}
+envPolicyNote :: EnvPolicy -> Extension -> Extension
+envPolicyNote pol e = case describeEnvPolicy pol of
+    Nothing -> e
+    Just note
+        | note `elem` e.notes -> e
+        | otherwise -> e{notes = e.notes <> [note]}
 
 {- | Appends @runs as \<identity\>@ ('describeRunAs': @postgres via
 runuser@) to the node's 'notes'; nothing for 'RunAsSelf'. 'withInvoker'
@@ -255,9 +303,16 @@ runsAsNote r e
   where
     note = "runs as " <> describeRunAs r
 
--- | The command as the invoker runs it: every rendering through 'applyRunAs'.
+{- | The command as the invoker runs it: every rendering through 'applyRunAs'
+(under the environment policy, 'applyRunAsEnv', which is 'applyRunAs' for
+'inheritEnv').
+-}
 invokedCommand :: Invoker x -> Command x arg -> Command x arg
-invokedCommand inv cmd = Command (applyRunAs inv.invoker_runAs . prepare cmd)
+invokedCommand inv cmd = Command (applyRunAsEnv inv.invoker_runAs inv.invoker_env . prepare cmd)
+
+-- | What the invoker does to the 'CreateProcess' as it is started: 'envAtSpawn'.
+invokerSpawn :: Invoker x -> CreateProcess -> IO CreateProcess
+invokerSpawn inv = envAtSpawn inv.invoker_runAs inv.invoker_env
 
 {- | 'withBinary' under an 'Invoker': the command is rewritten by
 'applyRunAs' before it is closed over (so its 'CommandStart',
@@ -334,7 +389,7 @@ withInvokerStdinTapped :: Routing -> LineTap -> Invoker x -> Command x arg -> ar
 withInvokerStdinTapped routing tap inv cmd0 arg stdin consumeIO =
     -- we use laziness here so that the Ref we add as Referral is the Ref from the enclosed Op (which has a circular dep itself)
     let cmd = invokedCommand inv cmd0
-        mk a = (guardWrapper inv.invoker_runAs . untrackedExecWith routing cmd a stdin, Binary)
+        mk a = (guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) routing cmd a stdin, Binary)
         -- wrap consumer by capturing the reporter being passed around
         fconsume :: (Reporter Report -> IO ()) -> Op
         fconsume f =
@@ -360,7 +415,7 @@ withBinaryStdinAtUp t = withInvokerStdinAtUp (asSelf t)
 withInvokerStdinAtUp :: Invoker x -> Command x arg -> arg -> ((ByteString -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerStdinAtUp inv cmd0 arg consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk a = (\stdin -> guardWrapper inv.invoker_runAs . untrackedExecWith captured cmd a stdin, Binary)
+        mk a = (\stdin -> guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured cmd a stdin, Binary)
         fconsume :: (ByteString -> Reporter Report -> IO ()) -> Op
         fconsume f =
             consumeIO (\stdin r -> f stdin (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
@@ -381,7 +436,7 @@ withBinaryArgAtUp t = withInvokerArgAtUp (asSelf t)
 withInvokerArgAtUp :: Invoker x -> Command x arg -> ((arg -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerArgAtUp inv cmd0 consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk () = (\a -> guardWrapper inv.invoker_runAs . untrackedExecWith captured cmd a "", Binary)
+        mk () = (\a -> guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured cmd a "", Binary)
         fconsume f =
             consumeIO (\a r -> f a (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
         ret = trackingInvoker inv mk () fconsume
@@ -418,10 +473,20 @@ untrackedExec = untrackedExecWith captured
 'CommandStopped' and 'CommandFailed' carry is what the 'Routing' kept.
 -}
 untrackedExecWith :: Routing -> Command x a -> a -> ByteString -> (Reporter Report -> IO ())
-untrackedExecWith routing binary arg dat = \r -> do
+untrackedExecWith = untrackedExecSpawning pure
+
+{- | 'untrackedExecWith' with a last change to the 'CreateProcess' that is
+started, made after it is rendered and before 'CommandStart'. Every report
+and 'CommandFailed' carries the rendered one: what the change adds (an
+invoker's computed environment, see "Salmon.Builtin.Nodes.RunAs.Env") is
+never in report text. With 'pure' it is 'untrackedExecWith'.
+-}
+untrackedExecSpawning :: (CreateProcess -> IO CreateProcess) -> Routing -> Command x a -> a -> ByteString -> (Reporter Report -> IO ())
+untrackedExecSpawning atSpawn routing binary arg dat = \r -> do
     let p = prepare binary arg
+    started <- atSpawn p
     runReporter r (CommandStart p)
-    (code, out, err) <- runRouted routing (\channel line -> runReporter r (CommandOutput p channel line)) p dat
+    (code, out, err) <- runRouted routing (\channel line -> runReporter r (CommandOutput p channel line)) started dat
     runReporter r (CommandStopped p code out err)
     case code of
         ExitSuccess -> pure ()
@@ -779,7 +844,7 @@ non-zero exit, as any command's.
 -}
 withInvokerIO :: Invoker x -> CommandIO x arg ioarg -> arg -> ((ioarg -> IO RunningCommand) -> Op) -> Op
 withInvokerIO inv cmd0 arg consumeIO =
-    let cmd = CommandIO (\a io -> applyRunAs inv.invoker_runAs <$> prepareIO cmd0 a io)
+    let cmd = CommandIO (\a io -> prepareIO cmd0 a io >>= invokerSpawn inv . applyRunAsEnv inv.invoker_runAs inv.invoker_env)
         mk a = (guardWrapper inv.invoker_runAs . untrackedExecIO cmd a, Binary)
      in trackingInvoker inv mk arg consumeIO
 
