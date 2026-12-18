@@ -622,6 +622,7 @@ pairWith a b side =
         , Pair.pair_reseed = Nothing
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
+        , Pair.pair_server_settings = Nothing
         }
   where
     member host identity = Pair.Member "root" host "main" 5432 (Just identity) Nothing

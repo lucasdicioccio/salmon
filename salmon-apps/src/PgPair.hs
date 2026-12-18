@@ -239,6 +239,7 @@ plainPair seed =
         , -- Nothing rather than Just False, so that a seed without the
           -- flag configures to the directive it always did
           Pair.pair_keep_lost_member_slot = if seed.seedKeepLostMemberSlot then Just True else Nothing
+        , Pair.pair_server_settings = Nothing
         }
   where
     machine identity sshHost host =

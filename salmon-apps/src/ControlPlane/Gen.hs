@@ -29,6 +29,14 @@ What is derived, and how:
   sorted.
 * __Each application's name fans out to every box's address__ in DNS
   ("SreBox.DnsFanout").
+* __A hardware profile__ ('cp_profile', optional) sizes what the recipes
+  already take as values: its server settings become the pair's
+  @pair_server_settings@ and its pool sizes every bouncer's, wherever the
+  pair does not declare its own ('profiled'); its instance count is the
+  number of instances each application must enumerate; its 'Tier' says
+  whether an instance may share its machine ('tierProblems'). Without a
+  profile none of this happens and the plan is the one derived before
+  profiles existed.
 
 Every refusal is collected, not the first one; the text is public.
 -}
@@ -41,12 +49,15 @@ module ControlPlane.Gen (
     assignBouncers,
     derivedPair,
     derivedPrereqs,
+    profiled,
+    tierProblems,
     lbSetup,
     fanouts,
 ) where
 
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.List (nub, sort, (\\))
+import Data.List (nub, sort, sortOn, (\\))
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -125,9 +136,11 @@ assignBouncers bouncers pins = go (cycle bouncers) pins
     go (b : rr) (Nothing : rest) = Just b : go rr rest
     go [] (Nothing : rest) = Nothing : go [] rest
 
--- | The declared pair, each bouncer also routing every application's database.
+{- | The declared pair, each bouncer also routing every application's
+database, and sized by the profile ('profiled').
+-}
 derivedPair :: ControlPlaneSeed -> Pair.Pair
-derivedPair cp = cp.cp_pair{Pair.pair_bouncers = map route cp.cp_pair.pair_bouncers}
+derivedPair cp = profiled cp.cp_profile cp.cp_pair{Pair.pair_bouncers = map route cp.cp_pair.pair_bouncers}
   where
     dbs = nub (map databaseOf cp.cp_apps)
     route :: Pair.Bouncer -> Pair.Bouncer
@@ -137,6 +150,32 @@ derivedPair cp = cp.cp_pair{Pair.pair_bouncers = map route cp.cp_pair.pair_bounc
             b{Pair.bouncer_more_databases = Just (fromMaybe [] b.bouncer_more_databases <> [Pair.RoutedDatabase d d | d <- missing])}
       where
         missing = [d | d <- dbs, d `notElem` map Pair.routed_alias (Pair.routedDatabases b)]
+
+{- | A pair sized by a profile: its settings under the pair's own (a key the
+pair declares keeps the pair's value), its pool sizes on every bouncer that
+leaves them unset. No profile, or a profile with nothing to give, leaves the
+pair exactly as it was (an absent field stays absent).
+-}
+profiled :: Maybe HardwareProfile -> Pair.Pair -> Pair.Pair
+profiled Nothing pair = pair
+profiled (Just p) pair =
+    pair
+        { Pair.pair_server_settings = settings
+        , Pair.pair_bouncers = map size pair.pair_bouncers
+        }
+  where
+    settings = case (pair.pair_server_settings, p.profile_pg_settings) of
+        (declared, Nothing) -> declared
+        (Nothing, Just ps) | Map.null ps -> Nothing
+        (declared, Just ps) -> Just (fromMaybe Map.empty declared `Map.union` ps)
+    size :: Pair.Bouncer -> Pair.Bouncer
+    size b =
+        b
+            { Pair.bouncer_max_client_conn = orElse b.bouncer_max_client_conn p.profile_bouncer_max_client_conn
+            , Pair.bouncer_default_pool_size = orElse b.bouncer_default_pool_size p.profile_bouncer_default_pool_size
+            }
+    orElse (Just x) _ = Just x
+    orElse Nothing y = y
 
 -- | The declared prerequisites, with one application per declared one.
 derivedPrereqs :: ControlPlaneSeed -> Prereqs.Prereqs
@@ -256,8 +295,11 @@ problems cp =
             | Just d <- [cp.cp_dns]
             , f <- fanouts cp
             ]
+        , foldMap profileProblems cp.cp_profile
+        , tierProblems cp
         , -- what the recipes themselves refuse, on what was derived
           Pair.securityProblems pair
+        , Pair.settingsProblems pair
         , Pair.bouncerProblems pair
         , Prereqs.validate pair (derivedPrereqs cp)
         , concatMap (App.instanceProblems pair . (.pi_instance)) (plannedInstances cp)
@@ -318,8 +360,53 @@ problems cp =
                | not (labelWord b.box_label)
                ]
 
+    profileProblems :: HardwareProfile -> [Text]
+    profileProblems p =
+        concat
+            [ ["the profile's " <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- sizes, n <= 0]
+            , [ "application " <> quoted app.app_name <> ": the profile runs " <> showT n <> " instances of each application, it declares " <> showT (length app.app_instances)
+              | Just n <- [p.profile_app_instance_count]
+              , n > 0
+              , app <- cp.cp_apps
+              , length app.app_instances /= n
+              ]
+            ]
+      where
+        sizes =
+            [ ("profile_bouncer_max_client_conn", p.profile_bouncer_max_client_conn)
+            , ("profile_bouncer_default_pool_size", p.profile_bouncer_default_pool_size)
+            , ("profile_app_instance_count", p.profile_app_instance_count)
+            ]
+
     zoneOf :: DnsSeed -> CloudDns.ManagedZone
     zoneOf d = CloudDns.ManagedZone d.dns_zone (Project d.dns_project) d.dns_zone_dns_name ""
+
+{- | What the profile's 'Tier' refuses about where the instances run. A
+machine is known by the name it is reached at ('inst_ssh_host', the members'
+and bouncers' ssh hosts and the members' addresses): one machine under two
+names is not noticed. Whether another deployment uses the machine cannot be
+seen from one declaration. 'Shared', or no profile, refuses nothing.
+-}
+tierProblems :: ControlPlaneSeed -> [Text]
+tierProblems cp = case (.profile_tier) <$> cp.cp_profile of
+    Just Dedicated ->
+        [ "tier dedicated: " <> Text.intercalate ", " names <> " share the machine " <> quoted h
+        | (h, names) <- Map.toList byHost
+        , length names > 1
+        ]
+            <> [ "tier dedicated: " <> n <> " runs on " <> quoted h <> ", a machine of the database's"
+               | (h, n) <- instances
+               , h `elem` databaseMachines
+               ]
+    _ -> []
+  where
+    instances = sortOn fst [(i.inst_ssh_host, instanceNameOf app i) | app <- cp.cp_apps, i <- app.app_instances]
+    byHost = Map.fromListWith (flip (<>)) [(h, [n]) | (h, n) <- instances]
+    pair = cp.cp_pair
+    databaseMachines =
+        nub $
+            concat [[m.member_host, Pair.memberSshHost m] | m <- [pair.pair_a, pair.pair_b]]
+                <> map Pair.bouncer_ssh_host pair.pair_bouncers
 
 repeated :: (Ord a) => [a] -> [a]
 repeated xs = nub (sort (xs \\ nub xs))

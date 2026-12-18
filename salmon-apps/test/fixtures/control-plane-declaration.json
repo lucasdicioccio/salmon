@@ -1,0 +1,153 @@
+{
+  "cp_name": "prod",
+  "cp_pair": {
+    "pair_name": "app",
+    "pair_a": {
+      "member_ssh_user": "root",
+      "member_host": "10.0.0.1",
+      "member_cluster": "main",
+      "member_port": 5432
+    },
+    "pair_b": {
+      "member_ssh_user": "root",
+      "member_host": "10.0.0.2",
+      "member_cluster": "main",
+      "member_port": 5432
+    },
+    "pair_primary": "A",
+    "pair_repl_role": "replicator",
+    "pair_repl_passfile": "/etc/postgresql/repl.pgpass",
+    "pair_rewind_role": "rewinder",
+    "pair_rewind_passfile": "/etc/postgresql/rewind.pgpass",
+    "pair_catch_up_seconds": 60,
+    "pair_bouncers": [
+      {
+        "bouncer_name": "bouncer-a",
+        "bouncer_ssh_user": "root",
+        "bouncer_ssh_host": "10.0.0.3",
+        "bouncer_console_user": "router",
+        "bouncer_console_port": 6432,
+        "bouncer_console_passfile": "/etc/pgbouncer/console.pgpass",
+        "bouncer_alias": "app",
+        "bouncer_dbname": "app",
+        "bouncer_routing_path": "/etc/pgbouncer/routing.ini",
+        "bouncer_config_dir": "/etc/pgbouncer",
+        "bouncer_listen_port": 6433
+      },
+      {
+        "bouncer_name": "bouncer-b",
+        "bouncer_ssh_user": "root",
+        "bouncer_ssh_host": "10.0.0.4",
+        "bouncer_console_user": "router",
+        "bouncer_console_port": 6432,
+        "bouncer_console_passfile": "/etc/pgbouncer/console.pgpass",
+        "bouncer_alias": "app",
+        "bouncer_dbname": "app",
+        "bouncer_routing_path": "/etc/pgbouncer/routing.ini",
+        "bouncer_config_dir": "/etc/pgbouncer",
+        "bouncer_listen_port": 6433
+      }
+    ]
+  },
+  "cp_prereqs": {
+    "prereq_member_packages": [
+      "postgresql",
+      "sudo"
+    ],
+    "prereq_bouncer_packages": [
+      "pgbouncer",
+      "postgresql-client"
+    ],
+    "prereq_repl_passfile": {
+      "secret_owner": "postgres",
+      "secret_group": "postgres",
+      "secret_mode": "0600"
+    },
+    "prereq_rewind_passfile": {
+      "secret_owner": "postgres",
+      "secret_group": "postgres",
+      "secret_mode": "0600"
+    },
+    "prereq_console_passfile": {
+      "secret_owner": "postgres",
+      "secret_group": "postgres",
+      "secret_mode": "0600"
+    },
+    "prereq_userlist": {
+      "secret_owner": "postgres",
+      "secret_group": "postgres",
+      "secret_mode": "0640"
+    },
+    "prereq_applications": []
+  },
+  "cp_bouncer_addresses": [
+    {
+      "ba_bouncer": "bouncer-a",
+      "ba_for_members": "10.0.0.30",
+      "ba_for_apps": "bouncer-a.apps"
+    }
+  ],
+  "cp_hba_method": "scram-sha-256",
+  "cp_member_passfile_dir": "/etc/salmon/pg-apps",
+  "cp_app_passfile_dir": "/run/app-secrets",
+  "cp_apps": [
+    {
+      "app_name": "internal-tool",
+      "app_binary": "/build/internaltool",
+      "app_args": [
+        "--port",
+        "8080"
+      ],
+      "app_connstring_flag": "--db-uri-file",
+      "app_http_port": 8080,
+      "app_server_name": "tool.example.com",
+      "app_instances": [
+        {
+          "inst_label": "a0",
+          "inst_ssh_user": "admin",
+          "inst_ssh_host": "10.0.1.10"
+        },
+        {
+          "inst_label": "b0",
+          "inst_ssh_user": "admin",
+          "inst_ssh_host": "10.0.1.11",
+          "inst_bouncer": "bouncer-b"
+        }
+      ]
+    },
+    {
+      "app_name": "reports",
+      "app_database": "reporting",
+      "app_binary": "/build/reports",
+      "app_args": [],
+      "app_connstring_flag": "--db=",
+      "app_http_port": 9000,
+      "app_server_name": "reports.example.com",
+      "app_instances": [
+        {
+          "inst_label": "x",
+          "inst_ssh_user": "admin",
+          "inst_ssh_host": "10.0.1.20"
+        }
+      ]
+    }
+  ],
+  "cp_lb": {
+    "lb_boxes": [
+      {
+        "box_label": "lb1",
+        "box_address": "203.0.113.2",
+        "box_ssh_user": "admin",
+        "box_ssh_host": "10.0.2.1"
+      }
+    ],
+    "lb_listen_port": 80,
+    "lb_sites_dir": "/etc/nginx/conf.d"
+  },
+  "cp_dns": {
+    "dns_project": "my-project",
+    "dns_zone": "example-zone",
+    "dns_zone_dns_name": "example.com.",
+    "dns_ttl": 300
+  }
+}

@@ -17,6 +17,7 @@ becomes /allowed/ only when the operator has said so through
 -}
 module Test.PostgresPairSpec (tests) where
 
+import qualified Control.Exception
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.List (isInfixOf, isPrefixOf)
@@ -24,12 +25,16 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Test.QuickCheck (Gen, choose, elements, forAll, listOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Builtin.Extension (Extension (..), opAct)
+import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import Salmon.Op.Actions (Act (..))
 import Salmon.Reporter (silent)
 import qualified SreBox.PostgresPair as Pair
@@ -54,6 +59,7 @@ tests =
         , testGroup "a member reached over ssh on another address (member_ssh_host)" sshHostTests
         , testGroup "a machine reached as a login that is not root (member_ssh_user)" sshUserTests
         , testGroup "how the two members talk to each other (pair_conn_security)" securityTests
+        , testGroup "more server settings on both members (pair_server_settings)" serverSettingsTests
         ]
 
 {- | What a step actually does to a machine. Pure, so the destructive half of
@@ -328,6 +334,7 @@ pair =
         , Pair.pair_reseed = Nothing
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
+        , Pair.pair_server_settings = Nothing
         , Pair.pair_repl_role = "replicator"
         , Pair.pair_repl_passfile = "/etc/postgresql/repl.pgpass"
         , Pair.pair_rewind_role = "rewinder"
@@ -1347,3 +1354,97 @@ securityTests =
     at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
     tails' [] = [[]]
     tails' xs@(_ : rest) = xs : tails' rest
+
+{- | What a hardware profile sizes on the members. Absent, nothing about the
+member changes: its script sets the replication tuning it always did, its
+notes are the ones it always had, and the field is not in the JSON.
+-}
+serverSettingsTests :: [TestTree]
+serverSettingsTests =
+    [ testCase "absent, the member sets exactly the replication tuning, as before" $ do
+        assertEqual "" (Postgres.replicationSettings Postgres.defaultReplicationTuning) (Pair.memberSettings pair)
+        assertEqual "" (Pair.memberScript pair Pair.A) (Pair.memberScript (with []) Pair.A)
+    , testCase "absent, the member's notes are the ones it always had" $
+        assertEqual "" 3 (length (memberNotes pair))
+    , testCase "absent, the field is not in the JSON, and reads back absent" $ do
+        let v = Aeson.toJSON pair
+        case v of
+            Aeson.Object o -> assertBool "pair_server_settings written" (not (KeyMap.member "pair_server_settings" o))
+            _ -> assertFailure "not an object"
+        assertEqual "" (Just pair) (Aeson.decode (Aeson.encode pair))
+    , testCase "a declared setting is set on both members, after the replication tuning, and its restart is the pending one" $ do
+        let p = with [("shared_buffers", "4GB")]
+        mapM_
+            ( \side -> do
+                let s' = Pair.memberScript p side
+                assertBool s' ("ALTER SYSTEM SET shared_buffers = '\\''4GB'\\''" `isInfixOf` s')
+                assertBool s' (at "max_wal_senders" s' < at "shared_buffers" s')
+                assertBool s' (at "shared_buffers" s' < at "pending_restart" s')
+            )
+            [Pair.A, Pair.B]
+    , testCase "a size of the replication tuning replaces the default, in its place" $ do
+        let settings = Pair.memberSettings (with [("max_wal_senders", "16"), ("max_slot_wal_keep_size", "50GB")])
+        assertEqual "" (map fst (Postgres.replicationSettings Postgres.defaultReplicationTuning)) (map fst settings)
+        assertEqual "" (Just "16") (lookup "max_wal_senders" settings)
+        assertEqual "" (Just "50GB") (lookup "max_slot_wal_keep_size" settings)
+    , testCase "a quote in a value is doubled, not closed (inside the shell's quoting)" $ do
+        let s' = Pair.memberScript (with [("search_path", "a'b")]) Pair.A
+        assertBool s' ("search_path = '\\''a'\\'''\\''b'\\''" `isInfixOf` s')
+    , testCase "the settings show in the member's notes, so changing one changes the representative" $ do
+        assertBool "" ("server settings: shared_buffers = 4GB" `elem` memberNotes (with [("shared_buffers", "4GB")]))
+        assertBool "" (memberNotes (with [("shared_buffers", "4GB")]) /= memberNotes (with [("shared_buffers", "8GB")]))
+    , testCase "plain settings are no problem" $
+        assertEqual "" [] (Pair.settingsProblems (with [("shared_buffers", "4GB"), ("max_connections", "300"), ("auto_explain.log_min_duration", "5s")]))
+    , testCase "the pair's own settings, odd names and odd values are refused, every one" $
+        assertEqual
+            ""
+            [ "the setting \"Shared_Buffers\" is not a setting name (lower-case letters, digits and '_', one optional '.')"
+            , "the setting \"a;b\" is not a setting name (lower-case letters, digits and '_', one optional '.')"
+            , "the setting max_connections has an empty value or one with a line break"
+            , "the setting ssl_cert_file is the pair's own"
+            , "the setting wal_level is the pair's own"
+            , "the setting work_mem has an empty value or one with a line break"
+            ]
+            (Pair.settingsProblems (with [("wal_level", "minimal"), ("ssl_cert_file", "/x"), ("Shared_Buffers", "1GB"), ("a;b", "1"), ("max_connections", ""), ("work_mem", "1MB\nx")]))
+    , testCase "and a member with one runs nothing" $
+        case opAct (Pair.member silent (with [("wal_level", "minimal")]) Pair.A) of
+            Nothing -> assertFailure "no action"
+            Just a -> do
+                r <- try' a.extension.up
+                assertBool "expected a refusal" (either (("pair_server_settings" `isInfixOf`) . show) (const False) r)
+    , testProperty "absent or empty, the member's script and notes are the same" $
+        forAll (elements [Nothing, Just Map.empty]) $ \m ->
+            let p = pair{Pair.pair_server_settings = m}
+             in (Pair.memberScript p Pair.A, Pair.memberScript p Pair.B, memberNotes p)
+                    === (Pair.memberScript pair Pair.A, Pair.memberScript pair Pair.B, memberNotes pair)
+    , testProperty "every declared setting is set once, with its value, and the tuning's names stay in place" $
+        forAll genSettings $ \m ->
+            let settings = Pair.memberSettings pair{Pair.pair_server_settings = Just m}
+                tuning = Postgres.replicationSettings Postgres.defaultReplicationTuning
+             in all (\(k, v) -> lookup k settings == Just v) (Map.toList m)
+                    && map fst (take (length tuning) settings) == map fst tuning
+                    && length settings == length tuning + Map.size (Map.filterWithKey (\k _ -> k `notElem` map fst tuning) m)
+    , testProperty "the JSON reads back as written, absent included" $
+        forAll ((\b m -> if b then Nothing else Just m) <$> elements [True, False] <*> genSettings) $ \m ->
+            let p = pair{Pair.pair_server_settings = m}
+             in Aeson.decode (Aeson.encode p) === Just p
+    , testProperty "plain names with plain values are never refused" $
+        forAll genSettings $ \m -> Pair.settingsProblems pair{Pair.pair_server_settings = Just m} === []
+    ]
+  where
+    with kvs = pair{Pair.pair_server_settings = Just (Map.fromList kvs)}
+    memberNotes p = maybe [] (\a -> a.extension.notes) (opAct (Pair.member silent p Pair.A))
+    try' :: IO () -> IO (Either IOError ())
+    try' = Control.Exception.try
+    at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
+    tails' [] = [[]]
+    tails' xs@(_ : rest) = xs : tails' rest
+
+-- | Settings a profile could declare: plain names, plain values.
+genSettings :: Gen (Map.Map Text Text)
+genSettings = Map.fromList <$> listOf ((,) <$> name <*> value)
+  where
+    name :: Gen Text
+    name = elements ["shared_buffers", "max_connections", "work_mem", "effective_cache_size", "max_wal_senders", "max_replication_slots", "max_slot_wal_keep_size", "auto_explain.log_min_duration"]
+    value :: Gen Text
+    value = (\n u -> Text.pack (show (n :: Int)) <> u) <$> choose (1, 4096) <*> elements ["", "MB", "GB", "kB", "s"]
