@@ -769,21 +769,38 @@ vmOp)))@ owns teardown outright, and 'waitForSsh' runs strictly inside
 that scope.
 -}
 withVmAt :: Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
-withVmAt addr rootfs act =
-    withSystemTempDirectory "salmon-ops-recipes-test-vm" $ \tmpdir -> do
+withVmAt addr rootfs act = do
+    -- Under 'shortTempBase', not @$TMPDIR@: qemu's monitor socket lives in
+    -- this directory, and under a long @$TMPDIR@ its path overflows
+    -- @sun_path@, qemu exits at once ("UNIX socket path ... is too long") and
+    -- all the test saw was 'waitForSsh' timing out (feature 068fdee7).
+    base <- shortTempBase
+    withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir -> do
         identityFile <- ensureVmSshAccess tmpdir rootfs
         (vmOp, tapName) <- bringUpVm tmpdir identityFile
         -- Once 'upTree' above has returned successfully, the qemu process
         -- exists — from here on, 'runDown vmOp' must run no matter what,
         -- including a 'waitForSsh' timeout. This inner 'bracket' owns that
-        -- teardown outright; the outer 'withSystemTempDirectory' can no
+        -- teardown outright; the outer 'withTempDirectory' can no
         -- longer be the only thing standing between a thrown exception and
         -- an orphaned qemu process.
         bracket
             (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName))
             (const (void (runDown vmOp)))
-            (\access -> waitForSsh access >> act access)
+            (\access -> (waitForSsh access `onException` reportVmUnit tmpdir) >> act access)
   where
+    vmNameOf :: FilePath -> Text.Text
+    vmNameOf tmpdir = Text.pack ("salmon-test-vm-" <> takeWhile (/= '/') (reverse tmpdir))
+    -- qemu's stderr and the guest's serial console go to the unit's journal:
+    -- without them a guest that never answers SSH looks the same as a qemu
+    -- that never started.
+    reportVmUnit :: FilePath -> IO ()
+    reportVmUnit tmpdir = do
+        let unit = "salmon-vm-" <> Text.unpack (vmNameOf tmpdir) <> ".service"
+        r <- try (readProcessWithExitCode "journalctl" ["--user", "--unit", unit, "--no-pager", "--output", "cat", "--lines", "40"] "") :: IO (Either IOException (ExitCode, String, String))
+        hPutStrLn stderr $ case r of
+            Right (_, out, _) -> "withVm: the last lines of " <> unit <> "'s journal (qemu's stderr, the guest console):\n" <> out
+            Left e -> "withVm: could not read " <> unit <> "'s journal: " <> show e
     bringUpVm :: FilePath -> FilePath -> IO (Op, LinuxBridge.DevName)
     bringUpVm tmpdir identityFile = do
         ensureTestBridge
@@ -797,7 +814,7 @@ withVmAt addr rootfs act =
         (reporterTap, _) <- capture
         let cfg =
                 Qemu.VmConfig
-                    { Qemu.vm_name = Text.pack ("salmon-test-vm-" <> takeWhile (/= '/') (reverse tmpdir))
+                    { Qemu.vm_name = vmNameOf tmpdir
                     , Qemu.vm_memory_mb = 512
                     , Qemu.vm_smp = 1
                     , Qemu.vm_rootfs = rootfs
