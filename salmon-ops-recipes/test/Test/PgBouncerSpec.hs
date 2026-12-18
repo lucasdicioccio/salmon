@@ -1,5 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+-- 'PgBouncer.AuthUser' (cleartext) is deprecated; these specs pin what it renders on purpose.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | Layer 0 coverage for "Salmon.Builtin.Nodes.PgBouncer"'s rendering.
 
@@ -12,7 +14,8 @@ restart, and a restart drops every client the bouncer is holding.
 -}
 module Test.PgBouncerSpec (tests) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, evaluate, try)
+import qualified Data.ByteString as ByteString
 import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -33,6 +36,8 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
+import System.FilePath ((</>))
+import Test.Harness (requireExecutable, withTempDir)
 import Test.SystemdSpec (authoredServiceNotes)
 
 tests :: TestTree
@@ -160,6 +165,7 @@ tests =
                 ["/etc/pgbouncer/pgbouncer.ini", "/etc/pgbouncer/userlist.txt"]
                 [PgBouncer.configPath cfg, PgBouncer.userlistPath cfg]
         , scramTests
+        , passwordFileTests
         ]
   where
     ini = Text.unpack (PgBouncer.renderIni cfg)
@@ -223,6 +229,122 @@ scramTests =
     userlistRef = mkRef "file-contents" ("/etc/pgbouncer/userlist.txt" :: FilePath)
     notesAt :: Ref -> Op -> Maybe [Text]
     notesAt r g = (\a -> notes (extension a)) <$> Map.lookup r (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+
+{- | Feature 80b35765 (the owner's option b): 'PgBouncer.AuthUser' holds its
+password from graph build on, so it is deprecated and kept rendering as it
+did; 'PgBouncer.AuthUserPasswordFile' names a file read at @up@\/@check@
+time. The live half is the last step of "Test.PgBouncerScramSpec".
+-}
+passwordFileTests :: TestTree
+passwordFileTests =
+    testGroup
+        "AuthUserPasswordFile (feature 80b35765)"
+        [ testCase "AuthUser's md5 userlist is the one it always was, byte for byte" $
+            requireExecutable "openssl" $ do
+                out <- PgBouncer.renderUserlist [PgBouncer.AuthUser "router" "hunter2"]
+                assertEqual "" "\"router\" \"md5e81343b564604b20626ce86f44b0c8f5\"\n" out
+        , testCase "a password file renders the md5 and the cleartext userlists that the same password inline does" $
+            requireExecutable "openssl" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "router.pw"
+                    ByteString.writeFile path "p \"w\" d"
+                    let inline = [PgBouncer.AuthUser "router" "p \"w\" d", PgBouncer.AuthUser "other" "hunter2"]
+                        fromFile = [PgBouncer.AuthUserPasswordFile "router" path, PgBouncer.AuthUser "other" "hunter2"]
+                    md5Inline <- PgBouncer.renderUserlist inline
+                    md5File <- PgBouncer.renderUserlist fromFile
+                    assertEqual "md5" md5Inline md5File
+                    clearInline <- PgBouncer.renderCleartextUserlist inline
+                    clearFile <- PgBouncer.renderCleartextUserlist fromFile
+                    assertEqual "cleartext" clearInline clearFile
+        , testCase "the file is read when the userlist is rendered, not before: a rotated file renders the new password" $
+            withTempDir $ \dir -> do
+                let path = dir </> "router.pw"
+                    render = PgBouncer.renderCleartextUserlist [PgBouncer.AuthUserPasswordFile "router" path]
+                ByteString.writeFile path "first"
+                a <- render
+                ByteString.writeFile path "second"
+                b <- render
+                assertEqual "" ("\"router\" \"first\"\n", "\"router\" \"second\"\n") (a, b)
+        , testCase "building and folding the graph reads no password file: every help, note and ref, for a file that does not exist" $
+            mapM_
+                ( \c -> do
+                    texts <- evaluate (graphTexts (setupGraph c))
+                    assertBool (show (PgBouncer.bouncer_auth c)) (sum (map Text.length texts) > 0)
+                )
+                [fileMd5, fileScram]
+        , testCase "no help, note or ref changes with the file's content, and none holds it" $
+            withTempDir $ \dir -> do
+                let path = dir </> "router.pw"
+                    withPath c = c{PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile "router" path]}
+                mapM_
+                    ( \c -> do
+                        before <- evaluate (graphTexts (setupGraph (withPath c)))
+                        ByteString.writeFile path "s3cret-marker"
+                        after <- evaluate (graphTexts (setupGraph (withPath c)))
+                        assertEqual "" before after
+                        assertBool (show after) (not (any ("s3cret-marker" `Text.isInfixOf`) after))
+                    )
+                    [fileMd5, fileScram]
+        , testCase "Md5Auth with a password file writes its userlist 0600 postgres:postgres and keys the watch line, as ScramAuth does" $ do
+            assertEqual
+                "userlist notes"
+                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
+                (notesAt userlistRef (setupGraph fileMd5))
+            assertBool "keyed" (PgBouncer.protectedUserlist fileMd5)
+            assertEqual
+                "the graph is ScramAuth's: the watch key added to the cleartext-only Md5Auth graph"
+                (graphRefs (setupGraph cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}))
+                (graphRefs (setupGraph fileMd5))
+        , testCase "a declaration with AuthUsers only is not protected under Md5Auth (it renders as it did)" $ do
+            assertBool "md5" (not (PgBouncer.protectedUserlist cfg))
+            assertBool "scram" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
+        , testCase "one file user among AuthUsers is enough to protect the userlist" $
+            assertBool "" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_users = [PgBouncer.AuthUser "a" "b", PgBouncer.AuthUserPasswordFile "c" "/d"]})
+        , testCase "a password file the format cannot hold is refused: the refusal names the user and the path, not the content" $
+            withTempDir $ \dir -> do
+                let path = dir </> "router.pw"
+                ByteString.writeFile path "line1\nsecret-tail"
+                expectRefusal path "secret-tail" (PgBouncer.renderCleartextUserlist [PgBouncer.AuthUserPasswordFile "router" path])
+        , testCase "a trailing newline is part of the password (read verbatim), so the cleartext userlist refuses it" $
+            withTempDir $ \dir -> do
+                let path = dir </> "router.pw"
+                ByteString.writeFile path "secret-body\n"
+                expectRefusal path "secret-body" (PgBouncer.renderCleartextUserlist [PgBouncer.AuthUserPasswordFile "router" path])
+        , testCase "a file that is not UTF-8 is refused without its bytes, under either auth" $
+            withTempDir $ \dir -> do
+                let path = dir </> "router.pw"
+                ByteString.writeFile path "secret-head\xff\xfe"
+                expectRefusal path "secret-head" (PgBouncer.renderCleartextUserlist [PgBouncer.AuthUserPasswordFile "router" path])
+                expectRefusal path "secret-head" (PgBouncer.renderUserlist [PgBouncer.AuthUserPasswordFile "router" path])
+        , testCase "a missing file fails at render time, naming the path" $ do
+            r <- try (PgBouncer.renderCleartextUserlist [PgBouncer.AuthUserPasswordFile "router" missing])
+            case r of
+                Right _ -> assertFailure "a missing password file rendered"
+                Left (e :: IOException) -> assertBool (show e) (missing `isInfixOf` show e)
+        ]
+  where
+    missing = "/nonexistent/salmon-test/router.pw"
+    fileMd5 = cfg{PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile "router" missing]}
+    fileScram = fileMd5{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}
+    setupGraph = PgBouncer.setup silent (installs "systemctl") (installs "pgbouncer")
+    userlistRef = mkRef "file-contents" ("/etc/pgbouncer/userlist.txt" :: FilePath)
+    notesAt :: Ref -> Op -> Maybe [Text]
+    notesAt r g = (\a -> notes (extension a)) <$> Map.lookup r (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+    -- every node's ref, help and notes, fully forced by 'show'
+    graphTexts :: Op -> [Text]
+    graphTexts g =
+        let ns = Map.toList (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+            ts = concat [Text.pack (show r) : help (extension a) : notes (extension a) | (r, a) <- ns]
+         in length (show ts) `seq` ts
+    expectRefusal :: FilePath -> String -> IO Text -> IO ()
+    expectRefusal path secret act = do
+        r <- try act
+        case r of
+            Right _ -> assertFailure "an unwritable password file was rendered"
+            Left (e :: IOException) -> do
+                assertBool (show e) ("router" `isInfixOf` show e)
+                assertBool (show e) (path `isInfixOf` show e)
+                assertBool (show e) (not (secret `isInfixOf` show e))
 
 -- | 'PgBouncer.renderIni' of 'cfg' before feature 8e96116f.
 legacyIni :: Text

@@ -1,4 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
+-- 'PgBouncer.AuthUser' (cleartext) is deprecated; this spec keeps using it on purpose.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | Layer 2: 'PgBouncer.sandboxedSystemdConfig', the unit 'PgBouncer.setupSandboxed'
 writes, run by a real systemd with Tier A and Tier B of

@@ -1,4 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
+-- 'PgBouncer.AuthUser' (cleartext) is deprecated; this spec keeps using it on purpose.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | Routing to the leader without naming it (@specs/pg-patroni.md@, "Routing
 to the leader" option 1): libpq multi-host connection strings

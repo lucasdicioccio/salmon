@@ -1,4 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
+-- 'PgBouncer.AuthUser' (cleartext) is deprecated; this spec keeps using it on purpose.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | Layer 0 coverage for 'FS.sharedDir' and 'FS.filecontentsInSharedDir':
 a file in a directory salmon does not own alone (a package's @\/etc\/haproxy@,

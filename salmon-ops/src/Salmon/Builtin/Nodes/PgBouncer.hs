@@ -1,8 +1,10 @@
+{-# LANGUAGE ExplicitNamespaces #-}
+
 {- | pgbouncer, configured to sit in front of one or more upstream Postgres
 databases and pool connections for a set of client-facing users.
 
 Deliberately decoupled from "Salmon.Builtin.Nodes.Postgres": callers pass
-plain host\/port\/dbname\/user\/password values, so this module doesn't need
+plain host\/port\/dbname\/user values and password files, so this module doesn't need
 to know anything about how the upstream cluster/roles were provisioned (they
 may not even be managed by salmon on this machine, e.g. a remote replica).
 -}
@@ -19,8 +21,10 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 import Control.Exception (throwIO)
+import qualified Data.ByteString as ByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 
 import System.FilePath (takeDirectory, (</>))
 import System.Process (readProcess)
@@ -69,13 +73,58 @@ data BouncerDatabase
     }
     deriving (Show)
 
--- | A client-facing user allowed to authenticate against pgbouncer.
+{- | A client-facing user allowed to authenticate against pgbouncer, and
+where its password comes from.
+
+'AuthUserPasswordFile' is the one to use: the password is the content of a
+pre-provisioned file, read when the auth file is rendered, that is at @up@
+and @check@ time, never when the graph is built. The path is public (it may
+be in a failure text); the content, and any digest of it, never is: a
+declaration with such a user writes its auth file @0600@
+@postgres:postgres@ and keys the unit's watch line (see 'protectedUserlist').
+
+'AuthUser' carries the password itself, so it is in memory (and in the
+directive, for a caller that builds one from JSON) from the moment the graph
+is built, against the rule that secret bytes are read at @up@\/@check@
+only. It is deprecated, not removed: an existing declaration with it renders
+what it always did (the same auth file, mode, unit and watch line), since a
+changed render restarts every bouncer once.
+-}
 data AuthUser
     = AuthUser
-    { auth_user :: Text
-    , auth_password :: Text
-    -- ^ cleartext; only ever touches disk already-hashed, in the auth_file
-    }
+        { auth_user :: Text
+        , auth_password :: Text
+        -- ^ cleartext, held from graph build on. Deprecated: see 'AuthUserPasswordFile'.
+        }
+    | AuthUserPasswordFile
+        { auth_user :: Text
+        , auth_password_file :: FilePath
+        -- ^ a pre-provisioned file whose whole content is the password, read
+        -- verbatim (a trailing newline is part of it, as
+        -- @Salmon.Builtin.Nodes.Postgres.userPassFile@ reads the same kind of
+        -- file to set the role's password), and as UTF-8.
+        }
+
+{-# DEPRECATED data AuthUser "AuthUser holds its password in cleartext from graph build on; use AuthUserPasswordFile, whose file is read at up/check time" #-}
+{-# DEPRECATED auth_password "AuthUser holds its password in cleartext from graph build on; use AuthUserPasswordFile, whose file is read at up/check time" #-}
+
+{- | The password of a user, as the auth file needs it: 'AuthUser''s own, or
+'AuthUserPasswordFile''s file read now (call it at @up@\/@check@ time only).
+A failure names the user and the path, never the content.
+-}
+userPassword :: AuthUser -> IO Text
+userPassword (AuthUser _ password) = pure password
+userPassword (AuthUserPasswordFile user path) = do
+    bytes <- ByteString.readFile path
+    case Text.decodeUtf8' bytes of
+        -- the decoding error shows the offending byte: not repeated here
+        Left _ -> throwIO (userError (Text.unpack ("pgbouncer auth file: the password file of user " <> user <> " (" <> Text.pack path <> ") is not UTF-8")))
+        Right password -> pure password
+
+-- | Whether a user's password is read from a file ('AuthUserPasswordFile').
+hasPasswordFile :: AuthUser -> Bool
+hasPasswordFile AuthUserPasswordFile{} = True
+hasPasswordFile AuthUser{} = False
 
 data PoolMode
     = SessionPooling
@@ -191,13 +240,30 @@ configFiles cfg =
     op "pgbouncer-config" (deps [iniFile, userlistFile]) id
   where
     iniFile = FS.filecontentsInSharedDir $ FS.FileContents (configPath cfg) (renderIni cfg)
-    userlistFile = case cfg.bouncer_auth of
-        Md5Auth -> FS.filecontentsInSharedDir $ FS.FileContents (userlistPath cfg) (renderUserlist cfg.bouncer_users)
-        ScramAuth ->
-            let fc = FS.FileContents (userlistPath cfg) (renderCleartextUserlist cfg.bouncer_users)
-             in (FS.filecontentsWith userlistOwnership fc){predecessors = deps [FS.sharedDir (FS.Directory (takeDirectory (userlistPath cfg)))]}
+    userlistFile
+        | protectedUserlist cfg =
+            (FS.filecontentsWith userlistOwnership fc){predecessors = deps [FS.sharedDir (FS.Directory (takeDirectory (userlistPath cfg)))]}
+        | otherwise = FS.filecontentsInSharedDir fc
+    -- 'IO' contents: rendered (and any password file read) at up/check time,
+    -- and a file node gives no content-derived note for them.
+    fc = FS.FileContents (userlistPath cfg) (render cfg.bouncer_users)
+    render = case cfg.bouncer_auth of
+        Md5Auth -> renderUserlist
+        ScramAuth -> renderCleartextUserlist
 
--- | The auth file's owner and mode under 'ScramAuth': readable by pgbouncer's user alone.
+{- | Whether the auth file is written @0600@ @postgres:postgres@
+('userlistOwnership') and watched by the unit with the keyed line
+('Systemd.KeyedDigest'): under 'ScramAuth' (it holds cleartext), and under
+'Md5Auth' as soon as one user's password comes from a file
+('AuthUserPasswordFile': an md5 entry answers pgbouncer's md5 challenge, so
+it is as good as the password there, and a plain digest of it in the
+world-readable unit is a guessing aid). 'Md5Auth' with 'AuthUser's only is
+what it always was: the process's default mode, the plain line.
+-}
+protectedUserlist :: BouncerConfig -> Bool
+protectedUserlist cfg = cfg.bouncer_auth == ScramAuth || any hasPasswordFile cfg.bouncer_users
+
+-- | The auth file's owner and mode when 'protectedUserlist': readable by pgbouncer's user alone.
 userlistOwnership :: FS.Ownership
 userlistOwnership = FS.Ownership (Just "postgres") (Just "postgres") (Just 0o600)
 
@@ -236,14 +302,18 @@ renderIni cfg =
             , db.bouncer_db_upstream.upstream_dbname
             ]
 
--- | @"user" "md5<hex(md5(password<>username))>"@ per entry, one per line —
--- pgbouncer's own md5 @auth_file@ format (matching Postgres's md5 auth scheme).
+{- | @"user" "md5<hex(md5(password<>username))>"@ per entry, one per line —
+pgbouncer's own md5 @auth_file@ format (matching Postgres's md5 auth scheme).
+An 'AuthUserPasswordFile''s file is read here, so at @up@\/@check@ time; its
+content goes to @openssl@ on standard input, never in argv.
+-}
 renderUserlist :: [AuthUser] -> IO Text
 renderUserlist users = Text.unlines <$> mapM renderUser users
   where
     renderUser :: AuthUser -> IO Text
     renderUser u = do
-        h <- md5AuthHash u.auth_password u.auth_user
+        password <- userPassword u
+        h <- md5AuthHash password u.auth_user
         pure $ mconcat ["\"", u.auth_user, "\" \"", h, "\""]
 
 {- | @"user" "password"@ per entry, one per line, a double quote doubled: the
@@ -258,9 +328,17 @@ renderCleartextUserlist users = Text.unlines <$> mapM renderUser users
     renderUser :: AuthUser -> IO Text
     renderUser u
         | unwritable u.auth_user = throwIO (userError "pgbouncer auth file: a user name holds a newline or a NUL, which the auth file cannot hold")
-        | unwritable u.auth_password = throwIO (userError (Text.unpack ("pgbouncer auth file: the password of user " <> u.auth_user <> " holds a newline or a NUL, which the auth file cannot hold")))
-        | otherwise = pure $ mconcat ["\"", quoteField u.auth_user, "\" \"", quoteField u.auth_password, "\""]
+        | otherwise = do
+            password <- userPassword u
+            if unwritable password
+                then throwIO (userError (Text.unpack (unwritablePassword u)))
+                else pure $ mconcat ["\"", quoteField u.auth_user, "\" \"", quoteField password, "\""]
     unwritable = Text.any (`elem` ['\n', '\r', '\0'])
+    unwritablePassword :: AuthUser -> Text
+    unwritablePassword (AuthUser user _) =
+        "pgbouncer auth file: the password of user " <> user <> " holds a newline or a NUL, which the auth file cannot hold"
+    unwritablePassword (AuthUserPasswordFile user path) =
+        "pgbouncer auth file: the password file of user " <> user <> " (" <> Text.pack path <> ") holds a newline or a NUL, which the auth file cannot hold (the file is read verbatim: a trailing newline counts)"
     quoteField = Text.replace "\"" "\"\""
 
 md5AuthHash :: Text -> Text -> IO Text
@@ -324,12 +402,14 @@ setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
 
-    -- a plain digest of a file of cleartext passwords, in a world-readable
-    -- unit, is a guessing aid ('BouncerAuth'); 'Md5Auth' keeps its line.
+    -- a plain digest of a file of cleartext passwords (or of md5 entries
+    -- from a password file), in a world-readable unit, is a guessing aid
+    -- ('BouncerAuth', 'protectedUserlist'); 'Md5Auth' with 'AuthUser's only
+    -- keeps its line.
     digest :: Systemd.WatchDigest
-    digest = case cfg.bouncer_auth of
-        Md5Auth -> Systemd.PlainDigest
-        ScramAuth -> Systemd.KeyedDigest
+    digest
+        | protectedUserlist cfg = Systemd.KeyedDigest
+        | otherwise = Systemd.PlainDigest
 
 {- | PgBouncer's sandboxing profile (phase 2 of @specs/service-sandboxing.md@),
 for 'setupHardened'. Data, so a caller amends it with a record update.
