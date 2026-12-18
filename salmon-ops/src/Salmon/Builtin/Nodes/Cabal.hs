@@ -62,7 +62,21 @@ build r cabal flags c =
     r' = contramap (CabalBuild c) r
 
 install :: Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
-install r cabal flags c installdir =
+install = installWith noOwnership
+
+{- | 'install' whose install directory is declared with the given
+'Ownership' ('ownedOutputDir'), for an invoker running as another identity
+(pass 'Binary.invokerOwnership' of it), which could not write a directory
+root made. 'noOwnership' is 'install' exactly: the plain 'dir' it always
+declared, same @ref@, @help@, @notes@ and argv.
+
+Opt-in on purpose: handing an install directory to the build account lets
+that account replace what is in it, and something like @\/opt\/builds\/bin@
+is then executed by root. An existing install directory holding entries of
+another owner is refused, not re-owned ('ownedOutputDir').
+-}
+installWith :: Ownership -> Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
+installWith ownership r cabal flags c installdir =
     withInvoker cabal cabalRun (Install flags c installdir) $ \up ->
         op "cabal-install" previous $ \actions ->
             actions
@@ -72,7 +86,7 @@ install r cabal flags c installdir =
                 }
   where
     r' = contramap (CabalInstall c) r
-    previous = deps [dir (Directory installdir)]
+    previous = deps [ownedOutputDir ownership (Directory installdir)]
 
 test :: Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
 test r cabal flags c installdir =
@@ -88,7 +102,13 @@ test r cabal flags c installdir =
     previous = deps [dir (Directory installdir)]
 
 sdist :: Reporter Report -> Invoker "cabal" -> Cabal -> FilePath -> Op
-sdist r cabal c dirpath =
+sdist = sdistWith noOwnership
+
+{- | 'sdist' whose output directory is declared with the given 'Ownership'
+('ownedOutputDir'), as 'installWith'. 'noOwnership' is 'sdist' exactly.
+-}
+sdistWith :: Ownership -> Reporter Report -> Invoker "cabal" -> Cabal -> FilePath -> Op
+sdistWith ownership r cabal c dirpath =
     withInvoker cabal cabalRun (SDist c dirpath) $ \up ->
         op "cabal-sdist" (deps [enclosingdir]) $ \actions ->
             actions
@@ -99,7 +119,7 @@ sdist r cabal c dirpath =
   where
     r' = contramap (CabalSDist c) r
     enclosingdir :: Op
-    enclosingdir = dir (Directory dirpath)
+    enclosingdir = ownedOutputDir ownership (Directory dirpath)
 
 upload :: Reporter Report -> Invoker "cabal" -> Track' FilePath -> FilePath -> Op
 upload r cabal mkTarfile path =

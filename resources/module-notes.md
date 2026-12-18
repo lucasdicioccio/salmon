@@ -3105,6 +3105,45 @@ takes an `Invoker x` and calls `withInvoker`; callers (`SreBox.CabalBuilding`, `
   reproduces `dirWith`'s chown with `mkdir`/`chown`; the pull's argv is `commandAs` of the same command, since the
   node picks pull only when the host has a `.git`); `npm`/`spago` as another account; `sudo`/`setpriv`; `serve`.
 
+**Opt-in `Ownership` of build output directories** (feature `55ccc294`, stacked on step 6; closes gaps (b) and (f)
+above). `Cabal.installWith`, `Cabal.sdistWith` and `Spago.bundleAppWith` take an `Ownership` (the L2 type) first and
+declare their output directory (the install directory, the sdist directory, the bundle target's directory) with
+`FS.ownedOutputDir` instead of `dir`. `install`/`sdist`/`bundleApp` are the `…With noOwnership` of themselves and
+`ownedOutputDir noOwnership` *is* `dir`, so every existing declaration renders as before (QuickCheck against copies of
+the pre-change constructors and the plain ones, every `Ref` of the three graphs as literals). An ownership changes only
+the directory node's notes (same `Ref`, so turning it on is a changed representative, not a teardown). What to pass:
+`Binary.invokerOwnership inv` (`runAsOwnership` of its `RunAs`: nothing for self, the account, and setpriv's group);
+it is still the caller's decision, since the account can then replace what the directory holds (an install directory
+root executes from). `Cabal.Instructions`/`installed` were not given one. `Git.cloneDirs` (a clone under another
+identity) now uses `ownedOutputDir` too, so its clone directory gains the refusal note (RunAsUser only; self unchanged).
+
+- **An existing tree whose owner differs is refused, not re-owned.** `ownedOutputDir` is `dirWith` plus: before
+  anything is created or chowned, every entry under an existing directory (lstat, symlinks judged by their own owner and
+  never followed, `checkTreeOwnership`) must have the wanted user (and group, if set). The first that does not makes
+  `check` a `Failure` naming it and `up` throw `ForeignTree`, the leaf untouched. The leaf alone is still re-owned as
+  `dirWith` does (an empty directory, or one whose contents are already the account's). A path that normalises to `.`,
+  `/` or empty is refused outright (`bundleApp … "app.js"` stands on `.`, salmon's working directory). Why refuse:
+  output directories are often shared (`/opt/builds/bin` holds other nodes' binaries that root runs), so a recursive
+  re-own would hand the build account files salmon cannot prove this node made; a recursive `chown` of a tree an account
+  could have written into follows its hard links; and the case it covers is rare and one-off (a clone or output moved
+  from self to an account), for the operator to hand over (`chown -R`, or `ownedFile`, which does re-own recursively on
+  request) or remove. Before this, (f) was a top-level re-own followed by a failing pull; now it is a refusal naming
+  the first root-owned entry. Cost: the tree is walked on every `check` (one lstat per entry, stopping at the first
+  foreign one), which for a clone directory includes its `dist-newstyle`.
+- **Run**: `Test/OwnedOutputSpec.hs`. Layer 0: the rendering properties above; another ownership changes only the
+  directory's notes; two ownerships are two representatives; `runAsOwnership`/`invokerOwnership`; the clone directory's
+  note. In temp directories as the unprivileged test user: a tree with entries of another owner (root) refused by
+  `check` and `up` with owner, group and mode of every entry unchanged; another group refused, then, once the operator
+  `chgrp`s the contents to a supplementary group, the leaf really given that group and mode; missing and empty
+  directories not refused (and an empty one wanted for root fails on the `chown`, not on the refusal); `.`/`./`/`/`/`""`
+  refused; a symlink in the tree judged by its own owner; a QuickCheck over random trees (never refused for the
+  owner, refused when non-empty for another). As root under `podman unshare` (uid 0 in rootless podman's user
+  namespace, accounts `daemon`/`bin` mapped to subordinate ids): a real `chown` of the leaf to `daemon` with its mode,
+  satisfied with `daemon`'s entries, refused once a root-owned and a `bin`-owned entry are there, nothing re-owned.
+  That case skips loudly when not uid 0 (`podman unshare <test-binary> -p '/as root/'`). **Not run**: `cabal install`,
+  `cabal sdist` or `spago bundle-app` actually run as another account into a directory made this way (the step 6
+  container check covers clone and build only); a salmon process as real root; `serve` (the walk on every check).
+
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 
 Step 1 of `specs/netns-traffic-pinning.md`: `netns`, `moveInterface`, `inNetNamespace`/`wrapCommand`. A new

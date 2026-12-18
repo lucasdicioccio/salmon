@@ -51,7 +51,17 @@ build r spago s =
     r' = contramap (SpagoBuild s) r
 
 bundleApp :: Reporter Report -> Invoker "spago" -> Spago -> MainModule -> FilePath -> Op
-bundleApp r spago s m path =
+bundleApp = bundleAppWith noOwnership
+
+{- | 'bundleApp' whose target's directory is declared with the given
+'Ownership' ('ownedOutputDir'), for an invoker running as another identity
+(pass 'Binary.invokerOwnership' of it). 'noOwnership' is 'bundleApp'
+exactly. A target with no directory part (@app.js@) is refused rather than
+handing over salmon's working directory; an existing directory holding
+entries of another owner is refused, not re-owned.
+-}
+bundleAppWith :: Ownership -> Reporter Report -> Invoker "spago" -> Spago -> MainModule -> FilePath -> Op
+bundleAppWith ownership r spago s m path =
     withInvoker spago spagoRun (BundleApp s m path) $ \up ->
         op "spago-build" (deps [enclosingdir]) $ \actions ->
             actions
@@ -61,7 +71,7 @@ bundleApp r spago s m path =
                 }
   where
     r' = contramap (SpagoBundle s path) r
-    enclosingdir = dir (Directory dirpath)
+    enclosingdir = ownedOutputDir ownership (Directory dirpath)
     dirpath = takeDirectory path
 
 spagoRun :: Command "spago" SpagoRun

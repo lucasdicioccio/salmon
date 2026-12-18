@@ -64,33 +64,27 @@ cloneThenPull path doClone doPull = do
 
 {- | The directories a clone stands on: the enclosing directory ('dir', as
 always), and, when the invoker is another identity, the clone directory
-itself, created owned by that account ('dirWith'), since @git clone@ run as
-an account that cannot write the enclosing directory could not create it.
-Only the clone directory is given away, never the enclosing one, which may
-be shared (or be something like @\/opt@). For 'RunAsSelf' this is exactly
-the one directory a 'repo' always declared.
+itself, created owned by that account ('ownedOutputDir'), since @git clone@
+run as an account that cannot write the enclosing directory could not
+create it. Only the clone directory is given away, never the enclosing one,
+which may be shared (or be something like @\/opt@). For 'RunAsSelf' this is
+exactly the one directory a 'repo' always declared.
+
+An existing clone with entries of another owner (a clone moved from self to
+an account) is refused, not re-owned: see 'ownedOutputDir'.
 -}
 cloneDirs :: Invoker "git" -> Repo -> [Op]
 cloneDirs git repository =
     case git.invoker_runAs of
         RunAsSelf -> [enclosingdir]
-        RunAsUser m u -> [dirWith (runAsOwnership m u) (Directory (clonedir repository)) `inject` enclosingdir]
+        RunAsUser m u -> [ownedOutputDir (runAsOwnership m u) (Directory (clonedir repository)) `inject` enclosingdir]
   where
     enclosingdir :: Op
     enclosingdir = dir (Directory repository.repoClonedir)
 
-{- | The owner (and, for 'ViaSetpriv', the group) of a directory made for
-another identity to write into; the mode is left to @mkdir@ and the umask.
--}
+-- | 'Binary.runAsOwnership' of an account.
 runAsOwnership :: Mechanism -> User -> Ownership
-runAsOwnership m u =
-    Ownership
-        { ownershipUser = Just u.userName
-        , ownershipGroup = case m of
-            ViaSetpriv g -> Just g.groupName
-            _ -> Nothing
-        , ownershipMode = Nothing
-        }
+runAsOwnership m u = Binary.runAsOwnership (RunAsUser m u)
 
 -- | Clones a repository.
 repo :: Reporter Report -> Invoker "git" -> Repo -> Op
