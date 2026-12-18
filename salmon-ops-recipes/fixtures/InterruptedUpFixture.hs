@@ -9,9 +9,11 @@ over (built static, see below) and drives it over ssh:
 
 The exit code says whether the pass succeeded. Build it for a guest with
 
-> salmon-guest-fixtures config build --static --target salmon-interrupted-up-fixture | salmon-guest-fixtures run up
+> salmon-guest-fixtures config build --static | salmon-guest-fixtures run up
 
-(it is not one of 'SreBox.GuestFixtures.defaultTargets').
+(it is one of 'SreBox.GuestFixtures.defaultTargets'). Given anything else
+(e.g. @--help@, as "Test.QemuSmokeSpec" runs every built fixture) it prints
+its usage and exits 1 without touching the machine.
 -}
 module Main (main) where
 

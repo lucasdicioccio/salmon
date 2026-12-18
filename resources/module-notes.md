@@ -9920,8 +9920,16 @@ into the guest's `/tmp`. Independent of PR 389 (no shared helper; the overlap is
   `StartLimitBurst=5`. The next `run up` exits 0 and writes the marker, a third changes nothing, `run down` as above.
 - **Opt-in and skips**: in the qemu tier after `QemuSmokeSpec` (one 9p tree, never two guests on it), behind
   `SALMON_TEST_VMS=1`, the smoke prerequisites, and the fixture (`GuestFixtures.lookupGuestBinary`); without it the
-  skip names `salmon-guest-fixtures config build --static --target salmon-interrupted-up-fixture | salmon-guest-fixtures run up`.
-  The target is **not** in `GuestFixtures.defaultTargets` (that would change what the default directive renders).
+  skip names `salmon-guest-fixtures config build --static | salmon-guest-fixtures run up`.
+- **A default target** (the owner's answer on PR #390): `salmon-interrupted-up-fixture` is one of
+  `GuestFixtures.defaultTargets`, after `salmon-init-supervisor-fixture`, so a plain build makes it and
+  `QemuSmokeSpec`'s second case starts it on the guest with `--help`: its parser prints `usage: ...` and exits 1
+  (any argument other than `up SPEC` / `down SPEC`), touching nothing. **What that changed for anyone running the
+  default guest-fixtures directive** (both flavours): one more target built and copied out, so `specTargets` in
+  `config build` output gains it, and the `guest-fixtures-build` node's `help` (which lists the targets) gains
+  `, salmon-interrupted-up-fixture`, so its representative changes and the next `run up` runs it (it has no check
+  and always runs anyway). Its `ref` and `notes` are unchanged, as is every other node. A directive saved before,
+  with its own `specTargets`, renders as it did. The Debian-flavour (glibc) build of it is built but no spec uses it.
 - **Layer 0** (`InterruptedUp (Layer 0 ...)`): graph shape by `foldDag`, the unit file and the script pinned, help;
   QuickCheck: the spec's JSON round-trips, two names in one graph have no conflict and share only the unit
   directory, the script's order (rm ready < sleep < touch ready < exec). And the host's shell, run locally with
@@ -9936,4 +9944,6 @@ left. **Not run / not covered**: a package install interrupted (the guest has no
 write the shared tree); `kill -9` while `systemctl restart` itself blocks (a `Type=simple` unit returns at once, and
 `Systemd.Service` has no `ExecStartPre`/`Type=notify` to make it slow without changing what existing declarations
 render); the start-limit case (`start-limit-hit`, whose recovery by the next pass is not tested and may need a
-`reset-failed`); `run serve` instead of `run up`; TCG; a Debian-flavour (glibc) build of the fixture.
+`reset-failed`: card `39d86f48`, test it and `reset-failed` in `up` if it fails); `run serve` instead of `run up`;
+TCG; a Debian-flavour (glibc) build of the fixture. The shared smoke guest with its in-guest overlay is kept until
+rootless rootfses exist (card `3cd0511d`); moving failure-injection specs to their own rootfs is card `a5f2ab25`.

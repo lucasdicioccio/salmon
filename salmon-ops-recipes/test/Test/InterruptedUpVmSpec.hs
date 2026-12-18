@@ -341,9 +341,7 @@ requireGuest act = do
                     <> fixtureName
                     <> " under "
                     <> root
-                    <> " (salmon-guest-fixtures config build --static --target "
-                    <> fixtureName
-                    <> " | salmon-guest-fixtures run up)"
+                    <> " (salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)"
                 )
         Just path -> act path
 
