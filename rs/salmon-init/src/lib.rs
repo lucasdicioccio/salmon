@@ -18,8 +18,16 @@
 //! Milestone 2 adds PID 1's own knobs ([`config`]): `/etc/salmon-init.conf`,
 //! `salmon_init.*` words on the kernel cmdline, `SIGHUP` re-reading the file,
 //! per-slot backoff that defers rather than refuses, and a supervisor slot
-//! (when the file names one) whose backoff is capped and never gives up. No
-//! convergence and no spawn protocol: those are later milestones. Every syscall with an effect outside the process goes through
+//! (when the file names one) whose backoff is capped and never gives up.
+//!
+//! The spawn protocol ([`protocol`]) is the rest of milestone 2: `spawn`,
+//! `attach`, `signal`, `query` and `reboot`/`poweroff`/`halt` requests, and
+//! `exited` events, as length-prefixed JSON ([`json`], by hand) over
+//! `SOCK_SEQPACKET`: a listening socket at `/run/salmon-init/control` and a
+//! connected socketpair handed to the supervisor on fd 3. A spawned service
+//! gets its own session, `/dev/null` on stdin and `/run/salmon-init/log/<slot>`
+//! on stdout and stderr, and the identity named in the request ([`ident`]).
+//! No convergence: that is the supervisor's. Every syscall with an effect outside the process goes through
 //! [`sys::Sys`], so the boot sequence, the reaper and the shutdown dispatch
 //! are tested against a recording fake ([`init::Init`] is the whole loop),
 //! and `--pretend` runs the same loop on a workstation as a child subreaper
@@ -34,9 +42,12 @@
 pub mod backoff;
 pub mod config;
 pub mod host;
+pub mod ident;
 pub mod init;
+pub mod json;
 pub mod mode;
 pub mod procfs;
+pub mod protocol;
 pub mod signals;
 pub mod stage0;
 pub mod sys;

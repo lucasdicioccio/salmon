@@ -229,9 +229,13 @@ fn sighup_without_a_conf_changes_nothing_then_sigusr1_halts() {
 #[test]
 fn a_missing_console_binary_does_not_stop_it() {
     let mut r = Running::start(&["/nonexistent/getty"]);
-    // execv fails in the child, which exits 127; salmon-init keeps going
+    // execv fails in the child, which says so on its error pipe: a failed
+    // start, not an exit; salmon-init keeps going with its backoff
     assert!(
-        r.wait_log("exited 127; restarting in 200ms", Duration::from_secs(5)),
+        r.wait_log(
+            "cannot start /nonexistent/getty: exec: No such file or directory (os error 2); retrying in 200ms",
+            Duration::from_secs(5)
+        ),
         "{}",
         r.log()
     );

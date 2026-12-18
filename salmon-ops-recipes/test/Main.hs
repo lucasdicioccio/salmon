@@ -16,6 +16,7 @@ import qualified Test.BinarySpec as BinarySpec
 import qualified Test.InvokerSpec as InvokerSpec
 import qualified Test.InvokerBuildToolsSpec as InvokerBuildToolsSpec
 import qualified Test.RunAsSpec as RunAsSpec
+import qualified Test.SalmonInitProtocolSpec as SalmonInitProtocolSpec
 import qualified Test.DaemonSpec as DaemonSpec
 import qualified Test.DetachedSpec as DetachedSpec
 import qualified Test.DagPerNodeSpec as DagPerNodeSpec
@@ -230,6 +231,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , AsyncInterruptSpec.tests
             , BinarySpec.tests
             , RunAsSpec.tests
+            , SalmonInitProtocolSpec.tests
             , InvokerSpec.tests
             , InvokerBuildToolsSpec.tests
             , DaemonSpec.tests

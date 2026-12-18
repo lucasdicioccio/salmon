@@ -8,7 +8,11 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use salmon_init::config::FileRead;
-use salmon_init::sys::{Command, Errno, ExitStatus, Mount, Reaped, RebootCmd, Sys};
+use salmon_init::json::{self, Json};
+use salmon_init::protocol;
+use salmon_init::sys::{
+    Command, Conn, Errno, ExitStatus, Io, Mount, Reaped, RebootCmd, SpawnError, Spawned, Step, Sys,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -31,6 +35,14 @@ pub struct Child {
     pub ignores_term: bool,
     pub ignores_kill: bool,
     pub console: bool,
+    pub program: String,
+}
+
+impl Child {
+    /// Not a service: only spawned services are checked for overlaps.
+    fn console_slot(&self) -> bool {
+        !self.program.starts_with("/bin/")
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -40,6 +52,8 @@ pub struct ConsoleSpec {
     pub ignores_term: bool,
     pub ignores_kill: bool,
     pub spawn_fails: bool,
+    /// How the process ends when it ends by itself.
+    pub status: Option<ExitStatus>,
 }
 
 #[derive(Default)]
@@ -67,14 +81,87 @@ pub struct Fake {
     pub files: Vec<(String, FileRead)>,
     /// argv[0] of every spawn, in order.
     pub spawned: Vec<(Duration, String)>,
+    /// Every spawn's whole command, in order.
+    pub commands: Vec<Command>,
+    /// What the sockets will have, at what time, in time order.
+    pub inbox: VecDeque<(Duration, Io)>,
+    /// Every record sent, decoded: (when, connection, JSON).
+    pub sent: Vec<(Duration, Conn, Json)>,
+    pub hung_up: Vec<Conn>,
+    pub listening: Vec<String>,
+    pub dirs: Vec<String>,
+    pub listen_errno: Option<i32>,
+    /// `send` fails for these connections.
+    pub deaf: Vec<Conn>,
+    /// (pid, signal) of every `signal_group`.
+    pub group_signals: Vec<(i32, i32)>,
+    pub next_conn: Conn,
+    /// The pid of each entry of `commands` (-1 for a failed spawn).
+    pub spawn_pids: Vec<i32>,
+    /// Spawns of a program while a process of it was still alive.
+    pub overlaps: usize,
 }
 
 impl Fake {
     pub fn new() -> Fake {
         Fake {
             next_pid: 100,
+            next_conn: 1000,
             ..Fake::default()
         }
+    }
+
+    /// A client connects at `when`; its connection number.
+    pub fn connect(&mut self, when: Duration) -> Conn {
+        let c = self.next_conn;
+        self.next_conn += 1;
+        self.push_io(when, Io::Accepted(c));
+        c
+    }
+
+    /// `conn` sends `request` (a JSON text, framed here) at `when`.
+    pub fn say(&mut self, when: Duration, conn: Conn, request: &str) {
+        self.push_io(when, Io::Message(conn, protocol::frame(request)));
+    }
+
+    pub fn push_io(&mut self, when: Duration, io: Io) {
+        let at = self
+            .inbox
+            .iter()
+            .position(|(t, _)| *t > when)
+            .unwrap_or(self.inbox.len());
+        self.inbox.insert(at, (when, io));
+    }
+
+    /// Everything sent to `conn`.
+    pub fn sent_to(&self, conn: Conn) -> Vec<Json> {
+        self.sent
+            .iter()
+            .filter(|(_, c, _)| *c == conn)
+            .map(|(_, _, j)| j.clone())
+            .collect()
+    }
+
+    /// The reply to request `id` on `conn`.
+    pub fn reply(&self, conn: Conn, id: i64) -> Option<Json> {
+        self.sent_to(conn)
+            .into_iter()
+            .find(|j| j.get("reply").and_then(Json::as_int) == Some(id))
+    }
+
+    /// The events sent to `conn`.
+    pub fn events(&self, conn: Conn) -> Vec<Json> {
+        self.sent_to(conn)
+            .into_iter()
+            .filter(|j| j.get("event").is_some())
+            .collect()
+    }
+
+    /// A process (by pid) is still alive.
+    pub fn alive(&self, pid: i32) -> bool {
+        self.children
+            .iter()
+            .any(|c| c.pid == pid && c.exits_at.is_none_or(|t| t > self.clock))
     }
 
     pub fn at(mut self, when: Duration, sig: i32) -> Fake {
@@ -93,6 +180,7 @@ impl Fake {
             ignores_term: false,
             ignores_kill: false,
             console: false,
+            program: String::new(),
         });
         pid
     }
@@ -137,6 +225,10 @@ impl Fake {
 
     fn next_exit(&self) -> Option<Duration> {
         self.children.iter().filter_map(|c| c.exits_at).min()
+    }
+
+    fn next_io(&self) -> Option<Duration> {
+        self.inbox.front().map(|(t, _)| *t)
     }
 }
 
@@ -189,6 +281,13 @@ impl Sys for Fake {
             .map(|(t, _)| *t)
             .filter(|t| *t <= horizon);
         let exit_at = self.next_exit().filter(|t| *t <= horizon);
+        let io_at = self.next_io().filter(|t| *t <= horizon);
+        if let Some(io) = io_at {
+            if sig_at.is_none_or(|s| io < s) && exit_at.is_none_or(|e| io < e) {
+                self.clock = self.clock.max(io);
+                return None;
+            }
+        }
         match (sig_at, exit_at) {
             (Some(s), e) if e.is_none_or(|e| s <= e) => {
                 self.clock = self.clock.max(s);
@@ -211,31 +310,51 @@ impl Sys for Fake {
             None => FileRead::Missing,
         }
     }
-    fn spawn(&mut self, cmd: &Command) -> Result<i32, Errno> {
+    fn spawn(&mut self, cmd: &Command) -> Result<Spawned, SpawnError> {
         let program = cmd.argv.first().cloned().unwrap_or_default();
         self.spawned.push((self.clock, program.clone()));
+        self.commands.push(cmd.clone());
         let spec = self
             .programs
             .iter()
             .find(|(p, _)| *p == program)
             .map(|(_, s)| s.clone())
             .unwrap_or_else(|| self.console.clone());
+        let now = self.clock;
+        if self.children.iter().any(|c| {
+            c.program == program && c.exits_at.is_none_or(|t| t > now) && !c.console_slot()
+        }) {
+            self.overlaps += 1;
+        }
         if spec.spawn_fails {
+            self.spawn_pids.push(-1);
             self.record(Call::Spawn(-1));
-            return Err(Errno(libc::ENOENT));
+            return Err(SpawnError {
+                step: Step::Exec,
+                errno: Errno(libc::ENOENT),
+            });
         }
         let pid = self.next_pid;
         self.next_pid += 1;
+        self.spawn_pids.push(pid);
         self.record(Call::Spawn(pid));
         self.children.push(Child {
             pid,
             exits_at: spec.lifetime.map(|l| self.clock + l),
-            status: ExitStatus::Exited(1),
+            status: spec.status.unwrap_or(ExitStatus::Exited(1)),
             ignores_term: spec.ignores_term,
             ignores_kill: spec.ignores_kill,
             console: true,
+            program: program.clone(),
         });
-        Ok(pid)
+        let channel = if cmd.channel {
+            let c = self.next_conn;
+            self.next_conn += 1;
+            Some(c)
+        } else {
+            None
+        };
+        Ok(Spawned { pid, channel })
     }
     fn reap(&mut self) -> Reaped {
         let now = self.clock;
@@ -268,5 +387,51 @@ impl Sys for Fake {
                 c.status = ExitStatus::Signaled(sig);
             }
         }
+    }
+    fn signal_group(&mut self, pid: i32, sig: i32) -> Result<(), Errno> {
+        self.group_signals.push((pid, sig));
+        let now = self.clock;
+        let Some(c) = self.children.iter_mut().find(|c| c.pid == pid) else {
+            return Err(Errno(libc::ESRCH));
+        };
+        let dies = match sig {
+            libc::SIGTERM => !c.ignores_term,
+            libc::SIGKILL => !c.ignores_kill,
+            _ => false,
+        };
+        if dies && c.exits_at.is_none_or(|t| t > now) {
+            c.exits_at = Some(now);
+            c.status = ExitStatus::Signaled(sig);
+        }
+        Ok(())
+    }
+    fn ensure_dir(&mut self, path: &str, _mode: u32) -> Result<(), Errno> {
+        self.dirs.push(path.to_string());
+        Ok(())
+    }
+    fn listen(&mut self, path: &str) -> Result<(), Errno> {
+        self.listening.push(path.to_string());
+        Fake::err(self.listen_errno)
+    }
+    fn io(&mut self) -> Vec<Io> {
+        let mut out = Vec::new();
+        while self.inbox.front().is_some_and(|(t, _)| *t <= self.clock) {
+            if let Some((_, io)) = self.inbox.pop_front() {
+                out.push(io);
+            }
+        }
+        out
+    }
+    fn send(&mut self, conn: Conn, record: &[u8]) -> Result<(), Errno> {
+        if self.deaf.contains(&conn) {
+            return Err(Errno(libc::EAGAIN));
+        }
+        let body = protocol::unframe(record).expect("PID 1 sent a bad frame");
+        let j = json::parse(body).expect("PID 1 sent bad JSON");
+        self.sent.push((self.clock, conn, j));
+        Ok(())
+    }
+    fn hang_up(&mut self, conn: Conn) {
+        self.hung_up.push(conn);
     }
 }

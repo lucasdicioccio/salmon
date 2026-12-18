@@ -219,7 +219,8 @@ pub fn load(read: &FileRead) -> Loaded {
 /// At most this many characters of a bad line are echoed to the console.
 const ECHO: usize = 60;
 
-fn echo(s: &str) -> String {
+/// `s` cut to a console-safe length, control characters replaced.
+pub fn echo(s: &str) -> String {
     let mut out: String = s
         .chars()
         .take(ECHO)

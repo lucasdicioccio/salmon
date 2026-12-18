@@ -266,6 +266,7 @@ test-suite salmon-ops-recipes-test
                     , Test.RoutesSpec
                     , Test.NetSiteSpec
                     , Test.RunAsSpec
+                    , Test.SalmonInitProtocolSpec
                     , Test.InvokerSpec
                     , Test.InvokerBuildToolsSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20

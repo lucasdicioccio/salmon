@@ -119,7 +119,7 @@ proptest! {
         args.extend(rest.iter().cloned());
         let mut console = vec![cmd];
         console.extend(rest);
-        prop_assert_eq!(decide(pid, &args), Ok(Mode::Pretend { console, conf: None, cmdline: None }));
+        prop_assert_eq!(decide(pid, &args), Ok(Mode::Pretend { console, conf: None, cmdline: None, run_dir: None }));
     }
 
     #[test]
@@ -144,7 +144,8 @@ fn pretend_defaults_to_the_getty_and_rejects_relative_commands() {
         Ok(Mode::Pretend {
             console: s(&GETTY),
             conf: None,
-            cmdline: None
+            cmdline: None,
+            run_dir: None
         })
     );
     assert!(decide(42, &s(&["--pretend", "--", "sh"])).is_err());
@@ -166,7 +167,8 @@ fn pretend_defaults_to_the_getty_and_rejects_relative_commands() {
         Ok(Mode::Pretend {
             console: s(&["/bin/sh"]),
             conf: Some("f".into()),
-            cmdline: Some("c".into())
+            cmdline: Some("c".into()),
+            run_dir: None
         })
     );
     assert!(decide(42, &s(&["--pretend", "--conf", "a", "--conf", "b"])).is_err());

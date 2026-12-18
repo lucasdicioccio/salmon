@@ -9,6 +9,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::ident::Identity;
+
 /// A raw `errno`, printed the way `strerror` would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Errno(pub i32);
@@ -100,11 +102,135 @@ pub enum Reaped {
     Failed(Errno),
 }
 
-/// What [`Sys::spawn`] runs: an absolute path and its argv, already checked to
-/// hold no NUL byte, so that nothing between `fork` and `exec` allocates.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What [`Sys::spawn`] runs: an absolute path and its argv (no NUL byte),
+/// and how the child is set up before `exec`. Everything is resolved before
+/// `fork` (names to ids, paths to C strings, files opened), so that nothing
+/// between `fork` and `exec` allocates or reads a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Command {
     pub argv: Vec<String>,
+    /// `KEY=VALUE`; `None` inherits PID 1's environment.
+    pub env: Option<Vec<String>>,
+    /// Entered after the identity switch.
+    pub cwd: Option<String>,
+    pub umask: Option<u32>,
+    /// `setgroups`, `setgid`, `setuid`, in that order; `None` stays root.
+    pub identity: Option<Identity>,
+    /// stdin from `/dev/null`, stdout and stderr appended to this file.
+    /// `None` inherits PID 1's (the console).
+    pub log: Option<String>,
+    /// Hand the child a connected control socket on fd
+    /// [`crate::protocol::CHANNEL_FD`], named in its environment by
+    /// [`crate::protocol::CHANNEL_ENV`] (the supervisor's).
+    pub channel: bool,
+}
+
+impl Command {
+    /// Just an argv: everything else inherited (the console).
+    pub fn argv(argv: Vec<String>) -> Command {
+        Command {
+            argv,
+            ..Command::default()
+        }
+    }
+}
+
+/// A connection on PID 1's control socket, or the supervisor's channel. An
+/// opaque number the host hands out; never reused.
+pub type Conn = u64;
+
+/// A started child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spawned {
+    pub pid: i32,
+    /// PID 1's end of the child's channel, when [`Command::channel`] asked.
+    pub channel: Option<Conn>,
+}
+
+/// The step of a spawn that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Before `fork`: an argument with a NUL byte, `/dev/null`, a socketpair,
+    /// a pipe.
+    Prepare,
+    /// Opening the service's log file.
+    Log,
+    Fork,
+    Setsid,
+    Stdio,
+    Channel,
+    Setgroups,
+    Setgid,
+    Setuid,
+    Chdir,
+    Exec,
+}
+
+impl Step {
+    pub const ALL: [Step; 11] = [
+        Step::Prepare,
+        Step::Log,
+        Step::Fork,
+        Step::Setsid,
+        Step::Stdio,
+        Step::Channel,
+        Step::Setgroups,
+        Step::Setgid,
+        Step::Setuid,
+        Step::Chdir,
+        Step::Exec,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Step::Prepare => "prepare",
+            Step::Log => "open the log",
+            Step::Fork => "fork",
+            Step::Setsid => "setsid",
+            Step::Stdio => "stdio",
+            Step::Channel => "channel",
+            Step::Setgroups => "setgroups",
+            Step::Setgid => "setgid",
+            Step::Setuid => "setuid",
+            Step::Chdir => "chdir",
+            Step::Exec => "exec",
+        }
+    }
+
+    /// The byte a child writes on its error pipe.
+    pub fn code(self) -> u8 {
+        Step::ALL.iter().position(|s| *s == self).unwrap_or(0) as u8
+    }
+
+    pub fn of_code(b: u8) -> Step {
+        Step::ALL.get(b as usize).copied().unwrap_or(Step::Exec)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnError {
+    pub step: Step,
+    pub errno: Errno,
+}
+
+impl fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.step.name(), self.errno)
+    }
+}
+
+/// What the control sockets had for PID 1 since it last asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Io {
+    /// A client connected (its credentials already checked by the host).
+    Accepted(Conn),
+    /// One record, as received (at most [`crate::protocol::MAX_FRAME`] + 1
+    /// bytes: a longer one is cut there, and refused as too long).
+    Message(Conn, Vec<u8>),
+    /// The peer is gone (or the connection failed): the host has closed it.
+    Closed(Conn),
+    /// A connection the host refused (wrong peer uid), for the console.
+    Refused(String),
 }
 
 /// Every effect PID 1 has on the machine.
@@ -135,10 +261,30 @@ pub trait Sys {
     /// Wait at most `timeout` for one of those signals.
     fn wait_signal(&mut self, timeout: Duration) -> Option<i32>;
 
-    /// `fork` + `setsid` + `exec`, with the signal mask cleared in the child.
-    fn spawn(&mut self, cmd: &Command) -> Result<i32, Errno>;
+    /// `fork` + `setsid` + the [`Command`]'s set-up + `exec`, with the signal
+    /// mask cleared in the child. A failure up to and including `exec` is
+    /// reported here, not as an exit.
+    fn spawn(&mut self, cmd: &Command) -> Result<Spawned, SpawnError>;
     /// `waitpid(-1, WNOHANG)`.
     fn reap(&mut self) -> Reaped;
     /// Signal every process but PID 1 (`kill(-1, sig)` on a real machine).
     fn kill_everyone(&mut self, sig: i32);
+    /// `kill(-pid, sig)`: a spawned service leads its own process group.
+    fn signal_group(&mut self, pid: i32, sig: i32) -> Result<(), Errno>;
+
+    /// `mkdir`, an existing directory being fine. Unlike [`Sys::mkdir`] this
+    /// is real under `--pretend` too: it is only used under the run
+    /// directory, which a pretend run is given.
+    fn ensure_dir(&mut self, path: &str, mode: u32) -> Result<(), Errno>;
+    /// Listen on a `SOCK_SEQPACKET` unix socket at `path` (mode `0600`),
+    /// replacing a stale one.
+    fn listen(&mut self, path: &str) -> Result<(), Errno>;
+    /// Accept, read and notice closed connections, without blocking.
+    /// [`Sys::wait_signal`] also returns (with `None`) when one of these is
+    /// ready.
+    fn io(&mut self) -> Vec<Io>;
+    /// Send one record without blocking. A peer that is not reading gets an
+    /// error, and PID 1 hangs up on it rather than wait.
+    fn send(&mut self, conn: Conn, record: &[u8]) -> Result<(), Errno>;
+    fn hang_up(&mut self, conn: Conn);
 }

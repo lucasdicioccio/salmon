@@ -179,6 +179,22 @@ impl Slot {
         self.wanted = false;
     }
 
+    /// Drop a deferred start of an on-request slot (a `signal` for a process
+    /// that has not started yet: the caller wants it not to). Whether there
+    /// was one. Never touches a slot PID 1 keeps running by itself.
+    pub fn withdraw(&mut self) -> bool {
+        if self.auto || self.pid.is_some() || !self.wanted {
+            return false;
+        }
+        self.wanted = false;
+        true
+    }
+
+    /// Whether PID 1 starts it again by itself every time it ends.
+    pub fn is_auto(&self) -> bool {
+        self.auto
+    }
+
     /// Make an on-request or retired slot one PID 1 keeps running again.
     pub fn keep_running(&mut self) {
         self.auto = true;
