@@ -907,35 +907,52 @@ process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Ser
   connection has no PID 1 subscription), `signal stop_signal`, `stop_grace` for the exit, `SIGKILL`,
   as long again; `withdrawn` for a deferred slot. Best effort, reported, never thrown. A synchronous
   failure of the action stops nothing.
-- **`up` throws `NeedsSupervisor`, `down = pure ()`**, as `Daemon`: under `run serve` the stop is
-  the cancellation; a one-shot `run down` leaves the service with PID 1.
+- **`up` throws `NeedsSupervisor`**, as `Daemon`. **`down` stops the slot** (owner's answer, PR #381):
+  `query`; idle is nothing (idempotent); running/deferred get the cancellation's stop (attach,
+  `stop_signal`, grace, `SIGKILL`; deferred withdrawn). PID 1 unreachable, an error answer, or no exit
+  seen after `SIGKILL` throws (`Disconnected`/`Refused`/`NotStopped`). Only a one-shot `run down`
+  calls it: under `run serve` a managed node is skipped by both passes and the stop is
+  `settleManaged`'s cancellation of its machine.
 - **One connection per `Client`**, shared by every node given it (PID 1 caps sockets at 32): a
   reader thread routes replies by id and events by slot; a record it cannot route (unreadable, or a
   reply without an id) ends the connection so nothing waits forever; no answer in 10 s also ends
   it. The connection is opened on first use and reopened on the next use after it is lost.
-  `systemClient` (a NOINLINE global, because a `Track'` is pure) uses `connectDefault`: the fd in
-  `SALMON_INIT_FD` the first time (marked close-on-exec, made non-blocking, the variable unset so
-  children do not read it), `/run/salmon-init/control` after.
+  **No global client** (owner's answer, PR #381): a binary calls `newSystemClient` once at start and
+  passes the `Client` to its `Track'` as an argument (the track stays pure). It uses `connectDefault`:
+  the fd in `SALMON_INIT_FD` the first time (marked close-on-exec, made non-blocking, the variable
+  unset so children do not read it), `/run/salmon-init/control` after.
 - **Public text**: notes hold argv, cwd, user, group, umask and the environment's *names*; never its
-  values (QuickCheck property). So a changed value alone is not a changed representative.
+  values (QuickCheck property). **Env values are fingerprinted under a key** (owner's answer, PR
+  #381, as Quadlet): with `service_envKey = Just k` and an env, notes end with `env-values:
+  hmac-sha256:BASE64` (HMAC-SHA256 of `"salmon-init-env\0"` then each entry as `LEN:` + bytes, in
+  order), so a changed value is a changed representative and a restart under `serve`. `loadEnvKey
+  path` = `Systemd.ensureWatchKeyAt` + `readWatchKeyAt` (32 random bytes, `0600`, never replaced);
+  the binary loads it once at start, beside its client, and the `EnvKey`'s `Show` hides it. Note this
+  key is read before the graph is built, not at `up`/`check` (the values it covers are in the
+  declaration already). An env with no key is refused by `managed` (`EnvWithoutKey`, before PID 1 is
+  asked) rather than run with values whose change would never restart it. Without an env, notes
+  are byte-for-byte what they were, key or no key (QuickCheck + pinned). No value and no plain
+  SHA-256 of a value or entry is in public text (QuickCheck); the HMAC is pinned for a fixed key.
 - **`Salmon.Op.Reattach`** (new marker on `dynamics`, set only by this node) makes `Upkeep` hold a
   managed node's action even when its check is satisfied on the way in (`attemptFrom`'s `Left`
   branch), so a supervisor started over running services subscribes to each instead of polling it
   as an unowned effect. Without the marker nothing changes (`Daemon` with a probe would otherwise
   start a second process). `afterExit` is unchanged: a slot found running after an exit is polled.
-- **What was run**: `Test.SalmonInitServiceSpec`. Layer 0 (shape, notes, `up`/`down`, marker
-  absent from `Daemon`; QuickCheck: ref is the slot's, env values never in notes, notes follow
+- **What was run**: `Test.SalmonInitServiceSpec`. Layer 0 (shape, notes, the env HMAC pinned and its
+  properties, `up` refusing and `down` with no PID 1 throwing, marker absent from `Daemon`; QuickCheck: ref is the slot's, env values never in notes, notes follow
   argv, exit mapping). Layer 1 against a fake PID 1 on real `SOCK_SEQPACKET` socketpairs (and one
   listening socket through `connectControl`): check states, spawn/exit, attach to running, deferred
   then started / failed, cancel (SIGTERM; SIGKILL after grace; withdraw), reconnect + attach, lost
-  exit, two nodes sharing one connection, and under `Upkeep.withUpkeep`: a running slot is
+  exit, two nodes sharing one connection, `down` (running stopped then idempotent, idle only queried,
+  deferred withdrawn, SIGKILL after grace, `NotStopped`), `managed` refusing an unkeyed env, and under `Upkeep.withUpkeep`: a running slot is
   subscribed and restarted on exit, and the same node without the marker only polls. Layer 2
   (opt-in, `SALMON_INIT_BIN`): the real `salmon-init --pretend --run-dir` (unprivileged, not PID 1):
   exit 3 seen, a cancel stops `sleep`, and after the first client closes, a new client under Upkeep
   re-attaches to the service it left, sees an outside `SIGKILL` as `Signaled 9` and restarts it.
 - **What was not run**: as PID 1 in a VM (the milestone's "kill the supervisor, services survive"
-  boot test), the supervisor's fd-3 channel (`connectChannel`/`connectDefault`), a user switch, and
-  any recipe or binary using the node (none does yet).
+  boot test), the supervisor's fd-3 channel (`connectChannel`/`connectDefault`/`newSystemClient`), a
+  user switch, `down` against the real `salmon-init`, and any recipe or binary using the node (none
+  does yet). A converter from `Systemd.Service` to a `Spawn` is a separate follow-up card.
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
