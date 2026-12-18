@@ -5107,7 +5107,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   contention or the known `Systemd.Job` quadlet test, alike on both sides. `ServeSocketSpec`'s
   "the listening socket is close-on-exec" fails without the mark (12 of 12 old-side runs) and
   passes with it. *Not run:* a real keep-alive client against the marked listeners; the TCP
-  listener's mark is covered by no test.
+  listener's mark is covered by no test. `Test/ServeEventsSpec.hs`'s manager (already
+  close-on-exec) also keeps no idle connections (owner's answer on #393); its `/events` streams
+  are each one connection held for the read, as before.
   **`GET /` and `/ui/*` are the web UI** (milestone 7, first two steps): `salmon-ops/ui/`'s
   `index.html`/`ui.js`/`ui.css`, embedded at build time with `file-embed` (`embedDir` under
   `makeRelativeToProject`, so the set is closed at compile time and a path outside it is the
