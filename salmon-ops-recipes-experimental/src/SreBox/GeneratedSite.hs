@@ -70,18 +70,18 @@ generateSite r genSite =
 
     pushTheBlog :: Op
     pushTheBlog =
-        Git.push r' Debian.git mkrepo blogrepo remoteToPushTo (Git.RemoteName "localclone") changes
+        Git.push r' (Binary.asSelf Debian.git) mkrepo blogrepo remoteToPushTo (Git.RemoteName "localclone") changes
 
     salmonAuthor :: Git.Author
     salmonAuthor = genSite.genSiteAuthor
 
     commitSomeChange :: Op
     commitSomeChange =
-        Git.commit r' Debian.git mkrepo ignoreTrack blogrepo salmonAuthor genSite.genSiteCommitMessage makeChanges
+        Git.commit r' (Binary.asSelf Debian.git) mkrepo ignoreTrack blogrepo salmonAuthor genSite.genSiteCommitMessage makeChanges
 
     makeChanges :: Op
     makeChanges =
-        Git.addfiles r' Debian.git mkrepo blogrepo [wholecontent]
+        Git.addfiles r' (Binary.asSelf Debian.git) mkrepo blogrepo [wholecontent]
 
     wholecontent :: FS.File "change"
     wholecontent = FS.Generated genSite.genSiteBuild (Git.clonedir blogrepo)
@@ -94,10 +94,10 @@ generateSite r genSite =
 
     tagTheBlog :: Op
     tagTheBlog =
-        Git.tag r' Debian.git mkrepo blogrepo genSite.genSiteTagName Nothing
+        Git.tag r' (Binary.asSelf Debian.git) mkrepo blogrepo genSite.genSiteTagName Nothing
 
     mkrepo :: Track' Git.Repo
-    mkrepo = Track $ \r -> Git.repoFull r' Debian.git r
+    mkrepo = Track $ \r -> Git.repoFull r' (Binary.asSelf Debian.git) r
 
 -------------------------------------------------------------------------------
 
@@ -159,7 +159,7 @@ generateKitchenSinkSite r base =
                                 }
 
     mkrepo :: Track' Git.Repo
-    mkrepo = Track $ \repo -> Git.repoFull (contramap (FetchSources base.genKitchenSinkSiteName) r) Debian.git repo
+    mkrepo = Track $ \repo -> Git.repoFull (contramap (FetchSources base.genKitchenSinkSiteName) r) (Binary.asSelf Debian.git) repo
 
 -------------------------------------------------------------------------------
 -- Auto-publish: re-produce a site when its source moves, push only a change.
@@ -288,8 +288,8 @@ autoPublishSite r ap =
     prereqs =
         [ Binary.justInstall ap.autoPublishGit
         , FS.dir (FS.Directory ap.autoPublishStateDir)
-        , Git.repoFull (contramap (PublishFetch name) r) ap.autoPublishGit srcrepo
-        , Git.repoFull (contramap (PublishFetch name) r) ap.autoPublishGit outrepo
+        , Git.repoFull (contramap (PublishFetch name) r) (Binary.asSelf ap.autoPublishGit) srcrepo
+        , Git.repoFull (contramap (PublishFetch name) r) (Binary.asSelf ap.autoPublishGit) outrepo
         ]
             <> ap.autoPublishPrereqs
 

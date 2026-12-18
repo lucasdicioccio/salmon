@@ -51,6 +51,7 @@ module Salmon.Builtin.Nodes.RunAs (
     -- * Invoking a binary under an identity
     Invoker (..),
     asSelf,
+    invokerRef,
     withInvoker,
     withInvokerStdin,
     withInvokerStdinTapped,
@@ -70,6 +71,7 @@ import Salmon.Builtin.Nodes.Binary (
     CommandIO (..),
     Invoker (..),
     asSelf,
+    invokerRef,
     withInvoker,
     withInvokerArgAtUp,
     withInvokerIO,

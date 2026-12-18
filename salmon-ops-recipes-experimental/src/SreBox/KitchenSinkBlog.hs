@@ -15,6 +15,7 @@ import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Git as Git
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Self as Self
@@ -91,7 +92,7 @@ setupKS r mkRemote mkCert simulate selfRemote selfpath cfg toSpec =
                 op "remote-ks-blog-setup" (depSequence blogSrcDir setup) id
   where
     rsyncRemote = (\(Self.Remote a b) -> Rsync.Remote a b) selfRemote
-    cloneSite = Track $ Git.repo (contramap Clone r) Debian.git
+    cloneSite = Track $ Git.repo (contramap Clone r) (Binary.asSelf Debian.git)
     depSequence blogSrcDir setup = deps [trackedGraph (continueRemotely setup) `inject` uploads blogSrcDir]
     uploads blogSrcDir = op "uploads-ks-blog" (deps [uploadCert, uploadKey, uploadSources blogSrcDir]) id
 

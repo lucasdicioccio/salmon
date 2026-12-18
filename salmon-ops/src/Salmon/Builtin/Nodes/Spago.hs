@@ -1,7 +1,7 @@
 module Salmon.Builtin.Nodes.Spago where
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker, invokerRef, withInvoker)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Op.Ref
@@ -38,25 +38,25 @@ data SpagoRun
     = Build Spago
     | BundleApp Spago MainModule FilePath
 
-build :: Reporter Report -> Track' (Binary "spago") -> Spago -> Op
+build :: Reporter Report -> Invoker "spago" -> Spago -> Op
 build r spago s =
-    withBinary spago spagoRun (Build s) $ \up ->
+    withInvoker spago spagoRun (Build s) $ \up ->
         op "spago-build" nodeps $ \actions ->
             actions
                 { help = "spago builds a target"
-                , ref = mkRef "spago-build" (show s)
+                , ref = invokerRef spago "spago-build" (show s)
                 , up = up r'
                 }
   where
     r' = contramap (SpagoBuild s) r
 
-bundleApp :: Reporter Report -> Track' (Binary "spago") -> Spago -> MainModule -> FilePath -> Op
+bundleApp :: Reporter Report -> Invoker "spago" -> Spago -> MainModule -> FilePath -> Op
 bundleApp r spago s m path =
-    withBinary spago spagoRun (BundleApp s m path) $ \up ->
+    withInvoker spago spagoRun (BundleApp s m path) $ \up ->
         op "spago-build" (deps [enclosingdir]) $ \actions ->
             actions
                 { help = "spago bundles a target"
-                , ref = mkRef "spago-bundle" path
+                , ref = invokerRef spago "spago-bundle" path
                 , up = up r'
                 }
   where

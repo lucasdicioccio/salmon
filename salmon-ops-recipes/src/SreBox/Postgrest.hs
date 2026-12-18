@@ -31,6 +31,7 @@ import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..), Tracked (..), trackedGraph, using, (>*<))
 import Salmon.Reporter
 
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Git as Git
 import SreBox.CabalBuilding (cabalBinUpload, postgrest)
 import qualified SreBox.CabalBuilding as CabalBuilding
@@ -316,7 +317,7 @@ postgrestMigratedApi r simulate toSpec0 toSpec1 toSpec2 selfpath remoteSelf mkJw
     anonRoleGroup = cfg.pma_fallback_role
     extraNonAnonRoleGroups = cfg.pma_token_protected_roles
 
-    cloneSource = Track $ const $ Git.repo (contramap GetSources r) Debian.git cfg.pma_repo
+    cloneSource = Track $ const $ Git.repo (contramap GetSources r) (Binary.asSelf Debian.git) cfg.pma_repo
 
     initDB =
         PGInit.remoteSetupPG
