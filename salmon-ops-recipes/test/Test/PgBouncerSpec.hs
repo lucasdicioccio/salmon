@@ -285,21 +285,33 @@ passwordFileTests =
                         assertBool (show after) (not (any ("s3cret-marker" `Text.isInfixOf`) after))
                     )
                     [fileMd5, fileScram]
-        , testCase "Md5Auth with a password file writes its userlist 0600 postgres:postgres and keys the watch line, as ScramAuth does" $ do
+        , testCase "Md5Auth with a password file renders the graph an inline AuthUser does: default mode, plain watch line (owner's decision)" $ do
+            assertEqual "userlist notes" (Just ["depends on the enclosing directory"]) (notesAt userlistRef (setupGraph fileMd5))
+            assertBool "not keyed" (not (PgBouncer.protectedUserlist fileMd5))
+            assertEqual "every ref, help and note" (graphTexts (setupGraph cfg)) (graphTexts (setupGraph fileMd5))
+        , testCase "Md5Auth: the userlist (so the unit's plain digest of it) is byte-for-byte the inline AuthUser's with the same password" $
+            requireExecutable "openssl" $
+                withTempDir $ \dir -> do
+                    let path = dir </> "router.pw"
+                    ByteString.writeFile path "hunter2"
+                    out <- PgBouncer.renderUserlist [PgBouncer.AuthUserPasswordFile "router" path]
+                    assertEqual "" "\"router\" \"md5e81343b564604b20626ce86f44b0c8f5\"\n" out
+        , testCase "ScramAuth with a password file writes its userlist 0600 postgres:postgres and keys the watch line" $ do
             assertEqual
                 "userlist notes"
                 (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
-                (notesAt userlistRef (setupGraph fileMd5))
-            assertBool "keyed" (PgBouncer.protectedUserlist fileMd5)
+                (notesAt userlistRef (setupGraph fileScram))
+            assertBool "keyed" (PgBouncer.protectedUserlist fileScram)
             assertEqual
-                "the graph is ScramAuth's: the watch key added to the cleartext-only Md5Auth graph"
-                (graphRefs (setupGraph cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}))
-                (graphRefs (setupGraph fileMd5))
-        , testCase "a declaration with AuthUsers only is not protected under Md5Auth (it renders as it did)" $ do
-            assertBool "md5" (not (PgBouncer.protectedUserlist cfg))
-            assertBool "scram" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
-        , testCase "one file user among AuthUsers is enough to protect the userlist" $
-            assertBool "" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_users = [PgBouncer.AuthUser "a" "b", PgBouncer.AuthUserPasswordFile "c" "/d"]})
+                "the graph is the inline ScramAuth graph"
+                (graphTexts (setupGraph cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}))
+                (graphTexts (setupGraph fileScram))
+        , testCase "only ScramAuth protects the userlist, whatever the password source" $ do
+            let mixed = cfg{PgBouncer.bouncer_users = [PgBouncer.AuthUser "a" "b", PgBouncer.AuthUserPasswordFile "c" "/d"]}
+            assertBool "md5, AuthUsers" (not (PgBouncer.protectedUserlist cfg))
+            assertBool "md5, mixed" (not (PgBouncer.protectedUserlist mixed))
+            assertBool "scram, AuthUsers" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
+            assertBool "scram, mixed" (PgBouncer.protectedUserlist mixed{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
         , testCase "a password file the format cannot hold is refused: the refusal names the user and the path, not the content" $
             withTempDir $ \dir -> do
                 let path = dir </> "router.pw"
