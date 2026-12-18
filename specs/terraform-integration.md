@@ -236,7 +236,9 @@ handling machinery needed.
    as an alternative to hand-typed machine addresses. (Done: `cp_terraform`,
    `ControlPlane.Terraform`; see its entry in `resources/module-notes.md`.)
 3. Live shell-out variant (`terraform output -json`, not just a captured
-   file), once the captured-file path has been exercised for real.
+   file), once the captured-file path has been exercised for real. (Done:
+   `LiveWorkdir`, workspace through `TF_WORKSPACE`; see "`SreBox.TerraformState`"
+   in `resources/module-notes.md`.)
 4. Model B (`Terraform.apply`, §3), only if/when there's a concrete need
    for salmon to drive `apply` itself rather than assuming it already ran.
 
