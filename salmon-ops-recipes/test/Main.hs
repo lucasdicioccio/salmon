@@ -149,7 +149,7 @@ import qualified Test.PinnedEgressSpec as PinnedEgressSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
-import Test.Tasty (DependencyType (..), TestTree, defaultMain, sequentialTestGroup, testGroup)
+import Test.Tasty (DependencyType (..), TestTree, Timeout (..), adjustOption, defaultMain, mkTimeout, sequentialTestGroup, testGroup)
 
 {- | The cheap tiers run concurrently, as tasty does by default; the tiers
 that reach for a machine-wide resource do not.
@@ -180,13 +180,31 @@ qemuTier Nothing ts = ts
 qemuTier lease ts =
     [withHeavyLease lease "qemu" (sequentialTestGroup "qemu VMs (heavy-ops lease)" AllFinish ts)]
 
+{- | Every test outside 'heavy' fails, by name, if it has not finished
+within twenty minutes, unless @--timeout@ (or @TASTY_TIMEOUT@) was given, which
+then wins. The slowest of these takes under a minute on a loaded machine
+(the podman ClickHouse cases), and the whole non-heavy run about five.
+
+This is a mitigation, not a fix: one run in three of the non-heavy suite
+once hung for more than two hours after "Test.ServeEventsSpec", and with
+@--hide-successes@ nothing said which test it was. Bounded, the next such
+hang is a failure that names its test (tasty's timeout is an asynchronous
+exception, so a test stuck where those are masked would still hang). The
+heavy tiers are left alone: an image build or a VM boot has no bound that
+is both safe and useful.
+-}
+bounded :: TestTree -> TestTree
+bounded = adjustOption $ \t -> case t of
+    NoTimeout -> mkTimeout (20 * 60 * 1000000)
+    given -> given
+
 main :: IO ()
 main = JWTSigningSpec.unlessSigningChild $ do
     lease <- leaseConfigFromEnv
     defaultMain $
         testGroup
             "salmon-ops-recipes"
-            [ heavy $
+            $ [ heavy $
                 [ -- first, so a -p on it pulls in nothing before it; a
                   -- container of its own, no PATH shim
                   PgBouncerSandboxSpec.tests
@@ -226,7 +244,9 @@ main = JWTSigningSpec.unlessSigningChild $ do
                        , SystemdSpec.userTests
                        , BwrapSpec.userTests
                        ]
-            , HeavyLeaseSpec.tests
+              ]
+                <> fmap bounded
+            [ HeavyLeaseSpec.tests
             , CheckSpec.tests
             , AmendNodeSpec.tests
             , CardTemplateSpec.tests
