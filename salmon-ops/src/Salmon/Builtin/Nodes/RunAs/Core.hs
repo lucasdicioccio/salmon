@@ -14,6 +14,7 @@ module Salmon.Builtin.Nodes.RunAs.Core (
     RunAsProcess (..),
     runAsProcess,
     wrapper,
+    wrapCmdSpec,
     describeRunAs,
 ) where
 
@@ -120,12 +121,17 @@ runAsProcess r p =
     RunAsProcess
         { runAsProcess_runAs = r
         , runAsProcess_original = p.cmdspec
-        , runAsProcess_process = maybe p (\w -> p{cmdspec = wrap w p.cmdspec}) (wrapper r)
+        , runAsProcess_process = maybe p (\w -> p{cmdspec = wrapCmdSpec w p.cmdspec}) (wrapper r)
         }
-  where
-    wrap (prog, opts) spec = case spec of
-        RawCommand path args -> RawCommand prog (opts <> (path : args))
-        ShellCommand str -> RawCommand prog (opts <> ["/bin/sh", "-c", str])
+
+{- | A command behind a wrapper (its program and its own options, ending
+with @--@): a 'RawCommand' verbatim after them, a 'ShellCommand' as
+@\/bin\/sh -c \<string\>@ with the string as one argument.
+-}
+wrapCmdSpec :: (FilePath, [String]) -> CmdSpec -> CmdSpec
+wrapCmdSpec (prog, opts) spec = case spec of
+    RawCommand path args -> RawCommand prog (opts <> (path : args))
+    ShellCommand str -> RawCommand prog (opts <> ["/bin/sh", "-c", str])
 
 {- | Rewrites a rendered command to run under a 'RunAs'. Pure, total, and
 'RunAsSelf' is the identity; see the module header for what it does to
