@@ -362,7 +362,8 @@ declarationTests =
             let a = actAt' (Remote.remoteUser silent ignoreTrack sample (Postgres.User "app") (pw p))
              in not (any ("SECRET~" `Text.isInfixOf`) (a.extension.help : a.extension.notes))
     , testCase "the existing local declarations render as before" $ do
-        let local = actAt (mkRef "pg-db" (5432 :: Int, "appdb" :: Text)) (Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "appdb"))
+        -- its ref carries the identity since feature 063ed470
+        let local = actAt (mkRef "pg-db" ((5432 :: Int, "appdb" :: Text), Postgres.postgresAdminRunAs)) (Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "appdb"))
         assertEqual "help" "create db appdb" local.extension.help
         -- the one note is the identity its psql runs as (feature f5e260b9)
         assertEqual "notes" ["runs as postgres via runuser"] local.extension.notes

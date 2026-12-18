@@ -3163,16 +3163,16 @@ postgresAdminRunAs ignoreTrack`, `postgresAdminRunAs = runAsUser (User "postgres
 So argv went from `sudo -u postgres psql ...` to `runuser -u postgres -- psql ...`, nothing else (pinned against a copy
 of the old renderer by QuickCheck).
 
-- **The `Invoker` is a parameter; the default keeps every `Ref`** (owner's answer on PR 376). Each admin node has an
+- **The `Invoker` is a parameter** (owner's answer on PR 376; the default kept every `Ref` until feature `063ed470`,
+  below). Each admin node has an
   `...As` variant taking an `Invoker "psql"` where it took `Track' (Binary "psql")` (`databaseAs`, `userAs`,
   `userPassFileAs`, `groupAs`, `grantAs`, `databaseOnwershipAs`, `groupMemberAs`, `adminScriptAs`, `replicationUserAs`,
   `alterSystemSetAs`, `reloadConfAs`, `replicationSlotAs`); the old names are wrappers, `x ... psql = xAs ...
   (postgresAdmin psql)`, so no call site changed. `postgresAdminVia ViaSudo psql` is the invoker of a non-root salmon
   with a sudoers rule (`sudo -n -u postgres -- psql ...`; `-n`, so a rule that would prompt fails at once).
-  `postgresAdminRef` keys the `Ref`: the bare old key for `postgresAdminRunAs` (the identity these nodes always had,
-  playing the part `RunAsSelf` plays in `invokerRef`), `(key, runAs)` for any other identity, `RunAsSelf` included. So
-  every declaration through the default keeps its `ref` and `help`; one through another identity is a separate effect
-  site (two nodes, not a `Conflicting` pair; both run their idempotent command). `groupMemberAs` declares its group with
+  `postgresAdminRef` keys the `Ref`: as built here, the bare old key for `postgresAdminRunAs` and `(key, runAs)` for any
+  other identity; **since feature `063ed470`, `(key, runAs)` for every identity** (next bullet). One declaration
+  through two identities is two effect sites (two nodes, not a `Conflicting` pair; both run their idempotent command). `groupMemberAs` declares its group with
   the same invoker. `adminScriptAs`'s copy is readable by the invoker's group (`adminScriptOwnershipFor`: the
   `ViaSetpriv` group, else the account's name as its per-user group, none for `RunAsSelf`; `postgres` for the default,
   so `adminScriptOwnership` is unchanged); the copy's `ref` has no identity in it, so one script run under two
@@ -3186,6 +3186,34 @@ of the old renderer by QuickCheck).
   `runsAsNote`; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed representative of each
   admin node: each idempotent command re-runs once under the new argv; no unit file changes. A refused or missing
   wrapper is `WrapperFailed`, not `CommandFailed`.
+- **Every admin node's `Ref` names its identity** (feature `063ed470`, owner's decision on PR 376's follow-up: one rule,
+  no exception for the default). `postgresAdminRef inv kind key = mkRef kind (key, inv.invoker_runAs)`, so the twelve
+  nodes through `postgresAdmin` (every caller of the plain names: `SreBox.PostgresInit`, `SreBox.PostgresMigrations`'
+  `adminScript`, `serverTls`/`serverTlsAfter`, `primaryReplicationSetup`, `SreBox.PgVectorDemo`'s `database`, ...)
+  changed `Ref`; `help`, `notes`, argv and every other node (the admin script's copy and directories, the cluster) did
+  not. **Down of every one of the twelve is the `noop` default (`pure ()`)**: no admin node sets `down`, so retiring the
+  old `Ref` under `serve` (up new, then down old) runs nothing; `run up` sees nodes it has not seen, whose commands are
+  idempotent (`IF NOT EXISTS`/`ALTER ... SET`/existence-guarded; `pg-user` has its password check), so it re-applies
+  what has no check, as every pass already does. `adminScript`'s copy keeps its `ref` (no identity), so its
+  `removeCopyUnlessSource` `down` is not involved; the script itself re-runs once under `serve` only if its node has no
+  check, which it does not (`run up` ran it every pass anyway, so admin scripts must be idempotent already).
+  - **Siblings on the same effect site**: `Logical.logicalWalLevel` (`pg-alter-system`, `wal_level`) and
+    `Logical.logicalSlot` (`pg-replication-slot`) key with `postgresAdminRef (postgresAdmin psql)`, so they still
+    collide with `primaryReplicationSetup`'s `wal_level` and `replicationSlot` declared through the default invoker
+    (pinned in `Test/PeerDBSpec.hs`); both have no `down`, so their own `Ref` change is harmless too. They still run
+    `sudo -u postgres` and take no `Invoker`; keying them on the runuser identity is a statement about the effect
+    site, not about how they run. `cloneDatabase` and `SreBox.PostgresTemplate.template` (`"pg-db" (port, name)`) were
+    **not** changed: their `down` drops data (a `Discard` clone, the template), and a changed `Ref` under `serve` runs
+    the old node's `down`. **Lost**: a `database` and a clone or template of the same name on one port are now two nodes,
+    no longer a `Conflicting` pair (the clone's `up` refuses a database it did not clone, so the loss is a diagnostic,
+    not data). Owner question in the PR.
+  - Binaries whose refs change: `salmon-migrator` (`PostgresInit`, `adminScript`) and `salmon-pgvector-demo`
+    (`database`); `salmon-pgpair`, `salmon-toy-qemu-pg-ha`, the control plane and the experimental package
+    (`PgTurret` uses no admin node) do not.
+  - **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (every default `Ref` is `(key, postgres via runuser)`; none of
+    the twelve is at its old bare `Ref`), `Test/PostgresUserSpec.hs`, `Test/PostgresRemoteSpec.hs`,
+    `Test/PeerDBSpec.hs` (sibling collisions kept). **Not run**: a `serve` rollout from an old binary over a live
+    cluster.
 - **`runuser` needs the salmon process to be root** (it was `sudo`, which also worked from a non-root process with a
   sudoers rule); such a deployment passes `postgresAdminVia ViaSudo` to the `As` variants.
 - **Not converted**: `psqlQuery_Sudo`/`psqlQueryIn_Sudo` (the checks: `checkUserPassword`, templates, clones,

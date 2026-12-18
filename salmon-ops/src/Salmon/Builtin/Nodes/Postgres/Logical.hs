@@ -34,6 +34,8 @@ import Salmon.Builtin.Nodes.Postgres (
     ReplicationSlotName,
     RoleName,
     dollarQuote,
+    postgresAdmin,
+    postgresAdminRef,
     psqlBatchIn_Sudo,
     psqlBatchRun_Sudo,
     psqlQueryIn_Sudo,
@@ -69,7 +71,11 @@ written and waiting for its restart is this node done, the restart node's
 business.
 
 The 'Ref' is 'Salmon.Builtin.Nodes.Postgres.alterSystemSet''s for
-@wal_level@ on this port, on purpose: it is the same effect site. A
+@wal_level@ on this port through the default invoker
+('Salmon.Builtin.Nodes.Postgres.postgresAdminRef' of
+'Salmon.Builtin.Nodes.Postgres.postgresAdmin'; this node still runs
+@sudo -u postgres@ and takes no @Invoker@), on
+purpose: it is the same effect site. A
 declaration that also uses
 'Salmon.Builtin.Nodes.Postgres.primaryReplicationSetup' (which sets
 @replica@) has two nodes on one site, which the fold reports as
@@ -83,7 +89,7 @@ logicalWalLevel r psql port =
     withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 walLevelSql) $ \apply ->
         op "pg-wal-level-logical" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-alter-system" (port, "wal_level" :: Text)
+                { ref = postgresAdminRef (postgresAdmin psql) "pg-alter-system" (port, "wal_level" :: Text)
                 , help = "ALTER SYSTEM SET wal_level = logical"
                 , notes = ["port " <> Text.pack (show port), "takes effect at the next restart of the cluster", "down leaves wal_level as it is"]
                 , check = either (const Unknown) interpretWalLevel <$> psqlQuery_Sudo port walLevelInFilesSql
@@ -293,7 +299,8 @@ that names none, which is the simpler choice; declare one here when it
 should exist before the mirror, or outlive it.
 
 The 'Ref' is the physical slot node's
-('Salmon.Builtin.Nodes.Postgres.replicationSlot'), the slot's name: one
+('Salmon.Builtin.Nodes.Postgres.replicationSlot') through the default
+invoker, the slot's name and that identity, as for 'logicalWalLevel': one
 cluster has one slot of a name.
 
 @down@ is nothing: dropping a slot under a mirror loses its place in the
@@ -304,7 +311,7 @@ logicalSlot r psql port db slot =
     withBinaryStdin psql (psqlBatchIn_Sudo port db) PsqlBatch (Text.encodeUtf8 (logicalSlotSql db slot)) $ \apply ->
         op "pg-logical-slot" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-replication-slot" slot
+                { ref = postgresAdminRef (postgresAdmin psql) "pg-replication-slot" slot
                 , help = "logical replication slot " <> slot <> " in " <> db
                 , notes = ["port " <> Text.pack (show port), "plugin " <> slotPlugin, "down leaves the slot: an unread slot keeps WAL"]
                 , check = either (const Unknown) (interpretSlot db slot) <$> psqlQueryIn_Sudo port db (slotCheckSql slot)
