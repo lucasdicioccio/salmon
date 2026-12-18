@@ -44,8 +44,9 @@ tests =
         ]
 
 -- | These are exactly the binaries 'PostgresInit.setupNakedPG' invokes by
--- name along its dependency chain: apt-get to install postgresql, sudo to
--- run psql as the postgres user, and bash (which in turn resolves
+-- name along its dependency chain: apt-get to install postgresql, runuser
+-- to run the admin nodes' psql as the postgres user (their checks still use
+-- sudo), and bash (which in turn resolves
 -- pg_ctlcluster/pg_lsclusters *inside* the container, so those two don't
 -- need their own shims) to detect and start the cluster.
 shimmedCommands :: [String]
@@ -56,7 +57,9 @@ shimmedCommands :: [String]
 -- container never got it and the recipe failed one step later.
 -- "apt-cache" is here for the same reason: it is the check of the apt index
 -- node 'deb' depends on, and it must ask the container's index, not the host's.
-shimmedCommands = ["apt-get", "apt-cache", "dpkg-query", "sudo", "bash", "chmod"]
+-- "chmod" was here for the admin script's @chmod a+r@, which is gone
+-- (feature f5e260b9).
+shimmedCommands = ["apt-get", "apt-cache", "dpkg-query", "sudo", "runuser", "bash"]
 
 setupNakedPGAgainstSandbox :: IO ()
 setupNakedPGAgainstSandbox = requireExecutable "podman" $

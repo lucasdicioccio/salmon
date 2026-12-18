@@ -32,6 +32,7 @@ import Salmon.Builtin.Nodes.Binary (Command (..), CommandFailed, untrackedExec)
 import Salmon.Builtin.Nodes.Filesystem (File (..))
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import Salmon.Builtin.Nodes.RunAs (commandAs)
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef)
@@ -206,22 +207,24 @@ actAt kind key o =
         Map.lookup (mkRef kind key) (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
 
 {- | What the node renders is what it rendered before it had a check: a
-changed representative is a restart of what stands on it.
+changed representative is a restart of what stands on it. The one note is
+the identity its psql runs under (feature f5e260b9: @runuser@, where it was
+a @sudo@ in argv that no note showed).
 -}
 declaration :: [TestTree]
 declaration =
-    [ testCase "user: same ref and help, no notes" $ do
+    [ testCase "user: same ref and help, only the runs-as note" $ do
         let act = pgUserAct (Postgres.user silent ignoreTrack ignoreTrack 5432 (Postgres.User "app") (pw "pencil"))
         assertEqual "help" "create user app" act.extension.help
-        assertEqual "notes" [] act.extension.notes
-    , testCase "userPassFile: same ref and help, no notes, nothing of the password" $ do
+        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
+    , testCase "userPassFile: same ref and help, only the runs-as note, nothing of the password" $ do
         let act = pgUserAct (Postgres.userPassFile silent ignoreTrack ignoreTrack 5432 (PreExisting "/run/secrets/app.pass") (Postgres.User "app"))
         assertEqual "help" "set user password for app from file at /run/secrets/app.pass" act.extension.help
-        assertEqual "notes" [] act.extension.notes
-    , testCase "replicationUser: same ref and help, no notes" $ do
+        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
+    , testCase "replicationUser: same ref and help, only the runs-as note" $ do
         let act = actAt "pg-replication-user" "repl" (Postgres.replicationUser silent ignoreTrack ignoreTrack 5432 (Postgres.User "repl") (pw "pencil"))
         assertEqual "help" "create replication user repl" act.extension.help
-        assertEqual "notes" [] act.extension.notes
+        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
     , testProperty "user: nothing public holds the password" $
         forAll genMarkedPassword $ \p ->
             let act = pgUserAct (Postgres.user silent ignoreTrack ignoreTrack 5432 (Postgres.User "app") (pw p))
@@ -235,18 +238,19 @@ roleCommands :: Text -> [Postgres.PsqlAdmin]
 roleCommands p = [Postgres.CreateUser "app" (pw p), Postgres.CreateReplicationUser "repl" (pw p)]
 
 argvOf :: Postgres.PsqlAdmin -> [String]
-argvOf c = case cmdspec (prepare (Postgres.psqlAdminRun_Sudo 5432) c) of
+argvOf c = case cmdspec (prepare (commandAs Postgres.postgresAdminRunAs (Postgres.psqlAdminRun 5432)) c) of
     RawCommand exe args -> exe : args
     ShellCommand line -> [line]
 
-{- | 'Postgres.psqlAdminRun_Sudo' with the executable swapped for a stand-in
-that records what it was given, its arguments untouched. The swap is in the
+{- | 'Postgres.psqlAdminRun' as the nodes run it (under @runuser -u
+postgres --@) with the executable swapped for a stand-in that records what
+it was given, its arguments untouched. The swap is in the
 'CreateProcess', not on @PATH@: the suite runs groups in parallel in one
 process, and @PATH@ is the process's.
 -}
 recordingCommand :: FilePath -> Command "psql" Postgres.PsqlAdmin
 recordingCommand standIn = Command $ \c ->
-    let p = prepare (Postgres.psqlAdminRun_Sudo 5432) c
+    let p = prepare (commandAs Postgres.postgresAdminRunAs (Postgres.psqlAdminRun 5432)) c
      in case cmdspec p of
             RawCommand _ args -> p{cmdspec = RawCommand standIn args}
             ShellCommand _ -> p
@@ -309,7 +313,7 @@ argv =
         mapM_
             ( assertEqual
                 "argv"
-                ["sudo", "-u", "postgres", "psql", "-p", "5432", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse", "-f", "-"]
+                ["runuser", "-u", "postgres", "--", "psql", "-p", "5432", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse", "-f", "-"]
                 . argvOf
             )
             (roleCommands "pencil")
@@ -469,7 +473,7 @@ userLifecycle = requireExecutable "podman" $
                 node = Postgres.userPassFile silent ignoreTrack ignoreTrack 5432 (PreExisting passfile) (Postgres.User "app")
                 checkNow = (pgUserAct node).extension.check
             writeFile passfile "first-password\n"
-            withShimmedPath cid ["sudo"] $ do
+            withShimmedPath cid ["sudo", "runuser"] $ do
                 checkNow >>= assertEqual "before up" (Failure "role app does not exist")
                 runUp node >>= assertBool "up creates the role"
                 checkNow >>= assertEqual "after up" Success
@@ -516,7 +520,7 @@ stdinLifecycle = requireExecutable "podman" $
             let passfile = tmp </> "app.pass"
                 node = Postgres.userPassFile silent ignoreTrack ignoreTrack 5432 (PreExisting passfile) (Postgres.User "app")
             writeFile passfile "it's a \\ back\\slash"
-            withShimmedPath cid ["sudo"] $ do
+            withShimmedPath cid ["sudo", "runuser"] $ do
                 runUp node >>= assertBool "up with a quote and a backslash"
                 (pgUserAct node).extension.check >>= assertEqual "the password is the file's, as it is" Success
 

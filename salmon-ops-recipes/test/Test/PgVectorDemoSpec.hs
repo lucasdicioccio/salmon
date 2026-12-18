@@ -184,7 +184,7 @@ sandbox = requireExecutable "podman" $ withTempDir $ \tmp -> do
                 writeIORef events []
                 pure [p | Indexed p _ <- reverse es]
 
-        withShimmedPath cid ["sudo"] $ do
+        withShimmedPath cid ["sudo", "runuser"] $ do
             ok <- runUp whole
             assertBool "the first pass converges" ok
             indexedNow >>= assertEqual "three files indexed" ["pictures/fish.png", "salmon.txt", "trout.md"]

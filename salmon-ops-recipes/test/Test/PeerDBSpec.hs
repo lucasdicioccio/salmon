@@ -511,9 +511,10 @@ psqlOut cid sql = do
     (_, out, _) <- readProcessWithExitCode "podman" ["exec", "-u", "postgres", cid, "psql", "-tAc", sql] ""
     pure (concat (lines out))
 
-{- | @sudo -u USER CMD ...@ as @podman exec -i -u USER CONTAINER CMD ...@: the
-Postgres nodes run @sudo -u postgres psql@, and the official image has no
-@sudo@.
+{- | @sudo -u USER CMD ...@ and @runuser -u USER -- CMD ...@ as @podman exec
+-i -u USER CONTAINER CMD ...@: the Postgres admin nodes run @runuser -u
+postgres -- psql@ and their checks @sudo -u postgres psql@, and the official
+image has no @sudo@.
 -}
 withSudoShim :: String -> IO a -> IO a
 withSudoShim cid act =
@@ -523,6 +524,14 @@ withSudoShim cid act =
                 [ "#!/bin/bash"
                 , "u=root"
                 , "if [ \"$1\" = \"-u\" ]; then u=\"$2\"; shift 2; fi"
+                , "exec podman exec -i -u \"$u\" " <> cid <> " \"$@\""
+                ]
+        writeExecutable (dir </> "runuser") $
+            unlines
+                [ "#!/bin/bash"
+                , "u=root"
+                , "if [ \"$1\" = \"-u\" ]; then u=\"$2\"; shift 2; fi"
+                , "if [ \"$1\" = \"--\" ]; then shift; fi"
                 , "exec podman exec -i -u \"$u\" " <> cid <> " \"$@\""
                 ]
         withPrependedPath dir act

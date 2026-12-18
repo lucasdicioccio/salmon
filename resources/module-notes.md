@@ -3053,6 +3053,58 @@ closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrappe
   **Not run**: an identity switch on a real box that succeeds; `sudo` refusing (never executed in tests);
   `WrapperMissing` (every wrapper is installed here).
 
+**Step 4: the Postgres admin nodes run under an `Invoker`; `ChmodAdminScript` is gone** (feature `f5e260b9`).
+`psqlAdminRun_Sudo` is now `psqlAdminRun`, rendering the bare command (`psql -p PORT ...`; `bash -c "psql ... || psql
+... CREATE DATABASE"` for `CreateDB`). The twelve admin nodes (`database`, `user`, `userPassFile`, `group`, `grant`,
+`databaseOnwership`, `groupMember`, `adminScript`, `replicationUser`, `alterSystemSet`, `reloadConf`,
+`replicationSlot`) run it through `withInvoker`/`withInvokerStdinAtUp` with `postgresAdmin psql = Invoker psql
+postgresAdminRunAs ignoreTrack`, `postgresAdminRunAs = runAsUser (User "postgres")` (the default mechanism, `runuser`).
+So argv went from `sudo -u postgres psql ...` to `runuser -u postgres -- psql ...`, nothing else (pinned against a copy
+of the old renderer by QuickCheck).
+
+- **Identity fixed by the node, so the `Ref`s are unchanged**: the convention "a node taking an `Invoker` keys its
+  `Ref` on the `RunAs`" is for a caller-chosen identity; these nodes still take `Track' (Binary "psql")` and always
+  run as `postgres`, so every `ref` and `help` is as it was. **What does change**: each admin node's `notes` gain
+  `runs as postgres via runuser` (`withInvoker`'s `runsAsNote`; `userPassFile`, which runs `untrackedExec` by hand,
+  adds it and `guardWrapper` itself; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed
+  representative of each admin node: each idempotent command re-runs once under the new argv; no unit file changes.
+  A refused or missing `runuser` is `WrapperFailed`, not `CommandFailed`.
+- **`runuser` needs the salmon process to be root** (it was `sudo`, which also worked from a non-root process with a
+  sudoers rule). No caller can pick the mechanism for these nodes (no signature churn); a non-root deployment would need
+  a `...As` variant or an `Invoker` parameter (an owner question in the PR).
+- **Not converted**: `psqlQuery_Sudo`/`psqlQueryIn_Sudo` (the checks: `checkUserPassword`, templates, clones,
+  extensions, pending restart), `psqlBatchRun_Sudo`/`psqlBatchIn_Sudo`/`psqlBatchOrThrow_Sudo` (templates, clones,
+  extensions, `PgTextSearch`, the experimental `PgTurret`): they still render `sudo -u postgres`, so `pg-user`'s
+  `up` runs `runuser` and its `check` `sudo`, and a box still needs `sudo` for them.
+- **`adminScript`** copies the script into `/opt/salmon/postgres/migrations/admin/` with `FS.fileCopyWith
+  adminScriptOwnership` (group `postgres`, mode `0640`, owner left to the process, root in production) instead of
+  `fileCopy` then `chmod a+r` (`ChmodAdminScript`, report `PGChmod`, both deleted, with the todo). Before, every admin
+  script was world-readable; now only group `postgres` (and the owner) read it. `FS.fileCopyWith` (new, L2): `fileCopy`'s
+  `ref` (`("file-copy", (src, tgt))`), `help`, predecessor and `down`, so the node is a changed representative, not a
+  teardown that would remove the copy; the bytes are written by `writeFileWith` (temp sibling with the mode,
+  `fchown`, rename); notes gain `ownershipNotes`; it has a `check` (bytes, owner, group, mode; `Unknown` when the
+  source cannot be read), so a widened mode or an edited source is noticed. `noOwnership` is `fileCopy` itself.
+  The admin directory stays a plain `dir` (root, 0755 under the usual umask, so `postgres` can traverse it).
+  **Pre-existing, unchanged, flagged**: the target is `adminScriptDir </> path`, and `</>` with an absolute `path`
+  returns `path` itself, so an absolute script path is "copied" onto itself (and the copy's `down` removes the
+  source). Before, that file was `chmod a+r`ed in place; now it is rewritten in place as a new inode, owned by the
+  process, group `postgres`, `0640`. Not changed here, because moving the target changes the copy's `Ref` and the
+  old node's `down` would remove the source.
+- **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (QuickCheck: every `PsqlAdmin` command's argv is the old
+  `sudo` one with `runuser -u postgres --` for `sudo -u postgres`; the bare command names `psql`/`bash`; the port is
+  in every command; no password in argv; each of the twelve nodes keeps its `ref` and `help` and has exactly the
+  runs-as note; pins for `AdminScript`, `CreateDB`, the stdin role commands; `adminScript`'s copy node keeps the old
+  copy `ref` with the ownership notes and nothing mentions `chmod`), `Test/PostgresUserSpec.hs` (argv pins and
+  notes updated), `Test/FilesystemSpec.hs` (`fileCopyWith`: `noOwnership` is `fileCopy`, ref/help/kind/predecessor
+  kept, rendering of `fileCopy` pinned, a lifecycle in a temp dir owned to the test's own group: mode `0640`, check,
+  skip on a second pass, drift and source change noticed, down twice; `Unknown` without a source). Layer 2 (rootless
+  podman, Debian containers, root inside): `runuser` added to the shims of `Test.PostgresInitSpec`,
+  `Test.PostgresUserSpec`, `Test.PostgresTemplateSpec`, `Test.PgVectorDemoSpec` and `Test.PeerDBSpec`'s
+  `withSudoShim`; the `chmod` shim is dropped from `PostgresInitSpec`/`PostgresTemplateSpec`. See the PR for which of
+  these were run. **Not run**: `adminScript` end to end (the copy is written by the test process on the host, not
+  in a container, and `/opt` needs root here), so `psql -f` reading a `0640 root:postgres` file as `postgres` was not
+  observed; the qemu (Layer 3) Postgres tests; a salmon process as root on a real box.
+
 **Step 6: `Cabal`, `Git`, `Npm`, `Spago` take an `Invoker`** (feature `3352f3d8`). Every smart constructor that took
 `Track' (Binary x)` (`Cabal.build/install/test/sdist/upload/publish`, `Cabal.Instructions` whose field is now
 `instructions_invoker`, `Npm.install`, `Spago.build/bundleApp`, `Git.repo/repoFull/addfiles/commit/tag/remote/push`)
@@ -3735,6 +3787,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   temp dirs (`Test/FilesystemSpec.hs`: acceptance up/fill/down/down, pre-existing, copied claim,
   symlinks, deleted claim, path refusals, home, and a pin of what `dir` renders). Not run: the
   cross-device refusal (needs a mount) and any use under `serve`.
+  (`fileCopyWith`, the same for a copy, came with feature `f5e260b9`: see "Step 4" under `RunAs`.)
   **Owner and mode at creation** (`Filesystem.Ownership`, `dirWith`, `filecontentsWith`; L2 of
   `specs/multi-user-privilege-separation.md`, feature `25b64031`). The spec's open question was
   settled as it leaned: separate `…With` constructors, so no existing call site changes;
@@ -5346,7 +5399,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
 
 `Postgres.hs`'s `psql`-based admin commands (`database`, `user`, `group`, `grant`, `adminScript`,
 `replicationUser`, `alterSystemSet`, `replicationSlot`, etc.) all take an explicit `Port` and pass
-it as `-p` to every `sudo -u postgres psql ...` invocation — this is what makes it possible to
+it as `-p` to every `psql ...` invocation (run as `postgres` by `runuser`, see "Step 4" under `RunAs`) — this is what makes it possible to
 target a specific named, non-`"main"` cluster (see `createCluster`/`ClusterName` above) rather
 than always silently hitting whichever cluster happens to be on the default port. Existing callers
 that only ever manage `"main"` pass `Postgres.localServer.serverPort` (5432); a caller managing
@@ -7185,8 +7238,8 @@ there is a check to drive it; `CreateReplicationUser`'s node has no such check y
 **The password is not in argv.** `pg-user` and `pg-replication-user` used to run `psql -c "… ALTER
 ROLE … PASSWORD '…'"`, i.e. the password in argv (readable by every local user in `/proc` while
 psql runs, and printed by `Binary.CommandStart`). Their SQL now goes on psql's stdin
-(`psqlAdminStdin`; argv is `sudo -u postgres psql -p PORT -X -q -v ON_ERROR_STOP=1 -v
-VERBOSITY=terse -f -`): `-X` so a `.psqlrc` cannot turn on `ECHO` and copy the statement into the
+(`psqlAdminStdin`; argv is `runuser -u postgres -- psql -p PORT -X -q -v ON_ERROR_STOP=1 -v
+VERBOSITY=terse -f -`, `sudo -u postgres` before feature `f5e260b9`): `-X` so a `.psqlrc` cannot turn on `ECHO` and copy the statement into the
 captured output (and so into `CommandFailed`), `VERBOSITY=terse` so an error does not quote the
 `LINE 1:` it failed on, `ON_ERROR_STOP` because a script read from stdin otherwise exits 0 after an
 error. The password is now a `quoteLiteral` (it was spliced between bare quotes, so a `'` in it broke

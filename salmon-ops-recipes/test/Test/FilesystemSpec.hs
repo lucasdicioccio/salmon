@@ -53,7 +53,7 @@ import Salmon.Op.Ref (Ref)
 
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
 import Salmon.Builtin.Extension (Extension, Op, opAct)
-import Salmon.Builtin.Extension (help, notes, ref)
+import Salmon.Builtin.Extension (check, help, notes, ref)
 import Salmon.Op.Actions (extension, shorthand)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -146,6 +146,22 @@ tests =
             , testCase "a symlink at the path is replaced, its target untouched" fileWithReplacesSymlink
             , testCase "a stale temporary file is cleared; none is left behind" fileWithClearsTemp
             , testCase "a failed up leaves the old file and no temporary file" fileWithFailureLeavesOld
+            , testProperty "fileCopyWith noOwnership is fileCopy" $
+                forAll genPath $ \src -> forAll genPath $ \tgt ->
+                    describe (FS.fileCopyWith FS.noOwnership src tgt) === describe (FS.fileCopy src tgt)
+                        .&&. predecessorRefs (FS.fileCopyWith FS.noOwnership src tgt) === predecessorRefs (FS.fileCopy src tgt)
+            , testProperty "fileCopyWith keeps fileCopy's ref, help, kind and predecessor, and shows the ownership" $
+                forAll genPath $ \src -> forAll genPath $ \tgt -> forAll genOwnership $ \o ->
+                    let owned = FS.fileCopyWith o src tgt
+                        plain = FS.fileCopy src tgt
+                     in (o /= FS.noOwnership) ==>
+                            (fmap keyOf (describe owned) === fmap keyOf (describe plain))
+                                .&&. (fmap keyOf (describe owned) === Just ("file-copy", mkRef "file-copy" (src, tgt), Text.pack ("copies " <> src <> " " <> tgt)))
+                                .&&. fmap (endsWith (FS.ownershipNotes o) . notesOf) (describe owned) === Just True
+                                .&&. predecessorRefs owned === predecessorRefs plain
+            , testCase "fileCopy's rendering is pinned" fileCopyRenderingUnchanged
+            , testCase "fileCopyWith copies with the mode, checks, notices drift and tears down" fileCopyWithLifecycle
+            , testCase "fileCopyWith's check is Unknown when the source cannot be read" fileCopyWithMissingSource
             ]
         ]
 
@@ -722,3 +738,53 @@ fileWithFailureLeavesOld = withTempDir $ \d -> do
     assertBool "up failed" (not ok)
     assertEqual "old bytes" "old\n" =<< C8.readFile path
     assertBool "no temporary file left" . not =<< doesFileExist (FS.ownedTempPath path)
+
+-- | 'FS.fileCopy' as it rendered before 'FS.fileCopyWith' existed.
+fileCopyRenderingUnchanged :: IO ()
+fileCopyRenderingUnchanged = do
+    assertEqual
+        ""
+        (Just ("file-copy", mkRef "file-copy" ("/srv/a.sql" :: FilePath, "/opt/x/a.sql" :: FilePath), "copies /srv/a.sql /opt/x/a.sql", []))
+        (describe (FS.fileCopy "/srv/a.sql" "/opt/x/a.sql"))
+    assertEqual "stands on its directory" [mkRef "directory" ("/opt/x" :: FilePath)] (predecessorRefs (FS.fileCopy "/srv/a.sql" "/opt/x/a.sql"))
+
+fileCopyWithLifecycle :: IO ()
+fileCopyWithLifecycle = withTempDir $ \d -> do
+    (_, group) <- selfOwnership
+    let o = FS.Ownership Nothing (Just group) (Just 0o640)
+        src = d </> "001.sql"
+        tgt = d </> "admin" </> "001.sql"
+        node = FS.fileCopyWith o src tgt
+        checkNow = maybe (pure Unknown) (check . extension) (opAct node)
+    C8.writeFile src "select 1;\n"
+    Posix.setFileMode src 0o644
+    assertBool "missing before up" . isFailure =<< checkNow
+    assertBool "up" =<< runUp node
+    assertEqual "bytes" "select 1;\n" =<< C8.readFile tgt
+    assertEqual "mode" 0o640 =<< modeOf tgt
+    assertSelfOwned tgt
+    assertEqual "check after up" Success =<< checkNow
+    reports <- runUpCapturing node
+    assertEqual "a second pass skips it" [] [shorthand act | Eval act <- reports, shorthand act == "file-copy"]
+    assertEqual "and says so" ["file-copy"] [shorthand act | Skip act <- reports, shorthand act == "file-copy"]
+    Posix.setFileMode tgt 0o644
+    assertBool "a widened mode is a Failure" . isFailure =<< checkNow
+    assertBool "up again" =<< runUp node
+    assertEqual "mode restored" 0o640 =<< modeOf tgt
+    C8.writeFile src "select 2;\n"
+    assertBool "a changed source is a Failure" . isFailure =<< checkNow
+    assertBool "up copies it" =<< runUp node
+    assertEqual "new bytes" "select 2;\n" =<< C8.readFile tgt
+    assertBool "down" =<< runDown node
+    assertEqual "the copy is gone" False =<< doesFileExist tgt
+    assertBool "the source is left" =<< doesFileExist src
+    assertBool "a second down succeeds" =<< runDown node
+
+fileCopyWithMissingSource :: IO ()
+fileCopyWithMissingSource = withTempDir $ \d -> do
+    (_, group) <- selfOwnership
+    let o = FS.Ownership Nothing (Just group) (Just 0o640)
+        tgt = d </> "target"
+    C8.writeFile tgt "left over\n"
+    verdict <- maybe (pure Success) (check . extension) (opAct (FS.fileCopyWith o (d </> "absent") tgt))
+    assertEqual "" Unknown verdict
