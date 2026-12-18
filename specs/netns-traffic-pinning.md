@@ -253,6 +253,16 @@ of abstraction rather than over-fit to one caller.
    `specs/service-sandboxing.md`'s Tier A rollout.
 4. End-to-end worked example (§4), against a real WireGuard tunnel, on
    whichever recipe the answer to the last open question points at.
+
+   > **As built (feature `cb486976`):** `SreBox.PinnedEgress`, a recipe of
+   > its own rather than a change to an existing one. The link is not
+   > `WireGuard.iface` then `moveInterface` but `WireGuard.ifaceFromHostIn`:
+   > `ip link add dev NAME netns NS type wireguard` run from the host, so
+   > the link is created inside while its UDP socket stays in the host's
+   > namespace (where the uplink is), and its `check` probes inside. The `wg`
+   > nodes (`clientAt`, `peerWithAt`, `serverAt`) take a site. Proven in a
+   > rootless privileged container (Layer 2), not a VM; no systemd unit was
+   > joined (see `resources/module-notes.md`).
 5. `VethPair`/§5 (physical-uplink pinning), only once §4 is proven and if a
    concrete need for the non-VPN case shows up.
 

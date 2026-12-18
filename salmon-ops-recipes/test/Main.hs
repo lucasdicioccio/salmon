@@ -142,6 +142,7 @@ import qualified Test.SysctlSpec as SysctlSpec
 import qualified Test.NetNamespaceSpec as NetNamespaceSpec
 import qualified Test.RoutesSpec as RoutesSpec
 import qualified Test.NetSiteSpec as NetSiteSpec
+import qualified Test.PinnedEgressSpec as PinnedEgressSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
@@ -356,4 +357,5 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , NetNamespaceSpec.tests
             , RoutesSpec.tests
             , NetSiteSpec.tests
+            , PinnedEgressSpec.tests
             ]
