@@ -5,9 +5,11 @@ Terraform is run by whoever already runs it; salmon only reads its
 outputs, either from a captured @terraform -chdir=ROOT output -json > FILE@
 ('CapturedOutputs') or by running @terraform -chdir=ROOT output -json@
 itself ('LiveWorkdir', step 3 of the spec). @output@ only reads the state:
-nothing here runs @apply@, selects a workspace (the workspace is given in
-@TF_WORKSPACE@, which changes nothing on disk), is an
-'Salmon.Builtin.Extension.Op', or writes anything: it is derivation logic
+nothing here runs @apply@, creates a workspace, or is an
+'Salmon.Builtin.Extension.Op'. The one write is a workspace's selection:
+a 'LiveWorkdir' with a workspace runs @terraform workspace select@ when the
+root has another one selected, and selects that one back after reading
+(see 'readOutputsWith'). It is derivation logic
 for a 'Salmon.Op.Configure.Configure' step (@gen@), so a missing output is
 an error at seed-to-directive time, before any node runs.
 
@@ -40,8 +42,10 @@ module SreBox.TerraformState (
 
     -- * Running @terraform output -json@
     terraformOutputArgs,
-    terraformOutputEnv,
-    terraformOutputProcess,
+    terraformWorkspaceShowArgs,
+    terraformWorkspaceSelectArgs,
+    terraformEnv,
+    workspaceNameProblem,
 
     -- * Reading
     Outputs,
@@ -66,7 +70,9 @@ module SreBox.TerraformState (
     renderReadError,
 ) where
 
-import Control.Exception (IOException, try)
+import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Exception (IOException, onException, try)
+import Data.Char (isControl, isSpace)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -82,6 +88,7 @@ import qualified Data.Text.Encoding.Error as Text
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.Process (CreateProcess (..), proc)
+import System.IO.Unsafe (unsafePerformIO)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
 -- | Where a root's outputs are read from.
@@ -90,8 +97,9 @@ data TerraformSource
       CapturedOutputs FilePath
     | {- | a Terraform root directory, read by running
       @terraform -chdir=DIR output -json@ each time the outputs are read
-      (at @gen@, and again by 'readSensitive' at @up@\/@check@), with
-      @TF_WORKSPACE@ set to the workspace when one is given
+      (at @gen@, and again by 'readSensitive' at @up@\/@check@), in the
+      workspace when one is given (selected with @terraform workspace
+      select@, which must already exist: see 'readOutputsWith')
       -}
       LiveWorkdir FilePath (Maybe Text)
     deriving (Eq, Ord, Show)
@@ -108,7 +116,9 @@ instance FromJSON TerraformSource where
         ws <- o .:? "workspace"
         case (captured, live, ws) of
             (Just path, Nothing, Nothing) -> pure (CapturedOutputs path)
-            (Nothing, Just dir, _) -> pure (LiveWorkdir dir ws)
+            (Nothing, Just dir, _) -> case ws >>= workspaceNameProblem of
+                Just why -> fail (Text.unpack why)
+                Nothing -> pure (LiveWorkdir dir ws)
             (Just _, Nothing, Just _) -> fail "\"workspace\" goes with \"live_workdir\", not with \"captured_outputs\""
             (Just _, Just _, _) -> fail "a Terraform source is either \"captured_outputs\" or \"live_workdir\", not both"
             (Nothing, Nothing, _) -> fail "a Terraform source needs \"captured_outputs\" (a file) or \"live_workdir\" (a root directory)"
@@ -153,23 +163,47 @@ sourceDescription (LiveWorkdir dir ws) =
 terraformOutputArgs :: FilePath -> [String]
 terraformOutputArgs dir = ["-chdir=" <> dir, "output", "-json"]
 
-{- | The environment @terraform output -json@ runs in, from the current one:
-unchanged without a workspace (an ambient @TF_WORKSPACE@ is then honoured,
-as it would be for a human); with one, @TF_WORKSPACE@ set to it (replacing
-any ambient one). @terraform workspace select@ is not used because it
-writes the selection into the root's @.terraform@ directory.
--}
-terraformOutputEnv :: Maybe Text -> [(String, String)] -> Maybe [(String, String)]
-terraformOutputEnv Nothing _ = Nothing
-terraformOutputEnv (Just ws) env = Just (("TF_WORKSPACE", Text.unpack ws) : filter ((/= "TF_WORKSPACE") . fst) env)
+-- | @-chdir=DIR workspace show@: the workspace the root has selected.
+terraformWorkspaceShowArgs :: FilePath -> [String]
+terraformWorkspaceShowArgs dir = ["-chdir=" <> dir, "workspace", "show"]
 
-{- | The process 'LiveWorkdir' runs, with @terraform@ the given program.
-Its standard input is given by the caller ('readSource' passes an empty
-pipe that is closed at once, as "Salmon.Builtin.Nodes.Binary"'s
-@execDetached@ does): it never inherits salmon's.
+{- | @-chdir=DIR workspace select WS@. Without @-or-create@: a workspace
+that does not exist is an error, never created (workspace management is a
+non-goal of @specs/terraform-integration.md@).
 -}
-terraformOutputProcess :: FilePath -> FilePath -> Maybe Text -> [(String, String)] -> CreateProcess
-terraformOutputProcess program dir ws env = (proc program (terraformOutputArgs dir)){env = terraformOutputEnv ws env}
+terraformWorkspaceSelectArgs :: FilePath -> Text -> [String]
+terraformWorkspaceSelectArgs dir ws = ["-chdir=" <> dir, "workspace", "select", Text.unpack ws]
+
+{- | The environment every @terraform@ of a 'LiveWorkdir' runs in, from the
+current one: unchanged without a workspace (an ambient @TF_WORKSPACE@ is
+then honoured, as it would be for a human); with one, without
+@TF_WORKSPACE@, which would override the selection (and makes
+@terraform workspace select@ refuse to run).
+-}
+terraformEnv :: Maybe Text -> [(String, String)] -> Maybe [(String, String)]
+terraformEnv Nothing _ = Nothing
+terraformEnv (Just _) env = Just (filter ((/= "TF_WORKSPACE") . fst) env)
+
+{- | Why a workspace name is refused before anything runs, if it is: an
+empty one, one starting with @-@ (it would be read as a flag), or one
+with a blank, a control character or a @/@ (Terraform refuses those too).
+-}
+workspaceNameProblem :: Text -> Maybe Text
+workspaceNameProblem ws
+    | Text.null ws = Just "the workspace name is empty"
+    | "-" `Text.isPrefixOf` ws = Just ("the workspace name " <> shown <> " starts with '-'")
+    | Text.any (\c -> isSpace c || isControl c || c == '/') ws = Just ("the workspace name " <> shown <> " has a blank, a control character or a '/'")
+    | otherwise = Nothing
+  where
+    shown = Text.pack (show ws)
+
+{- | Serialises the select, read, select-back sequences of this process, so
+two reads of one root in different workspaces cannot interleave. Another
+process (or a human) selecting in the same root meanwhile is not excluded.
+-}
+liveLock :: MVar ()
+liveLock = unsafePerformIO (newMVar ())
+{-# NOINLINE liveLock #-}
 
 terraformName :: OutputsHandle -> Text -> Text
 terraformName h asked = Map.findWithDefault asked asked h.handleNames
@@ -200,7 +234,7 @@ here carries an output's value, nor the document's text: the rendered
 error is public.
 -}
 data ReadError
-    = -- | the file could not be read (the reason is the IO error's), or a live @terraform output -json@ could not be run or failed (its exit code and stderr, never its stdout)
+    = -- | the file could not be read (the reason is the IO error's), or a live @terraform@ (@workspace show@, @workspace select@ or @output -json@) could not be run or failed (which one, its exit code and stderr, never its stdout), or the workspace name was refused
       CannotRead TerraformSource Text
     | -- | the file is not JSON at all (the parser's message is not kept: it may quote the file)
       NotJson TerraformSource
@@ -235,7 +269,18 @@ renderReadError err = case err of
 readOutputs :: OutputsHandle -> IO (Either ReadError Outputs)
 readOutputs = readOutputsWith "terraform"
 
--- | 'readOutputs' with the program to run for a 'LiveWorkdir' (a path, or a name looked up on @PATH@).
+{- | 'readOutputs' with the program to run for a 'LiveWorkdir' (a path, or a name looked up on @PATH@).
+
+A 'LiveWorkdir' with a workspace: @terraform workspace show@; when that is
+another workspace, @terraform workspace select WS@ (a workspace that does
+not exist is an error naming it, and is not created); @terraform output
+-json@; then @terraform workspace select@ of the one that was selected
+before, whether or not the read succeeded. When the workspace is already
+selected nothing is selected at all, so nothing in the root is written.
+Every one of these runs without @TF_WORKSPACE@ and with an empty, closed
+standard input, and the workspace name is checked first
+('workspaceNameProblem'). Without a workspace, only @output -json@ runs.
+-}
 readOutputsWith :: FilePath -> OutputsHandle -> IO (Either ReadError Outputs)
 readOutputsWith program h = do
     r <- readSource program h.handleSource
@@ -252,20 +297,56 @@ readSource _ src@(CapturedOutputs path) = do
     pure $ case r of
         Left (e :: IOException) -> Left (CannotRead src (Text.pack (show e)))
         Right bytes -> Right bytes
-readSource program src@(LiveWorkdir dir ws) = do
+readSource program src@(LiveWorkdir dir Nothing) = do
     env <- getEnvironment
-    r <- try (readCreateProcessWithExitCode (terraformOutputProcess program dir ws env) "")
+    either (Left . CannotRead src) Right <$> runTerraform program (terraformEnv Nothing env) "output -json" (terraformOutputArgs dir)
+readSource program src@(LiveWorkdir dir (Just ws)) = case workspaceNameProblem ws of
+    Just why -> pure (Left (CannotRead src why))
+    Nothing -> withMVar liveLock $ \() -> do
+        env <- terraformEnv (Just ws) <$> getEnvironment
+        let run what = runTerraform program env what
+            output' = run "output -json" (terraformOutputArgs dir)
+            select what w = run what (terraformWorkspaceSelectArgs dir w)
+        shown <- run "workspace show" (terraformWorkspaceShowArgs dir)
+        r <- case Text.strip . Text.decodeUtf8With Text.lenientDecode <$> shown of
+            Left why -> pure (Left why)
+            Right before
+                | before == ws -> output'
+                | Just why <- workspaceNameProblem before ->
+                    pure (Left ("terraform workspace show: " <> why <> "; nothing was selected"))
+                | otherwise -> do
+                    let back = select ("workspace select " <> before <> " (back)") before
+                    selected <- select "workspace select" ws `onException` back
+                    case selected of
+                        Left why -> pure (Left why)
+                        Right _ -> do
+                            out <- output' `onException` back
+                            restored <- back
+                            pure $ case (out, restored) of
+                                (_, Right _) -> out
+                                (Right _, Left why) -> Left ("the outputs were read, but the root's workspace could not be selected back: " <> why)
+                                (Left why, Left why') -> Left (why <> "; and the root's workspace could not be selected back: " <> why')
+        pure (either (Left . CannotRead src) Right r)
+
+{- | Run @terraform@ with the given arguments, an empty and closed standard
+input and the given environment. Its standard output on success; on a
+failure, what failed (WHAT names the subcommand), with the exit code and
+the end of its standard error, never its standard output.
+-}
+runTerraform :: FilePath -> Maybe [(String, String)] -> Text -> [String] -> IO (Either Text ByteString.ByteString)
+runTerraform program env what args = do
+    r <- try (readCreateProcessWithExitCode (proc program args){env = env} "")
     pure $ case r of
-        Left (e :: IOException) -> Left (CannotRead src ("cannot run " <> Text.pack program <> ": " <> Text.pack (show e)))
+        Left (e :: IOException) -> Left ("cannot run " <> Text.pack program <> ": " <> Text.pack (show e))
         Right (ExitSuccess, out, _) -> Right out
         Right (ExitFailure n, _, err) ->
-            Left (CannotRead src (Text.pack program <> " output -json exited with code " <> Text.pack (show n) <> diagnostics err))
+            Left (Text.pack program <> " " <> what <> " exited with code " <> Text.pack (show n) <> diagnostics err)
   where
     diagnostics err = case Text.strip (Text.decodeUtf8With Text.lenientDecode err) of
         "" -> ""
         t -> ": " <> Text.takeEnd stderrKept t
 
--- | How much of a failed @terraform output -json@'s standard error an error keeps (its end).
+-- | How much of a failed @terraform@'s standard error an error keeps (its end).
 stderrKept :: Int
 stderrKept = 2000
 

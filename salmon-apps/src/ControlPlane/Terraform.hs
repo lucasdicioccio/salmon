@@ -20,7 +20,8 @@ field of one machine and the output that holds it:
 
 The source may instead be a Terraform root read live,
 @{"live_workdir": "infra/prod", "workspace": "prod"}@ (workspace optional):
-@config@ then runs @terraform -chdir=DIR output -json@ itself (see
+@config@ then runs @terraform -chdir=DIR output -json@ itself, after
+@terraform workspace select@ of an existing workspace (see
 "SreBox.TerraformState"); a relative directory is the declaration's.
 
 __Override, else read.__ A bound field the declaration writes keeps the
