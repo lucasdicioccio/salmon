@@ -8493,6 +8493,32 @@ files fail a query with `wrong password type` in pgbouncer's log, `ScramAuth`'s 
 `require_auth=scram-sha-256` (and `require_auth=md5` refused), with a password holding `"` and a space. **Not run:**
 salmon's file nodes writing the userlist as `postgres` (needs root; the test copies it in and chowns it), the unit
 under systemd with the keyed line, a real host or VM, pgbouncer older than 1.24.1.
+**`PgBouncer.AuthUserPasswordFile`: no password at graph build** (feature `80b35765`, the owner's option b).
+`AuthUser user password` held the cleartext from graph build on, against the Secrets rule. It is kept and
+`DEPRECATED` (the data constructor, through `{-# DEPRECATED data AuthUser #-}` with `ExplicitNamespaces`, so the
+type name stays warning-free, and the `auth_password` selector, now partial), and renders exactly what it did. The
+new constructor `AuthUserPasswordFile user path` names a pre-provisioned file read verbatim (a trailing newline is
+part of it, as `Postgres.userPassFile` reads it to set the role's password) and as UTF-8, by `userPassword`, inside
+`renderUserlist`/`renderCleartextUserlist`, which are the userlist file node's `IO` contents, so at `up`/`check` only;
+an `IO` file node gives no content-derived note. Under `Md5Auth` the content goes to `openssl` on stdin. Failures name
+the user and the path, never the content: a newline/NUL under `ScramAuth` (so a file ending in `\n` is refused there,
+with a hint), invalid UTF-8 (the decoder's message, which shows the byte, is dropped), a missing file. **What a file
+user changes:** `protectedUserlist` is `ScramAuth` *or* any file user; when it holds, the userlist is written `0600`
+`postgres:postgres` and the unit's watch line is keyed (`KeyedDigest`), also under `Md5Auth`, since an md5 entry
+answers pgbouncer's md5 challenge (password-equivalent there) and a plain SHA-256 of it in a world-readable unit is a
+guessing aid. A rotated file reaches the bouncer the way any userlist change does: the userlist node's `check` re-reads it and
+the userlist is rewritten, then the unit's keyed watch line over the userlist changes (a restart; with
+`systemdServiceWatching`'s one pass of lag), and no digest of the content is public on the way. A declaration with `AuthUser`s only
+under `Md5Auth` is not protected: default mode, plain line, the graph it had (pinned). There were no in-tree callers
+outside tests (`SreBox.PostgresPair` passes `bouncer_users = []` and a pre-provisioned auth file); the experimental
+package has none. **Run:** Layer 0 (`PgBouncerSpec`, group "AuthUserPasswordFile"): `AuthUser`'s md5 userlist pinned
+byte for byte; a file renders the md5 and cleartext userlists the inline password does; a rotated file renders the new
+password; graph build and fold of `setup` with a missing file reads nothing; no ref/help/note differs with the
+file's content or holds it; the protected node notes and graph under `Md5Auth` with a file user; the refusals.
+Layer 2: `Test.PgBouncerScramSpec`'s last step, `ScramAuth` with the password from a file on the host, pools a
+query through pgbouncer 1.24.1 to Postgres 17 in rootless podman. **Not run:** an `Md5Auth` file user against a live
+bouncer (rendered output is equal to the inline one, which is what the md5 spec feeds pgbouncer), salmon's file node
+writing the userlist as `postgres` (needs root), a rotation restarting a real unit, a real host or VM.
 **`PgBouncer.setupSandboxed`: Tier A and Tier B together** (feature `0b614d85`, phase 4 of
 `specs/service-sandboxing.md`). Opt-in, like `setupHardened` (`setup` and `setupHardened` render the bytes they did and
 have the graphs they had): its unit is `sandboxedSystemdConfig`, i.e. `sandboxedHardening` for systemd's directives and

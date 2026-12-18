@@ -1,4 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
+-- 'PgBouncer.AuthUser' (cleartext) is deprecated; this spec keeps using it on purpose.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | Layer 2 for feature 8e96116f: pgbouncer in front of a Postgres 17 whose
 @pg_hba.conf@ is left at its default (@scram-sha-256@ for TCP), in a rootless
@@ -21,6 +23,10 @@ nodes would need root on the host to give the file to @postgres@); pgbouncer
 runs in the foreground under @su@, not as the systemd unit
 ('Test.PgBouncerSandboxSpec' covers the unit). Skipped loudly without
 @podman@ or @openssl@ (which 'PgBouncer.renderUserlist' runs on the host).
+
+Last (feature 80b35765), the same 'PgBouncer.ScramAuth' declaration with the
+user's password in a file ('PgBouncer.AuthUserPasswordFile', read on the
+host when the userlist is rendered) pools the query too.
 -}
 module Test.PgBouncerScramSpec (tests) where
 
@@ -28,13 +34,14 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless, void)
 import Data.List (isInfixOf)
+import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Text as Text
 import System.CPUTime (getCPUTime)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 
@@ -44,7 +51,7 @@ tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.PgBouncer.bouncer_auth against Postgres 17's default scram-sha-256 hba (podman, Layer 2)"
-        [ testCase "Md5Auth fails upstream with \"wrong password type\"; ScramAuth pools the query, with SCRAM on both sides" $
+        [ testCase "Md5Auth fails upstream with \"wrong password type\"; ScramAuth pools the query, with SCRAM on both sides, its password inline or in a file" $
             requireExecutable "podman" $
                 requireExecutable "openssl" $
                     withImage $ \img -> withContainer img run
@@ -106,6 +113,21 @@ run c = do
     assertEqual ("ScramAuth: a query pooled to Postgres, the client on SCRAM: " <> qerr) (ExitSuccess, "app|router") (qcode, trim qout)
     (rcode, _, _) <- psql c [("PGREQUIREAUTH", "md5")] "SELECT 1"
     assertBool "ScramAuth: a client that insists on md5 is refused" (rcode /= ExitSuccess)
+    stopBouncer c
+
+    -- feature 80b35765: the password from a file, read when the userlist is rendered
+    passwordFromFile c scram
+
+passwordFromFile :: String -> PgBouncer.BouncerConfig -> Assertion
+passwordFromFile c scram = withTempDir $ \dir -> do
+    let path = dir </> "router.pw"
+    -- verbatim: no trailing newline, as the role's password has none
+    Char8.writeFile path (Char8.pack password)
+    let fromFile = scram{PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile "router" path]}
+    fileList <- PgBouncer.renderCleartextUserlist fromFile.bouncer_users
+    startBouncer c fromFile fileList
+    (fcode, fout, ferr) <- psql c [("PGREQUIREAUTH", "scram-sha-256")] "SELECT current_database() || '|' || current_user"
+    assertEqual ("ScramAuth with a password file: a query pooled to Postgres: " <> ferr) (ExitSuccess, "app|router") (fcode, trim fout)
     stopBouncer c
 
 -- | Writes the ini and the userlist (@0600@ @postgres:postgres@) and starts pgbouncer, logging to a file.
