@@ -3235,7 +3235,8 @@ Step 2 of `specs/netns-traffic-pinning.md`: the builtins that closed over their 
   problem that the host `iface`'s `check` loses the link once it is moved (so `serve` would re-create it on the
   host); that is unchanged and not solved here. Only `ip` is site-aware: `wg` nodes (`server`, `client`, peers)
   still run on the host, so a WireGuard interface inside a namespace cannot yet be configured with keys/peers by
-  salmon.
+  salmon. (Since feature `cb486976` they can: `clientAt`/`serverAt`/`peerWithAt`, and `ifaceFromHostIn` for pinning;
+  see `SreBox.PinnedEgress` below.)
 - **No edges added**: like `route` on the host, `routeIn`/`ifaceIn` do not depend on the namespace or the device;
   the caller orders them after `netns`/`moveInterface` and after the link is up (a down device fails `ip route
   replace` with "Device for nexthop is not up"). `route` has no `check` (Immaterial), unchanged.
@@ -3258,6 +3259,76 @@ site `Success`, absent from the container's namespace, a second `run up` skipped
 namespace. **Not run:** anything on the host itself (no root), `capsh` with file capabilities as a non-root user,
 `wg` configuration of a link inside a namespace (not site-aware), a service joined to the namespace sending
 traffic over the route.
+
+## `SreBox.PinnedEgress`: one service's egress through WireGuard in a namespace (feature `cb486976`)
+
+Step 4 of `specs/netns-traffic-pinning.md`, the worked example made real. Nothing existing renders differently.
+
+- **`WireGuard.ifaceFromHostIn ns`** (`ifaceFromHostVia wrap`): `ip link add dev NAME netns NS type wireguard`
+  (`AddWgInto`), run in salmon's own namespace, plain (no `capsh`, like the host `iface`; needs root or
+  `cap_net_admin`+`cap_sys_admin`), only when the inside probe does not find the link; then `ip address replace` and
+  `ip link set up` inside (`enterNetNs`); `check` is `checkIfaceVia` inside. WireGuard binds its socket in the
+  **creating process's** namespace, so the encrypted traffic uses the host's uplink while the service sees only the
+  link. `ifaceIn` is the wrong tool for pinning (its socket is inside, where there is no uplink). There is never a
+  moment where the link is on the host, so `moveInterface`'s "host check fails after the move" gap does not arise on
+  this path (it is unchanged for `iface` + `moveInterface`). A host link of the same name is a different link and is
+  left alone. `ref` = `ifaceRef (InNetNs ns)` (= `ifaceIn`'s: same effect site, so declaring both is a fold
+  `Conflicting`); `help` ends `in network namespace NS, its socket in the host's`. No `down`, like `iface`: deleting
+  the namespace destroys it.
+- **`wg` nodes at a site**: `serverAt`/`serverVia`, `clientAt`/`clientVia`, `peerWithAt`/`peerWithVia`, `peerRef`,
+  `wgCommandVia`. `server`/`client`/`peerWith` are the `HostNetwork` variants: same argv, `ref`, `help`, `notes`
+  (pinned literally and by property). In a namespace every `wg` process (`up`, `down`, the peer's `wg show dump`
+  check) is entered with `enterNetNs`; key file paths are still salmon's (`nsenter --net` changes only the network
+  namespace); `ref`s gain the namespace first (`("wg-server", (ns, name))`, `("wg-client", (ns, name, path))`,
+  `("wg-peer"|"wg-peer-value", (ns, name, key))`); `help` gains ` in network namespace NS` (the host `server`/`client`
+  keep their empty `help`). `peersExactly` and `SetEndpoint`-based nodes are still host-only.
+- **The recipe** `pinnedEgress r bins spec` (`pinnedEgressVia wrap`): `netns` -> `ifaceFromHostIn` -> `clientAt`
+  (private key) -> `peerWithAt` (one peer, `PeerKeyValue`, endpoint, `allowed_ips` default `0.0.0.0/0`, optional
+  keepalive) -> `routeIn` default dev the link (also after the link); optional `/etc/netns/NS/resolv.conf`
+  (`FS.filecontents`, plus its directory node); a top node `pinned-egress` (`ref` `("pinned-egress", ns)`, `help`,
+  notes: endpoint, allowed-ips). `joinNamespace spec h` sets `harden_network_namespace_path` to `/run/netns/NS`;
+  declare the unit as a dependant of `pinnedEgress`. JSON spec `{netns, iface, address, prefix, private_key_path,
+  peer_public_key, peer_endpoint, allowed_ips?, keepalive?, resolv_conf?}`. `pinnedProblems` validates names/prefix
+  for a `Configure` step; the top node throws them at `up`, after its predecessors (each refuses a bad namespace
+  name itself first).
+- **No leak by construction**: the namespace holds `lo` and the link and nothing else; no firewall rule, no policy
+  route. With the peer gone or the link down a connection fails; nothing else can carry it.
+- **Not done**: bringing `lo` up inside the namespace (a new namespace's loopback is down; a service binding
+  127.0.0.1 needs it: no builtin sets it today); systemd does not bind `/etc/netns/NS/resolv.conf` (only `ip netns
+  exec` does) and `Hardening` renders no `BindReadOnlyPaths=`, so a joined unit does not get the namespace's
+  resolver; IPv6 (`routeIn` is the IPv4 default; with no v6 route v6 simply fails inside).
+- **AppArmor (found here)**: Ubuntu ships `/etc/apparmor.d/wg`, attached by path to `/usr/bin/wg`, allowing file
+  reads only under `/etc/wireguard/`. It applies inside rootless containers too (path-based attachment):
+  `wg set ... private-key /k` fails with `fopen: Permission denied`, even as root and even for `/dev/stdin`. Keep
+  WireGuard private keys under `/etc/wireguard/` on Ubuntu hosts.
+
+**Run (2026-12-18, the author's workstation, rootless podman, kernel 7.0):** test binary `-p '/SreBox.PinnedEgress/'
+--quickcheck-tests=500`, 22 passed: Layer 0 (11 HUnit: host `server`/`client`/`peerWith` ref/help/notes pinned
+literally and `wgCommandVia id` = `wgcommand`; namespace refs/help/argv; `clientVia`/`peerWithVia` `up`/`down` argv
+seen through a recording wrapper; `ifaceFromHostVia`'s `up` sequence (probe inside, add from the host unentered,
+address and up inside) and inside `check`; same-ref conflict with `ifaceIn`; bad namespace fails before running; the
+recipe's nodes and every edge; resolv.conf node; `joinNamespace` rendering; JSON defaults; `pinnedProblems`) and 10
+QuickCheck (host argv unchanged; namespace argv = capsh + nsenter + host argv; refs differ host/namespace and between
+namespaces; host refs/help = old; wrapper-independent public text for the wg nodes and the recipe; `ifaceFromHostIn`
+ref = `ifaceIn`'s and its argv; any valid spec folds to 6 nodes (8 with resolv.conf) with no conflict; two
+namespaces share no node; JSON round trip; `joinNamespace`). **Layer 2** (1, 13 s): `alpine:3` `--privileged`
+(iproute2, util-linux, libcap, wireguard-tools-wg, socat, nftables from `apk`, so it needs network), every process
+of the recipe through `podman exec` including `capsh`. The container's namespace stands for the host; a namespace
+`far` on a veth (`10.200.0.2`) is the far WireGuard end, set up by hand, running a TCP server that answers with the
+source address it sees and an nft counter per incoming interface. `run up` of the recipe; the pinned namespace lists
+exactly `lo` and `wgp0`, no `wgp0` in the container's namespace, `default dev wgp0` inside, iface check `Success`;
+a process joined with `nsenter --net` (the service stand-in) reached `10.200.0.2:8080` and the far end saw
+**`10.66.0.2`** (the tunnel address), clear-text counter 0, tunnel counter > 0; a second `run up` skipped netns,
+iface and peer; far peer removed: no answer, clear counter still 0; link set down inside: no connection, clear
+counter still 0, iface check `Failure "link not up"`; `run up` brought it back and the request went through the
+tunnel again; control: the container's own namespace reached the far end as `10.200.0.1` and the clear counter
+moved (so its zeros meant something); `run down` deleted the namespace and left no `wgp0`. Regressions: the
+NetSite/NetNamespace/WireGuard*/Tunnel* Layer 0 groups (159 passed), `Test.NetNamespaceSpec` Layer 2 (2 passed),
+`cabal build all`. **Not run**: a systemd unit joined with `NetworkNamespacePath=` (no systemd in the container,
+user-scope systemd cannot join a root-owned namespace); a Layer 3 VM (the feature's original "done"); anything on
+the host itself (no root); `serverAt` against a real link (only `clientAt` is used by the recipe); the
+resolv.conf file read by anything; the experimental package's build (its tests use `WireGuard` only through
+unchanged functions).
 
 ## `SreBox.TerraformState`: reading a captured `terraform output -json` (feature `58d0431b`)
 

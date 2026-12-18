@@ -207,8 +207,9 @@ longer finds the link once it is moved.
 The 'Ref' is @("wg-iface", (namespace, name))@ and @help@ ends with @" in
 network namespace NAME"@, so the same name on the host and in a namespace
 are two nodes. No edge to the namespace: the caller orders it after
-@NetNamespace.netns@. Only @ip@ runs inside; the @wg@ nodes ('server',
-'client', 'peer'...) still run on the host.
+@NetNamespace.netns@. The @wg@ nodes take a site too ('serverAt',
+'clientAt', 'peerWithAt'). To pin a service's egress, the socket must stay
+on the host: use 'ifaceFromHostIn' instead.
 -}
 ifaceIn ::
     NetNs ->
@@ -218,6 +219,70 @@ ifaceIn ::
     IpNet ->
     Op
 ifaceIn ns = ifaceAt (InNetNs ns)
+
+{- | A WireGuard interface that lives in a named network namespace while its
+UDP socket stays in salmon's own (the host's): what pinning a service's
+egress needs (@specs/netns-traffic-pinning.md@ §4). The service joined to the
+namespace sees only this link (and loopback); the encrypted packets leave by
+the host's uplink.
+
+The link is created in one step, from the host, directly into the namespace
+(@ip link add dev NAME netns NS type wireguard@): WireGuard binds its socket in
+the namespace of the process that creates the link, not the one the link is
+put in. There is no moment where the link sits on the host, so nothing has to
+move it, and a link of the same name on the host is a different link, left
+alone. The address and @UP@ are then set inside (as 'ifaceIn'), and 'check'
+probes inside ('checkIfaceVia' at the site), so a second @run up@ skips it and
+a link deleted behind salmon's back is re-created where it belongs. (The
+other way, 'iface' then @NetNamespace.moveInterface@, leaves the host-side
+'iface' failing its 'check' once the link is moved.)
+
+The 'Ref' is 'ifaceRef' at the namespace, the same as 'ifaceIn''s for that
+name: it is the same effect site (a link NAME in NS), so declaring both is a
+'Conflicting' fold rather than two nodes fighting. @help@ says where the
+socket is. No 'down', as 'iface': deleting the namespace destroys the link.
+No edge to the namespace: the caller orders it after @NetNamespace.netns@.
+-}
+ifaceFromHostIn ::
+    NetNs ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    WgName ->
+    IpNet ->
+    Op
+ifaceFromHostIn = ifaceFromHostVia id
+
+-- | 'ifaceFromHostIn' with every process (creation, the inside commands and probes) passed through a wrapper.
+ifaceFromHostVia ::
+    (CreateProcess -> CreateProcess) ->
+    NetNs ->
+    Reporter Report ->
+    Track' (Binary "ip") ->
+    WgName ->
+    IpNet ->
+    Op
+ifaceFromHostVia wrap ns r ip wg net =
+    withBinary ip (ifaceCommandVia wrap) (AddWgInto wg ns) $ \addwg ->
+        withInside (SetWgAddr wg net) $ \setAddr ->
+            withInside (UpWg wg) $ \activate ->
+                op "wireguard-iface" nodeps $ \actions ->
+                    actions
+                        { help = "wireguard interface " <> wg <> " at " <> nettxt net <> NetNs.siteSuffix site <> ", its socket in the host's"
+                        , ref = ifaceRef site wg
+                        , check = checkIfaceVia probe wg net
+                        , up = do
+                            refuseSite site
+                            exists <- linkExistsVia probe wg
+                            unless exists (addwg (r' (AddWgInto wg ns)))
+                            setAddr
+                            activate
+                        }
+  where
+    site = InNetNs ns
+    probe = wrap . NetNs.atSite site
+    r' cmd = contramap (RunIp cmd) r
+    withInside :: IpCommand -> (IO () -> Op) -> Op
+    withInside cmd f = withBinary ip (ifaceCommandVia probe) cmd (\callbin -> f (callbin (r' cmd)))
 
 -- | 'iface' or 'ifaceIn', by site.
 ifaceAt ::
@@ -328,6 +393,8 @@ data IpCommand
     = AddWg WgName
     | SetWgAddr WgName IpNet
     | UpWg WgName
+    | -- | created from salmon's namespace straight into another (its socket stays in salmon's)
+      AddWgInto WgName NetNs
     deriving (Show)
 
 ipcommand :: Command "ip" IpCommand
@@ -359,6 +426,18 @@ ipcommand = Command $ \cmd -> case cmd of
             , "up"
             , Text.unpack name
             ]
+    (AddWgInto name ns) ->
+        proc
+            "ip"
+            [ "link"
+            , "add"
+            , "dev"
+            , Text.unpack name
+            , "netns"
+            , Text.unpack ns.netnsName
+            , "type"
+            , "wireguard"
+            ]
 
 -------------------------------------------------------------------------------
 
@@ -379,12 +458,49 @@ server ::
     FilePath ->
     PortNum ->
     Op
-server r wg key iface wgname privateKeyPath port =
-    withBinary wg wgcommand cmd $ \config ->
+server = serverAt HostNetwork
+
+{- | 'server' at a site. In a namespace, @wg set@ runs through
+'NetNs.enterNetNs' (the key file is still read from salmon's file system:
+@nsenter --net@ changes only the network namespace), the 'Ref' is
+@("wg-server", (namespace, name))@ and @help@ names the namespace. On the
+host it is 'server' exactly.
+-}
+serverAt ::
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' FilePath ->
+    Track' WgName ->
+    WgName ->
+    FilePath ->
+    PortNum ->
+    Op
+serverAt = serverVia id
+
+-- | 'serverAt' with the process passed through a wrapper after the site's (the tests' @podman exec@).
+serverVia ::
+    (CreateProcess -> CreateProcess) ->
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' FilePath ->
+    Track' WgName ->
+    WgName ->
+    FilePath ->
+    PortNum ->
+    Op
+serverVia wrap site r wg key iface wgname privateKeyPath port =
+    withBinary wg (wgCommandVia (wrap . NetNs.atSite site)) cmd $ \config ->
         op "wireguard-server" (deps [run key privateKeyPath, run iface wgname]) $ \actions ->
             actions
-                { ref = mkRef "wg-server" wgname
-                , up = config r'
+                { ref = case site of
+                    HostNetwork -> mkRef "wg-server" wgname
+                    InNetNs ns -> mkRef "wg-server" (ns.netnsName, wgname)
+                , help = case site of
+                    HostNetwork -> actions.help
+                    InNetNs _ -> "wireguard listen port and private key of " <> wgname <> NetNs.siteSuffix site
+                , up = refuseSite site >> config r'
                 }
   where
     cmd = SetupServer wgname port privateKeyPath
@@ -398,13 +514,47 @@ client ::
     WgName ->
     FilePath ->
     Op
-client r wg key iface wgname privatekeyPath =
+client = clientAt HostNetwork
+
+{- | 'client' at a site, as 'serverAt': in a namespace @wg set NAME
+private-key PATH@ runs inside it (the path is still salmon's), the 'Ref' is
+@("wg-client", (namespace, name, path))@ and @help@ names the namespace.
+-}
+clientAt ::
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' FilePath ->
+    Track' WgName ->
+    WgName ->
+    FilePath ->
+    Op
+clientAt = clientVia id
+
+-- | 'clientAt' with the process passed through a wrapper after the site's.
+clientVia ::
+    (CreateProcess -> CreateProcess) ->
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' FilePath ->
+    Track' WgName ->
+    WgName ->
+    FilePath ->
+    Op
+clientVia wrap site r wg key iface wgname privatekeyPath =
     op "wireguard-client" (deps [justInstall wg, pk, netdev]) $ \actions ->
         actions
-            { ref = mkRef "wg-client" (wgname, privatekeyPath)
+            { ref = case site of
+                HostNetwork -> mkRef "wg-client" (wgname, privatekeyPath)
+                InNetNs ns -> mkRef "wg-client" (ns.netnsName, wgname, privatekeyPath)
+            , help = case site of
+                HostNetwork -> actions.help
+                InNetNs _ -> "wireguard private key of " <> wgname <> NetNs.siteSuffix site
             , up = do
+                refuseSite site
                 let cmd = SetupClient wgname privatekeyPath
-                untrackedExec wgcommand cmd "" (r' cmd)
+                untrackedExec (wgCommandVia (wrap . NetNs.atSite site)) cmd "" (r' cmd)
             }
   where
     r' cmd = contramap (RunWg cmd) r
@@ -473,30 +623,68 @@ peerWith ::
     AllowedIps ->
     Maybe KeepaliveSeconds ->
     Op
-peerWith r wg iface endpoint wgname pkey ep ips keepalive =
+peerWith = peerWithAt HostNetwork
+
+{- | 'peerWith' at a site. In a namespace every @wg@ process ('check''s
+dump, @up@, @down@) runs inside it; a 'PeerKeyFile' is still read from
+salmon's file system. The 'Ref' gains the namespace (@("wg-peer",
+(namespace, name, path))@, @("wg-peer-value", (namespace, name, key))@) and
+@help@ ends with @" in network namespace NAME"@. On the host it is
+'peerWith' exactly.
+-}
+peerWithAt ::
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' WgName ->
+    Track' Endpoint ->
+    WgName ->
+    PeerKey ->
+    Maybe Endpoint ->
+    AllowedIps ->
+    Maybe KeepaliveSeconds ->
+    Op
+peerWithAt = peerWithVia id
+
+-- | 'peerWithAt' with every process passed through a wrapper after the site's.
+peerWithVia ::
+    (CreateProcess -> CreateProcess) ->
+    NetSite ->
+    Reporter Report ->
+    Track' (Binary "wg") ->
+    Track' WgName ->
+    Track' Endpoint ->
+    WgName ->
+    PeerKey ->
+    Maybe Endpoint ->
+    AllowedIps ->
+    Maybe KeepaliveSeconds ->
+    Op
+peerWithVia wrap site r wg iface endpoint wgname pkey ep ips keepalive =
     op "wireguard-peer" (deps [justInstall wg, pk, netdev, peersetup]) $ \actions ->
         actions
-            { help = "wireguard peer on " <> wgname
+            { help = "wireguard peer on " <> wgname <> NetNs.siteSuffix site
             , notes = [keepaliveNote keepalive]
-            , ref = case pkey of
-                PeerKeyFile _ path -> mkRef "wg-peer" (wgname, path)
-                PeerKeyValue v -> mkRef "wg-peer-value" (wgname, v)
+            , ref = peerRef site wgname pkey
             , check = do
                 k <- resolve
-                (code, out, _) <- readCreateProcessWithExitCode (prepare wgcommand (ShowDump wgname)) ""
+                (code, out, _) <- readCreateProcessWithExitCode (prepare wgc (ShowDump wgname)) ""
                 pure $ case code of
                     ExitSuccess -> interpretWgDump (PeerSpec k ep ips keepalive) (Text.decodeUtf8 out)
                     ExitFailure _ -> Unknown
             , up = do
+                refuseSite site
                 k <- resolve
                 let cmd = AddPeer wgname k ep ips keepalive
-                untrackedExec wgcommand cmd "" (r' cmd)
+                untrackedExec wgc cmd "" (r' cmd)
             , down = do
+                refuseSite site
                 k <- resolve
                 let cmd = RemovePeer wgname k
-                untrackedExec wgcommand cmd "" (r' cmd)
+                untrackedExec wgc cmd "" (r' cmd)
             }
   where
+    wgc = wgCommandVia (wrap . NetNs.atSite site)
     r' cmd = contramap (RunWg cmd) r
     pk = case pkey of
         PeerKeyFile key path -> run key path
@@ -507,6 +695,15 @@ peerWith r wg iface endpoint wgname pkey ep ips keepalive =
         PeerKeyValue v -> pure (Text.strip v)
     netdev = run iface wgname
     peersetup = maybe realNoop (run endpoint) ep
+
+{- | The 'Ref' of 'peerWithAt': the host's as 'peerWith' always had, the
+namespace's with its name first.
+-}
+peerRef :: NetSite -> WgName -> PeerKey -> Ref
+peerRef HostNetwork wgname (PeerKeyFile _ path) = mkRef "wg-peer" (wgname, path)
+peerRef HostNetwork wgname (PeerKeyValue v) = mkRef "wg-peer-value" (wgname, v)
+peerRef (InNetNs ns) wgname (PeerKeyFile _ path) = mkRef "wg-peer" (ns.netnsName, wgname, path)
+peerRef (InNetNs ns) wgname (PeerKeyValue v) = mkRef "wg-peer-value" (ns.netnsName, wgname, v)
 
 {- | The peer node's one note: its persistent-keepalive, always rendered
 (@persistent-keepalive none@ when unset, @persistent-keepalive 0@ when turned
@@ -581,6 +778,10 @@ data WgCommand
     | ShowDump WgName
     | SetEndpoint WgName B64PubKey Endpoint
     deriving (Show)
+
+-- | 'wgcommand' with every process passed through a wrapper (e.g. 'NetNs.atSite').
+wgCommandVia :: (CreateProcess -> CreateProcess) -> Command "wg" WgCommand
+wgCommandVia w = let Command f = wgcommand in Command (w . f)
 
 wgcommand :: Command "wg" WgCommand
 wgcommand = Command $ \cmd -> case cmd of
