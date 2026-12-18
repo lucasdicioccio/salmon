@@ -654,6 +654,13 @@ exists ('FS.fileCopyWith'), so that @psql@ running as @postgres@ can read it
 and nobody else on the box can. It used to be copied with the process's
 defaults and then @chmod a+r@ed (a @ChmodAdminScript@ command), which made
 every admin script world-readable.
+
+A relative script path is copied to @'adminScriptDir' </> path@. An
+absolute one is copied into a directory of its own under the admin
+directory ('adminScriptCopyPath'): @</>@ with an absolute path returns that
+path, so until feature @7d6a4d9b@ such a script was "copied" onto itself
+(rewritten in place with the copy's owner and mode) and the copy's @down@
+deleted the source.
 -}
 adminScript ::
     Reporter Report ->
@@ -679,7 +686,7 @@ adminScriptAs ::
     Op
 adminScriptAs r psql port mkdb dbname file =
     withFile file $ \path ->
-        let accessiblePath = adminScriptDir </> path
+        let accessiblePath = adminScriptCopyPath path
          in withInvoker psql (psqlAdminRun port) (AdminScript dbname accessiblePath) $ \up ->
                 op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopyWith (adminScriptOwnershipFor psql.invoker_runAs) path accessiblePath `inject` enclosingdir]) $ \actions ->
                     actions
@@ -696,6 +703,23 @@ adminScriptAs r psql port mkdb dbname file =
 -- | Where 'adminScript' copies a script before @psql@ reads it.
 adminScriptDir :: FilePath
 adminScriptDir = "/opt/salmon/postgres/migrations/admin"
+
+{- | Where 'adminScript' copies the script at this path. A relative path
+lands at @'adminScriptDir' </> path@, as it always did. An absolute path
+lands in a directory of its own, named by a short digest of the path (not
+of the content: the path is already public in the node's @help@), keeping
+its file name: @adminScriptDir/absolute/<tag>/<name>@, so the copy is never
+the source itself and two absolute scripts with the same name do not share
+a copy.
+-}
+adminScriptCopyPath :: FilePath -> FilePath
+adminScriptCopyPath path
+    | isAbsolute path =
+        adminScriptDir
+            </> "absolute"
+            </> Text.unpack (FS.hashBytes (Text.encodeUtf8 (Text.pack path)))
+            </> takeFileName path
+    | otherwise = adminScriptDir </> path
 
 {- | The owner and mode of an 'adminScript' copy under the default
 invoker: group @postgres@ (the account the script runs as) may read it,

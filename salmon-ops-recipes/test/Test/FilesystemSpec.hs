@@ -53,7 +53,7 @@ import Salmon.Op.Ref (Ref)
 
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
 import Salmon.Builtin.Extension (Extension, Op, opAct)
-import Salmon.Builtin.Extension (check, help, notes, ref)
+import Salmon.Builtin.Extension (check, down, help, notes, ref)
 import Salmon.Op.Actions (extension, shorthand)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -162,6 +162,7 @@ tests =
             , testCase "fileCopy's rendering is pinned" fileCopyRenderingUnchanged
             , testCase "fileCopyWith copies with the mode, checks, notices drift and tears down" fileCopyWithLifecycle
             , testCase "fileCopyWith's check is Unknown when the source cannot be read" fileCopyWithMissingSource
+            , testCase "a copy onto its own source never removes it on down" fileCopyOntoSourceKeepsSource
             ]
         ]
 
@@ -788,3 +789,32 @@ fileCopyWithMissingSource = withTempDir $ \d -> do
     C8.writeFile tgt "left over\n"
     verdict <- maybe (pure Success) (check . extension) (opAct (FS.fileCopyWith o (d </> "absent") tgt))
     assertEqual "" Unknown verdict
+
+{- | Feature 7d6a4d9b: a 'FS.fileCopy' or 'FS.fileCopyWith' whose target is
+its source (the same path, a differently spelled one, or a symlink to it)
+leaves the file on @down@; @Postgres.adminScript@ declared such a copy for
+an absolute script path, and its @down@ deleted the source.
+-}
+fileCopyOntoSourceKeepsSource :: IO ()
+fileCopyOntoSourceKeepsSource = withTempDir $ \d -> do
+    let src = d </> "script.sql"
+        link = d </> "link.sql"
+        other = d </> "other.sql"
+    C8.writeFile src "select 1;\n"
+    Posix.createSymbolicLink src link
+    downOf (FS.fileCopy src src)
+    assertBool "the source is left" =<< doesFileExist src
+    downOf (FS.fileCopyWith (FS.Ownership Nothing Nothing (Just 0o640)) src src)
+    assertBool "the source is left" =<< doesFileExist src
+    downOf (FS.fileCopy src (d </> "." </> "script.sql"))
+    assertBool "the source is left" =<< doesFileExist src
+    downOf (FS.fileCopy link src)
+    assertBool "the file behind the link is left" =<< doesFileExist src
+    C8.writeFile other "select 2;\n"
+    downOf (FS.fileCopy src other)
+    assertEqual "the copy is gone" False =<< doesFileExist other
+    assertBool "its source is left" =<< doesFileExist src
+  where
+    -- the copy node's own down: a run down of the whole graph also takes
+    -- down the enclosing directory, which fails here as it is not empty
+    downOf o = maybe (assertBool "a copy node" False) (down . extension) (opAct o)
