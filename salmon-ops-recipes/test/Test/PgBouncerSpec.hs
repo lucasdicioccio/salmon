@@ -29,7 +29,9 @@ import Test.Tasty.QuickCheck (testProperty)
 import Salmon.Builtin.Extension (Extension (..), Op, Track', evalDeps, ignoreTrack, nodeps, op)
 import Salmon.Builtin.Nodes.Bwrap (Access (..), BindMount (..), Uts (..))
 import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
+import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.AuthQuery as AuthQuery
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -166,6 +168,7 @@ tests =
                 [PgBouncer.configPath cfg, PgBouncer.userlistPath cfg]
         , scramTests
         , passwordFileTests
+        , authQueryTests
         ]
   where
     ini = Text.unpack (PgBouncer.renderIni cfg)
@@ -357,6 +360,119 @@ passwordFileTests =
                 assertBool (show e) ("router" `isInfixOf` show e)
                 assertBool (show e) (path `isInfixOf` show e)
                 assertBool (show e) (not (secret `isInfixOf` show e))
+
+{- | Feature f39c7280: 'PgBouncer.AuthQueryAuth', pgbouncer's @auth_query@
+with a lookup role whose password is in a pre-provisioned file. Opt-in: the
+pins above say 'PgBouncer.Md5Auth' and 'PgBouncer.ScramAuth' render as they
+did. The live half is the second case of "Test.PgBouncerScramSpec".
+-}
+authQueryTests :: TestTree
+authQueryTests =
+    testGroup
+        "AuthQueryAuth (feature f39c7280)"
+        [ testCase "the ini is ScramAuth's with auth_user and auth_query after auth_file, and nothing else changed" $
+            assertEqual
+                ""
+                ( Text.replace
+                    "auth_file = /etc/pgbouncer/userlist.txt\n"
+                    "auth_file = /etc/pgbouncer/userlist.txt\nauth_user = pgbouncer_lookup\nauth_query = SELECT usename, passwd FROM pgbouncer.salmon_user_lookup($1)\n"
+                    (Text.replace "auth_type = md5\n" "auth_type = scram-sha-256\n" legacyIni)
+                )
+                (PgBouncer.renderIni (aqCfg aq))
+        , testCase "auth_dbname is rendered only when set, after auth_query" $ do
+            let ini = PgBouncer.renderIni (aqCfg aq{PgBouncer.auth_query_dbname = Just "app"})
+            assertBool (Text.unpack ini) ("auth_query = SELECT usename, passwd FROM pgbouncer.salmon_user_lookup($1)\nauth_dbname = app\n" `Text.isInfixOf` ini)
+            assertBool "no auth_dbname by default" (not ("auth_dbname" `Text.isInfixOf` PgBouncer.renderIni (aqCfg aq)))
+        , testCase "the auth file holds the lookup role, its password read from the file at render time, after any bouncer_users" $
+            withTempDir $ \dir -> do
+                let path = dir </> "lookup.pw"
+                    a = PgBouncer.authQuery "pgbouncer_lookup" path
+                    c = (aqCfg a){PgBouncer.bouncer_users = [PgBouncer.AuthUser "admin" "adminpw"]}
+                ByteString.writeFile path "first \"pw\""
+                one <- PgBouncer.renderAuthQueryUserlist c a c.bouncer_users
+                assertEqual "" "\"admin\" \"adminpw\"\n\"pgbouncer_lookup\" \"first \"\"pw\"\"\"\n" one
+                ByteString.writeFile path "second"
+                none <- PgBouncer.renderAuthQueryUserlist (aqCfg a) a []
+                assertEqual "rotated, and no other user" "\"pgbouncer_lookup\" \"second\"\n" none
+        , testCase "the graph is ScramAuth's: the same refs, the userlist 0600 postgres:postgres, the watch line keyed" $ do
+            assertEqual "refs" (graphRefs (setupGraph scram)) (graphRefs (setupGraph (aqCfg aq)))
+            assertBool "protected" (PgBouncer.protectedUserlist (aqCfg aq))
+            assertEqual
+                "userlist notes"
+                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
+                (notesAt userlistRef (setupGraph (aqCfg aq)))
+        , testCase "building the graph reads no password file, and no help, note or ref changes with its content" $
+            withTempDir $ \dir -> do
+                let path = dir </> "lookup.pw"
+                    g = setupGraph (aqCfg (PgBouncer.authQuery "pgbouncer_lookup" path))
+                before <- evaluate (graphTexts g)
+                ByteString.writeFile path "s3cret-marker"
+                after <- evaluate (graphTexts (setupGraph (aqCfg (PgBouncer.authQuery "pgbouncer_lookup" path))))
+                assertEqual "" before after
+                assertBool (show after) (not (any ("s3cret-marker" `Text.isInfixOf`) after))
+        , testCase "a bad config is refused before any file is read, naming what is wrong" $ do
+            let refused c a expected = do
+                    r <- try (PgBouncer.renderAuthQueryUserlist c a c.bouncer_users)
+                    case r of
+                        Right _ -> assertFailure ("rendered: " <> expected)
+                        Left (e :: IOException) -> do
+                            assertBool (show e) (expected `isInfixOf` show e)
+                            assertBool ("no file was read: " <> show e) (not ("does not exist" `isInfixOf` show e))
+            refused (aqCfg aq{PgBouncer.auth_query_schema = "Bad schema"}) aq{PgBouncer.auth_query_schema = "Bad schema"} "schema Bad schema"
+            refused (aqCfg aq){PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile "pgbouncer_lookup" missing]} aq "also in bouncer_users"
+            refused (aqCfg aq{PgBouncer.auth_query_dbname = Just "nope"}) aq{PgBouncer.auth_query_dbname = Just "nope"} "auth_dbname nope"
+        , testCase "plainIdentifier" $ do
+            assertBool "lower" (all PgBouncer.plainIdentifier ["pgbouncer", "_x1", "salmon_user_lookup"])
+            assertBool "refused" (not (any PgBouncer.plainIdentifier ["", "1x", "Upper", "a b", "a;b", "a\"b", "a.b", Text.replicate 64 "a"]))
+        , testCase "the lookup function: SECURITY DEFINER, pinned search_path, marker, PUBLIC revoked, EXECUTE to the lookup role, SCRAM non-superusers only" $ do
+            let sql = AuthQuery.lookupFunctionSql aq
+            mapM_
+                (\t -> assertBool (Text.unpack t) (t `Text.isInfixOf` sql))
+                [ "SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
+                , "REVOKE ALL ON FUNCTION \"pgbouncer\".\"salmon_user_lookup\"(text) FROM PUBLIC;"
+                , "GRANT EXECUTE ON FUNCTION \"pgbouncer\".\"salmon_user_lookup\"(text) TO \"pgbouncer_lookup\";"
+                , "COMMENT ON FUNCTION \"pgbouncer\".\"salmon_user_lookup\"(text) IS 'salmon-pgbouncer-auth-query: pgbouncer lookups by pgbouncer_lookup';"
+                , "refusing to use schema pgbouncer"
+                , "refusing to replace function pgbouncer.salmon_user_lookup"
+                , AuthQuery.lookupBody
+                ]
+            mapM_ (\t -> assertBool (Text.unpack t) (t `Text.isInfixOf` AuthQuery.lookupBody)) ["NOT a.rolsuper", "a.rolcanlogin", "LIKE 'SCRAM-SHA-256$%'", "rolvaliduntil"]
+            assertBool "the drop refuses an unmarked function" ("refusing to drop function" `Text.isInfixOf` AuthQuery.dropLookupFunctionSql aq)
+        , testCase "the lookup function's check" $ do
+            let ok = "salmon-pgbouncer-auth-query: pgbouncer lookups by pgbouncer_lookup|true|true|true|false|true\n"
+                verdict = AuthQuery.interpretLookupFunction "app" aq
+            assertEqual "ok" Success (verdict ok)
+            assertEqual "absent" (Failure "function pgbouncer.salmon_user_lookup does not exist in app") (verdict "")
+            assertEqual "unmarked" (Failure "function pgbouncer.salmon_user_lookup exists in app but salmon did not make it") (verdict "hand-made|true|true|true|false|true")
+            assertEqual "another role" (Failure "function pgbouncer.salmon_user_lookup in app is for another lookup role") (verdict "salmon-pgbouncer-auth-query: pgbouncer lookups by someone|true|true|true|false|true")
+            assertEqual "PUBLIC" (Failure "function pgbouncer.salmon_user_lookup in app is executable by PUBLIC") (verdict "salmon-pgbouncer-auth-query: pgbouncer lookups by pgbouncer_lookup|true|true|true|true|true")
+            assertEqual "body" (Failure "function pgbouncer.salmon_user_lookup in app has another body") (verdict "salmon-pgbouncer-auth-query: pgbouncer lookups by pgbouncer_lookup|false|true|true|false|true")
+            assertEqual "garbled" Unknown (verdict "x|y")
+        , testCase "the lookup function node: its ref, help and notes, after the database and the role; nothing from the password file" $ do
+            let n = AuthQuery.lookupFunction silent ignoreTrack 5432 (installs "db") (installs "role") "app" aq
+                ns = Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps n))
+                fnRef = mkRef "pgbouncer-auth-query-function" (5432 :: Int, "app" :: Text, "pgbouncer" :: Text, "salmon_user_lookup" :: Text)
+            case Map.lookup fnRef ns of
+                Nothing -> assertFailure (show (Map.keys ns))
+                Just a -> do
+                    assertEqual "help" "pgbouncer auth_query function pgbouncer.salmon_user_lookup in app" (help (extension a))
+                    assertEqual "notes" ["port 5432", "executable by pgbouncer_lookup alone", "gives SCRAM verifiers of non-superuser login roles only"] (notes (extension a))
+            assertBool "the database and the role are predecessors" (Set.fromList [installRef "db", installRef "role"] `Set.isSubsetOf` Map.keysSet ns)
+        ]
+  where
+    missing = "/nonexistent/salmon-test/lookup.pw"
+    aq = PgBouncer.authQuery "pgbouncer_lookup" missing
+    aqCfg a = cfg{PgBouncer.bouncer_users = [], PgBouncer.bouncer_auth = PgBouncer.AuthQueryAuth a}
+    scram = cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}
+    setupGraph = PgBouncer.setup silent (installs "systemctl") (installs "pgbouncer")
+    userlistRef = mkRef "file-contents" ("/etc/pgbouncer/userlist.txt" :: FilePath)
+    notesAt :: Ref -> Op -> Maybe [Text]
+    notesAt r g = (\a -> notes (extension a)) <$> Map.lookup r (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+    graphTexts :: Op -> [Text]
+    graphTexts g =
+        let ns = Map.toList (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+            ts = concat [Text.pack (show r) : help (extension a) : notes (extension a) | (r, a) <- ns]
+         in length (show ts) `seq` ts
 
 -- | 'PgBouncer.renderIni' of 'cfg' before feature 8e96116f.
 legacyIni :: Text

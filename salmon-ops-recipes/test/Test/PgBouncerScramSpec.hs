@@ -27,6 +27,19 @@ runs in the foreground under @su@, not as the systemd unit
 Last (feature 80b35765), the same 'PgBouncer.ScramAuth' declaration with the
 user's password in a file ('PgBouncer.AuthUserPasswordFile', read on the
 host when the userlist is rendered) pools the query too.
+
+A second case (feature f39c7280), in its own container: 'PgBouncer.AuthQueryAuth'.
+The lookup function is "Salmon.Builtin.Nodes.PgBouncer.AuthQuery"'s own SQL,
+fed to @psql@ as the @postgres@ OS user (twice: it is idempotent), and its
+check's query reads it back as 'Success'. The auth file holds the lookup
+role alone (its password from a file on the host), and a client logs in
+through the bouncer as @alice@, a role in no auth file, with SCRAM, and runs
+a query: pgbouncer read her verifier through the function and logged in
+upstream with her own SCRAM keys. A superuser and a role whose password is
+stored as md5 are not given out, so neither gets in; @alice@ cannot run the
+function herself. Then @auth_dbname@: the function only in @app@, a client
+on a second database, @app2@, is looked up in @app@ and gets in. A schema
+salmon did not make is refused.
 -}
 module Test.PgBouncerScramSpec (tests) where
 
@@ -43,7 +56,9 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 
+import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.AuthQuery as AuthQuery
 
 import Test.Harness (requireExecutable, withTempDir)
 
@@ -55,6 +70,9 @@ tests =
             requireExecutable "podman" $
                 requireExecutable "openssl" $
                     withImage $ \img -> withContainer img run
+        , testCase "AuthQueryAuth: a role in no auth file logs in with SCRAM and queries through pgbouncer; superusers and md5 roles are not looked up (feature f39c7280)" $
+            requireExecutable "podman" $
+                withImage $ \img -> withContainer img authQueryRun
         ]
 
 -------------------------------------------------------------------------------
@@ -229,3 +247,115 @@ trim = Text.unpack . Text.strip . Text.pack
 
 fst3 :: (a, b, c) -> a
 fst3 (a, _, _) = a
+
+-------------------------------------------------------------------------------
+-- feature f39c7280: auth_query
+
+lookupPassword :: String
+lookupPassword = "lookup \"pw\" x"
+
+alicePassword :: String
+alicePassword = "alice's own pw"
+
+authQueryRun :: String -> IO ()
+authQueryRun c = withTempDir $ \dir -> do
+    sh_ c "pg_ctlcluster $(ls /etc/postgresql) main start"
+    waitFor "postgres to accept connections" 60 $ (== ExitSuccess) . fst3 <$> exec c ["pg_isready", "-q", "-h", "127.0.0.1"]
+    (code, out, err) <-
+        readProcessWithExitCode
+            "podman"
+            ["exec", "-i", "-e", "LPW=" <> lookupPassword, "-e", "APW=" <> alicePassword, c, "su", "postgres", "-s", "/bin/sh", "-c", "psql -X -v ON_ERROR_STOP=1 -q -v lpw=\"$LPW\" -v apw=\"$APW\""]
+            ( unlines
+                [ "CREATE ROLE pgbouncer_lookup LOGIN PASSWORD :'lpw';"
+                , "CREATE ROLE alice LOGIN PASSWORD :'apw';"
+                , "CREATE ROLE boss SUPERUSER LOGIN PASSWORD :'apw';"
+                , "SET password_encryption = 'md5';"
+                , "CREATE ROLE oldie LOGIN PASSWORD :'apw';"
+                , "CREATE DATABASE app OWNER alice;"
+                , "CREATE DATABASE app2 OWNER alice;"
+                ]
+            )
+    unless (code == ExitSuccess) $ assertFailure ("creating the roles: " <> out <> err)
+    let lookupFile = dir </> "lookup.pw"
+    Char8.writeFile lookupFile (Char8.pack lookupPassword)
+    let aq = PgBouncer.authQuery "pgbouncer_lookup" lookupFile
+        aqCfg =
+            cfg
+                { PgBouncer.bouncer_users = []
+                , PgBouncer.bouncer_auth = PgBouncer.AuthQueryAuth aq
+                }
+
+    -- the function, salmon's SQL, twice
+    batch c "app" (AuthQuery.lookupFunctionSql aq) >>= assertEqual "the lookup function is created" ExitSuccess . fst3
+    batch c "app" (AuthQuery.lookupFunctionSql aq) >>= assertEqual "and created again: idempotent" ExitSuccess . fst3
+    inspected <- out_ c ["su", "postgres", "-c", "psql -X -tA -F '|' -d app -c " <> shq (Text.unpack (AuthQuery.inspectLookupFunctionSql aq))]
+    assertEqual ("the check reads it back: " <> inspected) Success (AuthQuery.interpretLookupFunction "app" aq (Text.pack inspected))
+    -- a schema of somebody else's, in app
+    batch c "app" "CREATE SCHEMA other;" >>= assertEqual "a hand-made schema" ExitSuccess . fst3
+    (ocode, _, oerr) <- batch c "app" (AuthQuery.lookupFunctionSql aq{PgBouncer.auth_query_schema = "other"})
+    assertBool ("a schema salmon did not make is refused: " <> show ocode <> " " <> oerr) (ocode /= ExitSuccess && "salmon did not make it" `isInfixOf` oerr)
+    -- what the function gives out, asked as postgres: alice's verifier, nothing for a superuser or an md5 role
+    given <- out_ c ["su", "postgres", "-c", "psql -X -tA -d app -c " <> shq "SELECT string_agg(u || ':' || (SELECT count(*) FROM pgbouncer.salmon_user_lookup(u)) || ':' || coalesce((SELECT left(passwd, 14) FROM pgbouncer.salmon_user_lookup(u)), '-'), ',' ORDER BY u) FROM unnest(ARRAY['alice', 'boss', 'oldie', 'nobody']) u"]
+    assertEqual "the lookups" "alice:1:SCRAM-SHA-256$,boss:0:-,nobody:0:-,oldie:0:-" (trim given)
+    -- alice may not read verifiers herself
+    (acode, _, _) <- psqlAs c "alice" alicePassword 5432 [] "app" "SELECT * FROM pgbouncer.salmon_user_lookup('alice')"
+    assertBool "alice cannot run the lookup function" (acode /= ExitSuccess)
+
+    -- the auth file: the lookup role alone
+    userlist <- PgBouncer.renderAuthQueryUserlist aqCfg aq aqCfg.bouncer_users
+    assertEqual "the auth file holds the lookup role only" 1 (length (lines (Text.unpack userlist)))
+    assertBool "no alice in the auth file" (not ("alice" `isInfixOf` Text.unpack userlist))
+    startBouncer c aqCfg userlist
+    (qcode, qout, qerr) <- psqlAs c "alice" alicePassword 6432 [("PGREQUIREAUTH", "scram-sha-256")] "app" "SELECT current_database() || '|' || current_user"
+    assertEqual ("AuthQueryAuth: alice, in no auth file, pooled to Postgres with SCRAM: " <> qerr) (ExitSuccess, "app|alice") (qcode, trim qout)
+    (bcode, _, _) <- psqlAs c "boss" alicePassword 6432 [] "app" "SELECT 1"
+    assertBool "a superuser's verifier is not given out" (bcode /= ExitSuccess)
+    (mcode, _, _) <- psqlAs c "oldie" alicePassword 6432 [] "app" "SELECT 1"
+    assertBool "an md5-stored role is not given out" (mcode /= ExitSuccess)
+    (wcode, _, _) <- psqlAs c "alice" "not her password" 6432 [] "app" "SELECT 1"
+    assertBool "a wrong password is refused" (wcode /= ExitSuccess)
+    stopBouncer c
+
+    -- auth_dbname: the function lives in app only; a client of app2 is looked up there
+    let aq2 = aq{PgBouncer.auth_query_dbname = Just "app"}
+        twoDbs =
+            aqCfg
+                { PgBouncer.bouncer_databases =
+                    [ PgBouncer.BouncerDatabase "app" (PgBouncer.UpstreamDb "127.0.0.1" 5432 "app")
+                    , PgBouncer.BouncerDatabase "app2" (PgBouncer.UpstreamDb "127.0.0.1" 5432 "app2")
+                    ]
+                , PgBouncer.bouncer_auth = PgBouncer.AuthQueryAuth aq2
+                }
+    userlist2 <- PgBouncer.renderAuthQueryUserlist twoDbs aq2 twoDbs.bouncer_users
+    startBouncer c twoDbs userlist2
+    (dcode, dout, derr) <- psqlAs c "alice" alicePassword 6432 [("PGREQUIREAUTH", "scram-sha-256")] "app2" "SELECT current_database() || '|' || current_user"
+    assertEqual ("auth_dbname: alice on app2, looked up in app: " <> derr) (ExitSuccess, "app2|alice") (dcode, trim dout)
+    stopBouncer c
+
+    -- down: the function goes, the check says so
+    batch c "app" (AuthQuery.dropLookupFunctionSql aq) >>= assertEqual "the function is dropped" ExitSuccess . fst3
+    gone <- out_ c ["su", "postgres", "-c", "psql -X -tA -F '|' -d app -c " <> shq (Text.unpack (AuthQuery.inspectLookupFunctionSql aq))]
+    assertEqual "absent after down" (Failure "function pgbouncer.salmon_user_lookup does not exist in app") (AuthQuery.interpretLookupFunction "app" aq (Text.pack gone))
+
+-- | A SQL batch on stdin, as the @postgres@ OS user, stopping at the first error.
+batch :: String -> String -> Text.Text -> IO (ExitCode, String, String)
+batch c db sql =
+    readProcessWithExitCode
+        "podman"
+        ["exec", "-i", c, "su", "postgres", "-s", "/bin/sh", "-c", "psql -X -q -v ON_ERROR_STOP=1 -d " <> db]
+        (Text.unpack sql)
+
+-- | psql as a user with a password, on a port and database.
+psqlAs :: String -> String -> String -> Int -> [(String, String)] -> String -> String -> IO (ExitCode, String, String)
+psqlAs c usr pw port env db query =
+    readProcessWithExitCode
+        "podman"
+        ( ["exec", "-e", "PGPASSWORD=" <> pw, "-e", "PGCONNECT_TIMEOUT=5"]
+            <> concat [["-e", k <> "=" <> v] | (k, v) <- env]
+            <> [c, "psql", "-X", "-h", "127.0.0.1", "-p", show port, "-U", usr, "-Atc", query, db]
+        )
+        ""
+
+-- | Single-quotes for @sh -c@.
+shq :: String -> String
+shq t = "'" <> concatMap (\ch -> if ch == '\'' then "'\\''" else [ch]) t <> "'"

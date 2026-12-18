@@ -216,11 +216,116 @@ data BouncerAuth
       -- passwords (@0600@, @postgres@); works against an @md5@ or a
       -- @scram-sha-256@ upstream hba line.
       ScramAuth
+    | -- | @auth_type = scram-sha-256@ with @auth_user@ and @auth_query@: a
+      -- user who is not in the auth file is looked up in Postgres (see
+      -- 'AuthQuery'), so no password of such a user is stored here.
+      AuthQueryAuth !AuthQuery
     deriving (Eq, Show)
+
+{- | PgBouncer's @auth_query@ mode: pgbouncer asks Postgres for the SCRAM
+verifier of a user who is not in its auth file, logged in as a dedicated
+lookup role ('auth_query_user'), and authenticates the client against it.
+It then logs in to the upstream as that user with the keys the client's own
+SCRAM exchange gave it (pgbouncer's SCRAM pass-through), which works because
+the verifier is the server's own. So no per-user password, verifier or hash
+is stored by salmon or in pgbouncer's files: only the lookup role's
+password, in the auth file, as under 'ScramAuth' (cleartext, @0600@
+@postgres:postgres@, the unit's watch line keyed).
+
+That password is the content of a pre-provisioned file
+('auth_query_password_file'), read verbatim (no trailing newline: the auth
+file cannot hold one) when the auth file is rendered, at @up@\/@check@ time
+only. The same file can set the role's password in Postgres
+(@Salmon.Builtin.Nodes.PgBouncer.AuthQuery.lookupRole@).
+
+The query calls a @SECURITY DEFINER@ function, 'auth_query_schema'.'auth_query_function'
+(@Salmon.Builtin.Nodes.PgBouncer.AuthQuery.lookupFunction@ creates it), which
+gives back only SCRAM verifiers of non-superuser login roles whose
+@VALID UNTIL@ has not passed, and which only the lookup role may run.
+pgbouncer runs it in the database the client asked for, unless
+'auth_query_dbname' names one @[databases]@ alias for every lookup (pgbouncer
+1.20 or later); the function must exist in each database it runs in.
+
+Clients use SCRAM to the bouncer (@auth_type = scram-sha-256@), and the
+upstream hba must accept SCRAM for the client's user (Postgres 14+'s
+default). A user in 'bouncer_users' is still authenticated from the auth
+file, as under 'ScramAuth': the admin console's users must be there, since
+pgbouncer's own database has nothing to query.
+
+Opt-in: 'Md5Auth' and 'ScramAuth' render what they did. The names are
+refused at @up@ (by the auth file node, so pgbouncer is not started on a
+half-valid config) unless they are plain lower-case identifiers
+('plainIdentifier'), since they are written unquoted into the ini.
+-}
+data AuthQuery
+    = AuthQuery
+    { auth_query_user :: Text
+    -- ^ the lookup role pgbouncer logs in as (@auth_user@); it must not be a
+    -- superuser, and must not be in 'bouncer_users'
+    , auth_query_password_file :: FilePath
+    -- ^ a pre-provisioned file whose whole content is that role's password
+    , auth_query_dbname :: Maybe DbAlias
+    -- ^ @auth_dbname@: the @[databases]@ alias whose upstream holds the
+    -- function, for every lookup; 'Nothing' (pgbouncer's default) runs the
+    -- query in the database the client connects to.
+    , auth_query_schema :: Text
+    , auth_query_function :: Text
+    }
+    deriving (Eq, Show)
+
+{- | An 'AuthQuery' for this lookup role and password file, with the
+function at @pgbouncer.salmon_user_lookup@ and no @auth_dbname@.
+
+The schema is @pgbouncer@, the one pgbouncer's documentation uses; the
+function's name is salmon's own, so a hand-made @pgbouncer.user_lookup@ is
+left alone. A @pgbouncer@ schema that salmon did not create is refused,
+not adopted (see @Salmon.Builtin.Nodes.PgBouncer.AuthQuery@).
+-}
+authQuery :: Text -> FilePath -> AuthQuery
+authQuery user path = AuthQuery user path Nothing "pgbouncer" "salmon_user_lookup"
+
+{- | The @auth_query@ line's query: the function, schema-qualified, called
+with the user name. Its two columns are what pgbouncer reads (name, then
+verifier); their names do not matter to it.
+-}
+authQuerySql :: AuthQuery -> Text
+authQuerySql aq = "SELECT usename, passwd FROM " <> aq.auth_query_schema <> "." <> aq.auth_query_function <> "($1)"
+
+{- | A name written unquoted in the ini and in SQL: a lower-case letter or
+@_@, then lower-case letters, digits or @_@, at most 63 bytes (Postgres's
+identifier length).
+-}
+plainIdentifier :: Text -> Bool
+plainIdentifier t =
+    case Text.uncons t of
+        Just (c, rest) -> (c == '_' || isLower c) && Text.all (\x -> x == '_' || isLower x || (x >= '0' && x <= '9')) rest && Text.length t <= 63
+        Nothing -> False
+  where
+    isLower x = x >= 'a' && x <= 'z'
+
+{- | What is wrong with an 'AuthQuery' in this config, if anything: a name
+that is not a 'plainIdentifier', the lookup role also in 'bouncer_users', an
+@auth_dbname@ that is no declared alias. No secret is involved, so the
+texts name what they refuse.
+-}
+authQueryProblems :: BouncerConfig -> AuthQuery -> [Text]
+authQueryProblems cfg aq =
+    [ "pgbouncer auth_query: the " <> what <> " " <> name <> " is not a plain lower-case identifier"
+    | (what, name) <- [("lookup user", aq.auth_query_user), ("schema", aq.auth_query_schema), ("function", aq.auth_query_function)] <> [("auth_dbname", n) | Just n <- [aq.auth_query_dbname]]
+    , not (plainIdentifier name)
+    ]
+        <> [ "pgbouncer auth_query: the lookup user " <> aq.auth_query_user <> " is also in bouncer_users"
+           | any (\u -> u.auth_user == aq.auth_query_user) cfg.bouncer_users
+           ]
+        <> [ "pgbouncer auth_query: auth_dbname " <> n <> " is not one of the declared databases"
+           | Just n <- [aq.auth_query_dbname]
+           , n `notElem` fmap (.bouncer_db_alias) cfg.bouncer_databases
+           ]
 
 authTypeTxt :: BouncerAuth -> Text
 authTypeTxt Md5Auth = "md5"
 authTypeTxt ScramAuth = "scram-sha-256"
+authTypeTxt (AuthQueryAuth _) = "scram-sha-256"
 
 configPath :: BouncerConfig -> FilePath
 configPath cfg = cfg.bouncer_config_dir </> "pgbouncer.ini"
@@ -248,10 +353,12 @@ configFiles cfg =
     render = case cfg.bouncer_auth of
         Md5Auth -> renderUserlist
         ScramAuth -> renderCleartextUserlist
+        AuthQueryAuth aq -> renderAuthQueryUserlist cfg aq
 
 {- | Whether the auth file is written @0600@ @postgres:postgres@
 ('userlistOwnership') and watched by the unit with the keyed line
-('Systemd.KeyedDigest'): under 'ScramAuth' only (it holds cleartext).
+('Systemd.KeyedDigest'): under 'ScramAuth' and 'AuthQueryAuth' (it holds
+cleartext).
 
 'Md5Auth' keeps the process's default mode and the plain line, whatever the
 users' password source: an 'AuthUserPasswordFile' user's md5 entry is
@@ -261,7 +368,7 @@ secrets rule asks; the owner chose it deliberately for 'Md5Auth' and filed a
 separate card to tighten every md5 auth file (one restart) later.
 -}
 protectedUserlist :: BouncerConfig -> Bool
-protectedUserlist cfg = cfg.bouncer_auth == ScramAuth
+protectedUserlist cfg = cfg.bouncer_auth /= Md5Auth
 
 -- | The auth file's owner and mode when 'protectedUserlist': readable by pgbouncer's user alone.
 userlistOwnership :: FS.Ownership
@@ -282,7 +389,10 @@ renderIni cfg =
                 , "listen_port = " <> Text.pack (show cfg.bouncer_listen_port)
                 , "auth_type = " <> authTypeTxt cfg.bouncer_auth
                 , "auth_file = " <> Text.pack (userlistPath cfg)
-                , "pool_mode = " <> poolModeTxt cfg.bouncer_pool_mode
+                ]
+            , authQueryLines
+            ,
+                [ "pool_mode = " <> poolModeTxt cfg.bouncer_pool_mode
                 , "max_client_conn = " <> Text.pack (show cfg.bouncer_max_client_conn)
                 , "default_pool_size = " <> Text.pack (show cfg.bouncer_default_pool_size)
                 ]
@@ -290,6 +400,15 @@ renderIni cfg =
             , maybe [] (\path -> ["", "%include " <> Text.pack path]) cfg.bouncer_routing_file
             ]
   where
+    -- nothing unless 'AuthQueryAuth', so the other two render what they did
+    authQueryLines = case cfg.bouncer_auth of
+        AuthQueryAuth aq ->
+            [ "auth_user = " <> aq.auth_query_user
+            , "auth_query = " <> authQuerySql aq
+            ]
+                <> ["auth_dbname = " <> n | Just n <- [aq.auth_query_dbname]]
+        _ -> []
+
     renderDb :: BouncerDatabase -> Text
     renderDb db =
         mconcat
@@ -340,6 +459,18 @@ renderCleartextUserlist users = Text.unlines <$> mapM renderUser users
     unwritablePassword (AuthUserPasswordFile user path) =
         "pgbouncer auth file: the password file of user " <> user <> " (" <> Text.pack path <> ") holds a newline or a NUL, which the auth file cannot hold (the file is read verbatim: a trailing newline counts)"
     quoteField = Text.replace "\"" "\"\""
+
+{- | The auth file under 'AuthQueryAuth': 'renderCleartextUserlist' of
+'bouncer_users' and, last, the lookup role with its password file. Throws
+first, before reading any file, when 'authQueryProblems' says the config is
+not one to render (so the auth file node fails at @up@ and pgbouncer is not
+set up on it).
+-}
+renderAuthQueryUserlist :: BouncerConfig -> AuthQuery -> [AuthUser] -> IO Text
+renderAuthQueryUserlist cfg aq users =
+    case authQueryProblems cfg aq of
+        [] -> renderCleartextUserlist (users <> [AuthUserPasswordFile aq.auth_query_user aq.auth_query_password_file])
+        problems -> throwIO (userError (Text.unpack (Text.intercalate "; " problems)))
 
 md5AuthHash :: Text -> Text -> IO Text
 md5AuthHash password username = do

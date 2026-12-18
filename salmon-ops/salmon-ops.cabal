@@ -128,6 +128,7 @@ library
                    , Salmon.Builtin.Nodes.Nginx.Edge
                    , Salmon.Builtin.Nodes.Npm
                    , Salmon.Builtin.Nodes.PgBouncer
+                   , Salmon.Builtin.Nodes.PgBouncer.AuthQuery
                    , Salmon.Builtin.Nodes.Haproxy
                    , Salmon.Builtin.Nodes.Monitoring
                    , Salmon.Builtin.Nodes.PortMapping
