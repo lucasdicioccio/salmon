@@ -10,12 +10,13 @@ pushes to (as 'SreBox.AppInstance' and every self-calling recipe do):
 * 'AppTarget': one application instance, evaluated on its machine.
 * 'LbTarget': one load-balancer box, evaluated on it.
 
-The Patroni variant ("ControlPlane.Patroni.Gen") adds three, leaving the
+The Patroni variant ("ControlPlane.Patroni.Gen") adds four, leaving the
 encoding of the others as it was:
 
 * 'PatroniControlPlane': the deployment, its database a Patroni cluster.
 * 'PatroniMemberTarget': one Patroni member, evaluated on its machine.
-* 'PatroniBouncerTarget': one bouncer machine (HAProxy and PgBouncer).
+* 'PatroniBouncerTarget': one bouncer machine (PgBouncer).
+* 'PatroniHaproxyTarget': one HAProxy box, routing to whichever member leads.
 
 Everything in here is public: names, hosts, ports and /paths/ of
 pre-provisioned secrets, never a secret.
@@ -39,6 +40,8 @@ module ControlPlane.Spec (
     ClusterApplication (..),
     PlannedMember (..),
     MemberSetup (..),
+    PlannedHaproxy (..),
+    HaproxySetup (..),
     PlannedBouncer (..),
     BouncerSetup (..),
     BouncerUser (..),
@@ -65,6 +68,7 @@ data Spec
     | PatroniControlPlane PatroniPlan
     | PatroniMemberTarget MemberSetup
     | PatroniBouncerTarget BouncerSetup
+    | PatroniHaproxyTarget HaproxySetup
     deriving (Generic)
 
 instance FromJSON Spec
@@ -191,6 +195,7 @@ data PatroniPlan
     { ppl_name :: Text
     , ppl_cluster :: ClusterSpec
     , ppl_members :: [PlannedMember]
+    , ppl_haproxies :: [PlannedHaproxy]
     , ppl_bouncers :: [PlannedBouncer]
     , ppl_instances :: [PatroniInstance]
     , ppl_lbs :: [PlannedLb]
@@ -273,6 +278,40 @@ data MemberSetup
 instance FromJSON MemberSetup
 instance ToJSON MemberSetup
 
+data PlannedHaproxy
+    = PlannedHaproxy
+    { pha_name :: Text
+    , pha_ssh_user :: Text
+    , pha_ssh_host :: Text
+    , pha_for_bouncers :: Text
+    -- ^ the address bouncers connect to.
+    , pha_setup :: HaproxySetup
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedHaproxy
+instance ToJSON PlannedHaproxy
+
+{- | What one HAProxy box evaluates: one listener, on every address, sending
+to whichever member answers @GET \/primary@. Every box of a deployment
+renders the same file.
+-}
+data HaproxySetup
+    = HaproxySetup
+    { hset_name :: Text
+    , hset_scope :: Text
+    , hset_members :: [MemberSpec]
+    , hset_pg_port :: Int
+    , hset_rest_port :: Int
+    , hset_listen_port :: Int
+    , hset_maxconn :: Int
+    -- ^ global and per member: at least what every bouncer may open.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON HaproxySetup
+instance ToJSON HaproxySetup
+
 data PlannedBouncer
     = PlannedBouncer
     { pbo_name :: Text
@@ -287,19 +326,19 @@ data PlannedBouncer
 instance FromJSON PlannedBouncer
 instance ToJSON PlannedBouncer
 
-{- | What one bouncer machine evaluates: HAProxy listening on @127.0.0.1@,
-sending to whichever member answers @GET \/primary@, and PgBouncer routing
-every application's database through it.
+{- | What one bouncer machine evaluates: PgBouncer routing every
+application's database through one HAProxy box's leader listener.
 -}
 data BouncerSetup
     = BouncerSetup
     { bset_name :: Text
     , bset_scope :: Text
-    , bset_members :: [MemberSpec]
-    , bset_pg_port :: Int
-    , bset_rest_port :: Int
-    , bset_leader_port :: Int
-    -- ^ HAProxy's listener, on @127.0.0.1@.
+    , bset_haproxy :: Text
+    -- ^ the HAProxy box's name.
+    , bset_haproxy_host :: Text
+    -- ^ the address it is reached at from here.
+    , bset_haproxy_port :: Int
+    -- ^ its leader listener.
     , bset_listen_port :: Int
     -- ^ PgBouncer's, on every address.
     , bset_databases :: [Text]

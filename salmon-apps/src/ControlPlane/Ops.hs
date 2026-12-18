@@ -59,6 +59,7 @@ program = Track $ \spec -> case spec of
     PatroniControlPlane plan -> Patroni.patroniPlanOp program plan
     PatroniMemberTarget setup -> Patroni.memberTargetOp setup
     PatroniBouncerTarget setup -> Patroni.bouncerTargetOp setup
+    PatroniHaproxyTarget setup -> Patroni.haproxyTargetOp setup
 
 {- | The deployment. The first argument is the program the machines run
 (this binary's 'program'), given so that a test can fold the graph.

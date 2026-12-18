@@ -1,5 +1,5 @@
 {- | The Patroni variant's fan-out: one 'PatroniControlPlaneSeed' unfolded into
-a Patroni cluster's members, bouncer machines (HAProxy and PgBouncer),
+a Patroni cluster's members, HAProxy boxes, bouncer machines (PgBouncer),
 application instances, load balancers and DNS fan-out. Pure, like
 "ControlPlane.Gen", whose application, load-balancer, DNS and profile
 derivations it reuses unchanged.
@@ -8,15 +8,22 @@ What differs from the pair's derivation, and why:
 
 * __Nothing names a leader.__ Every member renders the same @patroni.yml@ but
   for its own name and address; which one leads is Patroni's to decide.
-  Every bouncer machine runs HAProxy, listening on @127.0.0.1@ and sending to
-  whichever member answers @GET \/primary@ ('Haproxy.Primary'), and PgBouncer
-  routes every application's database to that listener
-  ('PgBouncer.leaderUpstream'). A failover changes no file anywhere.
+  HAProxy runs on its own boxes ('cp_haproxy_boxes', the owner's answer on PR
+  388), each with one listener on every address sending to whichever member
+  answers @GET \/primary@ ('Haproxy.Primary'); every box renders the same
+  file. Each bouncer machine runs PgBouncer, routing every application's
+  database to one box's listener ('PgBouncer.leaderUpstream'). A failover
+  changes no file anywhere.
+* __A bouncer's HAProxy box is chosen by its name__ ('labelHashBouncer' over
+  the boxes' names, keyed by the bouncer's), unless the bouncer pins one
+  ('pb_haproxy'). One box per bouncer: PgBouncer is given one host, not a
+  list, so a box that is down takes its bouncers' traffic down with it until
+  the declaration moves them (pin another box, or remove the box).
 * __Roles and databases are made on a member, where it is not in recovery__
   (the same rule as the pair's applications node: catalog rows travel through
   the WAL). Every member runs the node; only the one leading at that moment
-  acts. Each application's @pg_hba.conf@ lines (one per bouncer, as the members
-  see it) are appended to the declared ones, which Patroni writes on every
+  acts. Each application's @pg_hba.conf@ lines (one per HAProxy box, as the
+  members see it: HAProxy forwards TCP, so the connection comes from the box) are appended to the declared ones, which Patroni writes on every
   member.
 * __One role and one database per application__, as in the pair variant
   ('roleOf', 'databaseOf'), the owner's decision on PR 373.
@@ -39,6 +46,7 @@ module ControlPlane.Patroni.Gen (
     patroniProblems,
     clusterSpecOf,
     clusterHbaLines,
+    plannedHaproxies,
     plannedBouncers,
     plannedInstances,
     labelHashBouncer,
@@ -48,6 +56,7 @@ module ControlPlane.Patroni.Gen (
     haproxyConfigOf,
     bouncerConfigOf,
     leaderListener,
+    haproxyOfBouncer,
     defaultLeaderPort,
     defaultBouncerPort,
 ) where
@@ -111,6 +120,7 @@ genPatroni self cp = case patroniProblems cp of
                     [ PlannedMember m (MemberSetup cluster m.ms_name (clusterApplications cp))
                     | m <- cluster.cs_members
                     ]
+                , ppl_haproxies = plannedHaproxies cp
                 , ppl_bouncers = plannedBouncers cp
                 , ppl_instances = plannedInstances cp
                 , ppl_lbs = planLbs cp.cp_lb cp.cp_apps
@@ -124,7 +134,7 @@ genPatroni self cp = case patroniProblems cp of
 -------------------------------------------------------------------------------
 -- Defaults
 
--- | HAProxy's leader listener on a bouncer machine, on @127.0.0.1@.
+-- | HAProxy's leader listener on a box, when it declares none.
 defaultLeaderPort :: Int
 defaultLeaderPort = 5000
 
@@ -169,8 +179,9 @@ clusterSpecOf cp =
   where
     c = cp.cp_patroni
 
-{- | One @pg_hba.conf@ line per application role and bouncer machine (as the
-members see it): the pair's own rendering ('Prereqs.hbaLines').
+{- | One @pg_hba.conf@ line per application role and HAProxy box (as the
+members see it: the connection the member accepts is the box's): the pair's
+own rendering ('Prereqs.hbaLines').
 -}
 clusterHbaLines :: PatroniControlPlaneSeed -> [Text]
 clusterHbaLines cp =
@@ -181,7 +192,7 @@ clusterHbaLines cp =
                     { Prereqs.app_role = roleOf app
                     , Prereqs.app_database = databaseOf app
                     , Prereqs.app_passfile = cp.cp_member_passfile_dir </> passfileName app
-                    , Prereqs.app_clients = nub [fromMaybe b.pb_ssh_host b.pb_for_members | b <- cp.cp_bouncers]
+                    , Prereqs.app_clients = nub [fromMaybe h.hb_ssh_host h.hb_for_members | h <- cp.cp_haproxy_boxes]
                     , Prereqs.app_hba_method = cp.cp_hba_method
                     }
                 | app <- cp.cp_apps
@@ -194,7 +205,43 @@ clusterApplications cp =
     | app <- cp.cp_apps
     ]
 
--- | Every bouncer machine, routing every application's database to the leader.
+{- | Every HAProxy box, each routing to whichever member leads. Every box
+renders the same file but for its name: its limit is what /every/ bouncer may
+open (a pool per role), so that one box left alone still never queues what
+PgBouncer was told it could have, and moving a bouncer to another box changes
+no box's file.
+-}
+plannedHaproxies :: PatroniControlPlaneSeed -> [PlannedHaproxy]
+plannedHaproxies cp =
+    [ PlannedHaproxy
+        { pha_name = h.hb_name
+        , pha_ssh_user = h.hb_ssh_user
+        , pha_ssh_host = h.hb_ssh_host
+        , pha_for_bouncers = fromMaybe h.hb_ssh_host h.hb_for_bouncers
+        , pha_setup =
+            HaproxySetup
+                { hset_name = h.hb_name
+                , hset_scope = cluster.cs_scope
+                , hset_members = cluster.cs_members
+                , hset_pg_port = cluster.cs_pg_port
+                , hset_rest_port = cluster.cs_rest_port
+                , hset_listen_port = fromMaybe defaultLeaderPort h.hb_listen_port
+                , hset_maxconn = max 100 (sum [poolSizeOf cp b * length cp.cp_apps | b <- cp.cp_bouncers])
+                }
+        }
+    | h <- cp.cp_haproxy_boxes
+    ]
+  where
+    cluster = clusterSpecOf cp
+
+{- | The HAProxy box a bouncer routes through: its pin, else the one with the
+highest 'rendezvousScore' of the bouncer's name and the box's. Removing a box
+moves only the bouncers that were on it.
+-}
+haproxyOfBouncer :: PatroniControlPlaneSeed -> BouncerSeed -> Maybe Text
+haproxyOfBouncer cp b = maybe (labelHashBouncer (map (.hb_name) cp.cp_haproxy_boxes) b.pb_name) Just b.pb_haproxy
+
+-- | Every bouncer machine, routing every application's database through its HAProxy box.
 plannedBouncers :: PatroniControlPlaneSeed -> [PlannedBouncer]
 plannedBouncers cp =
     [ PlannedBouncer
@@ -205,23 +252,33 @@ plannedBouncers cp =
         , pbo_setup =
             BouncerSetup
                 { bset_name = b.pb_name
-                , bset_scope = cluster.cs_scope
-                , bset_members = cluster.cs_members
-                , bset_pg_port = cluster.cs_pg_port
-                , bset_rest_port = cluster.cs_rest_port
-                , bset_leader_port = defaultLeaderPort
+                , bset_scope = cp.cp_patroni.cluster_scope
+                , bset_haproxy = fromMaybe "" box
+                , bset_haproxy_host = maybe "" (.pha_for_bouncers) resolved
+                , bset_haproxy_port = maybe 0 (.pha_setup.hset_listen_port) resolved
                 , bset_listen_port = fromMaybe defaultBouncerPort b.pb_listen_port
                 , bset_databases = nub (map databaseOf cp.cp_apps)
                 , bset_users = [BouncerUser (roleOf app) (cp.cp_bouncer_password_dir </> Text.unpack (roleOf app)) | app <- cp.cp_apps]
-                , bset_max_client_conn = sized b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
-                , bset_default_pool_size = sized b.pb_default_pool_size (.profile_bouncer_default_pool_size) Pair.defaultPoolSize
+                , bset_max_client_conn = sized cp b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
+                , bset_default_pool_size = poolSizeOf cp b
                 }
         }
     | b <- cp.cp_bouncers
+    , let box = haproxyOfBouncer cp b
+          resolved = case [h | h <- haproxies, Just h.pha_name == box] of
+            (h : _) -> Just h
+            [] -> Nothing
     ]
   where
-    cluster = clusterSpecOf cp
-    sized declared fromProfile def = fromMaybe def (maybe declared (\p -> orElse declared (fromProfile p)) cp.cp_profile)
+    haproxies = plannedHaproxies cp
+
+poolSizeOf :: PatroniControlPlaneSeed -> BouncerSeed -> Int
+poolSizeOf cp b = sized cp b.pb_default_pool_size (.profile_bouncer_default_pool_size) Pair.defaultPoolSize
+
+-- | The declared size, else the profile's, else the default.
+sized :: PatroniControlPlaneSeed -> Maybe Int -> (HardwareProfile -> Maybe Int) -> Int -> Int
+sized cp declared fromProfile def = fromMaybe def (maybe declared (\p -> orElse declared (fromProfile p)) cp.cp_profile)
+  where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
 
@@ -279,6 +336,7 @@ databaseMachines :: PatroniControlPlaneSeed -> [Text]
 databaseMachines cp =
     nub $
         concat [m.cm_ssh_host : maybe [] pure m.cm_address | m <- cp.cp_patroni.cluster_members]
+            <> concat [h.hb_ssh_host : maybe [] pure h.hb_for_members <> maybe [] pure h.hb_for_bouncers | h <- cp.cp_haproxy_boxes]
             <> map (.pb_ssh_host) cp.cp_bouncers
 
 -------------------------------------------------------------------------------
@@ -315,32 +373,30 @@ hostPort h p
     | ":" `Text.isInfixOf` h = "[" <> h <> "]:" <> showT p
     | otherwise = h <> ":" <> showT p
 
--- | HAProxy's leader listener on a bouncer machine.
-leaderListener :: BouncerSetup -> Haproxy.Listener
-leaderListener s = Haproxy.Listener "leader" "127.0.0.1" s.bset_leader_port Haproxy.Primary
+-- | A HAProxy box's leader listener, on every address, on the given port.
+leaderListener :: Int -> Haproxy.Listener
+leaderListener p = Haproxy.Listener "leader" "*" p Haproxy.Primary
 
-{- | HAProxy on a bouncer machine: one listener, to whichever member leads.
-Its connection limit (also each member's) is at least what PgBouncer may open
-behind it, a pool per role and database, so that HAProxy never queues what
-PgBouncer was told it could have.
+{- | HAProxy on a box: one listener, to whichever member leads. Its
+connection limit (also each member's) is 'hset_maxconn'.
 -}
-haproxyConfigOf :: BouncerSetup -> Haproxy.HaproxyConfig
+haproxyConfigOf :: HaproxySetup -> Haproxy.HaproxyConfig
 haproxyConfigOf s =
     (Haproxy.patroniRouter members)
-        { Haproxy.haproxy_listeners = [leaderListener s]
-        , Haproxy.haproxy_maxconn = max 100 (s.bset_default_pool_size * max 1 (length s.bset_users))
+        { Haproxy.haproxy_listeners = [leaderListener s.hset_listen_port]
+        , Haproxy.haproxy_maxconn = s.hset_maxconn
         }
   where
-    members = [Haproxy.Member m.ms_name m.ms_address s.bset_pg_port s.bset_rest_port | m <- s.bset_members]
+    members = [Haproxy.Member m.ms_name m.ms_address s.hset_pg_port s.hset_rest_port | m <- s.hset_members]
 
-{- | PgBouncer on a bouncer machine: every database through the leader
-listener, every role's password from its file ('PgBouncer.ScramAuth', so it
-answers an @md5@ or a @scram-sha-256@ upstream), transaction pooling as the
-pair's bouncers.
+{- | PgBouncer on a bouncer machine: every database through its HAProxy box's
+leader listener, every role's password from its file ('PgBouncer.ScramAuth',
+so it answers an @md5@ or a @scram-sha-256@ upstream), transaction pooling as
+the pair's bouncers.
 -}
 bouncerConfigOf :: BouncerSetup -> Either Text PgBouncer.BouncerConfig
 bouncerConfigOf s = do
-    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstream "127.0.0.1" (leaderListener s) d) s.bset_databases
+    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstream s.bset_haproxy_host (leaderListener s.bset_haproxy_port) d) s.bset_databases
     pure
         PgBouncer.BouncerConfig
             { PgBouncer.bouncer_config_dir = "/etc/pgbouncer"
@@ -369,8 +425,21 @@ patroniProblems cp =
           | not (null cp.cp_apps)
           , null cp.cp_bouncers
           ]
+        , [ "the cluster " <> quoted c.cluster_scope <> " has no HAProxy box for the bouncers to route through"
+          | not (null cp.cp_bouncers)
+          , null cp.cp_haproxy_boxes
+          ]
+        , concatMap haproxyProblems cp.cp_haproxy_boxes
+        , ["two HAProxy boxes named " <> quoted n | n <- repeated (map (.hb_name) cp.cp_haproxy_boxes)]
         , concatMap bouncerProblems cp.cp_bouncers
         , ["two bouncers named " <> quoted n | n <- repeated (map (.pb_name) cp.cp_bouncers)]
+        , [ "the HAProxy box " <> quoted h.hb_name <> " and the bouncer " <> quoted b.pb_name <> " both listen on port " <> showT p <> " of " <> quoted b.pb_ssh_host
+          | b <- cp.cp_bouncers
+          , h <- cp.cp_haproxy_boxes
+          , h.hb_ssh_host == b.pb_ssh_host
+          , let p = fromMaybe defaultBouncerPort b.pb_listen_port
+          , p == fromMaybe defaultLeaderPort h.hb_listen_port
+          ]
         , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
         , [ field <> " " <> quoted (Text.pack d) <> " is not an absolute path"
           | (field, d) <- [("cp_member_passfile_dir", cp.cp_member_passfile_dir), ("cp_app_passfile_dir", cp.cp_app_passfile_dir), ("cp_bouncer_password_dir", cp.cp_bouncer_password_dir)]
@@ -396,8 +465,8 @@ patroniProblems cp =
         , foldMap (profileProblems cp.cp_apps) cp.cp_profile
         , tierProblemsOn (databaseMachines cp) cp.cp_profile cp.cp_apps
         , -- what the builtins refuse, on what was derived
-          concat [Haproxy.validate (haproxyConfigOf b.pbo_setup) | b <- plannedBouncers cp, not (null b.pbo_setup.bset_members)]
-        , ["bouncer " <> b.pbo_name <> ": " <> e | b <- plannedBouncers cp, Left e <- [bouncerConfigOf b.pbo_setup]]
+          concat [Haproxy.validate (haproxyConfigOf h.pha_setup) | h <- plannedHaproxies cp, not (null h.pha_setup.hset_members)]
+        , ["bouncer " <> b.pbo_name <> ": " <> e | b <- plannedBouncers cp, not (Text.null b.pbo_setup.bset_haproxy_host), Left e <- [bouncerConfigOf b.pbo_setup]]
         ]
   where
     c = cp.cp_patroni
@@ -444,15 +513,27 @@ patroniProblems cp =
       where
         who = "member " <> quoted m.cm_name <> ": "
 
+    haproxyProblems :: HaproxyBoxSeed -> [Text]
+    haproxyProblems h =
+        concat
+            [ [who <> "the name is not lower-case letters, digits, '-' and '_'" | not (labelWord h.hb_name)]
+            , [who <> "the ssh user " <> quoted h.hb_ssh_user <> " is not a user name" | not (accountName h.hb_ssh_user)]
+            , [who <> "the ssh host " <> quoted h.hb_ssh_host <> " is not a host" | not (hostName h.hb_ssh_host)]
+            , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [h.hb_for_members, h.hb_for_bouncers], not (hostName a)]
+            , [who <> "the port " <> showT p <> " is not a port" | Just p <- [h.hb_listen_port], not (port p)]
+            ]
+      where
+        who = "HAProxy box " <> quoted h.hb_name <> ": "
+
     bouncerProblems :: BouncerSeed -> [Text]
     bouncerProblems b =
         concat
             [ [who <> "the name is not lower-case letters, digits, '-' and '_'" | not (labelWord b.pb_name)]
             , [who <> "the ssh user " <> quoted b.pb_ssh_user <> " is not a user name" | not (accountName b.pb_ssh_user)]
             , [who <> "the ssh host " <> quoted b.pb_ssh_host <> " is not a host" | not (hostName b.pb_ssh_host)]
-            , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [b.pb_for_members, b.pb_for_apps], not (hostName a)]
+            , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [b.pb_for_apps], not (hostName a)]
             , [who <> "the port " <> showT p <> " is not a port" | Just p <- [b.pb_listen_port], not (port p)]
-            , [who <> "the port " <> showT p <> " is HAProxy's leader listener" | let p = fromMaybe defaultBouncerPort b.pb_listen_port, p == defaultLeaderPort]
+            , [who <> "pins the HAProxy box " <> quoted h <> ", which is not one" | Just h <- [b.pb_haproxy], h `notElem` map (.hb_name) cp.cp_haproxy_boxes]
             , [who <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- [("max_client_conn", b.pb_max_client_conn), ("default_pool_size", b.pb_default_pool_size)], n <= 0]
             ]
                 <> [ who <> "default_pool_size " <> showT s.bset_default_pool_size <> " is above max_client_conn " <> showT s.bset_max_client_conn
