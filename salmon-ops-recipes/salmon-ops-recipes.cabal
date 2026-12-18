@@ -51,6 +51,7 @@ library
                    , SreBox.Gcp.PlakarGcsBackup
                    , SreBox.TerraformState
                    , SreBox.GuestFixtures
+                   , SreBox.CertClock
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
@@ -115,6 +116,19 @@ executable salmon-wireguard-mesh-fixture
     default-extensions: OverloadedStrings
                       , OverloadedRecordDot
                       , ScopedTypeVariables
+
+-- The guest half of Test.CertClockVmSpec (Layer 3): copied onto the smoke
+-- guest and run there over ssh, by the guest's clock. Built static for it with
+-- salmon-guest-fixtures --target. See fixtures/CertClockFixture.hs.
+executable salmon-cert-clock-fixture
+    main-is:          CertClockFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , mtl ^>=2.3.1
+                    , salmon-ops ^>=0.5.0.0
+                    , salmon-ops-recipes
+    ghc-options:      -threaded
+    default-language: Haskell2010
 
 test-suite salmon-ops-recipes-test
     type:             exitcode-stdio-1.0
@@ -234,6 +248,7 @@ test-suite salmon-ops-recipes-test
                     , Test.QemuResolveKernelSpec
                     , Test.QemuShutdownSpec
                     , Test.QemuSmokeSpec
+                    , Test.CertClockVmSpec
                     , Test.QuerySpec
                     , Test.ReadinessSpec
                     , Test.RemoteOutputSpec

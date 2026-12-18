@@ -9494,3 +9494,63 @@ one is debootstrapped as root under `/var/lib/salmon-test-vms`, and none exists 
 `PatroniArchiveVmsSpec`, `WireGuardMeshVmsSpec` and `InitBootVmSpec` did not boot. Consequently no fixture's `up`
 has run on a guest yet, statically linked or not (the musl NSS caveat above still stands), and `guestBinary`'s
 resolution is exercised only by the skip paths. The Debian-flavour (trixie) fixture outputs were not rebuilt.
+
+## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
+
+The `Certificates` builtins never read a clock themselves: the check is `openssl x509 -checkend 86400` (compares
+`notAfter` with the local clock) and issuance is `openssl x509 -req` / `openssl req -x509` (stamps `notBefore` with
+the local clock). So each machine renews by its own clock. This test moves a guest's clock and checks exactly that.
+
+- **`SreBox.CertClock`** (salmon-ops-recipes): one graph under a root directory: a CA (`certificateAuthority`, 90
+  days), a leaf it signs (`caSign`, 30 days), and a self-signed certificate (`selfSignForDays`, 10 days). Three
+  lifetimes, so one clock jump can make one due and not the others. Also the pure part the test compares against:
+  `CertFacts` (serial, notBefore, notAfter) read from `openssl x509 -noout -serial -startdate -enddate` (`factsArgv`,
+  certificates only, never a key), and `dueAt`/`expectedRenewals`, the check's model. Nothing existing renders
+  differently: the module is new and uses the builtins as they are.
+- **`salmon-cert-clock-fixture up DIR`** (`salmon-ops-recipes/fixtures/CertClockFixture.hs`): `upTree` of that graph.
+  It is not in `GuestFixtures.defaultTargets`; build it with
+  `salmon-guest-fixtures config build --static --target salmon-cert-clock-fixture | salmon-guest-fixtures run up`.
+- **`Test.CertClockVmSpec.vmTests`** (qemu tier, right after `QemuSmokeSpec`; opt-in `SALMON_TEST_VMS=1`) boots the
+  **smoke** guest with `withVm`. Everything goes under the guest's `/tmp` (tmpfs), never into the 9p tree. Before it
+  moves the clock it stops the guest's timers (`systemctl stop '*.timer'`) and runs `journalctl --relinquish-var`, so
+  no timer fires on the jump and no journal entry from the future lands in the shared tree. It resets the guest's
+  clock to the host's in a `finally`, before the guest is shut down. It sets the guest's clock with `date -u -s @N`,
+  in the guest, not with qemu's `-rtc base=` (under KVM a Linux guest takes its wall clock from kvmclock, not the
+  emulated RTC, as far as the author knows; not tried). The ssh client certificate `withVm` signs has no `-V`, so
+  ssh survives the jumps. Six passes: now, now again, +9.5 days, +29.5 days, +89.5 days, back to now. Each pass
+  checks:
+  - the re-issued set equals both the scenario's and `expectedRenewals` at the guest's time;
+  - every new `notBefore` lies inside the guest's pass, and more than (offset - 1) days after the host's time;
+  - the host's own `checkCertNotExpiringSoon`, run on a copy of every certificate the guest replaced, says
+    `Success` (the host would not have renewed it);
+  - the leaf verifies against the CA by the guest's clock.
+- **The guest has `libssl3` but no `openssl` command and no `openssl.cnf`** (`openssl req` refuses to run without
+  one). The test uses the guest's own if the tree has one. Otherwise it uses `$SALMON_CERT_CLOCK_OPENSSL` (and
+  `$SALMON_CERT_CLOCK_OPENSSL_CONF`), or copies `/usr/bin/openssl` and `/etc/ssl/openssl.cnf` out of the Debian
+  guest-fixtures builder image (`GuestFixtures.builderTag`, trixie: the guest's release) with
+  `podman run --rm --network none`. `OPENSSL_CONF` then points at the copied file. If none of these is available, it
+  skips loudly, as it does without the opt-in, privileges, qemu, the rootfs or the fixture.
+- **Found, pinned, not changed: a certificate from the future is kept.** After the clock goes back (the last pass),
+  nothing is re-issued, although the leaf no longer verifies (`certificate is not yet valid`): `-checkend` reads
+  `notAfter` only. A machine whose clock was ahead and is then corrected keeps serving certificates that its peers
+  (and itself) reject until the clock catches up. `dueAt` models this (a QuickCheck property says `notBefore` plays
+  no part) and the Layer 3 pass asserts it. Whether the builtins' check should also fail on `notBefore > now` is an
+  owner question: it would change `run up` for existing callers.
+- **Layer 0 / 1** (`Test.CertClockVmSpec.tests`): the graph via `foldDag` (refs, the leaf after its CA, no
+  conflict), the root node's help/notes pinned, the paths, lifetimes and `checkendArgv`, the date parser on
+  openssl's space-padded day, `setClockArgv` pinned. QuickCheck: the date and facts round-trips, `factsArgv` names
+  no key, a fresh certificate is not due and is due from a day before its end on, due is monotone in the clock,
+  `notBefore` plays no part, and a missing certificate is always due. The scenario is also simulated through the
+  model. Layer 1 runs the graph on the host twice: nothing is re-issued and the leaf verifies.
+
+**Run (2026-12-18, qemu 10.2.1, KVM, the smoke guest = Debian 13.8, no root):** Layer 0/1 (14 cases). The Layer 3 case
+passed twice, about 60 s each, with the fixture built static in the Alpine musl container. `openssl` 3.5.10 and its
+`openssl.cnf` came from the trixie builder image; the guest's `libssl3` is 3.5.9. They were passed through the two
+variables, because `PATH` had no `podman`: otherwise tasty would also have pulled in the Layer 2 specs ahead of the
+qemu tier. **Negative control**: with the clock-setting replaced by "set to the host's time", the case failed at
++9.5 days ("expected: [Self] but got: []"). Both skip paths were seen (no opt-in; no fixture). Afterwards no qemu
+process was left, and the smoke tree had no new file dated in the future. **Not run:** the in-test `podman` copy from
+the builder image (the same `podman run ... cp` was run by hand and produced the two files used); `-rtc base=`;
+TCG; a guest whose own `openssl` is installed; the ACME node (`checkCertNotExpiringWithin` with its 14-day window:
+same mechanism, not exercised here); `run serve` noticing a certificate coming due as the clock moves (each pass
+here is a fresh `run up`).

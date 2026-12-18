@@ -111,6 +111,7 @@ import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
+import qualified Test.CertClockVmSpec as CertClockVmSpec
 import qualified Test.QuerySpec as QuerySpec
 import qualified Test.ReadinessSpec as ReadinessSpec
 import qualified Test.RemoteOutputSpec as RemoteOutputSpec
@@ -231,6 +232,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     <> qemuTier
                         lease
                         [ QemuSmokeSpec.tests
+                        , CertClockVmSpec.vmTests
                         , PostgresReplicationSpec.tests
                         , PostgresSwitchoverSpec.tests
                         , PgBackupSpec.tests
@@ -347,6 +349,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PostgresTlsSpec.tests
             , PostgrestCloudRunSpec.tests
             , InitImageSpec.tests
+            , CertClockVmSpec.tests
             , -- a qemu guest, but no bridge, no address and no unit: outside
               -- 'heavy', so a -p on it does not pull in every container spec
               -- before it (and it skips loudly without qemu)
