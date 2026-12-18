@@ -1,3 +1,4 @@
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE TypeSynonymInstances #-}
 
@@ -15,7 +16,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Bits ((.&.))
-import Control.Exception (Exception, IOException, bracket, onException, throwIO, try)
+import Control.Exception (Exception, IOException, bracket, finally, onException, throwIO, try)
 import Foreign.Ptr (castPtr)
 import Control.Monad (forM_, unless, when)
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -160,34 +161,43 @@ dirWith ownership directory
     path = directory.directoryPath
 
 {- | 'dirWith' for a directory a node hands to another identity to write
-into (a build's output directory, a clone directory), which __refuses an
-existing tree holding an entry of another owner__ instead of taking it
-over.
+into (a build's output directory, a clone directory), which __re-owns the
+tree already under it__: what is there becomes the account's too, so a
+build or a pull run as that account can replace it.
 
-Everything 'dirWith' does, plus: before anything is created or chowned,
-every entry already under the directory (by @lstat@, never following a
-symlink, as 'checkTreeOwnership') must have the wanted owner (and group,
-when one is set). The first one that does not makes @check@ a 'Failure'
-and @up@ throw 'ForeignTree', with the leaf left as it was. The leaf itself
-may still be re-owned, as 'dirWith' does: an empty directory, or one whose
-contents are already the account's, is handed over. A path that is @.@ or
-@/@ once normalised is refused outright (a bundle target with no directory
-part would otherwise hand over salmon's working directory).
+Everything 'dirWith' does to the leaf (created with its owner and mode, set
+through a descriptor opened @O_NOFOLLOW@, so a symlink at the path is
+refused), then, through that same descriptor, every entry under it whose
+owner (or group, when one is set) differs is given the wanted owner and
+group. Only owner and group: each entry keeps its own mode (a @chown@ does
+clear set-id bits, as @chown -R@ does). The walk stays inside the declared
+directory:
 
-Why refuse rather than re-own recursively ('ownedFile' does that, on
-request): these directories are shared more often than not (an install
-directory like @\/opt\/builds\/bin@ holds binaries other nodes put there
-and root executes), so re-owning the tree would give the build account
-write access to files salmon cannot prove this node made; and a recursive
-@chown@ of a tree an unprivileged account could have written into earlier
-follows its hard links. A tree whose owner differs (a clone or an output
-moved from self to an account) is the operator's to hand over, once, with
-@chown -R@ or an 'ownedFile', or to remove.
+* every entry is named relative to its parent's descriptor; a symlink is
+  re-owned itself (@lchown@), never followed, and never descended into; a
+  directory is opened @O_DIRECTORY|O_NOFOLLOW@ before it is descended into,
+  so one swapped for a link while walking is not entered;
+* a directory on another filesystem than the leaf (a mount point under it)
+  is not entered, and @up@ throws 'ForeignTree' naming it;
+* a non-directory with more than one hard link that needs re-owning is
+  left alone and @up@ throws 'ForeignTree' naming it: its other names may
+  be outside the directory, and changing the inode changes them too.
+
+A path that is @.@ or @/@ once normalised is refused outright (a bundle
+target with no directory part would otherwise hand over salmon's working
+directory), by @check@ as a 'Failure' and by @up@ with 'ForeignTree'.
+@check@ is the leaf's ('checkDirOwnership'), then the first entry under it
+of another owner or group, by @lstat@ ('checkTreeOwnership'); it walks the
+whole tree (it stops at the first mismatch), a stat per entry. Linux only:
+the walk lists a directory through @\/proc\/self\/fd@.
+
+Opt-in, and what it hands over is everything under the path: declare it on
+a directory only that account's outputs go to, not one shared with other
+nodes or holding what root runs and the account should not replace.
 
 Same 'ref' as 'dir' and 'dirWith'; one more note than 'dirWith', so a
 'dirWith' and this on one path are a 'Conflicting' pair, not a merge.
-'noOwnership' gives 'dir' itself. The tree is walked on every @check@ (it
-stops at the first foreign entry), so it costs a stat per entry.
+'noOwnership' gives 'dir' itself.
 -}
 ownedOutputDir :: Ownership -> Directory -> Op
 ownedOutputDir ownership directory
@@ -200,7 +210,7 @@ ownedOutputDir ownership directory
                     [ "create dir recursively"
                     , "does not delete contents of the directory"
                     , "the leaf is created with its owner and mode"
-                    , "refuses an existing tree holding an entry of another owner"
+                    , ownedOutputDirNote
                     ]
                         <> ownershipNotes ownership
                 , ref = mkRef "directory" path
@@ -212,56 +222,111 @@ ownedOutputDir ownership directory
     path :: FilePath
     path = directory.directoryPath
 
--- | Why 'ownedOutputDir' refused a directory: the path, and the reason.
+-- | The note that tells an 'ownedOutputDir' from a 'dirWith'.
+ownedOutputDirNote :: Text.Text
+ownedOutputDirNote = "re-owns the existing tree under it, never following a symlink"
+
+-- | Why 'ownedOutputDir' would not hand over a directory, or an entry under
+-- it: the declared path, and the reason.
 data ForeignTree = ForeignTree FilePath Text.Text
     deriving (Show)
 
 instance Exception ForeignTree
 
--- | 'ownedOutputDir''s refusal, if any: a forbidden path, or the first
--- entry under an existing directory with another owner or group.
-foreignTreeEntry :: Ownership -> FilePath -> IO (Maybe Text.Text)
-foreignTreeEntry ownership path
-    | normalise path `elem` ["", ".", "./", "/"] =
-        pure (Just ("will not hand over " <> Text.pack path))
-    | otherwise = do
-        st <- try (Posix.getSymbolicLinkStatus path) :: IO (Either IOException Posix.FileStatus)
-        case st of
-            Right s | Posix.isDirectory s -> do
-                wantedUid <- traverse lookupUid ownership.ownershipUser
-                wantedGid <- traverse lookupGid ownership.ownershipGroup
-                fmap refusal <$> checkTreeOwnership wantedUid wantedGid path
-            _ -> pure Nothing
-  where
-    refusal reason =
-        "an entry under "
-            <> Text.pack path
-            <> " has another owner ("
-            <> reason
-            <> "): hand the tree over (chown -R) or remove it"
+-- | 'ownedOutputDir''s refusal of the path itself, if any.
+forbiddenOutputDir :: FilePath -> Maybe Text.Text
+forbiddenOutputDir path
+    | normalise path `elem` ["", ".", "./", "/"] = Just ("will not hand over " <> Text.pack path)
+    | otherwise = Nothing
 
--- | 'ownedOutputDir''s @check@: the refusal first, then 'checkDirOwnership'.
+-- | 'ownedOutputDir''s @check@: the refusal, the leaf ('checkDirOwnership'),
+-- then the first entry under it of another owner or group.
 checkOwnedOutputDir :: Ownership -> FilePath -> IO CheckResult
 checkOwnedOutputDir ownership path =
-    foreignTreeEntry ownership path >>= maybe (checkDirOwnership ownership path) (pure . Failure)
+    case forbiddenOutputDir path of
+        Just reason -> pure (Failure reason)
+        Nothing -> do
+            leaf <- checkDirOwnership ownership path
+            case leaf of
+                Success -> do
+                    wantedUid <- traverse lookupUid ownership.ownershipUser
+                    wantedGid <- traverse lookupGid ownership.ownershipGroup
+                    maybe Success (Failure . ("to re-own: " <>)) <$> checkTreeOwnership wantedUid wantedGid path
+                other -> pure other
 
--- | 'ownedOutputDir''s @up@: throws 'ForeignTree' before touching anything.
+-- | 'ownedOutputDir''s @up@: 'dirWith''s, then 'reownTree' through the
+-- leaf's descriptor.
 createOwnedOutputDir :: Ownership -> FilePath -> IO ()
 createOwnedOutputDir ownership path = do
-    refused <- foreignTreeEntry ownership path
-    forM_ refused (throwIO . ForeignTree path)
-    createDirWith ownership path
+    forM_ (forbiddenOutputDir path) (throwIO . ForeignTree path)
+    wantedUid <- traverse lookupUid ownership.ownershipUser
+    wantedGid <- traverse lookupGid ownership.ownershipGroup
+    withOwnedLeaf ownership path (reownTree wantedUid wantedGid path)
+
+{- | Re-owns every entry under an open directory whose owner or group
+differs from the wanted one, as 'ownedOutputDir' describes: names are
+resolved against their parent's descriptor (listed and @lstat@ed through
+@\/proc\/self\/fd\/N@, re-owned with @lchown@, directories opened
+@O_DIRECTORY|O_NOFOLLOW@ and re-owned with @fchown@), never across a
+filesystem, never a hard-linked non-directory. An entry gone meanwhile is
+skipped.
+-}
+reownTree :: Maybe Posix.UserID -> Maybe Posix.GroupID -> FilePath -> Posix.Fd -> IO ()
+reownTree wantedUid wantedGid declared rootFd = do
+    rootDev <- Posix.deviceID <$> Posix.getFdStatus rootFd
+    walk rootDev declared rootFd
+  where
+    uid = fromMaybe (-1) wantedUid
+    gid = fromMaybe (-1) wantedGid
+    differs st =
+        maybe False (/= Posix.fileOwner st) wantedUid
+            || maybe False (/= Posix.fileGroup st) wantedGid
+    refuse = throwIO . ForeignTree declared . Text.pack
+    dirFlags = PosixIO.defaultFileFlags{PosixIO.directory = True, PosixIO.nofollow = True, PosixIO.cloexec = True}
+    walk rootDev shown fd = do
+        let here = "/proc/self/fd" </> show fd
+        names <- listDirectory here
+        forM_ names $ \name -> do
+            found <- try (Posix.getSymbolicLinkStatus (here </> name))
+            case found of
+                Left e
+                    | isDoesNotExistError e -> pure ()
+                    | otherwise -> ioError e
+                Right st
+                    | Posix.isDirectory st -> do
+                        opened <- try (PosixIO.openFdAt (Just fd) name PosixIO.ReadOnly dirFlags)
+                        case opened of
+                            -- gone, or no longer a directory (a link now): not entered
+                            Left (_ :: IOException) -> pure ()
+                            Right child -> flip finally (PosixIO.closeFd child) $ do
+                                cst <- Posix.getFdStatus child
+                                when (Posix.deviceID cst /= rootDev) $
+                                    refuse ((shown </> name) <> " is on another filesystem: not entered")
+                                when (differs cst) $ Posix.setFdOwnerAndGroup child uid gid
+                                walk rootDev (shown </> name) child
+                    | differs st -> do
+                        when (not (Posix.isSymbolicLink st) && Posix.linkCount st > 1) $
+                            refuse ((shown </> name) <> " has " <> show (Posix.linkCount st) <> " hard links: not re-owned")
+                        Posix.setSymbolicLinkOwnerAndGroup (here </> name) uid gid
+                    | otherwise -> pure ()
 
 -- | 'dirWith''s @up@.
 createDirWith :: Ownership -> FilePath -> IO ()
-createDirWith ownership path = do
+createDirWith ownership path = withOwnedLeaf ownership path (const (pure ()))
+
+-- | Creates the leaf (missing parents with the process's defaults), opens
+-- it @O_DIRECTORY|O_NOFOLLOW@, sets its 'Ownership' through that
+-- descriptor, then hands the descriptor on.
+withOwnedLeaf :: Ownership -> FilePath -> (Posix.Fd -> IO a) -> IO a
+withOwnedLeaf ownership path k = do
     createDirectoryIfMissing True (takeDirectory path)
     made <- try (PosixDir.createDirectory path (fromMaybe 0o777 ownership.ownershipMode))
     case made of
         Left e | not (isAlreadyExistsError e) -> ioError e
         _ -> pure ()
     let flags = PosixIO.defaultFileFlags{PosixIO.directory = True, PosixIO.nofollow = True, PosixIO.cloexec = True}
-    bracket (PosixIO.openFd path PosixIO.ReadOnly flags) PosixIO.closeFd (applyOwnershipFd ownership)
+    bracket (PosixIO.openFd path PosixIO.ReadOnly flags) PosixIO.closeFd $ \fd ->
+        applyOwnershipFd ownership fd >> k fd
 
 -- | @fchown@ then @fchmod@, each only when asked for.
 applyOwnershipFd :: Ownership -> Posix.Fd -> IO ()

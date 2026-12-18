@@ -72,8 +72,9 @@ declared, same @ref@, @help@, @notes@ and argv.
 
 Opt-in on purpose: handing an install directory to the build account lets
 that account replace what is in it, and something like @\/opt\/builds\/bin@
-is then executed by root. An existing install directory holding entries of
-another owner is refused, not re-owned ('ownedOutputDir').
+is then executed by root. What is already in the install directory is
+re-owned to the account too ('ownedOutputDir'): pass an ownership only for a
+directory that holds this account's outputs.
 -}
 installWith :: Ownership -> Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
 installWith ownership r cabal flags c installdir =
@@ -168,7 +169,26 @@ data Instructions (s :: Symbol)
     , instructions_cabal :: Cabal
     , instructions_cabal_flags :: CabalFlags
     , instructions_installdir :: FilePath
+    , instructions_installdir_ownership :: Ownership
+    -- ^ how 'installed' declares 'instructions_installdir' ('installWith'):
+    -- 'noOwnership' (what 'instructions' sets) is the plain 'install', same
+    -- @ref@, @help@ and @notes@ as before this field existed.
     }
+
+{- | 'Instructions' with 'noOwnership': what an 'Instructions' always was.
+Set 'instructions_installdir_ownership' (e.g. to 'Binary.invokerOwnership'
+of the invoker) to have the install directory handed to the account.
+-}
+instructions :: Text -> Invoker "cabal" -> Cabal -> CabalFlags -> FilePath -> Instructions s
+instructions name invoker c flags installdir =
+    Instructions
+        { installed_name = name
+        , instructions_invoker = invoker
+        , instructions_cabal = c
+        , instructions_cabal_flags = flags
+        , instructions_installdir = installdir
+        , instructions_installdir_ownership = noOwnership
+        }
 
 data Installed (s :: Symbol)
     = Installed
@@ -180,7 +200,8 @@ installed r instr =
     Tracked (Track $ const op) obj
   where
     op =
-        install
+        installWith
+            instr.instructions_installdir_ownership
             r
             instr.instructions_invoker
             instr.instructions_cabal_flags

@@ -71,7 +71,8 @@ which may be shared (or be something like @\/opt@). For 'RunAsSelf' this is
 exactly the one directory a 'repo' always declared.
 
 An existing clone with entries of another owner (a clone moved from self to
-an account) is refused, not re-owned: see 'ownedOutputDir'.
+an account) is re-owned to the account, never following a symlink out of
+it: see 'ownedOutputDir'.
 -}
 cloneDirs :: Invoker "git" -> Repo -> [Op]
 cloneDirs git repository =
