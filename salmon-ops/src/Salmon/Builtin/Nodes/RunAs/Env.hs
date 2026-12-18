@@ -16,7 +16,8 @@ What a non-inherit policy does, for every 'Mechanism' and for 'RunAsSelf':
   'CreateProcess' set): only the allowed names ('cleanEnv') or all of it
   ('explicitEnv'), then the target account's @HOME@, @USER@ and @LOGNAME@
   (looked up in the account database) unless 'keepingCallerIdentity', then
-  the unset names removed, then the set names set ('resolveEnv').
+  the unset names removed, then the set names set, then the names set from
+  files ('settingEnvFromFiles') set ('resolveEnv').
 * It is passed as the process environment, never in argv. The wrapper is
   told to keep it ('envWrapper'): @runuser -m@ (without it @runuser@ resets
   @HOME@, @USER@ and @LOGNAME@ itself), @setpriv@ as it is (it never touches
@@ -38,19 +39,32 @@ Values never leave the process environment: not argv, not a report (the
 before the environment was put in), not a node's notes ('describeEnvPolicy'
 names variables, never their values), not 'Show'. A value given to
 'explicitEnv' is part of the declaration, so it is public in the sense
-that the code holding it is; it must still not be a secret (a secret is
-read at @up@ time from a file the command reads, never put in a
-declaration).
+that the code holding it is; it must not be a secret.
+
+A secret value goes in an 'EnvFromFile' ('settingEnvFromFiles'): a
+variable name and a path, the file read by salmon's own process each time
+the command starts ('envAtSpawn'), never at graph build. Its content (with
+one trailing newline dropped) is the value, byte for byte. The name and
+the path are public (notes, 'Show'); the content, and anything computed
+from it, is not in argv, notes, a report or a failure. A file that is
+missing or unreadable, or whose content holds a NUL, fails the command
+before anything starts ('EnvFileUnreadable', 'EnvFileInvalidValue', naming
+the variable and the path, never the content): the @up@ (or @check@) that
+was starting it fails, as a command exiting non-zero would. A changed
+content is not seen by @serve@ as a changed node (nothing of it is in the
+notes); the next command started reads the new one.
 -}
 module Salmon.Builtin.Nodes.RunAs.Env (
     EnvPolicy (..),
     EnvSpec (..),
     EnvBase (..),
+    EnvFromFile (..),
     inheritEnv,
     cleanEnv,
     explicitEnv,
     settingEnv,
     unsettingEnv,
+    settingEnvFromFiles,
     keepingCallerIdentity,
     isInheritEnv,
     AccountVars (..),
@@ -62,12 +76,18 @@ module Salmon.Builtin.Nodes.RunAs.Env (
     describeEnvPolicy,
     EnvPolicyFailed (..),
     envAtSpawn,
+    readEnvFile,
 ) where
 
 import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), wrapCmdSpec, wrapper)
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 
 import Control.Exception (Exception, IOException, throwIO, try)
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Char8 as Char8
+import qualified GHC.Foreign as GHC
+import GHC.IO.Encoding (getFileSystemEncoding)
+import System.IO.Error (ioeGetErrorString)
 import Data.List (intercalate, nub, sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -103,9 +123,24 @@ data EnvSpec = EnvSpec
     , envSpec_unset :: ![String]
     -- ^ Removed, whatever the base or the identity put there.
     , envSpec_set :: ![(String, String)]
-    -- ^ Set last, so they win. Not secrets (see the module header).
+    -- ^ Set after the unset names. Not secrets (see the module header).
+    , envSpec_fromFile :: ![EnvFromFile]
+    {- ^ Set last, so they win, each to the content of its file, read when
+    the command starts. For secrets.
+    -}
     }
     deriving (Eq, Ord)
+
+{- | A variable whose value is the content of a file, read by salmon's
+process when the command starts (never at graph build), with one trailing
+newline (@\\n@ or @\\r\\n@) dropped. The name and the path are public; the
+content is not shown anywhere.
+-}
+data EnvFromFile = EnvFromFile
+    { envFromFile_name :: !String
+    , envFromFile_path :: !FilePath
+    }
+    deriving (Eq, Ord, Show)
 
 -- | What a computed environment starts from.
 data EnvBase
@@ -127,6 +162,8 @@ instance Show EnvSpec where
                 . shows s.envSpec_unset
                 . showString ", envSpec_set = "
                 . shows [(k, "<value>" :: String) | (k, _) <- s.envSpec_set]
+                . showString ", envSpec_fromFile = "
+                . shows s.envSpec_fromFile
                 . showString "}"
 
 instance Show EnvPolicy where
@@ -142,13 +179,13 @@ inheritEnv = InheritEnv
 named by its full path (see the module header).
 -}
 cleanEnv :: [String] -> EnvPolicy
-cleanEnv allow = ControlledEnv (EnvSpec (OnlyFromCaller allow) True [] [])
+cleanEnv allow = ControlledEnv (EnvSpec (OnlyFromCaller allow) True [] [] [])
 
 {- | All of salmon's environment, these names set, these removed, plus the
 target account's @HOME@, @USER@ and @LOGNAME@.
 -}
 explicitEnv :: [(String, String)] -> [String] -> EnvPolicy
-explicitEnv set unset = ControlledEnv (EnvSpec FromCaller True unset set)
+explicitEnv set unset = ControlledEnv (EnvSpec FromCaller True unset set [])
 
 {- | Sets these names on top of a policy ('InheritEnv' becomes 'explicitEnv'
 of them). Later names win over earlier ones.
@@ -156,6 +193,16 @@ of them). Later names win over earlier ones.
 settingEnv :: [(String, String)] -> EnvPolicy -> EnvPolicy
 settingEnv kvs InheritEnv = explicitEnv kvs []
 settingEnv kvs (ControlledEnv s) = ControlledEnv s{envSpec_set = s.envSpec_set <> kvs}
+
+{- | Sets these names, each to the content of its file read when the command
+starts, on top of a policy ('InheritEnv' becomes 'explicitEnv' with only
+these). They win over every other entry; a later one wins over an earlier
+one of the same name. The way to hand a command a secret in its
+environment.
+-}
+settingEnvFromFiles :: [EnvFromFile] -> EnvPolicy -> EnvPolicy
+settingEnvFromFiles fs InheritEnv = settingEnvFromFiles fs (explicitEnv [] [])
+settingEnvFromFiles fs (ControlledEnv s) = ControlledEnv s{envSpec_fromFile = s.envSpec_fromFile <> fs}
 
 -- | Removes these names on top of a policy ('InheritEnv' becomes 'explicitEnv' of them).
 unsettingEnv :: [String] -> EnvPolicy -> EnvPolicy
@@ -188,12 +235,14 @@ identityNames = ["HOME", "LOGNAME", "USER"]
 
 {- | The environment a 'EnvSpec' makes of salmon's, in this order: the base
 (all of it, or the allowed names), the account's identity variables when
-asked for and known, the unset names removed, the set names set (a later
-one winning). One entry per name, sorted by name. Pure and total.
+asked for and known, the unset names removed, the set names set, then the
+'envSpec_fromFile' names set to the values given here (what 'envAtSpawn'
+read, one per entry in order; an entry without a value is skipped), a
+later one winning. One entry per name, sorted by name. Pure and total.
 -}
-resolveEnv :: EnvSpec -> Maybe AccountVars -> [(String, String)] -> [(String, String)]
-resolveEnv spec acct caller =
-    Map.toList (sets (unsets (identity base)))
+resolveEnv :: EnvSpec -> Maybe AccountVars -> [String] -> [(String, String)] -> [(String, String)]
+resolveEnv spec acct fileValues caller =
+    Map.toList (fromFiles (sets (unsets (identity base))))
   where
     -- the first entry of a name is the one a process's getenv sees
     callerMap = Map.fromListWith (\_new old -> old) caller
@@ -205,6 +254,7 @@ resolveEnv spec acct caller =
         _ -> m
     unsets m = foldr Map.delete m spec.envSpec_unset
     sets m = foldl (\acc (k, v) -> Map.insert k v acc) m spec.envSpec_set
+    fromFiles m = foldl (\acc (f, v) -> Map.insert f.envFromFile_name v acc) m (zip spec.envSpec_fromFile fileValues)
 
 {- | Names a process environment cannot carry, or that the @sudo@ rendering
 cannot list: empty, or holding @=@, @,@ or a NUL. Checked at spawn time;
@@ -213,7 +263,7 @@ names are not secret, so they may be reported.
 invalidNames :: EnvSpec -> [String]
 invalidNames s = nub (filter bad names)
   where
-    names = baseNames <> s.envSpec_unset <> fmap fst s.envSpec_set
+    names = baseNames <> s.envSpec_unset <> fmap fst s.envSpec_set <> fmap (.envFromFile_name) s.envSpec_fromFile
     baseNames = case s.envSpec_base of
         FromCaller -> []
         OnlyFromCaller ns -> ns
@@ -242,8 +292,8 @@ envWrapper (RunAsUser m u) (ControlledEnv s) =
 -- | Every name the computed environment may hold, for @sudo --preserve-env=@.
 preservedNames :: EnvSpec -> [String] -> [String]
 preservedNames s ns =
-    let kept = ns <> (if s.envSpec_targetIdentity then identityNames else []) <> fmap fst s.envSpec_set
-        setNames = fmap fst s.envSpec_set
+    let setNames = fmap fst s.envSpec_set <> fmap (.envFromFile_name) s.envSpec_fromFile
+        kept = ns <> (if s.envSpec_targetIdentity then identityNames else []) <> setNames
      in nub (sort (filter (\n -> n `notElem` s.envSpec_unset || n `elem` setNames) kept))
 
 {- | 'Salmon.Builtin.Nodes.RunAs.applyRunAs' under a policy: only 'cmdspec'
@@ -256,7 +306,8 @@ applyRunAsEnv r pol p = maybe p (\w -> p{cmdspec = wrapCmdSpec w p.cmdspec}) (en
 {- | A public description for a node's notes, names only: @Nothing@ for
 'InheritEnv'; otherwise, for instance, @environment: clean, keeping LANG,
 PATH; HOME, USER, LOGNAME of the target; unsetting CABAL_DIR; setting
-CABAL_CONFIG@.
+CABAL_CONFIG; setting PGPASSWORD from \/run\/secrets\/pg@ (a file's path,
+never its content).
 -}
 describeEnvPolicy :: EnvPolicy -> Maybe Text
 describeEnvPolicy InheritEnv = Nothing
@@ -270,6 +321,7 @@ describeEnvPolicy (ControlledEnv s) =
             <> ["HOME, USER, LOGNAME of the target" | s.envSpec_targetIdentity]
             <> ["unsetting " <> list s.envSpec_unset | not (null s.envSpec_unset)]
             <> ["setting " <> list (fmap fst s.envSpec_set) | not (null s.envSpec_set)]
+            <> ["setting " <> f.envFromFile_name <> " from " <> f.envFromFile_path | f <- nub s.envSpec_fromFile]
   where
     list = intercalate ", " . nub . sort
 
@@ -285,6 +337,12 @@ data EnvPolicyFailed
       EnvInvalidValue !String
     | -- | The target account's identity variables were asked for and it has no entry.
       EnvNoAccount !Text
+    | {- | An 'EnvFromFile' whose file could not be read: the variable, the
+      path, and the error's kind (as @does not exist@, @permission denied@).
+      -}
+      EnvFileUnreadable !String !FilePath !String
+    | -- | An 'EnvFromFile' whose content holds a NUL: the variable and the path.
+      EnvFileInvalidValue !String !FilePath
 
 instance Show EnvPolicyFailed where
     show e =
@@ -292,6 +350,8 @@ instance Show EnvPolicyFailed where
             EnvInvalidNames ns -> "invalid variable names " <> show ns
             EnvInvalidValue n -> "the value set for " <> n <> " holds a NUL byte"
             EnvNoAccount a -> "no account database entry for " <> Text.unpack a <> ", whose HOME was asked for"
+            EnvFileUnreadable n path why -> "cannot read the file " <> path <> " for " <> n <> ": " <> why
+            EnvFileInvalidValue n path -> "the file " <> path <> " for " <> n <> " holds a NUL byte"
 
 instance Exception EnvPolicyFailed
 
@@ -310,9 +370,34 @@ envAtSpawn r (ControlledEnv s) p = do
     case [k | (k, v) <- s.envSpec_set, '\0' `elem` v] of
         (k : _) -> throwIO (EnvInvalidValue k)
         [] -> pure ()
+    fileValues <- traverse readEnvFile s.envSpec_fromFile
     caller <- maybe getEnvironment pure p.env
     acct <- if s.envSpec_targetIdentity then Just <$> lookupAccount r else pure Nothing
-    pure p{env = Just (resolveEnv s acct caller)}
+    pure p{env = Just (resolveEnv s acct fileValues caller)}
+
+{- | The value of an 'EnvFromFile': its file's bytes, one trailing @\\n@ (or
+@\\r\\n@) dropped, decoded as the process library will encode them back
+(the file-system encoding, which round-trips any byte), so the child gets
+exactly those bytes. Throws 'EnvFileUnreadable' or 'EnvFileInvalidValue',
+naming the variable and the path, never the content.
+-}
+readEnvFile :: EnvFromFile -> IO String
+readEnvFile f = do
+    got <- try (ByteString.readFile f.envFromFile_path)
+    case got of
+        Left (e :: IOException) -> throwIO (EnvFileUnreadable f.envFromFile_name f.envFromFile_path (ioeGetErrorString e))
+        Right bytes -> do
+            let value = dropNewline bytes
+            if Char8.elem '\0' value
+                then throwIO (EnvFileInvalidValue f.envFromFile_name f.envFromFile_path)
+                else do
+                    enc <- getFileSystemEncoding
+                    ByteString.useAsCStringLen value (GHC.peekCStringLen enc)
+  where
+    dropNewline b
+        | Just b' <- Char8.stripSuffix "\r\n" b = b'
+        | Just b' <- Char8.stripSuffix "\n" b = b'
+        | otherwise = b
 
 lookupAccount :: RunAs -> IO AccountVars
 lookupAccount r = do

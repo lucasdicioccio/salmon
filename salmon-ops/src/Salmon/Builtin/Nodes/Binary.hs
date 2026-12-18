@@ -20,6 +20,7 @@ module Salmon.Builtin.Nodes.Binary (
     withInvokerStdinAtUp,
     withInvokerArgAtUp,
     withInvokerIO,
+    untrackedInvokerExec,
     runsAsNote,
     guardWrapper,
     WrapperFailed (..),
@@ -313,6 +314,19 @@ invokedCommand inv cmd = Command (applyRunAsEnv inv.invoker_runAs inv.invoker_en
 -- | What the invoker does to the 'CreateProcess' as it is started: 'envAtSpawn'.
 invokerSpawn :: Invoker x -> CreateProcess -> IO CreateProcess
 invokerSpawn inv = envAtSpawn inv.invoker_runAs inv.invoker_env
+
+{- | Runs a command as the invoker runs it, for a node that spells out its
+own dependencies and notes instead of using 'withInvoker' (say, because its
+stdin is read at @up@): the identity switch ('invokedCommand'), the
+environment policy at spawn time ('envAtSpawn'), output 'captured', and
+'guardWrapper'. The node must add the notes itself ('runsAsNote', then
+'envPolicyNote' of 'invoker_env') and the identity's provisioning as a
+predecessor. Under 'inheritEnv' it is
+@'guardWrapper' r ('untrackedExec' ('Salmon.Builtin.Nodes.RunAs.commandAs' r cmd) arg stdin)@.
+-}
+untrackedInvokerExec :: Invoker x -> Command x a -> a -> ByteString -> Reporter Report -> IO ()
+untrackedInvokerExec inv cmd arg stdin =
+    guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured (invokedCommand inv cmd) arg stdin
 
 {- | 'withBinary' under an 'Invoker': the command is rewritten by
 'applyRunAs' before it is closed over (so its 'CommandStart',

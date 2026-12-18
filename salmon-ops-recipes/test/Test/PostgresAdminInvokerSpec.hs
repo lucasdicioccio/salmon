@@ -29,7 +29,7 @@ import Salmon.Builtin.Nodes.Binary (Command (..))
 import Salmon.Builtin.Nodes.Filesystem (File (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
-import Salmon.Builtin.Nodes.RunAs (Invoker (..), Mechanism (..), RunAs (..), commandAs)
+import Salmon.Builtin.Nodes.RunAs (Invoker (..), Mechanism (..), RunAs (..), cleanEnv, commandAs, withEnvPolicy)
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -343,6 +343,13 @@ invokerTests =
                     === Just ("set user password for " <> n <> " from file at /run/secrets/x.pass", runsAsSudo)
                  )
             .&&. (renderedAt (mkRef "pg-replication-user" (n, viaSudo)) (Postgres.replicationUserAs silent ignoreTrack sudoInvoker 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create replication user " <> n, runsAsSudo))
+    , testProperty "userPassFileAs under an environment policy: same Ref, the policy's note after the identity's, as userAs" $ forAll genName $ \n ->
+        let pol = cleanEnv ["PATH"]
+            inv = withEnvPolicy pol sudoInvoker
+            envNote = "environment: clean, keeping PATH; HOME, USER, LOGNAME of the target"
+         in (renderedAt (mkRef "pg-user" (n, viaSudo)) (Postgres.userPassFileAs silent ignoreTrack inv 5432 (PreExisting "/run/secrets/x.pass") (Postgres.User n))
+                === Just ("set user password for " <> n <> " from file at /run/secrets/x.pass", runsAsSudo <> [envNote]))
+                .&&. (fmap snd (renderedAt (mkRef "pg-user" (n, viaSudo)) (Postgres.userAs silent ignoreTrack inv 5432 (Postgres.User n) (Postgres.Password "p"))) === Just (runsAsSudo <> [envNote]))
     , testProperty "group, grant, ownership, membership through sudo" $ forAll genName $ \g -> forAll genName $ \u ->
         let member = Postgres.groupMemberAs silent ignoreTrack sudoInvoker 5432 (Postgres.Group g) ignoreTrack (Postgres.UserRole (Postgres.User u))
             acl = Postgres.AccessRight (Postgres.Database g) (Postgres.UserRole (Postgres.User u)) [Postgres.CONNECT]

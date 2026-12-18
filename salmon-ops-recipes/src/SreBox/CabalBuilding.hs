@@ -13,7 +13,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Git as Git
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Upx as Upx
-import Salmon.Builtin.Nodes.RunAs (RunAs (..))
+import Salmon.Builtin.Nodes.RunAs (EnvPolicy, RunAs (..), cleanEnv, inheritEnv)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -158,13 +158,22 @@ cabalRepoOnlyBuild ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuild r = cabalRepoOnlyBuildAs r RunAsSelf ignoreTrack
+cabalRepoOnlyBuild r = cabalRepoOnlyBuildWith inheritEnv r RunAsSelf ignoreTrack
 
 {- | 'cabalRepoOnlyBuild' with the clone and the build both run as the given
 identity (say @'runAsUser' ('User' "builder")@), whose provisioning (the
-account, the wrapper) is the 'Track'' 'RunAs'. 'RunAsSelf' is
-'cabalRepoOnlyBuild' exactly: the track is never run and every node renders
-as it always did.
+account, the wrapper) is the 'Track'' 'RunAs', in a clean environment:
+@'cleanEnv' [\"PATH\"]@, so the commands get salmon's @PATH@ and the
+account's @HOME@, @USER@ and @LOGNAME@, and nothing else of salmon's
+environment (a @CABAL_DIR@ naming root's store, @GIT_*@, @SSH_AUTH_SOCK@).
+It is 'cabalRepoOnlyBuildWith' of that policy; pick another policy there
+(say @'inheritEnv'@, what this did before the policy existed, or a
+'cleanEnv' keeping @SSH_AUTH_SOCK@ for an ssh remote).
+
+The policy applies to 'RunAsSelf' too: @cabalRepoOnlyBuildAs r RunAsSelf@
+is 'cabalRepoOnlyBuild' in a clean environment, with the policy in the
+clone's and the build's notes ('Binary.envPolicyNote'), no longer the same
+graph.
 
 Under another identity, the clone directory @.\/git-repos\/\<dirname\>@ is
 created owned by that account ("Salmon.Builtin.Nodes.Git.cloneDirs") and
@@ -187,14 +196,34 @@ cabalRepoOnlyBuildAs ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuildAs r runAs provision dirname _bindir sysdeps target remote branch subdir flags =
+cabalRepoOnlyBuildAs = cabalRepoOnlyBuildWith (cleanEnv ["PATH"])
+
+{- | 'cabalRepoOnlyBuildAs' under any environment policy, for both the clone
+and the build ("Salmon.Builtin.Nodes.RunAs.Env"). @'cabalRepoOnlyBuildWith'
+'inheritEnv' r 'RunAsSelf' 'ignoreTrack'@ is 'cabalRepoOnlyBuild'.
+-}
+cabalRepoOnlyBuildWith ::
+    EnvPolicy ->
+    Reporter Report ->
+    RunAs ->
+    Track' RunAs ->
+    CloneDir ->
+    BinaryDir ->
+    Op ->
+    CabalTarget ->
+    Git.Remote ->
+    Git.BranchName ->
+    SubDir ->
+    Cabal.CabalFlags ->
+    Op
+cabalRepoOnlyBuildWith pol r runAs provision dirname _bindir sysdeps target remote branch subdir flags =
     op `inject` sysdeps
   where
     op = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath ->
         Cabal.build (contramap (CallCabal target) r) cabal flags (Cabal.Cabal repopath target)
     repo = Git.Repo "./git-repos/" dirname remote (Git.Branch branch)
-    git = Binary.Invoker Debian.git runAs provision
-    cabal = Binary.Invoker (Track $ \_ -> noop "preinstalled") runAs provision
+    git = Binary.InvokerWith Debian.git runAs provision pol
+    cabal = Binary.InvokerWith (Track $ \_ -> noop "preinstalled") runAs provision pol
     mkrepo = Track $ Git.repo (contramap (CallGit target) r) git
 
 type VersionString = Text
