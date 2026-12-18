@@ -272,6 +272,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PinnedEgressSpec
                     , Test.RunAsSpec
                     , Test.SalmonInitProtocolSpec
+                    , Test.SalmonInitServiceSpec
                     , Test.InvokerSpec
                     , Test.InvokerBuildToolsSpec
                     , Test.OwnedOutputSpec

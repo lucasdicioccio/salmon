@@ -246,6 +246,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Guard (Guard (..), PreconditionUnmet (..), guardOf)
 import Salmon.Op.Mailbox (Instruction (..), Mailbox)
 import qualified Salmon.Op.Mailbox as Mailbox
+import Salmon.Op.Reattach (reattaches)
 import Salmon.Op.Ref (Ref, unRef)
 import Salmon.Op.Status (Direction (..), Stability (..), Status (..), newStatus, note, settle, touch, unsettle, waitStability, wedged)
 import Salmon.Op.Supervision (Micros (..), Restart (..), Strategy (..), Supervision (..), millis, seconds, supervisionOf, toNanos)
@@ -797,6 +798,7 @@ startUpkeepWith windows report (Kept prior) tend dag = do
                       -- guard to stand in front of. See "Salmon.Builtin.Guarded".
                       ctxGuard = if holds then Nothing else guardOf act.extension
                     , ctxHold = holdOf windows act.extension
+                    , ctxReattach = holds && reattaches act.extension
                     , ctxRecheck = windowsRecheck windows
                     }
         -- A 'Settled' claim is about an effect that persists on its own, and
@@ -952,6 +954,10 @@ data Ctx ext = Ctx
     -- 'Salmon.Op.Window.disruptive', and for all of them under 'noWindows'.
     , ctxRecheck :: !Micros
     -- ^ the longest a held node sleeps before asking 'ctxHold' again.
+    , ctxReattach :: !Bool
+    -- ^ a managed node whose action attaches to an effect already in place
+    -- ("Salmon.Op.Reattach"): held even when its check is satisfied on the
+    -- way in. 'False' for every other node.
     }
 
 {- | What 'upping' is to do about the node's own check before acting.
@@ -1259,6 +1265,14 @@ upkeep standing ctx =
                             verdict <- maybe (runCheck act) pure early
                             pure (if satisfiedBy verdict then Left verdict else Right verdict)
                     case decided of
+                        -- the effect is there, and this node's action
+                        -- attaches to it rather than starting a second
+                        -- one: hold it, so the effect's end is seen when
+                        -- it happens. See "Salmon.Op.Reattach".
+                        Left _
+                            | ctxReattach ctx
+                            , Just action <- holding ->
+                                hold action tally
                         Left verdict -> do
                             say (Acted (UpDown.Skip act))
                             reached verdict tally
