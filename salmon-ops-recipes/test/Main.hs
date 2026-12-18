@@ -75,6 +75,7 @@ import qualified Test.ClickHouseBackupSpec as ClickHouseBackupSpec
 import qualified Test.PeerDBSpec as PeerDBSpec
 import qualified Test.PgBouncerSpec as PgBouncerSpec
 import qualified Test.PgBouncerSandboxSpec as PgBouncerSandboxSpec
+import qualified Test.PgBouncerScramSpec as PgBouncerScramSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
 import qualified Test.HaproxySpec as HaproxySpec
 import qualified Test.MonitoringSpec as MonitoringSpec
@@ -182,6 +183,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 [ -- first, so a -p on it pulls in nothing before it; a
                   -- container of its own, no PATH shim
                   PgBouncerSandboxSpec.tests
+                , PgBouncerScramSpec.tests
                 , DebootstrapSpec.tests
                 , -- these two shim PATH, which is process-global
                   PostgresInitSpec.tests

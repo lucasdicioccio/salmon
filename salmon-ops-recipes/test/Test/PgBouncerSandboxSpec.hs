@@ -82,6 +82,7 @@ cfg =
         , PgBouncer.bouncer_default_pool_size = 2
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Nothing
+        , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
         }
 
 run :: String -> IO ()

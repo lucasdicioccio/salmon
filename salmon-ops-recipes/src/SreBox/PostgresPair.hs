@@ -1833,6 +1833,11 @@ bouncerSetupScript pair b =
             , PgBouncer.bouncer_default_pool_size = poolSize b
             , PgBouncer.bouncer_admin_users = [b.bouncer_console_user]
             , PgBouncer.bouncer_routing_file = Just b.bouncer_routing_path
+            , -- the ini as it was (auth_type = md5). The pre-provisioned auth
+              -- file decides the rest: pgbouncer uses SCRAM for a user whose
+              -- entry is a SCRAM secret, and a cleartext entry answers a SCRAM
+              -- upstream; only an md5 entry needs an md5 hba line.
+              PgBouncer.bouncer_auth = PgBouncer.Md5Auth
             }
 
 {- | A declaration whose paths would not survive being spliced into a script
