@@ -4283,6 +4283,34 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   these 9p-root guests etcd cannot keep its data under `/var/lib` (bbolt's `mmap` fails) nor on
   `/run` (smaller than its 64 MB WAL preallocation); it uses `/dev/shm`. The Patroni harness uses
   its own addresses (`10.99.0.11`-`.13`), apart from the other VM specs' `.2`-`.5`.
+  **T1 and T3** (feature `9b894d6f`), `Test/PatroniFailoverSpec.hs`: one scenario (`t1ThenT3`) written
+  against a `Lab` (how a member's machine is reached, killed and brought back) and run on two labs.
+  Layer 0: `t3Changes` (two observations of the cluster, each member's `/patroni` role,
+  `pg_postmaster_start_time()`, Patroni's pid and `patroni.yml`'s digest+mtime, plus the DCS's
+  `/config`; every difference is one line naming the member) and `t1Problems` (exactly one leader, not
+  the old one, the old one a replica), with properties (no change against itself, order-free, any one
+  perturbed field reported once naming its member, the T1 verdict's exact condition), and the
+  constraint T3 puts on checks: `interpretMember`'s verdict is the same whatever role is reported
+  (property), a rejoining member is `Unknown`, `patroni.yml` names no role. **Layer 2, run** (rootless
+  podman, Debian trixie's Patroni, in the heavy group): two members and one etcd in one container as in
+  T4, the controller (`clusterConfig` with a reload-only `work_mem`) run up first; the leader's
+  "machine" is killed by `SIGKILL` to its Patroni and then its postmaster; the other member leads
+  within ttl + loop_wait + 10s (asserted `<= 50s`; 28.3s in the run of 2026-12-18; the time is printed as a `NOTE:`), accepts a write,
+  the killed member's Patroni is started again and it rejoins as a replica (pg_rewind) with both rows;
+  then the controller is run up again, every `checkMember` and the controller's check are `Success`,
+  each `patroni.yml` on disk is byte for byte `renderPatroni`, and an observation 12s later equals the
+  one before the pass (no restart, no config write, no role change, `/config` unchanged).
+  **What "run up on every member" is not**: no binary declares `patroniMember`, so the member graph's
+  `up` is not run anywhere (not in the container, which has no systemd, nor on a guest); what is
+  asserted is what it would find (its file node's content in place, its top check `Success`). **Layer 3,
+  written, never run**: same scenario on the three-VM harness, etcd alone on guest 2 (so the kill never
+  takes the DCS), members on guests 1 and 3 as an enabled `patroni.service` rendered from `unitConfig`
+  (without the secrets-watch line `systemdServiceWatching` adds) with Debian's cluster unit masked; the
+  kill is `sysrq b` two seconds out with the guest's tap taken off the bridge before it lands (a rebooted
+  guest that reached etcd before its lease expired would take the lease back), the revival is putting
+  the tap back and `waitForSsh` (now exported). Skipped here: the three `patroni-N` rootfses do not
+  exist (built as root by `salmon-patroni-rootfs`), so `requirePatroniVmPrereqs` skips loudly. Not done:
+  HAProxy in front ("writes through HAProxy resume"): writes are checked on the new leader directly.
   **Jobs that run on exactly one member** (spec "Nodes that must run on exactly one member").
   `Patroni.pat_tags :: MemberTags` renders a top-level `tags:` section *appended* after everything
   else, and none at all for `noTags`, so an untagged member's `patroni.yml` is byte-identical to

@@ -67,6 +67,7 @@ module Test.Harness (
     sshArgv,
     quoteForRemoteShell,
     scpToVm,
+    waitForSsh,
     guestBinary,
     testHarnessUser,
     hasVmPrivileges,

@@ -228,6 +228,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PatroniRollingMaintenanceSpec
                     , Test.PgPairDemoSpec
                     , Test.PatroniArchiveVmsSpec
+                    , Test.PatroniFailoverSpec
                     , Test.PatroniHarnessSpec
                     , Test.PatroniVms
                     , Test.PostgresPairSpec
