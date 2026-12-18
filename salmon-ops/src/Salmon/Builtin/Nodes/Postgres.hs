@@ -298,8 +298,12 @@ databaseAs r server psql port db =
             actions
                 { -- keyed by port as well as name, for the reason given at
                   -- 'alterSystemSet': two clusters on one box each hold their
-                  -- own "appdb". 'cloneDatabase' uses the same key on
-                  -- purpose, since a clone is a database at the same site.
+                  -- own "appdb". 'cloneDatabase' and the templates key
+                  -- @"pg-db" (port, name)@ without an identity (their down
+                  -- drops data, so their 'Ref' was left alone when
+                  -- 'postgresAdminRef' put the identity in every admin
+                  -- node's): a clone and a 'database' of one name are two
+                  -- nodes, not a collision.
                   ref = postgresAdminRef psql "pg-db" (port, db.getDatabase)
                 , up = up r'
                 , help = Text.unwords ["create db", db.getDatabase]
@@ -767,24 +771,32 @@ postgresAdmin psql = Invoker psql postgresAdminRunAs ignoreTrack
 {- | The @postgres@ account by another 'Mechanism': @'postgresAdminVia'
 'ViaSudo'@ is what a salmon process that is not root uses, given a sudoers
 rule letting it run @psql@ as @postgres@ without a password (@sudo -n@).
-The node's 'Ref' then carries the 'RunAs' ('postgresAdminRef').
+The node's 'Ref' carries the 'RunAs' ('postgresAdminRef'), as it does for
+every invoker, so the same node through 'postgresAdmin' and through this one
+are two nodes.
 -}
 postgresAdminVia :: Mechanism -> Track' (Binary "psql") -> Invoker "psql"
 postgresAdminVia m psql = Invoker psql (RunAsUser m (Identity.User "postgres")) ignoreTrack
 
-{- | The 'Ref' of an admin node: @'mkRef' kind key@ for
-'postgresAdminRunAs', the identity these nodes always had, so every
-declaration through the default invoker keeps the 'Ref' it had before the
-nodes took an 'Invoker'; @'mkRef' kind (key, runAs)@ for any other
-identity, as 'Binary.invokerRef' does (the node-author convention "a node
-taking an 'Invoker' keys its 'Ref' on the 'RunAs'"). 'Binary.invokerRef'
-itself keeps the bare key for 'RunAsSelf' instead, which here would change
-every existing admin node's 'Ref'.
+{- | The 'Ref' of an admin node: @'mkRef' kind (key, runAs)@, the
+'Invoker''s identity in the key whatever it is, 'postgresAdminRunAs' (the
+default, @postgres@ via @runuser@) and 'RunAsSelf' included (the
+node-author convention "a node taking an 'Invoker' keys its 'Ref' on the
+'RunAs'", without 'Binary.invokerRef''s bare key for 'RunAsSelf'). One
+rule for every identity, the owner's decision (feature @063ed470@): until
+then the default identity kept the bare @'mkRef' kind key@ the nodes had
+before they took an 'Invoker', so this changed the 'Ref' of every admin
+node declared through the default invoker. A declaration under two
+identities is two effect sites, two nodes (not a @Conflicting@ pair), each
+running its idempotent command.
+
+The nodes outside this module that share an admin node's effect site on
+purpose and do not take an 'Invoker' yet ("Salmon.Builtin.Nodes.Postgres.Logical"'s
+@wal_level@ and slot nodes) key it with 'postgresAdminRunAs', so they still
+collide with the admin nodes declared through the default invoker.
 -}
 postgresAdminRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
-postgresAdminRef inv kind key
-    | inv.invoker_runAs == postgresAdminRunAs = mkRef kind key
-    | otherwise = mkRef kind (key, inv.invoker_runAs)
+postgresAdminRef inv kind key = mkRef kind (key, inv.invoker_runAs)
 
 {- | commands to bootstrap PG roles and dbs as admin
 expected to run as user "postgres" in Debian to handle the nopassword initial state

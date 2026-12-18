@@ -204,7 +204,7 @@ pgUserAct = actAt "pg-user" "app"
 actAt :: Text -> Text -> Op -> Act Extension
 actAt kind key o =
     maybe (error ("no " <> Text.unpack kind <> " node")) id $
-        Map.lookup (mkRef kind key) (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
+        Map.lookup (Postgres.postgresAdminRef (Postgres.postgresAdmin ignoreTrack) kind key) (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
 
 {- | What the node renders is what it rendered before it had a check: a
 changed representative is a restart of what stands on it. The one note is

@@ -10,7 +10,7 @@ Defined in [`Salmon.Builtin.Nodes.Postgres`](../../salmon-ops/src/Salmon/Builtin
 
 ## Effect site
 
-The node's `ref` is `pg-user`, keyed by the role (the same effect site as the plain login role). Two declarations with the same `ref` are the same effect site. If they differ, the last one wins and the other is reported `Conflicting`.
+The node's `ref` is `pg-user`, keyed by the role and the identity its `psql` runs as (`postgres` via `runuser` by default, see `postgresAdminRef`), so the same declaration under another invoker is another effect site (the same effect site as the plain login role under the same invoker). Two declarations with the same `ref` are the same effect site. If they differ, the last one wins and the other is reported `Conflicting`.
 
 ## check
 

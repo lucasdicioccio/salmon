@@ -122,9 +122,12 @@ template r cluster psql server tpl build =
             batch (Postgres.dropTemplateSql name) $ \dropIt ->
                 op "pg-template" (deps [run cluster server]) $ \actions ->
                     actions
-                        { -- the same key as 'Postgres.database': a template is a
+                        { -- the same key as 'Postgres.cloneDatabase': a template is a
                           -- database at that site, and declaring a template and a
                           -- clone under one name is a collision worth reporting.
+                          -- 'Postgres.database' shared it until its 'Ref' took
+                          -- the invoker's identity (feature 063ed470); this one
+                          -- was left alone, its down drops the template.
                           ref = mkRef "pg-db" (port, name)
                         , help = Text.unwords ["builds template database", name]
                         , notes = templateNotes tpl
