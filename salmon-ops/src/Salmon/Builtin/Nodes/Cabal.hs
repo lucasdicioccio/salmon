@@ -4,7 +4,7 @@
 module Salmon.Builtin.Nodes.Cabal where
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker, invokerRef, withInvoker)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Op.Ref
@@ -49,51 +49,51 @@ data CandidateStatus
     | Public
     deriving (Show, Ord, Eq)
 
-build :: Reporter Report -> Track' (Binary "cabal") -> CabalFlags -> Cabal -> Op
+build :: Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> Op
 build r cabal flags c =
-    withBinary cabal cabalRun (Build flags c) $ \up ->
+    withInvoker cabal cabalRun (Build flags c) $ \up ->
         op "cabal-build" nodeps $ \actions ->
             actions
                 { help = "cabal builds a target"
-                , ref = mkRef "cabal-build" (show c)
+                , ref = invokerRef cabal "cabal-build" (show c)
                 , up = up r'
                 }
   where
     r' = contramap (CabalBuild c) r
 
-install :: Reporter Report -> Track' (Binary "cabal") -> CabalFlags -> Cabal -> FilePath -> Op
+install :: Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
 install r cabal flags c installdir =
-    withBinary cabal cabalRun (Install flags c installdir) $ \up ->
+    withInvoker cabal cabalRun (Install flags c installdir) $ \up ->
         op "cabal-install" previous $ \actions ->
             actions
                 { help = "cabal builds a target"
-                , ref = mkRef "cabal-install" (show c)
+                , ref = invokerRef cabal "cabal-install" (show c)
                 , up = up r'
                 }
   where
     r' = contramap (CabalInstall c) r
     previous = deps [dir (Directory installdir)]
 
-test :: Reporter Report -> Track' (Binary "cabal") -> CabalFlags -> Cabal -> FilePath -> Op
+test :: Reporter Report -> Invoker "cabal" -> CabalFlags -> Cabal -> FilePath -> Op
 test r cabal flags c installdir =
-    withBinary cabal cabalRun (Test c) $ \up ->
+    withInvoker cabal cabalRun (Test c) $ \up ->
         op "cabal-test" previous $ \actions ->
             actions
                 { help = "cabal tests a target"
-                , ref = mkRef "cabal-test" (show c)
+                , ref = invokerRef cabal "cabal-test" (show c)
                 , up = up r'
                 }
   where
     r' = contramap (CabalTest c) r
     previous = deps [dir (Directory installdir)]
 
-sdist :: Reporter Report -> Track' (Binary "cabal") -> Cabal -> FilePath -> Op
+sdist :: Reporter Report -> Invoker "cabal" -> Cabal -> FilePath -> Op
 sdist r cabal c dirpath =
-    withBinary cabal cabalRun (SDist c dirpath) $ \up ->
+    withInvoker cabal cabalRun (SDist c dirpath) $ \up ->
         op "cabal-sdist" (deps [enclosingdir]) $ \actions ->
             actions
                 { help = "cabal sdist a package"
-                , ref = mkRef "cabal-sdist" (dirpath, c.cabalTarget)
+                , ref = invokerRef cabal "cabal-sdist" (dirpath, c.cabalTarget)
                 , up = up r'
                 }
   where
@@ -101,25 +101,25 @@ sdist r cabal c dirpath =
     enclosingdir :: Op
     enclosingdir = dir (Directory dirpath)
 
-upload :: Reporter Report -> Track' (Binary "cabal") -> Track' FilePath -> FilePath -> Op
+upload :: Reporter Report -> Invoker "cabal" -> Track' FilePath -> FilePath -> Op
 upload r cabal mkTarfile path =
-    withBinary cabal cabalRun (Upload Candidate path) $ \up ->
+    withInvoker cabal cabalRun (Upload Candidate path) $ \up ->
         op "cabal-upload" (deps [run mkTarfile path]) $ \actions ->
             actions
                 { help = "cabal uploads a package"
-                , ref = mkRef "cabal-upload" path
+                , ref = invokerRef cabal "cabal-upload" path
                 , up = up r'
                 }
   where
     r' = contramap (CabalUpload Candidate path) r
 
-publish :: Reporter Report -> Track' (Binary "cabal") -> Track' FilePath -> FilePath -> Op
+publish :: Reporter Report -> Invoker "cabal" -> Track' FilePath -> FilePath -> Op
 publish r cabal mkTarfile path =
-    withBinary cabal cabalRun (Upload Public path) $ \up ->
+    withInvoker cabal cabalRun (Upload Public path) $ \up ->
         op "cabal-publishes" (deps [run mkTarfile path]) $ \actions ->
             actions
                 { help = "cabal publishes a package"
-                , ref = mkRef "cabal-publish" path
+                , ref = invokerRef cabal "cabal-publish" path
                 , up = up r'
                 }
   where
@@ -144,7 +144,7 @@ cabalRun = Command $ go
 data Instructions (s :: Symbol)
     = Instructions
     { installed_name :: Text
-    , instructions_binary :: Track' (Binary "cabal")
+    , instructions_invoker :: Invoker "cabal"
     , instructions_cabal :: Cabal
     , instructions_cabal_flags :: CabalFlags
     , instructions_installdir :: FilePath
@@ -162,7 +162,7 @@ installed r instr =
     op =
         install
             r
-            instr.instructions_binary
+            instr.instructions_invoker
             instr.instructions_cabal_flags
             instr.instructions_cabal
             instr.instructions_installdir

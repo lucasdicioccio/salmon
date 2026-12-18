@@ -9,6 +9,7 @@ module Salmon.Builtin.Nodes.Binary (
     -- * Whose identity a command runs under
     Invoker (..),
     asSelf,
+    invokerRef,
     withInvoker,
     withInvokerStdin,
     withInvokerStdinTapped,
@@ -72,6 +73,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
 import Data.Foldable (toList)
+import Data.Hashable (Hashable)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import qualified Data.Sequence as Seq
 import Data.Text (Text)
@@ -178,6 +180,20 @@ command, same dependencies, same node.
 asSelf :: Track' (Binary x) -> Invoker x
 asSelf t = Invoker t RunAsSelf ignoreTrack
 
+{- | The 'Ref' of a node that takes an 'Invoker' (the node-author convention
+"a node taking an 'Invoker' puts its 'RunAs' in its 'mkRef' key"):
+@'mkRef' kind key@ for 'RunAsSelf', which is exactly the 'Ref' a node
+converted from 'withBinary' always had, and @'mkRef' kind (key,
+'invoker_runAs')@ for any other identity, so that one command declared under
+two identities is two effect sites. Adding 'RunAsSelf' to the key would
+change every existing node's 'Ref' ('mkRef' hashes the whole key), which is
+why self keeps the bare key.
+-}
+invokerRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
+invokerRef inv kind key = case inv.invoker_runAs of
+    RunAsSelf -> mkRef kind key
+    r -> mkRef kind (key, r)
+
 {- | 'tracking' the invoker's binary, then, unless it is 'RunAsSelf', adding
 'runsAsNote' to the node and making its identity's provisioning a
 predecessor too. 'RunAsSelf' adds no predecessor at all (not even an empty
@@ -199,10 +215,18 @@ does this to the node its consumer returns, so that @serve@, which compares
 changed representative (owner's decision, 2026-12-17). Only the
 consumer's own node is amended ('amendNode'): its dependencies are not, and
 an 'Actionless' result has nowhere to carry the note.
+
+Appended once: a node running two commands under one invoker (nested
+'withInvoker's, as @Git.repo@'s clone and pull) is amended by each, and
+carries the note once.
 -}
 runsAsNote :: RunAs -> Extension -> Extension
 runsAsNote RunAsSelf e = e
-runsAsNote r e = e{notes = e.notes <> ["runs as " <> describeRunAs r]}
+runsAsNote r e
+    | note `elem` e.notes = e
+    | otherwise = e{notes = e.notes <> [note]}
+  where
+    note = "runs as " <> describeRunAs r
 
 -- | The command as the invoker runs it: every rendering through 'applyRunAs'.
 invokedCommand :: Invoker x -> Command x arg -> Command x arg

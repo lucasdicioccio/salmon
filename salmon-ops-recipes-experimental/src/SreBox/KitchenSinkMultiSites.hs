@@ -21,6 +21,7 @@ import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Git as Git
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Self as Self
@@ -276,7 +277,7 @@ stanzaUploadSources r rsyncRemote cfg =
     sshRemote = (\(Rsync.Remote a b) -> Ssh.Remote a b) rsyncRemote
     mkRemoteDir = Ssh.call (contramap MakeRemoteDir r) Debian.ssh ignoreTrack sshRemote "mkdir" ["-p", Text.pack setup.stanza_setup_dir] ""
 
-    cloneSite = Track $ Git.repo (contramap CloneSources r) Debian.git
+    cloneSite = Track $ Git.repo (contramap CloneSources r) (Binary.asSelf Debian.git)
     -- upload sources
     uploadSources repoDir =
         Rsync.sendDir (contramap UploadSources r) Debian.rsync ignoreTrack (FS.Directory (FS.directoryPath repoDir <> "/")) rsyncRemote site.site_setup_sourceDir

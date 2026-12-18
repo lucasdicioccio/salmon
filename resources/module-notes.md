@@ -2957,6 +2957,58 @@ closed over (so `CommandStart`/`CommandStopped`/`CommandFailed` carry the wrappe
   **Not run**: an identity switch on a real box that succeeds; `sudo` refusing (never executed in tests);
   `WrapperMissing` (every wrapper is installed here).
 
+**Step 6: `Cabal`, `Git`, `Npm`, `Spago` take an `Invoker`** (feature `3352f3d8`). Every smart constructor that took
+`Track' (Binary x)` (`Cabal.build/install/test/sdist/upload/publish`, `Cabal.Instructions` whose field is now
+`instructions_invoker`, `Npm.install`, `Spago.build/bundleApp`, `Git.repo/repoFull/addfiles/commit/tag/remote/push`)
+takes an `Invoker x` and calls `withInvoker`; callers (`SreBox.CabalBuilding`, `SreBox.Postgrest`, the experimental
+`GeneratedSite`/`KitchenSinkBlog`/`KitchenSinkMultiSites`) pass `asSelf`. `GeneratedSite.autoPublishGit` stays a
+`Track' (Binary "git")` (it is also `justInstall`ed).
+
+- **`invokerRef inv kind key`** (`Binary.hs`, re-exported by `RunAs.hs`) is how each converted node keys its `Ref`:
+  `mkRef kind key` for `RunAsSelf` (the old key, so every existing `Ref` is unchanged) and `mkRef kind (key, runAs)`
+  otherwise. Use it for the next conversion.
+- **A clone under another identity declares its clone directory** (`Git.cloneDirs`): `dirWith` owner = the account
+  (and, for `ViaSetpriv`, its group) on `repoClonedir </> repoLocalName`, after the enclosing `dir`. Only the clone
+  directory is given away, never the enclosing one (shared, or `/opt`). Without it `git clone` as the account fails
+  (Permission denied, observed). `RunAsSelf` declares only the enclosing `dir`, as before. Two accounts on one clone
+  are one clone directory, so the fold reports that `directory` node `Conflicting`; self plus another account on one
+  clone directory is **not** reported (self declares no clone-directory node) and would clash at run time.
+- **`runsAsNote` is appended once**: a node with nested `withInvoker`s on one invoker (`Git.repo`'s clone and pull,
+  `Git.tag`'s check and tag) carried the note twice before; `runsAsNote` now skips a note already there. Only
+  `RunAsUser` nodes are affected, and none existed.
+- **`SreBox.CabalBuilding.cabalRepoOnlyBuildAs r runAs provision ...`**: `cabalRepoOnlyBuild` with the clone and the
+  build under one identity; `cabalRepoOnlyBuild = cabalRepoOnlyBuildAs r RunAsSelf ignoreTrack` (graph pinned equal).
+  This is the "builds run as `builder`" recipe the spec asked for. `cabalRepoBuild` (install + `upx`) and
+  `publishHackage` were not given one (below).
+- **What this makes expressible, and what not** (the evidence for the L3 decision): a clone, a pull and a
+  `cabal`/`npm`/`spago` build as `builder`, in one graph with root's nodes, ordered by ordinary edges, one process,
+  `serve` unchanged. Not expressible by these nodes alone: (a) **environment**: salmon's own environment reaches the
+  build (`runuser` set `HOME` to the account's and kept `PATH` and `CABAL_DIR`, observed): the guest-builder image's `CABAL_DIR=/cabal` made
+  `cabal build` as `builder` fail until the test overrode it; no `env` policy on `Invoker` (owner, 2026-09-26);
+  (b) **directories the node does not own**: `Cabal.install`'s `installdir`, `Spago.bundleApp`'s output directory
+  and `Cabal.sdist`'s are plain `dir`s made by root; giving them away is not the node's call (`/opt/builds/bin` is
+  then executed by root), and a caller's `dirWith` of the same path collides with the node's `dir` (same `Ref`);
+  (c) **in-process work** (`dir`, `filecontents`, `Git.addfiles`' file nodes) still runs as root, so root-owned files
+  land in the account's clone; (d) **mixed identities on one clone**: root's `git` refuses the account's clone
+  ("dubious ownership", observed), so `Git.tag`/`commit`/`push` must run under the clone's identity; (e) **cwd**:
+  `CabalBuilding`'s clone directory is relative (`./git-repos/`), so the account must be able to enter salmon's
+  working directory; (f) a clone moved from self to an account is only re-owned at its top directory (`dirWith` is
+  not recursive): the old contents stay root's and the pull fails; (g) **post-processing as root** (`upx` on the
+  installed binary in `cabalRepoBuild`) runs root over a file the account wrote, which is exactly what the spec says
+  contains nothing.
+- **Run**: `Test/InvokerBuildToolsSpec.hs`. Layer 0: QuickCheck (500 cases) that every converted constructor under
+  `asSelf` (and under `RunAsSelf` with a provisioning track) expands to the same graph as a copy of the pre-change
+  constructor (shape, every `Ref`, every representative); the 16 root `Ref`s as literals; another identity changes
+  only the root's `Ref` and appends the note once; two identities are two `Ref`s; keys are `(old key, runAs)`; every
+  command's argv under `runuser -u builder --` with `cwd` kept (no process started); the clone directory's owner
+  notes; the recipe's graph. Layer 2 (rootless podman, the guest-builder image, `--network none`, root in the
+  container): the argv the nodes render run with `podman exec [-w cwd]`: the clone into root's `/srv/build` refused,
+  the clone into a `builder`-owned clone directory made, the pull, `cabal build` failing with root's `CABAL_DIR` and
+  succeeding with the account's, `dist-newstyle` owned by `builder`, root's `git` refusing the clone. **Not run**: a
+  salmon process running these nodes as root on a real box (the container check runs the rendered argv, and
+  reproduces `dirWith`'s chown with `mkdir`/`chown`; the pull's argv is `commandAs` of the same command, since the
+  node picks pull only when the host has a `.git`); `npm`/`spago` as another account; `sudo`/`setpriv`; `serve`.
+
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 
 Step 1 of `specs/netns-traffic-pinning.md`: `netns`, `moveInterface`, `inNetNamespace`/`wrapCommand`. A new

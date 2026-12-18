@@ -75,6 +75,7 @@ tests =
             , testProperty "run as another identity, only a runs-as note is appended" prop_otherAppendsNote
             , testCase "the note's text" runsAsNoteText
             , testCase "the note is on the node only, not on the binary or the identity" noteOnNodeOnly
+            , testCase "nested invokers on one node note it once" noteOnce
             ]
         , testGroup
             "a failed wrapper is not a failed command"
@@ -276,7 +277,10 @@ prop_otherAppendsNote =
     forAll ((,,,,,) <$> genUserRunAs <*> genText <*> genText <*> listOf genText <*> genText <*> elements [minBound .. maxBound]) $ \(r, s, h, ns, d, v) ->
         let o = bare s h ns d
             through = via v (Invoker binary r identity) o
-            expected = (\(k, rep) -> (k, rep{Dag.repNotes = ns <> ["runs as " <> describeRunAs r]})) <$> rendered o
+            note = "runs as " <> describeRunAs r
+            -- appended once: a note already there is not repeated
+            withNote = if note `elem` ns then ns else ns <> [note]
+            expected = (\(k, rep) -> (k, rep{Dag.repNotes = withNote})) <$> rendered o
          in counterexample (show v) $ rendered through === expected
 
 runsAsNoteText :: IO ()
@@ -359,3 +363,9 @@ realRefusal prog r = do
                     assertBool "the wrapper's own line kept" ((C8.pack prog <> ": ") `C8.isPrefixOf` e.wrapperFailed_stderr)
                     assertBool "the public text has no stderr" (not ("SECRET" `Text.isInfixOf` Text.pack (show e)))
                 Right () -> assertFailure (prog <> " did not refuse")
+
+noteOnce :: IO ()
+noteOnce = do
+    let inv = Invoker binary nobody identity
+        o = withInvoker inv sh ["-c", "true"] (\_ -> withInvoker inv sh ["-c", "false"] (\_ -> bare "probe" "a probe" [] ""))
+    assertEqual "one note" (Just ["runs as nobody via runuser"]) (fmap (\a -> a.extension.notes) (rootAct o))

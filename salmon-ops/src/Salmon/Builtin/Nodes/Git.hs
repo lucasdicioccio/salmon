@@ -1,7 +1,9 @@
 module Salmon.Builtin.Nodes.Git where
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), invokerRef, withInvoker)
+import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..))
+import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Op.OpGraph (inject)
@@ -60,56 +62,74 @@ cloneThenPull path doClone doPull = do
     if alreadyCloned then pure () else doClone
     doPull
 
+{- | The directories a clone stands on: the enclosing directory ('dir', as
+always), and, when the invoker is another identity, the clone directory
+itself, created owned by that account ('dirWith'), since @git clone@ run as
+an account that cannot write the enclosing directory could not create it.
+Only the clone directory is given away, never the enclosing one, which may
+be shared (or be something like @\/opt@). For 'RunAsSelf' this is exactly
+the one directory a 'repo' always declared.
+-}
+cloneDirs :: Invoker "git" -> Repo -> [Op]
+cloneDirs git repository =
+    case git.invoker_runAs of
+        RunAsSelf -> [enclosingdir]
+        RunAsUser m u -> [dirWith (runAsOwnership m u) (Directory (clonedir repository)) `inject` enclosingdir]
+  where
+    enclosingdir :: Op
+    enclosingdir = dir (Directory repository.repoClonedir)
+
+{- | The owner (and, for 'ViaSetpriv', the group) of a directory made for
+another identity to write into; the mode is left to @mkdir@ and the umask.
+-}
+runAsOwnership :: Mechanism -> User -> Ownership
+runAsOwnership m u =
+    Ownership
+        { ownershipUser = Just u.userName
+        , ownershipGroup = case m of
+            ViaSetpriv g -> Just g.groupName
+            _ -> Nothing
+        , ownershipMode = Nothing
+        }
+
 -- | Clones a repository.
-repo :: Reporter Report -> Track' (Binary "git") -> Repo -> Op
+repo :: Reporter Report -> Invoker "git" -> Repo -> Op
 repo r git repository =
-    withBinary git gitDLcommand (Clone Shallow remote branch (clonedir repository)) $ \clone ->
-        withBinary git gitDLcommand (Pull remote branch (clonedir repository)) $ \pull ->
-            op "git-repo" (deps [enclosingdir]) $ \actions ->
+    withInvoker git gitDLcommand (Clone Shallow remote branch (clonedir repository)) $ \clone ->
+        withInvoker git gitDLcommand (Pull remote branch (clonedir repository)) $ \pull ->
+            op "git-repo" (deps (cloneDirs git repository)) $ \actions ->
                 actions
                     { help = "clones and force sync a repo"
-                    , ref = mkRef "repo" (clonedir repository)
+                    , ref = invokerRef git "repo" (clonedir repository)
                     , up = cloneThenPull (clonedir repository) (clone r1') (pull r2')
                     }
   where
     r1' = contramap (CloneRepo repository) r
     r2' = contramap (PullRepo repository) r
-    cloneparentdir :: FilePath
-    cloneparentdir = repository.repoClonedir
-
     remote :: Remote
     remote = repository.repoRemote
 
     branch :: Branch
     branch = repository.repoBranch
 
-    enclosingdir :: Op
-    enclosingdir = dir (Directory cloneparentdir)
-
-repoFull :: Reporter Report -> Track' (Binary "git") -> Repo -> Op
+repoFull :: Reporter Report -> Invoker "git" -> Repo -> Op
 repoFull r git repository =
-    withBinary git gitDLcommand (Clone Full remote branch (clonedir repository)) $ \clone ->
-        withBinary git gitDLcommand (Pull remote branch (clonedir repository)) $ \pull ->
-            op "git-repo" (deps [enclosingdir]) $ \actions ->
+    withInvoker git gitDLcommand (Clone Full remote branch (clonedir repository)) $ \clone ->
+        withInvoker git gitDLcommand (Pull remote branch (clonedir repository)) $ \pull ->
+            op "git-repo" (deps (cloneDirs git repository)) $ \actions ->
                 actions
                     { help = "clones and force sync a repo"
-                    , ref = mkRef "repo" (clonedir repository)
+                    , ref = invokerRef git "repo" (clonedir repository)
                     , up = cloneThenPull (clonedir repository) (clone r1') (pull r2')
                     }
   where
     r1' = contramap (CloneRepo repository) r
     r2' = contramap (PullRepo repository) r
-    cloneparentdir :: FilePath
-    cloneparentdir = repository.repoClonedir
-
     remote :: Remote
     remote = repository.repoRemote
 
     branch :: Branch
     branch = repository.repoBranch
-
-    enclosingdir :: Op
-    enclosingdir = dir (Directory cloneparentdir)
 
 data CloneDepth
     = Shallow
@@ -158,19 +178,19 @@ gitDLcommand = Command $ \cmd -> case cmd of
 
 addfiles ::
     Reporter Report ->
-    Track' (Binary "git") ->
+    Invoker "git" ->
     Track' Repo ->
     Repo ->
     [File "change"] ->
     Op
 addfiles _ _ _ _ [] = noop "git-add-nothing"
 addfiles r git mkrepo repository files =
-    withBinary git gitModCommand (AddFiles repodir paths) $ \up ->
+    withInvoker git gitModCommand (AddFiles repodir paths) $ \up ->
         op "git-add" (deps filechanges) $ \actions ->
             actions
                 { help = Text.unwords ["add", Text.pack (show (length files)), "in repo", repository.repoLocalName]
                 , notes = fmap Text.pack paths
-                , ref = mkRef "git-add" (repodir, paths)
+                , ref = invokerRef git "git-add" (repodir, paths)
                 , up = up (contramap (AddFileChanges repository paths) r)
                 }
   where
@@ -183,7 +203,7 @@ addfiles r git mkrepo repository files =
 
 commit ::
     Reporter Report ->
-    Track' (Binary "git") ->
+    Invoker "git" ->
     Track' Repo ->
     Track' Author ->
     Repo ->
@@ -192,11 +212,11 @@ commit ::
     Op ->
     Op
 commit r git mkrepo mkauthor repository author msg modrepo =
-    withBinary git gitModCommand (Commit (clonedir repository) author msg) $ \up ->
+    withInvoker git gitModCommand (Commit (clonedir repository) author msg) $ \up ->
         op "git-commit" (deps [run mkauthor author, repochange]) $ \actions ->
             actions
                 { help = Text.unwords ["commits", headline.getHeadline, "on repo", repository.repoLocalName]
-                , ref = mkRef "commit" (headline.getHeadline, repository.repoLocalName)
+                , ref = invokerRef git "commit" (headline.getHeadline, repository.repoLocalName)
                 , up = up (contramap (ApplyCommit headline repository) r)
                 }
   where
@@ -208,19 +228,19 @@ commit r git mkrepo mkauthor repository author msg modrepo =
 
 tag ::
     Reporter Report ->
-    Track' (Binary "git") ->
+    Invoker "git" ->
     Track' Repo ->
     Repo ->
     TagName ->
     Maybe Message ->
     Op
 tag r git mkrepo repository name msg =
-    withBinary git gitModCommand (VerifyClean (clonedir repository)) $ \checkClean ->
-        withBinary git gitModCommand (Tag (clonedir repository) name msg) $ \f ->
+    withInvoker git gitModCommand (VerifyClean (clonedir repository)) $ \checkClean ->
+        withInvoker git gitModCommand (Tag (clonedir repository) name msg) $ \f ->
             op "git-tag" (deps [run mkrepo repository]) $ \actions ->
                 actions
                     { help = Text.unwords ["apply git tag", name.getTagName, "on repo", repository.repoLocalName]
-                    , ref = mkRef "tag" (name.getTagName, repository.repoLocalName)
+                    , ref = invokerRef git "tag" (name.getTagName, repository.repoLocalName)
                     , up = do
                         checkClean (reportBoth r' (applyTagOnCleanRepository (f r')))
                     }
@@ -244,18 +264,18 @@ tag r git mkrepo repository name msg =
 
 remote ::
     Reporter Report ->
-    Track' (Binary "git") ->
+    Invoker "git" ->
     Track' Repo ->
     Repo ->
     RemoteName ->
     Remote ->
     Op
 remote r git mkrepo repository name remote =
-    withBinary git gitModCommand (AddRemote (clonedir repository) name remote) $ \up ->
+    withInvoker git gitModCommand (AddRemote (clonedir repository) name remote) $ \up ->
         op "git-add-remote" (deps [run mkrepo repository]) $ \actions ->
             actions
                 { help = Text.unwords ["add remote", name.getRemoteName, "on repo", repository.repoLocalName]
-                , ref = mkRef "remote" (name.getRemoteName, repository.repoLocalName)
+                , ref = invokerRef git "remote" (name.getRemoteName, repository.repoLocalName)
                 , up = up (contramap (DefineRemote repository name) r)
                 }
 
@@ -360,7 +380,7 @@ gitModCommand = Command $ \cmd -> case cmd of
 
 push ::
     Reporter Report ->
-    Track' (Binary "git") ->
+    Invoker "git" ->
     Track' Repo ->
     -- | the local branch to push is taken from this repo
     Repo ->
@@ -371,11 +391,11 @@ push ::
     Op ->
     Op
 push r git mkrepo repository remoteSpec remotename modrepo =
-    withBinary git gitULCommand (Push (clonedir repository) remoteSpec branch) $ \up ->
+    withInvoker git gitULCommand (Push (clonedir repository) remoteSpec branch) $ \up ->
         op "git-push" (deps [referenceRemote, repochange]) $ \actions ->
             actions
                 { help = Text.unwords ["pushes", branch.getBranch, "of repo", repository.repoLocalName, "to", remoteSpec.getRemote]
-                , ref = mkRef "push" (repository.repoLocalName, remoteSpec.getRemote, branch.getBranch)
+                , ref = invokerRef git "push" (repository.repoLocalName, remoteSpec.getRemote, branch.getBranch)
                 , up = up (contramap (PushRepo repository remoteSpec) r)
                 }
   where

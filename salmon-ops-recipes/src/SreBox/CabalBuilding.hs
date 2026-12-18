@@ -13,6 +13,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Git as Git
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Upx as Upx
+import Salmon.Builtin.Nodes.RunAs (RunAs (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -140,8 +141,8 @@ cabalRepoBuild r dirname bindir sysdeps target binname remote branch subdir flag
     localInstall repopath = Cabal.install (contramap (CallCabal target) r) cabal flags (Cabal.Cabal repopath target) bindir
     binpath = bindir </> Text.unpack binname
     repo = Git.Repo "./git-repos/" dirname remote (Git.Branch branch)
-    git = Debian.git
-    cabal = (Track $ \_ -> noop "preinstalled")
+    git = Binary.asSelf Debian.git
+    cabal = Binary.asSelf (Track $ \_ -> noop "preinstalled")
     mkrepo = Track $ Git.repo (contramap (CallGit target) r) git
     upxpack = Upx.pack (contramap (Packing binname) r) Debian.upx binpath
 
@@ -157,14 +158,43 @@ cabalRepoOnlyBuild ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuild r dirname bindir sysdeps target remote branch subdir flags =
+cabalRepoOnlyBuild r = cabalRepoOnlyBuildAs r RunAsSelf ignoreTrack
+
+{- | 'cabalRepoOnlyBuild' with the clone and the build both run as the given
+identity (say @'runAsUser' ('User' "builder")@), whose provisioning (the
+account, the wrapper) is the 'Track'' 'RunAs'. 'RunAsSelf' is
+'cabalRepoOnlyBuild' exactly: the track is never run and every node renders
+as it always did.
+
+Under another identity, the clone directory @.\/git-repos\/\<dirname\>@ is
+created owned by that account ("Salmon.Builtin.Nodes.Git.cloneDirs") and
+@cabal build@ runs in it as that account, so its @dist-newstyle@ is that
+account's too. What is still the caller's: the account must be able to
+enter salmon's own working directory (the clone directory is relative to
+it), its @HOME@ must hold a writable cabal store, and 'BinaryDir' is unused
+here (nothing is installed).
+-}
+cabalRepoOnlyBuildAs ::
+    Reporter Report ->
+    RunAs ->
+    Track' RunAs ->
+    CloneDir ->
+    BinaryDir ->
+    Op ->
+    CabalTarget ->
+    Git.Remote ->
+    Git.BranchName ->
+    SubDir ->
+    Cabal.CabalFlags ->
+    Op
+cabalRepoOnlyBuildAs r runAs provision dirname _bindir sysdeps target remote branch subdir flags =
     op `inject` sysdeps
   where
     op = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath ->
         Cabal.build (contramap (CallCabal target) r) cabal flags (Cabal.Cabal repopath target)
     repo = Git.Repo "./git-repos/" dirname remote (Git.Branch branch)
-    git = Debian.git
-    cabal = (Track $ \_ -> noop "preinstalled")
+    git = Binary.Invoker Debian.git runAs provision
+    cabal = Binary.Invoker (Track $ \_ -> noop "preinstalled") runAs provision
     mkrepo = Track $ Git.repo (contramap (CallGit target) r) git
 
 type VersionString = Text
@@ -189,8 +219,8 @@ publishHackage r dirname sdistdir sdisttarget target version remote branch subdi
     r' = contramap (CallCabal target) r
     uploadOp = Cabal.upload r' cabal (Track $ const tgzOp) tgzpath
     repo = Git.Repo "./git-repos/" dirname remote (Git.Branch branch)
-    git = Debian.git
-    cabal = (Track $ \_ -> noop "preinstalled")
+    git = Binary.asSelf Debian.git
+    cabal = Binary.asSelf (Track $ \_ -> noop "preinstalled")
     mkrepo = Track $ Git.repo (contramap (CallGit target) r) git
     tgzpath = sdistdir </> tgzname
     tgzname = Text.unpack $ mconcat [sdisttarget, "-", version, ".tar.gz"]

@@ -1,7 +1,7 @@
 module Salmon.Builtin.Nodes.Npm where
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker, invokerRef, withInvoker)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Op.Ref
@@ -35,13 +35,13 @@ data NpmRun
     = Install Npm
 
 -------------------------------------------------------------------------------
-install :: Reporter Report -> Track' (Binary "npm") -> Npm -> Op
+install :: Reporter Report -> Invoker "npm" -> Npm -> Op
 install r npm s =
-    withBinary npm npmRun (Install s) $ \up ->
+    withInvoker npm npmRun (Install s) $ \up ->
         op "npm-install" nodeps $ \actions ->
             actions
                 { help = "npm installs a project"
-                , ref = mkRef "npm-install" (show s)
+                , ref = invokerRef npm "npm-install" (show s)
                 , up = up r'
                 }
   where
