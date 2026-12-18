@@ -13,7 +13,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Git as Git
 import qualified Salmon.Builtin.Nodes.Rsync as Rsync
 import qualified Salmon.Builtin.Nodes.Upx as Upx
-import Salmon.Builtin.Nodes.RunAs (EnvPolicy, RunAs (..), cleanEnv, inheritEnv)
+import Salmon.Builtin.Nodes.RunAs (EnvPolicy, RunAs (..), absoluteCwd, cleanEnv, inheritCwd, inheritEnv)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -110,6 +110,7 @@ postgrest r =
         []
 
 type CloneDir = Text
+type CloneBase = FilePath -- the directory clones are made in
 type BinaryDir = FilePath
 type SDistDir = FilePath
 type CabalTarget = Text
@@ -158,7 +159,7 @@ cabalRepoOnlyBuild ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuild r = cabalRepoOnlyBuildWith inheritEnv r RunAsSelf ignoreTrack
+cabalRepoOnlyBuild r = cabalRepoOnlyBuildWith inheritEnv r RunAsSelf ignoreTrack "./git-repos/"
 
 {- | 'cabalRepoOnlyBuild' with the clone and the build both run as the given
 identity (say @'runAsUser' ('User' "builder")@), whose provisioning (the
@@ -175,18 +176,26 @@ is 'cabalRepoOnlyBuild' in a clean environment, with the policy in the
 clone's and the build's notes ('Binary.envPolicyNote'), no longer the same
 graph.
 
-Under another identity, the clone directory @.\/git-repos\/\<dirname\>@ is
-created owned by that account ("Salmon.Builtin.Nodes.Git.cloneDirs") and
-@cabal build@ runs in it as that account, so its @dist-newstyle@ is that
-account's too. What is still the caller's: the account must be able to
-enter salmon's own working directory (the clone directory is relative to
-it), its @HOME@ must hold a writable cabal store, and 'BinaryDir' is unused
-here (nothing is installed).
+The clone is made in 'CloneBase' (@\<base\>\/\<dirname\>@);
+'cabalRepoOnlyBuild' passes @.\/git-repos\/@. Under another identity it must
+be absolute ("Salmon.Builtin.Nodes.Git.relativeCloneDir" refuses a relative
+one at @up@, nothing runs): the clone directory is created owned by that
+account ("Salmon.Builtin.Nodes.Git.cloneDirs"), and the clone and
+@cabal build@ run as that account under an 'absoluteCwd' 'CloneBase'
+policy ("Salmon.Builtin.Nodes.RunAs.Cwd"; both nodes note
+@working directory: \<base\>@): the clone starts in 'CloneBase', the build
+in the clone, never in salmon's own working directory. What is still the
+caller's: the account must be able to enter 'CloneBase' (a failure that
+comes from it not being able to is reported as
+"Salmon.Builtin.Nodes.RunAs.Cwd".'CwdUnreachable'), its @HOME@ must hold a
+writable cabal store, and 'BinaryDir' is unused here (nothing is
+installed).
 -}
 cabalRepoOnlyBuildAs ::
     Reporter Report ->
     RunAs ->
     Track' RunAs ->
+    CloneBase ->
     CloneDir ->
     BinaryDir ->
     Op ->
@@ -200,13 +209,17 @@ cabalRepoOnlyBuildAs = cabalRepoOnlyBuildWith (cleanEnv ["PATH"])
 
 {- | 'cabalRepoOnlyBuildAs' under any environment policy, for both the clone
 and the build ("Salmon.Builtin.Nodes.RunAs.Env"). @'cabalRepoOnlyBuildWith'
-'inheritEnv' r 'RunAsSelf' 'ignoreTrack'@ is 'cabalRepoOnlyBuild'.
+'inheritEnv' r 'RunAsSelf' 'ignoreTrack' ".\/git-repos\/"@ is
+'cabalRepoOnlyBuild'. The working-directory policy does not depend on the
+environment policy: 'absoluteCwd' 'CloneBase' under another identity,
+'inheritCwd' for 'RunAsSelf'.
 -}
 cabalRepoOnlyBuildWith ::
     EnvPolicy ->
     Reporter Report ->
     RunAs ->
     Track' RunAs ->
+    CloneBase ->
     CloneDir ->
     BinaryDir ->
     Op ->
@@ -216,14 +229,17 @@ cabalRepoOnlyBuildWith ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuildWith pol r runAs provision dirname _bindir sysdeps target remote branch subdir flags =
+cabalRepoOnlyBuildWith pol r runAs provision base dirname _bindir sysdeps target remote branch subdir flags =
     op `inject` sysdeps
   where
     op = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath ->
         Cabal.build (contramap (CallCabal target) r) cabal flags (Cabal.Cabal repopath target)
-    repo = Git.Repo "./git-repos/" dirname remote (Git.Branch branch)
-    git = Binary.InvokerWith Debian.git runAs provision pol
-    cabal = Binary.InvokerWith (Track $ \_ -> noop "preinstalled") runAs provision pol
+    repo = Git.Repo base dirname remote (Git.Branch branch)
+    git = Binary.InvokerWith Debian.git runAs provision pol cwd
+    cabal = Binary.InvokerWith (Track $ \_ -> noop "preinstalled") runAs provision pol cwd
+    cwd = case runAs of
+        RunAsSelf -> inheritCwd
+        _ -> absoluteCwd base
     mkrepo = Track $ Git.repo (contramap (CallGit target) r) git
 
 type VersionString = Text

@@ -2,7 +2,8 @@ module Salmon.Builtin.Nodes.Git where
 
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), invokerRef, withInvoker)
-import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..))
+import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), describeRunAs)
+import Salmon.Builtin.Nodes.RunAs.Cwd (CwdPolicy (..))
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
@@ -11,13 +12,14 @@ import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
 
+import Control.Exception (Exception, throwIO)
 import Control.Monad (void)
 import qualified Data.ByteString.Char8 as ByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 
 import System.Directory (doesDirectoryExist)
-import System.FilePath (makeRelative, (</>))
+import System.FilePath (isAbsolute, makeRelative, (</>))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess (..), proc)
 
@@ -87,6 +89,49 @@ cloneDirs git repository =
 runAsOwnership :: Mechanism -> User -> Ownership
 runAsOwnership m u = Binary.runAsOwnership (RunAsUser m u)
 
+{- | Why a clone directory is refused under this invoker, if it is: a
+relative 'repoClonedir' is accepted only under the plain self invoker
+('RunAsSelf' and 'InheritCwd'), where it means what it always meant (under
+salmon's own working directory, for the @git@ child and for the in-process
+nodes alike). Under another identity it asks the account to enter salmon's
+working directory; under an 'AbsoluteCwd' policy the @git@ child would
+resolve it under the policy's directory while 'cloneDirs' and the
+@.git@ check resolve it under salmon's. Pure; 'repo' and 'repoFull' throw it
+at @up@, before any process starts.
+-}
+relativeCloneDir :: Invoker "git" -> Repo -> Maybe RelativeCloneDir
+relativeCloneDir git repository
+    | isAbsolute repository.repoClonedir = Nothing
+    | git.invoker_runAs == RunAsSelf && git.invoker_cwd == InheritCwd = Nothing
+    | otherwise = Just (RelativeCloneDir repository.repoClonedir git.invoker_runAs git.invoker_cwd)
+
+-- | A relative clone directory under an invoker where it is ambiguous; see 'relativeCloneDir'.
+data RelativeCloneDir = RelativeCloneDir FilePath RunAs CwdPolicy
+    deriving (Eq)
+
+instance Show RelativeCloneDir where
+    show (RelativeCloneDir d r pol) =
+        mconcat
+            [ "refusing to clone into the relative directory "
+            , show d
+            , case r of
+                RunAsSelf -> ""
+                _ -> " as " <> Text.unpack (describeRunAs r)
+            , case pol of
+                InheritCwd -> ""
+                AbsoluteCwd base -> " with working directory " <> base
+            , ", nothing ran: salmon resolves it against its own working directory"
+            , case (r, pol) of
+                (_, AbsoluteCwd base) -> ", git would resolve it under " <> base
+                _ -> ", which the account may not be able to enter"
+            , "; give the repository an absolute clone directory"
+            ]
+
+instance Exception RelativeCloneDir
+
+refuseRelativeCloneDir :: Invoker "git" -> Repo -> IO ()
+refuseRelativeCloneDir git repository = maybe (pure ()) throwIO (relativeCloneDir git repository)
+
 -- | Clones a repository.
 repo :: Reporter Report -> Invoker "git" -> Repo -> Op
 repo r git repository =
@@ -96,7 +141,7 @@ repo r git repository =
                 actions
                     { help = "clones and force sync a repo"
                     , ref = invokerRef git "repo" (clonedir repository)
-                    , up = cloneThenPull (clonedir repository) (clone r1') (pull r2')
+                    , up = refuseRelativeCloneDir git repository >> cloneThenPull (clonedir repository) (clone r1') (pull r2')
                     }
   where
     r1' = contramap (CloneRepo repository) r
@@ -115,7 +160,7 @@ repoFull r git repository =
                 actions
                     { help = "clones and force sync a repo"
                     , ref = invokerRef git "repo" (clonedir repository)
-                    , up = cloneThenPull (clonedir repository) (clone r1') (pull r2')
+                    , up = refuseRelativeCloneDir git repository >> cloneThenPull (clonedir repository) (clone r1') (pull r2')
                     }
   where
     r1' = contramap (CloneRepo repository) r

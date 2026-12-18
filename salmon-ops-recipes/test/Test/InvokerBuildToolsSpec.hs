@@ -394,11 +394,15 @@ invokerRefKeys = do
 
 recipeArgs :: RunAs -> Op
 recipeArgs r =
-    cabalRepoOnlyBuildAs silent r identity "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
+    cabalRepoOnlyBuildAs silent r identity (recipeBase r) "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
+
+-- | Relative for self (what 'cabalRepoOnlyBuild' passes), absolute otherwise.
+recipeBase :: RunAs -> FilePath
+recipeBase r = if r == RunAsSelf then "./git-repos/" else "/srv/build"
 
 recipeWith :: EnvPolicy -> RunAs -> Op
 recipeWith pol r =
-    cabalRepoOnlyBuildWith pol silent r identity "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
+    cabalRepoOnlyBuildWith pol silent r identity (recipeBase r) "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
 
 recipeSelf :: IO ()
 recipeSelf =
@@ -410,17 +414,20 @@ recipeSelf =
 {- | 'cabalRepoOnlyBuildAs' is 'cabalRepoOnlyBuildWith' @'cleanEnv' ["PATH"]@
 (owner's answer on PR #378), for self too: against the same recipe under
 'inheritEnv' (what it was before), only the clone's and the build's notes
-change (the policy's note appended), every 'Ref' and the shape stay.
+change (the policy's note added, before builder's @working directory:@ note,
+which stays last), every 'Ref' and the shape stay.
 -}
 recipeCleanEnv :: IO ()
 recipeCleanEnv = do
     let envNote = "environment: clean, keeping PATH; HOME, USER, LOGNAME of the target"
         working s = s `elem` ["git-repo", "cabal-build"]
+        -- the env note goes before the working-directory one, which is last
+        withEnvNote ns = let (h, t) = break ("working directory: " `Text.isPrefixOf`) ns in h <> [envNote] <> t
     mapM_
         ( \r -> do
             let now = nodesOf (recipeArgs r)
                 before = nodesOf (recipeWith inheritEnv r)
-                expected = [(s, rf, if working s then ns <> [envNote] else ns) | (s, rf, ns) <- before]
+                expected = [(s, rf, if working s then withEnvNote ns else ns) | (s, rf, ns) <- before]
             assertEqual (show r <> ": only the working nodes' notes change") expected now
             assertEqual (show r <> ": the same graph as cleanEnv [PATH]") (render (recipeWith (cleanEnv ["PATH"]) r)) (render (recipeArgs r))
             assertBool (show r <> ": both working nodes are there") (length [() | (s, _, _) <- now, working s] == 2)

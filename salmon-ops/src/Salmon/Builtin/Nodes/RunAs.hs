@@ -23,7 +23,10 @@ What the rewrite does, for every 'Mechanism':
   sets either and switches identity must make them hold for the target
   account itself. An 'Invoker' may carry an environment policy
   ('invoker_env', "Salmon.Builtin.Nodes.RunAs.Env": 'cleanEnv',
-  'explicitEnv'); the default, 'inheritEnv', is this rewrite unchanged.
+  'explicitEnv'); the default, 'inheritEnv', is this rewrite unchanged. It
+  may also carry a working-directory policy ('invoker_cwd',
+  "Salmon.Builtin.Nodes.RunAs.Cwd": 'absoluteCwd'); the default,
+  'inheritCwd', leaves @cwd@ as it is.
 * The wrapper's own options always end with a @--@, so a command (or a
   first argument) starting with @-@ is never read as an option of the
   wrapper.
@@ -55,6 +58,26 @@ module Salmon.Builtin.Nodes.RunAs (
     asSelf,
     withEnvPolicy,
     envPolicyNote,
+    withCwdPolicy,
+    cwdPolicyNote,
+
+    -- * The working directory of an invoked command
+    CwdPolicy (..),
+    inheritCwd,
+    absoluteCwd,
+    isInheritCwd,
+    applyCwdPolicy,
+    describeCwdPolicy,
+    CwdPolicyFailed (..),
+    checkCwdPolicy,
+    Principal (..),
+    DirEntry (..),
+    ancestors,
+    searchable,
+    firstUnsearchable,
+    principalOf,
+    CwdUnreachable (..),
+    diagnoseCwd,
 
     -- * The environment of an invoked command
     EnvPolicy (..),
@@ -103,6 +126,8 @@ import Salmon.Builtin.Nodes.Binary (
     asSelf,
     envPolicyNote,
     withEnvPolicy,
+    cwdPolicyNote,
+    withCwdPolicy,
     invokerRef,
     invokerOwnership,
     runAsOwnership,
@@ -118,6 +143,7 @@ import Salmon.Builtin.Nodes.Binary (
     wrapperRefused,
  )
 import Salmon.Builtin.Nodes.RunAs.Core
+import Salmon.Builtin.Nodes.RunAs.Cwd
 import Salmon.Builtin.Nodes.RunAs.Env
 
 -------------------------------------------------------------------------------

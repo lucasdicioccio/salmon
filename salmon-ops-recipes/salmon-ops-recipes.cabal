@@ -276,6 +276,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InvokerBuildToolsSpec
                     , Test.OwnedOutputSpec
                     , Test.InvokerEnvSpec
+                    , Test.InvokerCwdSpec
     build-depends:    QuickCheck >=2.18.0.0 && <2.20
                     , base >=4.16.3.0 && <4.22
                     , async ^>=2.2.6
