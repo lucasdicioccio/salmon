@@ -108,6 +108,7 @@ import qualified Test.PostgresAdminInvokerSpec as PostgresAdminInvokerSpec
 import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
 import qualified Test.InitBootVmSpec as InitBootVmSpec
+import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
@@ -358,6 +359,8 @@ main = JWTSigningSpec.unlessSigningChild $ do
               -- 'heavy', so a -p on it does not pull in every container spec
               -- before it (and it skips loudly without qemu)
               InitBootVmSpec.tests
+            , -- the same, with a tree it builds itself (no root, no bridge)
+              InitReattachVmSpec.tests
             , QemuResolveKernelSpec.tests
             , QemuShutdownSpec.tests
             , QuerySpec.tests

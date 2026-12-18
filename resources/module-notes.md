@@ -1004,7 +1004,51 @@ mode `0755`; `imageExtras` takes anything else (a supervisor, a `Literal` `/etc/
   qemu is not installed on the machine this was written on. So agetty-on-`ttyS0` login, the empty
   password reaching a shell under Debian's PAM, `-no-shutdown` reporting `paused (shutdown)`
   after salmon-init's `reboot(RB_POWER_OFF)`, and the 9p boot of this tree are all unverified.
-  salmon-init has still never run as PID 1.
+  salmon-init had still never run as PID 1 (since: `Test.InitReattachVmSpec`, below, booted it without root).
+
+### `Test.InitReattachVmSpec`: kill the supervisor, services survive (feature `4b853800`, milestone 2's VM tests)
+
+The first time salmon-init ran as PID 1. **No root anywhere**: the spec builds its own guest tree as the invoking
+user in a temp directory with `InitImage.assemble` (salmon-init, a static busybox, the supervisor fixture, a stand-in
+`/sbin/agetty` script that execs a busybox root shell, and `/etc/salmon-init.conf`), and boots it with
+`Qemu.consoleBootArgs` plus `readOnlyRoot` (the 9p fsdev gets `readonly=on`) and `ro` after the tier's `rw` on the
+kernel cmdline, so the guest cannot write into the tree (qemu here has `cap_chown`; a file the guest's root made would
+be root's). The kernel and its 9p-capable initrd are read **by path** from an existing Debian tree
+(`$SALMON_INIT_VM_KERNEL_ROOT`, default the smoke rootfs `/var/lib/salmon-test-vms/smoke/root`), not copied. This is
+not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no Debian userland at all, and
+`Test.InitBootVmSpec`'s root-built `init` tree (agetty, PAM login) is still unbuilt here.
+
+- **`SreBox.InitSupervisorFixture`** + executable `salmon-init-supervisor-fixture` (salmon-ops-recipes `fixtures/`):
+  the hardcoded service list, one `SalmonInit.service` node on slot `sleeper` (`/bin/busybox sleep 86400`), kept by
+  `Upkeep.withUpkeep` over `newSystemClient` (the fd-3 channel); each node report is one console line,
+  `salmon-init-supervisor-fixture: spawned|attached|started|exited SLOT pid=N [status=...]` (`renderReport`,
+  `parseReportLine`). Built static by `salmon-guest-fixtures config build --static --target
+  salmon-init-supervisor-fixture` (**not** added to `defaultTargets`, so the Debian and musl directives render as
+  before; an owner question in the PR).
+- **Three boots** (a `sequentialTestGroup`, ~8 s each under KVM): *Reattach*: the conf's bad line 5 is reported and
+  skipped; the service is PID 1's child; `kill -9` the supervisor; PID 1 restarts it; the new one reports `attached
+  sleeper pid=S` (same pid, nothing started); the same `sleep` still runs, still PID 1's child, one of it; `kill S`
+  is seen by the new supervisor (`exited ... status=signaled:15`) and it starts a new one (a subscription, not a
+  poll). *CorruptConf*: a NUL byte, `ignored (it holds a NUL byte); compiled-in defaults`, no supervisor started,
+  shell reached. *BackoffOff*: `/bin/busybox false` as the supervisor with `initial_delay = 1h` and
+  `salmon_init.backoff=off` restarts every 100 ms (10 restarts awaited, the `!!!` lines included). Each ends with
+  `kill -USR2 1`, the power-off seen on the monitor, and `sync, then` on the console.
+- **Prerequisites** (each skipped loudly): `SALMON_TEST_VMS=1`, qemu, the kernel tree, and three **static** ELFs
+  (`elfIsStatic`: no `PT_INTERP`): `$SALMON_INIT_BIN` else `../rs/target/x86_64-unknown-linux-musl/release/salmon-init`,
+  `$SALMON_INIT_VM_BUSYBOX` else `/usr/bin/busybox` (`busybox-static`), `$SALMON_INIT_SUPERVISOR_FIXTURE` else the
+  musl output under the guest fixtures' directory. `SALMON_INIT_VM_TRANSCRIPT=1` prints each serial transcript.
+- **Run (2026-12-18, qemu 10.2.1, KVM, Ubuntu's busybox 1.37.0 static, the smoke tree's Debian 6.12 kernel)**: all 17
+  cases passed, three times in a row (Layer 0 + the tree assembled + the three boots, ~24 s). Layer 0: the fixture's
+  node (ref, `Reattach` marker, argv in notes); QuickCheck: report lines round-trip and are found after console noise,
+  other reports parse as nothing, `readOnlyRoot` changes only the root fsdev and is idempotent, placements are valid,
+  unique guest paths in the tree's directories, supervisor console lines parse to their pid, `elfIsStatic` on
+  synthetic headers and arbitrary bytes. Seen on the way: as PID 1 under Debian's initrd every stage-0 mount is
+  already there (`already mounted` x5); on power-off PID 1 logs `hanging up on a client that is not reading` for the
+  supervisor's connection while it is being stopped (harmless, but noisy).
+- **Not run**: a supervisor that is a real `run serve` binary (the fixture is Upkeep alone: no seeds, no `World`);
+  `status` from the new supervisor (milestone 5's check); a user switch; agetty/PAM login (the stand-in shell replaces
+  them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them);
+  TCG (only KVM was used).
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

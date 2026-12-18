@@ -31,7 +31,16 @@ and the 9p export is @passthrough@, as in the rest of this tier, see
 @\/sbin\/salmon-init@ is missing. KVM is used when @\/dev\/kvm@ can be opened,
 TCG otherwise (slower; the deadlines allow for it).
 -}
-module Test.InitBootVmSpec (tests) where
+module Test.InitBootVmSpec (
+    tests,
+
+    -- * Shared with "Test.InitReattachVmSpec"
+    connectSerial,
+    readInto,
+    waitFor,
+    waitPoweredOff,
+    stopQemu,
+) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, bracket, finally, try)

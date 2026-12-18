@@ -754,6 +754,10 @@ for something whose failure mode is "the VM does not boot".
    `salmon_init.backoff=off` on the kernel cmdline overrides the file. That
    last set is cheap to test and is exactly the behaviour nobody exercises
    until the day it matters.
+   *Done (VM):* `Test.InitReattachVmSpec` boots salmon-init as PID 1 in qemu from a
+   tree it assembles without root, kills the supervisor and sees the service
+   survive and the restarted supervisor re-attach, and covers the corrupt-conf
+   boot and `salmon_init.backoff=off` (see `resources/module-notes.md`).
 3. **`SalmonInit.service` node** as a sibling of `Daemon.daemon` (1 above):
    `check` = `Query`, `managed` = `Spawn`/`Attach` + block on `Exited`,
    cancellation = `Signal`. Plus seed/directive reading from the cached

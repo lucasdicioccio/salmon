@@ -52,6 +52,7 @@ library
                    , SreBox.TerraformState
                    , SreBox.GuestFixtures
                    , SreBox.CertClock
+                   , SreBox.InitSupervisorFixture
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
@@ -126,6 +127,16 @@ executable salmon-cert-clock-fixture
     build-depends:    base >=4.16.3.0 && <4.22
                     , mtl ^>=2.3.1
                     , salmon-ops ^>=0.5.0.0
+                    , salmon-ops-recipes
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+-- The supervisor slot of Test.InitReattachVmSpec's guest (Layer 3): run by
+-- salmon-init as PID 1's supervisor, built static by salmon-guest-fixtures.
+executable salmon-init-supervisor-fixture
+    main-is:          SalmonInitSupervisorFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-ops-recipes
     ghc-options:      -threaded
     default-language: Haskell2010
@@ -245,6 +256,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PostgresTlsSpec
                     , Test.PostgrestCloudRunSpec
                     , Test.InitBootVmSpec
+                    , Test.InitReattachVmSpec
                     , Test.InitImageSpec
                     , Test.QemuResolveKernelSpec
                     , Test.QemuShutdownSpec
