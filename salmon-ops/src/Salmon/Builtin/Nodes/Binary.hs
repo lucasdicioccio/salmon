@@ -10,6 +10,8 @@ module Salmon.Builtin.Nodes.Binary (
     Invoker (..),
     asSelf,
     invokerRef,
+    invokerOwnership,
+    runAsOwnership,
     withInvoker,
     withInvokerStdin,
     withInvokerStdinTapped,
@@ -61,6 +63,7 @@ import Salmon.Builtin.NodeLog (Channel (..))
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), applyRunAs, describeRunAs, wrapper)
+import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
@@ -193,6 +196,29 @@ invokerRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
 invokerRef inv kind key = case inv.invoker_runAs of
     RunAsSelf -> mkRef kind key
     r -> mkRef kind (key, r)
+
+{- | The owner (and, for 'ViaSetpriv', the group) of a directory made for
+an identity to write into; the mode is left to @mkdir@ and the umask.
+'noOwnership' for 'RunAsSelf', so a node given this for self declares the
+plain 'dir' it always did ('dirWith' and 'ownedOutputDir' of 'noOwnership').
+-}
+runAsOwnership :: RunAs -> Ownership
+runAsOwnership r = case r of
+    RunAsSelf -> noOwnership
+    RunAsUser m (User u) ->
+        Ownership
+            { ownershipUser = Just u
+            , ownershipGroup = case m of
+                ViaSetpriv (Group g) -> Just g
+                _ -> Nothing
+            , ownershipMode = Nothing
+            }
+
+-- | 'runAsOwnership' of the invoker's identity: what to give an output
+-- directory the invoker's command writes into ("Salmon.Builtin.Nodes.Cabal"'s
+-- @installWith@, @sdistWith@, "Salmon.Builtin.Nodes.Spago"'s @bundleAppWith@).
+invokerOwnership :: Invoker x -> Ownership
+invokerOwnership inv = runAsOwnership inv.invoker_runAs
 
 {- | 'tracking' the invoker's binary, then, unless it is 'RunAsSelf', adding
 'runsAsNote' to the node and making its identity's provisioning a

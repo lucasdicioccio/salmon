@@ -15,7 +15,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Bits ((.&.))
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Exception (Exception, IOException, bracket, onException, throwIO, try)
 import Foreign.Ptr (castPtr)
 import Control.Monad (forM_, unless, when)
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -158,6 +158,99 @@ dirWith ownership directory
   where
     path :: FilePath
     path = directory.directoryPath
+
+{- | 'dirWith' for a directory a node hands to another identity to write
+into (a build's output directory, a clone directory), which __refuses an
+existing tree holding an entry of another owner__ instead of taking it
+over.
+
+Everything 'dirWith' does, plus: before anything is created or chowned,
+every entry already under the directory (by @lstat@, never following a
+symlink, as 'checkTreeOwnership') must have the wanted owner (and group,
+when one is set). The first one that does not makes @check@ a 'Failure'
+and @up@ throw 'ForeignTree', with the leaf left as it was. The leaf itself
+may still be re-owned, as 'dirWith' does: an empty directory, or one whose
+contents are already the account's, is handed over. A path that is @.@ or
+@/@ once normalised is refused outright (a bundle target with no directory
+part would otherwise hand over salmon's working directory).
+
+Why refuse rather than re-own recursively ('ownedFile' does that, on
+request): these directories are shared more often than not (an install
+directory like @\/opt\/builds\/bin@ holds binaries other nodes put there
+and root executes), so re-owning the tree would give the build account
+write access to files salmon cannot prove this node made; and a recursive
+@chown@ of a tree an unprivileged account could have written into earlier
+follows its hard links. A tree whose owner differs (a clone or an output
+moved from self to an account) is the operator's to hand over, once, with
+@chown -R@ or an 'ownedFile', or to remove.
+
+Same 'ref' as 'dir' and 'dirWith'; one more note than 'dirWith', so a
+'dirWith' and this on one path are a 'Conflicting' pair, not a merge.
+'noOwnership' gives 'dir' itself. The tree is walked on every @check@ (it
+stops at the first foreign entry), so it costs a stat per entry.
+-}
+ownedOutputDir :: Ownership -> Directory -> Op
+ownedOutputDir ownership directory
+    | ownership == noOwnership = dir directory
+    | otherwise =
+        op "directory" nodeps $ \actions ->
+            actions
+                { help = Text.pack $ "ensures " <> path <> " exists, including subdirs"
+                , notes =
+                    [ "create dir recursively"
+                    , "does not delete contents of the directory"
+                    , "the leaf is created with its owner and mode"
+                    , "refuses an existing tree holding an entry of another owner"
+                    ]
+                        <> ownershipNotes ownership
+                , ref = mkRef "directory" path
+                , check = checkOwnedOutputDir ownership path
+                , up = createOwnedOutputDir ownership path
+                , down = removeDirectoryIfPresent path
+                }
+  where
+    path :: FilePath
+    path = directory.directoryPath
+
+-- | Why 'ownedOutputDir' refused a directory: the path, and the reason.
+data ForeignTree = ForeignTree FilePath Text.Text
+    deriving (Show)
+
+instance Exception ForeignTree
+
+-- | 'ownedOutputDir''s refusal, if any: a forbidden path, or the first
+-- entry under an existing directory with another owner or group.
+foreignTreeEntry :: Ownership -> FilePath -> IO (Maybe Text.Text)
+foreignTreeEntry ownership path
+    | normalise path `elem` ["", ".", "./", "/"] =
+        pure (Just ("will not hand over " <> Text.pack path))
+    | otherwise = do
+        st <- try (Posix.getSymbolicLinkStatus path) :: IO (Either IOException Posix.FileStatus)
+        case st of
+            Right s | Posix.isDirectory s -> do
+                wantedUid <- traverse lookupUid ownership.ownershipUser
+                wantedGid <- traverse lookupGid ownership.ownershipGroup
+                fmap refusal <$> checkTreeOwnership wantedUid wantedGid path
+            _ -> pure Nothing
+  where
+    refusal reason =
+        "an entry under "
+            <> Text.pack path
+            <> " has another owner ("
+            <> reason
+            <> "): hand the tree over (chown -R) or remove it"
+
+-- | 'ownedOutputDir''s @check@: the refusal first, then 'checkDirOwnership'.
+checkOwnedOutputDir :: Ownership -> FilePath -> IO CheckResult
+checkOwnedOutputDir ownership path =
+    foreignTreeEntry ownership path >>= maybe (checkDirOwnership ownership path) (pure . Failure)
+
+-- | 'ownedOutputDir''s @up@: throws 'ForeignTree' before touching anything.
+createOwnedOutputDir :: Ownership -> FilePath -> IO ()
+createOwnedOutputDir ownership path = do
+    refused <- foreignTreeEntry ownership path
+    forM_ refused (throwIO . ForeignTree path)
+    createDirWith ownership path
 
 -- | 'dirWith''s @up@.
 createDirWith :: Ownership -> FilePath -> IO ()
