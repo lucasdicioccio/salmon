@@ -3708,6 +3708,25 @@ bodies and answers, and acquire/wait/refresh/cancel, a 401 and an unreachable se
 in-process warp fake). **Not run:** against a live bucket, and the qemu tier with or without the
 lease.
 
+**Every non-heavy test has a twenty-minute bound (`Main.bounded`); a mitigation, the hang is not
+found.** One run in three of `-p '!/containers and VMs/' --hide-successes` once hung for more
+than two hours, last output after `Test.ServeEventsSpec` (projectz feature dc82a482); the test
+was not identified. `bounded` sets tasty's `Timeout` to 20 min (the owner's choice over the
+first 10, 2026-12-18) on every tree outside `heavy`
+unless `--timeout`/`TASTY_TIMEOUT` was given (that wins), so the next such hang fails with the
+test's name. The heavy tiers have no bound. A test stuck with async exceptions masked (e.g. in
+`withAsync`'s uninterruptible cancel of a thread that swallows the cancel, the shape
+`StatusSinkSpec.cancelledMidWrite` pins) would still hang: tasty's timeout is a `throwTo`.
+*What was run* (2026-12-18, no other load on the host): the non-heavy suite 10 times in a
+loop with a 600 s watchdog that would have dumped `/proc/<pid>/fd`, the children and their fds:
+no hang, 283-343 s each, only the known `Systemd.Job` quadlet-generator failure, plus once
+`ServeHttpSpec`'s "a chain of diamonds" failing "no answer within 10s to /command" (a timing
+flake, not a hang, not touched). With the bound set to 1 us (temporarily): the bounded tests
+failed, `--timeout 60s` overrode it, a heavy test passed. A standalone check that `process`
+1.6.26.1's own pipes do not leak into children spawned concurrently: 300 `readCreateProcess`
+alongside a spawn every 2 ms, none slow. *Not run:* the loop under load, which is the likeliest
+condition for the original hang.
+
 **Executable stand-ins are written by a child (`Test.Harness.writeExecutable`).** A spec that
 writes a script and then execs it (or has the code under test exec it through `PATH`) failed
 now and then with `bad interpreter: Text file busy` (ETXTBSY): `PostgresPairPrereqsSpec`'s
