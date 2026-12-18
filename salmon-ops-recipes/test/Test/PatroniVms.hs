@@ -58,11 +58,13 @@ qemu, the bridge privileges, and the three rootfses.
 -}
 requirePatroniVmPrereqs :: IO () -> IO ()
 requirePatroniVmPrereqs act = do
+    optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     hasQemu <- (/= Nothing) <$> findExecutable "qemu-system-x86_64"
     present <- forM patroniRootfs $ \r -> (,) r <$> doesFileExist (r <> "/etc/issue")
     case () of
         _
+            | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
             | ((r, _) : _) <- filter (not . snd) present ->

@@ -56,7 +56,7 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 import Salmon.Builtin.Nodes.Binary (detachedStdin)
 import qualified Salmon.Builtin.Nodes.InitImage as InitImage
 import qualified Salmon.Builtin.Nodes.Qemu as Qemu
-import Test.Harness (hasCapability, withSocketDir)
+import Test.Harness (hasCapability, vmTierOptInSkip, vmTierOptedIn, withSocketDir)
 
 tests :: TestTree
 tests =
@@ -70,12 +70,14 @@ initRootfs = "/var/lib/salmon-test-vms/init/root"
 
 bootsToShell :: IO ()
 bootsToShell = do
+    optedIn <- vmTierOptedIn
     qemu <- findExecutable "qemu-system-x86_64"
     isRoot <- (== 0) <$> getEffectiveUserID
     capable <- hasCapability "cap_dac_override" "qemu-system-x86_64"
     hasTree <- doesFileExist (initRootfs </> "etc/issue")
     hasInit <- doesFileExist (initRootfs </> "sbin/salmon-init")
     case qemu of
+        _ | not optedIn -> skip vmTierOptInSkip
         Nothing -> skip "qemu-system-x86_64 not found on PATH (the salmon-init boot test has never run)"
         Just bin
             | not (isRoot || capable) -> skip "needs root, or qemu-system-x86_64 setcap'd with cap_dac_override (see Test.Harness.hasVmPrivileges)"

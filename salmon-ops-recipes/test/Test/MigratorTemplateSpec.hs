@@ -49,7 +49,7 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
-import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
+import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -215,12 +215,14 @@ waitForPostgres vm = go (30 :: Int)
 
 requirePrereqs :: (FilePath -> IO ()) -> IO ()
 requirePrereqs act = do
+    optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     qemu <- findExecutable "qemu-system-x86_64"
     scp <- findExecutable "scp"
     rootfsOk <- doesFileExist (rootfs </> "etc/issue")
     case () of
         _
+            | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "no VM privileges (run salmon-qemu-host-setup-fixture, or use sudo)"
             | Nothing <- qemu -> skip "qemu-system-x86_64 not on PATH"
             | Nothing <- scp -> skip "scp not on PATH on the host"

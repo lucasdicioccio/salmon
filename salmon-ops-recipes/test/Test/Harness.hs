@@ -70,12 +70,15 @@ module Test.Harness (
     guestBinary,
     testHarnessUser,
     hasVmPrivileges,
+    vmTierOptedIn,
+    vmTierOptInSkip,
+    kvmUsable,
     hasCapability,
 ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (bracket, bracket_, onException)
+import Control.Exception (IOException, bracket, bracket_, onException, try)
 import Control.Monad (forM_, unless, void)
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Data.ByteString.Char8 as ByteString
@@ -108,7 +111,7 @@ import System.IO (Handle, hPutStrLn, stderr)
 import System.Posix.IO (FdOption (CloseOnExec), createPipe, fdToHandle, setFdOption)
 import System.IO.Temp (withSystemTempDirectory, withTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
-import System.Posix.Files (setFileCreationMask)
+import System.Posix.Files (fileAccess, setFileCreationMask)
 import System.Posix.Types (FileMode)
 import System.Posix.User (getEffectiveUserID, getLoginName)
 import System.Process (CmdSpec (..), CreateProcess (cmdspec), readProcessWithExitCode)
@@ -478,12 +481,13 @@ withPrependedPath dir act = do
 -- @sudo@) only still needed for building rootfses (@debootstrap@ itself
 -- always needs a real chroot) and, once, granting those capabilities.
 --
--- Caveat carried over from the spec: the guest-networking scheme here
--- (static IP via the kernel @ip=@ cmdline parameter, assumed @eth0@ naming)
--- is a first cut, not yet checked against a real boot — @specs/qemu-test-vms.md@'s
--- phased plan puts "hand-validate a boot" before wrapping things in a node,
--- and that hand-validation hasn't happened yet. Expect to revisit the exact
--- cmdline\/interface-naming details here once a real VM has actually booted.
+-- The guest-networking scheme here (static IP via the kernel @ip=@ cmdline
+-- parameter, assumed @eth0@ naming) has booted for real: "Test.QemuSmokeSpec"
+-- passed on 2026-12-18 (Ubuntu 26.04 host, qemu 10.2.1 with KVM, a Debian
+-- 13.8 guest), unprivileged, through the grants below.
+--
+-- The whole tier is opt-in: nothing boots without @SALMON_TEST_VMS=1@
+-- ('vmTierOptedIn').
 
 ipTrack :: Track' (Binary.Binary "ip")
 ipTrack = ignoreTrack
@@ -509,6 +513,29 @@ testHarnessUser = do
     case viaSudo of
         Just u | not (null u) -> pure (Text.pack u)
         _ -> Text.pack <$> getLoginName
+
+{- | Whether the qemu (Layer 3) specs are asked for: @SALMON_TEST_VMS=1@.
+
+Opt-in by an explicit switch, not only by having built the machine for it:
+once a host has the grants and a rootfs ('hasVmPrivileges', the smoke tree
+@salmon-dev-host@ builds), a plain @cabal test salmon-ops-recipes@ would
+otherwise boot guests on every run. Every spec of the tier checks this
+first and skips loudly ('vmTierOptInSkip') without it.
+-}
+vmTierOptedIn :: IO Bool
+vmTierOptedIn = (== Just "1") <$> lookupEnv "SALMON_TEST_VMS"
+
+-- | What a Layer 3 spec prints when 'vmTierOptedIn' is false.
+vmTierOptInSkip :: String
+vmTierOptInSkip = "SALMON_TEST_VMS is not 1; the qemu (Layer 3) specs are opt-in"
+
+{- | Whether this process can open @\/dev\/kvm@ read-write, which is what
+@-enable-kvm@ needs. Asked rather than assumed: a host whose user is not in
+the @kvm@ group can still be granted it by an ACL (as on the dev host), and
+a host with no KVM at all boots under TCG instead of failing to start qemu.
+-}
+kvmUsable :: IO Bool
+kvmUsable = either (const False) id <$> (try (fileAccess "/dev/kvm" True True False) :: IO (Either IOException Bool))
 
 {- | Whether the calling process can plausibly bring up this tier without
 being root: either it already is root (the original, still-supported
@@ -764,6 +791,7 @@ withVmAt addr rootfs act =
         user <- testHarnessUser
         unitDir <- getXdgDirectory XdgConfig "systemd/user"
         (kernel, initrd) <- Qemu.resolveKernelInitrd rootfs
+        kvm <- kvmUsable
         (reporter, _) <- capture
         (reporterTap, _) <- capture
         let cfg =
@@ -780,7 +808,7 @@ withVmAt addr rootfs act =
                     , Qemu.vm_tap = LinuxBridge.Tap tapName testBridge (Just user)
                     , Qemu.vm_mac = mac
                     , Qemu.vm_monitor_socket = tmpdir </> "monitor.sock"
-                    , Qemu.vm_enable_kvm = True
+                    , Qemu.vm_enable_kvm = kvm
                     , Qemu.vm_user = user
                     , Qemu.vm_group = user
                     , Qemu.vm_working_dir = tmpdir
