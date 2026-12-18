@@ -5,6 +5,8 @@ folded. Nothing here reaches a machine: no ssh, no rsync, no gcloud, no nginx.
 module Test.ControlPlaneSpec (tests, seed0, genSeed, planOf) where
 
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (isRight)
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as Map
@@ -23,6 +25,7 @@ import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef)
 
+import ControlPlane (loadSeed)
 import ControlPlane.Gen
 import ControlPlane.Ops (lbTargetOp, planOp, program)
 import ControlPlane.Seed
@@ -40,6 +43,8 @@ tests =
         , testGroup "refusals" refusalTests
         , testGroup "the graphs" graphTests
         , testGroup "properties" propertyTests
+        , testGroup "hardware profiles and tiers" profileTests
+        , testGroup "hardware profiles and tiers: properties" profileProperties
         ]
 
 -------------------------------------------------------------------------------
@@ -346,6 +351,7 @@ seed0 =
                 , Pair.pair_reseed = Nothing
                 , Pair.pair_conn_security = Nothing
                 , Pair.pair_keep_lost_member_slot = Nothing
+                , Pair.pair_server_settings = Nothing
                 , Pair.pair_repl_role = "replicator"
                 , Pair.pair_repl_passfile = "/etc/postgresql/repl.pgpass"
                 , Pair.pair_rewind_role = "rewinder"
@@ -362,6 +368,7 @@ seed0 =
         , cp_lb = LbSeed [LbBox "lb1" "203.0.113.2" "admin" "10.0.2.1", LbBox "lb2" "203.0.113.1" "admin" "10.0.2.2"] 80 "/etc/nginx/conf.d"
         , cp_dns = Just (DnsSeed "my-project" "example-zone" "example.com." 300)
         , cp_terraform = Nothing
+        , cp_profile = Nothing
         }
   where
     member host = Pair.Member "root" host "main" 5432 Nothing Nothing
@@ -428,3 +435,193 @@ allExts dag = map extension (Map.elems (Dag.dagNodes dag))
 take1 :: [a] -> a
 take1 (x : _) = x
 take1 [] = error "an empty fixture list"
+
+-------------------------------------------------------------------------------
+-- Hardware profiles and tiers (specs/pg-ha-control-plane.md, section 3)
+
+profileTests :: [TestTree]
+profileTests =
+    [ testCase "a declaration without a profile configures to the directive it did before profiles (bytes)" $ do
+        loaded <- loadSeed "test/fixtures/control-plane-declaration.json"
+        before <- LByteString.readFile "test/fixtures/control-plane-directive-before-profiles.json"
+        case loaded of
+            Left err -> assertFailure err
+            Right cp -> do
+                assertEqual "" Nothing cp.cp_profile
+                case gen (Self.SelfPath "/usr/local/bin/salmon-control-plane") cp of
+                    Left ps -> assertFailure (show ps)
+                    Right plan -> assertEqual "" before (Aeson.encode (ControlPlane plan))
+    , testCase "a dedicated profile sizes the pair's members and every bouncer" $ do
+        let pair = derivedPair dedicated0
+        assertEqual "" [] (problems dedicated0)
+        assertEqual "" (Just (Map.fromList [("max_wal_senders", "16"), ("shared_buffers", "4GB")])) pair.pair_server_settings
+        assertEqual "" [Just 1000, Just 1000] (map Pair.bouncer_max_client_conn pair.pair_bouncers)
+        assertEqual "" [Just 50, Just 50] (map Pair.bouncer_default_pool_size pair.pair_bouncers)
+        let s' = Pair.memberScript pair Pair.A
+        assertBool s' ("ALTER SYSTEM SET shared_buffers = '\\''4GB'\\''" `Text.isInfixOf` Text.pack s')
+        assertBool s' ("ALTER SYSTEM SET max_wal_senders = '\\''16'\\''" `Text.isInfixOf` Text.pack s')
+        assertBool s' (not ("max_wal_senders = '\\''10'\\''" `Text.isInfixOf` Text.pack s'))
+    , testCase "the profile's sizes show in the member's and the bouncers' notes" $ do
+        let exts = allExts (foldOf (planOp program (planOf dedicated0)))
+            ns = concatMap (.notes) exts
+        assertBool (show ns) ("server settings: max_wal_senders = 16, shared_buffers = 4GB" `elem` ns)
+        assertBool (show ns) ("pool: default_pool_size 50, max_client_conn 1000" `elem` ns)
+    , testCase "what the pair declares wins over the profile" $ do
+        let declared =
+                dedicated0
+                    { cp_pair =
+                        (cp_pair dedicated0)
+                            { Pair.pair_server_settings = Just (Map.fromList [("shared_buffers", "1GB")])
+                            , Pair.pair_bouncers = [(mkBouncer "bouncer-a" "10.0.0.3"){Pair.bouncer_max_client_conn = Just 300}, mkBouncer "bouncer-b" "10.0.0.4"]
+                            }
+                    }
+            pair = derivedPair declared
+        assertEqual "" (Just (Map.fromList [("max_wal_senders", "16"), ("shared_buffers", "1GB")])) pair.pair_server_settings
+        assertEqual "" [Just 300, Just 1000] (map Pair.bouncer_max_client_conn pair.pair_bouncers)
+        assertEqual "" [Just 50, Just 50] (map Pair.bouncer_default_pool_size pair.pair_bouncers)
+    , testCase "a shared profile with nothing to size gives the plan of no profile" $
+        assertEqual "" (planOf seed0) (planOf seed0{cp_profile = Just (emptyProfile Shared)})
+    , testCase "the two tiers, sized alike, give one plan: the tier is data, not another recipe" $
+        assertEqual "" (planOf dedicated0) (planOf dedicated0{cp_profile = fmap (\p -> p{profile_tier = Shared}) dedicated0.cp_profile})
+    , testCase "a tier reads and writes as a lower-case word" $ do
+        assertEqual "" (Just [Shared, Dedicated]) (Aeson.decode "[\"shared\",\"dedicated\"]")
+        assertEqual "" "\"dedicated\"" (Aeson.encode Dedicated)
+        assertEqual "" (Just (emptyProfile Dedicated)) (Aeson.decode "{\"profile_tier\":\"dedicated\"}")
+    , refuses "dedicated: two instances on one machine" "tier dedicated: internal-tool.a0, reports.x share the machine \"10.0.1.10\"" $
+        onMachine "10.0.1.10" dedicated0
+    , accepts "shared: two instances on one machine" $
+        onMachine "10.0.1.10" dedicated0{cp_profile = fmap (\p -> p{profile_tier = Shared}) dedicated0.cp_profile}
+    , refuses "dedicated: an instance on a bouncer's machine" "tier dedicated: reports.x runs on \"10.0.0.4\", a machine of the database's" $
+        onMachine "10.0.0.4" dedicated0
+    , refuses "dedicated: an instance on a member's machine" "tier dedicated: reports.x runs on \"10.0.0.2\", a machine of the database's" $
+        onMachine "10.0.0.2" dedicated0
+    , refuses "an application with another number of instances than the profile's" "application \"reports\": the profile runs 3 instances of each application, it declares 1" $
+        withProfile (\p -> p{profile_app_instance_count = Just 3}) dedicated0
+    , refuses "a size that is not positive" "the profile's profile_bouncer_default_pool_size 0 is not positive" $
+        withProfile (\p -> p{profile_bouncer_default_pool_size = Just 0}) dedicated0
+    , refuses "a pool larger than the clients the profile lets in" "bouncer bouncer-a: default_pool_size 50 is above max_client_conn 40" $
+        withProfile (\p -> p{profile_bouncer_max_client_conn = Just 40}) dedicated0
+    , refuses "a setting the pair owns" "the setting wal_level is the pair's own" $
+        withProfile (\p -> p{profile_pg_settings = Just (Map.fromList [("wal_level", "minimal")])}) dedicated0
+    ]
+  where
+    onMachine h cp = cp{cp_apps = [tool, reports{app_instances = [(take1 reports.app_instances){inst_ssh_host = h}]}]}
+    refuses name expected cp = testCase ("refused: " <> name) $ assertBool (show (problems cp)) (expected `elem` problems cp)
+    accepts name cp = testCase ("accepted: " <> name) $ assertEqual "" [] (problems cp)
+
+profileProperties :: [TestTree]
+profileProperties =
+    [ testProperty "no profile, or one with nothing to size, derives the plan of no profile" $
+        forAll genSeed $ \seed ->
+            forAll (elements [minBound .. maxBound]) $ \tier ->
+                forAll (elements [Nothing, Just Map.empty]) $ \settings ->
+                    planOf seed{cp_profile = Just (emptyProfile tier){profile_pg_settings = settings}} === planOf seed
+                        .&&. profiled Nothing seed.cp_pair === seed.cp_pair
+    , testProperty "without a profile no directive carries pair_server_settings" $
+        forAll genSeed $ \seed ->
+            not ("pair_server_settings" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (ControlPlane (planOf seed))))
+    , testProperty "the pair's declared values win; the profile fills what it leaves unset" $
+        forAll ((,,) <$> genSeed <*> genProfile <*> genDeclared) $ \(seed, profile, (declaredSettings, declaredSizes)) ->
+            let bouncers = zipWith (\b (c, s') -> b{Pair.bouncer_max_client_conn = c, Pair.bouncer_default_pool_size = s'}) seed.cp_pair.pair_bouncers (cycle declaredSizes)
+                pair0 = seed.cp_pair{Pair.pair_bouncers = bouncers, Pair.pair_server_settings = declaredSettings}
+                pair = profiled (Just profile) pair0
+             in and
+                    [ b.bouncer_max_client_conn == orElse b0.bouncer_max_client_conn profile.profile_bouncer_max_client_conn
+                        && b.bouncer_default_pool_size == orElse b0.bouncer_default_pool_size profile.profile_bouncer_default_pool_size
+                    | (b0, b) <- zip pair0.pair_bouncers pair.pair_bouncers
+                    ]
+                    && Pair.serverSettings pair == Map.union (Pair.serverSettings pair0) (fromMaybe Map.empty profile.profile_pg_settings)
+                    && pair{Pair.pair_bouncers = [], Pair.pair_server_settings = Nothing} == pair0{Pair.pair_bouncers = [], Pair.pair_server_settings = Nothing}
+    , testProperty "a profile changes no node's ref, and the deployment still folds without conflict" $
+        forAll ((,) <$> genSeed <*> genProfile) $ \(seed, profile) ->
+            let sized = seed{cp_profile = Just profile{profile_app_instance_count = Nothing, profile_tier = Shared}}
+                refsOf s' = Map.keys (Dag.dagNodes (foldOf (planOp program (planOf s'))))
+                dag = foldOf (planOp program (planOf sized))
+             in counterexample (show (problems sized)) $
+                    null (problems sized) .&&. refsOf sized === refsOf seed .&&. null (Dag.dagConflicts dag)
+    , testProperty "dedicated refuses exactly the machines that are shared; shared refuses none of it" $
+        forAll genSeed $ \seed ->
+            forAll (genCollisions seed) $ \collided ->
+                let shared = collided{cp_profile = Just (emptyProfile Shared)}
+                    dedicated = collided{cp_profile = Just (emptyProfile Dedicated)}
+                    hosts = [i.inst_ssh_host | app <- collided.cp_apps, i <- app.app_instances]
+                    sharedHosts = nub [h | h <- hosts, length (filter (== h) hosts) > 1]
+                    tierRefusals = tierProblems dedicated
+                 in counterexample (show (problems shared, tierRefusals)) $
+                        null (problems shared)
+                            .&&. null (tierProblems shared)
+                            .&&. length tierRefusals === length sharedHosts
+                            .&&. all (\h -> any (quotedT h `Text.isInfixOf`) tierRefusals) sharedHosts
+                            .&&. all (`elem` problems dedicated) tierRefusals
+    , testProperty "the profile's instance count accepts exactly the applications that run that many" $
+        forAll ((,) <$> genSeed <*> choose (1, 4)) $ \(seed, n) ->
+            let counted = seed{cp_profile = Just (emptyProfile Shared){profile_app_instance_count = Just n}}
+                wrong = [app.app_name | app <- seed.cp_apps, length app.app_instances /= n]
+             in length [p | p <- problems counted, "instances of each application, it declares" `Text.isInfixOf` p] === length wrong
+    , testProperty "the seed reads back as written, its profile included" $
+        forAll ((,) <$> genSeed <*> genProfile) $ \(seed, profile) ->
+            let s' = seed{cp_profile = Just profile}
+             in Aeson.decode (Aeson.encode s') === Just s'
+                    .&&. Aeson.decode (Aeson.encode (planOf s'{cp_profile = Just profile{profile_app_instance_count = Nothing, profile_tier = Shared}})) == Just (planOf s'{cp_profile = Just profile{profile_app_instance_count = Nothing, profile_tier = Shared}})
+    ]
+  where
+    orElse (Just x) _ = Just x
+    orElse Nothing y = y
+    quotedT h = "\"" <> h <> "\""
+
+-- | A sized profile whose values the recipes accept.
+genProfile :: Gen HardwareProfile
+genProfile = do
+    tier <- elements [minBound .. maxBound]
+    settings <- elements [Nothing, Just Map.empty, Just (Map.fromList [("shared_buffers", "2GB")]), Just (Map.fromList [("shared_buffers", "8GB"), ("max_connections", "400"), ("max_wal_senders", "20")])]
+    conns <- elements [Nothing, Just 500, Just 2000]
+    pool <- elements [Nothing, Just 10, Just 100]
+    pure (HardwareProfile tier settings conns pool Nothing)
+
+-- | What the pair itself may declare: settings, and sizes per bouncer.
+genDeclared :: Gen (Maybe (Map.Map Text Text), [(Maybe Int, Maybe Int)])
+genDeclared = do
+    settings <- elements [Nothing, Just Map.empty, Just (Map.fromList [("shared_buffers", "1GB")]), Just (Map.fromList [("work_mem", "64MB")])]
+    sizes <- vectorOf 3 ((,) <$> elements [Nothing, Just 300] <*> elements [Nothing, Just 5])
+    pure (settings, sizes)
+
+-- | Some instances moved onto another instance's machine.
+genCollisions :: ControlPlaneSeed -> Gen ControlPlaneSeed
+genCollisions seed = do
+    let hosts = [i.inst_ssh_host | app <- seed.cp_apps, i <- app.app_instances]
+    apps <-
+        traverse
+            ( \app -> do
+                insts <-
+                    traverse
+                        ( \i -> do
+                            move <- elements [False, False, True]
+                            h <- elements hosts
+                            pure (if move then i{inst_ssh_host = h, inst_lb_host = Just i.inst_ssh_host} else i)
+                        )
+                        app.app_instances
+                pure app{app_instances = insts}
+            )
+            seed.cp_apps
+    pure seed{cp_apps = apps}
+
+emptyProfile :: Tier -> HardwareProfile
+emptyProfile tier = HardwareProfile tier Nothing Nothing Nothing Nothing
+
+withProfile :: (HardwareProfile -> HardwareProfile) -> ControlPlaneSeed -> ControlPlaneSeed
+withProfile f cp = cp{cp_profile = fmap f cp.cp_profile}
+
+-- | The example, on its own machines, in the dedicated tier and sized.
+dedicated0 :: ControlPlaneSeed
+dedicated0 =
+    seed0
+        { cp_profile =
+            Just
+                HardwareProfile
+                    { profile_tier = Dedicated
+                    , profile_pg_settings = Just (Map.fromList [("shared_buffers", "4GB"), ("max_wal_senders", "16")])
+                    , profile_bouncer_max_client_conn = Just 1000
+                    , profile_bouncer_default_pool_size = Just 50
+                    , profile_app_instance_count = Nothing
+                    }
+        }

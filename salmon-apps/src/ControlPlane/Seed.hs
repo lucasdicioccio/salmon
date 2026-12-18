@@ -20,9 +20,13 @@ module ControlPlane.Seed (
     LbSeed (..),
     LbBox (..),
     DnsSeed (..),
+    Tier (..),
+    HardwareProfile (..),
 ) where
 
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON)
+import Data.Char (toLower)
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import Options.Applicative (help, helper, long, metavar, optional, strOption, (<**>))
@@ -90,6 +94,11 @@ data ControlPlaneSeed
     -- ^ machine addresses the declaration leaves out, read from a captured
     -- @terraform output -json@ when the declaration is loaded (see
     -- "ControlPlane.Terraform"). The derivation does not look at it.
+    , cp_profile :: Maybe HardwareProfile
+    -- ^ the deployment's sizing tier and what it sizes (see
+    -- 'HardwareProfile'). Absent: nothing is sized beyond what the pair
+    -- declares, nothing is checked about where instances run, and the
+    -- directive is the one written before this field existed.
     }
     deriving (Eq, Show, Generic)
 
@@ -201,3 +210,58 @@ data DnsSeed
 
 instance FromJSON DnsSeed
 instance ToJSON DnsSeed
+
+{- | How the deployment uses its machines (@specs\/pg-ha-control-plane.md@,
+§3). Data, not a code fork: both go through the same recipes, and what the
+tier decides is checked by "ControlPlane.Gen".
+-}
+data Tier
+    = -- | machines may be shared: several application instances, of this
+      -- deployment or of others, on one machine, and instances beside the
+      -- database's members or bouncers.
+      Shared
+    | -- | each application instance owns its machine: no two instances of
+      -- the deployment on one machine, and none on a machine of the
+      -- database's (a member or a bouncer).
+      Dedicated
+    deriving (Eq, Ord, Show, Bounded, Enum, Generic)
+
+-- | @"shared"@ or @"dedicated"@.
+instance FromJSON Tier where
+    parseJSON = genericParseJSON tierOptions
+
+instance ToJSON Tier where
+    toJSON = genericToJSON tierOptions
+
+tierOptions :: Options
+tierOptions = defaultOptions{constructorTagModifier = map toLower}
+
+{- | A deployment's size, as values the existing recipes already take. Each
+field but the tier is optional, absent meaning what the recipe does by
+default; nothing here models resource limits (no recipe does any).
+
+A value declared on the pair itself (a bouncer's own
+@bouncer_max_client_conn@, a key of @pair_server_settings@) wins over the
+profile's.
+-}
+data HardwareProfile
+    = HardwareProfile
+    { profile_tier :: Tier
+    , profile_pg_settings :: Maybe (Map Text Text)
+    -- ^ server settings for both members, e.g. @shared_buffers@,
+    -- @max_connections@, or the replication tuning's sizes
+    -- (@max_wal_senders@, @max_replication_slots@,
+    -- @max_slot_wal_keep_size@): fed to the pair's @pair_server_settings@.
+    , profile_bouncer_max_client_conn :: Maybe Int
+    -- ^ every bouncer's @max_client_conn@ that the pair leaves unset.
+    , profile_bouncer_default_pool_size :: Maybe Int
+    -- ^ every bouncer's @default_pool_size@ that the pair leaves unset.
+    , profile_app_instance_count :: Maybe Int
+    -- ^ how many instances each application runs: an application that
+    -- enumerates another number is refused (the instances stay enumerated,
+    -- each with its machine).
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON HardwareProfile
+instance ToJSON HardwareProfile

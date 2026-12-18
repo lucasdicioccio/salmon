@@ -298,6 +298,9 @@ Two independently-shippable pieces, not one:
 4. LB + DNS wiring (§6, DNS-fanout option first).
 5. `ControlPlaneSeed` (§4) tying 1–4 together end to end for one tier.
 6. `HardwareProfile`/`Tier` (§3) threaded through, second tier added.
+   (Done, Layer 0: `cp_profile`, see "`cp_profile`" in `resources/module-notes.md`;
+   the tier decides placement, the profile's sizes feed the pair's settings and the
+   bouncers' pool fields; no tier carries default numbers.)
 7. Monitoring (§5), stub scope.
 
 ## Future work

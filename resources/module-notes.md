@@ -7438,6 +7438,23 @@ argument. What follows is the list of things that are load-bearing; each was a d
   restarts pgbouncer). `bouncerProblems` refuses a non-positive count and a pool above the client
   limit, on the effective values. Run: Layer 0 only (`Test.PostgresPairSpec`, rendered ini, notes,
   problems, JSON); no live pgbouncer was resized.
+- **More server settings on both members (`pair_server_settings`, `Maybe (Map Text Text)`, feature
+  `8ca82400`).** What a hardware profile sizes (`shared_buffers`, `max_connections`, ...). `memberSettings`
+  is the replication tuning (`defaultReplicationTuning`), with `max_wal_senders`,
+  `max_replication_slots` and `max_slot_wal_keep_size` replaced in place when declared, then the other
+  declared names in key order; `memberScript` sets them with `ALTER SYSTEM SET` before its existing
+  pending-restart check, so a setting that needs a restart restarts the member (the primary too: an
+  outage, as a changed `wal_log_hints` always was). Dropping a setting leaves it set (nothing is
+  `RESET`). `settingsProblems` (also in `refuseBadSecurity`, so a hand-written directive runs nothing)
+  refuses a name that is not a plain setting name (it is spliced unquoted), the pair's own settings
+  (`pairOwnedSettings`: replication, `primary_*`, files, `port`, `ssl`/`ssl_*`) and an empty value or
+  one with a line break. Declared settings add a `server settings:` line to `member`'s notes (the node
+  has no `check`; a changed value must change the representative). **Absent, nothing changes**: same
+  script, same notes, and `ToJSON Pair` drops the key (generic otherwise; directives are encoded
+  through `Value`, so the bytes are those from before: checked by `cmp` of `salmon-pgpair config` and
+  `salmon-control-plane config` output before and after). Values are public text (notes, argv).
+  Run: Layer 0 (`Test.PostgresPairSpec`, 10 cases and 4 QuickCheck properties). **Not run:** no
+  live cluster was given a setting or restarted by one.
 - **A bouncer routes a list of databases, and every alias has to agree.** `routedDatabases` is
   `bouncer_alias`/`bouncer_dbname` followed by the optional `bouncer_more_databases` (absent in a
   directive written before it, so such a directive is the one-database bouncer it was;
@@ -8341,8 +8358,53 @@ addresses, round trips, folds without conflict). By hand: `config` on an example
 and of an `LbTarget`, a refused declaration naming both of its problems; the rendered vhost text passed `nginx -t`
 in `nginx:alpine` (podman, no network). **Not run:** anything against a machine: the pair, the pushes and
 self-calls, an app connecting through a bouncer, nginx on a box, a Cloud DNS call. **Not done:** the Patroni tier
-(the owner's choice for real traffic: the seed has only the pair), `Tier`/`HardwareProfile` (phase 6), monitoring
+(the owner's choice for real traffic: the seed has only the pair), monitoring
 (phase 7), microdns publication of the fan-out, per-machine ssh options.
+
+### `cp_profile`: a hardware profile and its tier (`ControlPlane.Seed.HardwareProfile`, feature `8ca82400`)
+
+Phase 6 of `specs/pg-ha-control-plane.md` (§3). An optional `cp_profile`: `profile_tier` (`"shared"` or
+`"dedicated"`) and optional `profile_pg_settings` (a map), `profile_bouncer_max_client_conn`,
+`profile_bouncer_default_pool_size`, `profile_app_instance_count`. Data, not a code fork: both tiers go
+through the same recipes, and two profiles alike but for the tier give the same plan.
+
+- **Sizes go where the recipes already take them** (`Gen.profiled`, inside `derivedPair`): the settings
+  under the pair's own `pair_server_settings` (a key the pair declares keeps its value), the pool sizes
+  on every bouncer that leaves its own unset. `defaultReplicationTuning`'s sizes are reached through
+  the same map. No profile, or one with nothing to give, leaves the pair as it was (an absent field
+  stays absent).
+- **The tier decides where an instance may run** (`Gen.tierProblems`): `dedicated` refuses two
+  instances of the deployment on one machine and an instance on a member's or a bouncer's machine;
+  `shared` refuses nothing (today's behaviour). Machines are compared by name (`inst_ssh_host` against
+  each other, the members' `member_host`/ssh host, the bouncers' ssh hosts): one machine under two
+  names is not caught, and other deployments on the machine cannot be seen from one declaration.
+- **The instance count is a check**, not a generator: each application must enumerate exactly that
+  many instances (instances stay enumerated, each with its machine).
+- Refused besides: a non-positive count or size; what the recipes refuse on the result (a pool above
+  the client limit through `bouncerProblems`, a bad setting through `settingsProblems`).
+- **No invented numbers.** Neither tier carries default sizes: a `shared_buffers` larger than the
+  machine keeps PostgreSQL from starting after the restart the setting asks for, and a pool size is
+  bounded by `max_connections` across databases, so the values are the operator's to write. The plan
+  carries no tier (it is checked at `config` time only; a hand-written directive is not checked
+  against one).
+- **A declaration without `cp_profile` gives the same directive bytes** (a fixture captured from the
+  binary before this change, `test/fixtures/control-plane-directive-before-profiles.json`, compared in
+  `Test.ControlPlaneSpec`). The seed's own `ToJSON` gains `cp_profile` (`null`); the seed's JSON is not
+  the directive.
+
+**Run:** Layer 0, `Test.ControlPlaneSpec` (`-p ControlPlane`, 103 cases with the Terraform spec, also at
+`--quickcheck-tests 1000`): the byte fixture; sizes reaching the member script, the bouncers and the
+nodes' notes; declared values winning; an empty shared profile giving the plan of none; the two tiers
+alike giving one plan; tier JSON; 7 refusals and one acceptance; properties (no profile or an empty one
+derives the plan of none, no directive carries the key without a profile, declared wins and the
+profile fills, a profile changes no node's ref and folds without conflict, `dedicated` refuses exactly
+the shared machines and `shared` none, the instance count, JSON round trips). By hand: `cmp` of
+`salmon-control-plane config` and `salmon-pgpair config` output from master and from this branch
+(identical), and `config` of a dedicated declaration (accepted) and of a refused one naming both its
+problems. **Not run:** anything on a machine; no profile has sized a live member or bouncer. **Not
+decided here** (owner questions from PR 364, unchanged): one role per application or per instance,
+round-robin or label-hash bouncer assignment, a Patroni variant for the app tier (the profile sizes the
+pair only; a Patroni cluster would take the same values once the seed has one).
 
 ### `cp_terraform`: machine addresses from a captured `terraform output -json` (`ControlPlane.Terraform`, feature `7a797aee`)
 

@@ -62,6 +62,10 @@ module SreBox.PostgresPair (
     remoteCommand,
     slotNameFor,
     keepsLostMemberSlot,
+    serverSettings,
+    memberSettings,
+    settingsProblems,
+    pairOwnedSettings,
 
     -- * How the two machines talk to each other
     ConnSecurity (..),
@@ -118,7 +122,11 @@ module SreBox.PostgresPair (
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (throwIO)
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON, ToJSON (..), defaultOptions, genericToJSON)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
 import Data.List (nub, (\\))
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
@@ -422,6 +430,21 @@ data Pair
     -- Absent (or @false@) promotes exactly as before: opt in, because the
     -- slot pins up to that cap of WAL on the new primary for a machine that
     -- may never come back. Read it through 'keepsLostMemberSlot'.
+    , pair_server_settings :: Maybe (Map Text Text)
+    -- ^ more server settings for both members (@ALTER SYSTEM SET@, by name),
+    -- e.g. @shared_buffers@ or @max_connections@: what a hardware profile
+    -- sizes. One that only takes effect at a restart restarts the member,
+    -- through the same pending-restart check as the replication settings.
+    -- @max_wal_senders@, @max_replication_slots@ and
+    -- @max_slot_wal_keep_size@ replace 'Postgres.defaultReplicationTuning''s
+    -- values; the settings the pair itself owns ('pairOwnedSettings') are
+    -- refused ('settingsProblems'). Dropping a setting from the declaration
+    -- leaves it as it was set: nothing is @RESET@.
+    --
+    -- Absent (or empty), nothing more is set and the member's script and
+    -- notes are the ones written before this field existed; absent, the
+    -- field is also left out of the JSON, so a directive is the same bytes
+    -- as before. Read it through 'serverSettings'.
     }
     deriving (Eq, Show, Generic)
 
@@ -430,7 +453,72 @@ keepsLostMemberSlot :: Pair -> Bool
 keepsLostMemberSlot pair = pair.pair_keep_lost_member_slot == Just True
 
 instance FromJSON Pair
-instance ToJSON Pair
+
+-- | Generic, but without @pair_server_settings@ when it is absent.
+instance ToJSON Pair where
+    toJSON pair = case genericToJSON defaultOptions pair of
+        Aeson.Object o | pair.pair_server_settings == Nothing -> Aeson.Object (KeyMap.delete "pair_server_settings" o)
+        v -> v
+
+-- | 'pair_server_settings', absent meaning none.
+serverSettings :: Pair -> Map Text Text
+serverSettings pair = fromMaybe Map.empty pair.pair_server_settings
+
+{- | The settings 'memberScript' sets on a member, in order: the replication
+settings ('Postgres.defaultReplicationTuning', with the sizes
+'pair_server_settings' replaces), then the others it declares, by name.
+-}
+memberSettings :: Pair -> [(Text, Text)]
+memberSettings pair =
+    [(k, Map.findWithDefault v k declared) | (k, v) <- replication]
+        <> [kv | kv@(k, _) <- Map.toList declared, k `notElem` map fst replication]
+  where
+    declared = serverSettings pair
+    replication = Postgres.replicationSettings Postgres.defaultReplicationTuning
+
+{- | Settings a declaration may not set through 'pair_server_settings': the
+pair writes them itself (replication, TLS, the standby's connection), or they
+move the cluster's files or its port, which the rest of the pair reads from
+the declaration.
+-}
+pairOwnedSettings :: [Text]
+pairOwnedSettings =
+    [ "wal_level"
+    , "listen_addresses"
+    , "wal_log_hints"
+    , "primary_conninfo"
+    , "primary_slot_name"
+    , "port"
+    , "data_directory"
+    , "config_file"
+    , "hba_file"
+    , "ident_file"
+    , "ssl"
+    ]
+
+{- | Everything wrong with 'pair_server_settings'. A name is spliced into a
+statement unquoted, so it must be a plain setting name; a value is quoted,
+but a line break has no business in one.
+-}
+settingsProblems :: Pair -> [Text]
+settingsProblems pair =
+    concat
+        [ ["the setting \"" <> k <> "\" is not a setting name (lower-case letters, digits and '_', one optional '.')" | not (settingName k)]
+            <> ["the setting " <> k <> " is the pair's own" | settingName k, owned k]
+            <> ["the setting " <> k <> " has an empty value or one with a line break" | Text.null v || Text.any (`elem` ("\n\r\NUL" :: String)) v]
+        | (k, v) <- Map.toList (serverSettings pair)
+        ]
+  where
+    owned k = k `elem` pairOwnedSettings || "ssl_" `Text.isPrefixOf` k
+    settingName k = case Text.splitOn "." k of
+        [w] -> word w
+        [a, b] -> word a && word b
+        _ -> False
+    word w =
+        not (Text.null w)
+            && Text.length w <= 63
+            && Text.all (\c -> c `elem` ['a' .. 'z'] || c `elem` ['0' .. '9'] || c == '_') w
+            && Text.head w `elem` ['a' .. 'z']
 
 {- | What the connections one member makes to the other -- streaming
 replication, @pg_basebackup@, @pg_rewind@, the slot bookkeeping -- must be.
@@ -1606,6 +1694,9 @@ member r pair side =
                   -- that `run serve` sees one
                   "those connections: " <> securityNote (connSecurity pair)
                 ]
+                    <> [ "server settings: " <> Text.intercalate ", " [k <> " = " <> v | (k, v) <- Map.toList (serverSettings pair)]
+                       | not (null (serverSettings pair))
+                       ]
             , up = do
                 refuseBadSecurity pair
                 (code, out, err) <- sshToTarget pair (OnMember m) (memberScript pair side)
@@ -1841,7 +1932,9 @@ runs nothing at all, and says everything that is wrong with it.
 refuseBadSecurity :: Pair -> IO ()
 refuseBadSecurity pair =
     case (securityProblems pair, bouncerProblems pair) of
-        ([], []) -> pure ()
+        ([], []) -> case settingsProblems pair of
+            [] -> pure ()
+            problems -> throwIO (userError (Text.unpack ("pair " <> pair.pair_name <> ": pair_server_settings: " <> Text.intercalate "; " problems)))
         ([], problems) ->
             throwIO (userError (Text.unpack ("pair " <> pair.pair_name <> ": pair_bouncers: " <> Text.intercalate "; " problems)))
         (problems, _) ->
@@ -1907,7 +2000,7 @@ memberScript pair side =
         , "version=$(pg_lsclusters --no-header | awk -v c=" <> shQuote cluster <> " '$2==c {print $1}' | head -n1)"
         , "hba=/etc/postgresql/$version/" <> cluster <> "/pg_hba.conf"
         ]
-            <> map setting (Postgres.replicationSettings Postgres.defaultReplicationTuning)
+            <> map setting (memberSettings pair)
             <> servesTls
             <> map (retireHbaLine . Text.unpack) (hbaLinesRetired pair side security)
             <> map (hbaLine . Text.unpack) (hbaLinesFor pair side security)
