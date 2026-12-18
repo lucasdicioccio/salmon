@@ -12,8 +12,10 @@ one line on stdout ('renderReport'), which is the guest's console: the test
 reads them off the serial port ('parseReportLine').
 
 The binary is @salmon-init-supervisor-fixture@ (@fixtures\/@); it is built
-statically against musl by @salmon-guest-fixtures config build --static
---target salmon-init-supervisor-fixture@, since the guest has no libc.
+statically against musl by @salmon-guest-fixtures config build --static@
+(it is one of 'SreBox.GuestFixtures.defaultTargets'), since the guest has no
+libc. Given any argument (e.g. @--help@, as "Test.QemuSmokeSpec" runs every
+built fixture) it prints its usage and exits 1 without starting.
 -}
 module SreBox.InitSupervisorFixture (
     sleeperSlot,

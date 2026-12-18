@@ -53,7 +53,7 @@ Prerequisites, each skipped loudly when missing:
   musl build under the guest fixtures' directory:
 
 > t=$(cabal list-bin salmon-guest-fixtures)
-> $t config build --static --target salmon-init-supervisor-fixture > gf.json && $t run up < gf.json
+> $t config build --static > gf.json && $t run up < gf.json
 
 Every binary is checked to be static ('elfIsStatic'): the guest has no
 dynamic loader. KVM is used when @\/dev\/kvm@ opens, TCG otherwise.
@@ -561,7 +561,7 @@ prerequisites = do
                             (uncurry staticOr)
                             [ (initBin, "a static salmon-init (SALMON_INIT_BIN; cd rs && cargo build -p salmon-init --release --target x86_64-unknown-linux-musl)")
                             , (busybox, "a static busybox (SALMON_INIT_VM_BUSYBOX; busybox-static)")
-                            , (sup, "a static salmon-init-supervisor-fixture (SALMON_INIT_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static --target salmon-init-supervisor-fixture | salmon-guest-fixtures run up)")
+                            , (sup, "a static salmon-init-supervisor-fixture (SALMON_INIT_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)")
                             ]
                     pure $ case [m | Just m <- checks] of
                         (m : _) -> Left m

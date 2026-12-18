@@ -258,6 +258,7 @@ defaultTargets =
     , "salmon-wireguard-mesh-fixture"
     , "salmon-pg-backup"
     , "salmon-migrator"
+    , "salmon-init-supervisor-fixture"
     ]
 
 -- | The Debian flavour.
