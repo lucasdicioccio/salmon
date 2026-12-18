@@ -20,6 +20,7 @@ import qualified Test.InvokerEnvSpec as InvokerEnvSpec
 import qualified Test.InvokerCwdSpec as InvokerCwdSpec
 import qualified Test.RunAsSpec as RunAsSpec
 import qualified Test.SalmonInitProtocolSpec as SalmonInitProtocolSpec
+import qualified Test.SalmonInitServiceSpec as SalmonInitServiceSpec
 import qualified Test.DaemonSpec as DaemonSpec
 import qualified Test.DetachedSpec as DetachedSpec
 import qualified Test.DagPerNodeSpec as DagPerNodeSpec
@@ -261,6 +262,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , BinarySpec.tests
             , RunAsSpec.tests
             , SalmonInitProtocolSpec.tests
+            , SalmonInitServiceSpec.tests
             , InvokerSpec.tests
             , InvokerBuildToolsSpec.tests
             , OwnedOutputSpec.tests

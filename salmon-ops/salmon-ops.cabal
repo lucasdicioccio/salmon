@@ -113,6 +113,7 @@ library
                    , Salmon.Builtin.Nodes.RunAs
                    , Salmon.Builtin.Nodes.RunAs.Core
                    , Salmon.Builtin.Nodes.RunAs.Cwd
+                   , Salmon.Builtin.Nodes.SalmonInit
                    , Salmon.Builtin.Nodes.SalmonInit.Protocol
                    , Salmon.Builtin.Nodes.RunAs.Env
                    , Salmon.Builtin.Nodes.User.Identity
@@ -178,6 +179,7 @@ library
                    , Salmon.Op.Dag
                    , Salmon.Op.Guard
                    , Salmon.Op.Contained
+                   , Salmon.Op.Reattach
                    , Salmon.Op.Ledger
                    , Salmon.Op.Mailbox
                    , Salmon.Op.Rewrite

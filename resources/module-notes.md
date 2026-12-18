@@ -886,7 +886,56 @@ decodes every entry and renders it back to the same JSON, and refuses every `ref
   dropping to an account: only the unprivileged `EPERM` path ran), the socket under `/run` on a real
   tmpfs, services surviving a supervisor restart under a real PID 1 (the pretend test kills a client,
   not a supervisor process), and the milestone's VM tests (kill the supervisor, services survive) are
-  untested. No Haskell client opens the socket yet.
+  untested. No Haskell client opens the socket yet (since: `Nodes/SalmonInit.hs`, below).
+
+### `Nodes/SalmonInit.hs`: the `SalmonInit.service` node (feature `2a275741`, milestone 3)
+
+A sibling of `Daemon.daemon` whose `managed` action holds a subscription to a PID 1 slot, not a
+process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Service` = a protocol
+`Spawn` (its slot is the `Ref`: `mkRef "salmon-init" slot`) + `Daemon.Stop`.
+
+- **`check` = `query`**: running `Success`, deferred `Unknown`, idle `Failure`; unreachable or an
+  error answer is `Unknown` (ran, could not tell).
+- **`managed` = `spawn`, then block on the slot's `exited`** (subscription registered locally before
+  the request goes). A running slot answers `running` and starts nothing: that is the re-attach.
+  Deferred waits for `started` (`spawn-failed` is thrown as `SpawnFailed`). Exit statuses map as a
+  `Daemon`'s do (`Signaled n` is `ExitFailure (-n)`; a raw wait status of 0 is `ExitFailure 255`).
+  A lost connection: reconnect after 100 ms and **`attach`** (not `spawn`, so a service that ended
+  meanwhile is not restarted behind the policy's back): running is followed again, deferred
+  waited for, idle is `LostExit`.
+- **Cancellation** (async exceptions only) = on the current connection, `attach` (a fresh
+  connection has no PID 1 subscription), `signal stop_signal`, `stop_grace` for the exit, `SIGKILL`,
+  as long again; `withdrawn` for a deferred slot. Best effort, reported, never thrown. A synchronous
+  failure of the action stops nothing.
+- **`up` throws `NeedsSupervisor`, `down = pure ()`**, as `Daemon`: under `run serve` the stop is
+  the cancellation; a one-shot `run down` leaves the service with PID 1.
+- **One connection per `Client`**, shared by every node given it (PID 1 caps sockets at 32): a
+  reader thread routes replies by id and events by slot; a record it cannot route (unreadable, or a
+  reply without an id) ends the connection so nothing waits forever; no answer in 10 s also ends
+  it. The connection is opened on first use and reopened on the next use after it is lost.
+  `systemClient` (a NOINLINE global, because a `Track'` is pure) uses `connectDefault`: the fd in
+  `SALMON_INIT_FD` the first time (marked close-on-exec, made non-blocking, the variable unset so
+  children do not read it), `/run/salmon-init/control` after.
+- **Public text**: notes hold argv, cwd, user, group, umask and the environment's *names*; never its
+  values (QuickCheck property). So a changed value alone is not a changed representative.
+- **`Salmon.Op.Reattach`** (new marker on `dynamics`, set only by this node) makes `Upkeep` hold a
+  managed node's action even when its check is satisfied on the way in (`attemptFrom`'s `Left`
+  branch), so a supervisor started over running services subscribes to each instead of polling it
+  as an unowned effect. Without the marker nothing changes (`Daemon` with a probe would otherwise
+  start a second process). `afterExit` is unchanged: a slot found running after an exit is polled.
+- **What was run**: `Test.SalmonInitServiceSpec`. Layer 0 (shape, notes, `up`/`down`, marker
+  absent from `Daemon`; QuickCheck: ref is the slot's, env values never in notes, notes follow
+  argv, exit mapping). Layer 1 against a fake PID 1 on real `SOCK_SEQPACKET` socketpairs (and one
+  listening socket through `connectControl`): check states, spawn/exit, attach to running, deferred
+  then started / failed, cancel (SIGTERM; SIGKILL after grace; withdraw), reconnect + attach, lost
+  exit, two nodes sharing one connection, and under `Upkeep.withUpkeep`: a running slot is
+  subscribed and restarted on exit, and the same node without the marker only polls. Layer 2
+  (opt-in, `SALMON_INIT_BIN`): the real `salmon-init --pretend --run-dir` (unprivileged, not PID 1):
+  exit 3 seen, a cancel stops `sleep`, and after the first client closes, a new client under Upkeep
+  re-attaches to the service it left, sees an outside `SIGKILL` as `Signaled 9` and restarts it.
+- **What was not run**: as PID 1 in a VM (the milestone's "kill the supervisor, services survive"
+  boot test), the supervisor's fd-3 channel (`connectChannel`/`connectDefault`), a user switch, and
+  any recipe or binary using the node (none does yet).
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
