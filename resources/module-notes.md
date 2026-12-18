@@ -3062,16 +3062,28 @@ postgresAdminRunAs ignoreTrack`, `postgresAdminRunAs = runAsUser (User "postgres
 So argv went from `sudo -u postgres psql ...` to `runuser -u postgres -- psql ...`, nothing else (pinned against a copy
 of the old renderer by QuickCheck).
 
-- **Identity fixed by the node, so the `Ref`s are unchanged**: the convention "a node taking an `Invoker` keys its
-  `Ref` on the `RunAs`" is for a caller-chosen identity; these nodes still take `Track' (Binary "psql")` and always
-  run as `postgres`, so every `ref` and `help` is as it was. **What does change**: each admin node's `notes` gain
-  `runs as postgres via runuser` (`withInvoker`'s `runsAsNote`; `userPassFile`, which runs `untrackedExec` by hand,
-  adds it and `guardWrapper` itself; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed
-  representative of each admin node: each idempotent command re-runs once under the new argv; no unit file changes.
-  A refused or missing `runuser` is `WrapperFailed`, not `CommandFailed`.
+- **The `Invoker` is a parameter; the default keeps every `Ref`** (owner's answer on PR 376). Each admin node has an
+  `...As` variant taking an `Invoker "psql"` where it took `Track' (Binary "psql")` (`databaseAs`, `userAs`,
+  `userPassFileAs`, `groupAs`, `grantAs`, `databaseOnwershipAs`, `groupMemberAs`, `adminScriptAs`, `replicationUserAs`,
+  `alterSystemSetAs`, `reloadConfAs`, `replicationSlotAs`); the old names are wrappers, `x ... psql = xAs ...
+  (postgresAdmin psql)`, so no call site changed. `postgresAdminVia ViaSudo psql` is the invoker of a non-root salmon
+  with a sudoers rule (`sudo -n -u postgres -- psql ...`; `-n`, so a rule that would prompt fails at once).
+  `postgresAdminRef` keys the `Ref`: the bare old key for `postgresAdminRunAs` (the identity these nodes always had,
+  playing the part `RunAsSelf` plays in `invokerRef`), `(key, runAs)` for any other identity, `RunAsSelf` included. So
+  every declaration through the default keeps its `ref` and `help`; one through another identity is a separate effect
+  site (two nodes, not a `Conflicting` pair; both run their idempotent command). `groupMemberAs` declares its group with
+  the same invoker. `adminScriptAs`'s copy is readable by the invoker's group (`adminScriptOwnershipFor`: the
+  `ViaSetpriv` group, else the account's name as its per-user group, none for `RunAsSelf`; `postgres` for the default,
+  so `adminScriptOwnership` is unchanged); the copy's `ref` has no identity in it, so one script run under two
+  identities is one copy node, `Conflicting` if their groups differ. `userPassFileAs` runs `untrackedExec` by hand, so
+  it adds the note, `guardWrapper` and the identity's provisioning predecessor itself; it builds no command through
+  `invokedCommand` and so would ignore an environment policy on its invoker (PR 378): it renders `commandAs`.
+  **What does change** from master: each admin node's `notes` gain `runs as postgres via runuser` (`withInvoker`'s
+  `runsAsNote`; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed representative of each
+  admin node: each idempotent command re-runs once under the new argv; no unit file changes. A refused or missing
+  wrapper is `WrapperFailed`, not `CommandFailed`.
 - **`runuser` needs the salmon process to be root** (it was `sudo`, which also worked from a non-root process with a
-  sudoers rule). No caller can pick the mechanism for these nodes (no signature churn); a non-root deployment would need
-  a `...As` variant or an `Invoker` parameter (an owner question in the PR).
+  sudoers rule); such a deployment passes `postgresAdminVia ViaSudo` to the `As` variants.
 - **Not converted**: `psqlQuery_Sudo`/`psqlQueryIn_Sudo` (the checks: `checkUserPassword`, templates, clones,
   extensions, pending restart), `psqlBatchRun_Sudo`/`psqlBatchIn_Sudo`/`psqlBatchOrThrow_Sudo` (templates, clones,
   extensions, `PgTextSearch`, the experimental `PgTurret`): they still render `sudo -u postgres`, so `pg-user`'s
@@ -3103,7 +3115,9 @@ of the old renderer by QuickCheck).
   `withSudoShim`; the `chmod` shim is dropped from `PostgresInitSpec`/`PostgresTemplateSpec`. See the PR for which of
   these were run. **Not run**: `adminScript` end to end (the copy is written by the test process on the host, not
   in a container, and `/opt` needs root here), so `psql -f` reading a `0640 root:postgres` file as `postgres` was not
-  observed; the qemu (Layer 3) Postgres tests; a salmon process as root on a real box.
+  observed; the qemu (Layer 3) Postgres tests; a salmon process as root on a real box. The `As` variants under
+  another invoker (`ViaSudo`) are Layer 0 only (`another invoker` group of the same spec: refs, notes, argv by
+  `commandAs`, the copy's ownership); no admin node was run through `sudo`.
 
 **Step 6: `Cabal`, `Git`, `Npm`, `Spago` take an `Invoker`** (feature `3352f3d8`). Every smart constructor that took
 `Track' (Binary x)` (`Cabal.build/install/test/sdist/upload/publish`, `Cabal.Instructions` whose field is now
