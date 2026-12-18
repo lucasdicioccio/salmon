@@ -4015,9 +4015,23 @@ failing in the experimental suite (its Layer 0 and `SreBox`/`Salmon` groups, Lay
 and 40 of 180 in `salmon-ops-recipes`'s `-p` Serve/Client/Qemu.shutdown/LlamaServer/Nginx.Edge;
 after: 315 and 180 passing, and the same with the default `TMPDIR`. **Not run:** `PlakarSpec`'s
 case (no `plakar` here) and the qemu case of `QemuShutdownSpec` (no qemu; skipped).
-**Not changed:** the Layer 3 VM harness (`Test.Harness`, `salmon-ops-recipes-test-vm`) still puts
-its monitor socket in a `$TMPDIR` directory that also holds the VM's disks, so a long `TMPDIR`
-would break it the same way; moving only the socket was left for when it can be run.
+**The Layer 3 VM harness, later (feature `068fdee7`).** `withVmAt` kept its directory
+(`salmon-ops-recipes-test-vm`, holding qemu's monitor socket) under `$TMPDIR`, and it broke as
+predicted: on 2026-12-18 `QemuSmokeSpec` failed with `root@10.99.0.2 never answered SSH` whenever
+it ran with a 57-byte `TMPDIR`. The socket path was 114 bytes; the VM's user unit
+(`salmon-vm-salmon-test-vm-*.service`) shows qemu exiting 1 on `UNIX socket path ... is too long`
+five times until systemd gave up, while the harness, which had seen the unit start, waited two
+minutes for SSH. The same tree booted with `TMPDIR` unset. The shared smoke tree's `ca.pub`
+rewritten by each run was a lead, not the cause. The directory is now under `shortTempBase`
+(it holds the per-run keys and the socket, no disks: the root is the 9p tree), and on a
+`waitForSsh` failure the harness prints the last 40 lines of the unit's journal (qemu's stderr and
+the guest's serial console) before the VM is taken down. *Run (2026-12-18):* `-p '/real VM boot
+via withVm/'` with `TMPDIR` the 57-byte directory, `SALMON_TEST_VMS=1`, no podman on `PATH`:
+before, the smoke case fails as above; after, 3 runs with both cases of the group passing (the
+smoke boot and the guest-fixture case). Not run: the journal print (no failing boot after the fix),
+the other VM specs (`PostgresVms`, `PatroniVms`). **Still open:** each run writes its
+CA and sshd drop-in into the shared smoke tree, and every single-VM test uses the fixed
+`testVmAddr`, so two concurrent VM runs on one host still interfere.
 **A large file under a short path (feature `45ccb1f5`).** The 4 `Test.TunnelEdgeSpec` cases a
 long `TMPDIR` failed on in part 12's run (`81e25968`) were these, fixed above; confirmed
 (2026-12-15): with `TMPDIR` an 88-byte path, the 72 `SreBox.TunnelEdge` cases pass. The one left
