@@ -5088,6 +5088,26 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   closing rule, for the same reason; `?async` answers `202 {"seq": n}` at once. Report text is
   public, no redaction (spec decision). No token on the unix socket. `Test/ServeHttpSpec.hs`
   drives it with `http-client` over the socket and rebuilds `Help.dagLines` from `/dag`.
+  **The spec's client opens one connection per request** (`managerIdleConnectionCount = 0`,
+  feature `e771bfed`): with `http-client`'s pool, the first request sent on a reused keep-alive
+  connection was now and then never read by the server (its bytes sat in the accepted socket's
+  receive queue, warp's connection thread blocked, the fd absent from the IO manager's epoll
+  set; warp 3.4.22 / network 3.2.16 / GHC 9.10.3), and the case failed "no answer within 10s"
+  (about 1 run in 18 of the non-heavy suite, 3-4 copies at once; never with the Serve groups
+  alone). The cause is not known and is card `32c8e978`'s question; until it is answered, a
+  real keep-alive client (TUI, web UI, `rs/`) may see the same stall. The same change marks the
+  client sockets close-on-exec, and `Socket.closeOnExec` marks the serve listeners
+  (`withUnixListener`, its stale-path probe, and `withTcpListener`): `network`'s `socket` does
+  not set `SOCK_CLOEXEC` (its `accept` does), so every child a node spawned held the listener
+  open. That is the only change to the server. *Run (2026-12-18):* the `Serve.Http` group
+  alone 60 times with the old client and 60 with the new: no failure either way (the group alone never reproduced it, as before). The non-heavy suite in 6
+  rounds of 4 copies at once (2 on master's client, 2 on the new one), 12 runs each: no "no answer
+  within" on either side, so this loop did not reproduce "before" either (the investigation's
+  figure, 3 hits in 54 such runs, is the only baseline); every other failure was podman/ClickHouse
+  contention or the known `Systemd.Job` quadlet test, alike on both sides. `ServeSocketSpec`'s
+  "the listening socket is close-on-exec" fails without the mark (12 of 12 old-side runs) and
+  passes with it. *Not run:* a real keep-alive client against the marked listeners; the TCP
+  listener's mark is covered by no test.
   **`GET /` and `/ui/*` are the web UI** (milestone 7, first two steps): `salmon-ops/ui/`'s
   `index.html`/`ui.js`/`ui.css`, embedded at build time with `file-embed` (`embedDir` under
   `makeRelativeToProject`, so the set is closed at compile time and a path outside it is the
