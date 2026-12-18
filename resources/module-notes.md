@@ -3443,34 +3443,48 @@ not an `Op`. Nothing here writes or has an `up`/`down`; the only `terraform` it 
   (`SensitiveRefused`). `sensitiveOutput` checks existence at `gen` time and returns a `SensitiveOutput` (source
   and names, no value, with JSON instances so it can travel in a directive); `readSensitive` re-reads the file at
   `up`/`check` time and returns a `Secret a` whose `Show` is a fixed string (`revealSecret` takes it out).
-- **Live root (`LiveWorkdir`, feature `28b93fc4`, step 3).** Reading runs `terraform -chdir=DIR output -json`
-  (the `terraform` on `PATH`; `readOutputsWith`/`readSensitiveWith` take another program) at `gen`, and
-  `readSensitive` runs it again at `up`/`check`. The workspace goes in `TF_WORKSPACE` (replacing an ambient one;
-  without a workspace the environment is untouched), not `terraform workspace select`, which would write the
-  selection into the root's `.terraform`. Stdin is an empty pipe closed at once (what `Binary.execDetached`
-  does); stdout, which holds sensitive values in clear, is only held in memory and is in no error. A failed run
-  is `CannotRead` with the exit code and the last 2000 characters of terraform's stderr (its diagnostics are
-  taken to be public; an owner question in the PR); a missing program is `CannotRead "cannot run ..."`. Not
-  `Binary.untrackedExecOutput`: its `CommandFailed` carries stdout. `salmon-control-plane` anchors a relative
-  `live_workdir` at the declaration's directory; `--terraform-outputs` still replaces either source with a file.
-  **Run (2026-12-18, the author's workstation):** `-p TerraformState` (40 cases, `--quickcheck-tests 300`) with
-  13 new ones against a stub `terraform` shell script written by the test (argv, `TF_WORKSPACE`, empty stdin,
-  `readSensitive` re-running it, a failing run's error carrying stderr and no stdout, not-JSON stdout, a missing
-  program; properties: source JSON round trip with the captured encoding unchanged, the workspace environment, a
-  live read equal to `parseOutputs` of the stub's stdout and no sensitive value in a failed one's error), and
-  `-p ControlPlane` in `salmon-apps-test` (82, one new: a relative `live_workdir` anchored and named in the
-  refusal). By hand: a real `terraform` 1.9 (the `hashicorp/terraform` image under rootless podman,
-  `--network=none`, local state, no provider, through a `terraform` wrapper script on `PATH`) applied a root
-  with the example's outputs plus a sensitive one in workspace `blue`; `salmon-control-plane config` of the example
-  declaration with `{"live_workdir": "cp-root", "workspace": "blue"}` printed the same bytes as the hand-typed
-  declaration, the root's selected workspace stayed `default`, the default workspace (no outputs) was refused
-  naming every binding, and a missing root was refused with the exit code and stderr (podman's, through the
-  wrapper). **Not run:** `terraform` installed natively; a remote backend or one needing credentials; a root
-  whose `output` prompts or needs `init`. A
-  sensitive value of the wrong type is `WrongType ... Nothing`: aeson's message is dropped. A file that is not
+  A sensitive value of the wrong type is `WrongType ... Nothing`: aeson's message is dropped. A file that is not
   JSON is `NotJson` with no parser message, because aeson's may quote the text. No digest of a value is
   computed. This differs from the spec's §4 sketch ("surface them as plain values at `gen` time"): a plain value
   at `gen` would land in the directive on stdout, which the secrets convention forbids.
+- **Live root (`LiveWorkdir`, feature `28b93fc4`, step 3).** Reading runs `terraform -chdir=DIR output -json`
+  (the `terraform` on `PATH`; `readOutputsWith`/`readSensitiveWith` take another program) at `gen`, and
+  `readSensitive` runs it again at `up`/`check`. **Workspace (owner's answer on PR #377: `terraform workspace
+  select`, as the spec says, not `TF_WORKSPACE`).** With a workspace: `workspace show`; if another one is
+  selected, `workspace select WS`, `output -json`, then `workspace select PREVIOUS` whether or not the read
+  failed (also on an exception); if WS is already selected, no select runs and nothing in the root is written. A
+  workspace that does not exist is an error (terraform's "doesn't exist" in `CannotRead`), **never created**: no
+  `-or-create`, because workspace management is a non-goal of the spec. Every run drops `TF_WORKSPACE` from the
+  environment (it would override the selection, and `workspace select` refuses to run under it); without a
+  workspace only `output -json` runs and the environment is untouched. `workspaceNameProblem` refuses an empty
+  name, a leading `-` (it would be read as a flag, e.g. `-or-create`) and blanks, control characters or `/`, in
+  the JSON decoder and again before anything runs; the name `workspace show` prints is checked the same way before
+  it is selected back. A process-wide lock serialises the show/select/read/select-back sequence so two reads of
+  one root in different workspaces in one salmon cannot interleave; **another process or a human selecting in the
+  same root meanwhile is not excluded**, and while a read runs the root's selection is WS (a human's `terraform
+  apply` in that window would use it). Stdin is an empty pipe closed at once for every run (what
+  `Binary.execDetached` does); stdout, which holds sensitive values in clear, is only held in memory and is in no
+  error. A failed run is `CannotRead` naming the subcommand, the exit code and the last 2000 characters of
+  terraform's stderr (kept: the owner's answer on PR #377; it carries terraform's ANSI colour codes); a missing
+  program is `CannotRead "cannot run ..."`. Not `Binary.untrackedExecOutput`: its `CommandFailed` carries stdout.
+  `salmon-control-plane` anchors a relative `live_workdir` at the declaration's directory; `--terraform-outputs`
+  still replaces either source with a file.
+  **Run (2026-12-18, first version with `TF_WORKSPACE`):** a real `terraform` 1.9 under rootless podman fed
+  `salmon-control-plane config` (see the PR history); superseded by the run below for the workspace handling.
+  **Run (2026-12-18, `workspace select`, rebased on master):** `-p TerraformState` in `salmon-ops-recipes-test`
+  (45, all passed) against a stub `terraform` that keeps a selected workspace and a list of existing ones (the call
+  sequence, select and select back, no select when already selected, a missing workspace refused and not created,
+  a failed read still selecting back, a bad name refused before any run, empty stdin, no `TF_WORKSPACE`; property:
+  the selection is unchanged after any live read); `-p ControlPlane` in `salmon-apps-test` (104, all passed). By
+  hand: `terraform` 1.9 (the `hashicorp/terraform` image under rootless podman, `--network=none`, local state, no
+  provider, a wrapper script on `PATH`), a root with workspaces `default` and `blue`, read through
+  `readOutputs`/`readSensitive` from a small program: `blue` from `default` read `blue`'s outputs and the sensitive
+  one, and left `default` selected; no workspace read `default`; `green` was refused with terraform's "Workspace
+  "green" doesn't exist" and `workspace list` still showed only `default` and `blue`; with `blue` already selected
+  `.terraform/environment`'s mtime did not change; a missing root was refused at `workspace show`. **Not run:**
+  `terraform` installed natively; an ambient `TF_WORKSPACE` against a real terraform (the podman wrapper passes no
+  environment); a remote backend or one needing credentials (where `workspace select` may lock or prompt); a root
+  needing `init`; two salmon processes reading one root.
 - **Run (2026-12-17, the author's workstation):** `Test.TerraformStateSpec` (27 cases, `-p TerraformState`, all passed), Layer 0 only, on fixture documents
   written by the test in the shape `terraform output -json` prints (strings, a list, a number, a sensitive string
   and a sensitive object): unit cases for typed lookups, the name mapping, every error's text or constructor,

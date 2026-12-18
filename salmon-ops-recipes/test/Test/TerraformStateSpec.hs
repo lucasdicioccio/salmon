@@ -20,7 +20,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
+import System.Directory (doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -333,28 +333,50 @@ properties =
 
 -- * A live root
 
-{- | A stub @terraform@ in DIR: it records its arguments, @TF_WORKSPACE@ and
-what it read on its standard input, then prints DIR/doc on its standard
+{- | A stub @terraform@ in DIR. Every run appends its arguments (one line)
+to DIR/calls and its standard input to DIR/stdin. @workspace show@ prints
+DIR/selected; @workspace select WS@ writes WS to DIR/selected when WS is a
+line of DIR/workspaces, and otherwise fails as terraform does. @output@
+records its arguments (DIR/args), @TF_WORKSPACE@ (DIR/workspace) and the
+selected workspace (DIR/output-in), then prints DIR/doc on its standard
 output and DIR/err on its standard error and exits with DIR/code.
 -}
-writeStub :: FilePath -> ByteString.ByteString -> ByteString.ByteString -> Int -> IO FilePath
-writeStub dir doc err code = do
+writeStubIn :: FilePath -> Text -> [Text] -> ByteString.ByteString -> ByteString.ByteString -> Int -> IO FilePath
+writeStubIn dir selected workspaces doc err code = do
     ByteString.writeFile (dir </> "doc") doc
     ByteString.writeFile (dir </> "err") err
     writeFile (dir </> "code") (show code)
+    writeFile (dir </> "selected") (Text.unpack selected <> "\n")
+    writeFile (dir </> "workspaces") (unlines (map Text.unpack workspaces))
     let stub = dir </> "terraform"
+        d = "'" <> dir <> "'"
     writeFile stub . unlines $
         [ "#!/bin/sh"
-        , "printf '%s\\n' \"$@\" > '" <> dir <> "/args'"
-        , "printf '%s' \"${TF_WORKSPACE-<unset>}\" > '" <> dir <> "/workspace'"
-        , "cat > '" <> dir <> "/stdin'"
-        , "cat '" <> dir <> "/doc'"
-        , "cat '" <> dir <> "/err' >&2"
-        , "exit $(cat '" <> dir <> "/code')"
+        , "printf '%s\\n' \"$*\" >> " <> d <> "/calls"
+        , "cat >> " <> d <> "/stdin"
+        , "case \"$2 $3\" in"
+        , "  'workspace show') cat " <> d <> "/selected; exit 0;;"
+        , "  'workspace select')"
+        , "    if grep -qxF -- \"$4\" " <> d <> "/workspaces; then printf '%s\\n' \"$4\" > " <> d <> "/selected; exit 0; fi"
+        , "    printf 'Workspace \"%s\" doesn'\\''t exist.\\n' \"$4\" >&2; exit 1;;"
+        , "esac"
+        , "printf '%s\\n' \"$@\" > " <> d <> "/args"
+        , "printf '%s' \"${TF_WORKSPACE-<unset>}\" > " <> d <> "/workspace"
+        , "cat " <> d <> "/selected > " <> d <> "/output-in"
+        , "cat " <> d <> "/doc"
+        , "cat " <> d <> "/err >&2"
+        , "exit $(cat " <> d <> "/code)"
         ]
     perms <- getPermissions stub
     setPermissions stub (setOwnerExecutable True perms)
     pure stub
+
+-- | 'writeStubIn' a root with only the @default@ workspace, selected.
+writeStub :: FilePath -> ByteString.ByteString -> ByteString.ByteString -> Int -> IO FilePath
+writeStub dir = writeStubIn dir "default" ["default"]
+
+readLines :: FilePath -> IO [String]
+readLines path = lines <$> readFile path
 
 {- | Runs a read through the stub, again on "Text file busy": the suite runs
 groups in parallel, so another thread's child may briefly hold the stub's
@@ -371,28 +393,35 @@ retryBusy act = go (5 :: Int)
 
 liveCases :: [TestTree]
 liveCases =
-    [ testCase "the command: terraform -chdir=DIR output -json" $
-        assertEqual "" ["-chdir=infra/prod", "output", "-json"] (terraformOutputArgs "infra/prod")
-    , testCase "a workspace is TF_WORKSPACE, replacing an ambient one; none leaves the environment alone" $ do
-        assertEqual "none" Nothing (terraformOutputEnv Nothing [("PATH", "/bin"), ("TF_WORKSPACE", "x")])
-        assertEqual "one" (Just [("TF_WORKSPACE", "prod"), ("PATH", "/bin")]) (terraformOutputEnv (Just "prod") [("PATH", "/bin"), ("TF_WORKSPACE", "x")])
+    [ testCase "the commands: output -json, workspace show, workspace select WS (no -or-create)" $ do
+        assertEqual "output" ["-chdir=infra/prod", "output", "-json"] (terraformOutputArgs "infra/prod")
+        assertEqual "show" ["-chdir=infra/prod", "workspace", "show"] (terraformWorkspaceShowArgs "infra/prod")
+        assertEqual "select" ["-chdir=infra/prod", "workspace", "select", "blue"] (terraformWorkspaceSelectArgs "infra/prod" "blue")
+    , testCase "a workspace removes TF_WORKSPACE; none leaves the environment alone" $ do
+        assertEqual "none" Nothing (terraformEnv Nothing [("PATH", "/bin"), ("TF_WORKSPACE", "x")])
+        assertEqual "one" (Just [("PATH", "/bin")]) (terraformEnv (Just "prod") [("PATH", "/bin"), ("TF_WORKSPACE", "x")])
+    , testCase "workspace names: empty, a leading '-', a blank or a '/' are refused" $ do
+        assertEqual "ok" Nothing (workspaceNameProblem "prod-eu_1.a")
+        mapM_ (\w -> assertBool (show w) (workspaceNameProblem w /= Nothing)) ["", "-or-create", "a b", "a/b", "a\nb"]
     , testCase "JSON: live_workdir with an optional workspace; captured_outputs as before" $ do
         assertEqual "captured" "{\"captured_outputs\":\"f.json\"}" (Aeson.encode (CapturedOutputs "f.json"))
         assertEqual "live" "{\"live_workdir\":\"infra\"}" (Aeson.encode (LiveWorkdir "infra" Nothing))
         assertEqual "live, workspace" (Just (LiveWorkdir "infra" (Just "prod"))) (Aeson.decode "{\"live_workdir\":\"infra\",\"workspace\":\"prod\"}")
         assertEqual "a handle" (Just (liveWorkdir "infra" Nothing)) (Aeson.decode "{\"source\":{\"live_workdir\":\"infra\"}}")
-    , testCase "JSON: both, neither, or a workspace with a captured file are refused" $ do
+    , testCase "JSON: both, neither, a workspace with a captured file, or a bad workspace name are refused" $ do
         assertEqual "both" Nothing (Aeson.decode @TerraformSource "{\"live_workdir\":\"d\",\"captured_outputs\":\"f\"}")
         assertEqual "neither" Nothing (Aeson.decode @TerraformSource "{}")
         assertEqual "captured, workspace" Nothing (Aeson.decode @TerraformSource "{\"captured_outputs\":\"f\",\"workspace\":\"w\"}")
+        assertEqual "a flag as workspace" Nothing (Aeson.decode @TerraformSource "{\"live_workdir\":\"d\",\"workspace\":\"-or-create\"}")
+        assertEqual "an empty workspace" Nothing (Aeson.decode @TerraformSource "{\"live_workdir\":\"d\",\"workspace\":\"\"}")
     , testCase "errors name the root and the workspace" $
         assertEqual
             ""
             "terraform outputs of the root in infra/prod (workspace \"blue\"): no output \"vm\""
             (renderReadError (MissingOutput (LiveWorkdir "infra/prod" (Just "blue")) "vm" "vm"))
-    , testCase "the stub's output is parsed; it was run with the root, the workspace and an empty stdin" $
+    , testCase "another workspace selected: select, read, select back; every run with an empty stdin, no TF_WORKSPACE" $
         withSystemTempDirectory "salmon-tf-live" $ \dir -> do
-            stub <- writeStub dir fixture "" 0
+            stub <- writeStubIn dir "default" ["default", "blue"] fixture "" 0
             let h = renaming [("pg_password", "db_password")] (liveWorkdir "infra/prod" (Just "blue"))
             r <- retryBusy (readOutputsWith stub h)
             case r of
@@ -401,22 +430,79 @@ liveCases =
                     assertEqual "a plain output" (Right ("zone-1234" :: Text)) (output "dns_zone_id" outs)
                     assertEqual "as parseOutputs" (parseOutputs h fixture) (Right outs)
                     assertBool "no secret in Show" (not (fixturePassword `Text.isInfixOf` publicTextOf outs))
-                    args <- readFile (dir </> "args")
-                    assertEqual "argv" ["-chdir=infra/prod", "output", "-json"] (lines args)
+                    let once =
+                            [ "-chdir=infra/prod workspace show"
+                            , "-chdir=infra/prod workspace select blue"
+                            , "-chdir=infra/prod output -json"
+                            , "-chdir=infra/prod workspace select default"
+                            ]
+                    calls <- readLines (dir </> "calls")
+                    assertEqual "calls" once calls
+                    args <- readLines (dir </> "args")
+                    assertEqual "argv" ["-chdir=infra/prod", "output", "-json"] args
+                    outputIn <- readFile (dir </> "output-in")
+                    assertEqual "read in the workspace" "blue\n" outputIn
+                    selected <- readFile (dir </> "selected")
+                    assertEqual "selected back" "default\n" selected
                     ws <- readFile (dir </> "workspace")
-                    assertEqual "TF_WORKSPACE" "blue" ws
+                    assertEqual "TF_WORKSPACE" "<unset>" ws
                     stdin <- ByteString.readFile (dir </> "stdin")
                     assertEqual "stdin" "" stdin
                     Right ref <- pure (sensitiveOutput "pg_password" outs)
                     secret <- retryBusy (readSensitiveWith @Text stub ref)
                     assertEqual "readSensitive runs it again" (Right fixturePassword) (revealSecret <$> secret)
-    , testCase "without a workspace, TF_WORKSPACE is the ambient one" $
+                    calls' <- readLines (dir </> "calls")
+                    assertEqual "the same four again" (once <> once) calls'
+    , testCase "the workspace already selected: nothing is selected (nothing written)" $
+        withSystemTempDirectory "salmon-tf-live" $ \dir -> do
+            stub <- writeStubIn dir "blue" ["default", "blue"] fixture "" 0
+            r <- retryBusy (readOutputsWith stub (liveWorkdir "infra" (Just "blue")))
+            assertBool (show r) (either (const False) (const True) r)
+            calls <- readLines (dir </> "calls")
+            assertEqual "" ["-chdir=infra workspace show", "-chdir=infra output -json"] calls
+    , testCase "a workspace that does not exist is an error naming it, not created, and nothing is read" $
+        withSystemTempDirectory "salmon-tf-live" $ \dir -> do
+            stub <- writeStubIn dir "default" ["default"] fixture "" 0
+            r <- retryBusy (readOutputsWith stub (liveWorkdir "infra" (Just "green")))
+            case r of
+                Left e@(CannotRead (LiveWorkdir "infra" (Just "green")) _) -> do
+                    let t = renderReadError e
+                    assertBool (Text.unpack t) ("workspace select exited with code 1: Workspace \"green\" doesn't exist." `Text.isInfixOf` t)
+                other -> assertFailure (show other)
+            calls <- readLines (dir </> "calls")
+            assertEqual "" ["-chdir=infra workspace show", "-chdir=infra workspace select green"] calls
+            selected <- readFile (dir </> "selected")
+            assertEqual "still selected" "default\n" selected
+    , testCase "a failed read in another workspace still selects the previous one back" $
+        withSystemTempDirectory "salmon-tf-live" $ \dir -> do
+            stub <- writeStubIn dir "default" ["default", "blue"] fixture "Error: No outputs found" 3
+            r <- retryBusy (readOutputsWith stub (liveWorkdir "infra" (Just "blue")))
+            case r of
+                Left e@(CannotRead _ _) -> do
+                    let t = renderReadError e
+                    assertBool (Text.unpack t) ("output -json exited with code 3: Error: No outputs found" `Text.isInfixOf` t)
+                    assertBool (Text.unpack t) (not (fixturePassword `Text.isInfixOf` t))
+                other -> assertFailure (show other)
+            selected <- readFile (dir </> "selected")
+            assertEqual "selected back" "default\n" selected
+    , testCase "a bad workspace name is refused before anything runs" $
+        withSystemTempDirectory "salmon-tf-live" $ \dir -> do
+            stub <- writeStub dir fixture "" 0
+            r <- readOutputsWith stub (liveWorkdir "infra" (Just "-or-create"))
+            case r of
+                Left (CannotRead _ why) -> assertBool (Text.unpack why) ("starts with '-'" `Text.isInfixOf` why)
+                other -> assertFailure (show other)
+            ran <- doesFileExist (dir </> "calls")
+            assertBool "the stub ran" (not ran)
+    , testCase "without a workspace: only output -json, with the ambient TF_WORKSPACE" $
         withSystemTempDirectory "salmon-tf-live" $ \dir -> do
             stub <- writeStub dir fixture "" 0
             _ <- retryBusy (readOutputsWith stub (liveWorkdir "infra" Nothing))
             ambient <- lookupEnv "TF_WORKSPACE"
             ws <- readFile (dir </> "workspace")
             assertEqual "" (maybe "<unset>" id ambient) ws
+            calls <- readLines (dir </> "calls")
+            assertEqual "" ["-chdir=infra output -json"] calls
     , testCase "a failed run: the exit code and stderr, never stdout" $
         withSystemTempDirectory "salmon-tf-live" $ \dir -> do
             stub <- writeStub dir fixture "Error: No outputs found" 3
@@ -459,26 +545,26 @@ liveProperties =
                 .&&. case src of
                     CapturedOutputs p -> Aeson.encode src === Aeson.encode (Aeson.object ["captured_outputs" .= p])
                     LiveWorkdir _ _ -> QC.property True
-    , testProperty "a workspace sets TF_WORKSPACE once and keeps every other variable" $
+    , testProperty "a workspace removes TF_WORKSPACE and keeps every other variable" $
         forAll ((,) <$> genWorkspace <*> listOf ((,) <$> elements ["PATH", "HOME", "TF_WORKSPACE", "TF_LOG"] <*> (Text.unpack <$> genName))) $ \(ws, env) ->
-            case (ws, terraformOutputEnv ws env) of
+            case (ws, terraformEnv ws env) of
                 (Nothing, r) -> r === Nothing
                 (Just w, Nothing) -> counterexample (show w) False
-                (Just w, Just env') ->
-                    [v | ("TF_WORKSPACE", v) <- env'] === [Text.unpack w]
-                        .&&. filter ((/= "TF_WORKSPACE") . fst) env' === filter ((/= "TF_WORKSPACE") . fst) env
-    , testProperty "a live read is parseOutputs of the stub's stdout; a failed one has no sensitive value in it" $
+                (Just _, Just env') -> env' === filter ((/= "TF_WORKSPACE") . fst) env
+    , testProperty "a live read is parseOutputs of the stub's stdout, the selection is unchanged after; a failed one has no sensitive value in it" $
         QC.withNumTests 25 $
             forAll ((,,) <$> genDocument <*> elements [0, 1, 2, 127] <*> genWorkspace) $ \(ws, code, workspace) ->
                 ioProperty $ withSystemTempDirectory "salmon-tf-live" $ \dir -> do
                     let doc = render ws
                         h = liveWorkdir "root" workspace
-                    stub <- writeStub dir doc "Error: something about the backend" code
+                    stub <- writeStubIn dir "default" ("default" : maybe [] pure workspace) doc "Error: something about the backend" code
                     r <- retryBusy (readOutputsWith stub h)
+                    selected <- readFile (dir </> "selected")
                     let public = either renderReadError publicTextOf r <> Text.pack (show r)
                     pure $
                         counterexample (Text.unpack public) $
                             not (secretMarker `Text.isInfixOf` public)
+                                .&&. selected === "default\n"
                                 .&&. if code == 0
                                     then r === parseOutputs h doc
                                     else QC.property (case r of Left (CannotRead _ why) -> ("exited with code " <> Text.pack (show code)) `Text.isInfixOf` why; _ -> False)
