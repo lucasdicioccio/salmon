@@ -306,11 +306,10 @@ remoteDatabase r psql a db =
 {- | The effect site of a database reached through this admin:
 'remoteDatabase', 'remoteCloneDatabase' and
 "SreBox.PostgresTemplate".@remoteTemplate@ share it, as their local
-counterparts 'Salmon.Builtin.Nodes.Postgres.cloneDatabase' and
-@template@ share @"pg-db" (port, name)@, so declaring two of them under
-one name is a collision the fold reports. (The local
-'Salmon.Builtin.Nodes.Postgres.database' no longer shares that key: its
-'Ref' carries the invoker's identity, 'Salmon.Builtin.Nodes.Postgres.postgresAdminRef'.)
+counterparts 'Salmon.Builtin.Nodes.Postgres.database' (through the default
+invoker), 'Salmon.Builtin.Nodes.Postgres.cloneDatabase' and @template@ share
+'Salmon.Builtin.Nodes.Postgres.cloneSiteRef', so declaring two of them under
+one name is a collision the fold reports.
 -}
 databaseRef :: Admin -> DatabaseName -> Ref
 databaseRef a name = atSite a (\(h, p) -> mkRef "pg-remote-db" (h, p, name)) (\site -> mkRef "pg-remote-db" (site, name))

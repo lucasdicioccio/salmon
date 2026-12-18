@@ -140,17 +140,19 @@ declarationTests =
         forAll genName $ \fp1 -> forAll genName $ \fp2 ->
             let notesOf fp = (nodeOf "pg-remote-template" (remoteTpl sample tpl{PGTemplate.template_fingerprint = fp})).extension.notes
              in (notesOf fp1 == notesOf fp2) === (fp1 == fp2)
-    , testCase "the local template and clone render exactly as before" $ do
+    , testCase "the local template and clone render as before; their ref is the default invoker's pg-db site" $ do
         let lt = nodeOf "pg-template" (PGTemplate.template silent ignoreTrack ignoreTrack Postgres.localServer tpl realNoop)
             lc = nodeOf "pg-clone" (Postgres.disposableClone silent ignoreTrack 5432 ignoreTrack plainClone)
             lk = nodeOf "pg-clone" (Postgres.retainedClone silent ignoreTrack 5432 ignoreTrack plainClone)
         assertEqual "template help" "builds template database tpl" lt.extension.help
         assertEqual "template notes" ["built from inputs abc123", "rebuilt from nothing whenever the inputs change"] lt.extension.notes
-        assertEqual "template ref" (mkRef "pg-db" (5432 :: Int, "tpl" :: Text)) lt.extension.ref
+        -- re-keyed by feature 063ed470 (owner's answer on PR 385): 'Postgres.database''s site
+        assertEqual "template ref" (mkRef "pg-db" ((5432 :: Int, "tpl" :: Text), Postgres.postgresAdminRunAs)) lt.extension.ref
         assertEqual "clone help" "clone c from template tpl" lc.extension.help
         assertEqual "clone notes" ["copied once: rebuilding the template does not refresh it", "down drops the database"] lc.extension.notes
         assertEqual "retained notes" ["copied once: rebuilding the template does not refresh it", "down keeps the database"] lk.extension.notes
-        assertEqual "clone ref" (mkRef "pg-db" (5432 :: Int, "c" :: Text)) lc.extension.ref
+        assertEqual "clone ref" (mkRef "pg-db" ((5432 :: Int, "c" :: Text), Postgres.postgresAdminRunAs)) lc.extension.ref
+        assertEqual "retained ref" lc.extension.ref lk.extension.ref
     ]
 
 -------------------------------------------------------------------------------

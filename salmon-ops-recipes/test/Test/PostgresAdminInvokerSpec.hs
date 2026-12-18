@@ -37,6 +37,7 @@ import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
+import qualified SreBox.PostgresTemplate as PGTemplate
 
 tests :: TestTree
 tests =
@@ -389,6 +390,13 @@ viaSudo :: RunAs
 viaSudo = RunAsUser ViaSudo (User "postgres")
 
 -- | The default identity, @postgres@ via @runuser@, as every default 'Ref' carries it.
+cloneOf :: Postgres.Port -> Postgres.Retention -> Text -> Text -> Maybe Text -> Op
+cloneOf port ret n t owner = Postgres.cloneDatabase silent ignoreTrack port ignoreTrack ret (Postgres.Clone n t owner)
+
+templateOf :: Postgres.Port -> Text -> Text -> Op
+templateOf port n fp =
+    PGTemplate.template silent ignoreTrack ignoreTrack Postgres.localServer{Postgres.serverPort = port} (PGTemplate.Template n fp) (op "build" nodeps id)
+
 viaRunuser :: RunAs
 viaRunuser = Postgres.postgresAdminRunAs
 
@@ -455,6 +463,33 @@ invokerTests =
         let viaDefault = Postgres.postgresAdmin ignoreTrack
          in (renderedAt (mkRef "pg-user" (n, viaRunuser)) (Postgres.userAs silent ignoreTrack viaDefault 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create user " <> n, runsAs))
                 .&&. (renderedAt (mkRef "pg-db" ((5432 :: Int, n), viaRunuser)) (Postgres.databaseAs silent ignoreTrack viaDefault 5432 (Postgres.Database n)) === Just ("create db " <> n, runsAs))
+    , testProperty "a clone and a template are at the default invoker's pg-db site, never the bare one" $
+        forAll genPort $ \port -> forAll genName $ \n -> forAll (elements [Postgres.Retain, Postgres.Discard]) $ \ret ->
+            let site = mkRef "pg-db" ((port, n), viaRunuser)
+                bare = mkRef "pg-db" (port, n)
+                refs = Map.keys (nodesOf (op "both" (deps [cloneOf port ret n "t" Nothing, templateOf port n "fp"]) id))
+             in counterexample (show refs) ((site `elem` refs) .&&. (bare `notElem` refs))
+    , testProperty "a clone's or template's Ref depends on the port and the name only" $
+        -- what keeps the re-key safe under serve: a directive can change the
+        -- retention, the template, the owner or the inputs, never the Ref, so
+        -- within one process a clone or template is never retired (its down
+        -- run) for a Ref change; see resources/module-notes.md
+        forAll genPort $ \port -> forAll genName $ \n -> forAll genName $ \t1 -> forAll genName $ \t2 -> forAll genName $ \fp ->
+            let refOf o = Map.keys (Map.filter (\a -> a.shorthand `elem` ["pg-clone", "pg-template"]) (nodesOf o))
+                expected = [Postgres.cloneSiteRef ignoreTrack port n]
+             in (refOf (cloneOf port Postgres.Retain n t1 Nothing) === expected)
+                    .&&. (refOf (cloneOf port Postgres.Discard n t2 (Just "owner")) === expected)
+                    .&&. (refOf (templateOf port n fp) === expected)
+                    .&&. (expected === [Postgres.postgresAdminRef (Postgres.postgresAdmin ignoreTrack) "pg-db" (port, n)])
+    , testCase "a database, a clone and a template of one name are one site again: Conflicting" $ do
+        let conflictsOf o = fmap (\c -> c.conflictRef) (Dag.dagConflicts (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
+            site = mkRef "pg-db" ((5432 :: Int, "app" :: Text), viaRunuser)
+            db = Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "app")
+        assertEqual "database and clone" [site] (conflictsOf (op "dc" (deps [db, cloneOf 5432 Postgres.Discard "app" "tpl" Nothing]) id))
+        assertEqual "database and template" [site] (conflictsOf (op "dt" (deps [db, templateOf 5432 "app" "fp"]) id))
+        assertEqual "clone and template" [site] (conflictsOf (op "ct" (deps [cloneOf 5432 Postgres.Retain "app" "tpl" Nothing, templateOf 5432 "app" "fp"]) id))
+        -- through another identity a database is another site, as before
+        assertEqual "sudo database and clone" [] (conflictsOf (op "sc" (deps [Postgres.databaseAs silent ignoreTrack sudoInvoker 5432 (Postgres.Database "app"), cloneOf 5432 Postgres.Discard "app" "tpl" Nothing]) id))
     , testCase "one database declared by runuser and by sudo is two nodes" $ do
         let o = op "both" (deps [Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "app"), Postgres.databaseAs silent ignoreTrack sudoInvoker 5432 (Postgres.Database "app")]) id
             ns = nodesOf o

@@ -3202,18 +3202,44 @@ of the old renderer by QuickCheck).
     collide with `primaryReplicationSetup`'s `wal_level` and `replicationSlot` declared through the default invoker
     (pinned in `Test/PeerDBSpec.hs`); both have no `down`, so their own `Ref` change is harmless too. They still run
     `sudo -u postgres` and take no `Invoker`; keying them on the runuser identity is a statement about the effect
-    site, not about how they run. `cloneDatabase` and `SreBox.PostgresTemplate.template` (`"pg-db" (port, name)`) were
-    **not** changed: their `down` drops data (a `Discard` clone, the template), and a changed `Ref` under `serve` runs
-    the old node's `down`. **Lost**: a `database` and a clone or template of the same name on one port are now two nodes,
-    no longer a `Conflicting` pair (the clone's `up` refuses a database it did not clone, so the loss is a diagnostic,
-    not data). Owner question in the PR.
+    site, not about how they run.
+  - **`cloneDatabase` and `SreBox.PostgresTemplate.template` re-keyed too** (owner's answer on PR 385: "re-key
+    clone/template too, with a migration note"). Both key with `Postgres.cloneSiteRef psql port name =
+    postgresAdminRef (postgresAdmin psql) "pg-db" (port, name)`, i.e. `database`'s `Ref` through the default invoker,
+    so a `database`, a clone and a template of one name on one port are a `Conflicting` pair again. Like the
+    `Logical` siblings they take no `Invoker` and still run `sudo -u postgres`; the identity in the `Ref` is the fixed
+    default, so **the `Ref` depends on the port and the name only**, as the bare `(port, name)` did. `help`, `notes`,
+    argv, `check`, `up`, `down` are unchanged. A `databaseAs` through another identity is another site, as for any
+    admin node.
+  - **Migration note: their `down` drops data, and it is not run by the re-key.** If the old clone node's `down` did
+    run, it would drop the database the new node declares: `dropCloneSql` refuses only a database without the
+    `salmon-clone:` comment, and this one is salmon's clone (same name, same comment); `dropTemplateSql` likewise
+    passes the `salmon-template:` guard. The comment guards identity against *other people's* databases, not against
+    salmon's own two declarations of one site. It cannot run, because an old and a new `Ref` for one clone never
+    coexist in one `World`: (1) a `Ref` is computed by the binary's code, and within one process the clone/template
+    `Ref` is a function of `(port, name)` only, so no directive change (retention, template, owner, fingerprint)
+    retires it (pinned: `Test/PostgresAdminInvokerSpec.hs`, "a clone's or template's Ref depends on the port and the
+    name only"); (2) this binary builds no node at the old bare `Ref` (pinned: "a clone and a template are at the default
+    invoker's pg-db site, never the bare one"); (3) `serve` keeps no nodes across a restart: `World` is an `IORef`
+    that starts empty, `quit` changes nothing on the way out, and the decided `World` journal (`specs/pull-mode.md`)
+    records *seeds*, which the new binary re-expands with the new `Ref`. So upgrading a `serve` host means restarting
+    it on the new binary, which ups the new `Ref`, whose `check` finds the marked clone (`Success`) or the stamped,
+    locked template (`Success`) and does nothing; nothing goes down. **This stops holding** if a `World` journal ever
+    records nodes or `Ref`s rather than seeds, or if one process could load two binaries' graphs: then a ref change
+    of a clone/template would be a drop, and needs the ledger to refuse it. `run up`/`run down` one-shot: no
+    change in effect (they compute every `Ref` fresh; `run down` with `Discard` drops the clone as it did); `run
+    tree`/`run dag` and anything keyed on `Ref` (status sinks, `salmon-fleet`) see a new `Ref` for the same node.
+    `Remote.remoteCloneDatabase`/`remoteTemplate` (`pg-remote-db`) are unchanged.
   - Binaries whose refs change: `salmon-migrator` (`PostgresInit`, `adminScript`) and `salmon-pgvector-demo`
     (`database`); `salmon-pgpair`, `salmon-toy-qemu-pg-ha`, the control plane and the experimental package
     (`PgTurret` uses no admin node) do not.
   - **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (every default `Ref` is `(key, postgres via runuser)`; none of
     the twelve is at its old bare `Ref`), `Test/PostgresUserSpec.hs`, `Test/PostgresRemoteSpec.hs`,
-    `Test/PeerDBSpec.hs` (sibling collisions kept). **Not run**: a `serve` rollout from an old binary over a live
-    cluster.
+    `Test/PeerDBSpec.hs` (sibling collisions kept); for the clone/template re-key, the three clone/template tests
+    there, `Test/PostgresTemplateRemoteSpec.hs`'s updated pins, and Layer 2 `SreBox.PostgresTemplate` in podman (build,
+    skip, rebuild, clone, refuse, drop through the re-keyed nodes). **Not run**: a `serve` rollout from an old binary
+    over a live cluster (the claim that no clone/template `down` runs rests on the Layer 0 pins and the argument
+    above), the qemu `config template` spec.
 - **`runuser` needs the salmon process to be root** (it was `sudo`, which also worked from a non-root process with a
   sudoers rule); such a deployment passes `postgresAdminVia ViaSudo` to the `As` variants.
 - **Not converted**: `psqlQuery_Sudo`/`psqlQueryIn_Sudo` (the checks: `checkUserPassword`, templates, clones,
@@ -7585,7 +7611,9 @@ inputs stamped in the database comment, and anything but a match is rebuilt *fro
 migrated in place. And **both can drop databases**, so each is marked in its comment
 (`salmon-template:`/`salmon-clone:`) and every drop or adopt refuses an unmarked database: the name
 is the caller's to choose and nothing else says who made it. `database`, `cloneDatabase` and
-`template` share the `Ref` key `"pg-db" (port, name)`, because they are the same effect site.
+`template` share the `Ref` `"pg-db"` at `(port, name)`, because they are the same effect site (with the default
+invoker's identity in the key since feature `063ed470`: `Postgres.cloneSiteRef`; see "Every admin node's `Ref` names
+its identity" for the migration note).
 
 **Templates and clones over a connection string** (projectz feature `e00866b3`, step 1 of
 `specs/pg-patroni.md`'s phased plan): `SreBox.PostgresTemplate.remoteTemplate` and

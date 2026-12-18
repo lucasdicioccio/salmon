@@ -298,12 +298,9 @@ databaseAs r server psql port db =
             actions
                 { -- keyed by port as well as name, for the reason given at
                   -- 'alterSystemSet': two clusters on one box each hold their
-                  -- own "appdb". 'cloneDatabase' and the templates key
-                  -- @"pg-db" (port, name)@ without an identity (their down
-                  -- drops data, so their 'Ref' was left alone when
-                  -- 'postgresAdminRef' put the identity in every admin
-                  -- node's): a clone and a 'database' of one name are two
-                  -- nodes, not a collision.
+                  -- own "appdb". 'cloneDatabase' and the templates key the
+                  -- same site through the default invoker, so a clone and a
+                  -- 'database' of one name on one port are a collision.
                   ref = postgresAdminRef psql "pg-db" (port, db.getDatabase)
                 , up = up r'
                 , help = Text.unwords ["create db", db.getDatabase]
@@ -790,9 +787,10 @@ node declared through the default invoker. A declaration under two
 identities is two effect sites, two nodes (not a @Conflicting@ pair), each
 running its idempotent command.
 
-The nodes outside this module that share an admin node's effect site on
-purpose and do not take an 'Invoker' yet ("Salmon.Builtin.Nodes.Postgres.Logical"'s
-@wal_level@ and slot nodes) key it with 'postgresAdminRunAs', so they still
+The nodes that share an admin node's effect site on purpose and do not
+take an 'Invoker' ("Salmon.Builtin.Nodes.Postgres.Logical"'s @wal_level@
+and slot nodes, 'cloneDatabase' and "SreBox.PostgresTemplate".@template@
+through 'cloneSiteRef') key it with 'postgresAdminRunAs', so they still
 collide with the admin nodes declared through the default invoker.
 -}
 postgresAdminRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
@@ -1851,7 +1849,7 @@ cloneDatabase r psql port mktemplate retention c =
         withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 (dropCloneSql c.clone_database)) $ \dropIt ->
             op "pg-clone" (deps [run mktemplate c.clone_template]) $ \actions ->
                 actions
-                    { ref = mkRef "pg-db" (port, c.clone_database)
+                    { ref = cloneSiteRef psql port c.clone_database
                     , help = Text.unwords ["clone", c.clone_database, "from template", c.clone_template]
                     , notes = cloneNotes retention
                     , check = checkClone port c.clone_database
@@ -1860,6 +1858,24 @@ cloneDatabase r psql port mktemplate retention c =
                         Retain -> pure ()
                         Discard -> dropIt (contramap (PGDropClone c.clone_database) r)
                     }
+
+{- | The effect site of a database on a local cluster that is not declared
+through an 'Invoker': 'cloneDatabase' and "SreBox.PostgresTemplate".@template@.
+'postgresAdminRef' of @"pg-db" (port, name)@ through the default invoker
+('postgresAdmin'), i.e. 'database''s 'Ref' for that name, so a 'database', a
+clone and a template of one name on one port are one site and the fold
+reports two of them as @Conflicting@.
+
+It depends on the port and the name only (the identity in it is the fixed
+default, not anything a directive chooses), as the bare @'mkRef' "pg-db"
+(port, name)@ it replaced did (feature @063ed470@, owner's answer on PR
+385). That is what makes the change safe under @serve@: within one process
+the 'Ref' of a clone or template never changes, so its @down@ (which drops
+the database) is never run as the retirement of an old 'Ref', and no node
+this binary builds is at the old one. See @resources/module-notes.md@.
+-}
+cloneSiteRef :: Track' (Binary "psql") -> Port -> DatabaseName -> Ref
+cloneSiteRef psql port name = postgresAdminRef (postgresAdmin psql) "pg-db" (port, name)
 
 -- | A clone's @notes@, local or over a connection string: what it is, and what @down@ does to it.
 cloneNotes :: Retention -> [Text]
