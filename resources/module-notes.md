@@ -9880,3 +9880,46 @@ the builder image (the same `podman run ... cp` was run by hand and produced the
 TCG; a guest whose own `openssl` is installed; the ACME node (`checkCertNotExpiringWithin` with its 14-day window:
 same mechanism, not exercised here); `run serve` noticing a certificate coming due as the clock moves (each pass
 here is a fresh `run up`).
+### `Test.InterruptedUpVmSpec`: `kill -9` mid-up, then the next `run up` converges (feature `bc0341d3`)
+
+Failure injection on a real guest, with no root and no new rootfs: it boots the **smoke** guest (the one rootfs this
+host has) and runs `SreBox.InterruptedUp` there through `salmon-interrupted-up-fixture`, a static musl binary copied
+into the guest's `/tmp`. Independent of PR 389 (no shared helper; the overlap is only the idea of a rootless guest).
+
+- **The pass** (`SreBox.InterruptedUp`): `shared-directory STATE` <- `file-contents STATE/service.sh` <-
+  `systemd-service NAME.service` (plain `systemdService`, unit file in `/etc/systemd/system`) <- `wait-until NAME`
+  (`STATE/ready` exists, up to a deadline) <- `file-contents STATE/converged`. The service script appends to
+  `STATE/starts` at each start, removes `ready`, sleeps, creates `ready`, then `exec sleep infinity`. So the pass
+  sits in the `wait-until` node after the service node has returned: the window the test interrupts. `down` takes
+  the unit (disable --now), its file, the script and the marker; `STATE` is a `sharedDir` and stays.
+- **The shared tree is not written.** The smoke root is a writable 9p export of a root-owned tree shared by every
+  smoke boot, so the guest first mounts an `overlay` on `/etc/systemd/system` with its upper layer in `/run`: the
+  unit file and the `enable` link live in guest memory. Checked after the runs: nothing `salmon-iu*` in the tree.
+- **Case 1, the driver is killed**: `kill -9` the `run up` process while the service is active and not ready
+  (start delay 20 s, deadline 90 s). The pass's status is 137 and the marker absent; the next `run up` exits 0,
+  writes the marker, and leaves the service alone (same `MainPID`, one line in `starts`: the service node was
+  skipped by its `check`, not re-applied); a third pass changes nothing (same `MainPID` and `starts`); `run down`
+  exits 0, the unit is inactive and its file, the script and the marker are gone.
+- **Case 2, the service is killed**: `kill -9` the unit's `MainPID` every 4 s while the pass waits (start delay
+  6 s, deadline 15 s), so it never becomes ready: the pass fails at its deadline (non-zero, not 137), no marker.
+  systemd restarts the unit each time (`Restart=on-failure`), at most four starts in any 10 s, under the default
+  `StartLimitBurst=5`. The next `run up` exits 0 and writes the marker, a third changes nothing, `run down` as above.
+- **Opt-in and skips**: in the qemu tier after `QemuSmokeSpec` (one 9p tree, never two guests on it), behind
+  `SALMON_TEST_VMS=1`, the smoke prerequisites, and the fixture (`GuestFixtures.lookupGuestBinary`); without it the
+  skip names `salmon-guest-fixtures config build --static --target salmon-interrupted-up-fixture | salmon-guest-fixtures run up`.
+  The target is **not** in `GuestFixtures.defaultTargets` (that would change what the default directive renders).
+- **Layer 0** (`InterruptedUp (Layer 0 ...)`): graph shape by `foldDag`, the unit file and the script pinned, help;
+  QuickCheck: the spec's JSON round-trips, two names in one graph have no conflict and share only the unit
+  directory, the script's order (rm ready < sleep < touch ready < exec). And the host's shell, run locally with
+  `close_fds`: `launchPass` (background pass, pid/rc files; a `SIGKILL`ed stand-in leaves 137, an exit 3 leaves 3) and
+  `killWhileAlive` (kills a victim until the pass ends).
+
+**Run (2026-12-18, qemu 10.2.1, KVM, the smoke guest Debian 13.8 / systemd 257, the fixture from the Alpine musl
+container):** both cases passed in three separate runs (case 2 in five), about 65 s each case (boot and teardown included), with
+`PATH` lacking `podman` so the Layer 2 specs ahead of them skipped. **Negative control**: expecting two service
+starts after case 1 failed with "expected: 2, but got: 1" (three times). Layer 0 passed. `cabal build all` green. No qemu process, user unit or tap was
+left. **Not run / not covered**: a package install interrupted (the guest has no network route, and `apt` would
+write the shared tree); `kill -9` while `systemctl restart` itself blocks (a `Type=simple` unit returns at once, and
+`Systemd.Service` has no `ExecStartPre`/`Type=notify` to make it slow without changing what existing declarations
+render); the start-limit case (`start-limit-hit`, whose recovery by the next pass is not tested and may need a
+`reset-failed`); `run serve` instead of `run up`; TCG; a Debian-flavour (glibc) build of the fixture.
