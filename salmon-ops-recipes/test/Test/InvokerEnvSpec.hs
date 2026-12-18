@@ -29,7 +29,10 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
 import System.IO (hGetContents, hPutStrLn, stderr)
+import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (nullFileMode, setFileMode)
 import System.Posix.User (getEffectiveUserID, getUserEntryForID, homeDirectory)
 import qualified System.Posix.User as Posix
 import System.Process (CmdSpec (..), CreateProcess (..), StdStream (..), proc, readProcessWithExitCode, waitForProcess)
@@ -88,6 +91,8 @@ tests =
             , testCase "withInvokerIO applies the policy" ioAsSelf
             , testCase "an invalid name fails before anything is started" invalidBeforeStart
             , testCase "an unknown account fails before the wrapper is started" unknownAccount
+            , testCase "EnvFromFile: the file's bytes, read at each start, in no report or note" fromFileAsSelf
+            , testCase "EnvFromFile: a missing file or a NUL fails before anything starts, naming the path only" fromFileFailures
             ]
         , testCase "Layer 2: runuser -m and setpriv pass the computed environment; cabal build as builder" layer2
         ]
@@ -163,6 +168,20 @@ genSpec =
         <*> elements [True, False]
         <*> listOf genName
         <*> listOf ((,) <$> genName <*> genValue)
+        <*> listOf (EnvFromFile <$> genName <*> elements ["/run/secrets/a", "/run/secrets/b"])
+
+{- | What 'envAtSpawn' would have read for each 'EnvFromFile' of a spec, for
+the pure properties: spotted by @VALUE-@ like the literal values.
+-}
+fileValues :: EnvSpec -> [String]
+fileValues s = ["VALUE-file-" <> f.envFromFile_name <> "-" <> f.envFromFile_path | f <- s.envSpec_fromFile]
+
+resolve :: EnvSpec -> Maybe AccountVars -> [(String, String)] -> [(String, String)]
+resolve s = resolveEnv s `flip` fileValues s
+
+-- | Every name a spec sets, literal and from files, with its value, in the order they apply.
+allSets :: EnvSpec -> [(String, String)]
+allSets s = s.envSpec_set <> zip (fmap (.envFromFile_name) s.envSpec_fromFile) (fileValues s)
 
 genAcct :: Gen (Maybe AccountVars)
 genAcct = oneof [pure Nothing, Just <$> (AccountVars <$> elements ["builder", "postgres"] <*> elements ["/home/builder", "/var/lib/postgresql"])]
@@ -202,13 +221,13 @@ prop_inheritNode =
 prop_resolveUnique :: Property
 prop_resolveUnique =
     forAll ((,,) <$> genSpec <*> genAcct <*> genCaller) $ \(s, a, c) ->
-        let ks = fmap fst (resolveEnv s a c) in ks === nub (sort ks)
+        let ks = fmap fst (resolve s a c) in ks === nub (sort ks)
 
 prop_resolveSetUnset :: Property
 prop_resolveSetUnset =
     forAll ((,,) <$> genSpec <*> genAcct <*> genCaller) $ \(s, a, c) ->
-        let out = Map.fromList (resolveEnv s a c)
-            lastSet = Map.fromList s.envSpec_set
+        let out = Map.fromList (resolve s a c)
+            lastSet = Map.fromList (allSets s)
          in counterexample (show (Map.toList out)) $
                 all (\(k, v) -> Map.lookup k out == Just v) (Map.toList lastSet)
                     && all (\k -> Map.member k lastSet || not (Map.member k out)) s.envSpec_unset
@@ -217,27 +236,27 @@ prop_resolveClean :: Property
 prop_resolveClean =
     forAll ((,,,) <$> listOf genName <*> genSpec <*> genAcct <*> genCaller) $ \(allow, s0, a, c) ->
         let s = s0{envSpec_base = OnlyFromCaller allow}
-            allowed k = k `elem` allow || k `elem` fmap fst s.envSpec_set || (s.envSpec_targetIdentity && isJust a && k `elem` identityNames)
-         in all (allowed . fst) (resolveEnv s a c)
+            allowed k = k `elem` allow || k `elem` fmap fst (allSets s) || (s.envSpec_targetIdentity && isJust a && k `elem` identityNames)
+         in all (allowed . fst) (resolve s a c)
 
 prop_resolveProvenance :: Property
 prop_resolveProvenance =
     forAll ((,,) <$> genSpec <*> genAcct <*> genCaller) $ \(s, a, c) ->
-        let fromSet k v = Map.lookup k (Map.fromList s.envSpec_set) == Just v
+        let fromSet k v = Map.lookup k (Map.fromList (allSets s)) == Just v
             fromAcct k v = case a of
                 Just acct | s.envSpec_targetIdentity -> (k == "HOME" && v == acct.account_home) || (k `elem` ["USER", "LOGNAME"] && v == acct.account_name)
                 _ -> False
             fromCaller k v = lookup k c == Just v
-         in all (\(k, v) -> fromSet k v || fromAcct k v || fromCaller k v) (resolveEnv s a c)
+         in all (\(k, v) -> fromSet k v || fromAcct k v || fromCaller k v) (resolve s a c)
 
 prop_resolveIdentity :: Property
 prop_resolveIdentity =
     forAll ((,,) <$> genSpec <*> genAcct <*> genCaller) $ \(s0, a, c) ->
         let s = s0{envSpec_targetIdentity = True}
-            out = resolveEnv s a c
-            untouched k = k `notElem` s.envSpec_unset && k `notElem` fmap fst s.envSpec_set
+            out = resolve s a c
+            untouched k = k `notElem` s.envSpec_unset && k `notElem` fmap fst (allSets s)
          in case a of
-                Nothing -> counterexample "no account: nothing added" (all (\(k, v) -> lookup k c == Just v || k `elem` fmap fst s.envSpec_set) out)
+                Nothing -> counterexample "no account: nothing added" (all (\(k, v) -> lookup k c == Just v || k `elem` fmap fst (allSets s)) out)
                 Just acct ->
                     (if untouched "HOME" then lookup "HOME" out === Just acct.account_home else lookup "HOME" out === lookup "HOME" out)
                         .&&. (if untouched "USER" then lookup "USER" out === Just acct.account_name else lookup "USER" out === lookup "USER" out)
@@ -246,7 +265,7 @@ prop_resolveIdentity =
 prop_resolveNothing :: Property
 prop_resolveNothing =
     forAll ((,) <$> genAcct <*> genCaller) $ \(a, c) ->
-        resolveEnv (EnvSpec FromCaller False [] []) a c === Map.toList (Map.fromListWith (\_ old -> old) c)
+        resolveEnv (EnvSpec FromCaller False [] [] []) a [] c === Map.toList (Map.fromListWith (\_ old -> old) c)
 
 -------------------------------------------------------------------------------
 -- Rendering.
@@ -277,6 +296,14 @@ wrapperArgv = do
         "sudo, explicit over salmon's: all of it"
         (RawCommand "sudo" ["-n", "--preserve-env", "-u", "builder", "--", "cabal"])
         (argvOf (RunAsUser ViaSudo builder) expl [])
+    assertEqual
+        "sudo, clean, a name set from a file is kept"
+        (RawCommand "sudo" ["-n", "--preserve-env=PATH,TOKEN", "-u", "builder", "--", "cabal"])
+        (argvOf (RunAsUser ViaSudo builder) (settingEnvFromFiles [EnvFromFile "TOKEN" "/run/secrets/t"] (keepingCallerIdentity (cleanEnv ["PATH"]))) [])
+    assertEqual
+        "runuser, a name set from a file: argv names neither it nor its path"
+        (RawCommand "runuser" ["-m", "-u", "builder", "--", "cabal"])
+        (argvOf (RunAsUser ViaRunuser builder) (settingEnvFromFiles [EnvFromFile "TOKEN" "/run/secrets/t"] clean) [])
     assertEqual "self: no wrapper" (RawCommand "cabal" ["build"]) (argvOf RunAsSelf clean ["build"])
 
 genPolicy :: Gen EnvPolicy
@@ -315,6 +342,14 @@ noteText = do
         "explicit"
         (Just "environment: salmon's; HOME, USER, LOGNAME of the target; unsetting CABAL_DIR; setting CABAL_CONFIG, LANG")
         (describeEnvPolicy (explicitEnv [("LANG", "C"), ("CABAL_CONFIG", "/x")] ["CABAL_DIR"]))
+    assertEqual
+        "from a file: the name and the path"
+        (Just "environment: clean, keeping PATH; HOME, USER, LOGNAME of the target; setting PGPASSWORD from /run/secrets/pg")
+        (describeEnvPolicy (settingEnvFromFiles [EnvFromFile "PGPASSWORD" "/run/secrets/pg"] (cleanEnv ["PATH"])))
+    assertEqual
+        "inherit becomes explicit"
+        (Just "environment: salmon's; HOME, USER, LOGNAME of the target; setting T from /t")
+        (describeEnvPolicy (settingEnvFromFiles [EnvFromFile "T" "/t"] inheritEnv))
     let notesOf inv = fmap (\a -> a.extension.notes) (rootAct (via ViaPlain inv (bare "p" [])))
     assertEqual
         "the identity's note, then the policy's"
@@ -329,7 +364,7 @@ noteText = do
 
 invalid :: IO ()
 invalid = do
-    assertEqual "bad names" ["", "A=B", "A,B"] (invalidNames (EnvSpec (OnlyFromCaller ["", "PATH"]) True ["A=B"] [("A,B", "VALUE-1"), ("OK", "VALUE-2")]))
+    assertEqual "bad names" ["", "A=B", "A,B", "F=G"] (invalidNames (EnvSpec (OnlyFromCaller ["", "PATH"]) True ["A=B"] [("A,B", "VALUE-1"), ("OK", "VALUE-2")] [EnvFromFile "F=G" "/f", EnvFromFile "OK2" "/g"]))
     let t = show (EnvInvalidValue "TOKEN")
     assertBool t ("TOKEN" `isInfixOf` t && "did not run" `isInfixOf` t)
     let u = show (EnvNoAccount "builder")
@@ -435,6 +470,84 @@ unknownAccount = do
   where
     ignoreIdentity = Track (const (op "identity" nodeps id))
 
+-- | A value that must never show: with a byte that is not UTF-8, to check it reaches the child as it is.
+secretBytes :: C8.ByteString
+secretBytes = C8.pack "s3cr3t-\xff-in-file"
+
+fromFileAsSelf :: IO ()
+fromFileAsSelf = withSystemTempDirectory "salmon-envfile" $ \dir -> do
+    let path = dir </> "token"
+        pol =
+            settingEnvFromFiles [EnvFromFile "TOKEN" path] $
+                keepingCallerIdentity (explicitEnv [("TOKEN", "literal-loses")] [])
+        fileOnly = settingEnvFromFiles [EnvFromFile "TOKEN" path] (keepingCallerIdentity (cleanEnv []))
+        probe = envProbe (withEnvPolicy fileOnly (asSelf envBinary))
+        secret = C8.unpack secretBytes
+        leaks str = "s3cr3t" `isInfixOf` str
+        runOnce = do
+            (rep, seen) <- collect
+            let o = probe (Command (\() -> proc "env" [])) rep
+            upOf o
+            reports <- seen
+            -- the reported commands carry no value (the child's own stdout, here env printing it, does:
+            -- what a command prints is its own, and stays captured)
+            assertBool "no reported command shows the value" (not (leaks (show [p | CommandStart p <- reports] <> show [p | CommandStopped p _ _ _ <- reports])))
+            got <- envSeen reports
+            pure (o, got)
+    C8.writeFile path (secretBytes <> "\n")
+    (o, got) <- runOnce
+    assertEqual "the file's bytes, the trailing newline dropped" [("TOKEN", secret)] got
+    let noteOf = maybe [] (\a -> a.extension.notes) (rootAct o)
+    assertEqual "the note names the variable and the path" ["environment: clean; setting TOKEN from " <> Text.pack path] noteOf
+    assertBool "Show names the path, not the value" (let t = show pol in path `isInfixOf` t && not (leaks t))
+    -- read again at each start: a changed file is the next start's value
+    C8.writeFile path "s3cr3t-rotated\r\n"
+    (_, got2) <- runOnce
+    assertEqual "the new content, CRLF dropped" [("TOKEN", "s3cr3t-rotated")] got2
+    -- over a literal set of the same name, the file wins
+    (rep, seen) <- collect
+    upOf (envProbe (withEnvPolicy pol (asSelf envBinary)) (Command (\() -> proc "env" [])) rep)
+    got4 <- seen >>= envSeen
+    assertEqual "over explicitEnv's literal" (Just "s3cr3t-rotated") (lookup "TOKEN" got4)
+
+fromFileFailures :: IO ()
+fromFileFailures = withSystemTempDirectory "salmon-envfile" $ \dir -> do
+    let missing = dir </> "absent"
+        nul = dir </> "nul"
+    C8.writeFile nul "s3cr3t\0after"
+    let attempt path = do
+            (rep, seen) <- collect
+            let pol = settingEnvFromFiles [EnvFromFile "TOKEN" path] (cleanEnv ["PATH"])
+            res <- try (upOf (envProbe (withEnvPolicy pol (asSelf envBinary)) (Command (\() -> proc "env" [])) rep))
+            n <- length <$> seen
+            assertEqual "nothing started or reported" 0 n
+            case res of
+                Left (e :: EnvPolicyFailed) -> pure e
+                Right () -> assertFailure ("started with " <> path) >> fail "unreachable"
+    e1 <- attempt missing
+    case e1 of
+        EnvFileUnreadable "TOKEN" p _ -> assertEqual "the path" missing p
+        _ -> assertFailure (show e1)
+    assertBool (show e1) (missing `isInfixOf` show e1 && "TOKEN" `isInfixOf` show e1 && "did not run" `isInfixOf` show e1)
+    e2 <- attempt nul
+    case e2 of
+        EnvFileInvalidValue "TOKEN" p -> assertEqual "the path" nul p
+        _ -> assertFailure (show e2)
+    assertBool (show e2) (nul `isInfixOf` show e2 && not ("s3cr3t" `isInfixOf` show e2))
+    -- unreadable: mode 000, which only root reads anyway
+    uid <- getEffectiveUserID
+    if uid == 0
+        then hPutStrLn stderr "SKIPPED: an unreadable file, as root"
+        else do
+            let locked = dir </> "locked"
+            C8.writeFile locked "s3cr3t-locked"
+            setFileMode locked nullFileMode
+            e3 <- attempt locked
+            case e3 of
+                EnvFileUnreadable "TOKEN" p _ -> assertEqual "the path" locked p
+                _ -> assertFailure (show e3)
+            assertBool (show e3) (locked `isInfixOf` show e3 && not ("s3cr3t" `isInfixOf` show e3))
+
 -------------------------------------------------------------------------------
 -- Layer 2.
 
@@ -479,7 +592,7 @@ layer2 = requireExecutable "podman" $ do
             acct = Just (AccountVars "builder" "/home/builder")
             clean = cleanEnv ["PATH"]
             ControlledEnv spec = clean
-            computed = resolveEnv spec acct caller
+            computed = resolveEnv spec acct [] caller
             envCmd = proc "env" []
         assertEqual "computed" ["HOME", "LOGNAME", "PATH", "USER"] (fmap fst computed)
         -- 1. runuser -m and setpriv hand the command exactly the computed environment

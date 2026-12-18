@@ -3075,9 +3075,11 @@ of the old renderer by QuickCheck).
   the same invoker. `adminScriptAs`'s copy is readable by the invoker's group (`adminScriptOwnershipFor`: the
   `ViaSetpriv` group, else the account's name as its per-user group, none for `RunAsSelf`; `postgres` for the default,
   so `adminScriptOwnership` is unchanged); the copy's `ref` has no identity in it, so one script run under two
-  identities is one copy node, `Conflicting` if their groups differ. `userPassFileAs` runs `untrackedExec` by hand, so
-  it adds the note, `guardWrapper` and the identity's provisioning predecessor itself; it builds no command through
-  `invokedCommand` and so would ignore an environment policy on its invoker (PR 378): it renders `commandAs`.
+  identities is one copy node, `Conflicting` if their groups differ. `userPassFileAs` is not built with `withInvoker`
+  (its stdin is read at `up`), so it adds the notes (`runsAsNote`, then `envPolicyNote`) and the identity's
+  provisioning predecessor itself, and runs its command through `Binary.untrackedInvokerExec` (the shared path since
+  PR 378: `invokedCommand`, the environment policy at spawn, `captured`, `guardWrapper`); under `inheritEnv` that is
+  the `guardWrapper r (untrackedExec (commandAs r …))` it ran before, and its notes are unchanged.
   **What does change** from master: each admin node's `notes` gain `runs as postgres via runuser` (`withInvoker`'s
   `runsAsNote`; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed representative of each
   admin node: each idempotent command re-runs once under the new argv; no unit file changes. A refused or missing
@@ -3139,7 +3141,9 @@ takes an `Invoker x` and calls `withInvoker`; callers (`SreBox.CabalBuilding`, `
   `Git.tag`'s check and tag) carried the note twice before; `runsAsNote` now skips a note already there. Only
   `RunAsUser` nodes are affected, and none existed.
 - **`SreBox.CabalBuilding.cabalRepoOnlyBuildAs r runAs provision ...`**: `cabalRepoOnlyBuild` with the clone and the
-  build under one identity; `cabalRepoOnlyBuild = cabalRepoOnlyBuildAs r RunAsSelf ignoreTrack` (graph pinned equal).
+  build under one identity. Since PR 378 (owner's answer) it runs both in `cleanEnv ["PATH"]`
+  (`cabalRepoOnlyBuildWith (cleanEnv ["PATH"])`, for self too), and `cabalRepoOnlyBuild = cabalRepoOnlyBuildWith
+  inheritEnv r RunAsSelf ignoreTrack` (graph pinned equal); see the environment policy below.
   This is the "builds run as `builder`" recipe the spec asked for. `cabalRepoBuild` (install + `upx`) and
   `publishHackage` were not given one (below).
 - **What this makes expressible, and what not** (the evidence for the L3 decision): a clone, a pull and a
@@ -3259,9 +3263,24 @@ that order (set wins, one entry per name, sorted; a caller's duplicate name keep
   The policy is not in `invokerRef`'s key: one command under two policies is one effect site (`Conflicting`).
 - **Failures before anything starts** are `EnvPolicyFailed` (names only): an invalid name (empty, `=`, `,`, NUL),
   a NUL in a set value, an account with no database entry when its `HOME` was asked for.
-- `explicitEnv` values are part of the declaration: not for secrets (a secret is read at `up` from a file).
-- Not done: no recipe uses a policy yet (`cabalRepoOnlyBuildAs` is unchanged; a caller passes
-  `withEnvPolicy (cleanEnv ["PATH"])` itself); `SHELL` is not among the identity variables.
+- `explicitEnv` values are part of the declaration: not for secrets.
+- **Secrets: `EnvFromFile name path`** (`settingEnvFromFiles`, owner's answer on PR 378; `envSpec_fromFile`, applied
+  after the literal sets, so it wins, a later one over an earlier). `envAtSpawn` reads each file with salmon's own
+  process (`readEnvFile`) every time the command starts, never at graph build; the value is the file's bytes with one
+  trailing `\n` or `\r\n` dropped, decoded with the file-system encoding so the child gets the same bytes. Public:
+  the name and the path (the note says `setting NAME from PATH`; `Show`; sudo's `--preserve-env=` list names it).
+  Never anywhere: the content or a digest of it (not in argv, notes, `Ref`, reports, failures). **A missing or
+  unreadable file, or one holding a NUL, fails the command before anything starts** (`EnvFileUnreadable name path
+  why`, `why` being `ioeGetErrorString`: `does not exist`, `permission denied`; `EnvFileInvalidValue name path`),
+  so the `up` (or a `check` running such a command) fails as a non-zero exit would, nothing reported. A changed
+  content is not a changed representative under `serve` (nothing of it is in the notes); the next start reads it.
+- **`cabalRepoOnlyBuildAs` defaults to `cleanEnv ["PATH"]`** (owner's answer on PR 378): it is
+  `cabalRepoOnlyBuildWith (cleanEnv ["PATH"])`, for every identity, `RunAsSelf` included, so its clone (`Git.repo`)
+  and build get salmon's `PATH` and the account's `HOME`/`USER`/`LOGNAME` and nothing else (no `CABAL_DIR`,
+  `GIT_*`, `SSH_AUTH_SOCK`: an ssh remote needs `cabalRepoOnlyBuildWith` with a policy keeping the agent socket).
+  This changed the recipe for existing callers: the clone's and the build's notes gain the policy's note (same
+  `Ref`s), so under `serve` both re-run once. `cabalRepoOnlyBuild` (self) is `cabalRepoOnlyBuildWith inheritEnv`
+  and unchanged (pinned equal). `SHELL` is not among the identity variables.
 - **Run**: `Test/InvokerEnvSpec.hs`. Layer 0 (QuickCheck, 500 cases): `applyRunAsEnv r inheritEnv` is `applyRunAs r`;
   an `inheritEnv` invoker renders every `withInvoker*` node (representative, `Ref`, shape) as one without a policy,
   for self and every mechanism; `resolveEnv` (unique sorted names, set/unset, clean keeps only allowed/identity/set
@@ -3277,6 +3296,20 @@ that order (set wins, one entry per name, sorted; a caller's duplicate name keep
   argv only); `envAtSpawn`'s account lookup for another account succeeding (the account exists only in the
   container; the container check computes the same `resolveEnv` with the account's home given); a salmon process
   running a policy node as root; `serve`.
+- **Run (PR 378 answers)**: Layer 0: the `resolveEnv` properties with `envSpec_fromFile` entries (the values the
+  pure function is given win, every value's provenance); note text, sudo argv and `invalidNames` with file names;
+  `cabalRepoOnlyBuildAs` against `cabalRepoOnlyBuildWith inheritEnv` (only the clone's and the build's notes gain
+  the policy note, for self and `builder`; `Ref`s and shape the same), `cabalRepoOnlyBuild` pinned equal to
+  `cabalRepoOnlyBuildWith inheritEnv RunAsSelf`; `userPassFileAs` under a policy (same `Ref`, the identity's note
+  then the policy's, as `userAs`). Layer 1 (as self, `env` as the child): a file with a non-UTF-8 byte reaches the
+  child byte for byte with its newline dropped, no report's `Show` contains it, the note names the path; rewritten,
+  the next start sees the new content (`\r\n` dropped); over an `explicitEnv` literal of the same name the file
+  wins; a missing file, a mode-000 file (skipped loudly as root) and a file with a NUL fail with nothing reported,
+  naming the variable and path and not the content. **Not run**: an `EnvFromFile` under a wrapper
+  (`runuser -m`/`setpriv`/`sudo`) or as another account (the file is read by salmon, so the wrapper only sees the
+  environment, as for literal values); `cabalRepoOnlyBuildAs` itself run
+  (`cabal build` under `cleanEnv ["PATH"]` as `builder` is the existing Layer 2 container check of the argv);
+  `userPassFileAs` under a non-default policy against a live cluster; `serve`.
 
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 

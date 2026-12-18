@@ -58,7 +58,7 @@ import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref (Ref (..), mkRef)
 import Salmon.Op.Track (Track (..), run)
 import Salmon.Reporter (Reporter, ReporterM (..), runReporter, silent)
-import SreBox.CabalBuilding (cabalRepoOnlyBuild, cabalRepoOnlyBuildAs)
+import SreBox.CabalBuilding (cabalRepoOnlyBuild, cabalRepoOnlyBuildAs, cabalRepoOnlyBuildWith)
 import SreBox.GuestFixtures (builderTag)
 
 import qualified Salmon.Builtin.Nodes.Podman as Podman
@@ -74,7 +74,7 @@ tests =
             [ testProperty "the whole graph equals the pre-Invoker constructor's, for every constructor" prop_selfAsBefore
             , testCase "the Refs, pinned" pinnedRefs
             , testCase "invokerRef: the bare key for self, (key, runAs) otherwise" invokerRefKeys
-            , testCase "cabalRepoOnlyBuild is cabalRepoOnlyBuildAs RunAsSelf" recipeSelf
+            , testCase "cabalRepoOnlyBuild is cabalRepoOnlyBuildWith inheritEnv RunAsSelf" recipeSelf
             ]
         , testGroup
             "run as another identity"
@@ -84,6 +84,7 @@ tests =
             , testCase "every command renders under the wrapper, cwd kept" otherArgv
             , testCase "a clone declares its clone directory owned by the account" cloneDirOwned
             , testCase "the recipe runs the clone and the build as builder" recipeBuilder
+            , testCase "the recipe's clone and build run in a clean env keeping PATH; only their notes change" recipeCleanEnv
             ]
         , testCase "Layer 2: clone, pull and cabal build as builder in a container" layer2Builder
         ]
@@ -395,12 +396,36 @@ recipeArgs :: RunAs -> Op
 recipeArgs r =
     cabalRepoOnlyBuildAs silent r identity "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
 
+recipeWith :: EnvPolicy -> RunAs -> Op
+recipeWith pol r =
+    cabalRepoOnlyBuildWith pol silent r identity "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []
+
 recipeSelf :: IO ()
 recipeSelf =
     assertEqual
         "the same graph"
         (render (cabalRepoOnlyBuild silent "app" "/unused" modrepo "exe:app" (Git.Remote "https://git.example/app.git") "main" "" []))
-        (render (recipeArgs RunAsSelf))
+        (render (recipeWith inheritEnv RunAsSelf))
+
+{- | 'cabalRepoOnlyBuildAs' is 'cabalRepoOnlyBuildWith' @'cleanEnv' ["PATH"]@
+(owner's answer on PR #378), for self too: against the same recipe under
+'inheritEnv' (what it was before), only the clone's and the build's notes
+change (the policy's note appended), every 'Ref' and the shape stay.
+-}
+recipeCleanEnv :: IO ()
+recipeCleanEnv = do
+    let envNote = "environment: clean, keeping PATH; HOME, USER, LOGNAME of the target"
+        working s = s `elem` ["git-repo", "cabal-build"]
+    mapM_
+        ( \r -> do
+            let now = nodesOf (recipeArgs r)
+                before = nodesOf (recipeWith inheritEnv r)
+                expected = [(s, rf, if working s then ns <> [envNote] else ns) | (s, rf, ns) <- before]
+            assertEqual (show r <> ": only the working nodes' notes change") expected now
+            assertEqual (show r <> ": the same graph as cleanEnv [PATH]") (render (recipeWith (cleanEnv ["PATH"]) r)) (render (recipeArgs r))
+            assertBool (show r <> ": both working nodes are there") (length [() | (s, _, _) <- now, working s] == 2)
+        )
+        [RunAsSelf, builder]
 
 -------------------------------------------------------------------------------
 -- Run as another identity.

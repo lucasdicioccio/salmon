@@ -30,11 +30,11 @@ import System.Process.ListLike (CreateProcess (..), proc)
 import Salmon.Actions.UpDown (CheckResult (..))
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), guardWrapper, justInstall, runsAsNote, untrackedExec, withBinary, withBinaryStdin, withInvoker, withInvokerStdinAtUp)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), justInstall, runsAsNote, untrackedExec, untrackedInvokerExec, withBinary, withBinaryStdin, withInvoker, withInvokerStdinAtUp)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem (File, withFile)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
-import Salmon.Builtin.Nodes.RunAs (Mechanism (..), RunAs (..), commandAs, runAsUser)
+import Salmon.Builtin.Nodes.RunAs (Mechanism (..), RunAs (..), runAsUser)
 import qualified Salmon.Builtin.Nodes.User.Identity as Identity
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
@@ -363,7 +363,7 @@ userPassFileAs r server psql port genpass user =
     withFile genpass $ \passfile ->
         withIdentity $
             op "pg-user" (deps [runningServer, justInstall psql.invoker_binary]) $ \actions ->
-                runsAsNote runAs $
+                Binary.envPolicyNote psql.invoker_env . runsAsNote runAs $
                     actions
                         { ref = postgresAdminRef psql "pg-user" user.userRole
                         , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
@@ -381,14 +381,14 @@ userPassFileAs r server psql port genpass user =
         RunAsSelf -> o
         _ -> o `inject` run psql.invoker_identity runAs
     -- not through 'withInvoker' (the password is read at @up@, and this
-    -- node's dependencies are spelled out above), so the identity switch,
-    -- its note and its 'Binary.WrapperFailed' are applied here by hand, as
+    -- node's dependencies are spelled out above), so the notes are added
+    -- above and the command runs through 'untrackedInvokerExec' (identity
+    -- switch, environment policy, 'Binary.WrapperFailed'), as
     -- 'withInvokerStdinAtUp' does for 'user'.
     up pass = do
         let cmd = CreateUser user.userRole pass
         stdin <- psqlAdminStdin cmd
-        guardWrapper runAs $
-            untrackedExec (commandAs runAs (psqlAdminRun port)) cmd stdin r'
+        untrackedInvokerExec psql (psqlAdminRun port) cmd stdin r'
 
 {- | The check of a @pg-user@ node: does the role exist, may it log in, and
 is its password the declared one.
