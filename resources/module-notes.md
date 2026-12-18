@@ -3078,8 +3078,9 @@ of the old renderer by QuickCheck).
   identities is one copy node, `Conflicting` if their groups differ. `userPassFileAs` is not built with `withInvoker`
   (its stdin is read at `up`), so it adds the notes (`runsAsNote`, then `envPolicyNote`) and the identity's
   provisioning predecessor itself, and runs its command through `Binary.untrackedInvokerExec` (the shared path since
-  PR 378: `invokedCommand`, the environment policy at spawn, `captured`, `guardWrapper`); under `inheritEnv` that is
-  the `guardWrapper r (untrackedExec (commandAs r …))` it ran before, and its notes are unchanged.
+  PR 378: `invokedCommand`, the environment policy at spawn, `captured`, `guardInvoker`, i.e. `checkCwdPolicy` then
+  `guardWrapper`, since PR 379; it also appends `cwdPolicyNote` after `envPolicyNote`); under `inheritEnv` and
+  `inheritCwd` that is the `guardWrapper r (untrackedExec (commandAs r …))` it ran before, and its notes are unchanged.
   **What does change** from master: each admin node's `notes` gain `runs as postgres via runuser` (`withInvoker`'s
   `runsAsNote`; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed representative of each
   admin node: each idempotent command re-runs once under the new argv; no unit file changes. A refused or missing
@@ -3310,6 +3311,69 @@ that order (set wins, one entry per name, sorted; a caller's duplicate name keep
   environment, as for literal values); `cabalRepoOnlyBuildAs` itself run
   (`cabal build` under `cleanEnv ["PATH"]` as `builder` is the existing Layer 2 container check of the argv);
   `userPassFileAs` under a non-default policy against a live cluster; `serve`.
+
+**Working-directory policy: `invoker_cwd`, and relative clone paths** (feature `27903c7f`, owner 2026-12-17/18:
+cover gap (e) above with a small policy instead of L3; PR 379, rebased onto master after PR 378 merged).
+`Nodes/RunAs/Cwd.hs`, re-exported by `RunAs.hs`. On top of the environment policy: `Invoker` gained a fifth field, `invoker_cwd :: CwdPolicy`; the pattern `Invoker b r i`
+fills in `inheritCwd` too, so no positional caller changed (`InvokerWith` callers gained an argument: only
+`Test/InvokerEnvSpec.hs`).
+
+- **`CwdPolicy` = `InheritCwd` (`inheritCwd`, the default) | `AbsoluteCwd base` (`absoluteCwd`).** `inheritCwd`
+  renders, checks and notes nothing (`applyCwdPolicy inheritCwd` is the identity; no `amendNode`; QuickCheck over
+  every `withInvoker*` and identity). `absoluteCwd base`: a pure rewrite at render time in `invokedCommand` and
+  `withInvokerIO` (no `cwd` → `base`; a relative `cwd` → `base </> cwd`; an absolute one kept; nothing else changes),
+  so `CommandStart`/`CommandFailed` name the directory the child started in. Applies to `RunAsSelf` too (opt-in).
+  A relative `base` is refused by `guardInvoker` (`checkCwdPolicy`, `CwdBaseNotAbsolute`) before anything starts.
+- **Notes, not `Ref`**, like the environment policy: `working directory: <base>` appended last (after `runs as`
+  and `environment:`), once (`cwdPolicyNote`); not in `invokerRef`. A path is public text.
+- **Relative paths in argv are still the command's**: under `absoluteCwd` a command without a `cwd` resolves them
+  under `base`, while salmon's in-process nodes (`dir`, `Git.cloneThenPull`'s `.git` check) resolve them against
+  salmon's own working directory. Hence the clone rule below.
+- **`Git.relativeCloneDir`**: `repo`/`repoFull` refuse (`RelativeCloneDir`, thrown at `up` before any process) a
+  relative `repoClonedir` unless the invoker is the plain self one (`RunAsSelf` and `InheritCwd`), where it means
+  what it always meant. Pure, so testable; ref/help/notes unchanged. Behaviour change only for a non-self or
+  `absoluteCwd` git invoker with a relative clone directory (which existed only since step 6, in tests): it used to
+  run, and worked only when the account could enter salmon's working directory.
+- **`SreBox.CabalBuilding.cabalRepoOnlyBuildAs` takes the clone base** (new argument after the provisioning track),
+  and so does `cabalRepoOnlyBuildWith` (after the track, the `EnvPolicy` still first); `cabalRepoOnlyBuildAs` is
+  `cabalRepoOnlyBuildWith (cleanEnv ["PATH"])`. The two policies are independent: the environment policy is the
+  caller's, the working-directory one follows the identity only. `cabalRepoOnlyBuild` is
+  `cabalRepoOnlyBuildWith inheritEnv r RunAsSelf ignoreTrack "./git-repos/"` (graph pinned equal, every `Ref` unchanged). Under
+  another identity both invokers get `absoluteCwd base` (both nodes note `working directory: <base>`); a relative
+  base is refused at `up`. No running box used the non-self recipe, so no effect site moved.
+- **`CwdUnreachable`, a diagnosis on failure only.** `guardWrapper` (non-self only), for a `CommandFailed` that is
+  not the wrapper's, runs `diagnoseCwd`: the command's `cwd` (else salmon's) made absolute, every `ancestors`
+  directory `stat`ed (following symlinks), and the account's uid and gids (`principalOf`: `getUserEntryForName`, the
+  primary group, `ViaSetpriv`'s group, every group listing the account in `/etc/group` via `getAllGroupEntries`)
+  checked with `searchable` (mode bits as the kernel reads them without ACLs: root always; owner class alone for the
+  owner; group class for a member; other class else). The first directory that fails is reported: path, uid, gid,
+  octal mode, and the original `CommandFailed`'s text after it (which was already the report text). Any lookup or
+  `stat` failure, or everything searchable, rethrows the original. Never run before a command, so it never refuses
+  something that would have worked; an ACL that opens a directory makes a failure *misattributed*, not a refusal.
+  `withInvokerIO`'s callers read the exit code themselves, so it never diagnoses.
+- Observed (Layer 2 probe, `builder` in the guest-builder image, `/root` 0700): `git clone` *to an absolute
+  destination* works from cwd `/root`; a relative destination fails `could not create leading directories of
+  './git-repos/r': Permission denied`. So `absoluteCwd` matters for commands with relative paths or no `cwd`, and
+  the clone refusal is what closes gap (e).
+- **Group database**: `getAllGroupEntries` threw on the development host (its NSS could not enumerate); then only
+  the primary (and setpriv's) group is used, so a supplementary-group grant can be misreported as unreachable.
+- **Run**: `Test/InvokerCwdSpec.hs`. Layer 0 (QuickCheck, 500 cases): `inheritCwd` is the identity and an
+  `inheritCwd` invoker (also one set back from `absoluteCwd`, and `InvokerWith … inheritEnv inheritCwd`) renders
+  every `withInvoker*` node like `Invoker b r i`, for self and every mechanism; `absoluteCwd`'s rewrite; its note
+  appended last with `Ref` and graph unchanged; `searchable` per class (root, owner, group, other);
+  `firstUnsearchable`; `ancestors`; the clone refusal table over identity × policy × path; the recipe's notes;
+  `userPassFileAs` under `absoluteCwd` (the cwd note last, `Ref` unchanged).
+  Layer 1 (as self, no wrapper): `sh -c 'pwd -P'` with no `cwd` under `absoluteCwd tmp` runs in `tmp` and
+  `CommandStart` names it (also through `withInvokerIO`); a relative base and a builder relative clone are refused
+  with no report emitted; `diagnoseCwd` against this host's `nobody` and a 0700 directory (blocked at an ancestor),
+  `/` (not blocked), self and an unknown account (not diagnosed); `guardWrapper` turning a synthetic
+  `CommandFailed` into `CwdUnreachable`, keeping it for `/`, and `WrapperFailed` still winning for a `runuser:`
+  line. Layer 2 (rootless podman, guest-builder image, `/root` 0700): the relative clone argv as builder from `/root`
+  fails `Permission denied`; a command rendered under `absoluteCwd /srv/build/out` (no cwd of its own, a relative
+  `touch`) runs there as builder. Existing `Invoker`/`RunAs`/`Git`/`Cabal` groups pass (89 tests).
+  **Not run**: `diagnoseCwd` after a real wrapper failure (needs salmon as root with a real account; the
+  container check runs argv only); `CwdUnreachable` for setpriv/sudo; a salmon process running the recipe as root;
+  `serve`.
 
 ## `Nodes/NetNamespace.hs`: persistent network namespaces (feature `34c209cb`)
 

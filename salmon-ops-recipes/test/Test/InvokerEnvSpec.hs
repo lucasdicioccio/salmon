@@ -212,7 +212,7 @@ prop_inheritNode =
     forAll ((,,,) <$> genRunAs <*> elements ["p", "q"] <*> listOf (elements ["n", "runs as nobody via runuser"]) <*> elements [minBound .. maxBound]) $ \(r, s, ns, v) ->
         let o = bare s ns
             plain = via v (Invoker binary r identity) o
-            explicit = via v (withEnvPolicy inheritEnv (InvokerWith binary r identity (cleanEnv ["PATH"]))) o
+            explicit = via v (withEnvPolicy inheritEnv (InvokerWith binary r identity (cleanEnv ["PATH"]) inheritCwd)) o
          in counterexample (show v) $ rendered explicit === rendered plain .&&. shape explicit === shape plain
 
 -------------------------------------------------------------------------------

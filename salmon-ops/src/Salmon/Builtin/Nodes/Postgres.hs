@@ -363,7 +363,7 @@ userPassFileAs r server psql port genpass user =
     withFile genpass $ \passfile ->
         withIdentity $
             op "pg-user" (deps [runningServer, justInstall psql.invoker_binary]) $ \actions ->
-                Binary.envPolicyNote psql.invoker_env . runsAsNote runAs $
+                Binary.cwdPolicyNote psql.invoker_cwd . Binary.envPolicyNote psql.invoker_env . runsAsNote runAs $
                     actions
                         { ref = postgresAdminRef psql "pg-user" user.userRole
                         , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
@@ -383,7 +383,8 @@ userPassFileAs r server psql port genpass user =
     -- not through 'withInvoker' (the password is read at @up@, and this
     -- node's dependencies are spelled out above), so the notes are added
     -- above and the command runs through 'untrackedInvokerExec' (identity
-    -- switch, environment policy, 'Binary.WrapperFailed'), as
+    -- switch, environment and working-directory policies,
+    -- 'Binary.WrapperFailed'), as
     -- 'withInvokerStdinAtUp' does for 'user'.
     up pass = do
         let cmd = CreateUser user.userRole pass

@@ -11,6 +11,8 @@ module Salmon.Builtin.Nodes.Binary (
     asSelf,
     withEnvPolicy,
     envPolicyNote,
+    withCwdPolicy,
+    cwdPolicyNote,
     invokerRef,
     invokerOwnership,
     runAsOwnership,
@@ -26,6 +28,7 @@ module Salmon.Builtin.Nodes.Binary (
     WrapperFailed (..),
     WrapperFailure (..),
     wrapperRefused,
+    guardWrapper,
     withBinaryStdin,
     withBinaryStdinAtUp,
     withBinaryArgAtUp,
@@ -68,6 +71,7 @@ import Salmon.Builtin.NodeLog (Channel (..))
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Builtin.Nodes.RunAs.Core (Mechanism (..), RunAs (..), applyRunAs, describeRunAs, wrapper)
+import Salmon.Builtin.Nodes.RunAs.Cwd (CwdPolicy, applyCwdPolicy, checkCwdPolicy, describeCwdPolicy, diagnoseCwd, inheritCwd)
 import Salmon.Builtin.Nodes.RunAs.Env (EnvPolicy, applyRunAsEnv, describeEnvPolicy, envAtSpawn, inheritEnv)
 import Salmon.Builtin.Nodes.User.Identity (Group (..), User (..))
 import Salmon.Op.Actions (Act (..))
@@ -77,7 +81,7 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 import Control.Concurrent.Async (concurrently)
-import Control.Exception (Exception, Handler (..), IOException, catches, onException, throwIO, try)
+import Control.Exception (Exception, Handler (..), IOException, catches, onException, throwIO, toException, try)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString (ByteString)
@@ -169,9 +173,10 @@ for that. 'withInvoker' does not do it: the node, not the invoker, owns its
 'ref'.
 
 @'Invoker' binary runAs identity@ (a pattern) is the invoker with the
-default environment policy, 'inheritEnv'; 'InvokerWith' names all four
-fields, and 'withEnvPolicy' changes the policy of one. Matching 'Invoker'
-ignores the policy: rebuild with 'InvokerWith' to keep it.
+default environment policy, 'inheritEnv', and the default working-directory
+policy, 'inheritCwd'; 'InvokerWith' names all five fields, and
+'withEnvPolicy' and 'withCwdPolicy' change the policies of one. Matching
+'Invoker' ignores the policies: rebuild with 'InvokerWith' to keep them.
 -}
 data Invoker (x :: Symbol)
     = InvokerWith
@@ -192,19 +197,29 @@ data Invoker (x :: Symbol)
     node's notes ('envPolicyNote'), never by value. Not part of
     'invokerRef': the same command under two policies is one effect site.
     -}
+    , invoker_cwd :: CwdPolicy
+    {- ^ Where the command starts ("Salmon.Builtin.Nodes.RunAs.Cwd").
+    'inheritCwd' (the default) renders, checks and notes nothing;
+    'absoluteCwd' applies to 'RunAsSelf' too and is named in the node's
+    notes ('cwdPolicyNote'). Not part of 'invokerRef', like 'invoker_env'.
+    -}
     }
 
--- | The invoker with the default environment policy, 'inheritEnv'.
+-- | The invoker with the default policies, 'inheritEnv' and 'inheritCwd'.
 pattern Invoker :: Track' (Binary x) -> RunAs -> Track' RunAs -> Invoker x
-pattern Invoker b r i <- InvokerWith b r i _
+pattern Invoker b r i <- InvokerWith b r i _ _
     where
-        Invoker b r i = InvokerWith b r i inheritEnv
+        Invoker b r i = InvokerWith b r i inheritEnv inheritCwd
 
 {-# COMPLETE Invoker #-}
 
 -- | The same invoker under another environment policy.
 withEnvPolicy :: EnvPolicy -> Invoker x -> Invoker x
 withEnvPolicy pol inv = inv{invoker_env = pol}
+
+-- | The same invoker under another working-directory policy.
+withCwdPolicy :: CwdPolicy -> Invoker x -> Invoker x
+withCwdPolicy pol inv = inv{invoker_cwd = pol}
 
 {- | The identity invoker: the binary, no identity switch, nothing more to
 provision. @'withInvoker' ('asSelf' t)@ is @'withBinary' t@: same rendered
@@ -255,21 +270,36 @@ invokerOwnership inv = runAsOwnership inv.invoker_runAs
 predecessor too. 'RunAsSelf' adds no predecessor at all (not even an empty
 one) and no note, so that 'asSelf' leaves the graph and the node exactly as
 'withBinary' always made them. An environment policy other than
-'inheritEnv' adds 'envPolicyNote' (after the identity's), for self too;
-'inheritEnv' adds nothing and does not 'amendNode' at all.
+'inheritEnv' adds 'envPolicyNote' (after the identity's), and a
+working-directory policy other than 'inheritCwd' adds 'cwdPolicyNote'
+(last), for self too; the defaults add nothing, and with nothing to add the
+node is not 'amendNode'd at all.
 -}
 trackingInvoker :: Invoker x -> (a -> (b, Binary x)) -> a -> (b -> Op) -> Op
 trackingInvoker inv mk arg use =
     case inv.invoker_runAs of
-        RunAsSelf -> noted id
-        r -> noted (runsAsNote r) `inject` run inv.invoker_identity r
+        RunAsSelf -> noted
+        r -> noted `inject` run inv.invoker_identity r
   where
     used = tracking inv.invoker_binary mk arg use
-    noted f = case describeEnvPolicy inv.invoker_env of
-        Nothing -> case inv.invoker_runAs of
-            RunAsSelf -> used
-            _ -> amendNode f used
-        Just _ -> amendNode (envPolicyNote inv.invoker_env . f) used
+    amendments =
+        [runsAsNote inv.invoker_runAs | inv.invoker_runAs /= RunAsSelf]
+            <> [envPolicyNote inv.invoker_env | Just _ <- [describeEnvPolicy inv.invoker_env]]
+            <> [cwdPolicyNote inv.invoker_cwd | Just _ <- [describeCwdPolicy inv.invoker_cwd]]
+    noted = case amendments of
+        [] -> used
+        fs -> amendNode (foldl (flip (.)) id fs) used
+
+{- | Appends 'describeCwdPolicy' (@working directory: \<base\>@) to the
+node's 'notes', once; nothing for 'inheritCwd'. So that @serve@ sees a node
+whose working directory changed as a changed representative.
+-}
+cwdPolicyNote :: CwdPolicy -> Extension -> Extension
+cwdPolicyNote pol e = case describeCwdPolicy pol of
+    Nothing -> e
+    Just note
+        | note `elem` e.notes -> e
+        | otherwise -> e{notes = e.notes <> [note]}
 
 {- | Appends 'describeEnvPolicy' (@environment: clean, keeping PATH; …@,
 names only) to the node's 'notes', once; nothing for 'inheritEnv'. Like
@@ -309,7 +339,14 @@ runsAsNote r e
 'inheritEnv').
 -}
 invokedCommand :: Invoker x -> Command x arg -> Command x arg
-invokedCommand inv cmd = Command (applyRunAsEnv inv.invoker_runAs inv.invoker_env . prepare cmd)
+invokedCommand inv cmd = Command (applyCwdPolicy inv.invoker_cwd . applyRunAsEnv inv.invoker_runAs inv.invoker_env . prepare cmd)
+
+{- | Runs one command of the invoker: refuses a working-directory policy
+that cannot be applied ('checkCwdPolicy') before anything starts, then
+'guardWrapper'. For 'asSelf' this is the action itself.
+-}
+guardInvoker :: Invoker x -> IO a -> IO a
+guardInvoker inv act = checkCwdPolicy inv.invoker_cwd >> guardWrapper inv.invoker_runAs act
 
 -- | What the invoker does to the 'CreateProcess' as it is started: 'envAtSpawn'.
 invokerSpawn :: Invoker x -> CreateProcess -> IO CreateProcess
@@ -317,16 +354,18 @@ invokerSpawn inv = envAtSpawn inv.invoker_runAs inv.invoker_env
 
 {- | Runs a command as the invoker runs it, for a node that spells out its
 own dependencies and notes instead of using 'withInvoker' (say, because its
-stdin is read at @up@): the identity switch ('invokedCommand'), the
-environment policy at spawn time ('envAtSpawn'), output 'captured', and
-'guardWrapper'. The node must add the notes itself ('runsAsNote', then
-'envPolicyNote' of 'invoker_env') and the identity's provisioning as a
-predecessor. Under 'inheritEnv' it is
+stdin is read at @up@): the identity switch and working directory
+('invokedCommand'), the environment policy at spawn time ('envAtSpawn'),
+output 'captured', and 'guardInvoker' ('checkCwdPolicy', then
+'guardWrapper'). The node must add the notes itself ('runsAsNote', then
+'envPolicyNote' of 'invoker_env', then 'cwdPolicyNote' of 'invoker_cwd') and
+the identity's provisioning as a predecessor. Under 'inheritEnv' and
+'inheritCwd' it is
 @'guardWrapper' r ('untrackedExec' ('Salmon.Builtin.Nodes.RunAs.commandAs' r cmd) arg stdin)@.
 -}
 untrackedInvokerExec :: Invoker x -> Command x a -> a -> ByteString -> Reporter Report -> IO ()
 untrackedInvokerExec inv cmd arg stdin =
-    guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured (invokedCommand inv cmd) arg stdin
+    guardInvoker inv . untrackedExecSpawning (invokerSpawn inv) captured (invokedCommand inv cmd) arg stdin
 
 {- | 'withBinary' under an 'Invoker': the command is rewritten by
 'applyRunAs' before it is closed over (so its 'CommandStart',
@@ -403,7 +442,7 @@ withInvokerStdinTapped :: Routing -> LineTap -> Invoker x -> Command x arg -> ar
 withInvokerStdinTapped routing tap inv cmd0 arg stdin consumeIO =
     -- we use laziness here so that the Ref we add as Referral is the Ref from the enclosed Op (which has a circular dep itself)
     let cmd = invokedCommand inv cmd0
-        mk a = (guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) routing cmd a stdin, Binary)
+        mk a = (guardInvoker inv . untrackedExecSpawning (invokerSpawn inv) routing cmd a stdin, Binary)
         -- wrap consumer by capturing the reporter being passed around
         fconsume :: (Reporter Report -> IO ()) -> Op
         fconsume f =
@@ -429,7 +468,7 @@ withBinaryStdinAtUp t = withInvokerStdinAtUp (asSelf t)
 withInvokerStdinAtUp :: Invoker x -> Command x arg -> arg -> ((ByteString -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerStdinAtUp inv cmd0 arg consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk a = (\stdin -> guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured cmd a stdin, Binary)
+        mk a = (\stdin -> guardInvoker inv . untrackedExecSpawning (invokerSpawn inv) captured cmd a stdin, Binary)
         fconsume :: (ByteString -> Reporter Report -> IO ()) -> Op
         fconsume f =
             consumeIO (\stdin r -> f stdin (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
@@ -450,7 +489,7 @@ withBinaryArgAtUp t = withInvokerArgAtUp (asSelf t)
 withInvokerArgAtUp :: Invoker x -> Command x arg -> ((arg -> Reporter Report -> IO ()) -> Op) -> Op
 withInvokerArgAtUp inv cmd0 consumeIO =
     let cmd = invokedCommand inv cmd0
-        mk () = (\a -> guardWrapper inv.invoker_runAs . untrackedExecSpawning (invokerSpawn inv) captured cmd a "", Binary)
+        mk () = (\a -> guardInvoker inv . untrackedExecSpawning (invokerSpawn inv) captured cmd a "", Binary)
         fconsume f =
             consumeIO (\a r -> f a (nodeLogTap plainLines (opAct ret) (contramap (Requested (opAct ret)) r)))
         ret = trackingInvoker inv mk () fconsume
@@ -810,8 +849,11 @@ wrapperRefused r code err =
 {- | Runs a command under a 'RunAs', turning a failure of its wrapper into
 'WrapperFailed': a 'CommandFailed' that 'wrapperRefused' reads as the
 wrapper's, or an 'IOException' raised while the wrapper program cannot be
-found on @PATH@. Every other exception passes through unchanged, and
-'RunAsSelf' is the action itself.
+found on @PATH@. Any other 'CommandFailed' becomes
+"Salmon.Builtin.Nodes.RunAs.Cwd".'CwdUnreachable' when 'diagnoseCwd' finds
+the account cannot enter the command's working directory (the original
+failure is kept in it and shown after). Every other exception passes
+through unchanged, and 'RunAsSelf' is the action itself.
 -}
 guardWrapper :: RunAs -> IO a -> IO a
 guardWrapper RunAsSelf act = act
@@ -822,7 +864,7 @@ guardWrapper r act = case wrapper r of
             `catches` [ Handler $ \(e :: CommandFailed) ->
                             if wrapperRefused r e.commandFailed_exitCode e.commandFailed_stderr
                                 then throwIO (WrapperFailed r (WrapperRefused e.commandFailed_exitCode) (firstLine e.commandFailed_stderr))
-                                else throwIO e
+                                else diagnoseCwd r e.commandFailed_process (toException e) >>= maybe (throwIO e) throwIO
                       , Handler $ \(e :: IOException) -> do
                             found <- findExecutable prog
                             case found of
@@ -858,8 +900,8 @@ non-zero exit, as any command's.
 -}
 withInvokerIO :: Invoker x -> CommandIO x arg ioarg -> arg -> ((ioarg -> IO RunningCommand) -> Op) -> Op
 withInvokerIO inv cmd0 arg consumeIO =
-    let cmd = CommandIO (\a io -> prepareIO cmd0 a io >>= invokerSpawn inv . applyRunAsEnv inv.invoker_runAs inv.invoker_env)
-        mk a = (guardWrapper inv.invoker_runAs . untrackedExecIO cmd a, Binary)
+    let cmd = CommandIO (\a io -> prepareIO cmd0 a io >>= invokerSpawn inv . applyCwdPolicy inv.invoker_cwd . applyRunAsEnv inv.invoker_runAs inv.invoker_env)
+        mk a = (guardInvoker inv . untrackedExecIO cmd a, Binary)
      in trackingInvoker inv mk arg consumeIO
 
 {- | Starts the command. A command that says nothing about its standard
