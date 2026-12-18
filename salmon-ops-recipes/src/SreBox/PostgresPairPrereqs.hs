@@ -64,6 +64,7 @@ module SreBox.PostgresPairPrereqs (
     memberPrereqsScript,
     bouncerPrereqsScript,
     applicationsScript,
+    applicationStatements,
     packagesFragment,
     hbaLines,
 ) where
@@ -411,31 +412,41 @@ applicationsScript pair pre side =
     psql sql = psqlBase <> " -c " <> shQuote sql
 
     application :: Application -> [String]
-    application app =
-        [ "[ -r " <> shQuote app.app_passfile <> " ] || { echo " <> shQuote ("pre-provisioned file missing or unreadable: " <> app.app_passfile) <> " >&2; exit 1; }"
-        , "salmon_pw=$(awk -F: 'NR==1 {print $5}' " <> shQuote app.app_passfile <> " | sed \"s/'/''/g\")"
-        , "[ -n \"$salmon_pw\" ] || { echo " <> shQuote ("no password on the first line of " <> app.app_passfile) <> " >&2; exit 1; }"
-        , psql ("DO $do$ BEGIN CREATE ROLE " <> role <> " LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $do$") <> " >/dev/null"
-        , -- created if missing and its password set either way, so that
-          -- rotating the passfile is enough to rotate the role. The heredoc's
-          -- delimiter is unquoted on purpose: the shell substitutes the
-          -- password it just read.
-          psqlBase
-            <> " >/dev/null 2>&1 <<SALMON_APP_SQL || { echo "
-            <> shQuote ("could not set the password of role " <> role <> " (psql's output is withheld: it quotes the statement)")
-            <> " >&2; exit 1; }\nALTER ROLE "
-            <> role
-            <> " LOGIN PASSWORD '$salmon_pw';\nSALMON_APP_SQL"
-        , "unset salmon_pw"
-        , -- CREATE DATABASE runs in no transaction and has no IF NOT EXISTS
-          psql ("SELECT 1 FROM pg_database WHERE datname = '" <> db <> "'")
-            <> " | grep -q 1 || "
-            <> psql ("CREATE DATABASE " <> db <> " OWNER " <> role)
-            <> " >/dev/null"
-        ]
-      where
-        role = Text.unpack app.app_role
-        db = Text.unpack app.app_database
+    application = applicationStatements psqlBase
+
+{- | The statements that make one application's role, set its password from
+its passfile and make its database, given how @psql@ is called (a command
+line ending where @-c@ or standard input may follow). For a server that is
+not in recovery: the caller decides that. 'applicationsScript' is built from
+it, and so is the Patroni variant of the control plane.
+-}
+applicationStatements :: String -> Application -> [String]
+applicationStatements psqlBase app =
+    [ "[ -r " <> shQuote app.app_passfile <> " ] || { echo " <> shQuote ("pre-provisioned file missing or unreadable: " <> app.app_passfile) <> " >&2; exit 1; }"
+    , "salmon_pw=$(awk -F: 'NR==1 {print $5}' " <> shQuote app.app_passfile <> " | sed \"s/'/''/g\")"
+    , "[ -n \"$salmon_pw\" ] || { echo " <> shQuote ("no password on the first line of " <> app.app_passfile) <> " >&2; exit 1; }"
+    , psql ("DO $do$ BEGIN CREATE ROLE " <> role <> " LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $do$") <> " >/dev/null"
+    , -- created if missing and its password set either way, so that
+      -- rotating the passfile is enough to rotate the role. The heredoc's
+      -- delimiter is unquoted on purpose: the shell substitutes the
+      -- password it just read.
+      psqlBase
+        <> " >/dev/null 2>&1 <<SALMON_APP_SQL || { echo "
+        <> shQuote ("could not set the password of role " <> role <> " (psql's output is withheld: it quotes the statement)")
+        <> " >&2; exit 1; }\nALTER ROLE "
+        <> role
+        <> " LOGIN PASSWORD '$salmon_pw';\nSALMON_APP_SQL"
+    , "unset salmon_pw"
+    , -- CREATE DATABASE runs in no transaction and has no IF NOT EXISTS
+      psql ("SELECT 1 FROM pg_database WHERE datname = '" <> db <> "'")
+        <> " | grep -q 1 || "
+        <> psql ("CREATE DATABASE " <> db <> " OWNER " <> role)
+        <> " >/dev/null"
+    ]
+  where
+    role = Text.unpack app.app_role
+    db = Text.unpack app.app_database
+    psql sql = psqlBase <> " -c " <> shQuote sql
 
 shQuote :: String -> String
 shQuote s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) s <> "'"

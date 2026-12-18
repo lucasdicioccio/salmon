@@ -10,6 +10,13 @@ pushes to (as 'SreBox.AppInstance' and every self-calling recipe do):
 * 'AppTarget': one application instance, evaluated on its machine.
 * 'LbTarget': one load-balancer box, evaluated on it.
 
+The Patroni variant ("ControlPlane.Patroni.Gen") adds three, leaving the
+encoding of the others as it was:
+
+* 'PatroniControlPlane': the deployment, its database a Patroni cluster.
+* 'PatroniMemberTarget': one Patroni member, evaluated on its machine.
+* 'PatroniBouncerTarget': one bouncer machine (HAProxy and PgBouncer).
+
 Everything in here is public: names, hosts, ports and /paths/ of
 pre-provisioned secrets, never a secret.
 -}
@@ -24,9 +31,22 @@ module ControlPlane.Spec (
     PlannedDns (..),
     toNginx,
     vhostPaths,
+
+    -- * The Patroni variant
+    PatroniPlan (..),
+    ClusterSpec (..),
+    MemberSpec (..),
+    ClusterApplication (..),
+    PlannedMember (..),
+    MemberSetup (..),
+    PlannedBouncer (..),
+    BouncerSetup (..),
+    BouncerUser (..),
+    PatroniInstance (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import System.FilePath ((</>))
@@ -42,6 +62,9 @@ data Spec
     = ControlPlane Plan
     | AppTarget App.AppInstanceSetup
     | LbTarget LbSetup
+    | PatroniControlPlane PatroniPlan
+    | PatroniMemberTarget MemberSetup
+    | PatroniBouncerTarget BouncerSetup
     deriving (Generic)
 
 instance FromJSON Spec
@@ -156,3 +179,166 @@ toNginx s =
 -- | The files nginx reads that this setup writes.
 vhostPaths :: LbSetup -> [FilePath]
 vhostPaths s = [s.lbs_sites_dir </> Nginx.vhostFileName v | v <- (toNginx s).nginx_vhosts]
+
+-------------------------------------------------------------------------------
+-- The Patroni variant
+
+{- | A deployment whose database is a Patroni cluster ("ControlPlane.Patroni.Gen").
+Nothing in it names a leader.
+-}
+data PatroniPlan
+    = PatroniPlan
+    { ppl_name :: Text
+    , ppl_cluster :: ClusterSpec
+    , ppl_members :: [PlannedMember]
+    , ppl_bouncers :: [PlannedBouncer]
+    , ppl_instances :: [PatroniInstance]
+    , ppl_lbs :: [PlannedLb]
+    , ppl_dns :: Maybe PlannedDns
+    , ppl_self :: Self.SelfPath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PatroniPlan
+instance ToJSON PatroniPlan
+
+-- | The cluster, as every member renders it (the member's own name aside).
+data ClusterSpec
+    = ClusterSpec
+    { cs_scope :: Text
+    , cs_namespace :: Text
+    , cs_etcd_hosts :: [Text]
+    , cs_pg_version :: Text
+    , cs_pg_cluster :: Text
+    , cs_pg_port :: Int
+    , cs_rest_port :: Int
+    , cs_config_dir :: FilePath
+    , cs_secrets_file :: FilePath
+    , cs_pg_hba :: [Text]
+    -- ^ the declared lines, then one per application role and bouncer.
+    , cs_bootstrap_parameters :: Map Text Text
+    , cs_packages :: [Text]
+    , cs_members :: [MemberSpec]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ClusterSpec
+instance ToJSON ClusterSpec
+
+data MemberSpec
+    = MemberSpec
+    { ms_name :: Text
+    , ms_ssh_user :: Text
+    , ms_ssh_host :: Text
+    , ms_address :: Text
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON MemberSpec
+instance ToJSON MemberSpec
+
+-- | An application's role and database, as a member makes them.
+data ClusterApplication
+    = ClusterApplication
+    { ca_role :: Text
+    , ca_database :: Text
+    , ca_passfile :: FilePath
+    -- ^ @.pgpass@, on the member.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ClusterApplication
+instance ToJSON ClusterApplication
+
+data PlannedMember
+    = PlannedMember
+    { pm_member :: MemberSpec
+    , pm_setup :: MemberSetup
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedMember
+instance ToJSON PlannedMember
+
+-- | What one member evaluates: Patroni, then the applications' roles and databases.
+data MemberSetup
+    = MemberSetup
+    { mset_cluster :: ClusterSpec
+    , mset_member :: Text
+    -- ^ which of 'cs_members' this machine is.
+    , mset_applications :: [ClusterApplication]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON MemberSetup
+instance ToJSON MemberSetup
+
+data PlannedBouncer
+    = PlannedBouncer
+    { pbo_name :: Text
+    , pbo_ssh_user :: Text
+    , pbo_ssh_host :: Text
+    , pbo_for_apps :: Text
+    -- ^ the address application machines connect to.
+    , pbo_setup :: BouncerSetup
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedBouncer
+instance ToJSON PlannedBouncer
+
+{- | What one bouncer machine evaluates: HAProxy listening on @127.0.0.1@,
+sending to whichever member answers @GET \/primary@, and PgBouncer routing
+every application's database through it.
+-}
+data BouncerSetup
+    = BouncerSetup
+    { bset_name :: Text
+    , bset_scope :: Text
+    , bset_members :: [MemberSpec]
+    , bset_pg_port :: Int
+    , bset_rest_port :: Int
+    , bset_leader_port :: Int
+    -- ^ HAProxy's listener, on @127.0.0.1@.
+    , bset_listen_port :: Int
+    -- ^ PgBouncer's, on every address.
+    , bset_databases :: [Text]
+    , bset_users :: [BouncerUser]
+    , bset_max_client_conn :: Int
+    , bset_default_pool_size :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON BouncerSetup
+instance ToJSON BouncerSetup
+
+data BouncerUser
+    = BouncerUser
+    { bu_role :: Text
+    , bu_password_file :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON BouncerUser
+instance ToJSON BouncerUser
+
+-- | One application instance, its bouncer chosen and resolved.
+data PatroniInstance
+    = PatroniInstance
+    { pin_name :: Text
+    , pin_ssh_user :: Text
+    , pin_ssh_host :: Text
+    , pin_bouncer :: Text
+    , pin_bouncer_host :: Text
+    , pin_bouncer_port :: Int
+    , pin_database :: Text
+    , pin_role :: Text
+    , pin_passfile :: FilePath
+    , pin_args :: [Text]
+    , pin_connstring_flag :: Text
+    , pin_binary :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PatroniInstance
+instance ToJSON PatroniInstance

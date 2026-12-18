@@ -1,0 +1,46 @@
+{
+  "cp_name": "prod",
+  "cp_patroni": {
+    "cluster_scope": "prod-db",
+    "cluster_etcd_hosts": ["10.0.0.9:2379"],
+    "cluster_pg_version": "16",
+    "cluster_secrets_file": "/etc/patroni/secrets.yml",
+    "cluster_pg_hba": [
+      "local all postgres peer",
+      "host replication replicator 10.0.0.0/24 scram-sha-256",
+      "host all postgres 10.0.0.0/24 scram-sha-256"
+    ],
+    "cluster_members": [
+      {"cm_name": "pg1", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.1"},
+      {"cm_name": "pg2", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.2"},
+      {"cm_name": "pg3", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.3"}
+    ]
+  },
+  "cp_bouncers": [
+    {"pb_name": "bouncer-a", "pb_ssh_user": "admin", "pb_ssh_host": "10.0.0.4"},
+    {"pb_name": "bouncer-b", "pb_ssh_user": "admin", "pb_ssh_host": "10.0.0.5"}
+  ],
+  "cp_hba_method": "scram-sha-256",
+  "cp_member_passfile_dir": "/etc/salmon/pg-apps",
+  "cp_app_passfile_dir": "/run/app-secrets",
+  "cp_bouncer_password_dir": "/etc/salmon/pg-bouncer",
+  "cp_apps": [
+    {
+      "app_name": "internal-tool",
+      "app_binary": "/build/internaltool",
+      "app_args": ["--port", "8080"],
+      "app_connstring_flag": "--db-uri-file",
+      "app_http_port": 8080,
+      "app_server_name": "tool.example.com",
+      "app_instances": [
+        {"inst_label": "a0", "inst_ssh_user": "admin", "inst_ssh_host": "10.0.1.10"},
+        {"inst_label": "a1", "inst_ssh_user": "admin", "inst_ssh_host": "10.0.1.11"}
+      ]
+    }
+  ],
+  "cp_lb": {
+    "lb_boxes": [{"box_label": "lb1", "box_address": "203.0.113.1", "box_ssh_user": "admin", "box_ssh_host": "10.0.2.1"}],
+    "lb_listen_port": 80,
+    "lb_sites_dir": "/etc/nginx/conf.d"
+  }
+}

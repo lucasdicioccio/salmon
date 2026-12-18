@@ -1,0 +1,678 @@
+{- | Layer 0 coverage for the Patroni variant of @salmon-control-plane@
+("ControlPlane.Patroni.Gen", "ControlPlane.Patroni.Ops"): the declaration's
+fan-out as data, the rendered files, the folded graphs, and the members'
+applications script run by @sh@ against a stand-in @runuser@. Nothing here
+reaches a machine, an etcd, a Patroni, a HAProxy or a PgBouncer.
+-}
+module Test.ControlPlanePatroniSpec (tests) where
+
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy as LByteString
+import Data.List (isInfixOf, nub, sort)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import System.Directory (createDirectoryIfMissing, getPermissions, setOwnerExecutable, setPermissions)
+import System.Environment (getEnvironment)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (env, proc, readCreateProcessWithExitCode)
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, shuffle, sublistOf, vectorOf, (.&&.), (===))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (testProperty)
+
+import Salmon.Builtin.Extension (Extension, Op, dynamics, evalDeps, help, notes, ref)
+import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
+import qualified Salmon.Builtin.Nodes.Patroni as Patroni
+import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.Self as Self
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (Ref, mkRef)
+
+import ControlPlane (Declaration (..), loadDeclaration, loadDeclarationWith)
+import ControlPlane.Gen (databaseOf, roleOf)
+import ControlPlane.Ops (program)
+import ControlPlane.Patroni.Gen
+import ControlPlane.Patroni.Ops (applicationsScript, bouncerTargetOp, instanceConfig, memberTargetOp, patroniPlanOp)
+import ControlPlane.Patroni.Seed
+import ControlPlane.Seed (AppSeed (..), DnsSeed (..), HardwareProfile (..), InstanceSeed (..), LbBox (..), LbSeed (..), Tier (..))
+import ControlPlane.Spec
+import qualified SreBox.AppInstance as App
+import qualified SreBox.DnsFanout as Fanout
+
+tests :: TestTree
+tests =
+    testGroup
+        "ControlPlane.Patroni"
+        [ testGroup "the fan-out" genTests
+        , testGroup "what the targets render" renderTests
+        , testGroup "refusals" refusalTests
+        , testGroup "the graphs" graphTests
+        , testGroup "the members' applications script (sh, a stand-in runuser)" scriptTests
+        , testGroup "declarations" declarationTests
+        , testGroup "properties" propertyTests
+        ]
+
+-------------------------------------------------------------------------------
+
+genTests :: [TestTree]
+genTests =
+    [ testCase "the example unfolds" $
+        assertEqual "" [] (patroniProblems seed0)
+    , testCase "every member renders one cluster, the declared hba lines first, then one per role and bouncer" $ do
+        let c = (planOf seed0).ppl_cluster
+        assertEqual "" ["pg1", "pg2", "pg3"] (map (.ms_name) c.cs_members)
+        assertEqual "" ["10.0.0.1", "10.0.0.2", "pg3.db"] (map (.ms_address) c.cs_members)
+        assertEqual
+            ""
+            ( hba0
+                <> [ "host internal_tool internal_tool 10.0.0.40/32 scram-sha-256"
+                   , "host internal_tool internal_tool 10.0.0.5/32 scram-sha-256"
+                   , "host reporting reports 10.0.0.40/32 scram-sha-256"
+                   , "host reporting reports 10.0.0.5/32 scram-sha-256"
+                   ]
+            )
+            c.cs_pg_hba
+        assertEqual "" (Map.fromList [("wal_log_hints", "on")]) c.cs_bootstrap_parameters
+        assertEqual "" ["postgresql-16", "python3-etcd"] c.cs_packages
+        assertEqual "" ("/service/", "main", 5432, 8008, "/etc/patroni") (c.cs_namespace, c.cs_pg_cluster, c.cs_pg_port, c.cs_rest_port, c.cs_config_dir)
+    , testCase "each member's directive names itself and carries every application's role" $ do
+        let ms = (planOf seed0).ppl_members
+        assertEqual "" ["pg1", "pg2", "pg3"] (map (.pm_setup.mset_member) ms)
+        assertEqual "" 1 (length (nub (map (.pm_setup.mset_applications) ms)))
+        assertEqual
+            ""
+            [ ClusterApplication "internal_tool" "internal_tool" "/etc/salmon/pg-apps/internal_tool.pgpass"
+            , ClusterApplication "reports" "reporting" "/etc/salmon/pg-apps/reports.pgpass"
+            ]
+            (concatMap (.pm_setup.mset_applications) (take 1 ms))
+    , testCase "every bouncer routes every database to HAProxy's leader listener, users' passwords from files" $ do
+        let bs = (planOf seed0).ppl_bouncers
+        assertEqual "" ["bouncer-a", "bouncer-b"] (map (.pbo_name) bs)
+        assertEqual "" ["bouncer-a.apps", "10.0.0.5"] (map (.pbo_for_apps) bs)
+        mapM_
+            ( \b -> do
+                assertEqual "" ["internal_tool", "reporting"] b.pbo_setup.bset_databases
+                assertEqual "" [BouncerUser "internal_tool" "/etc/salmon/pg-bouncer/internal_tool", BouncerUser "reports" "/etc/salmon/pg-bouncer/reports"] b.pbo_setup.bset_users
+                assertEqual "" 5000 b.pbo_setup.bset_leader_port
+            )
+            bs
+        assertEqual "" [6432, 6433] (map (.pbo_setup.bset_listen_port) bs)
+        assertEqual "" [(200, 20), (300, 20)] [(b.pbo_setup.bset_max_client_conn, b.pbo_setup.bset_default_pool_size) | b <- bs]
+    , testCase "instances: APP.LABEL, pinned or chosen by label hash, connected to their bouncer as the apps see it" $ do
+        let is = (planOf seed0).ppl_instances
+        assertEqual "" ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x"] (map (.pin_name) is)
+        -- b0 is pinned; the others are labelHashBouncer's choice, pinned here so that a change to the hash is seen
+        assertEqual "" "bouncer-b" (is !! 1).pin_bouncer
+        assertEqual "" expectedBouncers (map (.pin_bouncer) is)
+        assertEqual
+            ""
+            [ "postgresql://" <> role <> "@" <> host <> "/" <> db
+            | (i, role, db) <- zip3 is ["internal_tool", "internal_tool", "internal_tool", "reports"] ["internal_tool", "internal_tool", "internal_tool", "reporting"]
+            , let host = if i.pin_bouncer == "bouncer-a" then "bouncer-a.apps:6432" else "10.0.0.5:6433"
+            ]
+            [either (error . show) (App.publicConnstring . (.app_cfg_connection)) (instanceConfig i) | i <- is]
+        assertEqual "" ["/run/app-secrets/internal_tool.pgpass", "/run/app-secrets/reports.pgpass"] (nub (map (.pin_passfile) is))
+    , testCase "the front is the pair variant's: one configuration on every box, a fan-out per application" $ do
+        let plan = planOf seed0
+        assertEqual "" ["lb1", "lb2"] (map (.plb_label) plan.ppl_lbs)
+        assertEqual "" 1 (length (nub (map (.plb_setup) plan.ppl_lbs)))
+        assertEqual "" (Just ["tool.example.com.", "reports.example.com."]) (fmap (map Fanout.fanoutName . (.pd_fanouts)) plan.ppl_dns)
+    , testCase "a profile sizes the bouncers that leave it to it, and the cluster's bootstrap under what it declares" $ do
+        let sized =
+                seed0
+                    { cp_profile = Just (HardwareProfile Shared (Just (Map.fromList [("shared_buffers", "4GB"), ("work_mem", "8MB")])) (Just 1000) (Just 50) Nothing)
+                    , cp_patroni = cluster0{cluster_bootstrap_parameters = Just (Map.fromList [("work_mem", "16MB")])}
+                    }
+            plan = planOf sized
+        assertEqual "" [(1000, 50), (300, 50)] [(b.pbo_setup.bset_max_client_conn, b.pbo_setup.bset_default_pool_size) | b <- plan.ppl_bouncers]
+        assertEqual "" (Map.fromList [("shared_buffers", "4GB"), ("wal_log_hints", "on"), ("work_mem", "16MB")]) plan.ppl_cluster.cs_bootstrap_parameters
+    , testCase "the plan and the directive read back as written" $ do
+        assertEqual "" (Just (planOf seed0)) (Aeson.decode (Aeson.encode (planOf seed0)))
+        assertEqual "" (Just seed0) (Aeson.decode (Aeson.encode seed0))
+        let member = firstOf (planOf seed0).ppl_members
+        assertEqual "" (Just member.pm_setup) (Aeson.decode (Aeson.encode member.pm_setup))
+    ]
+
+-- | What 'labelHashBouncer' chooses for the example's unpinned instances (b0 is pinned to bouncer-b).
+expectedBouncers :: [Text]
+expectedBouncers = [pick "internal-tool.a0", "bouncer-b", pick "internal-tool.a1", pick "reports.x"]
+  where
+    pick = fromMaybe "" . labelHashBouncer ["bouncer-a", "bouncer-b"]
+
+-------------------------------------------------------------------------------
+
+renderTests :: [TestTree]
+renderTests =
+    [ testCase "patroni.yml: scope, the member's own name and addresses, the hba lines, no credential" $ do
+        let c = (planOf seed0).ppl_cluster
+            yml = Text.unpack (Patroni.renderPatroni (patroniConfigOf c (c.cs_members !! 2)))
+        mapM_
+            (\needle -> assertBool needle (needle `isInfixOf` yml))
+            [ "scope: \"prod-db\""
+            , "name: \"pg3\""
+            , "connect_address: \"pg3.db:8008\""
+            , "connect_address: \"pg3.db:5432\""
+            , "hosts: \"10.0.0.9:2379\""
+            , "    - \"host reporting reports 10.0.0.5/32 scram-sha-256\""
+            , "    - \"local all postgres peer\""
+            , "wal_log_hints: \"on\""
+            ]
+        assertBool "no credential" (not ("password" `isInfixOf` yml))
+    , testCase "patroni.yml: two members' files differ only by the member's own name and addresses" $ do
+        let c = (planOf seed0).ppl_cluster
+            render m = Patroni.renderPatroni (patroniConfigOf c m)
+            (m1, m2) = case c.cs_members of
+                (a : b : _) -> (a, b)
+                _ -> error "the fixture has three members"
+        assertEqual "" (normalise m1 (render m1)) (normalise m2 (render m2))
+    , testCase "haproxy.cfg: one listener on 127.0.0.1, asking /primary of every member" $ do
+        let b = firstOf (planOf seed0).ppl_bouncers
+            cfg = haproxyConfigOf b.pbo_setup
+            rendered = Text.unpack (Haproxy.renderConfig cfg)
+        assertEqual "" [] (Haproxy.validate cfg)
+        assertEqual "" [Haproxy.Listener "leader" "127.0.0.1" 5000 Haproxy.Primary] cfg.haproxy_listeners
+        assertBool rendered ("bind 127.0.0.1:5000" `isInfixOf` rendered)
+        assertBool rendered ("/primary" `isInfixOf` rendered)
+        mapM_ (\a -> assertBool a (a `isInfixOf` rendered)) ["10.0.0.1:5432", "10.0.0.2:5432", "pg3.db:5432"]
+    , testCase "haproxy's limit covers what PgBouncer may open behind it (a pool per role)" $ do
+        let limit seed = [(haproxyConfigOf b.pbo_setup).haproxy_maxconn | b <- (planOf seed).ppl_bouncers]
+        assertEqual "" [100, 100] (limit seed0)
+        assertEqual "" [160, 160] (limit seed0{cp_profile = Just (HardwareProfile Shared Nothing (Just 1000) (Just 80) Nothing)})
+    , testCase "pgbouncer.ini: every database through the leader listener, scram, transaction pooling" $ do
+        let b = firstOf (planOf seed0).ppl_bouncers
+        case bouncerConfigOf b.pbo_setup of
+            Left e -> assertFailure (Text.unpack e)
+            Right cfg ->
+                assertEqual
+                    ""
+                    ( Text.unlines
+                        [ "[databases]"
+                        , "internal_tool = host=127.0.0.1 port=5000 dbname=internal_tool"
+                        , "reporting = host=127.0.0.1 port=5000 dbname=reporting"
+                        , ""
+                        , "[pgbouncer]"
+                        , "listen_addr = *"
+                        , "listen_port = 6432"
+                        , "auth_type = scram-sha-256"
+                        , "auth_file = /etc/pgbouncer/userlist.txt"
+                        , "pool_mode = transaction"
+                        , "max_client_conn = 200"
+                        , "default_pool_size = 20"
+                        ]
+                    )
+                    (PgBouncer.renderIni cfg)
+    ]
+
+-------------------------------------------------------------------------------
+
+refusalTests :: [TestTree]
+refusalTests =
+    [ refuses "no etcd" "the cluster has no etcd host" seed0{cp_patroni = cluster0{cluster_etcd_hosts = []}}
+    , refuses "an etcd host without a port" "the etcd host \"10.0.0.9\" is not host:port" seed0{cp_patroni = cluster0{cluster_etcd_hosts = ["10.0.0.9"]}}
+    , refuses "no member" "the cluster has no member" seed0{cp_patroni = cluster0{cluster_members = []}}
+    , refuses "two members of one name" "two members named \"pg1\"" seed0{cp_patroni = cluster0{cluster_members = take 2 members0 <> [(members0 !! 2){cm_name = "pg1"}]}}
+    , refuses "two members at one address" "two members at \"10.0.0.1\"" seed0{cp_patroni = cluster0{cluster_members = take 2 members0 <> [(members0 !! 2){cm_address = Just "10.0.0.1"}]}}
+    , refuses "a secrets file outside the config directory" "the cluster's secrets file \"/etc/secrets.yml\" is not a file of its config directory \"/etc/patroni\"" seed0{cp_patroni = cluster0{cluster_secrets_file = "/etc/secrets.yml"}}
+    , refuses "the secrets file as patroni.yml" "is not a file of its config directory" seed0{cp_patroni = cluster0{cluster_secrets_file = "/etc/patroni/patroni.yml"}}
+    , refuses "no local peer line for the superuser" "cluster_pg_hba has no \"local all postgres peer\" line" seed0{cp_patroni = cluster0{cluster_pg_hba = drop 1 hba0}}
+    , refuses "a setting Patroni owns" "the bootstrap parameter \"port\" is Patroni's own" seed0{cp_patroni = cluster0{cluster_bootstrap_parameters = Just (Map.fromList [("port", "5433")])}}
+    , refuses "a namespace that is not a path" "the cluster's namespace \"service\" is not a /path/" seed0{cp_patroni = cluster0{cluster_namespace = Just "service"}}
+    , refuses "the same port for Postgres and the REST API" "cluster_pg_port and cluster_rest_port are both 8008" seed0{cp_patroni = cluster0{cluster_pg_port = Just 8008}}
+    , refuses "no bouncer" "has no bouncer for the applications to connect through" seed0{cp_bouncers = []}
+    , refuses "a bouncer on HAProxy's port" "bouncer \"bouncer-a\": the port 5000 is HAProxy's leader listener" seed0{cp_bouncers = [bouncerA{pb_listen_port = Just 5000}, bouncerB]}
+    , refuses "a pool above the client limit" "bouncer \"bouncer-a\": default_pool_size 50 is above max_client_conn 40" seed0{cp_bouncers = [bouncerA{pb_max_client_conn = Just 40, pb_default_pool_size = Just 50}, bouncerB]}
+    , refuses "a pin to no bouncer" "pins \"bouncer-z\", which is not a bouncer" seed0{cp_apps = [tool{app_instances = [InstanceSeed "a0" "admin" "10.0.1.10" (Just "bouncer-z") Nothing]}, reports]}
+    , refuses "an application whose role is the superuser" "the role \"postgres\" is the cluster's superuser" seed0{cp_apps = [tool{app_name = "postgres"}, reports]}
+    , refuses "a database that is not an identifier" "the database \"Bad-Name\" is not a plain identifier" seed0{cp_apps = [tool{app_database = Just "Bad-Name"}, reports]}
+    , refuses "an hba method of neither kind" "cp_hba_method \"trust\" is neither md5 nor scram-sha-256" seed0{cp_hba_method = "trust"}
+    , refuses "a relative bouncer password directory" "cp_bouncer_password_dir \"pw\" is not an absolute path" seed0{cp_bouncer_password_dir = "pw"}
+    , refuses "dedicated: an instance on a member" "tier dedicated: reports.x runs on \"pg3.db\", a machine of the database's" $
+        seed0{cp_profile = Just (HardwareProfile Dedicated Nothing Nothing Nothing Nothing), cp_apps = [tool, reports{app_instances = [InstanceSeed "x" "admin" "pg3.db" Nothing Nothing]}]}
+    , refuses "the applications' own checks still apply" "application \"reports\": has no instance" seed0{cp_apps = [tool, reports{app_instances = []}]}
+    , testCase "every refusal is reported, not the first" $
+        assertBool "" (length (patroniProblems seed0{cp_hba_method = "trust", cp_bouncers = []}) >= 2)
+    ]
+  where
+    refuses name needle seed =
+        testCase ("refused: " <> name) $ do
+            let ps = patroniProblems seed
+            assertBool (show ps) (any (needle `Text.isInfixOf`) ps)
+            case genPatroni self0 seed of
+                Left _ -> pure ()
+                Right _ -> assertFailure "genPatroni accepted it"
+
+-------------------------------------------------------------------------------
+
+graphTests :: [TestTree]
+graphTests =
+    [ testCase "the deployment: every member, every bouncer, every instance, every box" $ do
+        let order = Dag.dagOrder dag0
+        mapM_
+            (\r -> assertBool (show r) (r `elem` order))
+            ( [mkRef "control-plane-patroni" ("prod" :: Text)]
+                <> [memberRef m | m <- ["pg1", "pg2", "pg3"]]
+                <> [bouncerRef b | b <- ["bouncer-a", "bouncer-b"]]
+                <> [mkRef "control-plane-lb" ("prod" :: Text, l) | l <- ["lb1", "lb2" :: Text]]
+                <> [mkRef "app-instance" n | n <- ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x" :: Text]]
+            )
+    , testCase "no conflict in the deployment" $
+        assertEqual "" 0 (length (Dag.dagConflicts dag0))
+    , testCase "each instance waits for every member and for its own bouncer, not for the other" $
+        mapM_
+            ( \i -> do
+                let from = mkRef "app-instance" i.pin_name
+                mapM_ (\m -> assertBool (show (i.pin_name, m)) (reaches dag0 from (memberRef m))) ["pg1", "pg2", "pg3"]
+                mapM_
+                    (\b -> assertEqual (show (i.pin_name, b)) (b == i.pin_bouncer) (reaches dag0 from (bouncerRef b)))
+                    ["bouncer-a", "bouncer-b"]
+            )
+            (planOf seed0).ppl_instances
+    , testCase "members and bouncers wait for nothing of the deployment's" $
+        mapM_
+            (\r -> assertEqual (show r) [] [d | d <- reachable dag0 r, d `elem` deploymentRefs])
+            ([memberRef m | m <- ["pg1", "pg2", "pg3"]] <> [bouncerRef b | b <- ["bouncer-a", "bouncer-b"]])
+    , testCase "on a member: the applications after Patroni, Patroni after its packages" $ do
+        let setup = (firstOf (planOf seed0).ppl_members).pm_setup
+            dag = foldOf (memberTargetOp setup)
+            apps = mkRef "patroni-cluster-applications" ("prod-db" :: Text, "pg1" :: Text)
+            member = mkRef "patroni-member" ("prod-db" :: Text, "pg1" :: Text)
+            pkgs = mkRef "patroni-packages" (["patroni", "postgresql-16", "python3-etcd"] :: [Text])
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertBool "applications after Patroni" (reaches dag apps member)
+        assertBool "Patroni after its packages" (reaches dag member pkgs)
+        assertBool
+            "every package after the drop-in that stops postgresql-common creating a main cluster"
+            (all (\r -> any ("createcluster.d/salmon-patroni.conf" `Text.isInfixOf`) [e.help | r' <- reachable dag r, Just a <- [Dag.representativeOf dag r'], let e = extension a]) [r | r <- Dag.dependenciesOf dag pkgs])
+    , testCase "a member directive naming no member of the cluster is a refusing node" $ do
+        let setup = (firstOf (planOf seed0).ppl_members).pm_setup
+            dag = foldOf (memberTargetOp setup{mset_member = "pg9"})
+        assertEqual "" [mkRef "patroni-control-plane-member" ("prod-db" :: Text, "pg9" :: Text)] (Dag.dagOrder dag)
+    , testCase "on a bouncer: HAProxy and PgBouncer under one node" $ do
+        let b = firstOf (planOf seed0).ppl_bouncers
+            dag = foldOf (bouncerTargetOp b.pbo_setup)
+            top = mkRef "patroni-control-plane-bouncer" ("prod-db" :: Text, "bouncer-a" :: Text)
+            units = [r | r <- Dag.dagOrder dag, reaches dag top r]
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertBool (show units) (length units > 2)
+        assertBool "haproxy.cfg" (any (\e -> "haproxy" `Text.isInfixOf` Text.toLower e.help) (allExts dag))
+        assertBool "pgbouncer" (any (\e -> "pgbouncer" `Text.isInfixOf` Text.toLower e.help) (allExts dag))
+    , testCase "nothing public names a leader: no member is called primary or leader in any help or note" $
+        mapM_
+            ( \e ->
+                mapM_
+                    (\m -> assertBool (show (e.help : e.notes)) (not (any (\t -> any (`Text.isInfixOf` t) [m <> " is the leader", m <> " leads", "primary " <> m, "leader " <> m]) (e.help : e.notes))))
+                    ["pg1", "pg2", "pg3"]
+            )
+            (allExts dag0 <> concat [allExts (foldOf (memberTargetOp m.pm_setup)) | m <- (planOf seed0).ppl_members])
+    , testCase "a hand-written instance with no bouncer resolved is a refusing node" $ do
+        let i = firstOf (planOf seed0).ppl_instances
+        assertBool "" (either (const True) (const False) (instanceConfig i{pin_bouncer_host = ""}))
+    ]
+  where
+    dag0 = foldOf (patroniPlanOp program (planOf seed0))
+    deploymentRefs =
+        [memberRef m | m <- ["pg1", "pg2", "pg3"]]
+            <> [bouncerRef b | b <- ["bouncer-a", "bouncer-b"]]
+            <> [mkRef "app-instance" n | n <- ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x" :: Text]]
+
+memberRef :: Text -> Ref
+memberRef m = mkRef "control-plane-patroni-member" ("prod" :: Text, m)
+
+bouncerRef :: Text -> Ref
+bouncerRef b = mkRef "control-plane-patroni-bouncer" ("prod" :: Text, b)
+
+-------------------------------------------------------------------------------
+
+scriptTests :: [TestTree]
+scriptTests =
+    [ testCase "the script holds paths, never a password, and asks whether the server is in recovery first" $ do
+        let s' = applicationsScript setup0
+        assertBool s' ("SELECT pg_is_in_recovery()" `isInfixOf` s')
+        assertBool s' ("runuser -u postgres -- psql -p 5432" `isInfixOf` s')
+        assertBool s' ("/etc/salmon/pg-apps/internal_tool.pgpass" `isInfixOf` s')
+        assertBool s' ("CREATE DATABASE reporting OWNER reports" `isInfixOf` s')
+    , testCase "not in recovery: the roles, their passwords and the databases are made" $
+        withStandIn "f" True $ \(code, _, _, calls) -> do
+            assertEqual "" ExitSuccess code
+            assertBool calls ("CREATE ROLE internal_tool LOGIN" `isInfixOf` calls)
+            assertBool calls ("ALTER ROLE reports LOGIN PASSWORD 'p''w';" `isInfixOf` calls)
+            assertBool calls ("CREATE DATABASE internal_tool OWNER internal_tool" `isInfixOf` calls)
+    , testCase "in recovery: nothing is made, and that is not a failure" $
+        withStandIn "t" True $ \(code, out, _, calls) -> do
+            assertEqual "" ExitSuccess code
+            assertBool out ("in recovery" `isInfixOf` out)
+            assertBool calls (not ("CREATE" `isInfixOf` calls))
+    , testCase "a server that does not answer fails the script; it is not taken for a replica" $
+        withStandIn "" True $ \(code, _, _, calls) -> do
+            assertBool "" (code /= ExitSuccess)
+            assertBool calls (not ("CREATE" `isInfixOf` calls))
+    , testCase "a missing passfile fails, naming the path and nothing else" $
+        withStandIn "f" False $ \(code, _, err, _) -> do
+            assertBool "" (code /= ExitSuccess)
+            assertBool err ("pre-provisioned file missing or unreadable: " `isInfixOf` err)
+    , testCase "the password reaches psql on standard input, never in its arguments" $
+        withStandIn "f" True $ \(_, _, _, calls) ->
+            assertBool calls (not ("p''w" `isInfixOf` unlines [l | l <- lines calls, "ARGS " `isInfixOf` l]))
+    ]
+  where
+    setup0 = (firstOf (planOf seed0).ppl_members).pm_setup
+
+{- | Runs 'applicationsScript' with a @runuser@ on @PATH@ that answers
+@pg_is_in_recovery()@ with the given word (empty: fails, as a server that is
+not there), logs every call's arguments and standard input, and answers
+@SELECT 1 FROM pg_database@ with nothing. The passfiles are written into a
+temporary directory (or not), holding the password @p'w@.
+-}
+withStandIn :: String -> Bool -> ((ExitCode, String, String, String) -> IO ()) -> IO ()
+withStandIn recovery withPassfiles k =
+    withSystemTempDirectory "cp-patroni" $ \dir -> do
+        let bin = dir </> "bin"
+            pgapps = dir </> "pg-apps"
+            logFile = dir </> "calls.log"
+            stub = bin </> "runuser"
+        createDirectoryIfMissing True bin
+        createDirectoryIfMissing True pgapps
+        writeFile logFile ""
+        writeFile stub $
+            unlines
+                [ "#!/bin/sh"
+                , "echo \"ARGS $*\" >> " <> logFile
+                , "case \"$*\" in"
+                , "  *pg_is_in_recovery*) " <> (if null recovery then "exit 2" else "echo " <> recovery <> "; exit 0") <> " ;;"
+                , "  *\" -c \"*) exit 0 ;;"
+                , "  *) cat >> " <> logFile <> " ;;"
+                , "esac"
+                ]
+        p <- getPermissions stub
+        setPermissions stub (setOwnerExecutable True p)
+        let apps = [ClusterApplication "internal_tool" "internal_tool" (pgapps </> "internal_tool.pgpass"), ClusterApplication "reports" "reporting" (pgapps </> "reports.pgpass")]
+        if withPassfiles
+            then mapM_ (\a -> writeFile a.ca_passfile "*:*:*:x:p'w\n") apps
+            else pure ()
+        environment <- getEnvironment
+        let path = bin <> ":" <> fromMaybe "/usr/bin:/bin" (lookup "PATH" environment)
+            script = applicationsScript ((firstOf (planOf seed0).ppl_members).pm_setup){mset_applications = apps}
+        (code, out, err) <- readCreateProcessWithExitCode (proc "sh" ["-s"]){env = Just (("PATH", path) : filter ((/= "PATH") . fst) environment)} script
+        calls <- readFile logFile
+        length calls `seq` k (code, out, err, calls)
+
+-------------------------------------------------------------------------------
+
+declarationTests :: [TestTree]
+declarationTests =
+    [ testCase "a declaration with cp_patroni loads as the Patroni variant, binaries anchored at its directory" $
+        withSystemTempDirectory "cp-patroni-decl" $ \dir -> do
+            let file = dir </> "deployment.json"
+            LByteString.writeFile file (Aeson.encode seed0{cp_apps = [tool{app_binary = "bin/internaltool"}, reports]})
+            loaded <- loadDeclaration file
+            case loaded of
+                Right (PatroniDeclaration cp) -> do
+                    assertEqual "" (dir </> "bin/internaltool") (firstOf cp.cp_apps).app_binary
+                    assertEqual "" [] (patroniProblems cp)
+                other -> assertFailure (show other)
+    , testCase "the pair's declaration still loads as the pair's" $ do
+        loaded <- loadDeclaration "test/fixtures/control-plane-declaration.json"
+        case loaded of
+            Right (PairDeclaration _) -> pure ()
+            other -> assertFailure (show other)
+    , testCase "cp_patroni with cp_pair, cp_terraform or --terraform-outputs is refused, each named" $
+        withSystemTempDirectory "cp-patroni-decl" $ \dir -> do
+            let file = dir </> "deployment.json"
+                withKeys = case Aeson.toJSON seed0 of
+                    Aeson.Object o -> Aeson.Object (o <> objectOf [("cp_pair", Aeson.object []), ("cp_terraform", Aeson.object [])])
+                    v -> v
+            LByteString.writeFile file (Aeson.encode withKeys)
+            loaded <- loadDeclarationWith (Just "outputs.json") file
+            case loaded of
+                Left why -> mapM_ (\n -> assertBool why (n `isInfixOf` why)) ["cp_pair", "cp_terraform is not read", "--terraform-outputs"]
+                Right d -> assertFailure (show d)
+    , testCase "the example declaration in the module notes' shape decodes" $ do
+        loaded <- loadDeclaration "test/fixtures/control-plane-patroni-declaration.json"
+        case loaded of
+            Right (PatroniDeclaration cp) -> assertEqual "" [] (patroniProblems cp)
+            other -> assertFailure (show other)
+    ]
+  where
+    objectOf kvs = case Aeson.object kvs of
+        Aeson.Object o -> o
+        _ -> mempty
+
+-------------------------------------------------------------------------------
+
+propertyTests :: [TestTree]
+propertyTests =
+    [ testProperty "a generated seed unfolds and folds without conflict" $
+        forAll genSeed $ \seed ->
+            counterexample (show (patroniProblems seed)) $
+                null (patroniProblems seed) && null (Dag.dagConflicts (foldOf (patroniPlanOp program (planOf seed))))
+    , testProperty "an instance's bouncer depends on its name and the set of bouncers only" $
+        forAll genBouncers $ \bs ->
+            forAll (shuffle bs) $ \shuffled ->
+                forAll genName $ \name ->
+                    labelHashBouncer bs name === labelHashBouncer shuffled name
+                        .&&. maybe False (`elem` bs) (labelHashBouncer bs name)
+    , testProperty "removing a bouncer moves only the instances that were on it" $
+        forAll genBouncers $ \bs ->
+            forAll (elements bs) $ \gone ->
+                forAll (vectorOf 30 genName) $ \names ->
+                    let rest = filter (/= gone) bs
+                     in not (null rest) ==>> all (\n -> labelHashBouncer bs n == Just gone || labelHashBouncer rest n == labelHashBouncer bs n) names
+    , testProperty "adding or removing other instances moves no instance" $
+        forAll genSeed $ \seed ->
+            forAll (traverse (\a -> (\is -> a{app_instances = is}) <$> sublistOf a.app_instances) seed.cp_apps) $ \fewer ->
+                let fewer' = [a | a <- fewer, not (null a.app_instances)]
+                    before = Map.fromList [(i.pin_name, i.pin_bouncer) | i <- (planOf seed).ppl_instances]
+                    after = [(i.pin_name, i.pin_bouncer) | i <- (planOf seed{cp_apps = fewer'}).ppl_instances]
+                 in all (\(n, b) -> Map.lookup n before == Just b) after
+    , testProperty "pins are kept; every instance has a bouncer of the deployment" $
+        forAll genSeed $ \seed ->
+            let plan = planOf seed
+                pins = Map.fromList [(app.app_name <> "." <> i.inst_label, p) | app <- seed.cp_apps, i <- app.app_instances, Just p <- [i.inst_bouncer]]
+             in all (\i -> i.pin_bouncer `elem` map (.pb_name) seed.cp_bouncers && maybe True (== i.pin_bouncer) (Map.lookup i.pin_name pins)) plan.ppl_instances
+    , testProperty "many instances spread over every bouncer" $
+        forAll genBouncers $ \bs ->
+            let names = [Text.pack ("app.i" <> show j) | j <- [1 .. 60 :: Int]]
+                used = Set.fromList [b | Just b <- map (labelHashBouncer bs) names]
+             in Set.size used === length (nub bs)
+    , testProperty "one role per application, a line per role and bouncer, every database routed by every bouncer" $
+        forAll genSeed $ \seed ->
+            let plan = planOf seed
+                hba = plan.ppl_cluster.cs_pg_hba
+             in take (length hba0) hba === hba0
+                    .&&. length (drop (length hba0) hba) === length seed.cp_apps * length (nub [fromMaybe b.pb_ssh_host b.pb_for_members | b <- seed.cp_bouncers])
+                    .&&. all (\b -> sort b.pbo_setup.bset_databases == sort (nub (map databaseOf seed.cp_apps))) plan.ppl_bouncers
+                    .&&. nub (map roleOf seed.cp_apps) === map roleOf seed.cp_apps
+    , testProperty "every member renders the same patroni.yml but for itself" $
+        forAll genSeed $ \seed ->
+            let c = (planOf seed).ppl_cluster
+             in length (nub [normalise m (Patroni.renderPatroni (patroniConfigOf c m)) | m <- c.cs_members]) === 1
+    , testProperty "the plan and the seed read back as written" $
+        forAll genSeed $ \seed ->
+            Aeson.decode (Aeson.encode seed) === Just seed
+                .&&. fmap planIn (Aeson.decode (Aeson.encode (PatroniControlPlane (planOf seed)))) === Just (Just (planOf seed))
+    ]
+  where
+    a ==>> b = not a || b
+
+planIn :: Spec -> Maybe PatroniPlan
+planIn (PatroniControlPlane p) = Just p
+planIn _ = Nothing
+
+-- | A member's patroni.yml with its own name and addresses blanked.
+normalise :: MemberSpec -> Text -> Text
+normalise m = Text.replace ("\"" <> m.ms_name <> "\"") "\"NAME\"" . Text.replace (m.ms_address <> ":") "ADDR:"
+
+genBouncers :: Gen [Text]
+genBouncers = do
+    n <- choose (1, 5)
+    pure [Text.pack ("bouncer-" <> show i) | i <- [1 .. n :: Int]]
+
+genName :: Gen Text
+genName = do
+    app <- elements ["tool", "reports", "svc-x"]
+    l <- choose (0, 999 :: Int)
+    pure (app <> ".i" <> Text.pack (show l))
+
+-- | A valid seed: 1-3 members, 1-3 bouncers, 1-3 applications of 1-4 instances.
+genSeed :: Gen PatroniControlPlaneSeed
+genSeed = do
+    nMembers <- choose (1, 3)
+    nBouncers <- choose (1, 3)
+    let ms = [ClusterMemberSeed (Text.pack ("pg" <> show i)) "root" (Text.pack ("10.0.0." <> show i)) Nothing | i <- [1 .. nMembers :: Int]]
+    bs <-
+        traverse
+            ( \i -> do
+                forMembers <- elements [Nothing, Just (Text.pack ("172.16.0." <> show i))]
+                pure (BouncerSeed (Text.pack ("bouncer-" <> show i)) "root" (Text.pack ("10.0.0." <> show (10 + i))) forMembers Nothing Nothing Nothing Nothing)
+            )
+            [1 .. nBouncers :: Int]
+    nApps <- choose (1, 3)
+    apps <- traverse genApp [1 .. nApps :: Int]
+    pure seed0{cp_patroni = cluster0{cluster_members = ms}, cp_bouncers = bs, cp_apps = apps}
+  where
+    genApp i = do
+        nInstances <- choose (1, 4)
+        db <- elements [Nothing, Just (Text.pack ("db" <> show i))]
+        insts <-
+            traverse
+                ( \j -> do
+                    pin <- elements [Nothing, Nothing, Just "bouncer-1"]
+                    pure (InstanceSeed (Text.pack ("i" <> show j)) "admin" (Text.pack ("10.1." <> show i <> "." <> show j)) pin Nothing)
+                )
+                [1 .. nInstances :: Int]
+        name <- elements ["app", "tool-x", "svc"]
+        pure
+            AppSeed
+                { app_name = name <> Text.pack (show i)
+                , app_database = db
+                , app_binary = "/build/app"
+                , app_args = ["--port", "8080"]
+                , app_connstring_flag = "--db-uri-file"
+                , app_http_port = 8000 + i
+                , app_server_name = Text.pack ("s" <> show i <> ".example.com")
+                , app_instances = insts
+                }
+
+-------------------------------------------------------------------------------
+-- Fixture: three members, two bouncers, two applications, two boxes, a zone.
+
+self0 :: Self.SelfPath
+self0 = Self.SelfPath "/usr/local/bin/salmon-control-plane"
+
+planOf :: PatroniControlPlaneSeed -> PatroniPlan
+planOf seed = either (error . show) id (genPatroni self0 seed)
+
+hba0 :: [Text]
+hba0 =
+    [ "local all postgres peer"
+    , "host replication replicator 10.0.0.0/24 scram-sha-256"
+    , "host all postgres 10.0.0.0/24 scram-sha-256"
+    ]
+
+members0 :: [ClusterMemberSeed]
+members0 =
+    [ ClusterMemberSeed "pg1" "root" "10.0.0.1" Nothing
+    , ClusterMemberSeed "pg2" "root" "10.0.0.2" Nothing
+    , ClusterMemberSeed "pg3" "root" "10.0.0.3" (Just "pg3.db")
+    ]
+
+cluster0 :: ClusterSeed
+cluster0 =
+    ClusterSeed
+        { cluster_scope = "prod-db"
+        , cluster_namespace = Nothing
+        , cluster_etcd_hosts = ["10.0.0.9:2379"]
+        , cluster_pg_version = "16"
+        , cluster_pg_cluster = Nothing
+        , cluster_pg_port = Nothing
+        , cluster_rest_port = Nothing
+        , cluster_config_dir = Nothing
+        , cluster_secrets_file = "/etc/patroni/secrets.yml"
+        , cluster_pg_hba = hba0
+        , cluster_bootstrap_parameters = Nothing
+        , cluster_packages = Nothing
+        , cluster_members = members0
+        }
+
+bouncerA :: BouncerSeed
+bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" (Just "10.0.0.40") (Just "bouncer-a.apps") Nothing Nothing Nothing
+
+bouncerB :: BouncerSeed
+bouncerB = BouncerSeed "bouncer-b" "root" "10.0.0.5" Nothing Nothing (Just 6433) (Just 300) Nothing
+
+seed0 :: PatroniControlPlaneSeed
+seed0 =
+    PatroniControlPlaneSeed
+        { cp_name = "prod"
+        , cp_patroni = cluster0
+        , cp_bouncers = [bouncerA, bouncerB]
+        , cp_hba_method = "scram-sha-256"
+        , cp_member_passfile_dir = "/etc/salmon/pg-apps"
+        , cp_app_passfile_dir = "/run/app-secrets"
+        , cp_bouncer_password_dir = "/etc/salmon/pg-bouncer"
+        , cp_apps = [tool, reports]
+        , cp_lb = LbSeed [LbBox "lb1" "203.0.113.2" "admin" "10.0.2.1", LbBox "lb2" "203.0.113.1" "admin" "10.0.2.2"] 80 "/etc/nginx/conf.d"
+        , cp_dns = Just (DnsSeed "my-project" "example-zone" "example.com." 300)
+        , cp_profile = Nothing
+        }
+
+tool :: AppSeed
+tool =
+    AppSeed
+        { app_name = "internal-tool"
+        , app_database = Nothing
+        , app_binary = "/build/internaltool"
+        , app_args = ["--port", "8080"]
+        , app_connstring_flag = "--db-uri-file"
+        , app_http_port = 8080
+        , app_server_name = "tool.example.com"
+        , app_instances =
+            [ InstanceSeed "a0" "admin" "10.0.1.10" Nothing Nothing
+            , InstanceSeed "b0" "admin" "10.0.1.11" (Just "bouncer-b") Nothing
+            , InstanceSeed "a1" "admin" "10.0.1.12" Nothing (Just "10.1.1.12")
+            ]
+        }
+
+reports :: AppSeed
+reports =
+    AppSeed
+        { app_name = "reports"
+        , app_database = Just "reporting"
+        , app_binary = "/build/reports"
+        , app_args = []
+        , app_connstring_flag = "--db="
+        , app_http_port = 9000
+        , app_server_name = "reports.example.com"
+        , app_instances = [InstanceSeed "x" "admin" "10.0.1.20" Nothing Nothing]
+        }
+
+-------------------------------------------------------------------------------
+
+foldOf :: Op -> Dag.Dag Extension
+foldOf = Dag.foldDag Dag.sameRepresentative . evalDeps
+
+allExts :: Dag.Dag Extension -> [Extension]
+allExts dag = map extension (Map.elems (Dag.dagNodes dag))
+
+-- | Everything a node depends on, transitively.
+reachable :: Dag.Dag Extension -> Ref -> [Ref]
+reachable dag start = go Set.empty (Dag.dependenciesOf dag start)
+  where
+    go seen [] = Set.toList seen
+    go seen (r : rs)
+        | r `Set.member` seen = go seen rs
+        | otherwise = go (Set.insert r seen) (Dag.dependenciesOf dag r <> rs)
+
+reaches :: Dag.Dag Extension -> Ref -> Ref -> Bool
+reaches dag from to = to `elem` reachable dag from
+
+-- | The first of a fixture's non-empty lists.
+firstOf :: [a] -> a
+firstOf (x : _) = x
+firstOf [] = error "an empty fixture list"
