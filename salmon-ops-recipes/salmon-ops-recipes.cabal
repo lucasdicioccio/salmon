@@ -200,6 +200,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PeerDBSpec
                     , Test.PgBouncerSpec
                     , Test.PgBouncerSandboxSpec
+                    , Test.PgBouncerScramSpec
                     , Test.ClickHouseMigrationsSpec
                     , Test.HaproxySpec
                     , Test.MonitoringSpec

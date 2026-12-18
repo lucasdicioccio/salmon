@@ -129,6 +129,7 @@ tests =
             , PgBouncer.bouncer_default_pool_size = 20
             , PgBouncer.bouncer_admin_users = []
             , PgBouncer.bouncer_routing_file = Just "/etc/pgbouncer/routing.ini"
+            , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
             }
 
     nginx :: Nginx.NginxConfig

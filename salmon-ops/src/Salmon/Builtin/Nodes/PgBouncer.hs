@@ -14,13 +14,15 @@ import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Track
 import Salmon.Reporter
 
+import Control.Exception (throwIO)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.Process (readProcess)
 
 -------------------------------------------------------------------------------
@@ -116,7 +118,62 @@ data BouncerConfig
     -- owns it applies a change the gentle way, through the admin console.
     -- It must exist before the service starts, since pgbouncer refuses a
     -- missing include.
+    , bouncer_auth :: !BouncerAuth
+    -- ^ how clients authenticate and what the auth file holds. 'Md5Auth' is
+    -- what every declaration rendered before this field existed. Strict, so
+    -- a record construction that leaves it out is a compile error rather
+    -- than a warning and a crash when the ini is rendered.
     }
+
+{- | How pgbouncer authenticates its clients, and so what its @auth_file@
+holds -- which also decides how it can log in to the upstream.
+
+PgBouncer logs in to Postgres as the client's user with what the auth file
+holds for that user. An md5 hash can answer an md5 challenge and nothing
+else, so 'Md5Auth' works only against a @pg_hba.conf@ line that says @md5@
+(which, to Postgres, also means "or SCRAM if the role's password is stored
+that way" -- but pgbouncer's answer is md5 either way). Since Postgres 14
+the default is @scram-sha-256@, and there the server asks for SCRAM and
+pgbouncer fails with @wrong password type@ (Postgres 17 and pgbouncer 1.24.1,
+reproduced in @Test.PgBouncerScramSpec@).
+
+'ScramAuth' is the fix, opt-in because it changes what a declaration renders
+(the ini, the auth file and the unit file, so the next pass restarts the
+bouncer once). The auth file holds each user's password in cleartext, not a
+SCRAM verifier: pgbouncer can log in with a SCRAM verifier only when it is
+byte-for-byte the one the server stores (same salt, same iterations, not
+merely the same password), and this module does not know how the role's
+password was set. With the cleartext it answers whatever the server asks,
+@scram-sha-256@ or @md5@. Hence, for 'ScramAuth':
+
+* @auth_type = scram-sha-256@: clients authenticate to pgbouncer with SCRAM
+  (libpq 10 or later), never md5.
+* the auth file is created @0600@, owned by @postgres:postgres@ (the user the
+  unit runs pgbouncer as), from the moment it exists
+  ('FS.filecontentsWith'). Writing it needs root, as writing to
+  @\/etc\/pgbouncer@ already did.
+* the unit watches its files with the keyed line
+  ('Systemd.systemdServiceWatchingKeyed'), never a plain SHA-256: the unit
+  file is world-readable and a plain digest of a file of cleartext passwords
+  lets any local user check guesses offline.
+
+A password or user name holding a newline (or a NUL) cannot be written in
+pgbouncer's auth file format; @up@ throws, naming the user and not the
+password. A double quote is written doubled, which is the format's escape.
+-}
+data BouncerAuth
+    = -- | @auth_type = md5@, the auth file holds md5 hashes; needs an @md5@
+      -- upstream hba line.
+      Md5Auth
+    | -- | @auth_type = scram-sha-256@, the auth file holds cleartext
+      -- passwords (@0600@, @postgres@); works against an @md5@ or a
+      -- @scram-sha-256@ upstream hba line.
+      ScramAuth
+    deriving (Eq, Show)
+
+authTypeTxt :: BouncerAuth -> Text
+authTypeTxt Md5Auth = "md5"
+authTypeTxt ScramAuth = "scram-sha-256"
 
 configPath :: BouncerConfig -> FilePath
 configPath cfg = cfg.bouncer_config_dir </> "pgbouncer.ini"
@@ -126,13 +183,23 @@ userlistPath cfg = cfg.bouncer_config_dir </> "userlist.txt"
 
 -------------------------------------------------------------------------------
 
--- | Renders @pgbouncer.ini@ and the @auth_file@ (@userlist.txt@, md5-hashed passwords).
+{- | Renders @pgbouncer.ini@ and the @auth_file@ (@userlist.txt@): md5-hashed
+passwords under 'Md5Auth', cleartext ones under 'ScramAuth' (see 'BouncerAuth').
+-}
 configFiles :: BouncerConfig -> Op
 configFiles cfg =
     op "pgbouncer-config" (deps [iniFile, userlistFile]) id
   where
     iniFile = FS.filecontentsInSharedDir $ FS.FileContents (configPath cfg) (renderIni cfg)
-    userlistFile = FS.filecontentsInSharedDir $ FS.FileContents (userlistPath cfg) (renderUserlist cfg.bouncer_users)
+    userlistFile = case cfg.bouncer_auth of
+        Md5Auth -> FS.filecontentsInSharedDir $ FS.FileContents (userlistPath cfg) (renderUserlist cfg.bouncer_users)
+        ScramAuth ->
+            let fc = FS.FileContents (userlistPath cfg) (renderCleartextUserlist cfg.bouncer_users)
+             in (FS.filecontentsWith userlistOwnership fc){predecessors = deps [FS.sharedDir (FS.Directory (takeDirectory (userlistPath cfg)))]}
+
+-- | The auth file's owner and mode under 'ScramAuth': readable by pgbouncer's user alone.
+userlistOwnership :: FS.Ownership
+userlistOwnership = FS.Ownership (Just "postgres") (Just "postgres") (Just 0o600)
 
 renderIni :: BouncerConfig -> Text
 renderIni cfg =
@@ -147,7 +214,7 @@ renderIni cfg =
                 , "[pgbouncer]"
                 , "listen_addr = " <> cfg.bouncer_listen_addr
                 , "listen_port = " <> Text.pack (show cfg.bouncer_listen_port)
-                , "auth_type = md5"
+                , "auth_type = " <> authTypeTxt cfg.bouncer_auth
                 , "auth_file = " <> Text.pack (userlistPath cfg)
                 , "pool_mode = " <> poolModeTxt cfg.bouncer_pool_mode
                 , "max_client_conn = " <> Text.pack (show cfg.bouncer_max_client_conn)
@@ -178,6 +245,23 @@ renderUserlist users = Text.unlines <$> mapM renderUser users
     renderUser u = do
         h <- md5AuthHash u.auth_password u.auth_user
         pure $ mconcat ["\"", u.auth_user, "\" \"", h, "\""]
+
+{- | @"user" "password"@ per entry, one per line, a double quote doubled: the
+cleartext form of pgbouncer's @auth_file@, for 'ScramAuth'. Run at @up@ and
+@check@ time (it is the file node's 'IO' contents), so the bytes are never
+in a note. Throws, naming the user only, on a newline or a NUL, which the
+format cannot hold.
+-}
+renderCleartextUserlist :: [AuthUser] -> IO Text
+renderCleartextUserlist users = Text.unlines <$> mapM renderUser users
+  where
+    renderUser :: AuthUser -> IO Text
+    renderUser u
+        | unwritable u.auth_user = throwIO (userError "pgbouncer auth file: a user name holds a newline or a NUL, which the auth file cannot hold")
+        | unwritable u.auth_password = throwIO (userError (Text.unpack ("pgbouncer auth file: the password of user " <> u.auth_user <> " holds a newline or a NUL, which the auth file cannot hold")))
+        | otherwise = pure $ mconcat ["\"", quoteField u.auth_user, "\" \"", quoteField u.auth_password, "\""]
+    unwritable = Text.any (`elem` ['\n', '\r', '\0'])
+    quoteField = Text.replace "\"" "\"\""
 
 md5AuthHash :: Text -> Text -> IO Text
 md5AuthHash password username = do
@@ -235,10 +319,17 @@ the ones they had).
 -}
 setupUnit :: [Op] -> Systemd.Config -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
 setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
-    Systemd.systemdServiceWatching [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
+    Systemd.systemdServiceWatchingWith digest [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
+
+    -- a plain digest of a file of cleartext passwords, in a world-readable
+    -- unit, is a guessing aid ('BouncerAuth'); 'Md5Auth' keeps its line.
+    digest :: Systemd.WatchDigest
+    digest = case cfg.bouncer_auth of
+        Md5Auth -> Systemd.PlainDigest
+        ScramAuth -> Systemd.KeyedDigest
 
 {- | PgBouncer's sandboxing profile (phase 2 of @specs/service-sandboxing.md@),
 for 'setupHardened'. Data, so a caller amends it with a record update.

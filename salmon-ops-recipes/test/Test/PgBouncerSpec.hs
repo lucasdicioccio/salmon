@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Layer 0 coverage for "Salmon.Builtin.Nodes.PgBouncer"'s rendering.
 
@@ -11,6 +12,7 @@ restart, and a restart drops every client the bouncer is holding.
 -}
 module Test.PgBouncerSpec (tests) where
 
+import Control.Exception (IOException, try)
 import Data.List (intercalate, isInfixOf)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -18,7 +20,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Test.QuickCheck (Gen, counterexample, elements, forAll, listOf1, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Builtin.Extension (Extension (..), Op, Track', evalDeps, ignoreTrack, nodeps, op)
@@ -26,6 +28,7 @@ import Salmon.Builtin.Nodes.Bwrap (Access (..), BindMount (..), Uts (..))
 import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..))
@@ -156,10 +159,90 @@ tests =
                 ""
                 ["/etc/pgbouncer/pgbouncer.ini", "/etc/pgbouncer/userlist.txt"]
                 [PgBouncer.configPath cfg, PgBouncer.userlistPath cfg]
+        , scramTests
         ]
   where
     ini = Text.unpack (PgBouncer.renderIni cfg)
     minimalIni = Text.unpack (PgBouncer.renderIni cfg{PgBouncer.bouncer_admin_users = [], PgBouncer.bouncer_routing_file = Nothing})
+
+{- | Feature 8e96116f: an md5 userlist cannot answer a @scram-sha-256@
+upstream (Postgres 14+'s default), so 'PgBouncer.ScramAuth' writes a
+cleartext one, opt-in. 'PgBouncer.Md5Auth' must render what it always did.
+The live half is "Test.PgBouncerScramSpec".
+-}
+scramTests :: TestTree
+scramTests =
+    testGroup
+        "bouncer_auth (feature 8e96116f)"
+        [ testCase "Md5Auth renders the ini it always did, byte for byte" $
+            assertEqual "" legacyIni (PgBouncer.renderIni cfg)
+        , testCase "ScramAuth's ini is Md5Auth's with auth_type = scram-sha-256, and nothing else changed" $
+            assertEqual
+                ""
+                (Text.replace "auth_type = md5\n" "auth_type = scram-sha-256\n" legacyIni)
+                (PgBouncer.renderIni scram)
+        , testCase "the cleartext userlist quotes each field and doubles a double quote" $ do
+            out <- PgBouncer.renderCleartextUserlist [PgBouncer.AuthUser "router" "hunter2", PgBouncer.AuthUser "a\"b" "p \"w\" d"]
+            assertEqual "" "\"router\" \"hunter2\"\n\"a\"\"b\" \"p \"\"w\"\" d\"\n" out
+        , testCase "a password the format cannot hold is refused, and the refusal names the user, not the password" $ do
+            r <- try (PgBouncer.renderCleartextUserlist [PgBouncer.AuthUser "router" "line1\nsecret-tail"])
+            case r of
+                Right _ -> assertFailure "a newline in a password was written"
+                Left (e :: IOException) -> do
+                    assertBool (show e) ("router" `isInfixOf` show e)
+                    assertBool (show e) (not ("secret-tail" `isInfixOf` show e))
+        , testCase "Md5Auth's userlist node is the plain file node it was; ScramAuth's is 0600 postgres:postgres" $ do
+            assertEqual "md5" (Just ["depends on the enclosing directory"]) (notesAt userlistRef (setupGraph cfg))
+            assertEqual
+                "scram"
+                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
+                (notesAt userlistRef (setupGraph scram))
+        , testCase "the userlist stands on the shared config directory either way" $
+            mapM_
+                ( \c ->
+                    assertBool (show (PgBouncer.bouncer_auth c)) $
+                        Set.member (mkRef "shared-directory" ("/etc/pgbouncer" :: FilePath)) (graphRefs (setupGraph c))
+                )
+                [cfg, scram]
+        , testCase "ScramAuth keys the unit's watch line (the key node is in the graph); Md5Auth does not" $ do
+            let keyed = Set.filter (\r -> r == mkRef "systemd-unit-watch-key" ("/etc/systemd/system/.salmon-watch.key" :: FilePath)) . graphRefs . setupGraph
+            assertEqual "md5" Set.empty (keyed cfg)
+            assertEqual "scram" 1 (Set.size (keyed scram))
+        , testCase "Md5Auth's graph is the graph it was: ScramAuth adds the watch key and nothing else" $
+            assertEqual
+                ""
+                (Set.insert (mkRef "systemd-unit-watch-key" ("/etc/systemd/system/.salmon-watch.key" :: FilePath)) (graphRefs (setupGraph cfg)))
+                (graphRefs (setupGraph scram))
+        , testCase "no password appears in any help or note of the ScramAuth graph" $ do
+            let texts = concat [help e : notes e | a <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps (setupGraph scram)))), let e = extension a]
+            assertBool (show texts) (not (any ("hunter2" `Text.isInfixOf`) texts))
+        ]
+  where
+    scram = cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}
+    setupGraph = PgBouncer.setup silent (installs "systemctl") (installs "pgbouncer")
+    userlistRef = mkRef "file-contents" ("/etc/pgbouncer/userlist.txt" :: FilePath)
+    notesAt :: Ref -> Op -> Maybe [Text]
+    notesAt r g = (\a -> notes (extension a)) <$> Map.lookup r (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+
+-- | 'PgBouncer.renderIni' of 'cfg' before feature 8e96116f.
+legacyIni :: Text
+legacyIni =
+    Text.unlines
+        [ "[databases]"
+        , "app = host=10.0.0.1 port=5432 dbname=app"
+        , ""
+        , "[pgbouncer]"
+        , "listen_addr = 0.0.0.0"
+        , "listen_port = 6432"
+        , "auth_type = md5"
+        , "auth_file = /etc/pgbouncer/userlist.txt"
+        , "pool_mode = transaction"
+        , "max_client_conn = 100"
+        , "default_pool_size = 20"
+        , "admin_users = router"
+        , ""
+        , "%include /etc/pgbouncer/routing.ini"
+        ]
 
 -- | A binary's install as a node with a ref of its own, so a graph shows which ones it carries.
 installs :: Text -> Track' a
@@ -200,4 +283,5 @@ cfg =
         , PgBouncer.bouncer_default_pool_size = 20
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Just "/etc/pgbouncer/routing.ini"
+        , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
         }

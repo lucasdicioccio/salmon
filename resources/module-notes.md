@@ -7957,6 +7957,27 @@ hba said `md5`, which `PgBouncer.renderUserlist` already implies. **Not run:** a
 or VM (the container's kernel is this host's, but its systemd is in a user namespace), salmon itself driving
 `setupHardened` (the unit was copied in by hand), a low listen port (the profile cannot bind one), a user-scope
 run (proves nothing here, see above), Layer 2/3 tests.
+**`PgBouncer.bouncer_auth`: an md5 userlist cannot answer a SCRAM upstream** (feature `8e96116f`, the "wrong
+password type" above). pgbouncer logs in to Postgres with what its auth file holds; an md5 hash answers an md5
+challenge and nothing else, and Postgres 14+ defaults to `scram-sha-256`. A SCRAM verifier in the userlist is no way
+out: pgbouncer can log in with one only when it is byte-identical to the one the server stores (same salt and
+iterations), and this module does not know how the role's password was set. So `ScramAuth` (opt-in, a new
+`BouncerConfig` field; `Md5Auth` is what every declaration rendered) writes `auth_type = scram-sha-256` and a
+**cleartext** userlist (`renderCleartextUserlist`: `"user" "password"`, a `"` doubled, a newline or NUL refused at
+`up` naming the user only), through `FS.filecontentsWith` `0600` `postgres:postgres` (from creation, still on the
+`shared-directory`), and the unit's watch line keyed (`KeyedDigest`, so the graph gains the unit directory's
+`systemd-unit-watch-key`), since a plain SHA-256 of cleartext passwords in a world-readable unit is a guessing aid.
+Clients must then use SCRAM to the bouncer. Moving a declaration to it rewrites the ini, the userlist and the unit:
+one restart. `SreBox.PostgresPair` sets `Md5Auth` (its ini as before; its auth file is the operator's, and a
+cleartext or SCRAM entry there already answers a SCRAM upstream under `auth_type = md5`). **Run:** Layer 0
+(`PgBouncerSpec`): `Md5Auth`'s ini pinned byte for byte, `ScramAuth`'s is it with the one line changed, the userlist
+node's notes for both, the key node only under `ScramAuth`, no password in any help or note, the escape and the
+refusal. Layer 2 (`Test.PgBouncerScramSpec`, in `heavy`, ~11 s with the sandbox spec's image cached): Postgres 17's
+untouched hba and a SCRAM-stored role in a rootless podman container (Debian trixie, pgbouncer 1.24.1); `Md5Auth`'s
+files fail a query with `wrong password type` in pgbouncer's log, `ScramAuth`'s pool it with the client held to
+`require_auth=scram-sha-256` (and `require_auth=md5` refused), with a password holding `"` and a space. **Not run:**
+salmon's file nodes writing the userlist as `postgres` (needs root; the test copies it in and chowns it), the unit
+under systemd with the keyed line, a real host or VM, pgbouncer older than 1.24.1.
 **`PgBouncer.setupSandboxed`: Tier A and Tier B together** (feature `0b614d85`, phase 4 of
 `specs/service-sandboxing.md`). Opt-in, like `setupHardened` (`setup` and `setupHardened` render the bytes they did and
 have the graphs they had): its unit is `sandboxedSystemdConfig`, i.e. `sandboxedHardening` for systemd's directives and
