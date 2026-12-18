@@ -33,6 +33,10 @@ module Salmon.Builtin.Nodes.NetNamespace (
     netns,
     netnsVia,
 
+    -- * Loopback
+    loopbackUp,
+    loopbackUpVia,
+
     -- * Moving an interface in
     DevName,
     moveInterface,
@@ -52,8 +56,10 @@ module Salmon.Builtin.Nodes.NetNamespace (
     -- * Checks
     checkNetNs,
     checkInterfaceIn,
+    checkLoopbackUp,
     listedNamespaces,
     interpretLinkProbe,
+    interpretLoopbackProbe,
 
     -- * Validation
     netnsNameProblems,
@@ -66,6 +72,7 @@ module Salmon.Builtin.Nodes.NetNamespace (
     rawArgs,
     listCommand,
     linkProbeCommand,
+    loopbackProbeCommand,
     capshAmbientCaps,
     netnsCaps,
 ) where
@@ -186,6 +193,37 @@ netnsVia wrap r ip ns =
   where
     cmd = wrapped wrap netnsCommand
     r' = contramap (RunIpNetns (AddNetNs ns)) r
+
+{- | Brings the namespace's loopback up (@ip link set dev lo up@, entered
+with @nsenter --net=\/run\/netns\/NAME@ under @capsh@, which is what @ip -n
+NAME link set lo up@ does but without remounting @\/sys@, refused in a
+rootless container; see the module header). A new namespace's @lo@ exists
+but is down, so a process inside cannot reach @127.0.0.1@ or @::1@ until
+something sets it up.
+
+Depends on the namespace ('netns'). 'check' asks @ip -o link show dev lo@
+inside ('loopbackProbeCommand') and reads it with 'interpretLoopbackProbe':
+'Success' when the @UP@ flag is set, 'Failure' when it is not or when the
+namespace is not listed. No 'down': taking loopback down would break what
+runs inside, and deleting the namespace (the 'netns' node's 'down') removes it.
+-}
+loopbackUp :: Reporter Report -> Track' (Binary "ip") -> NetNs -> Op
+loopbackUp = loopbackUpVia id
+
+-- | 'loopbackUp' with a wrapper on every process, as 'netnsVia'.
+loopbackUpVia :: (CreateProcess -> CreateProcess) -> Reporter Report -> Track' (Binary "ip") -> NetNs -> Op
+loopbackUpVia wrap r ip ns =
+    withBinary ip cmd (LoopbackUp ns) $ \setUp ->
+        op "netns-loopback" (deps [netnsVia wrap r ip ns]) $ \actions ->
+            actions
+                { help = "brings loopback up in network namespace " <> ns.netnsName
+                , ref = mkRef "netns-loopback" ns.netnsName
+                , check = checkLoopbackUp wrap ns
+                , up = refuse "netns-loopback" (netnsNameProblems ns.netnsName) >> setUp r'
+                }
+  where
+    cmd = wrapped wrap netnsCommand
+    r' = contramap (RunIpNetns (LoopbackUp ns)) r
 
 {- | Moves an already-existing interface into a namespace (@ip link set dev
 DEV netns NAME@).
@@ -340,6 +378,35 @@ checkInterfaceIn wrap ns dev
                     Right (code, _, err) -> interpretLinkProbe ns dev code (decode err)
             other -> pure other
 
+{- | The 'check' of 'loopbackUp': the namespace must be listed
+('checkNetNs'), then @ip -o link show dev lo@ is asked inside it and its
+answer read by 'interpretLoopbackProbe'.
+-}
+checkLoopbackUp :: (CreateProcess -> CreateProcess) -> NetNs -> IO CheckResult
+checkLoopbackUp wrap ns = do
+    present <- checkNetNs wrap ns
+    case present of
+        Success -> do
+            res <- try (readCreateProcessWithExitCode (wrap (loopbackProbeCommand ns)) "")
+            pure $ case res of
+                Left (_ :: IOException) -> Unknown
+                Right (code, out, _) -> interpretLoopbackProbe ns code (decode out)
+        other -> pure other
+
+{- | Reads @ip -o link show dev lo@ (@"1: lo: <LOOPBACK,UP,LOWER_UP> mtu ..."@):
+'Success' when the flags between @<@ and @>@ include @UP@, 'Failure' when
+they do not, 'Unknown' when the probe exited non-zero (it could not enter the
+namespace: missing privileges). A fresh namespace answers @<LOOPBACK>@.
+-}
+interpretLoopbackProbe :: NetNs -> ExitCode -> Text -> CheckResult
+interpretLoopbackProbe ns code out = case code of
+    ExitFailure _ -> Unknown
+    ExitSuccess
+        | "UP" `elem` flags -> Success
+        | otherwise -> Failure ("loopback is down in network namespace " <> ns.netnsName)
+  where
+    flags = Text.splitOn "," (Text.takeWhile (/= '>') (Text.drop 1 (Text.dropWhile (/= '<') out)))
+
 {- | Reads the probe's answer. Exit 0: 'Success'. A non-zero exit whose
 standard error says the device does not exist: 'Failure' (the device is not
 inside). Any other non-zero exit (the probe could not enter the namespace,
@@ -368,6 +435,7 @@ data NetNsCommand
     | DeleteNetNs NetNs
     | MoveInto NetNs DevName
     | MoveOut NetNs DevName
+    | LoopbackUp NetNs
     deriving (Show)
 
 -- | The capabilities raised for every changing command.
@@ -385,6 +453,7 @@ rawArgs c = case c of
     DeleteNetNs ns -> ["ip", "netns", "delete", name ns]
     MoveInto ns dev -> ["ip", "link", "set", "dev", Text.unpack dev, "netns", name ns]
     MoveOut ns dev -> ["nsenter", "--net=" <> netnsPath ns, "ip", "link", "set", "dev", Text.unpack dev, "netns", "1"]
+    LoopbackUp ns -> ["nsenter", "--net=" <> netnsPath ns, "ip", "link", "set", "dev", "lo", "up"]
   where
     name :: NetNs -> String
     name n = Text.unpack n.netnsName
@@ -397,6 +466,11 @@ listCommand = proc "ip" ["netns", "list"]
 linkProbeCommand :: NetNs -> DevName -> CreateProcess
 linkProbeCommand ns dev =
     capshAmbientCaps netnsCaps ["nsenter", "--net=" <> netnsPath ns, "ip", "link", "show", "dev", Text.unpack dev]
+
+-- | @ip -o link show dev lo@ inside the namespace, via @nsenter@ under @capsh@.
+loopbackProbeCommand :: NetNs -> CreateProcess
+loopbackProbeCommand ns =
+    capshAmbientCaps netnsCaps ["nsenter", "--net=" <> netnsPath ns, "ip", "-o", "link", "show", "dev", "lo"]
 
 {- | @capsh --inh=CAPS --addamb=CAPS -- -c 'ARGV...'@, each word single-quoted
 for the shell @capsh -c@ hands the string to. 'LinuxBridge.capshAmbient'

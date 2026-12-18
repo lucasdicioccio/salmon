@@ -74,6 +74,10 @@ layer0 =
             "move out"
             (capsh "'nsenter' '--net=/run/netns/ns-app-0' 'ip' 'link' 'set' 'dev' 'wg0' 'netns' '1'")
             (at (NetNs.MoveOut appNs "wg0"))
+        assertEqual
+            "loopback up"
+            (capsh "'nsenter' '--net=/run/netns/ns-app-0' 'ip' 'link' 'set' 'dev' 'lo' 'up'")
+            (at (NetNs.LoopbackUp appNs))
     , testCase "argv: the probes" $ do
         assertEqual "list" (RawCommand "ip" ["netns", "list"]) (cmdspec NetNs.listCommand)
         assertEqual
@@ -88,6 +92,18 @@ layer0 =
                 ]
             )
             (cmdspec (NetNs.linkProbeCommand appNs "wg0"))
+        assertEqual
+            "loopback"
+            ( RawCommand
+                "capsh"
+                [ "--inh=cap_net_admin,cap_sys_admin"
+                , "--addamb=cap_net_admin,cap_sys_admin"
+                , "--"
+                , "-c"
+                , "'nsenter' '--net=/run/netns/ns-app-0' 'ip' '-o' 'link' 'show' 'dev' 'lo'"
+                ]
+            )
+            (cmdspec (NetNs.loopbackProbeCommand appNs))
     , testCase "netnsPath" $ assertEqual "" "/run/netns/ns-app-0" (NetNs.netnsPath appNs)
     , testCase "netns node: shorthand, ref, help, notes" $ do
         let ext = theNode "netns" (NetNs.netns silent ignoreTrack appNs)
@@ -106,11 +122,29 @@ layer0 =
             "dependencies"
             (Just (sortRefs [fakeIfaceRef, mkRef "netns" ("ns-app-0" :: Text.Text)]))
             (fmap sortRefs (Map.lookup moveRef (Dag.dagDependencies dag)))
+    , testCase "loopbackUp node: ref, help, notes; depends on the namespace only; no down" $ do
+        let o = NetNs.loopbackUp silent ignoreTrack appNs
+            ext = theNode "netns-loopback" o
+            loRef = mkRef "netns-loopback" ("ns-app-0" :: Text.Text)
+        assertEqual "ref" loRef ext.ref
+        assertEqual "help" "brings loopback up in network namespace ns-app-0" ext.help
+        assertEqual "notes" [] ext.notes
+        assertEqual "dependencies" (Just [mkRef "netns" ("ns-app-0" :: Text.Text)]) (Map.lookup loRef (Dag.dagDependencies (foldOp o)))
+        ext.down -- the default: nothing to do, nothing thrown
+    , testCase "loopback probe: UP among the flags is Success, a fresh namespace's lo is Failure, a failed probe is Unknown" $ do
+        assertEqual "up" Success' (shape (NetNs.interpretLoopbackProbe appNs ExitSuccess "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n"))
+        case NetNs.interpretLoopbackProbe appNs ExitSuccess "1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n" of
+            Failure why -> assertEqual "" "loopback is down in network namespace ns-app-0" why
+            other -> assertFailure ("expected Failure, got " <> show other)
+        assertEqual "LOWER_UP alone is not UP" Failure' (shape (NetNs.interpretLoopbackProbe appNs ExitSuccess "1: lo: <LOOPBACK,LOWER_UP> mtu 65536"))
+        assertEqual "no privilege" Unknown' (shape (NetNs.interpretLoopbackProbe appNs (ExitFailure 1) ""))
+        NetNs.checkLoopbackUp (\_ -> error "a bad name must not run anything") (NetNs "a/b") >>= assertEqual "bad ns" Failure' . shape
     , testCase "the Via wrapper changes neither ref, help nor notes" $ do
         let w p = p{cmdspec = RawCommand "podman" ["exec", "x"]}
             pairs =
                 [ (theNode "netns" (NetNs.netns silent ignoreTrack appNs), theNode "netns" (NetNs.netnsVia w silent ignoreTrack appNs))
                 , (theNode "netns-interface" (NetNs.moveInterface silent ignoreTrack appNs "wg0" fakeIface), theNode "netns-interface" (NetNs.moveInterfaceVia w silent ignoreTrack appNs "wg0" fakeIface))
+                , (theNode "netns-loopback" (NetNs.loopbackUp silent ignoreTrack appNs), theNode "netns-loopback" (NetNs.loopbackUpVia w silent ignoreTrack appNs))
                 ]
         mapM_ (\(a, b) -> assertEqual "ref" a.ref b.ref >> assertEqual "help" a.help b.help >> assertEqual "notes" a.notes b.notes) pairs
     , testCase "inNetNamespace: a raw command keeps its argv after ip netns exec NAME" $ do
@@ -328,6 +362,28 @@ layer2 =
             assertBool "the dummy was moved back out, then deleted by its own down" (gone /= ExitSuccess)
             NetNs.checkNetNs wrap ns >>= assertEqual "netns check after down" Failure' . shape
             runDown node >>= assertBool "a second run down has nothing to do and succeeds"
+    , testCase "loopbackUp: a new namespace's lo is down, check says so, run up sets it up, a second run up skips" $
+        requireExecutable "podman" $ withNetnsContainer $ \name -> do
+            let wrap = inContainer name
+                ns = NetNs "salmon-l2"
+                node = NetNs.loopbackUpVia wrap silent ignoreTrack ns
+                nsenter = ["nsenter", "--net=/run/netns/salmon-l2"]
+            NetNs.checkLoopbackUp wrap ns >>= assertEqual "no namespace: Failure" Failure' . shape
+            runUp (NetNs.netnsVia wrap silent ignoreTrack ns) >>= assertBool "run up (namespace only)"
+            NetNs.checkLoopbackUp wrap ns >>= assertEqual "a fresh namespace's lo is down" Failure' . shape
+            runUp node >>= assertBool "run up"
+            NetNs.checkLoopbackUp wrap ns >>= assertEqual "lo up" Success' . shape
+            (pinged, _, pingErr) <- inside name (nsenter <> ["ping", "-c", "1", "-W", "2", "127.0.0.1"])
+            assertEqual ("127.0.0.1 answers inside: " <> pingErr) ExitSuccess pinged
+            reports <- runUpCapturing node
+            assertEqual "a second run up skips it" ["netns", "netns-loopback"] (sortT [a.shorthand | Skip a <- reports])
+            (downd, _, _) <- inside name (nsenter <> ["ip", "link", "set", "dev", "lo", "down"])
+            assertEqual "lo set down by hand" ExitSuccess downd
+            NetNs.checkLoopbackUp wrap ns >>= assertEqual "check notices" Failure' . shape
+            runUp node >>= assertBool "run up puts it back"
+            NetNs.checkLoopbackUp wrap ns >>= assertEqual "lo up again" Success' . shape
+            runDown node >>= assertBool "run down (namespace deleted)"
+            NetNs.checkNetNs wrap ns >>= assertEqual "namespace gone" Failure' . shape
     , testCase "routeIn and ifaceIn act inside the namespace, not in the container's own" $
         requireExecutable "podman" $ withNetnsContainer $ \name -> do
             let wrap = inContainer name

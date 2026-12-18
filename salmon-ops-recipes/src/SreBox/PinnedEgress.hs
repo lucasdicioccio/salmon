@@ -6,7 +6,9 @@ namespace as the boundary (@specs/netns-traffic-pinning.md@ §4).
 
 The recipe builds, in order:
 
-1. a persistent named namespace (@NetNamespace.netns@);
+1. a persistent named namespace (@NetNamespace.netns@), its loopback up
+   (@NetNamespace.loopbackUp@: a new namespace's @lo@ is down, so nothing
+   inside could reach @127.0.0.1@);
 2. a WireGuard link living in it, its UDP socket in salmon's own namespace
    (@WireGuard.ifaceFromHostIn@): the encrypted packets leave by the host's
    uplink, the service only ever sees the link;
@@ -17,7 +19,8 @@ The recipe builds, in order:
 5. optionally, @\/etc\/netns\/NS\/resolv.conf@.
 
 A unit is joined to the namespace with 'joinNamespace' (systemd's
-@NetworkNamespacePath=@) and declared as a dependant of 'pinnedEgress'.
+@NetworkNamespacePath=@, plus a @BindReadOnlyPaths=@ of the resolv.conf when
+one is declared) and declared as a dependant of 'pinnedEgress'.
 
 __Nothing leaks when the tunnel is down__, by construction rather than by a
 rule: the namespace holds the link and loopback and nothing else, so with
@@ -155,21 +158,28 @@ pinnedProblems p =
         <> ["prefix out of range: " <> Text.pack (show p.pinned_prefix) | p.pinned_prefix < 0 || p.pinned_prefix > 32]
 
 {- | Joins a unit to the pinned namespace: sets @NetworkNamespacePath=@
-(@harden_network_namespace_path@) to @\/run\/netns\/NAME@.
-
-systemd does not bind @\/etc\/netns\/NAME\/resolv.conf@ over @\/etc\/resolv.conf@
-the way @ip netns exec@ does: a unit that needs the namespace's resolver has
-to be given it another way (@BindReadOnlyPaths=@, which 'Systemd.Hardening'
-does not render today).
+(@harden_network_namespace_path@) to @\/run\/netns\/NAME@ and, when the spec
+declares a resolv.conf, appends a read-only bind of
+@\/etc\/netns\/NAME\/resolv.conf@ over @\/etc\/resolv.conf@
+(@harden_bind_read_only_paths@): systemd does not do that bind the way @ip
+netns exec@ does, so without it the unit would use the host's resolver,
+which the namespace may not reach. Other binds already in the 'Hardening'
+are kept, this one last.
 -}
 joinNamespace :: PinnedEgress -> Systemd.Hardening -> Systemd.Hardening
-joinNamespace p h = h{Systemd.harden_network_namespace_path = Just (NetNs.netnsPath (pinnedNetNs p))}
+joinNamespace p h =
+    h
+        { Systemd.harden_network_namespace_path = Just (NetNs.netnsPath (pinnedNetNs p))
+        , Systemd.harden_bind_read_only_paths = h.harden_bind_read_only_paths <> resolvBind
+        }
+  where
+    resolvBind = [Systemd.BindPath (resolvConfPath p) (Just "/etc/resolv.conf") | Just _ <- [p.pinned_resolv_conf]]
 
 -------------------------------------------------------------------------------
 
 {- | The pinned egress, ready for a service to join: its dependants run after
-the namespace, the link, the key, the peer and the default route are in
-place.
+the namespace (its loopback up), the link, the key, the peer and the default
+route are in place.
 -}
 pinnedEgress :: Reporter Report -> Binaries -> PinnedEgress -> Op
 pinnedEgress = pinnedEgressVia id
@@ -181,7 +191,7 @@ on the wrapper.
 -}
 pinnedEgressVia :: (CreateProcess -> CreateProcess) -> Reporter Report -> Binaries -> PinnedEgress -> Op
 pinnedEgressVia wrap r bins p =
-    op "pinned-egress" (deps ([route, peer, key, link, namespace] <> resolv)) $ \actions ->
+    op "pinned-egress" (deps ([route, peer, key, link, loopback, namespace] <> resolv)) $ \actions ->
         actions
             { help = "egress of network namespace " <> p.pinned_netns <> " pinned to wireguard " <> p.pinned_iface
             , notes =
@@ -201,6 +211,8 @@ pinnedEgressVia wrap r bins p =
     route_r = contramap RunIpRoute r
 
     namespace = NetNs.netnsVia wrap ns_r bins.binIp ns
+
+    loopback = NetNs.loopbackUpVia wrap ns_r bins.binIp ns
 
     link :: Op
     link =

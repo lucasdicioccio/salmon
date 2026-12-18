@@ -2,7 +2,9 @@
 
 {- | Layer 0 coverage for 'Systemd.Hardening' (feature @2c7439ad@, Tier A of
 @specs/service-sandboxing.md@; its @harden_network_namespace_path@ is
-feature @5a2323f5@, §3 of @specs/netns-traffic-pinning.md@).
+feature @5a2323f5@, §3 of @specs/netns-traffic-pinning.md@; its
+@harden_bind_read_only_paths@ is feature @cb486976@, for the pinned egress's
+resolv.conf).
 
 The load-bearing property is the first one: a 'Systemd.Service' declared
 with 'Systemd.noHardening' renders exactly what 'Systemd.render_service'
@@ -75,6 +77,8 @@ tests =
                 , "NoNewPrivileges=yes"
                 , "ReadWritePaths=/run/pgbouncer"
                 , "ReadWritePaths=\"/var/lib/with space\""
+                , "BindReadOnlyPaths=/etc/netns/ns-internaltool-a-0/resolv.conf:/etc/resolv.conf"
+                , "BindReadOnlyPaths=/srv/ro"
                 , "CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID"
                 , "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"
                 , "ProtectHostname=yes"
@@ -108,6 +112,47 @@ tests =
                 ""
                 "[Unit]\nDescription=a service\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=nobody\nGroup=nogroup\nUMask=0022\nExecStart=/bin/true\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\nNetworkNamespacePath=/run/netns/ns-internaltool-a-0\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
                 (Systemd.render_config (pinnedConfig Systemd.noHardening{Systemd.harden_network_namespace_path = Just "/run/netns/ns-internaltool-a-0"}))
+        , testProperty "BindReadOnlyPaths: one line per entry, nothing when empty, whatever else is set" $
+            forAll genHardening $ \h ->
+                let count = length . filter ((== "BindReadOnlyPaths") . directiveOf) . Systemd.render_hardening
+                 in (count h{Systemd.harden_bind_read_only_paths = []} === 0)
+                        .&&. (count h === length h.harden_bind_read_only_paths)
+        , testCase "BindReadOnlyPaths: '%' doubled, ':' escaped, whitespace, quotes and backslashes quoted per part" $
+            assertEqual
+                ""
+                [ "BindReadOnlyPaths=/a"
+                , "BindReadOnlyPaths=/a:/b"
+                , "BindReadOnlyPaths=/100%%n:/x"
+                , "BindReadOnlyPaths=\"/with space\":/b"
+                , "BindReadOnlyPaths=/a:/c\\:d"
+                , "BindReadOnlyPaths=\"/e f\\:g\":/h"
+                , "BindReadOnlyPaths=\"/q\"'\"'\"\\\\'\""
+                ]
+                ( Systemd.render_hardening
+                    Systemd.noHardening
+                        { Systemd.harden_bind_read_only_paths =
+                            [ Systemd.BindPath "/a" Nothing
+                            , Systemd.BindPath "/a" (Just "/b")
+                            , Systemd.BindPath "/100%n" (Just "/x")
+                            , Systemd.BindPath "/with space" (Just "/b")
+                            , Systemd.BindPath "/a" (Just "/c:d")
+                            , Systemd.BindPath "/e f:g" (Just "/h")
+                            , Systemd.BindPath "/q\"\\'" Nothing
+                            ]
+                        }
+                )
+        , testCase "a unit joining a network namespace with its resolv.conf, pinned" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=a service\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=nobody\nGroup=nogroup\nUMask=0022\nExecStart=/bin/true\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\nBindReadOnlyPaths=/etc/netns/ns-a/resolv.conf:/etc/resolv.conf\nNetworkNamespacePath=/run/netns/ns-a\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                ( Systemd.render_config
+                    ( pinnedConfig
+                        Systemd.noHardening
+                            { Systemd.harden_network_namespace_path = Just "/run/netns/ns-a"
+                            , Systemd.harden_bind_read_only_paths = [Systemd.BindPath "/etc/netns/ns-a/resolv.conf" (Just "/etc/resolv.conf")]
+                            }
+                    )
+                )
         , testCase "an empty capability set is written as the empty assignment, which drops every capability" $
             assertEqual "" ["CapabilityBoundingSet="] (Systemd.render_hardening Systemd.noHardening{Systemd.harden_capability_bounding_set = Just []})
         , testCase "a hardened unit, pinned: the directives sit at the end of [Service]" $
@@ -130,6 +175,10 @@ tests =
             , Systemd.harden_private_ipc = True
             , Systemd.harden_private_network = True
             , Systemd.harden_network_namespace_path = Just "/run/netns/ns-internaltool-a-0"
+            , Systemd.harden_bind_read_only_paths =
+                [ Systemd.BindPath "/etc/netns/ns-internaltool-a-0/resolv.conf" (Just "/etc/resolv.conf")
+                , Systemd.BindPath "/srv/ro" Nothing
+                ]
             }
     profile =
         Systemd.noHardening
@@ -231,11 +280,13 @@ genHardening =
         <*> bool
         <*> bool
         <*> oneof [pure Nothing, Just <$> genNsPath]
+        <*> listOf (Systemd.BindPath <$> genBindPath <*> oneof [pure Nothing, Just <$> genBindPath])
   where
     bool = elements [False, True]
     -- No newline (nothing guards one, in any field); '%' and spaces are in.
     genNsPath = ('/' :) <$> listOf (elements "abz09-_/. %\"'\\")
     genPath = ('/' :) <$> listOf (elements "abz09-_/. \"'\\")
+    genBindPath = ('/' :) <$> listOf (elements "abz09-_/. %:\"'\\$`")
 
 -------------------------------------------------------------------------------
 -- Reading the directives back
@@ -247,6 +298,7 @@ directiveNames =
     , "PrivateTmp"
     , "NoNewPrivileges"
     , "ReadWritePaths"
+    , "BindReadOnlyPaths"
     , "CapabilityBoundingSet"
     , "RestrictAddressFamilies"
     , "ProtectHostname"
@@ -279,6 +331,7 @@ expectedLines h =
             ]
         )
         + length h.harden_read_write_paths
+        + length h.harden_bind_read_only_paths
 
 -- | What systemd would make of the lines, for the directives rendered here.
 readBack :: [Text] -> Systemd.Hardening
@@ -301,6 +354,7 @@ readBack ls =
         , Systemd.harden_network_namespace_path = case values "NetworkNamespacePath" of
             [] -> Nothing
             vs -> Just (Text.unpack (unpercent (last vs)))
+        , Systemd.harden_bind_read_only_paths = map bindBack (values "BindReadOnlyPaths")
         }
   where
     values name = [valueOf l | l <- ls, directiveOf l == name]
@@ -309,6 +363,31 @@ readBack ls =
     level "full" = Systemd.ProtectFull
     level "strict" = Systemd.ProtectStrict
     level other = error ("not a ProtectSystem level: " <> Text.unpack other)
+
+{- | Reads @SOURCE[:DEST]@ the way systemd splits it: a part ends at a @:@
+not escaped as @\\:@; a double-quoted run is taken literally but for @\\@
+escapes, a single-quoted run literally.
+-}
+bindBack :: Text -> Systemd.BindPath
+bindBack v = case splitWord (Text.unpack v) of
+    (src, ':' : rest) -> Systemd.BindPath (unp src) (Just (unp (fst (splitWord rest))))
+    (src, _) -> Systemd.BindPath (unp src) Nothing
+  where
+    unp = Text.unpack . unpercent . Text.pack
+    splitWord :: String -> (String, String)
+    splitWord ('"' : rest) = inQuotes rest
+    splitWord ('\'' : rest) = inSingle rest
+    splitWord (':' : rest) = ("", ':' : rest)
+    splitWord ('\\' : ':' : rest) = let (w, r) = splitWord rest in (':' : w, r)
+    splitWord (c : rest) = let (w, r) = splitWord rest in (c : w, r)
+    splitWord [] = ("", "")
+    inQuotes ('\\' : c : rest) = let (w, r) = inQuotes rest in (c : w, r)
+    inQuotes ('"' : rest) = splitWord rest
+    inQuotes (c : rest) = let (w, r) = inQuotes rest in (c : w, r)
+    inQuotes [] = ("", "")
+    inSingle ('\'' : rest) = splitWord rest
+    inSingle (c : rest) = let (w, r) = inSingle rest in (c : w, r)
+    inSingle [] = ("", "")
 
 -- | Undoes the @%@ doubling (systemd's specifier escape): @%%@ is @%@.
 unpercent :: Text -> Text

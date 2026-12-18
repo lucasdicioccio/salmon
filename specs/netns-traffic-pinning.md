@@ -261,8 +261,12 @@ of abstraction rather than over-fit to one caller.
    > the link is created inside while its UDP socket stays in the host's
    > namespace (where the uplink is), and its `check` probes inside. The `wg`
    > nodes (`clientAt`, `peerWithAt`, `serverAt`) take a site. Proven in a
-   > rootless privileged container (Layer 2), not a VM; no systemd unit was
-   > joined (see `resources/module-notes.md`).
+   > rootless privileged container (Layer 2), not a VM (the owner settled
+   > that Layer 2 is enough); no systemd unit was joined (see
+   > `resources/module-notes.md`). The namespace's loopback is brought up by
+   > `NetNamespace.loopbackUp`, and `joinNamespace` binds the namespace's
+   > resolv.conf read-only over `/etc/resolv.conf` (`Hardening`'s
+   > `BindReadOnlyPaths=`, rendering nothing by default).
 5. `VethPair`/§5 (physical-uplink pinning), only once §4 is proven and if a
    concrete need for the non-VPN case shows up.
 
