@@ -50,7 +50,9 @@ network namespace).
 
 Then (F10) the edge under @run serve@: the directive installed an enabled
 unit running it; the interface deleted by hand comes back from the loop's
-tending; after a reboot (@podman restart@ of the systemd container) the unit
+tending, and so does the nft table @tunnel_tun@ deleted by hand, marked,
+with its chain and microdns's web-port drop (feature @133a1b15@); after a
+reboot (@podman restart@ of the systemd container) the unit
 starts the loop, which brings the interface and the nft rule back and the
 page is served again; a certificate replaced by one expiring within a day
 is renewed by the loop and nginx serves the new one. That order goes to a
@@ -614,6 +616,17 @@ endToEnd env = do
     tendedBack <- timed $ waitForSecs 180 "the loop to re-create wg-tun with its peer" (peersAre env [Text.unpack kitPub])
     waitForSecs 240 "the page through the re-created interface" ((token `isInfixOf`) <$> client env "blog")
     hPutStrLn stderr ("F10 interface re-created by the loop after " <> show tendedBack <> " s")
+
+    -- 8b. feature 133a1b15: the nft table deleted behind salmon's back comes back, marked, with its
+    -- chain and microdns's web-port drop (the table and the chain have a check; before, both were
+    -- Immaterial under the loop and the drop rule failed for ever on the missing chain)
+    step "nft table deleted, tended back"
+    podman ["exec", env.envEdge, "nft", "delete", "table", "inet", "tunnel_tun"]
+    tableBack <- timed $ waitForSecs 300 "the loop to re-create tunnel_tun with microdns's web-port drop" $ do
+        (code, out, _) <- readProcessWithExitCode "podman" ["exec", env.envEdge, "nft", "list", "chain", "inet", "tunnel_tun", "microdns-web"] ""
+        pure (code == ExitSuccess && "tcp dport 8053 drop" `isInfixOf` out)
+    assertMarked env "after the loop re-created the table"
+    hPutStrLn stderr ("133a1b15 nft table, chain and drop re-created by the loop after " <> show tableBack <> " s")
 
     -- 9. F10: a reboot; the unit starts the loop, which brings the interface and the nft rule back
     step "reboot"

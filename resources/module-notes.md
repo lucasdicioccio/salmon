@@ -1192,6 +1192,37 @@ absent, present, twice). By hand in a throwaway edge-image container (`--network
 step 13 extended (see there). **Not run:** an upgrade of an edge deployed before the marker; `standDown` on a
 unit that is `failed`.
 
+**The table and its chain are checked; a rename under `serve` (feature `133a1b15`, 2026-12-18).** The owner's
+chat request restating option B (card `133a1b15`) found the `down`s above already on master; what it added:
+`tunnelTeardown` also gives the `nft-table` `tunnel_NAME` a `check` (`tablePresence`, from the `down`'s own
+`nft -j list table` read: there, marked or not, is `Success`; absent `Failure`; another failure `Unknown`) and
+the `nft-chain` `microdns-web` one (`chainPresence`, `nft list chain inet TABLE microdns-web`). Before, both were
+`Immaterial`: `run up` re-ran `nft add table/chain` every pass (harmless), and under `serve` both parked, so a
+table deleted behind salmon's back was never re-made and the web-port drop's own check failed for ever (its
+`up` cannot add a rule to a missing chain). The interface already had `WG.iface`'s check. Only `check` changes
+on those two nodes, which is not part of a representative: no help, notes or ref changed, nothing restarts.
+A `run up` now skips `nft add table/chain` when they are there. `specs/wireguard-mesh.md` 2.4 names the edge
+as the one exception to "interfaces and tables are kept"; `hostOp`, `WG.iface` and `Nft.table` are unchanged.
+
+A rename under `serve` (`up` new then `down` old, or `only` new), checked against `Salmon.Op.Ledger` and
+`Serve.recordWith`/`retune`: a node is `TurnUp` while any live declaration's contribution holds its ref.
+- With the default interface (`wg-` <> name) a rename renames the interface: `wg-NEW` is another node, made
+  and marked by the new declaration, and `wg-OLD` goes down with the old one (deleted, it carries `OLD`'s
+  marker). Both listen on `edge_wg_port`, so between the `up` and the `down` the new `wg-server` fails on the
+  busy port and comes up once the old interface is gone (by reading; not run).
+- With `edge_wg_iface` kept, the interface, server and peers are the same refs, still wanted after the
+  retraction, so the old declaration's `down` does not touch them (Layer 0, below). Two caveats: while both
+  are live, `wg-iface` is described twice with different notes (the marker's name), so it is reported
+  `Conflicting` and the new description wins; and the interface keeps `OLD`'s alias (the new `up` found it
+  there and does not mark what it did not create), so a later `run down` of the renamed edge leaves it and
+  reports `TeardownLeft`. The tables are per name: `tunnel_OLD` goes, `tunnel_NEW` is made. Re-marking an
+  interface that carries another tunnel's marker would be taking over; not done (an owner question).
+
+**Run:** Layer 0, `Test.TunnelEdgeSpec` "the table and its chain are checked; a rename under serve" (4 cases:
+`tablePresence`/`chainPresence` on fixtures; the two renames through `Ledger.declare`/`retract`, with the
+marker caveat on `ifaceOwnership`). Layer 2, `Test.TunnelLayer2Spec` step 8b (see there). **Not run:** a
+rename under a real `serve`; the port clash on the default rename.
+
 **AppArmor's `wg` profile (card 3494b183, 2026-12-12).** The owner's answer (escalation `13cdf1f5`): the
 edge declares an AppArmor override rather than moving its key. `wgAppArmorOverride` is
 `LocalOverride "wg" [Allow KEY "r"] AbsentSkips` (KEY: `path_wg_private_key`), or nothing when the key is
@@ -2632,6 +2663,10 @@ address otherwise (seen: `.2`, then `.105`), and the zone and `join.json` carry 
    `edge-1` list `salmon-tunnel-tun.service` among their restarts).
 8. `ip link del wg-tun`: the loop re-created it with its key, port and peer in 6 s, and the page came back through it.
    Before `serverChecked` the interface came back keyless on a random port and the page never did.
+   8b. (Feature `133a1b15`, 2026-12-18, the whole case passing alone in 609 s on the author's workstation, podman 5.7,
+   kernel 7.0, `salmon-tunnel` built from the branch.) `nft delete table inet tunnel_tun` under the loop: the table
+   (marked again), its `microdns-web` chain and the web-port drop were back in 2 s, from the table's and the chain's
+   new checks. The rest of the case, run down (steps 13 and 14) included, passed unchanged.
 9. `podman restart` of the edge (systemd halts and boots again, the container's layer kept): the unit started the
    loop, which had `wg-tun` and its peer back before the test looked (0 s after `is-system-running`); the nft drop of
    microdns's web port was listed again; the page came back once the kit handshook again.

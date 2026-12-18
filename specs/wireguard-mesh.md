@@ -139,6 +139,13 @@ The `HostSpec` round-trips through JSON, so it is also the per-host directive.
 What `down` and a changed declaration do, which follows from the builtins and is not special to
 the mesh:
 
+- **One exception, the tunnel edge only** (`SreBox.TunnelEdge.tunnelTeardown`; the owner's option B
+  on escalation `3ca836a5`, features `fbe643eb` and `133a1b15`): the edge's `run down` deletes its
+  WireGuard interface (`wg-NAME`, which holds the edge's private key in the kernel) and its own
+  `tunnel_NAME` nft table, last, each only if it carries the marker `salmon:tunnel:NAME` that the `run
+  up` creating it set; one already gone is nothing to do. The edge's table and its `microdns-web`
+  chain also get a `check`, so a deleted table is noticed and re-made. The key file stays. Nothing
+  below changes for a mesh host: `hostOp`, `WG.iface` and `Nft.table` are untouched.
 - Only the peers have a `down`. The interface, the server settings, the private key, the routes,
   the sysctl and every nft rule have none: `run down` leaves them in place. **Not quite (found
   2026-12-13, feature `f9c8d9ba`):** the Debian package nodes the host declares (`wireguard`,
