@@ -8,9 +8,13 @@ and packaging it into the `Debootstrap` image are still to do (see
 config file, the `salmon_init.*` cmdline overrides, `SIGHUP` re-reading,
 per-slot deferral (`Deferred { until }`) and a supervisor slot that is
 capped and never gives up exist as code (feature `5db85b5d`; same notes
-section for what differs from the sketch below). The spawn protocol, a
-`SalmonInit.service` node and ordered shutdown (milestones 2 to 6's rest)
-have no code. All four prerequisites it consumes have
+section for what differs from the sketch below), and so does the spawn
+protocol (feature `cbd05b12`: `spawn`/`attach`/`signal`/`query`/
+`reboot`/`poweroff`/`halt` and `exited` events over `SOCK_SEQPACKET`, on
+`/run/salmon-init/control` and on the supervisor's fd 3, with the Haskell
+types in `Salmon.Builtin.Nodes.SalmonInit.Protocol`; tested under
+`--pretend` only). A `SalmonInit.service` node and ordered shutdown
+(milestones 3 to 6) have no code. All four prerequisites it consumes have
 shipped: 0a supervision (`Nodes/Daemon.hs`, `Op/Supervision.hs`,
 `Actions/Upkeep.hs`, `Actions/Serve.hs`'s tending loop), 0b history
 retention, 0c the serve-language socket (`run serve --listen`,

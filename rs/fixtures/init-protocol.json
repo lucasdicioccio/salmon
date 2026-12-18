@@ -1,0 +1,55 @@
+{
+  "about": "The salmon-init spawn protocol (rs/salmon-init/src/protocol.rs), one example of each message. Read by rs/salmon-init/tests/protocol.rs and by salmon-ops-recipes' Test.SalmonInitProtocolSpec: each side decodes every entry and renders it back to the same JSON, so a change to the wire shapes on one side fails the other's tests until this file is brought along. Frames are a 4-byte big-endian length and these bytes, one SOCK_SEQPACKET record each.",
+  "requests": [
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/usr/bin/web", "--port", "8080"]},
+    {"id": 2, "op": "spawn", "slot": "pg", "argv": ["/usr/lib/postgresql/17/bin/postgres", "-D", "/var/lib/postgresql/17/main"], "env": ["LANG=C.UTF-8", "PGTZ=UTC"], "cwd": "/var/lib/postgresql", "user": "postgres", "group": "postgres", "umask": 63},
+    {"id": 3, "op": "spawn", "slot": "worker_2", "argv": ["/bin/worker"], "user": "app"},
+    {"id": 4, "op": "attach", "slot": "web"},
+    {"id": 5, "op": "signal", "slot": "web", "signal": 15},
+    {"id": 6, "op": "query", "slot": "pg"},
+    {"id": 7, "op": "query"},
+    {"id": 8, "op": "reboot"},
+    {"id": 9, "op": "poweroff"},
+    {"id": 10, "op": "halt"}
+  ],
+  "refused": [
+    {"op": "query"},
+    {"id": -1, "op": "query"},
+    {"id": 1, "op": "start", "slot": "web"},
+    {"id": 1, "op": "spawn", "slot": "Web", "argv": ["/bin/true"]},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["true"]},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": []},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/bin/true"], "rlimit_nofile": 1024},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/bin/true"], "group": "web"},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/bin/true"], "env": ["NOEQUALS"]},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/bin/true"], "cwd": "relative"},
+    {"id": 1, "op": "spawn", "slot": "web", "argv": ["/bin/true"], "umask": 512},
+    {"id": 1, "op": "signal", "slot": "web", "signal": 0},
+    {"id": 1, "op": "signal", "slot": "web"},
+    {"id": 1, "op": "attach"},
+    {"id": 1, "op": "reboot", "slot": "web"}
+  ],
+  "replies": [
+    {"reply": 1, "state": "started", "pid": 412},
+    {"reply": 1, "state": "running", "pid": 412},
+    {"reply": 2, "state": "deferred", "until_ms": 93250, "in_ms": 3200},
+    {"reply": 4, "state": "idle"},
+    {"reply": 5, "state": "signalled", "pid": 412},
+    {"reply": 5, "state": "withdrawn"},
+    {"reply": 7, "state": "slots", "slots": [
+      {"slot": "console", "state": "running", "pid": 2},
+      {"slot": "supervisor", "state": "deferred", "until_ms": 5100, "in_ms": 0},
+      {"slot": "web", "state": "idle"}
+    ]},
+    {"reply": 8, "state": "shutting-down"},
+    {"reply": 3, "error": "no user app"},
+    {"reply": null, "error": "bad JSON: unexpected end"}
+  ],
+  "events": [
+    {"event": "started", "slot": "pg", "pid": 977},
+    {"event": "spawn-failed", "slot": "pg", "error": "setuid: Operation not permitted (os error 1)"},
+    {"event": "exited", "slot": "web", "pid": 412, "exited": 0},
+    {"event": "exited", "slot": "web", "pid": 413, "signaled": 9},
+    {"event": "exited", "slot": "web", "pid": 414, "wait_status": 4991}
+  ]
+}

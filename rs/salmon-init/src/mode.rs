@@ -23,6 +23,10 @@ pub enum Mode {
         console: Vec<String>,
         conf: Option<String>,
         cmdline: Option<String>,
+        /// Stands for `/run/salmon-init`: with it the control socket and
+        /// the service logs are real (`DIR/control`, `DIR/log/<slot>`);
+        /// without it a pretend run has no control socket.
+        run_dir: Option<String>,
     },
 }
 
@@ -37,9 +41,17 @@ impl Mode {
     pub fn sources(&self) -> Sources {
         match self {
             Mode::Init => Sources::pid1(),
-            Mode::Pretend { conf, cmdline, .. } => Sources {
+            Mode::Pretend {
+                conf,
+                cmdline,
+                run_dir,
+                ..
+            } => Sources {
                 conf: conf.clone(),
                 cmdline: cmdline.clone(),
+                run_dir: run_dir.clone(),
+                // the accounts a pretend child would really get
+                ..Sources::pid1()
             },
         }
     }
@@ -49,7 +61,7 @@ fn getty() -> Vec<String> {
     GETTY.iter().map(|s| s.to_string()).collect()
 }
 
-pub const USAGE: &str = "usage: salmon-init                       (as PID 1 only; arguments are ignored)\n       salmon-init --pretend [--conf FILE] [--cmdline FILE] [-- CMD ARGS...]\n                                         (development: CMD replaces the getty, FILEs stand for\n                                          /etc/salmon-init.conf and /proc/cmdline)";
+pub const USAGE: &str = "usage: salmon-init                       (as PID 1 only; arguments are ignored)\n       salmon-init --pretend [--conf FILE] [--cmdline FILE] [--run-dir DIR] [-- CMD ARGS...]\n                                         (development: CMD replaces the getty, FILEs stand for\n                                          /etc/salmon-init.conf and /proc/cmdline, DIR for\n                                          /run/salmon-init)";
 
 /// `pid` is `getpid()`, `args` excludes argv\[0\].
 pub fn decide(pid: i32, args: &[String]) -> Result<Mode, String> {
@@ -64,13 +76,18 @@ pub fn decide(pid: i32, args: &[String]) -> Result<Mode, String> {
     }
     let mut conf = None;
     let mut cmdline = None;
+    let mut run_dir = None;
     loop {
         match rest {
-            [opt, file, more @ ..] if opt == "--conf" || opt == "--cmdline" => {
+            [opt, file, more @ ..]
+                if opt == "--conf" || opt == "--cmdline" || opt == "--run-dir" =>
+            {
                 let slot = if opt == "--conf" {
                     &mut conf
-                } else {
+                } else if opt == "--cmdline" {
                     &mut cmdline
+                } else {
+                    &mut run_dir
                 };
                 if slot.is_some() {
                     return Err(format!("{opt} given twice\n{USAGE}"));
@@ -83,6 +100,7 @@ pub fn decide(pid: i32, args: &[String]) -> Result<Mode, String> {
                     console: getty(),
                     conf,
                     cmdline,
+                    run_dir,
                 })
             }
             [dashes, cmd @ ..] if dashes == "--" && !cmd.is_empty() => {
@@ -92,6 +110,7 @@ pub fn decide(pid: i32, args: &[String]) -> Result<Mode, String> {
                         console: cmd.to_vec(),
                         conf,
                         cmdline,
+                        run_dir,
                     })
                 } else {
                     Err(format!(

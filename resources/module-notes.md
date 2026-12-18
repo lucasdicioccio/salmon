@@ -762,10 +762,10 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
   PID 1 respawns by itself are the console and the supervisor, both of which must never give up.
   Giving up is the supervisor's policy (`supGiveUpAfter`). An owner question in the PR.
 - **Slots** (`backoff.rs`): `Slot::new` is respawned by PID 1 (console, supervisor);
-  `Slot::on_request` is for the spawn protocol (not built): idle after its process ends until
+  `Slot::on_request` is for the spawn protocol (built since, below): idle after its process ends until
   `request(now)`, which answers `Now`, `Running(pid)` or `Deferred { until }` and, deferred, starts
-  by itself at `until` with no second request. `query()` is `Running`/`Deferred`/`Idle`. Nothing
-  calls `request`/`query` from outside yet; the spawn protocol (feature `cbd05b12`) is meant to.
+  by itself at `until` with no second request. `query()` is `Running`/`Deferred`/`Idle`. The spawn
+  protocol (feature `cbd05b12`, next section) calls them.
 - **The supervisor slot** exists only when the file sets `[slot.supervisor] command = /abs/path
   args...` (whitespace-split, no quoting, absolute first word). Compiled-in ceiling 5 s, never gives
   up, `!!!` on the console from the `report_after`-th quick failure in a row. It is started after the
@@ -791,6 +791,102 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
 - **What was not run**: the feature's VM test (an exit-immediately binary rate-limited under a
   real PID 1): no qemu on the machine. The `--pretend` test is the stand-in. Reading the real
   `/proc/cmdline` and `/etc/salmon-init.conf` as PID 1 is untested, like the rest of PID 1.
+### `rs/salmon-init`, the spawn protocol (feature `cbd05b12`)
+
+The rest of milestone 2: `protocol.rs` (messages), `json.rs` (a strict JSON subset by hand: the crate
+stays libc-only), `ident.rs` (accounts), served from `init.rs`'s loop through new `Sys` methods
+(`listen`, `io`, `send`, `hang_up`, `signal_group`, `ensure_dir`); the Haskell mirror is
+`Salmon.Builtin.Nodes.SalmonInit.Protocol` in `salmon-ops` (types, aeson, frames, `spawnAs`; no socket:
+the node that talks to PID 1 is milestone 3). `rs/fixtures/init-protocol.json` holds one example of
+every message and is read by both sides (`tests/protocol.rs`, `Test.SalmonInitProtocolSpec`): each
+decodes every entry and renders it back to the same JSON, and refuses every `refused` entry.
+
+- **Wire.** One message is one `SOCK_SEQPACKET` record: a 4-byte big-endian length, then JSON; the
+  prefix must match the record and the record be at most 64 KiB. Integers only (a fraction or exponent
+  is refused), duplicate keys refused, nesting at most 8. Requests: `{"id", "op", ...}` with `op` one
+  of `spawn` (`slot`, `argv`, optional `env`, `cwd`, `user`, `group`, `umask`), `attach`, `signal`
+  (`slot`, `signal` 1-64), `query` (optional `slot`), `reboot`/`poweroff`/`halt`. Replies:
+  `{"reply": id, "state": ...}` (`started`, `running`, `deferred` with `until_ms` (`CLOCK_MONOTONIC`)
+  and `in_ms`, `idle`, `signalled`, `withdrawn`, `slots`, `shutting-down`) or `{"reply": id|null,
+  "error": text}`. Events: `started`, `spawn-failed`, `exited` with `exited`/`signaled`/`wait_status`.
+  **Unknown fields are refused**, not ignored (a dropped field would start a different service than
+  the one asked for); the cost is that a newer client using a new field gets an error from an older
+  PID 1. Slot names are the config's `[a-z0-9_-]{1,32}`; `console` and `supervisor` cannot be spawned
+  or signalled (they can be queried and attached to).
+- **Two ways in, one connection table.** A listening socket `/run/salmon-init/control` (mode `0600`,
+  and the peer's `SO_PEERCRED` uid must be PID 1's euid), opened after the console starts and before
+  the supervisor; and a connected socketpair end handed to the supervisor slot on fd 3, named by
+  `SALMON_INIT_FD=3` in its environment (inherited environment plus that variable). A failed `listen`
+  is one `!!!` line; the boot goes on and the supervisor still has its channel. At most 32 socket
+  connections (the channel not counted); the 33rd is hung up on.
+- **Spawn** is a `Slot::on_request` slot per name (at most 256, kept after they end so the backoff
+  remembers; the policy is `[slot.<name>]` of the config), and `request()`: running answers
+  `running` with its pid and starts nothing (re-adoption by a restarted supervisor is `attach` or this);
+  too early answers `deferred` and starts by itself at `until`, sending `started` (or `spawn-failed`) to
+  subscribers; otherwise it starts now and answers `started`. The latest request's command is the one
+  the next start uses. PID 1 never restarts a spawned service when it ends: it sends `exited` to every
+  connection subscribed to the slot (`spawn` and `attach` subscribe; a closed connection's
+  subscriptions go with it) and the slot is idle. A failed start counts on the backoff like a
+  zero-length run, so asking again at once is `deferred`. Spawns are refused once a shutdown began.
+- **The child**, in order: signal mask cleared, `setsid` (its own session and group), stdin
+  `/dev/null` and stdout/stderr appended to `/run/salmon-init/log/<slot>` (`0640`, created by PID 1;
+  only when there is a run dir: the console and the supervisor keep the console), the channel on fd 3,
+  `umask`, `setgroups`, `setgid`, `setuid` (that order), `chdir`, `execve` (or `execv` with no `env`).
+  Every fd PID 1 holds is close-on-exec, and the fds a child is handed are first moved to 10 or above
+  so `dup2` onto 0-3 cannot clobber one. A failure in any step up to `exec` is written (step byte +
+  errno) on a close-on-exec pipe that PID 1 reads after `fork`, so it is answered as `exec: No such
+  file or directory`, `setgroups: Operation not permitted`, ... rather than seen as an exit 127.
+  That read blocks PID 1 until the child execs or fails (bounded by a local `chdir`/`execve`).
+  **Changes what milestone 1 logs**: a console that cannot be exec'd is now `cannot start ...: exec:
+  ...; retrying in` instead of `exited 127; restarting in` (`tests/pretend.rs` updated).
+- **Accounts** are resolved in PID 1 before `fork` by parsing `/etc/passwd` and `/etc/group` (no NSS:
+  a static musl binary has none, and the image's accounts are files): the first entry of the name
+  wins, malformed and NIS `+`/`-` lines are skipped, supplementary groups are `initgroups(3)`'s (the
+  chosen gid, then every group listing the user). `group` without `user` is refused. A user switch
+  sets no `HOME`/`USER`: the environment is the request's `env`, or PID 1's.
+- **Signal** goes to the slot's process group (`kill(-pid)`). On a slot whose start is deferred it
+  **withdraws** the pending start (whatever the signal) and answers `withdrawn`: a signal for a
+  process that does not exist yet is read as "do not start it" (the node's cancellation path).
+- **A client that is not reading** (a `send` with `MSG_DONTWAIT` that fails) is hung up on, not waited
+  for; its events are lost, so a client reconnects, `attach`es and `query`s.
+- **Waiting** is now `poll` over a `signalfd` of the six blocked signals plus the sockets, one signal
+  read per turn; if `signalfd` fails it falls back to `sigtimedwait`, capped at 100 ms while sockets
+  are open.
+- **`--pretend --run-dir DIR`** makes `DIR/control` and `DIR/log/` real; without it a pretend run has
+  no socket (as before). Pretend reads the real `/etc/passwd` and `/etc/group`.
+- **Haskell mirror.** `Request`/`Op`/`Spawn`, `Message` (`MsgReply`/`MsgEvent`), `Answer`,
+  `SlotReport` (`Deferred` is what a `check` maps to `Unknown`), `Event`, `ExitStatus`, `encodeFrame`/
+  `decodeFrame`, `encodeRequest` (after `checkRequest`, PID 1's checks), `decodeMessage`. Its
+  `FromJSON Request` is as strict as PID 1. `spawnAs :: RunAs -> Spawn -> Spawn` shares the privilege
+  spec's vocabulary: only names travel; the `Mechanism` (how a wrapper switches) is dropped because
+  PID 1 switches itself, except `ViaSetpriv`'s group, which is kept.
+- **What was run** (Rust 1.99.1, unprivileged, Linux): `cargo test -p salmon-init` on the gnu target
+  and again with `--target x86_64-unknown-linux-musl`, all green: `tests/protocol.rs` (the fixture
+  both ways; strict JSON; frames; proptest: any `Json` renders and parses back, any bytes parse or are
+  refused without a panic, every request renders and decodes back, refusals are short and
+  control-free, account files resolve like `initgroups` and never panic); `tests/spawn_loop.rs` (the
+  loop against the fake: boot order, socket failure, spawn/exit event, deferral then a self-start with
+  an event, running answers the same pid, a new connection attaching after the old one closed and
+  getting the exit, signal to the group, withdrawal, query of every slot, reserved slots, the
+  supervisor's channel serving requests, accounts resolved into the command, unreadable `passwd`,
+  failed spawn, bad records, a deaf client, the connection cap, `poweroff` on the socket; a property
+  over random scripts of spawns/signals/attaches/reconnects: every request answered, a spawn never
+  refused, every `exited` names a pid started for that slot once per connection, a slot never has two
+  processes); `tests/pretend_spawn.rs` (the real binary, a real socket: a service's stdout/stderr in
+  its log file and `/dev/null` on stdin, exit code as an event; `setsid` checked in `/proc`, `SIGTERM`
+  to the group reaching a grandchild; a second client attaching, `SIGKILL` from outside as an event,
+  a respawn deferred then started by itself; `exec`/`chdir`/`setgroups` (unprivileged) failures
+  answered with their step; an unknown user; `poweroff` on the socket ending in the pretend power-off;
+  a `/bin/sh` supervisor reading `SALMON_INIT_FD=3` and getting a `query` answer over fd 3).
+  `cargo clippy -p salmon-init --all-targets` and `--target x86_64-unknown-linux-musl` clean; the musl
+  release build links `static-pie` (about 780 KB). Haskell: `Test.SalmonInitProtocolSpec` (the
+  fixture; renderings; frames; `encodeRequest` refusals; `spawnAs`; QuickCheck round trips of
+  requests, messages and frames).
+- **What was not run.** Not as PID 1, again: no qemu on the machine. So a real user switch (root
+  dropping to an account: only the unprivileged `EPERM` path ran), the socket under `/run` on a real
+  tmpfs, services surviving a supervisor restart under a real PID 1 (the pretend test kills a client,
+  not a supervisor process), and the milestone's VM tests (kill the supervisor, services survive) are
+  untested. No Haskell client opens the socket yet.
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
