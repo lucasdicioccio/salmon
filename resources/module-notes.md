@@ -6885,6 +6885,38 @@ migrated in place. And **both can drop databases**, so each is marked in its com
 is the caller's to choose and nothing else says who made it. `database`, `cloneDatabase` and
 `template` share the `Ref` key `"pg-db" (port, name)`, because they are the same effect site.
 
+**Templates and clones over a connection string** (projectz feature `e00866b3`, step 1 of
+`specs/pg-patroni.md`'s phased plan): `SreBox.PostgresTemplate.remoteTemplate` and
+`Remote.remoteCloneDatabase` (`remoteRetainedClone`/`remoteDisposableClone`), the local nodes through
+a `Remote.Admin`. What is load-bearing:
+- **The same SQL, guards and verdicts.** `prepare/lock/dropTemplateSql`, `cloneDatabaseSql`,
+  `dropCloneSql`, `inspect*Sql`, `interpret*Row` are the local ones unchanged, so every drop and adopt
+  is behind the same `salmon-template:`/`salmon-clone:` refusal, and the fingerprint is checked the
+  same way. The build is still an opaque nested walk inside `up`, between prepare and lock.
+- **Only the transport differs**: each batch goes through `Remote.upWith`/`psqlRemoteRun` (the admin
+  password read at `up`/`check`, on stdin into `PGPASSWORD`, never argv/help/notes). An unreadable
+  password file or an unrenderable member list fails `up` before any statement or build and makes
+  the check `Unknown`.
+- **Refs**: `Remote.databaseRef`, i.e. `pg-remote-db` at `(host, port, name)` (or the routed
+  `siteText`), shared with `remoteDatabase` as the local three share `pg-db`. No cluster dependency.
+  `help` appends `at SITE`; `notes` are `templateNotes`/`cloneNotes`, now top-level and used by the
+  local nodes too with the same text (pinned).
+- **Admin rights**: a superuser does everything; a `CREATEDB` admin builds, locks, clones and drops
+  what it owns (run). The lock's `pg_terminate_backend` fails without `pg_signal_backend` if another
+  role is still connected to the template (not run). The admin must not be connected to the database
+  it drops (its conninfo's db is normally `postgres`). Through a routed admin a failover between
+  prepare and lock fails the lock and the next pass starts over (reasoned, not run).
+Run: Layer 0 in `Test.PostgresTemplateRemoteSpec` (help/notes/refs pinned, local ones pinned
+unchanged; QuickCheck: refs follow site and name only, inputs show in notes, no secret in
+help/notes/ref/argv even as a `password` option, one shared argv with no `env`, the marker guard
+ahead of the drop/create for any name, the template verdict; unreadable password and empty routed
+list fail `up` without walking the build). Layer 2 in the same module, run: `postgres:16-alpine`
+over TCP only, `log_statement = all`; as the superuser build, skip, rebuild from nothing, clone,
+refuse to replace/adopt/drop a hand-made database, retained down keeps data, disposable and template
+down drop; as a `CREATEDB` admin build, clone and drop its own; neither password in the server log
+or reports. Not run: a managed server, a routed admin against Patroni, PostgreSQL other than 16, the
+`salmon-migrator config template` surface (still local only), Layer 3.
+
 Roles (`Postgres.user`, `Postgres.userPassFile`, the `pg-user` node). **Its check compares the
 declared password with the verifier in `pg_authid.rolpassword`** (`checkUserPassword`, the pure
 reading in `interpretRoleAuthRow`): the declared password is run through the stored verifier's own
@@ -6995,8 +7027,8 @@ load-bearing:
 - **Managed servers** (an admin with `CREATEDB CREATEROLE`, not a superuser, as Cloud SQL's): the
   role check cannot read `pg_authid` and is `Unknown`, so `up` re-sets the same password each pass;
   the other four converge and are skipped.
-- Nothing is dropped (`down` is nothing). Not done: templates and clones over a conninfo, a
-  `Supervision` policy, cards, a TLS client-certificate admin with no password (the password file is
+- Nothing is dropped by these five (`down` is nothing); templates and clones over a conninfo are
+  below ("Templates and clones over a connection string"). Not done: a `Supervision` policy, cards, a TLS client-certificate admin with no password (the password file is
   required).
 Run: Layer 0 in `Test.PostgresRemoteSpec` (the exact argv and conninfo; a reimplemented libpq
 conninfo parser reading back host/port/user/dbname by property for names with quotes, backslashes,

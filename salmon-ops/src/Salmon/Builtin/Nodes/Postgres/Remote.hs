@@ -30,7 +30,10 @@ What they share:
   unquoted and PostgreSQL folds it). Lower-case names behave the same.
 * __A real check__ on every node, so a rerun of a converged graph runs
   nothing. A check that cannot reach the server is 'Unknown'.
-* __Nothing is dropped__: @down@ is nothing, as for the local nodes.
+* __Nothing is dropped__ by the database, role, group, membership and grant
+  nodes: their @down@ is nothing, as for the local nodes. A clone taken down
+  with 'Discard' (and "SreBox.PostgresTemplate".@remoteTemplate@) drops, behind
+  the same marker guards as the local ones (see /Templates and clones/ below).
 
 __Routing to the leader__ is opt-in ('admin_routing', 'routedAdmin'): a
 'MultiHost' replaces the connection string's one server with every member
@@ -63,6 +66,7 @@ import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem (File, withFile)
 import Salmon.Builtin.Nodes.Postgres (
     AccessRight (..),
+    Clone (..),
     ConnString (..),
     Database (..),
     DatabaseName,
@@ -70,11 +74,19 @@ import Salmon.Builtin.Nodes.Postgres (
     PGRight (..),
     Password (..),
     Port,
+    Retention (..),
     Role,
     RoleName,
     Server (..),
     User (..),
+    cloneDatabaseSql,
+    cloneNotes,
     dollarQuote,
+    dropCloneSql,
+    inspectCloneSql,
+    inspectTemplateSql,
+    interpretCloneRow,
+    interpretTemplateRow,
     interpretRoleAuthRow,
     md5Verifier,
     quoteIdent,
@@ -99,6 +111,9 @@ data Report
     | RemoteCreateGroup !RoleName !Binary.Report
     | RemoteGroupMembership !RoleName !RoleName !Binary.Report
     | RemoteGrant !AccessRight !Binary.Report
+    | RemoteTemplateBatch !DatabaseName !Binary.Report
+    | RemoteCloneDatabase !Clone !Binary.Report
+    | RemoteDropClone !DatabaseName !Binary.Report
     deriving (Show)
 
 -------------------------------------------------------------------------------
@@ -195,6 +210,9 @@ data RemoteStatement
     | RemoteCreateGroupRole RoleName
     | RemoteAddMember RoleName RoleName
     | RemoteGrantOn AccessRight
+    | RemoteTemplateStep DatabaseName
+    | RemoteCloneFrom Clone
+    | RemoteDropCloneOf DatabaseName
 
 {- | The bash wrapper: reads the password up to a NUL into @PGPASSWORD@,
 then @exec@s psql on the rest of stdin. @-X@ so no @.psqlrc@ turns on
@@ -276,7 +294,7 @@ remoteDatabase r psql a db =
     withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCreateDB name) $ \up ->
         op "pg-remote-database" nodeps $ \actions ->
             actions
-                { ref = atSite a (\(h, p) -> mkRef "pg-remote-db" (h, p, name)) (\site -> mkRef "pg-remote-db" (site, name))
+                { ref = databaseRef a name
                 , help = Text.unwords ["create db", name, "at", adminSite a]
                 , check = existsCheck a (databaseExistsSql name) ("database " <> name <> " does not exist")
                 , up = upWith a (pure (createDatabaseSql name)) up r'
@@ -284,6 +302,15 @@ remoteDatabase r psql a db =
   where
     name = db.getDatabase
     r' = contramap (RemoteCreateDatabase name) r
+
+{- | The effect site of a database reached through this admin:
+'remoteDatabase', 'remoteCloneDatabase' and
+"SreBox.PostgresTemplate".@remoteTemplate@ share it, as their local
+counterparts share @"pg-db" (port, name)@, so declaring two of them under
+one name is a collision the fold reports.
+-}
+databaseRef :: Admin -> DatabaseName -> Ref
+databaseRef a name = atSite a (\(h, p) -> mkRef "pg-remote-db" (h, p, name)) (\site -> mkRef "pg-remote-db" (site, name))
 
 databaseExistsSql :: DatabaseName -> Text
 databaseExistsSql name = "SELECT 1 FROM pg_database WHERE datname = " <> quoteLiteral name <> ";\n"
@@ -511,3 +538,64 @@ interpretGrantRows acl out =
                 )
   where
     held = fmap Text.strip (Text.lines out)
+
+-------------------------------------------------------------------------------
+-- templates and clones
+
+{- $remoteTemplates
+The local template builtins ("Salmon.Builtin.Nodes.Postgres", /Template
+databases/), through the admin connection: the same SQL, so the same
+'Salmon.Builtin.Nodes.Postgres.templateMarker' and
+'Salmon.Builtin.Nodes.Postgres.cloneMarker' guards in front of every drop and
+adopt, and the same readings of the catalog. Only the way psql is reached
+changes (the admin password on stdin, never in argv).
+
+What the admin needs: a superuser does everything. A role with @CREATEDB@
+only can build, lock and drop templates and clones it owns (PostgreSQL lets
+a database's owner set @IS_TEMPLATE@, comment on it and drop it), but the
+lock's @pg_terminate_backend@ refuses to evict another role's session unless
+the admin holds @pg_signal_backend@, which then fails the lock. The admin
+must not be connected to the database it drops ('admin_conn''s database is
+normally @postgres@).
+-}
+
+-- | 'Salmon.Builtin.Nodes.Postgres.checkTemplate' through the admin connection.
+remoteCheckTemplate :: Admin -> DatabaseName -> Text -> IO CheckResult
+remoteCheckTemplate a name fp =
+    either (const Unknown) (interpretTemplateRow name fp) <$> remoteQuery a (inspectTemplateSql name <> ";\n")
+
+-- | 'Salmon.Builtin.Nodes.Postgres.checkClone' through the admin connection.
+remoteCheckClone :: Admin -> DatabaseName -> IO CheckResult
+remoteCheckClone a name =
+    either (const Unknown) (interpretCloneRow name) <$> remoteQuery a (inspectCloneSql name <> ";\n")
+
+{- | 'Salmon.Builtin.Nodes.Postgres.cloneDatabase' through the admin
+connection: a database copied once from a template, marked
+@salmon-clone:@; @up@ refuses to adopt, and a 'Discard' @down@ refuses to
+drop, a database without that mark. Keyed by 'databaseRef'.
+-}
+remoteCloneDatabase :: Reporter Report -> Track' (Binary "psql") -> Admin -> Track' DatabaseName -> Retention -> Clone -> Op
+remoteCloneDatabase r psql a mktemplate retention c =
+    withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteCloneFrom c) $ \create ->
+        withBinaryStdinAtUp psql (psqlRemoteRun a) (RemoteDropCloneOf name) $ \dropIt ->
+            op "pg-remote-clone" (deps [run mktemplate c.clone_template]) $ \actions ->
+                actions
+                    { ref = databaseRef a name
+                    , help = Text.unwords ["clone", name, "from template", c.clone_template, "at", adminSite a]
+                    , notes = cloneNotes retention
+                    , check = remoteCheckClone a name
+                    , up = upWith a (pure (cloneDatabaseSql c)) create (contramap (RemoteCloneDatabase c) r)
+                    , down = case retention of
+                        Retain -> pure ()
+                        Discard -> upWith a (pure (dropCloneSql name)) dropIt (contramap (RemoteDropClone name) r)
+                    }
+  where
+    name = c.clone_database
+
+-- | 'remoteCloneDatabase' whose data outlives a teardown: an open PR's environment.
+remoteRetainedClone :: Reporter Report -> Track' (Binary "psql") -> Admin -> Track' DatabaseName -> Clone -> Op
+remoteRetainedClone r psql a mktemplate = remoteCloneDatabase r psql a mktemplate Retain
+
+-- | 'remoteCloneDatabase' that goes with its teardown: a test fixture, or a PR's environment once merged.
+remoteDisposableClone :: Reporter Report -> Track' (Binary "psql") -> Admin -> Track' DatabaseName -> Clone -> Op
+remoteDisposableClone r psql a mktemplate = remoteCloneDatabase r psql a mktemplate Discard

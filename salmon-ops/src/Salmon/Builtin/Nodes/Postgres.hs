@@ -1668,13 +1668,17 @@ cloneDatabase r psql port mktemplate retention c =
                 actions
                     { ref = mkRef "pg-db" (port, c.clone_database)
                     , help = Text.unwords ["clone", c.clone_database, "from template", c.clone_template]
-                    , notes = ["copied once: rebuilding the template does not refresh it", retentionNote]
+                    , notes = cloneNotes retention
                     , check = checkClone port c.clone_database
                     , up = create (contramap (PGCloneDatabase c) r)
                     , down = case retention of
                         Retain -> pure ()
                         Discard -> dropIt (contramap (PGDropClone c.clone_database) r)
                     }
+
+-- | A clone's @notes@, local or over a connection string: what it is, and what @down@ does to it.
+cloneNotes :: Retention -> [Text]
+cloneNotes retention = ["copied once: rebuilding the template does not refresh it", retentionNote]
   where
     retentionNote = case retention of
         Retain -> "down keeps the database"
