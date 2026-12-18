@@ -71,7 +71,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, 
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
 
-import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
+import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -259,6 +259,7 @@ not should see why, not a red test.
 -}
 requirePrereqs :: (FilePath -> IO ()) -> IO ()
 requirePrereqs act = do
+    optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     qemu <- findExecutable "qemu-system-x86_64"
     rootfsOk <- doesFileExist (pgRootfs </> "etc/issue")
@@ -269,6 +270,7 @@ requirePrereqs act = do
     hostSsh <- findExecutable "ssh"
     case () of
         _
+            | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "no VM privileges (run salmon-qemu-host-setup-fixture, or use sudo)"
             | Nothing <- qemu -> skip "qemu-system-x86_64 not on PATH"
             | not rootfsOk ->

@@ -279,6 +279,7 @@ vmTests =
 
 requireWgVmPrereqs :: (FilePath -> IO ()) -> IO ()
 requireWgVmPrereqs act = do
+    optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     hasQemu <- (/= Nothing) <$> findExecutable "qemu-system-x86_64"
     fixture <- findExecutable "salmon-wireguard-mesh-fixture"
@@ -286,6 +287,7 @@ requireWgVmPrereqs act = do
     hasR <- doesFileExist (rightRootfs <> "/etc/issue")
     case fixture of
         _
+            | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
             | not hasL -> skip ("no VM rootfs at " <> leftRootfs <> " (see Test.WireGuardMeshVmsSpec)")

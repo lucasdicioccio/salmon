@@ -9358,3 +9358,41 @@ check and never `cp`s; the Debian script neither strips nor changes); `salmon-gu
 `--static` directive against the cached image and volume, after the rebase on master (no dependency rebuilt, only
 salmon's own changed modules and the four links); the four outputs (`file`: "statically linked, stripped",
 54.7/54.7/33.9/35.5 MB) each print their usage in `debian:bookworm-slim` and `busybox`.
+
+### Layer 3 on the dev host: the tier's first boots, and the fixtures on a real guest (bug `4c42a9dc`)
+
+The host is Ubuntu 26.04 (glibc 2.43), qemu 10.2.1, `/dev/kvm` opened through a logind ACL (the user is not in the
+`kvm` group), the grants and the smoke rootfs from `salmon-dev-host` (`/var/lib/salmon-test-vms/smoke/root`,
+Debian 13.8, glibc 2.41). No sudo.
+
+- **Opt-in switch: `SALMON_TEST_VMS=1`** (`Test.Harness.vmTierOptedIn`). Before, the tier was "opt-in by having built
+  the machine for it"; once `salmon-dev-host` had run, a plain `cabal test salmon-ops-recipes` booted the smoke guest.
+  Every Layer 3 prerequisite check (`QemuSmokeSpec`, `PostgresVms` (replication, switchover, pgpair),
+  `PatroniVms`, `PgBackupSpec`, `MigratorTemplateSpec`, `WireGuardMeshVmsSpec`, `InitBootVmSpec`) now asks it first
+  and skips loudly without it. `DebootstrapSpec` keeps its own `SALMON_TEST_RUN_DEBOOTSTRAP` and root check.
+  `QemuShutdownSpec` (a qemu process, no guest) is not gated.
+- **KVM is asked, not assumed**: `withVmAt` passed `vm_enable_kvm = True` whatever the host, though its haddock
+  called it best-effort; it now asks `kvmUsable` (`/dev/kvm` openable read-write, as `InitBootVmSpec` already did),
+  so a host without KVM boots under TCG instead of qemu refusing to start. Same command line here.
+- **`QemuSmokeSpec`'s second case**: every binary `salmon-guest-fixtures` built (both flavours, under
+  `$SALMON_GUEST_FIXTURES_DIR` or the cache) is copied into the guest's `/tmp` (a tmpfs, one at a time, never into
+  the shared 9p tree) and run with `--help`; it must print its own `usage:` (not the exit code: the fixtures'
+  parsers exit 1 on `--help`). No container build: skipped loudly. It boots its own guest at `testVmAddr2`, after
+  the first case (`sequentialTestGroup`).
+- **A `-p` on a VM spec runs every Layer 2 spec before it** (`heavy` is a `sequentialTestGroup`, and tasty pulls in
+  dependencies), ten minutes here. To run only the qemu tier, run with a `PATH` that lacks `podman` (the Layer 2
+  specs skip on `requireExecutable`); that is how the runs below were made.
+
+**Run (2026-12-18):** `salmon-guest-fixtures config build --static` + `run up` (cached Alpine image and volume)
+gave the four stripped static binaries. With `SALMON_TEST_VMS=1`: `QemuSmokeSpec` both cases **passed** (each case
+40-70 s under KVM, boot and teardown included; each of the four musl fixtures prints its usage on the Debian 13.8 guest). **Negative control**:
+the host build of `salmon-wireguard-mesh-fixture` (`objdump -T`: needs `GLIBC_2.43`) put where the musl one would
+be fails the same case on the guest with `` libm.so.6: version `GLIBC_2.43' not found ``, which is the bug, now seen
+on a guest. No qemu process, user unit or tap was left behind. Without the switch, every qemu spec printed
+`SKIPPED: SALMON_TEST_VMS is not 1`.
+**Not run, for want of root** (each skips loudly, naming its `sudo` build command): every rootfs other than the smoke
+one is debootstrapped as root under `/var/lib/salmon-test-vms`, and none exists here, so `PostgresReplicationSpec`,
+`PostgresSwitchoverSpec`, `PgPairDemoSpec`, `PgBackupSpec`, `MigratorTemplateSpec`, `PatroniHarnessSpec`,
+`PatroniArchiveVmsSpec`, `WireGuardMeshVmsSpec` and `InitBootVmSpec` did not boot. Consequently no fixture's `up`
+has run on a guest yet, statically linked or not (the musl NSS caveat above still stands), and `guestBinary`'s
+resolution is exercised only by the skip paths. The Debian-flavour (trixie) fixture outputs were not rebuilt.

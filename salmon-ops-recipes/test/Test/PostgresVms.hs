@@ -64,12 +64,14 @@ qemu, the bridge privileges, and the two rootfses. See
 -}
 requirePgVmPrereqs :: IO () -> IO ()
 requirePgVmPrereqs act = do
+    optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     hasQemu <- (/= Nothing) <$> findExecutable "qemu-system-x86_64"
     hasA <- doesFileExist (primaryRootfs <> "/etc/issue")
     hasB <- doesFileExist (standbyRootfs <> "/etc/issue")
     case () of
         _
+            | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
             | not hasA -> skip ("no VM rootfs at " <> primaryRootfs <> " (see Test.PostgresReplicationSpec)")
