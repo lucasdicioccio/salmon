@@ -39,6 +39,8 @@ import System.FilePath ((</>))
 import System.IO (Handle, IOMode (ReadMode), hClose, hPutStr, withFile)
 import System.IO.Temp (withSystemTempFile)
 import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.IO (FdOption (CloseOnExec), queryFdOption)
+import System.Posix.Types (Fd (..))
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -66,6 +68,7 @@ tests =
         , testCase "a client that half-closes after typing still gets its reports" halfCloseStillAnswered
         , testCase "what a node says during a client's command reaches that client, and no other" nodeLinesReachTheirClient
         , testCase "the socket is owner-only, refused while live, replaced when stale, refused when too long" socketFileRules
+        , testCase "the listening socket is close-on-exec" listenerIsCloseOnExec
         ]
 
 -------------------------------------------------------------------------------
@@ -449,6 +452,17 @@ socketFileRules =
         assertEqual "the longest path binds" (Right ()) (fits :: Either Socket.ListenError ())
         over <- try (Socket.withUnixListener tooLong (const (pure ())))
         assertEqual "one more is refused" (Left (Socket.PathTooLong tooLong Socket.unixPathMax (Socket.unixPathMax - 1))) over
+
+{- | No child a node spawns holds the listener open: @network@'s
+'Socket.socket' does not set @SOCK_CLOEXEC@ and nothing passes
+@close_fds@, so 'Socket.withUnixListener' marks it itself.
+-}
+listenerIsCloseOnExec :: IO ()
+listenerIsCloseOnExec =
+    withSocketDir $ \dir ->
+        Socket.withUnixListener (dir </> "cloexec.sock") $ \listener -> do
+            marked <- Socket.withFdSocket (Socket.listenerSocket listener) (\fd -> queryFdOption (Fd fd) CloseOnExec)
+            assertBool "the listener is close-on-exec" marked
 
 -------------------------------------------------------------------------------
 

@@ -42,6 +42,7 @@ module Salmon.Actions.Serve.Socket (
     withUnixListener,
     ListenError (..),
     unixPathMax,
+    closeOnExec,
 
     -- * Plugging into the loop
     listenerProducer,
@@ -134,6 +135,10 @@ withUnixListener path = bracket acquire release
         when (length path >= unixPathMax) (throwIO (PathTooLong path (length path) (unixPathMax - 1)))
         clearStale
         sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
+        -- network's socket sets SOCK_NONBLOCK but not SOCK_CLOEXEC (its
+        -- accept does): without this every child a node spawns would hold
+        -- the listener open
+        closeOnExec sock
         Socket.bind sock (Socket.SockAddrUnix path) `onFailure` Socket.close sock
         (setFileMode path 0o600 >> Socket.listen sock 16) `onFailure` (Socket.close sock >> removeFile path)
         Listener path sock <$> newTVarIO Map.empty <*> newIORef 0
@@ -174,12 +179,21 @@ withUnixListener path = bracket acquire release
             (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol)
             Socket.close
             ( \probe -> do
+                closeOnExec probe
                 r <- tryIO (Socket.connect probe (Socket.SockAddrUnix path))
                 pure (either (const False) (const True) r)
             )
 
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try
+
+{- | Mark a socket close-on-exec. @network@'s 'Socket.socket' does not (its
+'Socket.accept' does), @process@ spawns without @close_fds@, and every node
+of a @serve@ loop runs children: an unmarked listener stays open, and
+accepting, in each of them for as long as it lives.
+-}
+closeOnExec :: Socket -> IO ()
+closeOnExec sock = Socket.withFdSocket sock Socket.setCloseOnExecIfNeeded
 
 -------------------------------------------------------------------------------
 

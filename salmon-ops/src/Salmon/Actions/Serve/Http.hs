@@ -419,6 +419,7 @@ withTcpListener host port act = do
         (a : _) -> pure a
         [] -> throwIO (userError ("no address to bind for " <> host <> ":" <> show port))
     bracket (Socket.openSocket addr) Socket.close $ \sock -> do
+        Socket.closeOnExec sock
         Socket.setSocketOption sock Socket.ReuseAddr 1
         Socket.bind sock (Socket.addrAddress addr)
         Socket.listen sock 16

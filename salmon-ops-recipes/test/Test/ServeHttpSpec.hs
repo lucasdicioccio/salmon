@@ -258,12 +258,28 @@ finish running = do
 -------------------------------------------------------------------------------
 -- an http client over the unix socket
 
+{- | A manager over the unix socket that opens one connection per request.
+
+@managerIdleConnectionCount = 0@ makes @http-client@ close a connection
+when its response is done instead of pooling it, so no request is ever
+sent on a reused keep-alive connection. With pooling, the first request on
+a reused connection was now and then never read by the server (warp 3.4.22,
+network 3.2.16, GHC 9.10.3: the bytes sat in the server's receive queue and
+the test failed "no answer within 10s", feature @e771bfed@); why is
+@32c8e978@'s question, not this spec's. The spec's claims are about the
+routes, not about connection reuse.
+
+Each socket is close-on-exec: the suite spawns children from other groups
+while this one runs, and nothing passes @close_fds@.
+-}
 unixManager :: FilePath -> IO HTTP.Manager
 unixManager path =
     HTTP.newManager
         HTTP.defaultManagerSettings
-            { HTTP.managerRawConnection = pure $ \_ _ _ -> do
+            { HTTP.managerIdleConnectionCount = 0
+            , HTTP.managerRawConnection = pure $ \_ _ _ -> do
                 sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
+                Socket.withFdSocket sock Socket.setCloseOnExecIfNeeded
                 Socket.connect sock (Socket.SockAddrUnix path)
                 makeConnection (SocketBS.recv sock 4096) (SocketBS.sendAll sock) (Socket.close sock)
             }
