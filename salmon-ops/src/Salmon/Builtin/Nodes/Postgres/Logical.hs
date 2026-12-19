@@ -5,7 +5,10 @@ replicate, a publication naming the tables, and possibly a logical
 replication slot.
 
 Every node here talks to the cluster as the @postgres@ OS user, as the rest
-of "Salmon.Builtin.Nodes.Postgres" does, and has a real check.
+of "Salmon.Builtin.Nodes.Postgres" does, through an @Invoker@ (the plain
+names use 'Salmon.Builtin.Nodes.Postgres.postgresAdmin', @runuser -u
+postgres --@; each has an @As@ variant taking another one), and has a real
+check, asked through the same invoker.
 
 Nothing here drops or lowers anything: @down@ is nothing for all four. A
 publication or a slot that disappears under a running CDC mirror breaks it,
@@ -25,7 +28,7 @@ import qualified Data.Text.Encoding as Text
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin)
+import Salmon.Builtin.Nodes.Binary (Binary, Invoker, withInvokerStdin)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Postgres (
     DatabaseName,
@@ -34,12 +37,15 @@ import Salmon.Builtin.Nodes.Postgres (
     ReplicationSlotName,
     RoleName,
     dollarQuote,
+    keepDefaultNotes,
     postgresAdmin,
     postgresAdminRef,
-    psqlBatchIn_Sudo,
-    psqlBatchRun_Sudo,
-    psqlQueryIn_Sudo,
-    psqlQuery_Sudo,
+    postgresNodeRef,
+    postgresQueries,
+    psqlBatchIn,
+    psqlBatchRun,
+    psqlQueryAs,
+    psqlQueryInAs,
     quoteIdent,
     quoteLiteral,
  )
@@ -73,9 +79,9 @@ business.
 The 'Ref' is 'Salmon.Builtin.Nodes.Postgres.alterSystemSet''s for
 @wal_level@ on this port through the default invoker
 ('Salmon.Builtin.Nodes.Postgres.postgresAdminRef' of
-'Salmon.Builtin.Nodes.Postgres.postgresAdmin'; this node still runs
-@sudo -u postgres@ and takes no @Invoker@), on
-purpose: it is the same effect site. A
+'Salmon.Builtin.Nodes.Postgres.postgresAdmin'; 'logicalWalLevelAs' keys it
+through its own invoker, as 'Salmon.Builtin.Nodes.Postgres.alterSystemSetAs'
+does), on purpose: it is the same effect site. A
 declaration that also uses
 'Salmon.Builtin.Nodes.Postgres.primaryReplicationSetup' (which sets
 @replica@) has two nodes on one site, which the fold reports as
@@ -85,14 +91,19 @@ gives a streaming standby, so drop the other one.
 @down@ is nothing.
 -}
 logicalWalLevel :: Reporter Report -> Track' (Binary "psql") -> Port -> Op
-logicalWalLevel r psql port =
-    withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 walLevelSql) $ \apply ->
+logicalWalLevel r psql = logicalWalLevelAs r (postgresAdmin psql)
+
+-- | 'logicalWalLevel' with its @psql@ run by this 'Invoker'; renders as 'logicalWalLevel' for the default one.
+logicalWalLevelAs :: Reporter Report -> Invoker "psql" -> Port -> Op
+logicalWalLevelAs r psql port =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 walLevelSql) $ \apply ->
         op "pg-wal-level-logical" nodeps $ \actions ->
             actions
-                { ref = postgresAdminRef (postgresAdmin psql) "pg-alter-system" (port, "wal_level" :: Text)
+                { ref = postgresAdminRef psql "pg-alter-system" (port, "wal_level" :: Text)
                 , help = "ALTER SYSTEM SET wal_level = logical"
                 , notes = ["port " <> Text.pack (show port), "takes effect at the next restart of the cluster", "down leaves wal_level as it is"]
-                , check = either (const Unknown) interpretWalLevel <$> psqlQuery_Sudo port walLevelInFilesSql
+                , check = either (const Unknown) interpretWalLevel <$> psqlQueryAs psql port walLevelInFilesSql
                 , up = apply (contramap LRWalLevel r)
                 }
 
@@ -119,14 +130,22 @@ interpretWalLevel out = case Text.strip out of
 (a standby's replication user) may count on it.
 -}
 replicationRole :: Reporter Report -> Track' (Binary "psql") -> Port -> RoleName -> Op
-replicationRole r psql port name =
-    withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 (replicationRoleSql name)) $ \apply ->
+replicationRole r psql = replicationRoleAs r (postgresAdmin psql)
+
+{- | 'replicationRole' with its @psql@ run by this 'Invoker'; renders as
+'replicationRole' for the default one ('postgresNodeRef' keys another
+identity's node apart).
+-}
+replicationRoleAs :: Reporter Report -> Invoker "psql" -> Port -> RoleName -> Op
+replicationRoleAs r psql port name =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 (replicationRoleSql name)) $ \apply ->
         op "pg-role-replication" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-role-replication" (port, name)
+                { ref = postgresNodeRef psql "pg-role-replication" (port, name)
                 , help = "give role " <> name <> " the REPLICATION attribute"
                 , notes = ["port " <> Text.pack (show port)]
-                , check = either (const Unknown) (interpretReplicationRole name) <$> psqlQuery_Sudo port (replicationRoleCheckSql name)
+                , check = either (const Unknown) (interpretReplicationRole name) <$> psqlQueryAs psql port (replicationRoleCheckSql name)
                 , up = apply (contramap (LRReplicationRole name) r)
                 }
 
@@ -192,14 +211,22 @@ The check: absent or unmarked is a 'Failure' (@up@ then creates or refuses),
 a different set of tables is a 'Failure' naming them. @down@ is nothing.
 -}
 publication :: Reporter Report -> Track' (Binary "psql") -> Port -> Publication -> Op
-publication r psql port pub =
-    withBinaryStdin psql (psqlBatchIn_Sudo port pub.pubDatabase) PsqlBatch (Text.encodeUtf8 (publicationSql pub)) $ \apply ->
+publication r psql = publicationAs r (postgresAdmin psql)
+
+{- | 'publication' with its @psql@ run by this 'Invoker'; renders as
+'publication' for the default one ('postgresNodeRef' keys another
+identity's node apart).
+-}
+publicationAs :: Reporter Report -> Invoker "psql" -> Port -> Publication -> Op
+publicationAs r psql port pub =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchIn port pub.pubDatabase) PsqlBatch (Text.encodeUtf8 (publicationSql pub)) $ \apply ->
         op "pg-publication" nodeps $ \actions ->
             actions
-                { ref = mkRef "pg-publication" (port, pub.pubDatabase, pub.pubName)
+                { ref = postgresNodeRef psql "pg-publication" (port, pub.pubDatabase, pub.pubName)
                 , help = "publication " <> pub.pubName <> " in " <> pub.pubDatabase
                 , notes = ["port " <> Text.pack (show port), "tables: " <> Text.intercalate ", " (fmap renderQualified (sort pub.pubTables))]
-                , check = checkPublication port pub
+                , check = checkPublicationAs psql port pub
                 , up =
                     if null pub.pubTables
                         then throwIO (LogicalRefused ("publication " <> pub.pubName <> " declares no table"))
@@ -251,9 +278,13 @@ publicationTablesSql pub =
         <> " ORDER BY 1"
 
 checkPublication :: Port -> Publication -> IO CheckResult
-checkPublication port pub = do
-    marker <- psqlQueryIn_Sudo port pub.pubDatabase (publicationMarkerSql pub)
-    tables <- psqlQueryIn_Sudo port pub.pubDatabase (publicationTablesSql pub)
+checkPublication = checkPublicationAs postgresQueries
+
+-- | 'checkPublication' asking through this 'Invoker'.
+checkPublicationAs :: Invoker "psql" -> Port -> Publication -> IO CheckResult
+checkPublicationAs inv port pub = do
+    marker <- psqlQueryInAs inv port pub.pubDatabase (publicationMarkerSql pub)
+    tables <- psqlQueryInAs inv port pub.pubDatabase (publicationTablesSql pub)
     pure $ case (marker, tables) of
         (Right m, Right t) -> interpretPublication pub m t
         _ -> Unknown
@@ -299,7 +330,7 @@ that names none, which is the simpler choice; declare one here when it
 should exist before the mirror, or outlive it.
 
 The 'Ref' is the physical slot node's
-('Salmon.Builtin.Nodes.Postgres.replicationSlot') through the default
+('Salmon.Builtin.Nodes.Postgres.replicationSlotAs') through the same
 invoker, the slot's name and that identity, as for 'logicalWalLevel': one
 cluster has one slot of a name.
 
@@ -307,14 +338,19 @@ cluster has one slot of a name.
 stream.
 -}
 logicalSlot :: Reporter Report -> Track' (Binary "psql") -> Port -> DatabaseName -> ReplicationSlotName -> Op
-logicalSlot r psql port db slot =
-    withBinaryStdin psql (psqlBatchIn_Sudo port db) PsqlBatch (Text.encodeUtf8 (logicalSlotSql db slot)) $ \apply ->
+logicalSlot r psql = logicalSlotAs r (postgresAdmin psql)
+
+-- | 'logicalSlot' with its @psql@ run by this 'Invoker'; renders as 'logicalSlot' for the default one.
+logicalSlotAs :: Reporter Report -> Invoker "psql" -> Port -> DatabaseName -> ReplicationSlotName -> Op
+logicalSlotAs r psql port db slot =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchIn port db) PsqlBatch (Text.encodeUtf8 (logicalSlotSql db slot)) $ \apply ->
         op "pg-logical-slot" nodeps $ \actions ->
             actions
-                { ref = postgresAdminRef (postgresAdmin psql) "pg-replication-slot" slot
+                { ref = postgresAdminRef psql "pg-replication-slot" slot
                 , help = "logical replication slot " <> slot <> " in " <> db
                 , notes = ["port " <> Text.pack (show port), "plugin " <> slotPlugin, "down leaves the slot: an unread slot keeps WAL"]
-                , check = either (const Unknown) (interpretSlot db slot) <$> psqlQueryIn_Sudo port db (slotCheckSql slot)
+                , check = either (const Unknown) (interpretSlot db slot) <$> psqlQueryInAs psql port db (slotCheckSql slot)
                 , up = apply (contramap (LRSlot slot) r)
                 }
 

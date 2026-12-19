@@ -30,11 +30,11 @@ import System.Process.ListLike (CreateProcess (..), proc)
 import Salmon.Actions.UpDown (CheckResult (..))
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), justInstall, runsAsNote, untrackedExec, untrackedInvokerExec, withBinary, withBinaryStdin, withInvoker, withInvokerStdinAtUp)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Invoker (..), justInstall, runsAsNote, untrackedExec, untrackedInvokerExec, untrackedInvokerOutput, withBinary, withBinaryStdin, withInvoker, withInvokerStdin, withInvokerStdinAtUp)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem (File, withFile)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
-import Salmon.Builtin.Nodes.RunAs (Mechanism (..), RunAs (..), runAsUser)
+import Salmon.Builtin.Nodes.RunAs (Mechanism (..), RunAs (..), describeRunAs, runAsUser)
 import qualified Salmon.Builtin.Nodes.User.Identity as Identity
 import Salmon.Op.OpGraph
 import Salmon.Op.Ref
@@ -341,7 +341,7 @@ userAs r server psql port user pwd =
             actions
                 { ref = postgresAdminRef psql "pg-user" user.userRole
                 , help = Text.unwords ["create user", user.userRole]
-                , check = checkUserPassword port user.userRole (pure pwd)
+                , check = checkUserPasswordAs psql port user.userRole (pure pwd)
                 , up = psqlAdminStdin createUser >>= \stdin -> up stdin r'
                 }
   where
@@ -368,7 +368,7 @@ userPassFileAs r server psql port genpass user =
                     actions
                         { ref = postgresAdminRef psql "pg-user" user.userRole
                         , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
-                        , check = checkUserPassword port user.userRole (readPassword passfile)
+                        , check = checkUserPasswordAs psql port user.userRole (readPassword passfile)
                         , up = do
                             up =<< fmap Password (Text.readFile passfile)
                         }
@@ -411,11 +411,17 @@ Nothing secret leaves this function: the query names the role only, and a
 password.
 -}
 checkUserPassword :: Port -> RoleName -> IO Password -> IO CheckResult
-checkUserPassword port name readPass = do
+checkUserPassword = checkUserPasswordAs postgresQueries
+
+{- | 'checkUserPassword' asking through this 'Invoker' ('psqlQueryAs'):
+'userAs' and 'userPassFileAs' check with the invoker their @up@ runs under.
+-}
+checkUserPasswordAs :: Invoker "psql" -> Port -> RoleName -> IO Password -> IO CheckResult
+checkUserPasswordAs inv port name readPass = do
     pass <- try readPass :: IO (Either IOException Password)
     case pass of
         Left _ -> pure Unknown
-        Right pwd -> either (const Unknown) (interpretRoleAuthRow name pwd) <$> psqlQuery_Sudo port (roleAuthSql name)
+        Right pwd -> either (const Unknown) (interpretRoleAuthRow name pwd) <$> psqlQueryAs inv port (roleAuthSql name)
 
 {- | One row, @t|VERIFIER@ or @f|VERIFIER@ (empty for a role without a
 password), or none when the role does not exist. @pg_authid@, not
@@ -787,14 +793,74 @@ node declared through the default invoker. A declaration under two
 identities is two effect sites, two nodes (not a @Conflicting@ pair), each
 running its idempotent command.
 
-The nodes that share an admin node's effect site on purpose and do not
-take an 'Invoker' ("Salmon.Builtin.Nodes.Postgres.Logical"'s @wal_level@
-and slot nodes, 'cloneDatabase' and "SreBox.PostgresTemplate".@template@
-through 'cloneSiteRef') key it with 'postgresAdminRunAs', so they still
-collide with the admin nodes declared through the default invoker.
+The nodes that share an admin node's effect site on purpose
+("Salmon.Builtin.Nodes.Postgres.Logical"'s @wal_level@ and slot nodes,
+'cloneDatabaseAs' and "SreBox.PostgresTemplate".@templateAs@ through
+'cloneSiteRefAs') key it with this too, through their own invoker (feature
+@3b1da0cf@; through 'postgresAdminRunAs' before it), so they collide with
+the admin nodes declared through the same invoker.
 -}
 postgresAdminRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
 postgresAdminRef inv kind key = mkRef kind (key, inv.invoker_runAs)
+
+{- | The default 'Invoker' of a query or batch that is not tied to a node's
+@psql@ binary (a @check@, or a node that runs its batch in 'IO'):
+'postgresAdmin' of no binary. Only its identity and its environment and
+working-directory policies matter there: a check adds nothing to the graph.
+-}
+postgresQueries :: Invoker "psql"
+postgresQueries = postgresAdmin ignoreTrack
+
+{- | The 'Ref' of a node that ran @sudo -u postgres@ before it took an
+'Invoker' (feature @3b1da0cf@: the extension, publication, replication
+role, preload, pgbouncer lookup-function nodes): its old bare
+@'mkRef' kind key@ for the default identity ('postgresAdminRunAs'), so no
+existing declaration gets a new 'Ref', and @(key, runAs)@ for any other
+identity, so one declaration under two identities is two effect sites.
+This is the rule 'postgresAdminRef' had before feature @063ed470@; those
+nodes were keyed without an identity, and the owner asked that existing
+declarations keep rendering the same. Nodes that share an admin node's site
+('Salmon.Builtin.Nodes.Postgres.Logical.logicalWalLevel', a clone, a
+template) keep 'postgresAdminRef'.
+-}
+postgresNodeRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
+postgresNodeRef inv kind key
+    | inv.invoker_runAs == postgresAdminRunAs = mkRef kind key
+    | otherwise = mkRef kind (key, inv.invoker_runAs)
+
+{- | The note 'withInvoker' adds for the default identity, @runs as postgres
+via runuser@, taken off again: the nodes converted by feature @3b1da0cf@
+(which ran @sudo -u postgres@ and said nothing about it) keep the @notes@
+they had under the default invoker, so their existing declarations render
+as before (the owner's ask on that card). Any other identity keeps the
+note, as for every 'withInvoker' node, and so do an environment or
+working-directory policy's notes. Apply it to the outermost 'Op' of the
+node (after every nested 'withInvoker', each of which adds the note).
+
+The twelve admin nodes ('database', 'user', ...) are not converted this
+way: they carry the note since PR 376.
+-}
+keepDefaultNotes :: Invoker x -> Op -> Op
+keepDefaultNotes inv
+    | inv.invoker_runAs == postgresAdminRunAs = amendNode (\e -> e{notes = filter (/= defaultNote) e.notes})
+    | otherwise = id
+  where
+    defaultNote = "runs as " <> describeRunAs postgresAdminRunAs
+
+{- | For a node that runs its invoker's commands in 'IO' ('psqlBatchOrThrowAs')
+rather than through 'withInvoker': what 'withInvoker' would add, i.e. the
+identity's provisioning as a predecessor and the runs-as, environment and
+working-directory notes, the runs-as note left off for the default
+identity ('keepDefaultNotes').
+-}
+invokedNode :: Invoker x -> Op -> Op
+invokedNode inv o =
+    keepDefaultNotes inv . withIdentity $
+        amendNode (Binary.cwdPolicyNote inv.invoker_cwd . Binary.envPolicyNote inv.invoker_env . runsAsNote inv.invoker_runAs) o
+  where
+    withIdentity o' = case inv.invoker_runAs of
+        RunAsSelf -> o'
+        r -> o' `inject` run inv.invoker_identity r
 
 {- | commands to bootstrap PG roles and dbs as admin
 expected to run as user "postgres" in Debian to handle the nopassword initial state
@@ -1267,9 +1333,13 @@ clusterStatusOutput = do
 
 -- | Is any setting on this cluster waiting for a restart?
 checkNoPendingRestart :: Port -> IO CheckResult
-checkNoPendingRestart port =
+checkNoPendingRestart = checkNoPendingRestartAs postgresQueries
+
+-- | 'checkNoPendingRestart' asking through this 'Invoker' ('psqlQueryAs').
+checkNoPendingRestartAs :: Invoker "psql" -> Port -> IO CheckResult
+checkNoPendingRestartAs inv port =
     either (const Unknown) interpretPendingRestart
-        <$> psqlQuery_Sudo port "SELECT coalesce(string_agg(name, ','), '') FROM pg_settings WHERE pending_restart"
+        <$> psqlQueryAs inv port "SELECT coalesce(string_agg(name, ','), '') FROM pg_settings WHERE pending_restart"
 
 -- | The verdict 'checkNoPendingRestart' draws, split out so it is testable without a cluster.
 interpretPendingRestart :: Text -> CheckResult
@@ -1657,22 +1727,27 @@ dollarQuote body = tag <> body <> tag
         (t : _) -> t
         [] -> error "unreachable: infinitely many candidate tags"
 
--- | A batch of SQL, fed to @psql@ on stdin as the @postgres@ OS user.
+-- | A batch of SQL, fed to @psql@ on stdin (as the @postgres@ OS user, through 'postgresAdmin').
 data PsqlBatch = PsqlBatch
 
 {- | @ON_ERROR_STOP@ is not optional: @psql@ reading a script carries on past
 a failed statement and exits @0@, so without it a refused drop would be
 followed by the @CREATE@ it was guarding, and the node would report success.
--}
-psqlBatchRun_Sudo :: Port -> Command "psql" PsqlBatch
-psqlBatchRun_Sudo port = psqlBatchIn_Sudo port "postgres"
 
--- | 'psqlBatchRun_Sudo' connected to a named database (an extension lives in one).
-psqlBatchIn_Sudo :: Port -> DatabaseName -> Command "psql" PsqlBatch
-psqlBatchIn_Sudo port db = Command go
+Renders the bare command (@psql -p PORT ...@); the nodes run it through an
+'Invoker', by default 'postgresAdmin', which prefixes @runuser -u postgres
+--@. It was @psqlBatchRun_Sudo@, with @sudo -u postgres@ in front, until
+feature @3b1da0cf@.
+-}
+psqlBatchRun :: Port -> Command "psql" PsqlBatch
+psqlBatchRun port = psqlBatchIn port "postgres"
+
+-- | 'psqlBatchRun' connected to a named database (an extension lives in one).
+psqlBatchIn :: Port -> DatabaseName -> Command "psql" PsqlBatch
+psqlBatchIn port db = Command go
   where
     go PsqlBatch =
-        proc "sudo" ["-u", "postgres", "psql", "-p", show port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", Text.unpack db]
+        proc "psql" ["-p", show port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", Text.unpack db]
 
 -- | Aborts the batch unless @name@ is absent or its comment starts with @marker@.
 refuseUnmarked :: Text -> Text -> DatabaseName -> Text
@@ -1729,8 +1804,12 @@ inspectTemplateSql name =
 
 -- | Is @name@ a finished, locked template built from @fingerprint@.
 checkTemplate :: Port -> DatabaseName -> Text -> IO CheckResult
-checkTemplate port name fingerprint =
-    either (const Unknown) (interpretTemplateRow name fingerprint) <$> psqlQuery_Sudo port (inspectTemplateSql name)
+checkTemplate = checkTemplateAs postgresQueries
+
+-- | 'checkTemplate' asking through this 'Invoker' ('psqlQueryAs').
+checkTemplateAs :: Invoker "psql" -> Port -> DatabaseName -> Text -> IO CheckResult
+checkTemplateAs inv port name fingerprint =
+    either (const Unknown) (interpretTemplateRow name fingerprint) <$> psqlQueryAs inv port (inspectTemplateSql name)
 
 {- | The verdict 'checkTemplate' draws, split out so it is testable without a
 cluster.
@@ -1798,8 +1877,12 @@ inspectCloneSql name =
     "SELECT 'row:' || coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = " <> quoteLiteral name
 
 checkClone :: Port -> DatabaseName -> IO CheckResult
-checkClone port name =
-    either (const Unknown) (interpretCloneRow name) <$> psqlQuery_Sudo port (inspectCloneSql name)
+checkClone = checkCloneAs postgresQueries
+
+-- | 'checkClone' asking through this 'Invoker' ('psqlQueryAs').
+checkCloneAs :: Invoker "psql" -> Port -> DatabaseName -> IO CheckResult
+checkCloneAs inv port name =
+    either (const Unknown) (interpretCloneRow name) <$> psqlQueryAs inv port (inspectCloneSql name)
 
 {- | A clone that exists is satisfied whichever template it came from: a
 clone is somebody's data from the moment it is made, and re-declaring it
@@ -1844,23 +1927,33 @@ refuses to adopt one. The 'Retention' is in the node's @notes@, so under
 it, and a graph holding both is reported as a conflict.
 -}
 cloneDatabase :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' DatabaseName -> Retention -> Clone -> Op
-cloneDatabase r psql port mktemplate retention c =
-    withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 (cloneDatabaseSql c)) $ \create ->
-        withBinaryStdin psql (psqlBatchRun_Sudo port) PsqlBatch (Text.encodeUtf8 (dropCloneSql c.clone_database)) $ \dropIt ->
+cloneDatabase r psql = cloneDatabaseAs r (postgresAdmin psql)
+
+{- | 'cloneDatabase' with its @psql@ (the batches and the check) run by this
+'Invoker' (see 'postgresAdmin'). Under the default invoker it renders as
+'cloneDatabase' always did ('cloneSiteRef', its help and notes); under
+another identity its 'Ref' is 'databaseAs''s site through that invoker, and
+it carries the runs-as note.
+-}
+cloneDatabaseAs :: Reporter Report -> Invoker "psql" -> Port -> Track' DatabaseName -> Retention -> Clone -> Op
+cloneDatabaseAs r psql port mktemplate retention c =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 (cloneDatabaseSql c)) $ \create ->
+        withInvokerStdin psql (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 (dropCloneSql c.clone_database)) $ \dropIt ->
             op "pg-clone" (deps [run mktemplate c.clone_template]) $ \actions ->
                 actions
-                    { ref = cloneSiteRef psql port c.clone_database
+                    { ref = cloneSiteRefAs psql port c.clone_database
                     , help = Text.unwords ["clone", c.clone_database, "from template", c.clone_template]
                     , notes = cloneNotes retention
-                    , check = checkClone port c.clone_database
+                    , check = checkCloneAs psql port c.clone_database
                     , up = create (contramap (PGCloneDatabase c) r)
                     , down = case retention of
                         Retain -> pure ()
                         Discard -> dropIt (contramap (PGDropClone c.clone_database) r)
                     }
 
-{- | The effect site of a database on a local cluster that is not declared
-through an 'Invoker': 'cloneDatabase' and "SreBox.PostgresTemplate".@template@.
+{- | The effect site of a database on a local cluster declared through the
+default invoker: 'cloneDatabase' and "SreBox.PostgresTemplate".@template@.
 'postgresAdminRef' of @"pg-db" (port, name)@ through the default invoker
 ('postgresAdmin'), i.e. 'database''s 'Ref' for that name, so a 'database', a
 clone and a template of one name on one port are one site and the fold
@@ -1875,7 +1968,15 @@ the database) is never run as the retirement of an old 'Ref', and no node
 this binary builds is at the old one. See @resources/module-notes.md@.
 -}
 cloneSiteRef :: Track' (Binary "psql") -> Port -> DatabaseName -> Ref
-cloneSiteRef psql port name = postgresAdminRef (postgresAdmin psql) "pg-db" (port, name)
+cloneSiteRef psql = cloneSiteRefAs (postgresAdmin psql)
+
+{- | 'cloneSiteRef' through this 'Invoker': 'databaseAs''s site for that
+name and that invoker, so 'cloneSiteRef' for the default one. A clone or
+template declared through another identity is another site, as a
+'databaseAs' is.
+-}
+cloneSiteRefAs :: Invoker x -> Port -> DatabaseName -> Ref
+cloneSiteRefAs inv port name = postgresAdminRef inv "pg-db" (port, name)
 
 -- | A clone's @notes@, local or over a connection string: what it is, and what @down@ does to it.
 cloneNotes :: Retention -> [Text]
@@ -1893,21 +1994,41 @@ retainedClone r psql port mktemplate = cloneDatabase r psql port mktemplate Reta
 disposableClone :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' DatabaseName -> Clone -> Op
 disposableClone r psql port mktemplate = cloneDatabase r psql port mktemplate Discard
 
-{- | Runs one query as the @postgres@ OS user, unaligned and tuples-only.
-
-@Left@ when it could not be asked at all (cluster down, no @psql@), which the
-checks above read as 'Unknown' rather than as the effect being absent.
+{- | One query, unaligned and tuples-only, in a named database: the bare
+command (@psql -p PORT -X -tA -F | -d DB -c SQL@), run through an 'Invoker'
+by 'psqlQueryInAs'. The SQL is in argv: a query never carries a secret
+(the role check sends a role name, never a password or a verifier).
 -}
-psqlQuery_Sudo :: Port -> Text -> IO (Either Text Text)
-psqlQuery_Sudo port = psqlQueryIn_Sudo port "postgres"
+psqlQueryRun :: Port -> DatabaseName -> Command "psql" Text
+psqlQueryRun port db = Command go
+  where
+    go sql = proc "psql" ["-p", show port, "-X", "-tA", "-F", "|", "-d", Text.unpack db, "-c", Text.unpack sql]
 
--- | 'psqlQuery_Sudo' connected to a named database.
-psqlQueryIn_Sudo :: Port -> DatabaseName -> Text -> IO (Either Text Text)
-psqlQueryIn_Sudo port db sql = do
-    (code, out, err) <-
-        readCreateProcessWithExitCode
-            (proc "sudo" ["-u", "postgres", "psql", "-p", show port, "-X", "-tA", "-F", "|", "-d", Text.unpack db, "-c", Text.unpack sql])
-            ""
+{- | Runs one query as the @postgres@ OS user ('postgresQueries': @runuser -u
+postgres --@), unaligned and tuples-only. It was @psqlQuery_Sudo@, with
+@sudo -u postgres@ in front, until feature @3b1da0cf@.
+
+@Left@ when it could not be asked at all (cluster down, no @psql@, the
+wrapper refusing to switch), which the checks above read as 'Unknown'
+rather than as the effect being absent. A wrapper that is not installed is
+thrown ('Binary.WrapperFailed'), as a missing @sudo@ used to be (an
+'IOException').
+-}
+psqlQuery :: Port -> Text -> IO (Either Text Text)
+psqlQuery = psqlQueryAs postgresQueries
+
+-- | 'psqlQuery' connected to a named database.
+psqlQueryIn :: Port -> DatabaseName -> Text -> IO (Either Text Text)
+psqlQueryIn = psqlQueryInAs postgresQueries
+
+-- | 'psqlQuery' run by this 'Invoker' ('Binary.untrackedInvokerOutput').
+psqlQueryAs :: Invoker "psql" -> Port -> Text -> IO (Either Text Text)
+psqlQueryAs inv port = psqlQueryInAs inv port "postgres"
+
+-- | 'psqlQueryIn' run by this 'Invoker' ('Binary.untrackedInvokerOutput').
+psqlQueryInAs :: Invoker "psql" -> Port -> DatabaseName -> Text -> IO (Either Text Text)
+psqlQueryInAs inv port db sql = do
+    (code, out, err) <- untrackedInvokerOutput inv (psqlQueryRun port db) sql ""
     pure $ case code of
         ExitSuccess -> Right (Text.decodeUtf8With TextError.lenientDecode out)
         ExitFailure _ -> Left (Text.decodeUtf8With TextError.lenientDecode err)
@@ -1986,17 +2107,26 @@ versionKey :: Text -> [Int]
 versionKey = fmap (\p -> case Text.unpack p of ds | not (null ds), all (`elem` ['0' .. '9']) ds -> read ds; _ -> 0) . Text.splitOn "."
 
 extension :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' DatabaseName -> PgExtension -> Op
-extension r psql port mkdb e =
-    withBinaryStdin psql (psqlBatchIn_Sudo port e.extDatabase) PsqlBatch (Text.encodeUtf8 (createExtensionSql e)) $ \create ->
-        withBinaryStdin psql (psqlBatchIn_Sudo port e.extDatabase) PsqlBatch (Text.encodeUtf8 (dropExtensionSql e)) $ \dropIt ->
+extension r psql = extensionAs r (postgresAdmin psql)
+
+{- | 'extension' with its @psql@ (the batches and the check) run by this
+'Invoker' (see 'postgresAdmin'). Under the default invoker it renders as
+'extension' always did; under another identity its 'Ref' carries the
+identity ('postgresNodeRef') and it has the runs-as note.
+-}
+extensionAs :: Reporter Report -> Invoker "psql" -> Port -> Track' DatabaseName -> PgExtension -> Op
+extensionAs r psql port mkdb e =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchIn port e.extDatabase) PsqlBatch (Text.encodeUtf8 (createExtensionSql e)) $ \create ->
+        withInvokerStdin psql (psqlBatchIn port e.extDatabase) PsqlBatch (Text.encodeUtf8 (dropExtensionSql e)) $ \dropIt ->
             op "pg-extension" (deps [run mkdb e.extDatabase]) $ \actions ->
                 actions
-                    { ref = mkRef "pg-extension" (port, e.extDatabase, e.extName)
+                    { ref = postgresNodeRef psql "pg-extension" (port, e.extDatabase, e.extName)
                     , help = Text.unwords ["extension", e.extName, "in", e.extDatabase]
                     , notes =
                         ["upgrades the extension when the package is newer" | e.extUpgrade]
                             <> ["needs server_version_num >= " <> Text.pack (show n) | Just n <- [e.extMinServerVersion]]
-                    , check = either (const Unknown) (interpretExtensionRow e) <$> psqlQueryIn_Sudo port e.extDatabase (inspectExtensionSql e)
+                    , check = either (const Unknown) (interpretExtensionRow e) <$> psqlQueryInAs psql port e.extDatabase (inspectExtensionSql e)
                     , up = create (contramap (PGExtension e) r)
                     , down = dropIt (contramap (PGExtension e) r)
                     }
@@ -2067,25 +2197,34 @@ fileSettingSql name =
         <> " ORDER BY seqno DESC LIMIT 1), '')"
 
 {- | Feeds a batch to @psql@ on its standard input, as the @postgres@ OS
-user, and throws a 'PostgresError' carrying @psql@'s standard error unless
-it exits 0. For nodes that decide in 'IO' what the batch is; a batch known
-when the graph is built goes through 'withBinaryStdin'. Not for a batch that
-holds a secret: the failure text quotes what @psql@ said.
+user ('postgresQueries'), and throws a 'PostgresError' carrying @psql@'s
+standard error unless it exits 0. For nodes that decide in 'IO' what the
+batch is; a batch known when the graph is built goes through
+'withInvokerStdin'. Not for a batch that holds a secret: the failure text
+quotes what @psql@ said. It was @psqlBatchOrThrow_Sudo@ until feature
+@3b1da0cf@.
 -}
-psqlBatchOrThrow_Sudo :: Port -> Text -> IO ()
-psqlBatchOrThrow_Sudo port sql = do
-    (code, _out, err) <-
-        readCreateProcessWithExitCode
-            (Binary.prepare (psqlBatchRun_Sudo port) PsqlBatch)
-            (Text.encodeUtf8 sql)
+psqlBatchOrThrow :: Port -> Text -> IO ()
+psqlBatchOrThrow = psqlBatchOrThrowAs postgresQueries
+
+{- | 'psqlBatchOrThrow' run by this 'Invoker'. A wrapper that refuses to
+switch ('Binary.wrapperRefused') is thrown as 'Binary.WrapperFailed', whose
+text holds nothing the wrapper printed, rather than as a 'PostgresError'.
+-}
+psqlBatchOrThrowAs :: Invoker "psql" -> Port -> Text -> IO ()
+psqlBatchOrThrowAs inv port sql = do
+    (code, _out, err) <- untrackedInvokerOutput inv (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 sql)
     case code of
         ExitSuccess -> pure ()
-        ExitFailure n ->
-            throwIO . PostgresError $
-                "psql exited "
-                    <> Text.pack (show n)
-                    <> ": "
-                    <> Text.strip (Text.decodeUtf8With TextError.lenientDecode err)
+        ExitFailure n
+            | Binary.wrapperRefused inv.invoker_runAs n err ->
+                throwIO (Binary.WrapperFailed inv.invoker_runAs (Binary.WrapperRefused n) (ByteString.takeWhile (/= 10) err))
+            | otherwise ->
+                throwIO . PostgresError $
+                    "psql exited "
+                        <> Text.pack (show n)
+                        <> ": "
+                        <> Text.strip (Text.decodeUtf8With TextError.lenientDecode err)
 
 {- | The library is in @shared_preload_libraries@, next to whatever else is.
 
@@ -2104,10 +2243,19 @@ it, and moved here when @pg_textsearch@ needed the same node: the 'Ref', the
 help and the notes are the ones it had there.
 -}
 preloadLibrary :: Track' (Binary "psql") -> Port -> Text -> Op
-preloadLibrary psql port lib =
-    op "pg-preload-library" (deps [justInstall psql]) $ \actions ->
+preloadLibrary psql = preloadLibraryAs (postgresAdmin psql)
+
+{- | 'preloadLibrary' with its queries and batches run by this 'Invoker'
+(see 'postgresAdmin'). Under the default invoker it renders as
+'preloadLibrary' always did; under another identity its 'Ref' carries the
+identity ('postgresNodeRef') and it has the runs-as note ('invokedNode').
+-}
+preloadLibraryAs :: Invoker "psql" -> Port -> Text -> Op
+preloadLibraryAs psql port lib =
+    invokedNode psql $
+    op "pg-preload-library" (deps [justInstall psql.invoker_binary]) $ \actions ->
         actions
-            { ref = mkRef "pg-preload-library" (port, lib)
+            { ref = postgresNodeRef psql "pg-preload-library" (port, lib)
             , help = Text.unwords ["preload", lib, "in the cluster on port", Text.pack (show port)]
             , notes = ["takes effect at the next restart of the cluster", "keeps the other entries of shared_preload_libraries"]
             , check = either (const Unknown) verdict <$> current
@@ -2115,19 +2263,19 @@ preloadLibrary psql port lib =
             , down = rewrite (removeLibrary lib)
             }
   where
-    current = fmap parseLibraryList <$> psqlQuery_Sudo port (fileSettingSql "shared_preload_libraries")
+    current = fmap parseLibraryList <$> psqlQueryAs psql port (fileSettingSql "shared_preload_libraries")
     verdict libs
         | lib `elem` libs = Success
         | otherwise = Failure (lib <> " is not in shared_preload_libraries")
     rewrite f = do
         libs <- either (\err -> throwIO (PostgresError ("cannot read shared_preload_libraries: " <> Text.strip err))) pure =<< current
         when (f libs /= libs) $ do
-            psqlBatchOrThrow_Sudo port (alterPreloadSql (f libs))
+            psqlBatchOrThrowAs psql port (alterPreloadSql (f libs))
             awaitReload (20 :: Int)
     -- A reload is a signal, and the restart node's check is a new session
     -- asking the postmaster a moment later. Waits up to two seconds for the
     -- flag, and carries on without it: a list put back to what the running
     -- server already has is never pending.
     awaitReload n = do
-        seen <- psqlQuery_Sudo port "SELECT pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries'"
+        seen <- psqlQueryAs psql port "SELECT pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries'"
         unless (n <= 0 || fmap Text.strip seen == Right "t") $ threadDelay 100000 >> awaitReload (n - 1)

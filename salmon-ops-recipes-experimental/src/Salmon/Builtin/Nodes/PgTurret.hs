@@ -97,11 +97,11 @@ import qualified Data.Text.Encoding.Error as TextError
 import System.Directory (copyFile, doesFileExist)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeFileName, (</>))
-import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), justInstall)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Builtin.Nodes.Postgres (ClusterName, DatabaseName, PgExtension (..), Port, parseLibraryList, preloadLibrary)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
@@ -483,9 +483,7 @@ failure carries @psql@'s standard error with the given secrets replaced.
 runBatch :: Port -> [Text] -> Text -> IO ()
 runBatch port secrets sql = do
     (code, _out, err) <-
-        readCreateProcessWithExitCode
-            (prepare (Postgres.psqlBatchRun_Sudo port) Postgres.PsqlBatch)
-            (Text.encodeUtf8 sql)
+        Binary.untrackedInvokerOutput Postgres.postgresQueries (Postgres.psqlBatchRun port) Postgres.PsqlBatch (Text.encodeUtf8 sql)
     case code of
         ExitSuccess -> pure ()
         ExitFailure n ->
@@ -517,11 +515,11 @@ settingsNode psql t =
                 Left errs -> pure (Failure (Text.intercalate "; " errs))
                 Right wanted ->
                     either (const Unknown) (interpretSettings wanted)
-                        <$> Postgres.psqlQuery_Sudo t.turretPort (inspectSettingsSql names)
+                        <$> Postgres.psqlQuery t.turretPort (inspectSettingsSql names)
     -- A server without the library loaded does not know these names and
     -- refuses to reset them; it is not exporting anything either.
     down = do
-        running <- Postgres.psqlQuery_Sudo t.turretPort "SELECT current_setting('shared_preload_libraries')"
+        running <- Postgres.psqlQuery t.turretPort "SELECT current_setting('shared_preload_libraries')"
         case running of
             Left err -> throwIO (PgTurretError ("cannot read shared_preload_libraries: " <> Text.strip err))
             Right libs -> when (libraryName `elem` parseLibraryList libs) $ runBatch t.turretPort [] (resetSettingsSql names)

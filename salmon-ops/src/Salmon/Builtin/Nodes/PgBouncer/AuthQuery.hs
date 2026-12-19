@@ -36,7 +36,7 @@ import qualified Data.Text.Encoding as Text
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin)
+import Salmon.Builtin.Nodes.Binary (Binary, Invoker, withInvokerStdin)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem (File (PreExisting))
 import Salmon.Builtin.Nodes.PgBouncer (AuthQuery (..), plainIdentifier)
@@ -47,8 +47,12 @@ import Salmon.Builtin.Nodes.Postgres (
     Server,
     User (..),
     dollarQuote,
-    psqlBatchIn_Sudo,
-    psqlQueryIn_Sudo,
+    keepDefaultNotes,
+    postgresAdmin,
+    postgresNodeRef,
+    postgresQueries,
+    psqlBatchIn,
+    psqlQueryInAs,
     quoteIdent,
     quoteLiteral,
  )
@@ -95,19 +99,28 @@ marked and refuses otherwise; the schema stays (it may hold other things,
 and is created, never removed).
 -}
 lookupFunction :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' DatabaseName -> Track' User -> DatabaseName -> AuthQuery -> Op
-lookupFunction r psql port mkdb mkrole db aq =
-    withBinaryStdin psql (psqlBatchIn_Sudo port db) PsqlBatch (Text.encodeUtf8 (lookupFunctionSql aq)) $ \apply ->
-        withBinaryStdin psql (psqlBatchIn_Sudo port db) PsqlBatch (Text.encodeUtf8 (dropLookupFunctionSql aq)) $ \dropIt ->
+lookupFunction r psql = lookupFunctionAs r (postgresAdmin psql)
+
+{- | 'lookupFunction' with its @psql@ (the batches and the check) run by
+this 'Invoker' (see 'Postgres.postgresAdmin'). Renders as 'lookupFunction'
+for the default one; another identity's node has its own 'Ref'
+('Postgres.postgresNodeRef') and the runs-as note.
+-}
+lookupFunctionAs :: Reporter Report -> Invoker "psql" -> Port -> Track' DatabaseName -> Track' User -> DatabaseName -> AuthQuery -> Op
+lookupFunctionAs r psql port mkdb mkrole db aq =
+    keepDefaultNotes psql $
+    withInvokerStdin psql (psqlBatchIn port db) PsqlBatch (Text.encodeUtf8 (lookupFunctionSql aq)) $ \apply ->
+        withInvokerStdin psql (psqlBatchIn port db) PsqlBatch (Text.encodeUtf8 (dropLookupFunctionSql aq)) $ \dropIt ->
             op "pgbouncer-auth-query-function" (deps [run mkdb db, run mkrole (User aq.auth_query_user)]) $ \actions ->
                 actions
-                    { ref = mkRef "pgbouncer-auth-query-function" (port, db, aq.auth_query_schema, aq.auth_query_function)
+                    { ref = postgresNodeRef psql "pgbouncer-auth-query-function" (port, db, aq.auth_query_schema, aq.auth_query_function)
                     , help = "pgbouncer auth_query function " <> qualifiedName aq <> " in " <> db
                     , notes =
                         [ "port " <> Text.pack (show port)
                         , "executable by " <> aq.auth_query_user <> " alone"
                         , "gives SCRAM verifiers of non-superuser login roles only"
                         ]
-                    , check = checkLookupFunction port db aq
+                    , check = checkLookupFunctionAs psql port db aq
                     , up = refuseNames >> apply (contramap (AQLookupFunction db) r)
                     , down = refuseNames >> dropIt (contramap (AQDropLookupFunction db) r)
                     }
@@ -236,8 +249,12 @@ inspectLookupFunctionSql aq =
         ]
 
 checkLookupFunction :: Port -> DatabaseName -> AuthQuery -> IO CheckResult
-checkLookupFunction port db aq =
-    either (const Unknown) (interpretLookupFunction db aq) <$> psqlQueryIn_Sudo port db (inspectLookupFunctionSql aq)
+checkLookupFunction = checkLookupFunctionAs postgresQueries
+
+-- | 'checkLookupFunction' asking through this 'Invoker'.
+checkLookupFunctionAs :: Invoker "psql" -> Port -> DatabaseName -> AuthQuery -> IO CheckResult
+checkLookupFunctionAs inv port db aq =
+    either (const Unknown) (interpretLookupFunction db aq) <$> psqlQueryInAs inv port db (inspectLookupFunctionSql aq)
 
 -- | The verdict from 'inspectLookupFunctionSql''s output.
 interpretLookupFunction :: DatabaseName -> AuthQuery -> Text -> CheckResult

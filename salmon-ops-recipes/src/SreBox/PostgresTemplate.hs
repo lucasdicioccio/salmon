@@ -45,6 +45,7 @@ module SreBox.PostgresTemplate (
     Report (..),
     Template (..),
     template,
+    templateAs,
     remoteTemplate,
     templateNotes,
     fingerprint,
@@ -68,7 +69,7 @@ import GHC.Generics (Generic)
 import qualified Salmon.Actions.Dot as Dot
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, withBinaryStdin, withBinaryStdinAtUp)
+import Salmon.Builtin.Nodes.Binary (Binary, Invoker, withBinaryStdinAtUp, withInvokerStdin)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Postgres.Remote as Remote
 import Salmon.Op.Track
@@ -115,7 +116,24 @@ template ::
     Template ->
     Op ->
     Op
-template r cluster psql server tpl build =
+template r cluster psql = templateAs r cluster (Postgres.postgresAdmin psql)
+
+{- | 'template' with its @psql@ (the batches and the check) run by this
+'Invoker' (see "Salmon.Builtin.Nodes.Postgres".@postgresAdmin@). Renders as
+'template' for the default one; under another identity its 'Ref' is that
+invoker's @pg-db@ site ('Postgres.cloneSiteRefAs') and it carries the
+runs-as note.
+-}
+templateAs ::
+    Reporter Report ->
+    Track' Postgres.Server ->
+    Invoker "psql" ->
+    Postgres.Server ->
+    Template ->
+    Op ->
+    Op
+templateAs r cluster psql server tpl build =
+    Postgres.keepDefaultNotes psql $
     batch (Postgres.prepareTemplateSql name) $ \prepare ->
         batch (Postgres.lockTemplateSql name tpl.template_fingerprint) $ \lock ->
             batch (Postgres.dropTemplateSql name) $ \dropIt ->
@@ -129,10 +147,10 @@ template r cluster psql server tpl build =
                           -- depends on the port and name only, so the 'Ref' never
                           -- changes within a serve process (its down drops the
                           -- template; see the haddock there).
-                          ref = Postgres.cloneSiteRef psql port name
+                          ref = Postgres.cloneSiteRefAs psql port name
                         , help = Text.unwords ["builds template database", name]
                         , notes = templateNotes tpl
-                        , check = Postgres.checkTemplate port name tpl.template_fingerprint
+                        , check = Postgres.checkTemplateAs psql port name tpl.template_fingerprint
                         , up = do
                             prepare r'
                             ok <- UpDown.upTree (contramap (Build name) r) (pure . runIdentity) build
@@ -148,7 +166,7 @@ template r cluster psql server tpl build =
     name = tpl.template_database
     port = server.serverPort
     r' = contramap (TemplateSql . Postgres.PGTemplate name) r
-    batch sql = withBinaryStdin psql (Postgres.psqlBatchRun_Sudo port) Postgres.PsqlBatch (Text.encodeUtf8 sql)
+    batch sql = withInvokerStdin psql (Postgres.psqlBatchRun port) Postgres.PsqlBatch (Text.encodeUtf8 sql)
 
 -- | A template's @notes@: the inputs it is built from (not a secret), and how a change is handled.
 templateNotes :: Template -> [Text]

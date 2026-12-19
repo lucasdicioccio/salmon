@@ -23,6 +23,7 @@ module Salmon.Builtin.Nodes.Binary (
     withInvokerArgAtUp,
     withInvokerIO,
     untrackedInvokerExec,
+    untrackedInvokerOutput,
     runsAsNote,
     guardWrapper,
     WrapperFailed (..),
@@ -366,6 +367,22 @@ the identity's provisioning as a predecessor. Under 'inheritEnv' and
 untrackedInvokerExec :: Invoker x -> Command x a -> a -> ByteString -> Reporter Report -> IO ()
 untrackedInvokerExec inv cmd arg stdin =
     guardInvoker inv . untrackedExecSpawning (invokerSpawn inv) captured (invokedCommand inv cmd) arg stdin
+
+{- | Runs one command of the invoker for what it prints, for a @check@ that
+reads a command's output (a @psql -c@ query, say): the identity switch and
+working directory ('invokedCommand'), the environment policy at spawn time,
+the given bytes on a stdin pipe (never this process's own), and
+'guardInvoker' ('checkCwdPolicy', then a missing wrapper thrown as
+'WrapperFailed'). Nothing is reported, and the exit code and both outputs
+are the caller's to read: a non-zero exit is not thrown, a wrapper's refusal
+included ('wrapperRefused' tells one). Under 'asSelf' it is
+'readCreateProcessWithExitCode' of the rendered command.
+-}
+untrackedInvokerOutput :: Invoker x -> Command x a -> a -> ByteString -> IO (ExitCode, ByteString, ByteString)
+untrackedInvokerOutput inv cmd arg stdin =
+    guardInvoker inv $ do
+        started <- invokerSpawn inv (prepare (invokedCommand inv cmd) arg)
+        readCreateProcessWithExitCode started stdin
 
 {- | 'withBinary' under an 'Invoker': the command is rewritten by
 'applyRunAs' before it is closed over (so its 'CommandStart',
