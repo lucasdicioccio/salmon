@@ -103,6 +103,7 @@ module SreBox.PostgresPair (
     Report (..),
     memberScript,
     member,
+    memberLeftToRole,
     seedMember,
     seedScript,
     bouncerSetup,
@@ -1635,6 +1636,10 @@ data Report
     | Acted !Text !ExitCode !Text
     -- ^ what was acted on -- a member's side, or a bouncer's name -- and how
     -- it went.
+    | LeftToRole !Side !Observed
+    -- ^ a member node that could not configure its machine, and did not
+    -- fail, because 'memberLeftToRole' says that machine is the role node's
+    -- to deal with: what it saw there.
     deriving (Show)
 
 {- | Where this pair's primary is.
@@ -1703,12 +1708,44 @@ member r pair side =
                 runReporter r (Acted m.member_host code (Text.strip (out <> err)))
                 case code of
                     ExitSuccess -> pure ()
-                    ExitFailure _ ->
-                        throwIO (userError (Text.unpack ("member " <> m.member_host <> ": " <> Text.strip (err <> out))))
+                    ExitFailure _ -> do
+                        -- asked only once the script has failed, so a healthy
+                        -- pass costs what it always did
+                        seen <- observe pair side
+                        if memberLeftToRole pair side seen
+                            then runReporter r (LeftToRole side seen)
+                            else throwIO (userError (Text.unpack ("member " <> m.member_host <> ": " <> Text.strip (err <> out))))
             }
   where
     m = memberOn pair side
     peer = memberOn pair (other side)
+
+{- | Whether a member node whose script failed may let the pass go on: only
+when the operator has declared that side's writes expendable
+('pair_may_discard') and the machine is not serving -- unreachable, or its
+cluster stopped (crashed or not).
+
+That is the unplanned failover, and without this it cannot happen through
+'pairOp': the role node is injected after both member nodes, a failed @up@
+blocks its dependants, and the member node of a machine that has just died
+always fails (no ssh, or no server for its @psql@). The role node is the one
+that knows what to do about that machine -- promote the other one without it,
+and rewind it when it is back -- and the declaration already says the
+operator accepts what that costs. Nothing here decides the machine is dead:
+the declaration names it, and a declared machine that /is/ serving (a
+primary or a standby) still fails its member node as before. A member left
+alone is configured by the next pass that reaches it, which is also the pass
+that rejoins it.
+-}
+memberLeftToRole :: Pair -> Side -> Observed -> Bool
+memberLeftToRole pair side seen =
+    pair.pair_may_discard == Just side
+        && pair.pair_primary /= side
+        && notServing seen
+  where
+    notServing Unreachable{} = True
+    notServing Stopped{} = True
+    notServing _ = False
 
 {- | Builds one member out of the other: @pg_basebackup@, then everything
 that makes it this pair's standby.

@@ -37,7 +37,10 @@ import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
 import Test.Harness
+import Test.PgPairUnplannedFailoverSpec (Lab (..), Machine (..), unplannedFailover)
 import Test.PostgresVms
+
+import qualified SreBox.PostgresPair as Pair
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
@@ -46,7 +49,60 @@ tests =
     testGroup
         "salmon-pgpair (Layer 3, a primary moved under a live client)"
         [ testCase "a client writing through pgbouncer sees a pause, not an error" clientKeepsWriting
+        , testCase "clients through pgbouncer (and PostgREST, where the bouncer has it) recover across an unplanned failover" clientsAcrossAFailover
         ]
+
+{- | "Test.PgPairUnplannedFailoverSpec"'s scenario on these three guests
+(it runs at Layer 2 in podman; this is the same thing on machines).
+
+A machine's death is its cluster killed and the guest cut off from the
+controller, its peer and the bouncer ('partitionFromEverythingFor'), which
+heals on its own after a while: the controller cannot lift a partition that
+hides the machine from it. Its return is waiting for ssh to answer again; the
+cluster is still dead then, which the pair rewinds. The PostgREST client runs
+only if the bouncer's rootfs has a @postgrest@ on its @PATH@ (Debian does not
+package it).
+
+Written and not run: the host this was written on has none of the three
+rootfses.
+-}
+clientsAcrossAFailover :: IO ()
+clientsAcrossAFailover = requirePgVmPrereqs $ requireBouncerRootfs $ do
+    withVmAt testVmAddr primaryRootfs $ \a ->
+        withVmAt testVmAddr2 standbyRootfs $ \b ->
+            withVmAt testVmAddr3 bouncerRootfs $ \bouncer -> do
+                let vmOf m = case m of
+                        MachineA -> a
+                        MachineB -> b
+                        BouncerMachine -> bouncer
+                    addrOf m = case m of
+                        MachineA -> testVmAddr
+                        MachineB -> testVmAddr2
+                        BouncerMachine -> testVmAddr3
+                    sh m script = sshToVm (vmOf m) ["bash", "-c", quoteForRemoteShell script]
+                    sideOf side = if side == Pair.A then MachineA else MachineB
+                    crash m = do
+                        _ <- sh m "systemctl kill -s KILL \"postgresql@$(ls /usr/lib/postgresql | sort -n | tail -n1)-main\"; pkill -9 -u postgres; true"
+                        partitionFromEverythingFor (vmOf m) [controllerAddr, testVmAddr, testVmAddr2, testVmAddr3] 150
+                    restore m =
+                        waitForUpTo 120 ("the partition of " <> show m <> " to heal") $ do
+                            (code, out, err) <- sh m "true"
+                            pure (code == ExitSuccess, out <> err)
+                (restCode, _, _) <- sh BouncerMachine "command -v postgrest"
+                unless (restCode == ExitSuccess) $
+                    putStrLn "NOTE: no postgrest on the bouncer's rootfs; only the psql client runs"
+                unplannedFailover
+                    Lab
+                        { lab_member = \side ->
+                            Pair.Member "root" (addrOf (sideOf side)) "main" 5432 (Just (vmIdentityFile (vmOf (sideOf side)))) Nothing
+                        , lab_bouncerSsh = (testVmAddr3, Just (vmIdentityFile bouncer))
+                        , lab_knownHosts = Just "/dev/null"
+                        , lab_bouncerAddr = testVmAddr3
+                        , lab_sh = sh
+                        , lab_crashMachine = crash
+                        , lab_restoreMachine = restore
+                        , lab_withRest = restCode == ExitSuccess
+                        }
 
 bouncerRootfs :: FilePath
 bouncerRootfs = "/var/lib/salmon-test-vms/pg-bouncer/root"

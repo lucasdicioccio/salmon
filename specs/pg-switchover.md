@@ -554,6 +554,17 @@ found nothing, and so did S8, whose guard was written first and stayed right.
 Every other defect needed a machine that stopped, or was cut off, without
 being asked to.
 
+S3 under clients (`Test.PgPairUnplannedFailoverSpec`, Layer 2 in podman; its
+Layer 3 instance in `Test.PgPairDemoSpec` is written, not run) drives the whole
+`pairOp` instead of `pairRole` alone, with a psql client and a PostgREST client
+writing through the bouncer, and found that the unplanned failover could not
+happen through it at all: the member node of the dead side failed and blocked
+the role node. A member node now leaves a side declared in `pair_may_discard`
+that is unreachable or stopped to the role node (`memberLeftToRole`). It also
+found that a machine that comes back boots as the stale primary and its crash
+recovery recycles the WAL its rewind needs, unless `wal_keep_size` is set
+(not fixed; see the module notes).
+
 Writing S3 alone
 turned up six defects: the two positions that were not what their names said
 (see "Observation, then a pure verdict"), the crashed peer treated as a clean

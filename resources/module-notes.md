@@ -8408,6 +8408,43 @@ those specs share, and the reason it exists is that **a rootfs is a host directo
 its VM**: a spec that moved the primary leaves the next one starting from a standby, so each
 normalizes on the way in (`ensurePrimary`, `resetCluster`) rather than assuming.
 
+**Unplanned failover under clients (`Test.PgPairUnplannedFailoverSpec`, feature `963a9d99`).** S3
+with S1's client, plus a second client through PostgREST in front of the same pgbouncer, driven
+through the whole `pairOp` (members, bouncer, role: what `salmon-pgpair run up` runs) rather than
+`pairRole` alone: A's *machine* dies under the clients, `primary = B, may_discard = A` fails over,
+A comes back and is rewound by the next pass, then B's *cluster* is killed and the pair fails
+back with `may_discard = B`. Asserted: each pass succeeds, the member node of the dead side
+reports `LeftToRole`, the same pgbouncer process (pid) serves throughout, data directories are
+rewound (inodes kept) not re-cloned, clients fail only between a crash and the end of the pass
+answering it (plus 45 s for PostgREST to reconnect) and succeed after each, and every
+acknowledged row is on the final primary except rows acknowledged in the 5 s before a crash.
+Found and fixed: **no unplanned failover could happen through `pairOp` at all.** The role node
+is injected after both member nodes, a failed `up` blocks dependants, and the member node of a
+dead machine always fails (ssh 255, or `psql` with no server), so the role was `Blocked` — for a
+dead machine and for a crashed cluster alike; S3/S5 never saw it because they run `pairRole`
+alone. `memberLeftToRole` (pure): when the member script fails, the side is observed, and if it
+is the side declared in `pair_may_discard` (never the primary) and is `Unreachable` or `Stopped`,
+the node reports `LeftToRole` and succeeds; a declared side that is serving still fails as
+before. Nothing rendered changes (`ref`/`help`/`notes`/script); the extra probe runs only after a
+failure. Found and **not fixed** (owner decision): a machine that dies and comes back boots its
+cluster itself (Debian enables the unit) as the stale primary, and that crash recovery's
+checkpoint recycles the WAL `pg_rewind` needs from it back to the last checkpoint before the
+divergence, so the rejoin fails ("could not find previous WAL record") with the pair's own
+settings, which set no `wal_keep_size`; the replica's slot on it starts at the divergence, not
+before. The test declares `pair_server_settings = {wal_keep_size = 256MB}`, which
+`salmon-pgpair` has no flag for. S3 and S5 do not meet this because their dead cluster stays
+dead until the rejoin's own single-user recovery (which does set `wal_keep_size`). Also seen: a
+dead *machine* need not make a client fail — the bouncer's in-flight server connection is not
+reset and the client may just wait until the repoint (one run: 446 psql and 482 PostgREST writes
+acknowledged, 51 psql failures, all in the cluster-crash outage, none lost). How the lab works: three
+systemd containers (Debian trixie, PostgREST copied from its upstream image) on a podman
+network of their own with fixed addresses; the pair's `ssh` goes through `sshShim` prepended to
+`PATH` (process-global, hence the serialized group), which turns a login to a lab container
+into `podman exec … sh -c "<words>"` and hands every other login to the real ssh; a machine's
+death is `podman kill -s KILL`. Run: Layer 0 and Layer 2 on this host. The Layer 3 instance
+(`PgPairDemoSpec.clientsAcrossAFailover`, death = cluster killed + guest partitioned from
+everything until it heals itself) is written and **not run**: no Postgres or bouncer rootfs here.
+
 ## Conventions for node authors
 
 None of this is enforced by the type system — these are conventions every existing builtin
