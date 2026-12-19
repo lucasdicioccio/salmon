@@ -9078,8 +9078,8 @@ never removed by `down`), with no fallback to a plain hash when the key is unrea
 the same text and behaviour. **It is not the default**, because moving an existing declaration to
 the keyed line rewrites its unit file and so restarts the service once, and there is no Quadlet-style
 adoption here: systemd keeps no copy of the loaded file to compare with, only `NeedDaemonReload`.
-So `systemdServiceWatching` (and its four callers: `PgBouncer`, `Haproxy`, `Patroni`, `Etcd`)
-renders exactly what it did, pinned in `Test/SystemdSpec.hs`; switching a caller is an owner
+So `systemdServiceWatching` (and its callers: `Haproxy`, `Patroni`, `Etcd`; `PgBouncer` was one until
+feature `68e61aeb` moved it to `KeyedDigest` under every auth, below) renders exactly what it did, pinned in `Test/SystemdSpec.hs`; switching a caller is an owner
 decision (one restart per service). Layer 0 only: the keyed file and key are written by a real
 `upTree` in a temp directory, no systemd has loaded one.
 **`Systemd.systemdServiceWatchingFresh digest` is the opt-in variant without the two misses** (feature `29f32ee1`;
@@ -9099,8 +9099,8 @@ It renders what `systemdServiceWatchingWith` renders (same nodes, refs, help, no
 restarts a unit only if its unit file is newer than its start, i.e. it was serving a stale configuration. The only graph
 change is the extra edge (a `Track'` that stands on the unit file would now be a cycle). Needs systemd >= 248 for
 `--timestamp=` (older: the check is `Unknown`, applied every pass). Known edge: a coarse kernel ctime can read a write
-landing within a clock tick after the start as before it. **No caller is moved yet**: `PgBouncer`, `Haproxy`,
-`Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed) are unchanged, and
+landing within a clock tick after the start as before it. **No caller is moved yet**: `Haproxy`,
+`Patroni`, `Etcd` (plain), `PgBouncer` (keyed since feature `68e61aeb`), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed) are unchanged, and
 `SreBox.TunnelEdge` keeps its `restartWhenStale` guards (moving its two units would make them redundant; a decision
 each). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "systemdServiceWatchingFresh: …": verdicts, same representatives as
 `systemdServiceWatchingWith` for both digests, the one extra edge, folded graphs equal, a real `upTree` of the unit file
@@ -9255,14 +9255,14 @@ part of it, as `Postgres.userPassFile` reads it to set the role's password) and 
 an `IO` file node gives no content-derived note. Under `Md5Auth` the content goes to `openssl` on stdin. Failures name
 the user and the path, never the content: a newline/NUL under `ScramAuth` (so a file ending in `\n` is refused there,
 with a hint), invalid UTF-8 (the decoder's message, which shows the byte, is dropped), a missing file. **What a file
-user changes:** nothing but where the password comes from. `protectedUserlist` is `ScramAuth` alone: there the
-userlist is written `0600` `postgres:postgres` and the unit's watch line is keyed (`KeyedDigest`), file user or not.
-Under `Md5Auth` a file user's userlist is written and watched exactly like an `AuthUser` md5 userlist with the same
-password (default mode, plain digest of the userlist in the unit; same graph, same bytes, pinned). **This is a
-deliberate exception to the Secrets rule:** an md5 entry answers pgbouncer's md5 challenge (password-equivalent
-there), so a plain SHA-256 of it in a world-readable unit is a guessing aid; the owner chose the plain digest and
-default mode for `Md5Auth` on PR https://github.com/lucasdicioccio/salmon/pull/384 and filed a separate card to
-tighten every md5 userlist (`AuthUser` or file, one restart) later. Do not tighten it here piecemeal. A rotated file
+user changes:** nothing but where the password comes from. ~~`protectedUserlist` is `ScramAuth` alone~~ (as
+landed; since feature `68e61aeb`, below, there is no `protectedUserlist`: every auth file is `0600`
+`postgres:postgres` and keyed-watched). Under `Md5Auth` a file user's userlist is written and watched exactly like an
+`AuthUser` md5 userlist with the same password (same graph, same bytes, pinned). ~~**This is a deliberate exception
+to the Secrets rule**~~ (closed by feature `68e61aeb`): an md5 entry answers pgbouncer's md5 challenge
+(password-equivalent there), so a plain SHA-256 of it in a world-readable unit is a guessing aid; the owner kept the
+plain digest and default mode for `Md5Auth` on PR https://github.com/lucasdicioccio/salmon/pull/384 and filed the
+card that tightened every md5 userlist (`AuthUser` or file, one restart). A rotated file
 reaches the bouncer the way any userlist change does: the userlist node's `check` re-reads it and the userlist is
 rewritten, then the unit's watch line over the userlist changes (a restart; with `systemdServiceWatching`'s one pass
 of lag); under `ScramAuth` no digest of the content is public on the way. There were no in-tree callers
@@ -9320,6 +9320,31 @@ check at "does not exist". **Not run:** the two nodes through salmon itself (the
 feeds their SQL to `psql` in the container), the auth file written by salmon's file node as `postgres`, the unit
 under systemd with this ini, a real host or VM, pgbouncer older than 1.24.1, `lookupRole` (it is
 `Postgres.userPassFile`, whose own specs stand).
+**Every PgBouncer auth file is `0600` `postgres:postgres` and keyed-watched** (feature `68e61aeb`, the owner's answer
+on PR https://github.com/lucasdicioccio/salmon/pull/384). `Md5Auth` was the exception: its userlist (md5 hashes,
+password-equivalent against pgbouncer's md5 challenge) kept the process's default mode, and the unit carried a plain
+SHA-256 of it (`# salmon-watches: BASE64`) in a world-readable file, a guessing aid. `protectedUserlist` is gone:
+`configFiles` writes the userlist with `FS.filecontentsWith userlistOwnership` (still standing on the
+`shared-directory`) and `setupUnit` passes `Systemd.KeyedDigest`, under every `BouncerAuth` and password source. The
+change is in those two places of `PgBouncer.hs`. **What re-renders, for an `Md5Auth` declaration** (`setup`,
+`setupHardened`, `setupSandboxed`, `setupUnit`; `ScramAuth`/`AuthQueryAuth` are unchanged): the userlist node's notes
+gain `replaced whole, created with its owner and mode`, `owner postgres`, `group postgres`, `mode 0o600` (a changed
+representative), and its check now also compares owner and mode, so an existing `0644` file is rewritten once
+(same bytes, new inode, `0600` `postgres:postgres`); the graph gains `systemd-unit-watch-key`
+(`<config_unit_dir>/.salmon-watch.key`, made once, never removed); `pgbouncer.service`'s last line becomes
+`# salmon-watches: hmac-sha256:...`, so its bytes change, `NeedDaemonReload` follows, and **each bouncer restarts once**
+(dropping its clients) on the first pass after the rollout (the watched bytes do not change, only how the line is
+computed, so `systemdServiceWatching`'s one pass of lag does not matter here). The ini, the userlist's bytes, every ref, help, and the unit's other lines are unchanged. In-tree, no
+non-test declaration uses `setup*` with `Md5Auth`: `SreBox.PostgresPair` renders only the ini (`renderIni`, unchanged;
+its auth file is the operator's, written by no salmon node), and `ControlPlane.Patroni` is `ScramAuth`. Writing the
+userlist as `postgres` needs root, as writing to `/etc/pgbouncer` did. **Run:** Layer 0 (`PgBouncerSpec`): the
+userlist notes pinned for `Md5Auth`, `ScramAuth`, `AuthQueryAuth`, file and mixed users; the key node in every graph;
+`Md5Auth`'s refs equal `ScramAuth`'s; `Md5Auth`'s `pgbouncer.service` written for real by its unit-file node (and the
+key node) in a temp directory: the unit plus `keyedWatchLine` of the ini and userlist, neither the plain digest nor the
+md5 entry in it. Regressions: the Layer 2 PgBouncer specs (`PgBouncerScramSpec`, `PgBouncerSandboxSpec`), whose
+userlist is copied in `0600` `postgres:postgres` already, also for the `Md5Auth` step. **Not run:** salmon's file node
+writing the userlist as `postgres` (needs root), the transition of a live bouncer (a `0644` file rewritten, the unit
+rewritten, systemd restarting it once), a real host or VM.
 **`PgBouncer.setupSandboxed`: Tier A and Tier B together** (feature `0b614d85`, phase 4 of
 `specs/service-sandboxing.md`). Opt-in, like `setupHardened` (`setup` and `setupHardened` render the bytes they did and
 have the graphs they had): its unit is `sandboxedSystemdConfig`, i.e. `sandboxedHardening` for systemd's directives and
