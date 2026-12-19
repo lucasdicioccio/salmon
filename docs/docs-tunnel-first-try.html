@@ -1,0 +1,461 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - The self-hosted tunnel: first real try (one VPS edge, one kit)</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="A runbook for the owner to run by hand: one VPS as the tunnel&#39;s edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - The self-hosted tunnel: first real try (one VPS edge, one kit)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="A runbook for the owner to run by hand: one VPS as the tunnel&#39;s edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - The self-hosted tunnel: first real try (one VPS edge, one kit)"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html"><meta property="og:description" content="A runbook for the owner to run by hand: one VPS as the tunnel&#39;s edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/docs-tunnel-first-try.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-tunnel-first-try.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"A runbook for the owner to run by hand: one VPS as the tunnel's edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests","headline":"The self-hosted tunnel: first real try (one VPS edge, one kit)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html" class="doc-nav-current" aria-current="page">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#the-self-hosted-tunnel-first-real-try-one-vps-edge-one-kit">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li class="doc-toc-level-3"><a href="#0-decide-first">0. Decide first</a></li><li class="doc-toc-level-3"><a href="#1-prerequisites">1. Prerequisites</a></li><li class="doc-toc-level-3"><a href="#2-build-from-source">2. Build from source</a></li><li class="doc-toc-level-3"><a href="#3-the-turnup-file">3. The turnup file</a></li><li class="doc-toc-level-3"><a href="#4-preflight">4. Preflight</a></li><li class="doc-toc-level-3"><a href="#5-turn-the-edge-up-staging-certificate">5. Turn the edge up (staging certificate)</a></li><li class="doc-toc-level-3"><a href="#6-start-the-kit-and-the-service">6. Start the kit and the service</a></li><li class="doc-toc-level-3"><a href="#7-switch-to-a-production-certificate">7. Switch to a production certificate</a></li><li class="doc-toc-level-3"><a href="#8-reboot-and-re-apply-optional-but-cheap">8. Reboot and re-apply (optional, but cheap)</a></li><li class="doc-toc-level-3"><a href="#9-revoke-and-re-admit">9. Revoke and re-admit</a></li><li class="doc-toc-level-3"><a href="#10-teardown">10. Teardown</a></li><li class="doc-toc-level-3"><a href="#11-known-limits">11. Known limits</a></li><li class="doc-toc-level-3"><a href="#12-record-what-happened">12. Record what happened</a></li></ul></nav><article><header class="heading"><h1>The self-hosted tunnel: first real try (one VPS edge, one kit)</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3219 words, 21 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-gcp-toy-validation.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">9/12</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-salmon-apps.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/tunnel-first-try.md"><code>resources/tunnel-first-try.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="the-self-hosted-tunnel-first-real-try-one-vps-edge-one-kit">The self-hosted tunnel: first real try (one VPS edge, one kit)</h2>
+<p>A runbook for the owner to run by hand: one VPS as the tunnel’s edge, reached over ssh, and one
+join kit on a laptop serving a local web page at <code>https://hello.tun.example.com/</code>. It uses only
+what is on <code>master</code> and what the container tests run (<code>Test.TunnelTurnupSshSpec</code>,
+<code>Test.TunnelLayer2Spec</code>, <code>Test.TunnelKitJoinEdgeServeSpec</code>, <code>Test.TunnelHostFollow*Spec</code>; see
+<code>specs/self-hosted-tunnel.md</code> and the module notes, “<code>SreBox.TunnelTurnup</code> and <code>salmon-tunnel</code>”).
+The commands and flags were checked against the source, and the example file was checked with
+<code>config</code> and <code>run tree</code>. <strong>None of it has run against a real machine, a real DNS delegation or
+Let’s Encrypt.</strong> That is what this try is for. Each step says what is proven and what is new.</p>
+<p>Every name, address and e-mail address below is a placeholder. Replace them consistently:</p>
+<table>
+<tr><th>Placeholder</th><th>Meaning</th></tr>
+<tr><td><code>203.0.113.7</code></td><td>the VPS's public IPv4 address</td></tr>
+<tr><td><code>example.com</code></td><td>a domain you control at a DNS provider that can add NS and A records</td></tr>
+<tr><td><code>tun.example.com</code></td><td>the tunnel's subdomain, delegated to the edge</td></tr>
+<tr><td><code>hello</code></td><td>the route name, so the page is <code>https://hello.tun.example.com/</code></td></tr>
+<tr><td><code>salmon</code></td><td>the login on the VPS (passwordless sudo)</td></tr>
+<tr><td><code>ops@example.com</code></td><td>the ACME account's contact e-mail address</td></tr>
+<tr><td><code>~/tunnel</code></td><td>the directory on the laptop (the "control machine") holding the turnup file, keys and kits</td></tr>
+</table>
+<p>In this try the laptop is both the control machine (it runs the turnup) and the kit’s host (it
+runs the kit and the service). They can be different machines. Only <code>kits/laptop/</code> has to reach
+the kit’s host.</p>
+<h3 id="0-decide-first">0. Decide first</h3>
+<p>These are the owner’s choices. The runbook doesn’t assume them:</p>
+<ul>
+<li><strong>VPS</strong>: the provider, region, size and monthly cost. The edge is small: the tests ran it in a
+container (WireGuard, nginx, microdns, one <code>salmon-tunnel run serve</code> loop). The smallest
+instance with 1 GB of RAM and a public IPv4 address is enough for a try. It must run
+<strong>Ubuntu 26.04</strong> (below, “glibc”).
+</li>
+<li><strong>Domain</strong>: which domain, and whether its DNS provider lets you add an <code>NS</code> record for a
+subdomain plus an <code>A</code> record for the name server’s glue. Most do, and a registrar-only panel may
+not.
+</li>
+<li><strong>CAA</strong>: none, plain <code>issue &quot;letsencrypt.org&quot;</code>, or also <code>accounturi=</code> (spec 9, question 9).
+Plain or none is fine for a try.
+</li>
+</ul>
+<h3 id="1-prerequisites">1. Prerequisites</h3>
+<h4 id="11-the-vps">1.1 The VPS</h4>
+<ul>
+<li><strong>Ubuntu 26.04, x86_64.</strong> <code>salmon-tunnel</code> and microdns are GHC binaries built on the laptop and
+uploaded as they are. They link against the build machine’s glibc (2.43 on the workstation the
+tests ran on; Debian trixie’s 2.41 is too old). If the laptop runs another distribution, build
+on a machine with the VPS’s glibc or older, e.g. in an <code>ubuntu:26.04</code> container. A binary
+built against a newer glibc fails at once on the edge with <code>GLIBC_2.xx not found</code>.
+</li>
+<li><strong>A public IPv4 address</strong>, used directly. <code>edge.public_address</code> defaults to <code>edge.ssh.host</code>
+when that host is an IPv4 literal, so put the address there, not a name.
+</li>
+<li><strong>Open inbound ports</strong> in the provider’s firewall (security group) and in any host firewall
+(<code>ufw</code> is inactive on stock cloud images; check it with <code>sudo ufw status</code>):
+</li>
+</ul>
+<table>
+<tr><th>Port</th><th>For</th></tr>
+<tr><td>tcp/22</td><td>the turnup's ssh, rsync and <code>sudo</code> calls</td></tr>
+<tr><td>udp/53</td><td>microdns, the zone's name server (resolvers and Let's Encrypt's validators query it)</td></tr>
+<tr><td>tcp/80</td><td>nginx's redirect to 443</td></tr>
+<tr><td>tcp/443</td><td>nginx, the wildcard certificate</td></tr>
+<tr><td>udp/51820</td><td>WireGuard (<code>edge.wg_port</code>)</td></tr>
+</table>
+<p>tcp/53 is not needed: microdns answers over UDP only. microdns’s web API (tcp/8053) must
+<strong>not</strong> be opened: the edge drops it on every interface but <code>lo</code>, and its <code>GET /registrations</code>
+answers without authentication.</p>
+<ul>
+<li>
+<p><strong>A login with passwordless sudo</strong>, reached with an ssh key. The turnup runs <code>sudo</code> over a
+non-interactive ssh session, so a password prompt cannot be answered:</p>
+<pre><code class="language-sh"># on the VPS, as root (or through the provider's console)
+adduser --disabled-password --gecos '' salmon
+install -d -m 700 -o salmon -g salmon /home/salmon/.ssh
+# put the laptop's public key (step 1.3) into /home/salmon/.ssh/authorized_keys, owned by salmon, mode 600
+echo 'salmon ALL=(ALL) NOPASSWD:ALL' &gt; /etc/sudoers.d/salmon &amp;&amp; chmod 0440 /etc/sudoers.d/salmon
+</code></pre>
+</li>
+<li>
+<p><strong>Packages, installed beforehand.</strong> The edge directive installs what it lacks through
+<code>apt-get</code>, but every test ran on an image that already had them, so the apt path has never
+run. Install them yourself:</p>
+<pre><code class="language-sh">sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+    wireguard wireguard-tools iproute2 nftables procps nginx openssl ca-certificates \
+    curl bind9-dnsutils rsync libgmp10 libffi8 zlib1g libnuma1
+</code></pre>
+<p><code>rsync</code> is what the uploads use. The four <code>lib*</code> are the GHC binaries’ runtime libraries.</p>
+</li>
+<li>
+<p><strong>Free UDP port 53.</strong> Ubuntu’s <code>systemd-resolved</code> stub listens on <code>127.0.0.53:53</code>. The edge
+doesn’t disable it: its port-53 check (<code>port53Free</code>) <strong>refuses</strong> while anything but <code>microdns</code>
+holds UDP 53, naming the holder. Turn the stub off and keep the VPS’s own resolution working:</p>
+<pre><code class="language-sh">sudo install -d /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/no-stub.conf
+sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+sudo systemctl restart systemd-resolved
+sudo ss -H -lunp 'sport = :53'        # expect: nothing
+getent hosts acme-staging-v02.api.letsencrypt.org   # expect: an address (the VPS still resolves)
+</code></pre>
+</li>
+<li>
+<p><strong>AppArmor.</strong> Ubuntu 26.04’s <code>wg</code> profile lets <code>wg</code> read keys under <code>/etc/wireguard/</code> only. The
+file below sets <code>edge.state_dir</code> to <code>/etc/wireguard/salmon-tunnel-tun</code>, the path every Layer 2
+test used, so no AppArmor override is needed. (The default state directory,
+<code>/var/lib/salmon-tunnel/tun</code>, relies on a local override of the profile that has run at Layer 0
+only. Avoid it for a first try.)</p>
+</li>
+</ul>
+<h4 id="12-dns">1.2 DNS</h4>
+<p>At <code>example.com</code>’s DNS provider, delegate the subdomain to the edge:</p>
+<pre><code>tun.example.com.      NS   ns.tun.example.com.
+ns.tun.example.com.   A    203.0.113.7          ; the glue: the name server is inside the zone it serves
+example.com.          CAA  0 issue &quot;letsencrypt.org&quot;   ; optional (step 0)
+</code></pre>
+<p>The edge’s zone holds the apex, <code>ns</code> and one <code>A</code> record per route, all pointing at the edge.
+microdns has no wildcard record, no SOA and no NS records, and serves UDP only. An unknown name
+answers NOERROR with no answer, never NXDOMAIN. Resolvers mostly follow the parent’s delegation
+and glue, but <strong>whether Let’s Encrypt’s validators accept a zone without an SOA has never been
+checked</strong>. Step 5 is the first time it is.</p>
+<h4 id="13-the-control-machine-the-laptop">1.3 The control machine (the laptop)</h4>
+<ul>
+<li>GHC 9.10.3 and cabal (as for the rest of salmon), Rust (for the kit), <code>git</code>.
+</li>
+<li><code>wg</code> (<code>wireguard-tools</code>): the turnup makes the kit’s key with <code>wg genkey</code>/<code>wg pubkey</code> locally.
+</li>
+<li><code>ssh</code>, <code>rsync</code>, <code>dig</code>, <code>curl</code>, <code>openssl</code>.
+</li>
+<li>An ssh key the turnup can use <strong>without a prompt</strong> (every ssh call is non-interactive): an
+unencrypted key kept 0600 in <code>~/tunnel/keys/</code>, or a key loaded in <code>ssh-agent</code>.
+</li>
+</ul>
+<pre><code class="language-sh">mkdir -p ~/tunnel/keys ~/tunnel/bin &amp;&amp; cd ~/tunnel
+ssh-keygen -t ed25519 -N '' -C tunnel-edge -f keys/edge   # keys/edge.pub goes into the VPS's authorized_keys
+</code></pre>
+<p>Pin the VPS’s host key. Get its fingerprint from the provider’s console (or the VPS’s
+<code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>), not from the network alone:</p>
+<pre><code class="language-sh">ssh-keyscan -t ed25519 203.0.113.7 &gt; keys/edge.known_hosts
+ssh-keygen -lf keys/edge.known_hosts      # must equal the console's fingerprint
+ssh -i keys/edge -o UserKnownHostsFile=keys/edge.known_hosts -o BatchMode=yes salmon@203.0.113.7 sudo -n true &amp;&amp; echo ok
+</code></pre>
+<p>For a port other than 22 the known-hosts line is <code>[203.0.113.7]:PORT ...</code>
+(<code>ssh-keyscan -p PORT</code> writes it that way), and the file’s <code>edge.ssh.port</code> says the port.</p>
+<h3 id="2-build-from-source">2. Build from source</h3>
+<p>No release ships the tunnel yet (releases 1 and 2), and no image is published.</p>
+<h4 id="21-salmon-tunnel">2.1 <code>salmon-tunnel</code></h4>
+<p>It is in <code>salmon-ops-recipes-experimental</code>, which <code>cabal.project</code> leaves out. Use a project file
+of your own (<code>cabal.perso.project</code> is gitignored):</p>
+<pre><code class="language-sh">cd ~/code/salmon &amp;&amp; git switch master &amp;&amp; git pull
+cat &gt; cabal.perso.project &lt;&lt;'EOF2'
+packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental
+constraints: kitchen-sink ==0.2.0.0
+allow-newer: acme-not-a-joke:filepath
+EOF2
+cabal build --project-file=cabal.perso.project exe:salmon-tunnel
+cp &quot;$(cabal list-bin --project-file=cabal.perso.project exe:salmon-tunnel)&quot; ~/tunnel/bin/
+cabal build exe:salmon-report &amp;&amp; cp &quot;$(cabal list-bin exe:salmon-report)&quot; ~/tunnel/bin/   # the DNS preflight, default project
+</code></pre>
+<p>That project file is the one the module notes’ builds use (the last <code>salmon-tunnel</code> built that way
+is the binary the example file of section 3 was checked with).
+<strong>Run <code>config</code> with the copy in <code>~/tunnel/bin</code>.</strong> The directive records the path of the binary
+that ran <code>config</code> (<code>turnup.self</code>), and that is the file the turnup uploads to the edge.</p>
+<h4 id="22-microdns">2.2 microdns</h4>
+<p>The turnup uploads it (<code>edge.microdns_upload</code>), so nothing is installed by hand on the edge. Use
+the commit every test used:</p>
+<pre><code class="language-sh">git clone https://github.com/lucasdicioccio/microdns.git ~/code/microdns
+cd ~/code/microdns &amp;&amp; git checkout 97d6c41
+cabal build exe:microdns &amp;&amp; cp &quot;$(cabal list-bin exe:microdns)&quot; ~/tunnel/bin/microdns
+</code></pre>
+<h4 id="23-the-kit">2.3 The kit</h4>
+<p>Two kits read the same <code>join.json</code> and key. This try uses the <strong>Rust kit</strong> as a plain process on
+the laptop: it needs no root, no capability and no container. It accepts TCP on its tunnel
+address and splices it to <code>127.0.0.1:PORT</code> in its own network namespace (here, the laptop’s).</p>
+<pre><code class="language-sh">cd ~/code/salmon/rs &amp;&amp; cargo build --release -p salmon-tunnel-kit
+cp target/release/salmon-tunnel-kit ~/tunnel/bin/
+</code></pre>
+<p>The other two shapes, for later:</p>
+<ul>
+<li><strong>The kit image</strong>, as a sidecar of an unchanged service container:
+<code>podman build -f salmon-tunnel-kit/docker/Dockerfile -t localhost/salmon-tunnel-kit rs/</code>
+(from <code>~/code/salmon</code>), then <code>rs/salmon-tunnel-kit/docker/compose.yaml</code>’s shape. It has never
+run under a compose tool.
+</li>
+<li><strong>The kernel kit</strong>: <code>salmon-tunnel config kit-join</code> in a <code>NET_ADMIN</code> container sharing the
+service’s namespace (<code>specs/self-hosted-tunnel.md</code> 7.11). It needs an image with
+<code>salmon-tunnel</code>, <code>wireguard-tools</code>, <code>nftables</code> and <code>iproute2</code>, and none is built.
+</li>
+</ul>
+<h3 id="3-the-turnup-file">3. The turnup file</h3>
+<p><code>~/tunnel/tunnel.json</code>. An unknown key is refused at every level. Relative paths are from the
+file’s directory.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;tun&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;domain&quot;</span><span class="fu">:</span> <span class="st">&quot;tun.example.com&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;acme&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;directory&quot;</span><span class="fu">:</span> <span class="st">&quot;https://acme-staging-v02.api.letsencrypt.org/&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;email&quot;</span><span class="fu">:</span> <span class="st">&quot;ops@example.com&quot;</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;edge&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;ssh&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="st">&quot;203.0.113.7&quot;</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;user&quot;</span><span class="fu">:</span> <span class="st">&quot;salmon&quot;</span><span class="fu">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;identity&quot;</span><span class="fu">:</span> <span class="st">&quot;keys/edge&quot;</span><span class="fu">,</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;known_hosts&quot;</span><span class="fu">:</span> <span class="st">&quot;keys/edge.known_hosts&quot;</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>    <span class="fu">},</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;state_dir&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/wireguard/salmon-tunnel-tun&quot;</span><span class="fu">,</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;microdns_upload&quot;</span><span class="fu">:</span> <span class="st">&quot;bin/microdns&quot;</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;peers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;laptop&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;kit&quot;</span><span class="fu">,</span> <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.20&quot;</span><span class="fu">,</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>     <span class="dt">&quot;routes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;hello&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="22"><a href="#22" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><strong><code>acme.directory</code> is a base URL ending in <code>/</code>, not the directory URL.</strong> <code>acme-not-a-joke-0.2</code>
+appends <code>directory</code> to it, so the file’s own default
+(<code>https://acme-v02.api.letsencrypt.org/directory</code>) would fetch <code>.../directorydirectory</code> and fail.
+Always set it: staging is <code>https://acme-staging-v02.api.letsencrypt.org/</code>, production
+<code>https://acme-v02.api.letsencrypt.org/</code>. (The tests used <code>https://acmeshim/</code> in front of
+pebble, which is why they never hit this.)
+</li>
+<li>Defaults written out by <code>config</code>: <code>subnet</code> <code>10.77.0.0/24</code>, <code>edge.address</code> <code>10.77.0.1</code>,
+<code>edge.wg_port</code> 51820, <code>edge.wg_iface</code> <code>wg-tun</code>, <code>kits_dir</code> <code>kits</code>, <code>hosts_dir</code> <code>hosts</code>,
+<code>keepalive_seconds</code> 25, <code>edge.microdns_web_port</code> 8053, ssh <code>port</code> 22.
+</li>
+<li>The route’s <code>port</code> is the port the edge dials on the kit’s tunnel address. The kit forwards it to
+<code>127.0.0.1:8080</code> on the laptop. Add <code>&quot;local_port&quot;: N</code> to forward it to another local port.
+</li>
+<li>A route may say <code>&quot;probe&quot;: true</code>. The turnup then ends by waiting for <code>https://hello.tun.example.com/</code>
+to answer below 500. Leave it off: the kit isn’t running yet at the first <code>run up</code>, and a
+staging certificate fails the probe’s TLS check.
+</li>
+<li>Not used in this try: <code>edge.endpoint_name</code> (kits dial a DNS name instead of the address, and
+follow it if the edge moves; keeping that record is your DNS’s job), host peers and
+<code>hosts_signing_key</code> (section 9).
+</li>
+</ul>
+<p>Check the file before touching anything:</p>
+<pre><code class="language-sh">cd ~/tunnel
+bin/salmon-tunnel config --file tunnel.json &gt; directive.json   # exit 0, or every refusal listed
+bin/salmon-tunnel run tree &lt; directive.json
+</code></pre>
+<p>Expected tree (ids and absolute paths shortened):</p>
+<pre><code>salmon-tunnel (…) tunnel tun for *.tun.example.com
+  &lt;- tunnel-edge-public-key
+  &lt;- tunnel-kit-join
+tunnel-edge-public-key (…) tunnel tun's edge public key, read back into ~/tunnel/kits/edge.pub
+  &lt;- deferred
+deferred (…) tunnel tun's edge directive, over ssh to salmon@203.0.113.7
+  &lt;- tunnel-kit-public-key
+tunnel-kit-public-key (…) kit laptop's public key at ~/tunnel/kits/laptop/public.key
+  &lt;- tunnel-kit-private-key
+tunnel-kit-private-key (…) kit laptop's private key at ~/tunnel/kits/laptop/private.key
+tunnel-kit-join (…) kit laptop's join.json at ~/tunnel/kits/laptop/join.json
+  &lt;- tunnel-edge-public-key
+</code></pre>
+<p><code>directive.json</code> holds no secret, only paths, names, addresses and public keys.</p>
+<h3 id="4-preflight">4. Preflight</h3>
+<pre><code class="language-sh"># the delegation, as the parent's servers hand it out; ns.tun.example.com expected
+bin/salmon-report config --domain tun.example.com --ns ns.tun.example.com --caa letsencrypt.org \
+  | bin/salmon-report run report
+dig +short NS tun.example.com @&quot;$(dig +short NS example.com | head -1)&quot;
+</code></pre>
+<p>Before the edge is up, the “does each expected server hold the zone” probe fails, because nothing
+answers on the edge yet. After step 5 it may still report that the servers disagree on NS and
+SOA: microdns serves neither (1.2), so read that line as expected, not as a broken delegation.
+The delegation line and the CAA line (“may letsencrypt.org issue for <code>tun.example.com</code> and
+<code>*.tun.example.com</code>”) are what matter here.</p>
+<h3 id="5-turn-the-edge-up-staging-certificate">5. Turn the edge up (staging certificate)</h3>
+<pre><code class="language-sh">cd ~/tunnel
+bin/salmon-tunnel config --file tunnel.json &gt; directive.json
+bin/salmon-tunnel run up &lt; directive.json
+</code></pre>
+<p>What one pass does, in order (the same order as <code>Test.TunnelTurnupSshSpec</code>, about 6 s against
+containers; expect a minute or more here, with the uploads and a real ACME order):</p>
+<ol>
+<li>Makes the kit’s key pair: <code>kits/laptop/private.key</code> (0600, never overwritten) and <code>public.key</code>.
+</li>
+<li>Over ssh: makes <code>~/tmp</code>, uploads <code>salmon-tunnel</code> and <code>microdns</code> there with rsync, and runs
+<code>sudo tmp/salmon-tunnel run up</code> with the edge directive on its standard input. On the edge:
+the WireGuard interface <code>wg-tun</code> (<code>10.77.0.1/24</code>, udp/51820, the kit’s public key as its one
+peer), the nft tables <code>tunnel_tun</code> and <code>mesh_wg-tun</code>, microdns installed under
+<code>STATE_DIR/bin/microdns</code> and run by <code>salmon-microdns.service</code>, the wildcard <code>*.tun.example.com</code>
+ordered over DNS-01 through microdns, nginx with the route table, and the tending unit
+<code>salmon-tunnel-tun.service</code> (<code>run serve</code> on the same directive: it brings the interface back
+after a reboot and renews the certificate 14 days before expiry).
+</li>
+<li>Reads the edge’s public key back over ssh into <code>kits/edge.pub</code>.
+</li>
+<li>Writes <code>kits/laptop/join.json</code>: endpoint <code>203.0.113.7:51820</code>, the edge’s public key, address
+<code>10.77.0.20</code>, subnet, keepalive 25, ports <code>[8080]</code>. No secret is in it.
+</li>
+</ol>
+<p>A second <code>run up</code> must succeed and change nothing (microdns keeps its PID, the kit keeps its
+session: part 12, below).</p>
+<p><strong>Checks</strong>, in the order things are built:</p>
+<pre><code class="language-sh">E='ssh -i keys/edge -o UserKnownHostsFile=keys/edge.known_hosts salmon@203.0.113.7'
+$E sudo wg show wg-tun                     # listening port 51820, one peer (the kit's public key), no handshake yet
+$E systemctl is-active salmon-microdns.service nginx.service salmon-tunnel-tun.service   # active x3
+dig +norecurse @203.0.113.7 hello.tun.example.com A    # aa flag, 203.0.113.7
+dig hello.tun.example.com A                            # the same through your resolver (the delegation works)
+echo | openssl s_client -connect 203.0.113.7:443 -servername hello.tun.example.com 2&gt;/dev/null \
+  | openssl x509 -noout -subject -issuer -ext subjectAltName -dates
+#   SAN DNS:*.tun.example.com; issuer: Let's Encrypt's staging CA (&quot;(STAGING)&quot; in its name)
+curl -k -sS -o /dev/null -w '%{http_code}\n' https://nonexistent.tun.example.com/  # 404 (the default server)
+</code></pre>
+<p><strong>Reading a failed pass.</strong> The report names each node’s outcome. A failed node blocks what stands
+on it, so look at the first <code>Failed</code> one, not at the <code>Blocked</code> ones after it.</p>
+<table>
+<tr><th>Failed node / message</th><th>Likely cause</th></tr>
+<tr><td><code>deferred</code> with ssh's <code>Host key verification failed</code> or <code>REMOTE HOST IDENTIFICATION HAS CHANGED</code></td><td><code>keys/edge.known_hosts</code> doesn't pin the VPS's key. Nothing was uploaded (part 7, step 0). The kit's key pair <em>was</em> made, and later passes reuse it.</td></tr>
+<tr><td><code>deferred</code>, <code>Permission denied (publickey)</code> or <code>sudo: a password is required</code></td><td>the key isn't in <code>authorized_keys</code>, or sudo isn't passwordless (1.1)</td></tr>
+<tr><td>a GLIBC error from <code>tmp/salmon-tunnel</code> or microdns</td><td>built against a newer glibc than the VPS has (1.1)</td></tr>
+<tr><td>the port-53 check, naming <code>systemd-resolved</code> or another process</td><td>the stub still holds UDP 53 (1.1)</td></tr>
+<tr><td>the ACME node, <code>acme directory</code></td><td><code>acme.directory</code> isn't a base URL ending in <code>/</code> (section 3), or the VPS can't reach Let's Encrypt</td></tr>
+<tr><td>the ACME node, <code>could not read authorization</code></td><td>Let's Encrypt offered a challenge type without a <code>token</code> (pebble 2.10.3's <code>dns-persist-01</code> did this). <code>acme-not-a-joke-0.2</code> can't read such an authorization. Not salmon's to fix in the file: report it.</td></tr>
+<tr><td>the ACME node, <code>No TXT records found</code> / <code>Correct value not found for DNS challenge</code></td><td>Let's Encrypt didn't reach microdns: udp/53 closed at the provider, the delegation or glue wrong or not propagated (step 4's report), or the SOA question of 1.2</td></tr>
+<tr><td><code>tunnel-edge-public-key</code></td><td>ssh worked for the call but not for the read-back. Rerun: it's skipped once <code>kits/edge.pub</code> holds a key.</td></tr>
+</table>
+<p>On the edge, <code>sudo journalctl -u salmon-tunnel-tun.service -u salmon-microdns.service -u nginx.service</code>
+shows the loop and the services. The loop’s journal is chatty: directory nodes re-apply on a delay
+ladder and each logs <code>Eval</code>/<code>Done</code>. That’s expected.</p>
+<h3 id="6-start-the-kit-and-the-service">6. Start the kit and the service</h3>
+<p>On the laptop, a service listening on loopback only, then the kit:</p>
+<pre><code class="language-sh">mkdir -p ~/tunnel/www &amp;&amp; echo 'hello through the tunnel' &gt; ~/tunnel/www/index.html
+python3 -m http.server 8080 --bind 127.0.0.1 --directory ~/tunnel/www &amp;
+cd ~/tunnel
+bin/salmon-tunnel-kit --config kits/laptop/join.json --key-file kits/laptop/private.key --check
+#   edge 203.0.113.7:51820, tunnel address 10.77.0.20, ports 8080 to 127.0.0.1, keepalive 25s, public key …
+bin/salmon-tunnel-kit --config kits/laptop/join.json --key-file kits/laptop/private.key
+#   salmon-tunnel-kit: started: edge 203.0.113.7:51820, tunnel address 10.77.0.20, …
+#   every 60 s: salmon-tunnel-kit: edge 203.0.113.7:51820 handshake Ns ago; connections open … accepted … refused …
+</code></pre>
+<p>The public key in <code>--check</code>’s line must be <code>kits/laptop/public.key</code>. The kit never prints the
+private key. It dials out over UDP to the edge, so the laptop needs no open port and may be behind
+a NAT. The keepalive keeps the NAT’s mapping open.</p>
+<p><strong>Checks:</strong></p>
+<pre><code class="language-sh">$E sudo wg show wg-tun latest-handshakes     # the kit's key, a recent timestamp (not 0)
+$E curl -sS -m 5 http://10.77.0.20:8080/     # the page, from the edge over the tunnel
+curl -k https://hello.tun.example.com/       # the page, through nginx (-k: staging certificate)
+</code></pre>
+<table>
+<tr><th>Symptom</th><th>Likely cause</th></tr>
+<tr><td>no handshake, the kit's line says <code>handshake none yet</code></td><td>udp/51820 closed at the provider; a wrong <code>edge.pub</code> (the VPS was rebuilt: section 10); the kit's key not the edge's peer (<code>wg show</code> lists another key: rerun <code>run up</code>)</td></tr>
+<tr><td>handshake, but <code>curl</code> gets 502</td><td>nothing on <code>127.0.0.1:8080</code> on the laptop. The kit logs <code>port 8080: nothing answers on 127.0.0.1:8080 …, connection reset</code>.</td></tr>
+<tr><td>handshake, <code>curl</code> gets 404</td><td>the name isn't a route in the file (nginx's default server answers 404 for an unknown name)</td></tr>
+<tr><td><code>curl</code> can't resolve the name</td><td>DNS (step 5's <code>dig</code> lines)</td></tr>
+</table>
+<h3 id="7-switch-to-a-production-certificate">7. Switch to a production certificate</h3>
+<p>The certificate node’s check is “not expiring within 14 days”. It doesn’t look at the issuer, so
+changing <code>acme.directory</code> alone <strong>won’t</strong> replace a valid staging certificate. Use a <code>run down</code>
+followed by a <code>run up</code>. The down renames the certificate aside and keeps the WireGuard key and the
+ACME account, so nothing the kit holds changes (parts 6 and 7 of the turnup tests: the up after
+the down brought the edge back on its kept key, the kit untouched):</p>
+<pre><code class="language-sh"># edit tunnel.json: &quot;directory&quot;: &quot;https://acme-v02.api.letsencrypt.org/&quot;
+bin/salmon-tunnel config --file tunnel.json &gt; directive.json
+bin/salmon-tunnel run down &lt; directive.json
+bin/salmon-tunnel run up &lt; directive.json
+curl https://hello.tun.example.com/          # no -k: a production certificate
+</code></pre>
+<p>The down deletes the interface, so the kit’s session goes with it. Expect the page back <strong>up to
+about three minutes</strong> after the up (section 11). Production has rate limits (duplicate
+certificates per week), so get everything right on staging first.</p>
+<h3 id="8-reboot-and-re-apply-optional-but-cheap">8. Reboot and re-apply (optional, but cheap)</h3>
+<ul>
+<li><code>$E sudo reboot</code>, then wait. <code>salmon-tunnel-tun.service</code> re-creates the interface, the nft
+tables, microdns and nginx. The page comes back without a <code>run up</code>. (Tested on a container
+restart, not on a real reboot.)
+</li>
+<li><code>run up</code> again on a running edge: the interface and every session are kept, and the page is
+served at once with no wait (part 12, <code>Test.TunnelTurnupSshSpec</code>, PR
+https://github.com/lucasdicioccio/salmon/pull/332, not merged yet). Only a <code>run down</code>
+followed by a <code>run up</code> costs idle kits their outage.
+</li>
+</ul>
+<h3 id="9-revoke-and-re-admit">9. Revoke and re-admit</h3>
+<p>Remove the peer from <code>peers</code> (or the whole kit), then:</p>
+<pre><code class="language-sh">bin/salmon-tunnel config --file tunnel.json &gt; directive.json &amp;&amp; bin/salmon-tunnel run up &lt; directive.json
+$E sudo wg show wg-tun peers                 # empty
+dig +norecurse @203.0.113.7 hello.tun.example.com A   # NOERROR, no answer
+curl -sS -o /dev/null -w '%{http_code}\n' https://hello.tun.example.com/   # 404, or no address
+</code></pre>
+<p>The kit keeps running and logs nothing unusual: a revoked kit can’t tell a revoke from an outage,
+and doesn’t need to. Its files on the laptop stay. Put the peer back and <code>run up</code> again, and the
+kit handshakes again within one keepalive with nothing done on its side (the kernel kit’s re-admission, 7.19:
+1 s). There is no server-side token: revoking means leaving the file.</p>
+<p>Rotating a kit’s key: <code>bin/salmon-tunnel config kit-rotate --file tunnel.json --peer laptop | bin/salmon-tunnel run up</code>,
+then the turnup’s <code>run up</code> (the edge swaps the peer), then restart the kit. It is cut off in
+between. A new kit later: add the peer, then <code>config kit-issue --file tunnel.json --peer NAME | run up</code>
+(or the whole turnup’s <code>run up</code>, which issues it too).</p>
+<h3 id="10-teardown">10. Teardown</h3>
+<pre><code class="language-sh">bin/salmon-tunnel config --file tunnel.json &gt; directive.json &amp;&amp; bin/salmon-tunnel run down &lt; directive.json
+</code></pre>
+<p>It uploads the binary again and runs the edge directive’s <code>run down</code> there. It reads every kit’s
+<code>public.key</code> first and refuses, before any ssh, if one is missing. Then stop the kit (Ctrl-C; it logs
+<code>signal …, stopping</code> with its counters) and the service.</p>
+<p><strong>Gone from the edge:</strong> the peers, the <code>wg-tun</code> interface and the <code>tunnel_tun</code> table (each only
+if it carries the marker <code>salmon:tunnel:tun</code> that salmon’s <code>up</code> set; one without it is left and
+reported), the zone, nginx’s route table, the installed <code>STATE_DIR/bin/microdns</code>, and the tending
+unit and its binary copy. <code>salmon-microdns.service</code> and <code>nginx.service</code> are stopped and disabled.</p>
+<p><strong>Left on the edge, on purpose:</strong></p>
+<ul>
+<li><code>STATE_DIR/wireguard/private.key</code>, the edge’s identity. Every <code>join.json</code> names its public key,
+so a later <code>run up</code> serves the same kits with nothing reissued.
+</li>
+<li><code>STATE_DIR/acme/account/account.jwk</code>, the ACME account.
+</li>
+<li><code>STATE_DIR/microdns/</code> with its HMAC secret (its certificate is removed), and the certificate and
+key renamed aside under <code>STATE_DIR/acme/</code>.
+</li>
+<li>every package, the nft table <code>inet mesh_wg-tun</code> (no <code>down</code>), the uploads <code>~/tmp/salmon-tunnel</code>
+and <code>~/tmp/microdns</code>, and your <code>resolved.conf.d/no-stub.conf</code>.
+</li>
+</ul>
+<p><strong>Left on the laptop:</strong> <code>kits/laptop/{private.key,public.key,join.json}</code>, <code>kits/edge.pub</code>, and <code>hosts/</code>
+if the turnup made it (no host peer here). Every file the turnup writes is kept.</p>
+<p>To wipe the edge completely, by hand (salmon won’t do this, and it <strong>destroys the edge’s key</strong>:
+every issued <code>join.json</code> becomes useless):</p>
+<pre><code class="language-sh">$E 'sudo rm -rf /etc/wireguard/salmon-tunnel-tun ~/tmp/salmon-tunnel ~/tmp/microdns; sudo nft delete table inet mesh_wg-tun'
+rm ~/tunnel/kits/edge.pub   # the read-back is skipped while this file holds a key: remove it whenever the edge's key changes
+</code></pre>
+<p>Then remove the delegation (NS and glue) at the parent, or the name keeps pointing at the
+address. Deleting the VPS itself is done at the provider.</p>
+<h3 id="11-known-limits">11. Known limits</h3>
+<ul>
+<li><strong>An idle kit after an edge <code>run down</code> + <code>run up</code> is unreachable for about two minutes</strong>
+(accepted by the owner). The down deletes the interface. A kit with no traffic of its own comes
+back when WireGuard rekeys. The kernel kit takes up to about 120 s plus one keepalive after its
+last handshake (measured: 122 s). The Rust kit takes up to about 180 s plus one keepalive
+(measured: 185 s), because boringtun drops a session at 180 s rather than rekeying on a
+keepalive. A kit that sends data comes back within seconds. A <code>run up</code> without a down costs
+nothing (part 12).
+</li>
+<li><strong>A kit with <code>keepalive_seconds: 0</code> doesn’t come back by itself</strong> after an edge down/up. It
+returns about 2 s after it next sends something. The Rust kit sends nothing of its own, so with
+keepalive 0 it never comes back after a long outage until restarted. Keep the default 25.
+</li>
+<li><strong>A long edge outage</strong> (more than about 270 s since the Rust kit’s last handshake) used to leave
+the Rust kit dead until restarted. Fixed on <code>master</code> (part 11): it now handshakes again once per
+keepalive. Build the kit from current <code>master</code>.
+</li>
+<li><strong>No IPv6 inside the tunnel.</strong> The tunnel subnet, both kits and the kernel kit’s loopback DNAT
+are IPv4 only. The edge’s endpoint may be IPv6 for the Rust kit, which re-resolves a name.
+nginx listens on IPv4 and IPv6, but the zone has <code>A</code> records only, so clients come in over IPv4.
+</li>
+<li><strong>A host following its document refuses a registry URL that carries a password</strong>
+(<code>host-follow --registry https://user:secret@…</code> is refused at <code>config</code>, because the unit’s
+<code>ExecStart=</code> and the journal would show it). Keep the credential on the host (a git credential
+helper or <code>~/.netrc</code>). Not used in this try (no host peer).
+</li>
+<li>One identifier per certificate: the wildcard only, never the apex itself (microdns keeps one
+dynamic TXT per name). <code>https://tun.example.com/</code> is not served.
+</li>
+<li>The tunnel’s route names are in the file. No self-enrolment.
+</li>
+</ul>
+<h3 id="12-record-what-happened">12. Record what happened</h3>
+<p>Whatever the outcome, write down what ran and what it did. Times matter for the limits above:
+the pass’s duration, how long the first certificate took, and the kit’s return after step 7.
+Do this the way the module notes record a Layer 2 run (“<code>SreBox.TunnelTurnup</code> and
+<code>salmon-tunnel</code>”), with placeholders instead of the real domain and address.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

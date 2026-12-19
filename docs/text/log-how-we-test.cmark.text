@@ -1,0 +1,53 @@
+# How we test recipes
+
+A salmon node is a promise: `check` says whether an effect is in place, `up` makes it so, `down` takes it back, and a second `up` changes nothing. Most of what can go wrong with such a promise is invisible from the Haskell types. A graph can be perfectly shaped and still run `apt-get remove` on a package another service needs, or ask Postgres a question in a form only an older version understood. So the suite is organised by _how much of the real world a test lets in_, and each recipe is tested at the cheapest layer that can catch what it might get wrong.
+
+This article describes those layers, the harness behind them, and what the [maturity matrix](/maturity.html ) does and does not tell you.
+
+## The four layers
+
+The layers are defined in the test harness, [`Test.Harness`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/test/Test/Harness.hs ), and the cookbook's [testing section](/docs-howto-ops.html#10-testing-ops ) shows how to write a test at each.
+
+**Layer 0: pure.** The graph is built and inspected, nothing runs. Does the Postgres pair declare its replication slot before the standby that uses it? Is the rendered `patroni.yml`, unit file or `nft` rule exactly what it should be? Does a parser accept what the tool prints? A large share of these are golden tests, and many renderings are pinned by hash. That pinning matters more than it looks: a node whose rendered content changes is a node that `run serve` re-applies, and a changed unit file restarts a running service, so "this declaration still renders the same bytes" is a property worth a test. QuickCheck properties cover parsers, plans and comparisons.
+
+**Layer 1: real IO in a scratch place.** The real `up` and `down` run, but only against something throwaway: a temporary directory, an in-process value, or a _stand-in_ binary put first on `PATH` that records its arguments and answers like the real tool would. The GCP builtins are tested this way, against a stand-in `gcloud`. This layer catches idempotency mistakes (does the second `up` skip?), failure propagation (does a failed `up` block its dependants?) and secret hygiene (does a failure message quote a file's contents?). It cannot tell you whether the real tool agrees with the stand-in.
+
+**Layer 2: a real service in a disposable container.** The test starts a rootless podman container, or a user-scope systemd unit, and runs the recipe against the real thing inside it: Postgres, PgBouncer, Patroni with etcd, ClickHouse with Keeper, nginx, WireGuard. The harness dogfoods salmon's own `Podman` builtins to provision the sandbox, and can redirect the commands a recipe shells out to (`apt-get`, `psql`, `sudo`) into the container with `PATH` shims, so the recipe's own command lines run unmodified. Layer 2 is where the instructive bugs turn up: a cluster version hard-coded where the container had another, a `run down` that would have uninstalled `wireguard` and `nftables` from a host, an AppArmor profile that refuses a key read from an unusual path even inside an unconfined container. None of those were visible at Layer 0, because the graphs were correct.
+
+**Layer 3: a whole machine.** Some things a container cannot show: systemd as PID 1, real network interfaces, a guest's own clock, cron firing on its own schedule, `kill -9` in the middle of an `up`. For those the harness boots qemu guests from a debootstrapped root filesystem on a test bridge, again provisioned with salmon's own `LinuxBridge` and `Qemu` builtins, copies a small fixture binary onto the guest and drives it over ssh. This tier is opt-in (`SALMON_TEST_VMS=1`), needs prepared guest images and either root or a few one-time capability grants, and takes minutes per case.
+
+## What a skip means
+
+Layer 2 and 3 tests do not fail where their tools are missing: a Layer 2 test without podman on `PATH`, or a Layer 3 test without the opt-in, prints a `SKIPPED:` line and passes. That keeps `cabal test` usable on any machine, but it means a green run is not evidence that the heavy layers ran. Reading the output for `SKIPPED:` lines is part of running the suite. The heavy layers also share process-wide resources (the `PATH` shims, the one test bridge), so they run one after another in a sequential group, while the pure and Layer 1 groups run in parallel in the same process.
+
+## Scale, separately
+
+The graph machinery has its own tests, apart from the recipes: [`Test.GraphFixture`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/test/Test/GraphFixture.hs ) generates synthetic graphs (chains, fans, trees, diamonds, layered and seeded random graphs) of any size, with closed-form expectations for how many nodes the fold must find. The default run keeps them small; the million-node case is opt-in. See [Graph profiles](/docs-graph-profiles.html ) for what those runs measured.
+
+## Writing down what ran
+
+A test that exists is not a test that ran. The repository keeps, module by module, notes on what was actually run and what was not: "Layer 2, run", "Layer 3, written, never run", "never run against a real project". The rule for anyone adding code is to say what was run and to claim nothing more. Those notes are published as the [module notes](/docs-module-notes.html ); they are long and written for contributors, but they are the source to check before trusting a recipe with something that matters.
+
+## The maturity matrix
+
+The [maturity matrix](/maturity.html ) puts one row per builtin and recipe and one column per layer. It is generated each time the site is built, from the test sources, by a short script: every test case of every spec module the suites run is scanned for the harness functions it reaches (a qemu guest, a podman container, a scratch directory) and attributed to the modules whose functions it names. So the matrix cannot fall behind the suite, but it is a static reading, with two consequences:
+
+- A mark means a test at that layer _exists and is in the suite_. For Layers 0 and 1 that is close to "runs on every `cabal test`". For Layer 2 it means "runs where podman is installed", and for Layer 3 "runs when someone opts in and has the guest images".
+
+- A module is credited for every test that calls into it, including tests whose subject is another recipe built on top of it. A builtin such as `Systemd` or `Podman` collects marks at every layer that way, which is accurate (the code ran there) but says less about that module's corner cases than a test written for it would.
+
+
+The notes are read only to lower a mark: where every test of a module at Layer 2 or 3 is one the notes call "written, never run", the mark is shown hollow. Nothing in the notes can raise one.
+
+What the matrix does not cover: the Rust crates under `rs/` (tested with `cargo test`), the drivers and the `serve` loop (tested at length, but they are not recipes), and anything run by hand against real infrastructure. For the last, see the articles on [GCP coverage](/log-gcp-coverage.html ), [fleet mode](/log-fleet-mode.html ) and [the tunnel](/log-tunnel-modes.html ), each of which ends with what has actually been run.
+
+## What is missing
+
+- **A record of runs.** The matrix says what exists; the notes say, in prose, what ran. A machine-readable record of each heavy run (which cases passed, skipped, on which date) would let the matrix say "ran" instead of "exists". It does not exist yet.
+
+- **Continuous runs of the heavy layers.** Layers 2 and 3 run on a developer's machine, when someone runs them; there is no CI for them.
+
+- **Real cloud projects.** Cloud builtins stop at Layer 1 against stand-ins. Opt-in tests against a real, disposable project are planned, not built; see [GCP coverage](/log-gcp-coverage.html ).
+
+
+

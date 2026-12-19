@@ -1,0 +1,104 @@
+_Generated from [`resources/builtins/README.md`](https://github.com/lucasdicioccio/salmon/blob/master/resources/builtins/README.md ) — the repository is the canonical source, and may be ahead of this page._
+
+# Builtin node pages
+
+One page per builtin node, each linked from that builtin's web UI card (`Salmon.Builtin.Cards`). Each page covers what the node manages, its effect site (`ref`), what `check`, `up` and `down` do, what it never shows, and how to attach its card.
+
+The pages are written by hand. `website/scripts/sync-repo-docs.sh` mirrors `resources/builtins/<slug>.md` to `builtin-<slug>.html` on the docs site, and a card links to `Cards.docsBaseUrl <> "/builtin-<slug>.html"` (`Cards.docsLink`). `Test.BuiltinCardsSpec` checks that every card names a page and that its source is here. To add a page for a builtin, write `<slug>.md` here and set `cardDocs = Just "<slug>"` on its card. Keep the page in step with the card's sentences. The link lives only in the card template, which is not part of the representative, so adding one restarts nothing.
+
+## Filesystem and systemd
+
+- [File contents](/builtin-filesystem-file-contents.html )
+
+- [Directory](/builtin-filesystem-directory.html )
+
+- [systemd service](/builtin-systemd-service.html )
+
+
+## Postgres
+
+- [Database](/builtin-postgres-database.html )
+
+- [Login role](/builtin-postgres-user.html )
+
+- [Login role, password from a file](/builtin-postgres-user-passfile.html )
+
+- [Replication role](/builtin-postgres-replication-user.html )
+
+- [Replication slot](/builtin-postgres-replication-slot.html )
+
+- [pg_hba.conf line](/builtin-postgres-hba-line.html )
+
+- [ALTER SYSTEM setting](/builtin-postgres-alter-system.html )
+
+- [Server TLS](/builtin-postgres-server-tls.html )
+
+
+## GCP
+
+- [Compute Engine instance](/builtin-gcp-compute-instance.html )
+
+- [Reserved IP address](/builtin-gcp-compute-address.html )
+
+- [Firewall rule](/builtin-gcp-compute-firewall-rule.html )
+
+- [Subnetwork](/builtin-gcp-compute-subnet.html )
+
+- [Cloud DNS managed zone](/builtin-gcp-dns-managed-zone.html )
+
+- [Cloud DNS record set](/builtin-gcp-dns-record-set.html )
+
+- [Cloud Storage bucket](/builtin-gcp-storage-bucket.html )
+
+- [Secret Manager secret](/builtin-gcp-secret.html )
+
+- [Secret delivered to a file](/builtin-gcp-secret-file.html )
+
+- [Application load balancer](/builtin-gcp-application-load-balancer.html )
+
+
+## SSH, keys and certificates
+
+- [SSH key pair](/builtin-ssh-key.html )
+
+- [SSH certificate from a CA](/builtin-ssh-ca-sign.html )
+
+- [SSH reachable](/builtin-gcp-ssh-available.html )
+
+- [SSH CA key in project metadata](/builtin-gcp-metadata-ssh-ca.html )
+
+- [TLS private key](/builtin-tls-key.html )
+
+- [Certificate signing request](/builtin-tls-signing-request.html )
+
+- [Self-signed certificate](/builtin-tls-self-signed.html )
+
+- [Certificate authority](/builtin-tls-certificate-authority.html )
+
+- [Certificate signed by a CA](/builtin-tls-ca-signed.html )
+
+- [JWK key](/builtin-jwk-key.html )
+
+- [WireGuard private key](/builtin-wireguard-private-key.html )
+
+- [WireGuard public key](/builtin-wireguard-public-key.html )
+
+
+## Patroni, pgBackRest and HAProxy
+
+- [Patroni member](/builtin-patroni-member.html )
+
+- [Patroni preferred leader](/builtin-patroni-preferred-leader.html )
+
+- [pgBackRest configuration](/builtin-pgbackrest-configuration.html )
+
+- [pgBackRest stanza](/builtin-pgbackrest-stanza.html )
+
+- [pgBackRest first backup](/builtin-pgbackrest-first-backup.html )
+
+- [pgBackRest restore](/builtin-pgbackrest-restore.html )
+
+- [HAProxy router](/builtin-haproxy-service.html )
+
+
+

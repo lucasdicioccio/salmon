@@ -80,6 +80,9 @@ data Service
     }
 ```
 
+    **As built (feature `5a2323f5`):** the field is `Hardening`'s `harden_network_namespace_path :: Maybe FilePath`, not a new `Service` field. `noHardening` sets it to `Nothing`, so no construction site changes, and it sits next to `harden_private_network`, which systemd ignores once the path is set. `render_hardening` writes it last, with `%` doubled and no quoting.
+
+
 `render_service` emits `NetworkNamespacePath=<path>` only when `Just`. The namespace itself, and everything inside it, is provisioned by an ordinary `Op` dependency (§1/§2 above) the same way `PgBouncer.setup`'s config files are a dependency of its systemd unit — `deps [netns r ip ns, ...]` at the service's own `op` construction, so the namespace and its interface exist before `systemctl start` ever runs.
 
 ### 4. Worked example: pin one app instance's egress through WireGuard
@@ -128,13 +131,21 @@ Same shape, but §4's WireGuard interface is replaced by §1's `VethPair` into a
 
 - .1 `Salmon.Builtin.Nodes.NetNamespace`: `netns`, `moveInterface`, `inNetNamespace`/`wrapCommand`. Hand-validate against a throwaway interface (a dummy/veth, not WireGuard yet) before anything real depends on it.
 
+
 - .1 The `Command`-parameterization prerequisite (open question above) for `Routes.hs` specifically — smallest slice that makes §4's worked example real instead of pseudocode.
+
 
 - .1 `Systemd.Service`'s `service_network_namespace` field + `NetworkNamespacePath=` rendering, threaded through existing call sites with `Nothing` (behavior-preserving), same discipline as `specs/service-sandboxing.md`'s Tier A rollout.
 
+
 - .1 End-to-end worked example (§4), against a real WireGuard tunnel, on whichever recipe the answer to the last open question points at.
 
+- .1     **As built (feature `cb486976`):** `SreBox.PinnedEgress`, a recipe of its own rather than a change to an existing one. The link is not `WireGuard.iface` then `moveInterface` but `WireGuard.ifaceFromHostIn`: `ip link add dev NAME netns NS type wireguard` run from the host, so the link is created inside while its UDP socket stays in the host's namespace (where the uplink is), and its `check` probes inside. The `wg` nodes (`clientAt`, `peerWithAt`, `serverAt`) take a site. Proven in a rootless privileged container (Layer 2), not a VM (the owner settled that Layer 2 is enough); no systemd unit was joined (see `resources/module-notes.md`). The namespace's loopback is brought up by `NetNamespace.loopbackUp`, and `joinNamespace` binds the namespace's resolv.conf read-only over `/etc/resolv.conf` (`Hardening`'s `BindReadOnlyPaths=`, rendering nothing by default).
+
+
+
 - .1 `VethPair`/§5 (physical-uplink pinning), only once §4 is proven and if a concrete need for the non-VPN case shows up.
+
 
 
 ## Future work

@@ -1,0 +1,329 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - WireGuard mesh, UPnP port mapping, NetBird peer</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: **implemented, Layer 0 only**. This document describes what the code does today"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - WireGuard mesh, UPnP port mapping, NetBird peer"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: **implemented, Layer 0 only**. This document describes what the code does today"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - WireGuard mesh, UPnP port mapping, NetBird peer"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html"><meta property="og:description" content="Status: **implemented, Layer 0 only**. This document describes what the code does today"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/specs-wireguard-mesh.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-wireguard-mesh.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"Status: **implemented, Layer 0 only**. This document describes what the code does today","headline":"WireGuard mesh, UPnP port mapping, NetBird peer","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html" class="doc-nav-current" aria-current="page">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#wireguard-mesh-upnp-port-mapping-netbird-peer">WireGuard mesh, UPnP port mapping, NetBird peer</a></li><li class="doc-toc-level-3"><a href="#1-what-it-is-for">1. What it is for</a></li><li class="doc-toc-level-3"><a href="#2-sreboxwireguardmesh">2. SreBox.WireGuardMesh</a></li><li class="doc-toc-level-3"><a href="#3-nodesportmappinghs-one-upnp-igd-mapping">3. Nodes/PortMapping.hs: one UPnP-IGD mapping</a></li><li class="doc-toc-level-3"><a href="#4-wgpeersexactly-the-whole-peer-set-of-a-dedicated-interface">4. WG.peersExactly: the whole peer set of a dedicated interface</a></li><li class="doc-toc-level-3"><a href="#5-nodesnetbirdhs-a-netbird-peer">5. Nodes/Netbird.hs: a NetBird peer</a></li><li class="doc-toc-level-3"><a href="#6-what-has-been-run-and-what-has-not">6. What has been run, and what has not</a></li><li class="doc-toc-level-3"><a href="#7-open-work">7. Open work</a></li></ul></nav><article><header class="heading"><h1>WireGuard mesh, UPnP port mapping, NetBird peer</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2594 words, 2 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-qemu-test-vms.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">20/22</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs-pull-mode.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/wireguard-mesh.md"><code>specs/wireguard-mesh.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="wireguard-mesh-upnp-port-mapping-netbird-peer">WireGuard mesh, UPnP port mapping, NetBird peer</h2>
+<p>Status: <strong>implemented, Layer 0 only</strong>. This document describes what the code does today
+(<code>SreBox.WireGuardMesh</code> in <code>salmon-ops-recipes</code>, <code>Salmon.Builtin.Nodes.WireGuard</code>,
+<code>Salmon.Builtin.Nodes.PortMapping</code> and <code>Salmon.Builtin.Nodes.Netbird</code> in <code>salmon-ops</code>), written
+after the fact: the module header of <code>SreBox.WireGuardMesh</code> and CLAUDE.md pointed here before
+this file existed (F13 of <code>specs/self-hosted-tunnel.md</code>). Section 6 says what has been run and
+what has not; read it before relying on any of this on a real machine. Per-module design notes
+stay in <code>resources/module-notes.md</code> under the same names.</p>
+<h3 id="1-what-it-is-for">1. What it is for</h3>
+<p>Three ways for salmon-managed machines to reach one another privately:</p>
+<table>
+<tr><th>Need</th><th>Piece</th><th>Kind</th></tr>
+<tr><td>Machines with stable endpoints (servers, a VPS, a home box with a forwarded port) talking over WireGuard, with per-group policies and optional routers</td><td><code>SreBox.WireGuardMesh</code></td><td>recipe: a pure generator plus one <code>Op</code> per host</td></tr>
+<tr><td>A home box behind a router whose UDP port must be opened from the Internet</td><td><code>Nodes/PortMapping.hs</code></td><td>builtin: one UPnP-IGD mapping</td></tr>
+<tr><td>Roaming or NAT-bound devices (laptops, phones, boxes behind CGNAT)</td><td><code>Nodes/Netbird.hs</code></td><td>builtin: enrol the machine as a NetBird peer</td></tr>
+</table>
+<p>The mesh deliberately does <strong>not</strong> rebuild NAT traversal, roaming or a control plane: a peer
+with no endpoint can only dial out, and two such peers have no link. NetBird is the complement
+for that case, not a part of the mesh; the two are not wired together anywhere. Likewise the
+port mapping is a separate node: the mesh never opens a port on a gateway.</p>
+<p>The self-hosted tunnel (<code>specs/self-hosted-tunnel.md</code>) builds its hub and host spokes on the mesh
+and its peer-set prune on <code>WireGuard.peersExactly</code> (section 4).</p>
+<h3 id="2-sreboxwireguardmesh">2. <code>SreBox.WireGuardMesh</code></h3>
+<h4 id="21-the-declaration-meshseed">2.1 The declaration: <code>MeshSeed</code></h4>
+<p>One JSON document describes the whole mesh:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_subnet&quot;</span><span class="fu">:</span> <span class="st">&quot;10.66.0.0/24&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_iface&quot;</span><span class="fu">:</span> <span class="st">&quot;wg0&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_port&quot;</span><span class="fu">:</span> <span class="dv">51820</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_privkey_path&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/wireguard/wg0.key&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_peers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;peer_name&quot;</span><span class="fu">:</span> <span class="st">&quot;a&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_addr&quot;</span><span class="fu">:</span> <span class="st">&quot;10.66.0.1&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_pubkey&quot;</span><span class="fu">:</span> <span class="st">&quot;…=&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;a.example:51820&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_groups&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;web&quot;</span><span class="ot">]</span><span class="fu">}</span><span class="ot">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;peer_name&quot;</span><span class="fu">:</span> <span class="st">&quot;b&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_addr&quot;</span><span class="fu">:</span> <span class="st">&quot;10.66.0.2&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_pubkey&quot;</span><span class="fu">:</span> <span class="st">&quot;…=&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;203.0.113.7:51820&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_groups&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;db&quot;</span><span class="ot">]</span><span class="fu">}</span><span class="ot">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;peer_name&quot;</span><span class="fu">:</span> <span class="st">&quot;c&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_addr&quot;</span><span class="fu">:</span> <span class="st">&quot;10.66.0.3&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_pubkey&quot;</span><span class="fu">:</span> <span class="st">&quot;…=&quot;</span><span class="fu">,</span> <span class="dt">&quot;peer_endpoint&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">,</span> <span class="dt">&quot;peer_groups&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;web&quot;</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_policies&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;policy_from&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;web&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;policy_to&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;db&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;policy_protocol&quot;</span><span class="fu">:</span> <span class="st">&quot;Tcp&quot;</span><span class="fu">,</span> <span class="dt">&quot;policy_ports&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;port_from&quot;</span><span class="fu">:</span> <span class="dv">5432</span><span class="fu">,</span> <span class="dt">&quot;port_to&quot;</span><span class="fu">:</span> <span class="dv">5432</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mesh_routers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;router_peer&quot;</span><span class="fu">:</span> <span class="st">&quot;b&quot;</span><span class="fu">,</span> <span class="dt">&quot;router_network&quot;</span><span class="fu">:</span> <span class="st">&quot;192.168.5.0/24&quot;</span><span class="fu">}</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><strong>Every host shares</strong> the subnet, the interface name, the listen port and the private key path.
+</li>
+<li><strong>A peer’s address is declared</strong>, never derived from its position in the list, so adding or
+removing a peer renumbers nobody.
+</li>
+<li><strong>A public key travels inline</strong> (it is not a secret; it is collected out of band, e.g. from
+<code>wg pubkey</code> on the host after a first run). No private key is in the seed.
+</li>
+<li><strong>An endpoint</strong> is <code>host:port</code>, the host an IPv4 literal or a name. A name is resolved by <code>wg</code>
+when the peer is set, and only then; the peer’s <code>check</code> does not compare an endpoint given as a
+name (<code>wg</code> shows the resolved address), so by default a changed address behind a name is not
+noticed. <strong><code>peer_follow_endpoint: true</code></strong> (optional, absent from the JSON when unset; since
+<code>specs/self-hosted-tunnel.md</code> 7.9) asks every host linking to that peer to follow its name:
+the link carries <code>link_follow_endpoint</code> (written only when true) and <code>hostOp</code> adds
+<code>WG.followEndpoint</code> after the peer, which looks the name up again once the session is stale
+(latest handshake 135 s old, <code>reresolve-dns.sh</code>’s rule) and sets the endpoint again when the
+name no longer gives the address in use. <code>validate</code> refuses it on a peer without an endpoint or
+with a literal one (<code>FollowNeedsName</code>). Unset, no seed, host spec or graph changes.
+</li>
+<li><strong>Groups</strong> are free-form labels; <strong>policies</strong> go from groups to groups with a protocol (<code>Tcp</code>,
+<code>Udp</code>, <code>Icmp</code>, <code>AnyProto</code>) and, for TCP/UDP only, port ranges (none: every port).
+</li>
+<li><strong>Routers</strong> are peers that also carry a network. <code>0.0.0.0/0</code> makes a peer the mesh’s exit node;
+there is at most one, and its endpoint must be an IPv4 literal (its address is pinned off the
+tunnel, which needs an address, not a name).
+</li>
+<li>IPv4 only, throughout.
+</li>
+</ul>
+<h4 id="22-validation">2.2 Validation</h4>
+<p><code>validate</code> returns <strong>every</strong> refusal at once (<code>MeshError</code>, rendered by <code>renderError</code>), empty when
+the seed is sound: a subnet that is not an IPv4 CIDR; a peer address that is not IPv4, or is
+outside the subnet; duplicate peer names, addresses or public keys; an endpoint that is not
+<code>host:port</code> with a port in 1..65535; a policy naming a group no peer belongs to, with ports on
+ICMP/any, a bad or reversed range, or an empty side; a router naming an unknown peer or carrying
+something that is not a CIDR; one network carried by two routers; two exit routers; an exit
+router whose endpoint is not an IPv4 literal. <code>genHost</code> also refuses an unknown host name.
+Nothing is produced from a refused seed (<code>genAll</code> is <code>Left</code> the whole list).</p>
+<h4 id="23-the-fan-out-genhostgenall--hostspec">2.3 The fan-out: <code>genHost</code>/<code>genAll</code> → <code>HostSpec</code></h4>
+<p>Pure. For host <code>me</code>, the <code>HostSpec</code> holds:</p>
+<ul>
+<li><code>host_addr</code>: <code>me</code>’s address with the subnet’s prefix length (<code>10.66.0.1/24</code>).
+</li>
+<li><code>host_peers</code>, one <code>PeerLink</code> per other peer <strong>when at least one of the two has an endpoint</strong>:
+<ul>
+<li>allowed-ips <code>addr/32</code>, plus every network that peer routes;
+</li>
+<li>the peer’s endpoint, if any;
+</li>
+<li><strong>keepalive 25 s when <code>me</code> has no endpoint</strong> (the side that dials out keeps the NAT mapping
+open), none otherwise. <code>peer_keepalive</code> (F15 of the tunnel spec) overrides this for every link of
+the host that declares it, <code>0</code> included (sent as <code>persistent-keepalive 0</code>); unset, it renders nothing
+and is absent from the JSON.
+</li>
+</ul>
+</li>
+<li><code>host_routes</code>: every network routed by a linked peer, over the mesh interface; an exit router
+becomes the split pair <code>0.0.0.0/1</code> + <code>128.0.0.0/1</code> (the real default route is left alone).
+</li>
+<li><code>host_exit_pins</code>: the exit router’s endpoint address, kept off the tunnel.
+</li>
+<li><code>host_forwards</code>: for a host that is itself a router, the mesh subnet (to masquerade).
+</li>
+<li><code>host_input_rules</code>: one nft rule per policy whose <code>to</code> groups include <code>me</code>, accepting from the
+addresses of every peer in its <code>from</code> groups (sorted, deduplicated), rendered the way
+<code>nft list chain</code> prints it (a one-element set without braces), because <code>Netfilter.rule</code>’s
+<code>check</code> matches that text.
+</li>
+</ul>
+<p>The <code>HostSpec</code> round-trips through JSON, so it is also the per-host directive.</p>
+<h4 id="24-the-nodes-hostop">2.4 The nodes: <code>hostOp</code></h4>
+<p><code>hostOp reporter binaries spec</code> is one <code>wireguard-mesh-host</code> node over three subtrees:</p>
+<ul>
+<li><strong>Peers.</strong> <code>WG.server</code> (<code>wg set IF listen-port P private-key FILE</code>) over <code>WG.privateKey</code>
+(generated on the host with <code>wg genkey</code> if the file is absent, never read into a report, never
+sent anywhere) and <code>WG.iface</code> (<code>ip link add … type wireguard</code>, <code>ip address replace</code>, <code>ip link set up</code>; <code>check</code> reads <code>ip -o link</code>/<code>ip -o -4 address</code>). Then one <code>WG.peerWith (PeerKeyValue pubkey)</code> per link (<code>wg set IF peer K [endpoint E] allowed-ips A [persistent-keepalive N]</code>), each
+injected onto <code>WG.server</code> itself so it waits for the key and the port (pinned by
+<code>Test.WrapperOrderingSpec</code>). A peer’s <code>check</code> reads <code>wg show IF dump</code> and compares allowed-ips
+(as sets), a literal endpoint and the keepalive; fields not declared are not compared. Its
+<code>down</code> is <code>wg set IF peer K remove</code>.
+</li>
+<li><strong>Routing.</strong> <code>ip route replace NET dev IF</code> per entry in <code>host_routes</code>, after the peers and after
+every exit pin; the pin (<code>WireGuardVpn.pinHostRoute</code>) is a <code>/32</code> to the exit router’s endpoint
+via the gateway the kernel uses for it at <code>up</code> time.
+</li>
+<li><strong>Forwarding</strong> (routers only). <code>net.ipv4.ip_forward=1</code>; in table <code>inet filter</code>, a <code>forward</code>
+base chain with <strong>policy drop</strong> accepting established/related and anything arriving on the mesh
+interface; in table <code>inet nat</code>, a <code>postrouting</code> masquerade of the mesh subnet leaving by another
+interface. That forward chain’s policy drop applies to everything the host forwards, not only
+mesh traffic: a router that already forwards for something else (containers, a LAN) needs that
+traffic accepted in the same chain by another declaration.
+</li>
+<li><strong>Filtering.</strong> A table <code>inet mesh_IF</code> of its own with an <code>input</code> base chain <code>mesh-IF</code> (policy
+<strong>accept</strong>: ssh and everything not arriving on the mesh are untouched), holding in order:
+established/related on the mesh interface, one accept per <code>host_input_rules</code> entry, then a final
+drop of whatever else arrives over the mesh. A host with no policy towards it but with peers
+still gets the established rule and the drop; a host with no peers gets no chain.
+</li>
+</ul>
+<p>What <code>down</code> and a changed declaration do, which follows from the builtins and is not special to
+the mesh:</p>
+<ul>
+<li><strong>One exception, the tunnel edge only</strong> (<code>SreBox.TunnelEdge.tunnelTeardown</code>; the owner’s option B
+on escalation <code>3ca836a5</code>, features <code>fbe643eb</code> and <code>133a1b15</code>): the edge’s <code>run down</code> deletes its
+WireGuard interface (<code>wg-NAME</code>, which holds the edge’s private key in the kernel) and its own
+<code>tunnel_NAME</code> nft table, last, each only if it carries the marker <code>salmon:tunnel:NAME</code> that the <code>run up</code> creating it set; one already gone is nothing to do. The edge’s table and its <code>microdns-web</code>
+chain also get a <code>check</code>, so a deleted table is noticed and re-made. The key file stays. Nothing
+below changes for a mesh host: <code>hostOp</code>, <code>WG.iface</code> and <code>Nft.table</code> are untouched.
+</li>
+<li>Only the peers have a <code>down</code>. The interface, the server settings, the private key, the routes,
+the sysctl and every nft rule have none: <code>run down</code> leaves them in place. <strong>Not quite (found
+2026-12-13, feature <code>f9c8d9ba</code>):</strong> the Debian package nodes the host declares (<code>wireguard</code>,
+<code>iproute2</code>, <code>nftables</code>) have the <code>deb</code> builtin’s <code>down</code>, <code>apt-get remove -q PKG</code>, and the private
+key’s directory node its <code>FS.dir</code> <code>down</code>; a spoke’s first <code>run down</code> over ssh ran both (apt failed
+only because it asked for confirmation). <code>hostOp</code> is unchanged; the tunnel’s <code>spoke</code> directive
+wraps it (<code>TunnelTurnup.spokeOp</code>) to keep both, as the edge keeps its packages.
+</li>
+<li>A peer dropped from the seed is removed by <code>run serve</code>’s ledger (its node is retracted, so its
+<code>down</code> runs) or by a <code>run down</code> of the old directive. <strong>Under a plain <code>run up</code> of the new
+directive it stays on the interface</strong>; <code>WG.peersExactly</code> (section 4) is the node that fixes
+that, and the mesh does not use it yet.
+</li>
+<li>A dropped policy’s nft rule, or a dropped route, stays in place under every driver (no <code>down</code>).
+</li>
+<li><code>WG.server</code> has no <code>check</code>, so it is <code>Immaterial</code>: <code>wg set</code> runs on every pass (it is
+idempotent) and under <code>serve</code> the node parks.
+</li>
+<li>The interface does not survive a reboot; under <code>run serve</code> the tending loop re-creates it from
+<code>WG.iface</code>’s <code>check</code>.
+</li>
+</ul>
+<h4 id="25-delivery">2.5 Delivery</h4>
+<p><code>hostDocument docid spec</code> wraps a host’s <code>HostSpec</code> as a pull-mode <code>Document</code> with one inline
+directive. The publisher signs it and publishes it under a label named for the host; the host
+runs <code>run serve --follow REGISTRY --label HOST</code> (<code>specs/pull-mode.md</code>). A peer added to or removed
+from the seed is then a small diff the ledger brings up and down, which is why <code>peerWith</code> has a
+<code>down</code>. No <code>salmon-apps</code> binary wires a seed to a directive or to documents yet: a caller writes
+its own <code>Configure</code> (or the tunnel’s turnup does, F6).</p>
+<h4 id="26-what-the-mesh-does-not-do">2.6 What the mesh does not do</h4>
+<ul>
+<li>No secret leaves a host; no private key is generated anywhere but where it is used.
+</li>
+<li>No NAT traversal, no relay, no roaming: two endpoint-less peers have no link.
+</li>
+<li>Policies govern traffic <strong>to</strong> a host on the mesh interface; traffic a router forwards is
+governed by the forward chain above, not by policies.
+</li>
+<li>No IPv6, no preshared keys, no MTU or fwmark settings.
+</li>
+<li>No UPnP mapping of the listen port (compose <code>PortMapping.portMapping</code> yourself).
+</li>
+</ul>
+<h3 id="3-nodesportmappinghs-one-upnp-igd-mapping">3. <code>Nodes/PortMapping.hs</code>: one UPnP-IGD mapping</h3>
+<p><code>portMapping reporter upnpcBinary PortMap{name, internal address, internal port, external port, protocol, lease seconds}</code> keeps one mapping on the LAN’s gateway through <code>upnpc</code> (miniupnpc).</p>
+<ul>
+<li><strong>Shape.</strong> UPnP has no “set” verb, so it is the <code>Netfilter.rule</code> shape: <code>check</code> reads <code>upnpc -l</code>;
+<code>up</code> adds (<code>upnpc -e salmon:NAME -a ADDR IPORT EPORT PROTO LEASE</code>) only when the listing says the
+mapping is absent, points elsewhere under our marker, or has a quarter or less of its lease
+left; then it <strong>lists again</strong> and throws unless the mapping is there, because <code>upnpc</code>’s exit
+status is not trusted to reflect a gateway’s refusal.
+</li>
+<li><strong>Identity.</strong> The <code>Ref</code> is <code>(&quot;upnp-map&quot;, protocol, external port)</code>, the gateway’s own key. A
+mapping on that port pointing at another target with another description is <strong>refused</strong>
+(<code>Taken</code>), never taken over. <code>down</code> deletes only a mapping whose description is our marker
+<code>salmon:NAME</code> (and verifies it is gone); an unmarked one is refused.
+</li>
+<li><strong>No gateway</strong> (nothing answered, or a UPnP device that is not an IGD) is <code>Unknown</code> for
+<code>check</code> (a rebooting router is fixed by time; <code>serve</code> keeps looking) and a throw for <code>up</code>/<code>down</code>.
+</li>
+<li><strong>Double NAT.</strong> A gateway whose own external address is private or CGNAT makes the mapping
+unreachable from the Internet: <code>check</code> answers <code>Failure</code> and <code>up</code> refuses, rather than
+reporting success for a mapping nobody can use.
+</li>
+<li><strong>The lease must be positive</strong> (a permanent lease is not portable across routers); <code>up</code> throws
+otherwise. Routers forget mappings on reboot and leases expire; <code>check</code> notices, and under
+<code>serve</code> the tending loop re-adds.
+</li>
+<li>UPnP is unauthenticated on the LAN side and opens a port to the Internet: the node says so in
+its <code>help</code>/<code>notes</code>, is one port per node, and no recipe adds it by default.
+</li>
+<li>The pure parsers (<code>parseGateway</code>, <code>parseMappings</code>, <code>classifyAddress</code>) live in
+<code>PortMapping/Upnpc.hs</code> and are reused by <code>salmon-report</code>’s hairpin probe
+(<code>salmon-apps/src/Report/Hairpin.hs</code>). <code>gatewayExternalAddress</code> reads the IGD’s external
+address (<code>upnpc -s</code>) for a caller that would rather not guess.
+</li>
+<li>Not done: NAT-PMP/PCP (<code>natpmpc</code>), a gateway-address <code>Dynamic</code>.
+</li>
+</ul>
+<h3 id="4-wgpeersexactly-the-whole-peer-set-of-a-dedicated-interface">4. <code>WG.peersExactly</code>: the whole peer set of a dedicated interface</h3>
+<p>Added for the tunnel (F3 of <code>specs/self-hosted-tunnel.md</code>), in <code>Nodes/WireGuard.hs</code> beside
+<code>peerWith</code>. It answers the gap of 2.4: under a plain <code>run up</code>, a peer dropped from a declaration
+stays on the interface.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ot">peersExactly ::</span> <span class="dt">Reporter</span> <span class="dt">Report</span> <span class="ot">-&gt;</span> <span class="dt">Track&#39;</span> (<span class="dt">Binary</span> <span class="st">&quot;wg&quot;</span>) <span class="ot">-&gt;</span> <span class="dt">Track&#39;</span> (<span class="dt">Binary</span> <span class="st">&quot;ip&quot;</span>)</span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>             <span class="ot">-&gt;</span> <span class="dt">DedicatedIface</span> <span class="ot">-&gt;</span> [<span class="dt">PeerKey</span>] <span class="ot">-&gt;</span> <span class="dt">Op</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="kw">data</span> <span class="dt">DedicatedIface</span> <span class="ot">=</span> <span class="dt">DedicatedIface</span> {dedicatedName, dedicatedListenPort, dedicatedAddress}</span></code></pre></div></div><ul>
+<li><strong>It only removes.</strong> Every peer in <code>wg show IF dump</code> whose public key is not among the declared
+<code>PeerKey</code>s (inline values, or key files read at <code>check</code>/<code>up</code> time) is removed with <code>wg set IF peer K remove</code>. Adding and updating stay <code>peerWith</code>’s job.
+</li>
+<li><strong>Identity guard.</strong> It takes over a whole peer set, so the interface must be provably the one
+salmon made: the dump’s interface line must carry the declared listen port and <code>ip -o -4 address show dev IF</code> must list the declared address. Otherwise <code>check</code> answers <code>Failure</code> and
+<code>up</code> throws, and nothing is removed (an operator’s own <code>wg0</code> is never emptied by name alone).
+</li>
+<li><code>check</code>: <code>Success</code> with no undeclared peer, <code>Failure</code> naming how many and their public keys,
+<code>Unknown</code> when the dump, the addresses or a declared key file cannot be read. <code>up</code> is
+idempotent and throws on any failed removal. <code>down</code> does nothing: a prune has no inverse.
+</li>
+<li><strong>No secret in text.</strong> <code>help</code>, <code>notes</code> and reasons name the interface, port, address and the
+declared public keys (or key file paths), never the dump, whose first field is the private
+key. <code>notes</code> list the declared keys, so a changed set changes the representative.
+</li>
+<li><strong>No edge of its own.</strong> The node does not order itself after the interface or the peers; a
+caller that wants the prune after the declared peers are set injects those edges.
+</li>
+<li>The decision is the pure <code>planPrune</code>/<code>pruneCheck</code>.
+</li>
+<li><code>SreBox.WireGuardMesh</code> does not use it. The tunnel edge (F5) is its first intended caller.
+</li>
+</ul>
+<h3 id="5-nodesnetbirdhs-a-netbird-peer">5. <code>Nodes/Netbird.hs</code>: a NetBird peer</h3>
+<p><code>peer reporter netbirdBinary setupKeyTrack Enrolment{setup key file, management URL, hostname}</code>
+enrols the machine with <code>netbird up --setup-key-file FILE [--management-url U] [--hostname H]</code>.</p>
+<ul>
+<li><strong>The effect site is the machine’s one daemon</strong> (<code>Ref</code> <code>(&quot;netbird-peer&quot;, &quot;default-daemon&quot;)</code>),
+so two declarations collide in the fold instead of fighting.
+</li>
+<li><code>check</code> is the pure <code>interpretStatus</code> over <code>netbird status --json</code>: connected (to the declared
+management URL, compared leniently by <code>sameManagement</code>) is <code>Success</code>; connecting is <code>Unknown</code>;
+a daemon that cannot be reached is <code>Failure</code>.
+</li>
+<li><strong>Never moved.</strong> A peer connected to another management server is a <code>Failure</code> for <code>check</code> and a
+refusal (<code>EnrolledElsewhere</code>) for <code>up</code>; re-enrolling is the operator’s decision (<code>netbird down</code>
+on purpose).
+</li>
+<li><strong>The setup key</strong> is a pre-provisioned file named in argv as a path only, read at <code>up</code> time
+(an empty file is refused before anything runs, since the client would fall back to an
+interactive login), and its bytes are replaced in both output streams of a failed <code>netbird up</code>
+before they reach a report or the <code>CommandFailed</code> (<code>runRedacted</code>/<code>redact</code>).
+</li>
+<li><code>down</code> is <code>netbird down</code>; the peer stays registered on the management server and its local
+state stays on disk.
+</li>
+<li><code>netbirdRepository</code>/<code>package</code> install the client from upstream’s apt repository (key file and
+fingerprint are the caller’s); the package’s post-install script installs and starts the
+daemon’s service, so no unit is written.
+</li>
+<li>The management server it enrols against can be self-hosted with <code>SreBox.NetbirdControlPlane</code>
+(experimental package; see its notes, it has never been started).
+</li>
+<li>Not done: a non-default daemon address, deregistering a peer.
+</li>
+</ul>
+<h3 id="6-what-has-been-run-and-what-has-not">6. What has been run, and what has not</h3>
+<table>
+<tr><th>Piece</th><th>Run</th><th>Not run</th></tr>
+<tr><td><code>WireGuardMesh</code> generator</td><td>Layer 0, <code>Test.WireGuardMeshSpec</code>: full mesh, a peer without an endpoint, two endpoint-less peers, renumbering, a router, an exit node, policy rendering (single port, ranges, ICMP, any), every refusal, JSON round-trips</td><td>—</td></tr>
+<tr><td><code>WireGuardMesh.hostOp</code></td><td>Layer 0, <code>Test.WrapperOrderingSpec</code>: the folded graph of a three-peer host, every peer waiting for <code>wireguard-server</code>, no conflict</td><td><strong>never run against a host</strong>: no <code>wg</code>, <code>ip</code> or <code>nft</code> command of the recipe has been executed by a test; no Layer 2 test; a Layer 3 test (<code>Test.WireGuardMeshVmsSpec</code>, two qemu guests, real ping/TCP, a bridge partition) is written but <strong>has never run</strong> (no qemu on the machine it was written on); the nft text matching <code>nft list chain</code>'s output was written from nft's format, not checked on a host; no binary uses the recipe</td></tr>
+<tr><td><code>hostDocument</code></td><td>JSON round-trip of the <code>HostSpec</code></td><td>never published, signed or followed</td></tr>
+<tr><td><code>WG.peersExactly</code></td><td>Layer 0, <code>Test.WireGuardSpec</code>: hand-written dumps (keep, remove, empty declared set, no peers), refusals on another port, another address and a missing interface line, no private key in any plan, <code>help</code>/<code>notes</code> of the built node</td><td>against a real <code>wg</code> interface; not wired into the mesh or the tunnel edge yet (F5)</td></tr>
+<tr><td><code>PortMapping</code></td><td>Layer 0, <code>Test.PortMappingSpec</code>; two real <code>upnpc</code> captures (no device answered; a device that is not an IGD)</td><td>the IGD listings are written from <code>upnpc.c</code>'s format and were never captured from a live router; no mapping was ever added or deleted on a gateway</td></tr>
+<tr><td><code>Netbird</code></td><td>Layer 0, <code>Test.NetbirdSpec</code>: flags, JSON field names and <code>daemonStatus</code> values read in upstream's client sources (v0.80.0), hand-written status fixtures, redaction</td><td>nothing run against a daemon or a management server; the spelling of <code>management.url</code> in real output, whether the client ever echoes a key, and the release that introduced <code>--setup-key-file</code> are unobserved; an enrolment against a real management server is still owed</td></tr>
+</table>
+<h4 id="61-a-defect-found-while-writing-this">6.1 A defect found while writing this</h4>
+<p><code>Nodes/Routes.hs</code>’ <code>route</code> keys its <code>Ref</code> on <code>(device, via)</code> and <strong>not on the destination</strong>. Two
+routes over the mesh interface with no gateway therefore share one <code>Ref</code>, and the fold keeps the
+last one and reports the other <code>Conflicting</code>. In the mesh this happens whenever a host has two or
+more entries in <code>host_routes</code>: always for a host reaching an exit node (<code>0.0.0.0/1</code> and
+<code>128.0.0.0/1</code>), and for a host reaching two routed networks. Checked in <code>cabal repl</code> on the
+folded <code>hostOp</code> of a host reaching an exit router: one conflict, <code>route 128.0.0.0/1 dev wg0</code> kept
+and <code>route 0.0.0.0/1 dev wg0</code> dropped, so half of the default traffic would not enter the tunnel.
+<code>WireGuardVpn</code>’s client (<code>routeAllTraffic</code>, the same split pair) has the same collision by
+reading (not checked in the repl). It is not fixed here: fixing it
+changes the <code>ref</code> of every existing <code>ip-route</code> node, which CLAUDE.md asks to do deliberately, so
+it was filed as its own work. <strong>Fixed since:</strong> the owner chose new refs everywhere; the <code>Ref</code> is
+now <code>(destination, device, via)</code>, <code>Test.RoutesSpec</code> covers the exit host and the VPN client, and
+existing hosts see each route re-applied once (see <code>resources/module-notes.md</code>).</p>
+<h3 id="7-open-work">7. Open work</h3>
+<ul>
+<li>Wire <code>WG.peersExactly</code> into <code>hostOp</code> (opt-in, rendering nothing when off) or leave it to callers.
+</li>
+<li>A <code>salmon-apps</code> binary from seed to documents,
+and a Layer 2 test (two or three network namespaces or containers with kernel WireGuard).
+</li>
+<li>NAT-PMP/PCP in <code>PortMapping</code>; a NetBird enrolment against a running management server.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

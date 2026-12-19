@@ -1,0 +1,151 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - The self-hosted tunnel and its four ways to join</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="log, tunnel, wireguard, edge, join kit, podman, systemd, pull mode, acme, microdns, experimental"><meta name="description" content="How salmon exposes a service on a machine behind NAT through a public WireGuard edge, the four ways a spoke can join it, when to pick which, and exactly what has and has not been run."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - The self-hosted tunnel and its four ways to join"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="How salmon exposes a service on a machine behind NAT through a public WireGuard edge, the four ways a spoke can join it, when to pick which, and exactly what has and has not been run."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - The self-hosted tunnel and its four ways to join"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html"><meta property="og:description" content="How salmon exposes a service on a machine behind NAT through a public WireGuard edge, the four ways a spoke can join it, when to pick which, and exactly what has and has not been run."><meta name="article:published_time" content="2026-12-19T12:00:00Z"><meta name="article:modified_time" content="2026-12-19T12:00:00Z"><meta name="ks:article_json" content="/salmon/json/log-tunnel-modes.cmark.json"><meta name="ks:article_text" content="/salmon/text/log-tunnel-modes.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T12:00:00Z","datePublished":"2026-12-19T12:00:00Z","description":"How salmon exposes a service on a machine behind NAT through a public WireGuard edge, the four ways a spoke can join it, when to pick which, and exactly what has and has not been run.","headline":"The self-hosted tunnel and its four ways to join","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="log"><meta name="article:tag" content="tunnel"><meta name="article:tag" content="wireguard"><meta name="article:tag" content="edge"><meta name="article:tag" content="join kit"><meta name="article:tag" content="podman"><meta name="article:tag" content="systemd"><meta name="article:tag" content="pull mode"><meta name="article:tag" content="acme"><meta name="article:tag" content="microdns"><meta name="article:tag" content="experimental"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html" class="doc-nav-current" aria-current="page">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#the-self-hosted-tunnel-and-its-four-ways-to-join">The self-hosted tunnel and its four ways to join</a></li><li class="doc-toc-level-3"><a href="#the-shape">The shape</a></li><li class="doc-toc-level-3"><a href="#four-ways-to-join">Four ways to join</a></li><li class="doc-toc-level-3"><a href="#choosing-a-mode">Choosing a mode</a></li><li class="doc-toc-level-3"><a href="#what-has-been-run">What has been run</a></li><li class="doc-toc-level-3"><a href="#what-has-not-been-run-anywhere">What has not been run, anywhere</a></li></ul></nav><article><header class="heading"><h1>The self-hosted tunnel and its four ways to join</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1681 words, 0 code snippets, 13 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/log-gcp-coverage.html">‹</a></span><a class="topic-link" href="/salmon/topics/log.html"><span class="topic-name">log</span><span class="topic-count">5/5</span></a><span class="topic-nav topic-next-link"><span class="topic-nav-boundary">|</span></span></div></div></header><div class="main-article"><section class="main-section"><h2 id="the-self-hosted-tunnel-and-its-four-ways-to-join">The self-hosted tunnel and its four ways to join</h2>
+<p>The self-hosted tunnel is salmon’s answer to a common problem: a service runs on a machine with
+no public address (a home server, a laptop, a container behind NAT) and should be reachable at
+<code>https://blog.tun.example.com/</code>. The design is in the <a href="/salmon/specs-self-hosted-tunnel.html">tunnel spec</a>;
+this article is a map of the pieces, of the ways a machine can join, and of how far each has been
+tested.</p>
+<p><strong>Status first.</strong> None of the tunnel has run against a real machine, a real DNS delegation or Let’s
+Encrypt. Everything below ran against containers on one workstation, or in process. A
+<a href="/salmon/docs-tunnel-first-try.html">first-try runbook</a> for one VPS and one kit exists precisely because
+that run has not happened yet. The <a href="/salmon/maturity.html">maturity matrix</a> places the tunnel among the
+rest of salmon.</p>
+<h3 id="the-shape">The shape</h3>
+<p>A small public machine, the <strong>edge</strong>, is a WireGuard hub (for example <code>wg-tun</code>, <code>10.77.0.1/24</code>,
+listening on udp/51820 at <code>203.0.113.7</code>). Every <strong>spoke</strong> dials out to it and keeps the NAT
+mapping open with a keepalive (25 s by default); nothing on the spoke needs a public address or an
+open inbound port. The edge forwards nothing between spokes. On the edge:</p>
+<ul>
+<li><strong>microdns</strong> is authoritative for the delegated subdomain <code>tun.example.com</code>, with one <code>A</code> record
+per route, and answers the ACME DNS-01 challenge;
+</li>
+<li>an ACME node orders one wildcard certificate, <code>*.tun.example.com</code>;
+</li>
+<li><strong>nginx</strong> terminates HTTPS and proxies each name over the tunnel to one spoke address and port.
+</li>
+</ul>
+<p>The edge directive is
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelEdge.hs"><code>SreBox.TunnelEdge</code></a>.
+One JSON file describes the edge, the subdomain and every peer, and the <code>salmon-tunnel</code> binary
+(<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelTurnup.hs"><code>SreBox.TunnelTurnup</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/app/SalmonTunnel.hs"><code>app/SalmonTunnel.hs</code></a>)
+turns it into directives. <code>config --file F | run up</code> uploads the binary and microdns to the edge over
+ssh, applies the edge directive there under sudo, reads the edge’s public key back, and can deliver
+host spokes over ssh too. <code>config kit-issue</code> and <code>config kit-rotate</code> write a kit’s <code>join.json</code> and
+private key; revoking a peer is removing it from the file and running the edge directive again. The
+same file can describe a GCP edge instead of an ssh-reachable box.</p>
+<p>An alternative edge proxy exists,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/KitchenSinkEdge.hs"><code>SreBox.KitchenSinkEdge</code></a>:
+kitchen-sink in place of nginx, with one certificate per route name obtained by TLS-ALPN-01 on port
+443. It is not wired into the edge directive.</p>
+<p><strong>Where the code lives.</strong> The edge, the turnup, the host spoke and the salmon-binary kit are in
+<code>salmon-ops-recipes-experimental</code>, which is not in <code>cabal.project</code> (the edge uses ACME through
+<code>acme-not-a-joke</code>); it builds only through <code>cabal.perso.project</code>. The Rust kit lives in <code>rs/</code>, a
+Cargo workspace outside every default build. Only the podman sidecar recipe is in the default
+<code>salmon-ops-recipes</code> package.</p>
+<h3 id="four-ways-to-join">Four ways to join</h3>
+<p>The three kit modes read the same contract, a <code>join.json</code> (edge endpoint and public key, tunnel
+address, subnet, keepalive, ports) and a key file, both written by <code>kit-issue</code>. The host spoke reads
+a signed document the turnup publishes.</p>
+<p><strong>1. The userspace join kit</strong>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/rs/salmon-tunnel-kit"><code>rs/salmon-tunnel-kit</code></a>.
+A small Rust binary running WireGuard in user space (boringtun) with a user-space TCP/IP stack
+(smoltcp). It needs no <code>CAP_NET_ADMIN</code>, no <code>/dev/net/tun</code> and no kernel module. It accepts TCP on
+its tunnel address for the listed ports and splices each connection to <code>127.0.0.1:&lt;port&gt;</code> (or a
+remapped local port) in its own network namespace, as a wrapper around the service’s command or as
+a sidecar, and re-resolves the edge’s name when its session goes stale. It is not a salmon binary:
+no graph, no <code>up</code>/<code>down</code>. Its image is built locally; nothing is published.</p>
+<p><strong>2. The kit as a podman sidecar</strong>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/TunnelSidecar.hs"><code>SreBox.TunnelSidecar</code></a>.
+A salmon recipe that leaves the service’s quadlet as it was and adds the Rust kit as a second quadlet
+in the service’s network namespace (<code>Network=container:</code>). The kit is hardened by default: every
+capability dropped, read-only root, no new privileges. The key is watched through a keyed fingerprint,
+so a rotated key restarts the kit and not the service. No binary uses the recipe yet.</p>
+<p><strong>3. A host spoke following its document under systemd</strong>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelHost.hs"><code>SreBox.TunnelHost</code></a>.
+For a machine salmon manages, with kernel WireGuard. On the host,
+<code>salmon-tunnel config host-follow --peer nas --registry R --follow-key K.pub | salmon-tunnel run up</code>
+installs a <code>salmon-tunnel-host-nas.service</code> unit (the <code>host_follow</code> directive) that runs
+<code>run serve --follow R</code>: pull mode. The document is signed on the control machine and verified on
+the host for its own label, so a document copied to another host’s address is refused. The registry
+<code>R</code> may be a directory, HTTP(S), git over <code>git://</code>, <code>https://</code> or ssh, or a DNS index (a <code>TXT</code>
+record announcing a URL and digest). Credentials stay in the host’s own git, netrc or ssh
+configuration; a registry URL carrying a password is refused. <code>run down</code> walks the spoke down from the loop’s own cache,
+not from the registry, which may no longer hold it. <code>config host-push</code> is the push alternative: the
+turnup applies the spoke over ssh.</p>
+<p><strong>4. The salmon-binary kit with kernel WireGuard</strong>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelKitJoin.hs"><code>SreBox.TunnelKitJoin</code></a>.
+<code>salmon-tunnel config kit-join --join join.json --key-file KEY</code> turns the same <code>join.json</code> into a
+directive for a container that shares the service’s namespace and has <code>NET_ADMIN</code>: a kernel WireGuard
+interface, one DNAT rule per port to <code>127.0.0.1</code>, an input chain that drops everything else, and a
+node that follows the edge’s name. The intended way to run it is the container’s own command
+<code>... &amp;&amp; exec salmon-tunnel run serve --up-directive kit.json --listen kit.sock</code>, so the tending loop
+keeps it in place. Testing found two constraints: on Ubuntu the key must be mounted under
+<code>/etc/wireguard/</code> (the <code>wg</code> AppArmor profile), and <code>route_localnet</code> must be set by the service’s
+container. No image of it is built.</p>
+<h3 id="choosing-a-mode">Choosing a mode</h3>
+<ul>
+<li><strong>Privileges.</strong> If the container cannot get <code>NET_ADMIN</code> or the host’s WireGuard module, only the
+Rust kit (modes 1 and 2) works. With <code>NET_ADMIN</code>, the salmon-binary kit (mode 4) uses kernel
+WireGuard and the same salmon nodes as the rest of the toolkit. A whole machine you administer is
+a host spoke (mode 3) and needs root.
+</li>
+<li><strong>Kernel or user space.</strong> Kernel WireGuard is the well-trodden data path and comes with salmon’s
+<code>check</code>s. The Rust kit trades that for running unprivileged; its throughput was never measured.
+</li>
+<li><strong>Static or followed configuration.</strong> The Rust kit and the sidecar read a static <code>join.json</code>; a
+change means a new file and a restart (the sidecar’s keyed watch does the restart). The host spoke
+follows a signed document from a registry, so the operator changes the file, republishes, and the
+host applies it without anyone logging in. The salmon-binary kit is in between: a static
+<code>join.json</code>, but tended by <code>run serve</code>, which follows the edge’s DNS name.
+</li>
+<li><strong>Podman or not.</strong> On a podman host managed by salmon, use the sidecar recipe. Elsewhere the
+Rust kit’s <code>compose.yaml</code> is the documented shape, never brought up by a compose tool.
+</li>
+</ul>
+<p><strong>Revocation and re-admission</strong> work the same in every mode: the edge directive without the peer
+removes it from the interface, from microdns and from nginx. The spoke is not told; it cannot tell a
+revoke from an outage and keeps trying. Putting the peer back is enough for it to return. One cost is
+measured: after an edge <code>run down</code> then <code>run up</code>, an idle kit is unreachable until WireGuard rekeys,
+about 120 s plus a keepalive for kernel WireGuard and about 180 s plus a keepalive for the Rust kit.
+A kit with <code>keepalive_seconds: 0</code> does not come back by itself.</p>
+<h3 id="what-has-been-run">What has been run</h3>
+<p>Every run below is on one developer workstation under rootless podman, each machine a container on
+a test network of its own, the CA a local pebble. Details are in the
+<a href="/salmon/docs-module-notes.html">module notes</a>.</p>
+<p><strong>The edge and the turnup.</strong> The real edge directive, under systemd in a container: microdns, a
+wildcard from pebble through microdns, nginx, a page served over TLS through the Rust kit, the same
+directive applied again with the page still served, a revoke, the interface deleted by hand and re-created by the edge’s <code>run serve</code>
+loop, a container restart, a renewal ordered by the loop when the certificate came due, <code>kit-rotate</code>,
+and the edge’s <code>run down</code> and <code>run up</code> keeping its key and ACME account. The turnup’s pass over ssh ran
+against systemd containers: upload, edge directive, key read-back, a host spoke and a handshake,
+<code>run down</code>. The GCP edge and the kitchen-sink proxy are
+Layer 0 only: no gcloud call, no kitchen-sink process, no order.</p>
+<p><strong>The Rust kit.</strong> In process against a stand-in edge over real WireGuard on loopback, including
+re-resolution with a test resolver and shortened timings. Under rootless podman as a sidecar of an unchanged <code>nginx:alpine</code> with every capability
+dropped, and against the edge’s kernel WireGuard with files from <code>kit-issue</code>. Not run: a real edge,
+a real network with loss or NAT, a real DNS record changing, the default re-resolution timings.</p>
+<p><strong>The sidecar.</strong> Layer 0 (the rendered quadlet pinned, no key bytes or digest anywhere), and Layer 2
+under user systemd: the page through the tunnel from the recipe’s quadlets, hardened, with the real
+kit image, a rotated key restarting the kit and not the service. Not run: system scope, rootful
+podman, a pull of the kit’s image.</p>
+<p><strong>The host spoke.</strong> The unit in a systemd container: install, a second pass, a container restart
+standing in for a reboot, a document deleted from the registry (kept in force), <code>run down</code> from the
+cache. With an edge at the other end: HTTP, git over <code>git://</code>, <code>https://</code> and ssh, and a DNS index
+over HTTPS, each applied and followed through a new document, commit or record; the edge’s name moved between
+two edges and followed. Against the real edge directive, over an HTTP registry: a page from the host
+over TLS, a revoke at the edge, a re-admission (the host back about 14 to 16 s later), and the edge’s
+serve loop putting back a peer removed by hand. Not run: bucket registries, the real edge with a git
+or DNS-index registry or with the edge’s name, a re-admission after a long revoke, a real reboot.</p>
+<p><strong>The salmon-binary kit.</strong> Layer 0, then Layer 2 against a hand-made kernel WireGuard edge (page on a
+remapped port, other ports dropped, a second pass changing nothing, <code>run down</code>). Under <code>run serve</code>
+following the edge’s name from one edge to another with nothing typed. Against the real edge
+directive and <code>kit-issue</code>, serving a loopback-only service over TLS, then under <code>run serve</code> with a
+revoke and a re-admission (back 1 s after). Not run: an image of its own, <code>kit-rotate</code> with it, Docker.</p>
+<h3 id="what-has-not-been-run-anywhere">What has not been run, anywhere</h3>
+<p>A real VPS, a real DNS delegation, Let’s Encrypt (staging or production), CAA, microdns over TCP, a
+real NAT or lossy network, a real machine’s reboot, Docker, a compose tool, IPv6 inside the tunnel
+(neither kit has it; the subnet is IPv4 only), and the edge’s <code>apt-get</code> path (every test image had the
+packages). The <a href="/salmon/docs-tunnel-first-try.html">first-try runbook</a> is the plan for the first of these.
+Until it has run and its results are written down, treat the tunnel as container-tested and
+experimental.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

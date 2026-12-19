@@ -1,0 +1,642 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - How the graph operations scale</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - How the graph operations scale"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - How the graph operations scale"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html"><meta property="og:description" content="What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/docs-graph-profiles.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-graph-profiles.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one","headline":"How the graph operations scale","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html" class="doc-nav-current" aria-current="page">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#how-the-graph-operations-scale">How the graph operations scale</a></li><li class="doc-toc-level-3"><a href="#running-it">Running it</a></li><li class="doc-toc-level-3"><a href="#what-was-measured-and-on-what">What was measured, and on what</a></li><li class="doc-toc-level-3"><a href="#findings">Findings</a></li><li class="doc-toc-level-3"><a href="#after-the-per-node-fold">After the per-node fold</a></li><li class="doc-toc-level-3"><a href="#after-the-edge-lists">After the edge lists</a></li><li class="doc-toc-level-3"><a href="#after-stuck-in-one-pass">After stuck in one pass</a></li><li class="doc-toc-level-3"><a href="#after-the-path-cap">After the path cap</a></li><li class="doc-toc-level-3"><a href="#not-measured">Not measured</a></li><li class="doc-toc-level-3"><a href="#up-to-100-000-nodes">Up to 100 000 nodes</a></li><li class="doc-toc-level-3"><a href="#up-to-1-000-000-nodes">Up to 1 000 000 nodes</a></li></ul></nav><article><header class="heading"><h1>How the graph operations scale</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 4587 words, 6 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-comparison.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">5/12</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-module-notes.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/graph-profiles.md"><code>resources/graph-profiles.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="how-the-graph-operations-scale">How the graph operations scale</h2>
+<p>What each graph operation costs as the graph grows, per shape: measured, with the growth fitted,
+by the <code>graph-profiles</code> benchmark in <code>salmon-ops-recipes</code> over the synthetic graphs of
+<code>Test.GraphFixture</code>. The numbers are <strong>indicative</strong>: one run, on a shared laptop-class machine that
+other work was using. Read the growth and the order of magnitude, not the third digit.</p>
+<p>This document reports. The super-linear findings are listed with what was measured and,
+separately, what reading the code suggests is the cause. Five have been fixed since: finding 4
+(the listed paths, see “After the path cap”), finding 5
+(the client model’s teardown) and finding 6 (what a tended node retains), both under “Since
+fixed” below, finding 1 (<code>foldDag</code> per path: see
+“After the per-node fold”, which gives the fold, <code>query plan</code> and the <code>serve</code> loop before and
+after, and what else changed), and finding 3 except the concurrent walk’s wake-ups (edge lists:
+see “After the edge lists”). The others stand as measured, and the findings and the two big
+tables below are the 2026-10-10 run, left as measured.</p>
+<h3 id="running-it">Running it</h3>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles \
+  --benchmark-options='--max-size 100000 --budget 6 --heap 4g --out profiles.tsv'
+cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--summarise profiles.tsv'
+cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--list'
+</code></pre>
+<p>It is a <code>benchmark</code> stanza, so <code>cabal build all</code> and <code>cabal test</code> neither build nor run it.
+<code>--max-size</code> is the size cap (default 10 000 nodes), <code>--only TEXT</code> and <code>--shape NAME</code> narrow the
+run, <code>--out</code> appends tab-separated rows, <code>--summarise</code> turns such a file into the tables below.
+The full run behind this document took about 45 minutes.</p>
+<p>A cheap guard runs in the ordinary suite (<code>Test.GraphScaleSpec</code>): the outline, a selector, the
+listed paths, <code>fromMagma</code>, <code>mergeDag</code>, <code>stuck</code> and the walks over the three shapes that share, at
+600 nodes (<code>2^200</code> paths for the chain of diamonds), each within a minute. It tells “per node”
+from “per path”; it does not time anything.</p>
+<h3 id="what-was-measured-and-on-what">What was measured, and on what</h3>
+<ul>
+<li><strong>Machine:</strong> 13th Gen Intel Core i7-1370P (20 hardware threads), 32 GB, Linux 7.0. Shared: the
+load average was between 2 and 5 throughout, from other work.
+</li>
+<li><strong>Compiler and flags:</strong> GHC 9.10.3, cabal’s default optimisation (<code>-O1</code>), <code>-threaded</code> with the
+default single capability (how the binaries in <code>salmon-apps</code> are built), <code>+RTS -T -M4g</code>.
+</li>
+<li><strong>Date:</strong> 2026-10-10, at the commit that added the benchmark.
+</li>
+<li><strong>Runs:</strong> <code>resources/graph-profiles/100k.tsv</code> is every operation over every shape up to 100 000
+nodes with a budget of 6 s. <code>resources/graph-profiles/1m.tsv</code> is a second, narrower run up to
+1 000 000 nodes with a budget of 60 s, for the operations that were still cheap at 100 000.
+</li>
+<li><strong>A row</strong> is one operation at one size: wall-clock time of the operation alone (its inputs are
+built and forced first, and a major collection runs before the clock starts) and the bytes
+allocated meanwhile on every thread. A step under a quarter of a second is run three times and
+the fastest kept; a longer one is run once.
+</li>
+<li><strong>Nodes</strong> are in-process no-ops whose <code>check</code> answers <code>Immaterial</code>, so an up pass runs every
+<code>up</code>. One node in ten carries a <code>Dynamic</code> marker for the rewrites to collect. Reporters are
+silent. So the times are salmon’s own bookkeeping and nothing else.
+</li>
+<li><strong>Each series runs in a process of its own.</strong> In a first attempt everything ran in one process,
+and every series after the first abandoned step (which leaves a supervisor’s machines or a loop
+mid-pass behind) came out hundreds of times slower than it is. Those numbers were discarded.
+</li>
+</ul>
+<h4 id="shapes">Shapes</h4>
+<table>
+<tr><th>name</th><th>fixture</th><th>nodes : edges</th><th>what it stresses</th></tr>
+<tr><td>chain</td><td><code>Chain</code></td><td>n : n-1</td><td>depth</td></tr>
+<tr><td>fan</td><td><code>Fan</code></td><td>n : n-1</td><td>one node with n-1 dependencies</td></tr>
+<tr><td>tree2</td><td><code>Tree 2</code></td><td>n : n-1</td><td>neither: the friendly case</td></tr>
+<tr><td>diamonds2</td><td><code>Diamonds 2</code></td><td>3k+1 : 4k</td><td>sharing; paths double per diamond; depth 2n/3</td></tr>
+<tr><td>layered8x2</td><td><code>Layered 8 2</code></td><td>8l+1 : ~2n</td><td>sharing; depth n/8</td></tr>
+<tr><td>random8x3</td><td><code>RandomLayered 8 3</code></td><td>8l+1 : ~3n</td><td>sharing, drawn from a seed; depth n/8</td></tr>
+<tr><td>dense32</td><td><code>Layered 32 32</code></td><td>32l+1 : ~32n</td><td>many edges per node</td></tr>
+</table>
+<h4 id="two-size-axes">Two size axes</h4>
+<p>An operation that reads the <strong>expanded</strong> graph pays per <em>occurrence</em>: per path from the root to a
+node. On the four shapes that share, that number is exponential in the node count, so those series
+are sized by occurrences (up to 3 x 10^7) and reach a few dozen to a few hundred nodes. They are
+marked <code>occurrences</code> in the tables, and the node count is given beside the size.</p>
+<p>An operation that reads a <code>Dag</code> pays per node. Those series are given a <code>Dag</code> built by
+<code>Test.GraphFixture.dagOf</code>, which visits each node once and does not go through <code>foldDag</code>, so they
+can be measured at node counts the fold could never produce (at the time; the fold is per node
+now, and <code>dagOf</code> is kept because it does not go through <code>Dag.record</code>). <code>dagOf</code> is checked against
+the fold at small sizes by <code>Test.GraphScaleSpec</code>.</p>
+<p>In the 2026-10-10 tables <code>expand + foldDag</code>, <code>query plan</code> and the <code>serve</code> loop are sized by
+occurrences. The benchmark now sizes them by nodes, and has a separate
+<code>expand + foldDagPerOccurrence</code> series (the old fold, kept as <code>Test.DagReference</code>) sized by
+occurrences.</p>
+<h4 id="reading-a-cell">Reading a cell</h4>
+<p><code>n^1.3, 100.0k: 1.2 s, 690 MB (cap)</code> is: fitted growth, the largest size the series completed,
+the time and the allocation there, and why the series ended.</p>
+<ul>
+<li><strong>Growth</strong> is the slope of log time against log size over the last four steps that took at
+least a millisecond. Operations that are linear in principle come out between <code>n^1.0</code> and
+<code>n^1.4</code> here (maps keyed by <code>Ref</code>, and collections over a growing heap), so read <strong>up to about
+1.4 as “per node”, and 1.8 and above as quadratic</strong>. <code>too fast to fit</code> means fewer than three
+steps reached a millisecond.
+</li>
+<li><strong>Why it ended:</strong> <code>cap</code> (the size cap), <code>budget</code> (the step took over a third of the budget, and
+the next is three times larger), <code>timeout at N</code> (the step at size N was abandoned at three times
+the budget), <code>heap at N</code> or <code>process: exit 251</code> (the 4 GB bound was hit at size N), <code>inputs at N</code>
+(building the operation’s inputs at size N took over two budgets: for the renders and the client
+model that input is the listed paths, which the query group times on their own).
+</li>
+</ul>
+<h3 id="findings">Findings</h3>
+<p>Every number here is in the tables below. “Read from the code” marks an explanation that was
+not itself profiled.</p>
+<ol>
+<li><strong><code>foldDag</code> pays per path, and everything that declares or prints a graph goes through it.</strong>
+Confirmed and sized: 1.8 to 2.5 µs and about 6.4 kB allocated per occurrence. A chain
+of diamonds of <strong>58 nodes</strong> (2.1 M occurrences) takes 3.8 s to fold; each further diamond
+doubles it, which puts 61 nodes at about 7.5 s (extrapolated, consistent with the 7 s noted
+when the path listing was fixed). The same wall is hit by a declaration in <code>serve</code> (4.4 s at 58
+nodes) and by <code>query plan</code> (4.5 s). The outline and the selectors do <strong>not</strong> hit it: they are
+per node on the same shapes (100 000-node chain of diamonds outlined in 0.7 s).
+</li>
+<li><strong><code>Dag.stuck</code> is quadratic in depth, and every concurrent pass and every <code>startUpkeep</code> calls
+it.</strong> (Fixed since: see “After <code>stuck</code> in one pass”.) Chain: 2.0 s at 3 000 nodes (<code>n^2.2</code>). Diamonds: 13.6 s at 10 000. The
+concurrent walk on a chain costs what <code>stuck</code> costs (1.9 s at 3 000), so does <code>startUpkeep</code>
+(1.5 s), and so does a <code>serve</code> pass (1.9 s up, 1.8 s down, at 3 000). The sequential walk over
+the same chain is 1.0 s at 100 000. On a shallow shape the concurrent walk is fine: tree2 is
+3.3 s at 100 000 and 123 s at 1 000 000 (one thread and one <code>TVar</code> per node does fit in 4 GB
+there). <em>Read from the code:</em> <code>stuck</code> peels one layer of ready nodes per round with a full
+filter of the remaining set, so it costs depth x nodes.
+</li>
+<li><strong>A node with many edges is quadratic in its edge count, in several places.</strong> (Fixed since
+for <code>record</code>, the fold, <code>fromMagma</code>, <code>mergeDag</code>, <code>transposeOf</code> and the outline, see “After the
+edge lists”; the concurrent walk over a fan is not.)
+Fan: <code>foldDag</code> 1.3 s at 10 000 and abandoned at 30 000; <code>fromMagma</code> 2.8 s and 7.1 GB allocated
+at 10 000; <code>mergeDag</code> 2.0 s at 10 000; <code>Query.outline</code> 15 s at 30 000. A rewrite collapsing a
+tenth of the nodes into one batch: <code>n^1.6</code> to <code>n^1.9</code> (fan excepted), 1.8 s and 4.5 GB allocated at 100 000 on
+a chain, 9.0 s and 34 GB on random8x3. <code>upDagConcurrent</code> over a fan: <code>n^1.9</code>, 11 s at 30 000
+(the teardown direction is per node: 2.1 s at 100 000). <em>Read from the code:</em> <code>Dag.record</code>
+appends to a node’s edge list and searches it on every insert; <code>fromMagma</code> and <code>transposeOf</code>
+build edge lists by appending on the right; <code>outline</code> tests membership in a node’s child list
+with <code>elem</code>; and a node waiting on k neighbours re-reads all k <code>TVar</code>s each time one of them
+settles.
+</li>
+<li><strong>The listed paths are quadratic in depth, in time and in memory, and <code>status</code>, <code>/dag</code>,
+<code>/status</code> and the status sink all carry them.</strong> Paths per node (what <code>worldPaths</code> computes):
+chain 7.5 s and 8.1 GB allocated at 10 000; diamonds 2.9 s at 3 000; layered8x2 11 s at
+10 000. <code>status</code> inside the loop on a chain: 0.6 s at 3 000, <code>n^2.2</code>. The renders themselves
+are cheap once the paths exist (<code>/dag</code> 1.3 s at 100 000 on tree2), which is why their series
+end as <code>inputs</code>. <code>query show --dedupe</code> has the same shape (10 s at 10 000 on a chain). <em>Read
+from the code:</em> a path is as long as the node is deep and each of up to eight per node is a
+fresh list, so a deep graph holds nodes x depth segments.
+</li>
+<li><strong><code>Client.Model.step</code> was quadratic over a teardown (fixed since, see “Since fixed”).</strong> One <code>done</code> event per node wanted down:
+1.5 to 2.0 s and 4.3 GB allocated at 10 000 nodes on the five shapes that got there, abandoned
+at 30 000 on fan and tree2. Folding
+the same number of events for a bring-up is per node (0.3 s at 100 000). <em>Read from the code:</em>
+each removal filters the whole <code>modelOrder</code> list.
+</li>
+<li><strong>A supervisor does not fit 100 000 nodes in 4 GB.</strong> <code>startUpkeep</code> over nodes already up: 1.6 s
+and 1.0 GB allocated at 30 000 (fan), 2.0 s at 30 000 (tree2); at 100 000 the heap bound was
+hit on both. Over managed nodes on a fan it is abandoned at 3 000. A <code>serve</code> loop over tree2
+hit the heap bound at 100 000 as well (260 ms to record and 1.1 s for the first pass at
+30 000). <strong>Explained and fixed since</strong> (32 KiB of thread stack a machine, from registering
+its nap timer): see “Since fixed”.
+</li>
+<li><strong>Per node, where nothing above applies:</strong> the sequential walks cost about 8 to 10 µs a node at 100 000
+(25 s at 1 000 000), <code>fromMagma</code> and <code>mergeDag</code> 10 to 14 µs, expansion alone 0.3 to 1.5 µs an
+occurrence, the ledger reads well under a microsecond a node. A rewrite of sixteen batches
+costs sixteen collapses of the whole graph (5 to 9 s at 100 000).
+</li>
+</ol>
+<h4 id="candidate-follow-ups">Candidate follow-ups</h4>
+<p>One per finding worth fixing, in the order the numbers suggest. The first, second, third, fifth and sixth are done.</p>
+<ol>
+<li><code>foldDag</code> per node instead of per occurrence (finding 1): it bounds <code>run up</code>/<code>down</code>/<code>tree</code>/
+<code>dag</code>, <code>query plan</code> and every <code>serve</code> declaration at a few dozen nodes of diamond chain.
+<strong>Done since, under a precondition and with two accepted behaviour changes: see “After the
+per-node fold”.</strong>
+</li>
+<li><code>Dag.stuck</code> in one pass (finding 2): it bounds every concurrent pass and every tending start
+on a deep graph at a few thousand nodes. <strong>Done</strong>: see “After <code>stuck</code> in one pass”.
+</li>
+<li>Edge lists that do not search or append on the right, in <code>Dag.record</code>, <code>fromMagma</code>,
+<code>transposeOf</code> and <code>Query.outline</code> (finding 3). <strong>Done</strong>: see “After the edge lists”. The
+wake-up cost of a node waiting on many neighbours is a separate question, not touched.
+</li>
+<li>Listed paths that do not cost depth per node (finding 4): shared prefixes, a length cap, or
+listing on request. <strong>Done, as a length cap: see “After the path cap”.</strong>
+</li>
+<li><code>Client.Model.step</code> removing a node without filtering the order list (finding 5). <strong>Done.</strong>
+</li>
+<li>What a tended node retains (finding 6). <strong>Done</strong>: see “Since fixed”.
+</li>
+</ol>
+<h4 id="since-fixed">Since fixed</h4>
+<p><strong>Finding 5, <code>Client.Model.step</code> over a teardown</strong> (2026-10-11). The model’s display order was a
+list and each removal filtered it; it is now <code>Model.Order</code> (seat number to ref, and each ref’s
+seats), so a removal is a lookup and the refs that stay keep their place. The same change was
+made to the Rust port (<code>rs/salmon-serve-client</code>, <code>Vec::retain</code> before). The web UI’s fold
+(<code>salmon-ops/ui/ui.js</code>) never had the cost: it does not remove a node on an event at all, its
+order is only rebuilt by a <code>/dag</code> read.</p>
+<p>The two <code>Model.step</code> series were run again, before and after, the same day on the same machine
+(one run each side; load average about 2 for the first and 3.5 to 5 for the second, so as
+indicative as the rest), budget 6 s:</p>
+<table>
+<tr><th>teardown, one <code>done</code> per node wanted down</th><th>before</th><th>after</th></tr>
+<tr><td>chain, 3 000</td><td>159 ms, 355 MB</td><td>5 ms, 6 MB</td></tr>
+<tr><td>chain, 10 000</td><td>2.2 s, 4.3 GB</td><td>22 ms, 21 MB</td></tr>
+<tr><td>fan, 10 000</td><td>2.1 s, 4.3 GB</td><td>27 ms, 21 MB</td></tr>
+<tr><td>tree2, 10 000</td><td>2.2 s, 4.3 GB</td><td>26 ms, 21 MB</td></tr>
+<tr><td>tree2, 30 000</td><td>not reached (budget)</td><td>102 ms, 67 MB</td></tr>
+<tr><td>tree2, 100 000</td><td>not reached (budget)</td><td>507 ms, 247 MB</td></tr>
+</table>
+<p>Fitted growth went from <code>n^2.0</code>-<code>n^2.3</code> to <code>n^1.2</code>-<code>n^1.3</code> where there were enough steps to fit,
+which is “per node” as this document reads it; the allocation, which the load does not move, went
+from 4.3 GB to 21 MB at 10 000. A teardown now costs about what folding the same number of events
+for a bring-up costs (422 ms and 158 MB at 100 000 on tree2 in the same run), plus half again in
+allocation. The rows are <code>resources/graph-profiles/client-step-before.tsv</code> and
+<code>client-step-after.tsv</code>; the tables further down are still the original full run and still show
+the old teardown row.</p>
+<p>What this does not say:</p>
+<ul>
+<li>The other shapes stop at 3 000 or 10 000 nodes after the change as before it, because
+<em>building their input</em> (the listed paths, finding 4) is what runs out, not the fold. How far a
+series gets on that account moved with the load between runs.
+</li>
+<li>Only the Haskell fold was timed. The Rust one was not, before or after.
+</li>
+<li><code>Model.fromDag</code> now seats the order as well as keying the nodes. Its series was run after the
+change only (<code>client-fromdag-after.tsv</code>), so the comparison is with the original run of the day
+before under another load: allocation is up by 11 to 15 % (27 to 31 MB at 10 000 on a chain, 289
+to 322 MB at 100 000 on tree2), and the times (25 to 33 ms, 470 to 802 ms) are not comparable.
+</li>
+</ul>
+<p><strong>Finding 6, what a tended node retains</strong> (2026-10-15). A heap profile by closure type (<code>+RTS -hT</code>) of <code>startUpkeep</code> over 30 000 settled nodes of tree2 put 949 MB of the 1.05 GB live in
+<code>STACK</code> objects: 31.6 kB a machine, the runtime’s 32 KiB stack chunk (<code>+RTS -kc</code>). Cloning the
+machines’ stacks (<code>GHC.Stack.CloneStack</code>, <code>ghc-heap</code>’s <code>decodeStack</code>) showed a machine at rest
+is 15 frames, inside the 1 KiB chunk a thread starts with; yet from about a thousand nodes up
+nearly every machine’s only chunk was a 4 093-word one. The cause is <code>registerDelay</code>, which each
+machine calls for every nap: it inserts into the runtime’s timer queue <em>on the calling thread</em>,
+deeper the more timeouts are outstanding. A machine overflowing its first chunk there is moved,
+frames and all, to a 32 KiB chunk, and never returns past those frames, so it keeps it. (A bare
+program of threads that each <code>registerDelay</code> and block shows the same: 2 % of them at 10 000,
+and 100 000 of them exhaust a 1 GB heap.) The nap’s timeout is now registered on a short-lived
+thread of its own (<code>Upkeep.napTimer</code>, one <code>forkIO</code> a nap); the machine keeps its 1 KiB chunk.
+After, at 30 000: 115 MB live, <code>STACK</code> 27 MB, about 3.9 kB a node, the largest remaining item
+being closures (<code>FUN</code>, 24 MB).</p>
+<p>Run, before (master <code>8184fb1</code>) and after, same machine as above, 2026-10-15, load average 4 to 19
+from other work (the first, wider run was during the higher load), budget 6 s, heap 4 GB:</p>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 6 \
+  --heap 4g --only &quot;tend nodes&quot; --only &quot;bring nodes&quot; --shape tree2 --out rows.tsv'
+</code></pre>
+<p>twice each side, alternating (<code>resources/graph-profiles/upkeep-retention-{before,after}.tsv</code>), and
+once more over <code>upkeep</code> and <code>loop</code> on chain, fan and tree2 (not checked in). Peak memory is the
+series process’s own <code>max_mem_in_use_bytes</code>.</p>
+<table>
+<tr><th>tree2</th><th>before</th><th>after</th></tr>
+<tr><td>settled, <code>startUpkeep</code> at 30 000</td><td>5.9 s / 4.2 s, 1.3 / 1.1 GB allocated</td><td>2.1 s / 1.8 s, 322 MB allocated</td></tr>
+<tr><td>settled, largest size reached</td><td>30 000 (budget, both runs); heap bound at 100 000 in the wide run</td><td>100 000: 8.8 s, 1.1 GB allocated</td></tr>
+<tr><td>settled, peak memory in use</td><td>1 144 MiB at 30 000</td><td>250 MiB at 30 000, 1 016 MiB at 100 000</td></tr>
+<tr><td>unsettled, until every machine is stable at 30 000</td><td>4.7 s / 4.1 s, 1.0 / 1.1 GB allocated</td><td>1.5 s / 1.4 s, 195 MB allocated</td></tr>
+<tr><td>unsettled, largest size reached</td><td>30 000 (budget); heap bound at 100 000 in the wide run</td><td>30 000 (budget once, timeout at 100 000 once)</td></tr>
+</table>
+<p>Fan, settled, in the wide run: 30 000 and 1 147 MiB before, 100 000 and 1 008 MiB after. The
+<code>serve</code> loop over tree2 no longer hits the heap bound at 100 000 (<code>exit 251</code> before); it stops
+on the budget at 30 000, its first pass taking 2.5 s.</p>
+<p>What this does not say:</p>
+<ul>
+<li><strong>Times are noisy; the memory is not.</strong> The load moved by a factor of four between runs and
+some “after” times in the wide run are slower than “before” for series the change cannot
+touch (<code>loop: clear</code>, <code>record a declaration</code>). Read the allocation and the peak memory.
+</li>
+<li><strong>Unsettled at 100 000 is still not reached</strong>, now by time rather than memory. Not
+investigated.
+</li>
+<li><strong>The managed series and chain are unchanged in regime</strong>: chain is bounded by <code>Dag.stuck</code>
+(finding 2) at a few thousand nodes before memory matters, and a managed node holds its
+action’s thread too.
+</li>
+<li><em>Not run:</em> real nodes, a failing or restarting node, <code>+RTS -N</code>, anything above 100 000.
+</li>
+</ul>
+<h3 id="after-the-per-node-fold">After the per-node fold</h3>
+<p><code>Dag.foldDag</code> no longer visits every occurrence. It recognises an occurrence by its <code>Ref</code>, its
+description (as far as <code>sameRepresentative</code> can tell) and the <code>Ref</code>s it depends on, and does not
+walk one it has already walked, nor anything below it. The precondition (“coherent
+declarations”), the two accepted differences (one <code>Conflicting</code> per declaration that lost
+instead of one per flip; a difference below two declarations that look alike is not seen) and
+the tests are in <code>resources/module-notes.md</code> under <code>Op/Dag.hs</code>.</p>
+<p><strong>What was run.</strong> The three operations finding 1 names, before (master <code>61e84b6</code>) and after, on
+the same machine as above, 2026-10-11, load average 2 to 7 from other work (the “before” run
+started at a load of about 6 and came out about twice as slow as the 2026-10-10 run on the same
+code: 7.4 s where that run had 3.8 s; the “after” run ended at about 2). One run each, budget 6 s, cap 100 000 nodes:</p>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 6 \
+  --heap 4g --only &quot;expand + foldDag&quot; --only &quot;query plan&quot; --only &quot;loop&quot; --out rows.tsv'
+</code></pre>
+<p>The rows are <code>resources/graph-profiles/folddag-per-node-before.tsv</code> and
+<code>folddag-per-node-after.tsv</code>. <strong>Indicative, like everything here:</strong> what they are worth is the
+change of regime (a series that stopped at a few dozen nodes now reaches the cap, with a fitted
+growth of n^1.1 to n^1.3), not the ratios between two cells, which the load moves by a factor of
+two. “Before” is sized by occurrences, “after” by nodes, so the cells are the largest size each
+reached.</p>
+<table>
+<tr><th>operation</th><th></th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>expand + foldDag</td><td>before</td><td>58 nodes: 7.4 s, 13.4 GB</td><td>145 nodes: 7.1 s, 14.0 GB</td><td>89 nodes: 2.5 s, 4.5 GB</td><td>129 nodes: 5.0 s, 7.5 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.2, 100.0k: 2.1 s, 1.6 GB</td><td>n^1.2, 100.0k: 2.0 s, 2.6 GB</td><td>n^1.1, 100.0k: 3.3 s, 5.0 GB</td><td>n^1.4, 3.0k: 7.3 s, 12.5 GB</td></tr>
+<tr><td>query plan</td><td>before</td><td>52 nodes: 2.1 s, 3.3 GB</td><td>129 nodes: 2.1 s, 3.4 GB</td><td>89 nodes: 3.0 s, 4.5 GB</td><td>129 nodes: 6.0 s, 7.5 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.2, 100.0k: 3.8 s, 2.3 GB</td><td>n^1.2, 100.0k: 3.8 s, 3.5 GB</td><td>n^1.2, 100.0k: 6.1 s, 6.1 GB</td><td>n^1.5, 993: 2.5 s, 4.2 GB</td></tr>
+<tr><td>serve: record a declaration</td><td>before</td><td>58 nodes: 7.9 s, 13.4 GB</td><td>129 nodes: 2.6 s, 3.4 GB</td><td>89 nodes: 3.2 s, 4.5 GB</td><td>129 nodes: 5.5 s, 7.5 GB</td></tr>
+<tr><td></td><td>after</td><td>3.0k: 30 ms, 46 MB</td><td>10.0k: 201 ms, 265 MB</td><td>3.0k: 75 ms, 146 MB</td><td>3.0k: 6.0 s, 12.6 GB</td></tr>
+</table>
+<p>What the numbers say, and what they do not:</p>
+<ul>
+<li><strong>The wall of finding 1 is gone on the shapes that share.</strong> A chain of diamonds folds at
+100 000 nodes in about 2 s (it stopped at 58), and <code>query plan</code> with it. The <code>serve</code> series
+now end on the <em>other</em> findings, not on the declaration: the passes (<code>stuck</code>, finding 2) and
+<code>status</code> (the listed paths, finding 4: 3.8 s and 3.9 GB allocated at 3 000 nodes of diamond
+chain, which could not be reached before). Those are not touched here.
+</li>
+<li><strong>Shapes with no sharing pay a little more.</strong> In the “after” run, the same process measured
+the old fold beside the new one: chain at 100 000, 0.71 s and 922 MB old against 1.0 s and
+1.0 GB new; tree2 0.79 s against 1.1 s. So roughly 15 to 40 % slower and 10 % more
+allocation where there is nothing to skip (the table of walked occurrences), within a run
+whose noise is of the same order.
+</li>
+<li><strong>dense32 is per node but expensive: about 2 ms and 4 MB a node.</strong> An occurrence can only be
+recognised after reading its predecessors’ <code>Ref</code>s, so a node costs its dependencies times
+their dependencies (32 x 32 here), and in this fixture reading a <code>Ref</code> builds the node. It
+went from 129 nodes to 3 000 in the same time, and it is never more than the old fold paid
+(every occurrence looked at now was visited then), but it is not cheap. <em>Read from the code,
+not profiled.</em>
+</li>
+<li><strong>fan is unchanged</strong> (<code>n^2.0</code>, 30 000 in 9 to 15 s): that is <code>Dag.record</code>’s edge list, finding 3.
+</li>
+<li><strong>Not measured:</strong> the 1 000 000-node run was not repeated; <code>optCollisions</code> (the backward walk
+that settles contested <code>Ref</code>s only runs when there are some, and no benchmark series has
+any); the full benchmark (only the three operations above); a quiet machine.
+</li>
+</ul>
+<h3 id="after-the-edge-lists">After the edge lists</h3>
+<p><code>Dag.record</code>, <code>mergeDag</code>, <code>foldDag</code> and <code>fromMagma</code> build edge lists through a set beside each
+touched list (an insert is a <code>Set.member</code> and a cons, the lists are reversed back once at the
+end); <code>fromMagma</code>’s incoming lists and <code>transposeOf</code> cons and reverse instead of appending on the
+right; <code>Query.outline</code> asks a set, not its child list, whether a node is already under another.
+The lists, their order, and everything rendered from them are unchanged (<code>Test.EdgeListSpec</code>
+compares each with the appending version, kept as <code>Test.EdgeListReference</code>; see
+<code>resources/module-notes.md</code> under <code>Op/Dag.hs</code>, “Edge lists”).</p>
+<p><strong>What was run.</strong> The operations finding 3 names, before (master <code>0c9cecf</code>) and after, on the
+same machine as above, 2026-10-16, one run each, budget 6 s, cap 100 000 nodes, load average 2 to
+4 from other work in both runs (no build of this change ran alongside either):</p>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 6 \
+  --heap 4g --only &quot;expand + foldDag&quot; --only &quot;fromMagma&quot; --only &quot;mergeDag into an empty Dag&quot; \
+  --only &quot;mergeDag onto itself&quot; --only &quot;one batch of a tenth&quot; --only &quot;outline&quot; --out rows.tsv'
+</code></pre>
+<p>The rows are <code>resources/graph-profiles/edge-lists-before.tsv</code> and <code>edge-lists-after.tsv</code> (the
+<code>--only</code> texts are substrings, so they also hold <code>foldDagPerOccurrence</code> and “paths per node”
+rows). <strong>Indicative</strong>, as everything here: one run each on a shared machine.</p>
+<table>
+<tr><th>operation</th><th></th><th>chain</th><th>fan</th><th>tree2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>expand + foldDag</td><td>before</td><td>n^1.3, 100.0k: 993 ms, 1.0 GB</td><td>n^2.1, 30.0k: 12.6 s, 25.5 GB</td><td>n^1.3, 100.0k: 1.6 s, 1.0 GB</td><td>n^1.1, 100.0k: 5.0 s, 5.0 GB</td><td>n^1.4, 3.0k: 6.8 s, 12.5 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.3, 100.0k: 1.1 s, 920 MB</td><td>n^1.3, 100.0k: 1.4 s, 1.1 GB</td><td>n^1.3, 100.0k: 1.3 s, 926 MB</td><td>n^1.2, 100.0k: 3.6 s, 4.6 GB</td><td>n^1.3, 3.0k: 5.3 s, 12.3 GB</td></tr>
+<tr><td>fromMagma</td><td>before</td><td>n^1.3, 100.0k: 693 ms, 690 MB</td><td>n^2.0, 10.0k: 2.1 s, 7.1 GB</td><td>n^1.3, 100.0k: 1.5 s, 688 MB</td><td>n^1.3, 100.0k: 3.3 s, 1.4 GB</td><td>n^1.3, 30.0k: 6.6 s, 5.4 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.3, 100.0k: 740 ms, 552 MB</td><td>n^1.2, 100.0k: 424 ms, 602 MB</td><td>n^1.3, 100.0k: 790 ms, 546 MB</td><td>n^1.3, 100.0k: 2.2 s, 983 MB</td><td>n^1.3, 30.0k: 4.9 s, 2.3 GB</td></tr>
+<tr><td>mergeDag into an empty Dag</td><td>before</td><td>n^1.3, 100.0k: 684 ms, 516 MB</td><td>n^2.0, 10.0k: 1.4 s, 2.8 GB (timeout at 30.0k)</td><td>n^1.4, 100.0k: 1.4 s, 521 MB</td><td>n^1.3, 100.0k: 1.9 s, 1.0 GB</td><td>n^1.0, 30.0k: 1.8 s, 3.8 GB (timeout at 100.0k)</td></tr>
+<tr><td></td><td>after</td><td>n^1.4, 100.0k: 814 ms, 399 MB</td><td>n^1.3, 100.0k: 1.0 s, 464 MB</td><td>n^1.3, 100.0k: 950 ms, 402 MB</td><td>n^1.3, 100.0k: 1.4 s, 634 MB</td><td>n^1.1, 100.0k: 6.5 s, 4.7 GB</td></tr>
+<tr><td>mergeDag onto itself</td><td>before</td><td>n^1.3, 100.0k: 669 ms, 549 MB</td><td>n^1.8, 10.0k: 2.1 s, 45 MB</td><td>n^1.3, 100.0k: 1.1 s, 551 MB</td><td>n^1.3, 100.0k: 1.9 s, 1.0 GB</td><td>n^1.2, 30.0k: 1.6 s, 2.1 GB (timeout at 100.0k)</td></tr>
+<tr><td></td><td>after</td><td>n^1.4, 100.0k: 953 ms, 387 MB</td><td>n^1.4, 100.0k: 1.2 s, 444 MB</td><td>n^1.4, 100.0k: 1.1 s, 390 MB</td><td>n^1.3, 100.0k: 1.6 s, 612 MB</td><td>n^1.2, 30.0k: 1.7 s, 1.3 GB (timeout at 100.0k)</td></tr>
+<tr><td>rewrite: one batch of a tenth</td><td>before</td><td>n^1.6, 100.0k: 1.1 s, 4.5 GB</td><td>n^1.4, 100.0k: 1.1 s, 275 MB</td><td>n^1.6, 100.0k: 2.4 s, 4.5 GB</td><td>n^1.9, 30.0k: 2.4 s, 3.1 GB</td><td>n^1.6, 30.0k: 8.7 s, 33.7 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.4, 100.0k: 396 ms, 230 MB</td><td>n^1.3, 100.0k: 437 ms, 281 MB</td><td>n^1.3, 100.0k: 435 ms, 231 MB</td><td>n^1.4, 100.0k: 955 ms, 475 MB</td><td>n^1.3, 30.0k: 1.6 s, 1.2 GB (timeout at 100.0k)</td></tr>
+<tr><td>outline</td><td>before</td><td>n^1.2, 100.0k: 352 ms, 626 MB</td><td>n^2.0, 30.0k: 15.0 s, 164 MB</td><td>n^1.3, 100.0k: 967 ms, 634 MB</td><td>n^1.1, 100.0k: 3.0 s, 3.9 GB</td><td>n^1.4, 3.0k: 3.0 s, 11.1 GB</td></tr>
+<tr><td></td><td>after</td><td>n^1.2, 100.0k: 370 ms, 637 MB</td><td>n^1.3, 100.0k: 531 ms, 633 MB</td><td>n^1.2, 100.0k: 485 ms, 647 MB</td><td>n^1.1, 100.0k: 2.1 s, 4.0 GB</td><td>n^1.4, 3.0k: 2.7 s, 11.1 GB</td></tr>
+</table>
+<p>What the numbers say, and what they do not:</p>
+<ul>
+<li><strong>The fan is per node in every operation finding 3 named.</strong> The fold went from 30 000 nodes in
+12.6 s (<code>n^2.1</code>) to the cap in 1.4 s, <code>fromMagma</code> from 10 000 in 2.1 s and 7.1 GB to the cap
+in 0.4 s, <code>mergeDag</code> from a timeout at 30 000 to the cap in about 1 s, the outline from 30 000
+in 15 s to the cap in 0.5 s. The paths per node over a fan, which build an outline first, went
+from 30 000 in 8.0 s to the cap in 1.3 s; on the other shapes that series is still finding 4
+(the listed paths), untouched.
+</li>
+<li><strong>The rewrite gained the most elsewhere.</strong> A collapse transposes the whole dependency map once
+(<code>transposeOf</code>), which appended on the right: chain at 100 000 from 1.1 s and 4.5 GB to 0.4 s
+and 230 MB; random8x3 from 30 000 (<code>n^1.9</code>) to the cap in under a second; dense32 at 30 000 from
+8.7 s and 33.7 GB to 1.6 s and 1.2 GB. Sixteen batches still cost sixteen collapses (not
+re-measured).
+</li>
+<li><strong>dense32’s <code>mergeDag</code> into an empty <code>Dag</code> now reaches 100 000</strong> (6.5 s, 4.7 GB) where it timed
+out; onto itself it still times out there.
+</li>
+<li><strong>Where nothing was quadratic, within the noise.</strong> Chain and tree2 differ by -40 % to +40 %
+between the two runs, both ways, with allocation the same or lower (<code>fromMagma</code> and <code>mergeDag</code>
+allocate 20 to 25 % less). A single <code>record</code> call (not a series here) now goes through the
+set-backed form and back, so one call on a node with many edges pays a <code>Set.fromList</code> of its
+list where it used to pay one <code>elem</code>: no driver calls it in a loop any more (only
+<code>Test.DagReference</code> does).
+</li>
+<li><strong>Not measured:</strong> the 1 000 000-node run; the concurrent walk over a fan (the wake-ups,
+outside this change); a quiet machine.
+</li>
+</ul>
+<h3 id="after-stuck-in-one-pass">After <code>stuck</code> in one pass</h3>
+<p><code>Dag.stuck</code> keeps a count of outstanding waits per node in an unboxed array and releases a
+node’s waiters once, when it becomes ready, instead of re-filtering every remaining node once per
+level of depth. Same answer (<code>Test.DagStuckSpec</code> compares it with the rounds, kept as
+<code>Test.DagReference.stuckRounds</code>; see <code>resources/module-notes.md</code> under <code>Op/Dag.hs</code>, “<code>stuck</code> in
+one pass”).</p>
+<p><strong>What was run.</strong> One run, 2026-10-16, same machine as above, the rounds and the one pass in the
+same run (the benchmark has a <code>stuckRounds</code> series for this), budget 10 s, cap 100 000 nodes,
+load average 2.6 to 4 from other work; then the concurrent walks and <code>startUpkeep</code> on two deep
+shapes, budget 6 s, load average 7 to 11 (something else ran meanwhile, so those times are
+pessimistic):</p>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 10 \
+  --only stuck --out rows.tsv'
+cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 6 \
+  --only DagConcurrent --only &quot;tend nodes already up&quot; --shape chain --shape diamonds2 --out rows.tsv'
+</code></pre>
+<p>The rows are <code>resources/graph-profiles/stuck-one-pass.tsv</code>. <strong>Indicative</strong>: one run on a shared
+machine.</p>
+<table>
+<tr><th>operation</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>stuck, rounds (before)</td><td>n^2.3, 3.0k: 2.1 s (timeout at 10.0k)</td><td>n^1.2, 100.0k: 154 ms</td><td>n^1.3, 100.0k: 464 ms</td><td>n^2.3, 10.0k: 20.7 s</td><td>n^2.2, 10.0k: 4.5 s</td><td>n^2.2, 10.0k: 4.6 s</td><td>n^2.1, 30.0k: 20.9 s</td></tr>
+<tr><td>stuck, one pass, up</td><td>n^1.3, 100.0k: 183 ms, 59 MB</td><td>n^1.2, 100.0k: 153 ms, 100 MB</td><td>n^1.3, 100.0k: 169 ms, 61 MB</td><td>n^1.3, 100.0k: 213 ms, 69 MB</td><td>n^1.3, 100.0k: 278 ms, 87 MB</td><td>n^1.3, 100.0k: 497 ms, 119 MB</td><td>n^1.4, 100.0k: 7.5 s, 1.3 GB</td></tr>
+<tr><td>stuck, one pass, down</td><td>n^1.3, 100.0k: 176 ms, 59 MB</td><td>n^1.1, 100.0k: 72 ms, 59 MB</td><td>n^1.3, 100.0k: 164 ms, 59 MB</td><td>n^1.3, 100.0k: 222 ms, 69 MB</td><td>n^1.3, 100.0k: 265 ms, 87 MB</td><td>n^1.4, 100.0k: 506 ms, 120 MB</td><td>n^1.3, 100.0k: 6.0 s, 1.3 GB</td></tr>
+</table>
+<p>By depth, waiting on dependencies (seconds):</p>
+<table>
+<tr><th>nodes</th><th>chain, rounds</th><th>chain, one pass</th><th>diamonds2, rounds</th><th>diamonds2, one pass</th><th>dense32, rounds</th><th>dense32, one pass</th></tr>
+<tr><td>1 000</td><td>0.167</td><td>0.0005</td><td>0.112</td><td>0.0006</td><td>0.014</td><td>0.013</td></tr>
+<tr><td>3 000</td><td>2.08</td><td>0.0020</td><td>1.37</td><td>0.0023</td><td>0.117</td><td>0.057</td></tr>
+<tr><td>10 000</td><td>(timeout)</td><td>0.0086</td><td>20.7</td><td>0.011</td><td>1.60</td><td>0.21</td></tr>
+<tr><td>30 000</td><td></td><td>0.038</td><td></td><td>0.053</td><td>20.9</td><td>0.81</td></tr>
+<tr><td>100 000</td><td></td><td>0.18</td><td></td><td>0.21</td><td></td><td>7.5</td></tr>
+</table>
+<p>What the drivers gained (before: the “Up to 100 000 nodes” tables):</p>
+<table>
+<tr><th>operation</th><th>chain, before</th><th>chain, after</th><th>diamonds2, before</th><th>diamonds2, after</th></tr>
+<tr><td>upDagConcurrent</td><td>3.0k: 1.9 s (timeout at 10.0k)</td><td>3.0k: 82 ms; 100.0k: 8.8 s</td><td>10.0k: 13.5 s</td><td>10.0k: 0.55 s; 30.0k: 2.7 s</td></tr>
+<tr><td>downDagConcurrent</td><td>3.0k: 1.8 s (timeout at 10.0k)</td><td>3.0k: 73 ms; 30.0k: 2.2 s</td><td>10.0k: 12.4 s</td><td>10.0k: 0.75 s; 100.0k: 9.6 s</td></tr>
+<tr><td>startUpkeep (settled)</td><td>3.0k: 1.5 s</td><td>3.0k: 0.38 s; 30.0k: 4.2 s</td><td></td><td>10.0k: 1.2 s; 30.0k: 3.2 s</td></tr>
+</table>
+<p>What the numbers say, and what they do not:</p>
+<ul>
+<li><strong>Depth no longer matters.</strong> The one pass is <code>n^1.1</code> to <code>n^1.4</code> on every shape (the exponent
+above 1 is the <code>log n</code> of numbering the <code>Ref</code>s and the collector, as for every other per-node
+series here), and the chain and the chain of diamonds, which stopped at 3 000 and 10 000, reach
+the cap in about 0.2 s. dense32 has 32 edges per node, so its 100 000 nodes are 3.2 million
+waits: 7.5 s is about 2 µs per wait.
+</li>
+<li><strong>Where the rounds were already cheap, no worse.</strong> On a fan (one round) the two are equal going
+up and the one pass is three times faster coming down; tree2 (seventeen rounds) is three times
+faster.
+</li>
+<li><strong>The concurrent walks and <code>startUpkeep</code> are now bounded by something else.</strong> The concurrent
+walk on a chain went from 1.9 s at 3 000 to 82 ms; it still grows faster than linearly (one
+thread and one <code>TVar</code> per node, finding 3’s wake-ups on a node with many neighbours), and its
+series end on the budget between 30 000 and 100 000. Those times were taken at a high load
+average.
+</li>
+<li><strong>Not measured:</strong> the <code>serve</code> passes (they go through the concurrent walk and were not re-run);
+the 1 000 000-node run; a quiet machine.
+</li>
+</ul>
+<h3 id="after-the-path-cap">After the path cap</h3>
+<p><code>Query.outlinePaths</code> keeps a path in full only while it renders in at most <code>Query.pathCap</code> (256)
+characters; a longer one keeps its length and the tail that fits, and <code>serve</code> shows it as
+<code>**/tail</code>. Paths at or under the cap are listed as before (same set, order and positions:
+<code>Test.ListedPathsSpec</code> against <code>Test.PathListReference</code>, the function as it was). <code>query show</code> is
+not capped. See <code>resources/module-notes.md</code>, “Listed paths have a length cap”, for the choices.</p>
+<p><strong>What was run.</strong> One run, 2026-10-16, same machine, budget 6 s, cap 100 000 nodes, load average
+2 to 5 from other work:</p>
+<pre><code class="language-sh">cabal bench salmon-ops-recipes:graph-profiles --benchmark-options='--max-size 100000 --budget 6 \
+  --heap 4g --only &quot;paths per node&quot; --only &quot;GET /dag&quot; --only &quot;GET /status&quot; \
+  --only &quot;status sink document&quot; --only &quot;loop&quot; --out rows.tsv'
+</code></pre>
+<p>The rows are <code>resources/graph-profiles/path-cap.tsv</code>. “Before” for the paths per node is the
+uncapped reference measured in the same process run (a new row, <code>paths per node, uncapped reference</code>); for <code>status</code> in the loop it is the 2026-10-10 table above (another day, another
+load). <strong>Indicative</strong>, as everything here.</p>
+<table>
+<tr><th>operation</th><th></th><th>chain</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th></tr>
+<tr><td>paths per node</td><td>uncapped</td><td>n^2.2, 10.0k: 15.4 s, 10.9 GB</td><td>n^2.1, 3.0k: 3.9 s, 4.1 GB</td><td>n^2.1, 10.0k: 17.9 s, 10.5 GB</td><td>n^1.8, 3.0k: 2.7 s, 1.3 GB</td></tr>
+<tr><td></td><td>capped</td><td>n^1.2, 100.0k: 4.5 s, 1.8 GB</td><td>n^1.0, 30.0k: 2.4 s, 3.2 GB</td><td>n^1.1, 30.0k: 3.7 s, 4.5 GB</td><td>n^1.2, 10.0k: 2.3 s, 2.3 GB</td></tr>
+<tr><td>loop: status</td><td>2026-10-10</td><td>n^2.2, 3.0k: 595 ms, 730 MB</td><td>58 nodes (fold)</td><td>145 nodes (fold)</td><td>89 nodes (fold)</td></tr>
+<tr><td></td><td>capped</td><td>n^1.2, 3.0k: 48 ms, 44 MB</td><td>n^1.1, 3.0k: 210 ms, 340 MB</td><td>n^1.3, 10.0k: 1.8 s, 1.5 GB</td><td>n^1.5, 3.0k: 558 ms, 583 MB</td></tr>
+</table>
+<p>What the numbers say, and what they do not:</p>
+<ul>
+<li><strong>The listed paths are per node on the deep shapes.</strong> The chain went from 10 000 nodes in 15 s
+and 11 GB (<code>n^2.2</code>) to 100 000 in 4.5 s (<code>n^1.2</code>); layered8x2 from 10 000 in 18 s to 30 000 in
+3.7 s. fan and tree2 are shallow and were already per node; dense32 stops at about 1 000 on
+both, on its outline (finding 3’s note on dense32), not on the paths.
+</li>
+<li><strong><code>status</code> inside the loop is no longer the wall on a chain</strong>: 48 ms at 3 000 where it was
+0.6 s; the loop series now end on the passes (<code>stuck</code>, finding 2) and the declaration timeout.
+</li>
+<li><strong><code>/dag</code>, <code>/status</code> and the status sink reach the cap on chain and diamonds2</strong> (1.9 s, 0.5 s
+and 0.6 s at 100 000 on a chain); on layered8x2, random8x3 and dense32 they still end as
+<code>inputs</code>, building the outline and the paths, not rendering them.
+</li>
+<li><strong>Still costs depth per node:</strong> <code>query show --dedupe</code> (<code>outlineFirstPaths</code>, not capped by
+choice) was not re-measured.
+</li>
+<li><strong>Not measured:</strong> the 1 000 000-node run; a quiet machine.
+</li>
+</ul>
+<h3 id="not-measured">Not measured</h3>
+<ul>
+<li><code>Help.printTree</code>, <code>Dot.printCograph</code> and <code>Query.pathedRefs</code> on their own: none is on a command
+path any more except <code>query show</code> without <code>--dedupe</code>, which is measured.
+</li>
+<li>Colliding <code>Ref</code>s (<code>optCollisions</code>) and the <code>Connect</code>/<code>Overlay</code> edge forms of the fixture.
+</li>
+<li><code>Model.step</code> for the <code>upkeep</code> and <code>output</code> event kinds; <code>Model.rebase</code>.
+</li>
+<li>The HTTP server itself, the event ring, the socket listener, TLS, pull mode: only the pure
+renders behind <code>/dag</code> and <code>/status</code> and the status sink’s document were timed.
+</li>
+<li>A supervisor that is tending: only start, settle and stop (and, for finding 6, a heap profile
+of the settled series at 30 000). No node here ever fails, restarts,
+or is watched by a real <code>check</code>.
+</li>
+<li>More than one capability (<code>+RTS -N</code>), profiling builds, and any real node (no process is
+spawned, no file is written).
+</li>
+<li>Above 100 000 nodes, only the series in the last table.
+</li>
+</ul>
+<h3 id="up-to-100-000-nodes">Up to 100 000 nodes</h3>
+<p>Budget 6 s. From <code>resources/graph-profiles/100k.tsv</code>.</p>
+<h4 id="fold">fold</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>expand (evalDeps, every occurrence visited)</td><td>occurrences</td><td>n^1.3, 100.0k: 82 ms, 112 MB (cap)</td><td>n^1.0, 100.0k: 26 ms, 116 MB (cap)</td><td>n^1.2, 100.0k: 26 ms, 118 MB (cap)</td><td>n^1.0, 16.8M (67 nodes): 4.0 s, 19.5 GB (budget)</td><td>n^1.0, 16.8M (169 nodes): 3.9 s, 21.7 GB (budget)</td><td>n^1.0, 19.1M (113 nodes): 5.8 s, 25.5 GB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 179 ms, 1.4 GB (cap)</td></tr>
+<tr><td>expand + foldDag</td><td>occurrences</td><td>n^1.3, 100.0k: 1.3 s, 922 MB (cap)</td><td>n^1.8, 10.0k: 1.3 s, 2.9 GB (timeout at 30.0k)</td><td>n^1.3, 100.0k: 1.0 s, 928 MB (cap)</td><td>n^1.0, 2.1M (58 nodes): 3.8 s, 13.4 GB (budget)</td><td>n^1.0, 2.1M (145 nodes): 4.1 s, 14.0 GB (budget)</td><td>n^1.0, 2.1M (97 nodes): 4.2 s, 13.9 GB (budget)</td><td>n^0.9, 1.1M (129 nodes): 2.8 s, 7.5 GB (budget)</td></tr>
+<tr><td>dagOf (the fixture's per-node build, for comparison)</td><td>nodes</td><td>n^1.3, 100.0k: 1.4 s, 825 MB (cap)</td><td>n^1.3, 100.0k: 2.0 s, 906 MB (cap)</td><td>n^1.3, 100.0k: 912 ms, 834 MB (cap)</td><td>n^1.3, 100.0k: 1.1 s, 980 MB (cap)</td><td>n^1.3, 100.0k: 1.2 s, 1.3 GB (cap)</td><td>n^1.2, 100.0k: 1.5 s, 1.8 GB (cap)</td><td>n^1.1, 30.0k: 2.6 s, 4.4 GB (budget)</td></tr>
+</table>
+<h4 id="dag">dag</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>fromMagma</td><td>nodes</td><td>n^1.3, 100.0k: 1.2 s, 690 MB (cap)</td><td>n^2.0, 10.0k: 2.8 s, 7.1 GB (budget)</td><td>n^1.4, 100.0k: 1.1 s, 688 MB (cap)</td><td>n^1.3, 100.0k: 1.0 s, 803 MB (cap)</td><td>n^1.3, 100.0k: 1.4 s, 1.0 GB (cap)</td><td>n^1.3, 100.0k: 2.2 s, 1.4 GB (budget)</td><td>n^1.3, 30.0k: 6.2 s, 5.4 GB (budget)</td></tr>
+<tr><td>mergeDag into an empty Dag</td><td>nodes</td><td>n^1.4, 100.0k: 1.1 s, 516 MB (cap)</td><td>n^2.0, 10.0k: 2.0 s, 2.8 GB (timeout at 30.0k)</td><td>n^1.3, 100.0k: 952 ms, 521 MB (cap)</td><td>n^1.3, 100.0k: 1.0 s, 599 MB (cap)</td><td>n^1.3, 100.0k: 997 ms, 766 MB (cap)</td><td>n^1.3, 100.0k: 1.3 s, 1.0 GB (cap)</td><td>n^1.1, 30.0k: 2.0 s, 3.8 GB (budget)</td></tr>
+<tr><td>mergeDag onto itself</td><td>nodes</td><td>n^1.3, 100.0k: 1.1 s, 549 MB (cap)</td><td>n^1.9, 30.0k: 7.9 s, 152 MB (budget)</td><td>n^1.3, 100.0k: 792 ms, 551 MB (cap)</td><td>n^1.4, 100.0k: 1.0 s, 630 MB (cap)</td><td>n^1.3, 100.0k: 1.0 s, 787 MB (cap)</td><td>n^1.4, 100.0k: 2.0 s, 1.0 GB (budget)</td><td>n^1.2, 30.0k: 1.9 s, 2.1 GB (timeout at 100.0k)</td></tr>
+<tr><td>dagEdges</td><td>nodes</td><td>n^1.4, 100.0k: 188 ms, 88 MB (cap)</td><td>n^1.4, 100.0k: 168 ms, 88 MB (cap)</td><td>n^1.3, 100.0k: 119 ms, 88 MB (cap)</td><td>n^1.4, 100.0k: 183 ms, 116 MB (cap)</td><td>n^1.4, 100.0k: 319 ms, 172 MB (cap)</td><td>n^1.3, 100.0k: 595 ms, 262 MB (cap)</td><td>n^1.5, 30.0k: 2.4 s, 910 MB (budget)</td></tr>
+<tr><td>roots + leaves</td><td>nodes</td><td>n^1.3, 100.0k: 161 ms, 5 MB (cap)</td><td>n^1.2, 100.0k: 105 ms, 10 MB (cap)</td><td>n^1.3, 100.0k: 97 ms, 8 MB (cap)</td><td>n^1.3, 100.0k: 95 ms, 5 MB (cap)</td><td>n^1.4, 100.0k: 100 ms, 5 MB (cap)</td><td>n^1.3, 100.0k: 106 ms, 5 MB (cap)</td><td>n^1.3, 100.0k: 125 ms, 5 MB (cap)</td></tr>
+<tr><td>stuck (waiting on dependencies)</td><td>nodes</td><td>n^2.2, 3.0k: 2.0 s, 5 MB (budget)</td><td>n^1.3, 100.0k: 153 ms, 72 MB (cap)</td><td>n^1.3, 100.0k: 316 ms, 95 MB (cap)</td><td>n^2.2, 10.0k: 13.6 s, 19 MB (budget)</td><td>n^2.1, 10.0k: 2.5 s, 18 MB (budget)</td><td>n^2.2, 10.0k: 2.4 s, 18 MB (budget)</td><td>n^2.2, 30.0k: 10.3 s, 56 MB (budget)</td></tr>
+<tr><td>stuck (waiting on dependants)</td><td>nodes</td><td>n^2.2, 3.0k: 1.9 s, 5 MB (timeout at 10.0k)</td><td>n^1.3, 100.0k: 216 ms, 72 MB (cap)</td><td>n^1.4, 100.0k: 1.8 s, 100 MB (cap)</td><td>n^2.3, 10.0k: 13.7 s, 19 MB (budget)</td><td>n^2.2, 10.0k: 2.4 s, 18 MB (budget)</td><td>n^2.2, 10.0k: 2.3 s, 18 MB (budget)</td><td>n^2.0, 30.0k: 8.9 s, 56 MB (budget)</td></tr>
+</table>
+<h4 id="walk">walk</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>upDag (sequential)</td><td>nodes</td><td>n^1.3, 100.0k: 1.0 s, 292 MB (cap)</td><td>n^1.3, 100.0k: 824 ms, 219 MB (cap)</td><td>n^1.4, 100.0k: 819 ms, 291 MB (cap)</td><td>n^1.4, 100.0k: 814 ms, 319 MB (cap)</td><td>n^1.3, 100.0k: 785 ms, 380 MB (cap)</td><td>n^1.3, 100.0k: 995 ms, 468 MB (cap)</td><td>n^1.2, 30.0k: 791 ms, 828 MB (timeout at 100.0k)</td></tr>
+<tr><td>downDag (sequential)</td><td>nodes</td><td>n^1.4, 100.0k: 1.0 s, 274 MB (cap)</td><td>n^1.3, 100.0k: 895 ms, 268 MB (cap)</td><td>n^1.3, 100.0k: 764 ms, 270 MB (cap)</td><td>n^1.4, 100.0k: 848 ms, 301 MB (cap)</td><td>n^1.4, 100.0k: 907 ms, 361 MB (cap)</td><td>n^1.4, 100.0k: 2.0 s, 449 MB (budget)</td><td>n^1.3, 30.0k: 1.3 s, 822 MB (timeout at 100.0k)</td></tr>
+<tr><td>upDagConcurrent</td><td>nodes</td><td>n^2.1, 3.0k: 1.9 s, 24 MB (timeout at 10.0k)</td><td>n^1.9, 30.0k: 11.0 s, 259 MB (budget)</td><td>n^1.4, 100.0k: 3.3 s, 743 MB (budget)</td><td>n^2.2, 10.0k: 13.5 s, 83 MB (budget)</td><td>n^2.0, 10.0k: 2.8 s, 80 MB (budget)</td><td>n^1.9, 10.0k: 4.3 s, 91 MB (budget)</td><td>n^1.7, 30.0k: 13.9 s, 1.6 GB (budget)</td></tr>
+<tr><td>downDagConcurrent</td><td>nodes</td><td>n^2.1, 3.0k: 1.8 s, 22 MB (timeout at 10.0k)</td><td>n^1.2, 100.0k: 2.1 s, 640 MB (budget)</td><td>n^1.4, 100.0k: 4.2 s, 742 MB (budget)</td><td>n^2.2, 10.0k: 12.4 s, 82 MB (budget)</td><td>n^1.9, 10.0k: 3.1 s, 83 MB (budget)</td><td>n^2.0, 10.0k: 3.9 s, 86 MB (budget)</td><td>n^1.4, 10.0k: 1.6 s, 493 MB (timeout at 30.0k)</td></tr>
+</table>
+<h4 id="upkeep">upkeep</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>tend nodes already up (settled): startUpkeep</td><td>nodes</td><td>n^1.9, 3.0k: 1.5 s, 113 MB (timeout at 10.0k)</td><td>n^1.3, 30.0k: 1.6 s, 994 MB (heap at 100.0k)</td><td>n^1.3, 30.0k: 2.0 s, 1.3 GB (heap at 100.0k)</td><td>n^2.1, 10.0k: 13.0 s, 413 MB (budget)</td><td>n^1.7, 10.0k: 3.0 s, 411 MB (budget)</td><td>n^1.8, 10.0k: 4.1 s, 411 MB (budget)</td><td>n^1.5, 10.0k: 1.7 s, 412 MB (timeout at 30.0k)</td></tr>
+<tr><td>tend nodes already up (settled): until every machine is stable</td><td>nodes</td><td>too fast to fit, 3.0k: 432 us, 626 kB (timeout at 10.0k)</td><td>too fast to fit, 30.0k: 17 ms, 8 MB (heap at 100.0k)</td><td>too fast to fit, 30.0k: 13 ms, 7 MB (heap at 100.0k)</td><td>too fast to fit, 10.0k: 2 ms, 2 MB (budget)</td><td>too fast to fit, 10.0k: 2 ms, 2 MB (budget)</td><td>too fast to fit, 10.0k: 3 ms, 2 MB (budget)</td><td>too fast to fit, 10.0k: 2 ms, 2 MB (timeout at 30.0k)</td></tr>
+<tr><td>tend nodes already up (settled): stopUpkeep</td><td>nodes</td><td>too fast to fit, 3.0k: 3 ms, 1 MB (timeout at 10.0k)</td><td>n^2.1, 30.0k: 387 ms, 320 MB (heap at 100.0k)</td><td>n^1.2, 30.0k: 56 ms, 13 MB (heap at 100.0k)</td><td>too fast to fit, 10.0k: 13 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 9 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 16 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 12 ms, 4 MB (timeout at 30.0k)</td></tr>
+<tr><td>bring nodes up (unsettled): startUpkeep</td><td>nodes</td><td>n^2.0, 3.0k: 1.9 s, 34 MB (timeout at 10.0k)</td><td>n^2.1, 3.0k: 3.8 s, 470 MB (budget)</td><td>n^1.1, 30.0k: 1.1 s, 594 MB (heap at 100.0k)</td><td>n^2.1, 10.0k: 12.7 s, 144 MB (budget)</td><td>n^1.6, 10.0k: 2.8 s, 166 MB (budget)</td><td>n^1.9, 10.0k: 3.9 s, 235 MB (budget)</td><td>n^1.4, 10.0k: 2.0 s, 529 MB (budget)</td></tr>
+<tr><td>bring nodes up (unsettled): until every machine is stable</td><td>nodes</td><td>n^1.6, 3.0k: 58 ms, 85 MB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 6 ms, 1 MB (budget)</td><td>n^1.4, 30.0k: 1.7 s, 814 MB (heap at 100.0k)</td><td>n^1.5, 10.0k: 256 ms, 290 MB (budget)</td><td>too fast to fit, 10.0k: 263 ms, 286 MB (budget)</td><td>too fast to fit, 10.0k: 420 ms, 228 MB (budget)</td><td>too fast to fit, 10.0k: 9.3 s, 1.7 GB (budget)</td></tr>
+<tr><td>bring nodes up (unsettled): stopUpkeep</td><td>nodes</td><td>too fast to fit, 3.0k: 3 ms, 1 MB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 4 ms, 15 MB (budget)</td><td>n^1.5, 30.0k: 69 ms, 13 MB (heap at 100.0k)</td><td>too fast to fit, 10.0k: 18 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 9 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 19 ms, 4 MB (budget)</td><td>too fast to fit, 10.0k: 11 ms, 4 MB (budget)</td></tr>
+<tr><td>managed nodes: hold, hand over, adopt: startUpkeep</td><td>nodes</td><td>n^2.0, 3.0k: 1.3 s, 39 MB (timeout at 10.0k)</td><td>n^2.0, 1.0k: 243 ms, 66 MB (timeout at 3.0k)</td><td>n^1.2, 30.0k: 882 ms, 332 MB (budget)</td><td>n^1.9, 3.0k: 891 ms, 34 MB (timeout at 10.0k)</td><td>n^1.9, 10.0k: 2.7 s, 120 MB (budget)</td><td>n^1.9, 10.0k: 3.6 s, 122 MB (budget)</td><td>n^1.3, 10.0k: 2.3 s, 530 MB (budget)</td></tr>
+<tr><td>managed nodes: hold, hand over, adopt: until every machine is stable</td><td>nodes</td><td>n^1.1, 3.0k: 64 ms, 111 MB (timeout at 10.0k)</td><td>n^2.1, 1.0k: 458 ms, 116 MB (timeout at 3.0k)</td><td>n^1.5, 30.0k: 2.9 s, 1.3 GB (budget)</td><td>n^1.2, 3.0k: 67 ms, 118 MB (timeout at 10.0k)</td><td>n^1.3, 10.0k: 436 ms, 413 MB (budget)</td><td>n^1.4, 10.0k: 698 ms, 429 MB (budget)</td><td>n^1.4, 10.0k: 12.3 s, 1.9 GB (budget)</td></tr>
+<tr><td>managed nodes: hold, hand over, adopt: stopUpkeep (machines kept)</td><td>nodes</td><td>too fast to fit, 3.0k: 1 ms, 2 MB (timeout at 10.0k)</td><td>too fast to fit, 1.0k: 6 ms, 26 MB (timeout at 3.0k)</td><td>n^1.6, 30.0k: 61 ms, 24 MB (budget)</td><td>too fast to fit, 3.0k: 1 ms, 2 MB (timeout at 10.0k)</td><td>too fast to fit, 10.0k: 8 ms, 8 MB (budget)</td><td>too fast to fit, 10.0k: 10 ms, 8 MB (budget)</td><td>too fast to fit, 10.0k: 9 ms, 8 MB (budget)</td></tr>
+<tr><td>managed nodes: hold, hand over, adopt: startUpkeep (adopting)</td><td>nodes</td><td>n^2.2, 3.0k: 1.4 s, 16 MB (timeout at 10.0k)</td><td>too fast to fit, 1.0k: 3 ms, 3 MB (timeout at 3.0k)</td><td>n^1.6, 30.0k: 660 ms, 147 MB (budget)</td><td>n^2.3, 3.0k: 983 ms, 15 MB (timeout at 10.0k)</td><td>n^2.2, 10.0k: 3.2 s, 52 MB (budget)</td><td>n^2.1, 10.0k: 3.7 s, 52 MB (budget)</td><td>n^1.9, 10.0k: 1.2 s, 42 MB (budget)</td></tr>
+<tr><td>managed nodes: hold, hand over, adopt: stopUpkeep + releaseKept</td><td>nodes</td><td>n^1.0, 3.0k: 51 ms, 63 MB (timeout at 10.0k)</td><td>n^0.8, 1.0k: 20 ms, 18 MB (timeout at 3.0k)</td><td>n^1.5, 30.0k: 2.0 s, 865 MB (budget)</td><td>n^1.1, 3.0k: 44 ms, 62 MB (timeout at 10.0k)</td><td>n^1.3, 10.0k: 240 ms, 275 MB (budget)</td><td>n^1.2, 10.0k: 290 ms, 274 MB (budget)</td><td>n^1.2, 10.0k: 477 ms, 254 MB (budget)</td></tr>
+</table>
+<h4 id="rewrite">rewrite</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>no phase registered (wholeGraph + rewrite)</td><td>nodes</td><td>too fast to fit, 100.0k: 5 ms, 16 MB (cap)</td><td>too fast to fit, 100.0k: 6 ms, 16 MB (cap)</td><td>too fast to fit, 100.0k: 6 ms, 16 MB (cap)</td><td>too fast to fit, 100.0k: 5 ms, 16 MB (cap)</td><td>too fast to fit, 100.0k: 5 ms, 16 MB (cap)</td><td>too fast to fit, 100.0k: 9 ms, 16 MB (cap)</td><td>n^1.4, 100.0k: 415 ms, 16 MB (cap)</td></tr>
+<tr><td>one batch of a tenth of the nodes</td><td>nodes</td><td>n^1.7, 100.0k: 1.8 s, 4.5 GB (cap)</td><td>n^1.3, 100.0k: 562 ms, 275 MB (cap)</td><td>n^1.6, 100.0k: 1.3 s, 4.5 GB (cap)</td><td>n^1.7, 100.0k: 1.9 s, 8.0 GB (cap)</td><td>n^1.9, 100.0k: 5.4 s, 17.9 GB (budget)</td><td>n^1.9, 100.0k: 9.0 s, 34.5 GB (budget)</td><td>n^1.7, 30.0k: 12.2 s, 33.7 GB (budget)</td></tr>
+<tr><td>sixteen batches of a tenth of the nodes</td><td>nodes</td><td>n^1.4, 100.0k: 7.3 s, 3.1 GB (budget)</td><td>n^1.4, 100.0k: 9.3 s, 3.9 GB (budget)</td><td>n^1.4, 100.0k: 5.3 s, 3.1 GB (budget)</td><td>n^1.4, 100.0k: 6.2 s, 3.9 GB (budget)</td><td>n^1.3, 30.0k: 2.2 s, 1.5 GB (budget)</td><td>n^1.4, 30.0k: 3.3 s, 2.1 GB (budget)</td><td>n^1.3, 10.0k: 8.8 s, 8.5 GB (budget)</td></tr>
+</table>
+<h4 id="ledger">ledger</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>eight overlapping declarations: contribution (of one Dag)</td><td>nodes</td><td>n^1.3, 100.0k: 174 ms, 92 MB (cap)</td><td>n^1.3, 100.0k: 171 ms, 92 MB (cap)</td><td>n^1.3, 100.0k: 144 ms, 92 MB (cap)</td><td>n^1.3, 100.0k: 179 ms, 120 MB (cap)</td><td>n^1.4, 100.0k: 434 ms, 176 MB (cap)</td><td>n^1.3, 100.0k: 675 ms, 266 MB (cap)</td><td>n^1.4, 30.0k: 3.1 s, 911 MB (budget)</td></tr>
+<tr><td>eight overlapping declarations: desired</td><td>nodes</td><td>n^1.1, 100.0k: 33 ms, 18 MB (cap)</td><td>n^1.1, 100.0k: 35 ms, 18 MB (cap)</td><td>n^1.1, 100.0k: 30 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 32 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 43 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 45 ms, 18 MB (cap)</td><td>too fast to fit, 30.0k: 14 ms, 5 MB (budget)</td></tr>
+<tr><td>eight overlapping declarations: precedenceOf</td><td>nodes</td><td>n^1.1, 100.0k: 57 ms, 28 MB (cap)</td><td>n^1.1, 100.0k: 35 ms, 16 MB (cap)</td><td>n^1.2, 100.0k: 51 ms, 28 MB (cap)</td><td>n^1.2, 100.0k: 67 ms, 37 MB (cap)</td><td>n^1.2, 100.0k: 127 ms, 49 MB (cap)</td><td>n^1.1, 100.0k: 214 ms, 76 MB (cap)</td><td>n^1.2, 30.0k: 484 ms, 171 MB (budget)</td></tr>
+<tr><td>eight overlapping declarations: knownRefs</td><td>nodes</td><td>n^1.3, 100.0k: 46 ms, 18 MB (cap)</td><td>n^1.1, 100.0k: 36 ms, 18 MB (cap)</td><td>n^1.1, 100.0k: 31 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 30 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 44 ms, 18 MB (cap)</td><td>n^1.2, 100.0k: 42 ms, 18 MB (cap)</td><td>too fast to fit, 30.0k: 12 ms, 5 MB (budget)</td></tr>
+<tr><td>eight overlapping declarations: retractAll + collect, nothing standing</td><td>nodes</td><td>too fast to fit, 100.0k: 10 ms, 2 kB (cap)</td><td>too fast to fit, 100.0k: 10 ms, 2 kB (cap)</td><td>too fast to fit, 100.0k: 9 ms, 2 kB (cap)</td><td>too fast to fit, 100.0k: 7 ms, 2 kB (cap)</td><td>too fast to fit, 100.0k: 10 ms, 2 kB (cap)</td><td>too fast to fit, 100.0k: 8 ms, 2 kB (cap)</td><td>too fast to fit, 30.0k: 3 ms, 2 kB (budget)</td></tr>
+</table>
+<h4 id="query">query</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>outline</td><td>nodes</td><td>n^1.2, 100.0k: 515 ms, 626 MB (cap)</td><td>n^2.2, 30.0k: 15.0 s, 164 MB (budget)</td><td>n^1.2, 100.0k: 509 ms, 634 MB (cap)</td><td>n^1.2, 100.0k: 699 ms, 1.0 GB (cap)</td><td>n^1.1, 100.0k: 1.5 s, 1.9 GB (cap)</td><td>n^1.1, 100.0k: 2.5 s, 3.9 GB (budget)</td><td>n^1.3, 3.0k: 4.0 s, 11.1 GB (budget)</td></tr>
+<tr><td>paths per node (outline + outlinePaths, as worldPaths)</td><td>nodes</td><td>n^2.2, 10.0k: 7.5 s, 8.1 GB (budget)</td><td>n^2.0, 10.0k: 2.4 s, 86 MB (budget)</td><td>n^1.3, 100.0k: 1.7 s, 1.2 GB (cap)</td><td>n^2.0, 3.0k: 2.9 s, 3.9 GB (budget)</td><td>n^2.0, 10.0k: 11.0 s, 10.2 GB (budget)</td><td>n^2.0, 10.0k: 16.0 s, 13.2 GB (budget)</td><td>n^1.5, 3.0k: 9.0 s, 13.7 GB (budget)</td></tr>
+<tr><td>resolveSelectors (select <strong>, exclude </strong>/n1/**)</td><td>nodes</td><td>n^1.3, 100.0k: 2.4 s, 1.2 GB (budget)</td><td>n^1.7, 30.0k: 14.8 s, 273 MB (budget)</td><td>n^1.3, 100.0k: 1.7 s, 1.2 GB (cap)</td><td>n^1.3, 100.0k: 2.5 s, 1.6 GB (budget)</td><td>n^1.3, 100.0k: 3.8 s, 2.5 GB (budget)</td><td>n^1.2, 100.0k: 4.4 s, 4.6 GB (budget)</td><td>n^1.4, 3.0k: 3.9 s, 11.2 GB (budget)</td></tr>
+<tr><td>query show --dedupe (renderAnnotated)</td><td>nodes</td><td>n^2.1, 10.0k: 10.1 s, 17.9 GB (budget)</td><td>n^2.0, 30.0k: 15.1 s, 232 MB (budget)</td><td>n^1.2, 100.0k: 940 ms, 1.4 GB (cap)</td><td>n^2.1, 10.0k: 5.1 s, 12.0 GB (budget)</td><td>n^1.9, 30.0k: 11.1 s, 20.7 GB (budget)</td><td>n^1.9, 30.0k: 13.7 s, 21.3 GB (budget)</td><td>n^1.4, 3.0k: 3.8 s, 11.2 GB (budget)</td></tr>
+<tr><td>query show, every path (renderAnnotated)</td><td>occurrences</td><td>n^2.2, 10.0k: 14.7 s, 22.1 GB (budget)</td><td>n^1.1, 100.0k: 663 ms, 673 MB (cap)</td><td>n^1.1, 100.0k: 505 ms, 1.2 GB (cap)</td><td>n^1.1, 524.3k (52 nodes): 3.8 s, 10.1 GB (budget)</td><td>n^1.1, 524.3k (129 nodes): 4.3 s, 6.6 GB (budget)</td><td>n^1.0, 708.6k (89 nodes): 4.0 s, 7.6 GB (budget)</td><td>n^1.1, 1.1M (129 nodes): 4.9 s, 8.9 GB (budget)</td></tr>
+<tr><td>query plan (expand, fold, resolve, encode)</td><td>occurrences</td><td>n^1.3, 100.0k: 3.4 s, 1.6 GB (budget)</td><td>n^1.9, 10.0k: 4.9 s, 2.9 GB (budget)</td><td>n^1.3, 100.0k: 2.4 s, 1.5 GB (budget)</td><td>n^1.0, 2.1M (58 nodes): 4.5 s, 13.4 GB (budget)</td><td>n^1.0, 524.3k (129 nodes): 2.4 s, 3.4 GB (budget)</td><td>n^1.0, 2.1M (97 nodes): 5.7 s, 13.9 GB (budget)</td><td>n^1.0, 1.1M (129 nodes): 4.5 s, 7.5 GB (budget)</td></tr>
+<tr><td>run tree (dagLines)</td><td>nodes</td><td>n^1.3, 100.0k: 204 ms, 66 MB (cap)</td><td>n^1.3, 100.0k: 494 ms, 103 MB (cap)</td><td>n^1.2, 100.0k: 154 ms, 66 MB (cap)</td><td>n^1.3, 100.0k: 177 ms, 72 MB (cap)</td><td>n^1.2, 100.0k: 379 ms, 119 MB (cap)</td><td>n^1.4, 100.0k: 398 ms, 136 MB (cap)</td><td>n^1.1, 100.0k: 1.1 s, 623 MB (cap)</td></tr>
+<tr><td>run dag (printDagCograph, to /dev/null)</td><td>nodes</td><td>n^1.1, 100.0k: 217 ms, 673 MB (cap)</td><td>n^1.1, 100.0k: 345 ms, 714 MB (cap)</td><td>n^1.1, 100.0k: 178 ms, 673 MB (cap)</td><td>n^1.1, 100.0k: 175 ms, 785 MB (cap)</td><td>n^1.1, 100.0k: 325 ms, 1.0 GB (cap)</td><td>n^1.0, 100.0k: 300 ms, 1.4 GB (cap)</td><td>n^1.0, 100.0k: 1.5 s, 11.1 GB (cap)</td></tr>
+</table>
+<h4 id="serve">serve</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>loop: record a declaration (expand, fold, ledger)</td><td>occurrences</td><td>n^1.0, 3.0k: 19 ms, 28 MB (timeout at 10.0k)</td><td>n^1.4, 3.0k: 265 ms, 280 MB (timeout at 10.0k)</td><td>n^1.2, 30.0k: 260 ms, 317 MB (process: exit 251)</td><td>n^1.0, 2.1M (58 nodes): 4.4 s, 13.4 GB (budget)</td><td>n^1.0, 2.1M (145 nodes): 6.6 s, 14.0 GB (budget)</td><td>n^1.1, 708.6k (89 nodes): 2.2 s, 4.5 GB (budget)</td><td>n^0.9, 1.1M (129 nodes): 3.1 s, 7.5 GB (budget)</td></tr>
+<tr><td>loop: before the first pass (rewrite, worldDag)</td><td>occurrences</td><td>too fast to fit, 3.0k: 254 us, 938 kB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 540 us, 938 kB (timeout at 10.0k)</td><td>too fast to fit, 30.0k: 3 ms, 9 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 7 us, 20 kB (budget)</td><td>too fast to fit, 2.1M (145 nodes): 15 us, 47 kB (budget)</td><td>too fast to fit, 708.6k (89 nodes): 10 us, 29 kB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 12 us, 42 kB (budget)</td></tr>
+<tr><td>loop: first pass, every node up</td><td>occurrences</td><td>n^1.9, 3.0k: 1.9 s, 138 MB (timeout at 10.0k)</td><td>n^1.6, 3.0k: 475 ms, 736 MB (timeout at 10.0k)</td><td>n^1.2, 30.0k: 1.1 s, 1.1 GB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 880 us, 713 kB (budget)</td><td>n^0.1, 2.1M (145 nodes): 2 ms, 5 MB (budget)</td><td>n^0.2, 708.6k (89 nodes): 2 ms, 2 MB (budget)</td><td>n^0.0, 1.1M (129 nodes): 8 ms, 21 MB (budget)</td></tr>
+<tr><td>loop: status</td><td>occurrences</td><td>n^2.2, 3.0k: 595 ms, 730 MB (timeout at 10.0k)</td><td>n^1.9, 3.0k: 158 ms, 14 MB (timeout at 10.0k)</td><td>n^1.4, 30.0k: 353 ms, 232 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 790 us, 2 MB (budget)</td><td>n^0.1, 2.1M (145 nodes): 2 ms, 4 MB (budget)</td><td>n^0.1, 708.6k (89 nodes): 1 ms, 3 MB (budget)</td><td>n^0.5, 1.1M (129 nodes): 34 ms, 27 MB (budget)</td></tr>
+<tr><td>loop: before the idle pass</td><td>occurrences</td><td>too fast to fit, 3.0k: 349 us, 843 kB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 447 us, 843 kB (timeout at 10.0k)</td><td>too fast to fit, 30.0k: 5 ms, 8 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 7 us, 24 kB (budget)</td><td>too fast to fit, 2.1M (145 nodes): 16 us, 48 kB (budget)</td><td>too fast to fit, 708.6k (89 nodes): 9 us, 28 kB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 19 us, 40 kB (budget)</td></tr>
+<tr><td>loop: idle pass, nothing pending</td><td>occurrences</td><td>too fast to fit, 3.0k: 2 ms, 2 MB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 3 ms, 2 MB (timeout at 10.0k)</td><td>n^1.3, 30.0k: 39 ms, 23 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 26 us, 47 kB (budget)</td><td>too fast to fit, 2.1M (145 nodes): 86 us, 115 kB (budget)</td><td>too fast to fit, 708.6k (89 nodes): 44 us, 73 kB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 63 us, 100 kB (budget)</td></tr>
+<tr><td>loop: clear</td><td>occurrences</td><td>too fast to fit, 3.0k: 5 us, 3 kB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 10 us, 3 kB (timeout at 10.0k)</td><td>too fast to fit, 30.0k: 8 us, 3 kB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 2 us, 3 kB (budget)</td><td>too fast to fit, 2.1M (145 nodes): 3 us, 3 kB (budget)</td><td>too fast to fit, 708.6k (89 nodes): 2 us, 3 kB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 2 us, 3 kB (budget)</td></tr>
+<tr><td>loop: before the teardown pass</td><td>occurrences</td><td>too fast to fit, 3.0k: 2 ms, 3 MB (timeout at 10.0k)</td><td>too fast to fit, 3.0k: 3 ms, 3 MB (timeout at 10.0k)</td><td>n^1.4, 30.0k: 37 ms, 27 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 20 us, 54 kB (budget)</td><td>too fast to fit, 2.1M (145 nodes): 68 us, 132 kB (budget)</td><td>too fast to fit, 708.6k (89 nodes): 36 us, 80 kB (budget)</td><td>too fast to fit, 1.1M (129 nodes): 46 us, 115 kB (budget)</td></tr>
+<tr><td>loop: teardown pass, every node down</td><td>occurrences</td><td>n^2.1, 3.0k: 1.8 s, 135 MB (timeout at 10.0k)</td><td>n^1.5, 3.0k: 344 ms, 640 MB (timeout at 10.0k)</td><td>n^1.4, 30.0k: 1.7 s, 905 MB (process: exit 251)</td><td>too fast to fit, 2.1M (58 nodes): 754 us, 693 kB (budget)</td><td>n^0.1, 2.1M (145 nodes): 2 ms, 2 MB (budget)</td><td>n^0.0, 708.6k (89 nodes): 1 ms, 1 MB (budget)</td><td>n^0.1, 1.1M (129 nodes): 8 ms, 21 MB (budget)</td></tr>
+</table>
+<h4 id="render">render</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>GET /dag (dagValue + encode)</td><td>nodes</td><td>n^1.4, 10.0k: 441 ms, 525 MB (inputs at 30.0k)</td><td>n^1.0, 30.0k: 415 ms, 660 MB (inputs at 100.0k)</td><td>n^1.2, 100.0k: 1.3 s, 2.2 GB (cap)</td><td>n^1.7, 3.0k: 120 ms, 219 MB (inputs at 10.0k)</td><td>n^1.4, 10.0k: 445 ms, 622 MB (inputs at 30.0k)</td><td>n^1.3, 10.0k: 350 ms, 682 MB (inputs at 30.0k)</td><td>n^1.1, 3.0k: 157 ms, 629 MB (inputs at 10.0k)</td></tr>
+<tr><td>GET /status (status report + encode)</td><td>nodes</td><td>n^1.8, 10.0k: 353 ms, 410 MB (inputs at 30.0k)</td><td>n^1.0, 30.0k: 95 ms, 319 MB (inputs at 100.0k)</td><td>n^1.1, 100.0k: 396 ms, 1.1 GB (cap)</td><td>n^1.8, 3.0k: 109 ms, 178 MB (inputs at 10.0k)</td><td>n^1.6, 10.0k: 316 ms, 447 MB (inputs at 30.0k)</td><td>n^1.4, 3.0k: 30 ms, 68 MB (inputs at 10.0k)</td><td>too fast to fit, 3.0k: 14 ms, 49 MB (inputs at 10.0k)</td></tr>
+<tr><td>status sink document (encode)</td><td>nodes</td><td>n^1.6, 10.0k: 306 ms, 411 MB (inputs at 30.0k)</td><td>n^1.0, 30.0k: 94 ms, 319 MB (inputs at 100.0k)</td><td>n^1.1, 100.0k: 391 ms, 1.1 GB (cap)</td><td>n^1.8, 3.0k: 108 ms, 178 MB (inputs at 10.0k)</td><td>n^1.6, 10.0k: 376 ms, 447 MB (inputs at 30.0k)</td><td>n^1.3, 3.0k: 31 ms, 68 MB (inputs at 10.0k)</td><td>too fast to fit, 3.0k: 14 ms, 49 MB (inputs at 10.0k)</td></tr>
+</table>
+<h4 id="client">client</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>fan</th><th>tree2</th><th>diamonds2</th><th>layered8x2</th><th>random8x3</th><th>dense32</th></tr>
+<tr><td>Model.fromDag</td><td>nodes</td><td>n^1.3, 10.0k: 25 ms, 27 MB (inputs at 30.0k)</td><td>n^1.2, 30.0k: 81 ms, 84 MB (inputs at 100.0k)</td><td>n^1.3, 100.0k: 470 ms, 289 MB (cap)</td><td>too fast to fit, 3.0k: 6 ms, 11 MB (inputs at 10.0k)</td><td>n^1.4, 10.0k: 41 ms, 41 MB (inputs at 30.0k)</td><td>n^1.4, 10.0k: 37 ms, 45 MB (inputs at 30.0k)</td><td>n^1.4, 3.0k: 25 ms, 50 MB (inputs at 10.0k)</td></tr>
+<tr><td>Model.step, one done event per node</td><td>nodes</td><td>too fast to fit, 10.0k: 18 ms, 14 MB (inputs at 30.0k)</td><td>n^1.3, 30.0k: 59 ms, 45 MB (inputs at 100.0k)</td><td>n^1.4, 100.0k: 299 ms, 158 MB (cap)</td><td>too fast to fit, 3.0k: 3 ms, 4 MB (inputs at 10.0k)</td><td>too fast to fit, 10.0k: 14 ms, 14 MB (inputs at 30.0k)</td><td>too fast to fit, 3.0k: 3 ms, 4 MB (inputs at 10.0k)</td><td>too fast to fit, 3.0k: 10 ms, 4 MB (inputs at 10.0k)</td></tr>
+<tr><td>Model.step, a teardown: one done event per node wanted down</td><td>nodes</td><td>n^2.4, 10.0k: 2.0 s, 4.3 GB (inputs at 30.0k)</td><td>n^2.0, 10.0k: 1.5 s, 4.3 GB (timeout at 30.0k)</td><td>n^2.2, 10.0k: 1.6 s, 4.3 GB (timeout at 30.0k)</td><td>too fast to fit, 3.0k: 96 ms, 355 MB (inputs at 10.0k)</td><td>n^2.1, 10.0k: 1.6 s, 4.3 GB (inputs at 30.0k)</td><td>n^2.3, 10.0k: 1.6 s, 4.3 GB (inputs at 30.0k)</td><td>n^2.1, 3.0k: 153 ms, 349 MB (inputs at 10.0k)</td></tr>
+</table>
+<h3 id="up-to-1-000-000-nodes">Up to 1 000 000 nodes</h3>
+<p>Budget 60 s, three shapes, the series that were still cheap at 100 000. From
+<code>resources/graph-profiles/1m.tsv</code>. The other four shapes were not run at this size.</p>
+<h4 id="fold-1">fold</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>tree2</th><th>layered8x2</th></tr>
+<tr><td>expand (evalDeps, every occurrence visited)</td><td>occurrences</td><td>n^1.1, 1.0M: 1.5 s, 1.1 GB (cap)</td><td>n^1.0, 1.0M: 356 ms, 1.2 GB (cap)</td><td>n^1.0, 16.8M (169 nodes): 6.6 s, 21.7 GB (cap)</td></tr>
+<tr><td>expand + foldDag</td><td>occurrences</td><td>n^1.2, 1.0M: 20.0 s, 10.2 GB (budget)</td><td>n^1.2, 1.0M: 24.3 s, 10.3 GB (budget)</td><td>n^1.1, 8.4M (161 nodes): 29.4 s, 55.5 GB (budget)</td></tr>
+<tr><td>dagOf (the fixture's per-node build, for comparison)</td><td>nodes</td><td>n^1.4, 1.0M: 42.3 s, 9.1 GB (budget)</td><td>n^1.3, 1.0M: 29.8 s, 9.2 GB (budget)</td><td>n^1.2, 1.0M: 33.5 s, 13.9 GB (budget)</td></tr>
+</table>
+<h4 id="dag-1">dag</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>tree2</th><th>layered8x2</th></tr>
+<tr><td>fromMagma</td><td>nodes</td><td>n^1.3, 1.0M: 29.1 s, 8.2 GB (budget)</td><td>n^1.3, 1.0M: 26.8 s, 8.2 GB (budget)</td><td>n^1.3, 1.0M: 51.3 s, 12.3 GB (budget)</td></tr>
+</table>
+<h4 id="walk-1">walk</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>tree2</th><th>layered8x2</th></tr>
+<tr><td>upDag (sequential)</td><td>nodes</td><td>n^1.3, 1.0M: 25.2 s, 3.4 GB (budget)</td><td>n^1.2, 1.0M: 25.5 s, 3.4 GB (budget)</td><td>n^1.4, 1.0M: 36.4 s, 4.5 GB (budget)</td></tr>
+<tr><td>upDagConcurrent</td><td>nodes</td><td>n^2.2, 10.0k: 32.5 s, 83 MB (budget)</td><td>n^1.4, 1.0M: 123.1 s, 7.7 GB (budget)</td><td>n^2.2, 30.0k: 61.3 s, 252 MB (budget)</td></tr>
+</table>
+<h4 id="query-1">query</h4>
+<table>
+<tr><th>operation</th><th>sized by</th><th>chain</th><th>tree2</th><th>layered8x2</th></tr>
+<tr><td>query plan (expand, fold, resolve, encode)</td><td>occurrences</td><td>n^1.2, 1.0M: 63.3 s, 18.1 GB (budget)</td><td>n^1.2, 1.0M: 50.0 s, 16.9 GB (budget)</td><td>n^1.0, 8.4M (161 nodes): 40.9 s, 55.5 GB (budget)</td></tr>
+</table>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs.html">Specs</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

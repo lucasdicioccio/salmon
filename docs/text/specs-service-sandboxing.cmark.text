@@ -188,13 +188,13 @@ If a concrete need shows up: a `Firejail` builtin would look like `Bwrap`'s `wra
 
 ## Phased plan
 
-- .1 Tier A: add `Hardening`/`ProtectSystemLevel`/`noHardening` to `Systemd.hs`, thread `service_hardening` through `Service`'s existing 4-ish call sites with `noHardening` (behavior-preserving), confirm `cabal build`+existing tests still pass.
+- .1 Tier A: add `Hardening`/`ProtectSystemLevel`/`noHardening` to `Systemd.hs`, thread `service_hardening` through `Service`'s existing 4-ish call sites with `noHardening` (behavior-preserving), confirm `cabal build`+existing tests still pass. **Done** (feature `2c7439ad`): fourteen call sites, and `harden_capability_bounding_set` is a `Maybe [Text]` (`Nothing` writes nothing, `Just []` drops all); see the module notes.
 
-- .1 Write `appInstanceHardening` (or similar) and apply it by hand to one real service (e.g. `PgBouncer.setup`'s call site, or once it exists, the internaltool-instance recipe from `specs/pg-ha-control-plane.md`) — hand-test that the service still starts and does its job with `ProtectSystem= strict`/`ReadWritePaths=`/etc. actually applied, not just that it compiles.
+- .1 Write `appInstanceHardening` (or similar) and apply it by hand to one real service (e.g. `PgBouncer.setup`'s call site, or once it exists, the internaltool-instance recipe from `specs/pg-ha-control-plane.md`) — hand-test that the service still starts and does its job with `ProtectSystem= strict`/`ReadWritePaths=`/etc. actually applied, not just that it compiles. **Done for PgBouncer** (feature `d7b20b92`): `PgBouncer.hardening`, opt-in through `setupHardened`, hand-run as a system unit under systemd in a podman container; it needs no `ReadWritePaths=` and hides the unix socket in a private `/tmp`. See the module notes.
 
 - .1 `Salmon.Builtin.Nodes.Bwrap` (Tier B): `BwrapConfig`, `wrapStart`, `bwrapArgs`. Hand-validate the rendered argv against a trivial command first (`bwrap --ro-bind / / --unshare-net -- echo hi`-shaped), the same "hand-validate before wrapping in a node" discipline as the qemu spec.
 
-- .1 Apply `wrapStart` to one real service, confirm it still works under the combination of Tier A _and_ Tier B (they're not mutually exclusive — systemd's own directives plus a bwrap-wrapped `ExecStart` compose, since systemd applies its sandboxing to whatever process `ExecStart` names, which by then is `bwrap` itself wrapping the real binary).
+- .1 Apply `wrapStart` to one real service, confirm it still works under the combination of Tier A _and_ Tier B (they're not mutually exclusive — systemd's own directives plus a bwrap-wrapped `ExecStart` compose, since systemd applies its sandboxing to whatever process `ExecStart` names, which by then is `bwrap` itself wrapping the real binary). **Done** (feature `0b614d85`): `PgBouncer.setupSandboxed`. One exception to "they compose": `ProtectHostname=yes` makes bwrap's `--proc` fail, so the Tier A part drops it and bwrap's `--unshare-uts` replaces it; see `resources/module-notes.md`.
 
 - .1 Firejail (Tier C), only if a concrete need shows up.
 

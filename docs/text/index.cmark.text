@@ -25,7 +25,9 @@ Every node in that graph is the same shape, however small or large the effect it
 
 The clearest demo in the repository is [`salmon-toy-qemu-pg-ha`](/docs-postgres-pair.html ): three qemu guests it builds for itself, a live Postgres primary/standby pair kept up by `salmon-pgpair`, and a client that keeps writing through a bouncer while the primary moves. Declaring a new primary drives a real switchover — pause the bouncer, stop the old primary cleanly, promote the standby, repoint the bouncer, rejoin the old primary through `pg_rewind`; killing the primary outright is refused without an explicit `--may-discard`, and rewound with it. See [`specs/pg-switchover.md`](https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-switchover.md ) for the argument, and [the Postgres pair guide](/docs-postgres-pair.html ) for what it does and does not promise (it is an operator-decided failover, never an automatic one).
 
-The code is on GitHub at [`lucasdicioccio/salmon`](https://github.com/lucasdicioccio/salmon ). It is a Haskell cabal multi-package project: `salmon-core` (the graph model, no IO), `salmon-ops` (the builtin nodes and the drivers, one-shot and `serve`), `salmon-ops-recipes` (opinionated compositions) and `salmon-apps` (the binaries).
+Already using Ansible or Terraform, or Patroni or repmgr? [**How salmon compares**](/docs-comparison.html ) sets it next to them: what it does that they do not, and when one of them is the better choice.
+
+The code is on GitHub at [`lucasdicioccio/salmon`](https://github.com/lucasdicioccio/salmon ). It is a Haskell cabal multi-package project: `salmon-core` (the graph model, no IO), `salmon-ops` (the builtin nodes and the drivers, one-shot and `serve`), `salmon-ops-recipes` (opinionated compositions) and `salmon-apps` ([the binaries](/docs-salmon-apps.html )).
 
 ## What it looks like
 
@@ -39,20 +41,15 @@ Clicking a node opens its panel: help, paths, dependencies and dependants, the l
 
 ## Explore
 
-- [**Getting started**](/getting-started.html ) — build it, run the tests, and the seed → directive → ops protocol every salmon binary speaks.
+**Start here.** [Getting started](/getting-started.html ) builds it and runs a graph; [The salmon model](/docs-salmon-core.html ) explains why every node is the same shape. [All documentation](/docs.html ) has the map.
 
-- [**The model**](/docs-salmon-core.html ) — `Graph`, `OpGraph`, `Track`, `Eval`: why "create a file" and "turn a server up" are one type.
+**Articles.** [`run serve`](/docs-serve-supervision.html ): convergence, supervision, the HTTP API and web UI, pull mode. [A Postgres pair](/docs-postgres-pair.html ): a primary that is a declaration, not a discovery. [How it compares](/docs-comparison.html ) with Ansible, Terraform, Patroni and repmgr.
 
-- [**Writing ops**](/docs-howto-ops.html ) — the cookbook for declaring and testing nodes, and the [patterns](/docs-salmon-ops-patterns.html ) that recur across recipes.
+**How-tos.** [One task per line](/howtos.html ), from writing a node to signing a declaration that hosts pull; the cookbook is [How to write and test salmon ops](/docs-howto-ops.html ).
 
-- [**`run serve`**](/docs-serve-supervision.html ) — convergence, supervision, the HTTP API, the web UI, pull mode and the status sink.
+**Reference**, generated from the source tree so it cannot drift: [builtin nodes](/reference-builtins.html ), [recipes](/reference-recipes.html ), [binaries](/reference-binaries.html ), and the [maturity matrix](/maturity.html ): which test layers (pure, podman, qemu) reach each builtin and recipe.
 
-- [**A Postgres pair**](/docs-postgres-pair.html ) — a primary that is a declaration, not a discovery: switchover, refused failovers, rejoins.
-
-- [**Builtins, recipes and binaries**](/builtins.html ) — every node module, recipe and shipped binary, one line each.
-
-- [**Guides**](/docs.html ) and [**Specs**](/specs.html ) — the documentation and the design sketches, each spec headed by what of it has shipped.
-
+**Log.** [How we test recipes](/log-how-we-test.html ), [Google Cloud coverage](/log-gcp-coverage.html ), [fleet mode](/log-fleet-mode.html ) and [the tunnel's modes](/log-tunnel-modes.html ): how far each part has been taken, and what has actually been run.
 
 ```html
 <script src="js/topicgraph.js"></script>

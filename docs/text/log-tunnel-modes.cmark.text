@@ -1,0 +1,67 @@
+# The self-hosted tunnel and its four ways to join
+
+The self-hosted tunnel is salmon's answer to a common problem: a service runs on a machine with no public address (a home server, a laptop, a container behind NAT) and should be reachable at `https://blog.tun.example.com/`. The design is in the [tunnel spec](/specs-self-hosted-tunnel.html ); this article is a map of the pieces, of the ways a machine can join, and of how far each has been tested.
+
+**Status first.** None of the tunnel has run against a real machine, a real DNS delegation or Let's Encrypt. Everything below ran against containers on one workstation, or in process. A [first-try runbook](/docs-tunnel-first-try.html ) for one VPS and one kit exists precisely because that run has not happened yet. The [maturity matrix](/maturity.html ) places the tunnel among the rest of salmon.
+
+## The shape
+
+A small public machine, the **edge**, is a WireGuard hub (for example `wg-tun`, `10.77.0.1/24`, listening on udp/51820 at `203.0.113.7`). Every **spoke** dials out to it and keeps the NAT mapping open with a keepalive (25 s by default); nothing on the spoke needs a public address or an open inbound port. The edge forwards nothing between spokes. On the edge:
+
+- **microdns** is authoritative for the delegated subdomain `tun.example.com`, with one `A` record per route, and answers the ACME DNS-01 challenge;
+
+- an ACME node orders one wildcard certificate, `*.tun.example.com`;
+
+- **nginx** terminates HTTPS and proxies each name over the tunnel to one spoke address and port.
+
+
+The edge directive is [`SreBox.TunnelEdge`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelEdge.hs ). One JSON file describes the edge, the subdomain and every peer, and the `salmon-tunnel` binary ([`SreBox.TunnelTurnup`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelTurnup.hs ), [`app/SalmonTunnel.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/app/SalmonTunnel.hs )) turns it into directives. `config --file F | run up` uploads the binary and microdns to the edge over ssh, applies the edge directive there under sudo, reads the edge's public key back, and can deliver host spokes over ssh too. `config kit-issue` and `config kit-rotate` write a kit's `join.json` and private key; revoking a peer is removing it from the file and running the edge directive again. The same file can describe a GCP edge instead of an ssh-reachable box.
+
+An alternative edge proxy exists, [`SreBox.KitchenSinkEdge`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/KitchenSinkEdge.hs ): kitchen-sink in place of nginx, with one certificate per route name obtained by TLS-ALPN-01 on port 443. It is not wired into the edge directive.
+
+**Where the code lives.** The edge, the turnup, the host spoke and the salmon-binary kit are in `salmon-ops-recipes-experimental`, which is not in `cabal.project` (the edge uses ACME through `acme-not-a-joke`); it builds only through `cabal.perso.project`. The Rust kit lives in `rs/`, a Cargo workspace outside every default build. Only the podman sidecar recipe is in the default `salmon-ops-recipes` package.
+
+## Four ways to join
+
+The three kit modes read the same contract, a `join.json` (edge endpoint and public key, tunnel address, subnet, keepalive, ports) and a key file, both written by `kit-issue`. The host spoke reads a signed document the turnup publishes.
+
+**1. The userspace join kit**, [`rs/salmon-tunnel-kit`](https://github.com/lucasdicioccio/salmon/blob/master/rs/salmon-tunnel-kit ). A small Rust binary running WireGuard in user space (boringtun) with a user-space TCP/IP stack (smoltcp). It needs no `CAP_NET_ADMIN`, no `/dev/net/tun` and no kernel module. It accepts TCP on its tunnel address for the listed ports and splices each connection to `127.0.0.1:<port>` (or a remapped local port) in its own network namespace, as a wrapper around the service's command or as a sidecar, and re-resolves the edge's name when its session goes stale. It is not a salmon binary: no graph, no `up`/`down`. Its image is built locally; nothing is published.
+
+**2. The kit as a podman sidecar**, [`SreBox.TunnelSidecar`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/TunnelSidecar.hs ). A salmon recipe that leaves the service's quadlet as it was and adds the Rust kit as a second quadlet in the service's network namespace (`Network=container:`). The kit is hardened by default: every capability dropped, read-only root, no new privileges. The key is watched through a keyed fingerprint, so a rotated key restarts the kit and not the service. No binary uses the recipe yet.
+
+**3. A host spoke following its document under systemd**, [`SreBox.TunnelHost`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelHost.hs ). For a machine salmon manages, with kernel WireGuard. On the host, `salmon-tunnel config host-follow --peer nas --registry R --follow-key K.pub | salmon-tunnel run up` installs a `salmon-tunnel-host-nas.service` unit (the `host_follow` directive) that runs `run serve --follow R`: pull mode. The document is signed on the control machine and verified on the host for its own label, so a document copied to another host's address is refused. The registry `R` may be a directory, HTTP(S), git over `git://`, `https://` or ssh, or a DNS index (a `TXT` record announcing a URL and digest). Credentials stay in the host's own git, netrc or ssh configuration; a registry URL carrying a password is refused. `run down` walks the spoke down from the loop's own cache, not from the registry, which may no longer hold it. `config host-push` is the push alternative: the turnup applies the spoke over ssh.
+
+**4. The salmon-binary kit with kernel WireGuard**, [`SreBox.TunnelKitJoin`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelKitJoin.hs ). `salmon-tunnel config kit-join --join join.json --key-file KEY` turns the same `join.json` into a directive for a container that shares the service's namespace and has `NET_ADMIN`: a kernel WireGuard interface, one DNAT rule per port to `127.0.0.1`, an input chain that drops everything else, and a node that follows the edge's name. The intended way to run it is the container's own command `... && exec salmon-tunnel run serve --up-directive kit.json --listen kit.sock`, so the tending loop keeps it in place. Testing found two constraints: on Ubuntu the key must be mounted under `/etc/wireguard/` (the `wg` AppArmor profile), and `route_localnet` must be set by the service's container. No image of it is built.
+
+## Choosing a mode
+
+- **Privileges.** If the container cannot get `NET_ADMIN` or the host's WireGuard module, only the Rust kit (modes 1 and 2) works. With `NET_ADMIN`, the salmon-binary kit (mode 4) uses kernel WireGuard and the same salmon nodes as the rest of the toolkit. A whole machine you administer is a host spoke (mode 3) and needs root.
+
+- **Kernel or user space.** Kernel WireGuard is the well-trodden data path and comes with salmon's `check`s. The Rust kit trades that for running unprivileged; its throughput was never measured.
+
+- **Static or followed configuration.** The Rust kit and the sidecar read a static `join.json`; a change means a new file and a restart (the sidecar's keyed watch does the restart). The host spoke follows a signed document from a registry, so the operator changes the file, republishes, and the host applies it without anyone logging in. The salmon-binary kit is in between: a static `join.json`, but tended by `run serve`, which follows the edge's DNS name.
+
+- **Podman or not.** On a podman host managed by salmon, use the sidecar recipe. Elsewhere the Rust kit's `compose.yaml` is the documented shape, never brought up by a compose tool.
+
+
+**Revocation and re-admission** work the same in every mode: the edge directive without the peer removes it from the interface, from microdns and from nginx. The spoke is not told; it cannot tell a revoke from an outage and keeps trying. Putting the peer back is enough for it to return. One cost is measured: after an edge `run down` then `run up`, an idle kit is unreachable until WireGuard rekeys, about 120 s plus a keepalive for kernel WireGuard and about 180 s plus a keepalive for the Rust kit. A kit with `keepalive_seconds: 0` does not come back by itself.
+
+## What has been run
+
+Every run below is on one developer workstation under rootless podman, each machine a container on a test network of its own, the CA a local pebble. Details are in the [module notes](/docs-module-notes.html ).
+
+**The edge and the turnup.** The real edge directive, under systemd in a container: microdns, a wildcard from pebble through microdns, nginx, a page served over TLS through the Rust kit, the same directive applied again with the page still served, a revoke, the interface deleted by hand and re-created by the edge's `run serve` loop, a container restart, a renewal ordered by the loop when the certificate came due, `kit-rotate`, and the edge's `run down` and `run up` keeping its key and ACME account. The turnup's pass over ssh ran against systemd containers: upload, edge directive, key read-back, a host spoke and a handshake, `run down`. The GCP edge and the kitchen-sink proxy are Layer 0 only: no gcloud call, no kitchen-sink process, no order.
+
+**The Rust kit.** In process against a stand-in edge over real WireGuard on loopback, including re-resolution with a test resolver and shortened timings. Under rootless podman as a sidecar of an unchanged `nginx:alpine` with every capability dropped, and against the edge's kernel WireGuard with files from `kit-issue`. Not run: a real edge, a real network with loss or NAT, a real DNS record changing, the default re-resolution timings.
+
+**The sidecar.** Layer 0 (the rendered quadlet pinned, no key bytes or digest anywhere), and Layer 2 under user systemd: the page through the tunnel from the recipe's quadlets, hardened, with the real kit image, a rotated key restarting the kit and not the service. Not run: system scope, rootful podman, a pull of the kit's image.
+
+**The host spoke.** The unit in a systemd container: install, a second pass, a container restart standing in for a reboot, a document deleted from the registry (kept in force), `run down` from the cache. With an edge at the other end: HTTP, git over `git://`, `https://` and ssh, and a DNS index over HTTPS, each applied and followed through a new document, commit or record; the edge's name moved between two edges and followed. Against the real edge directive, over an HTTP registry: a page from the host over TLS, a revoke at the edge, a re-admission (the host back about 14 to 16 s later), and the edge's serve loop putting back a peer removed by hand. Not run: bucket registries, the real edge with a git or DNS-index registry or with the edge's name, a re-admission after a long revoke, a real reboot.
+
+**The salmon-binary kit.** Layer 0, then Layer 2 against a hand-made kernel WireGuard edge (page on a remapped port, other ports dropped, a second pass changing nothing, `run down`). Under `run serve` following the edge's name from one edge to another with nothing typed. Against the real edge directive and `kit-issue`, serving a loopback-only service over TLS, then under `run serve` with a revoke and a re-admission (back 1 s after). Not run: an image of its own, `kit-rotate` with it, Docker.
+
+## What has not been run, anywhere
+
+A real VPS, a real DNS delegation, Let's Encrypt (staging or production), CAA, microdns over TCP, a real NAT or lossy network, a real machine's reboot, Docker, a compose tool, IPv6 inside the tunnel (neither kit has it; the subnet is IPv4 only), and the edge's `apt-get` path (every test image had the packages). The [first-try runbook](/docs-tunnel-first-try.html ) is the plan for the first of these. Until it has run and its results are written down, treat the tunnel as container-tested and experimental.
+
+

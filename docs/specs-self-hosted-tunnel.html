@@ -1,0 +1,1149 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html"><meta property="og:description" content="Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/specs-self-hosted-tunnel.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-self-hosted-tunnel.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**","headline":"Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html" class="doc-nav-current" aria-current="page">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#self-hosted-tunnel-wireguard-edge-wildcard-https-a-turnup-binary-a-container-join-kit">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li class="doc-toc-level-3"><a href="#1-what-is-asked">1. What is asked</a></li><li class="doc-toc-level-3"><a href="#2-overview">2. Overview</a></li><li class="doc-toc-level-3"><a href="#3-what-exists-and-what-each-piece-reuses">3. What exists, and what each piece reuses</a></li><li class="doc-toc-level-3"><a href="#4-the-edge">4. The edge</a></li><li class="doc-toc-level-3"><a href="#5-the-turnup-binary-salmon-tunnel">5. The turnup binary: salmon-tunnel</a></li><li class="doc-toc-level-3"><a href="#6-host-spokes-salmon-managed-machines">6. Host spokes (salmon-managed machines)</a></li><li class="doc-toc-level-3"><a href="#7-the-join-kit">7. The join kit</a></li><li class="doc-toc-level-3"><a href="#8-conventions-point-by-point">8. Conventions, point by point</a></li><li class="doc-toc-level-3"><a href="#9-decisions-and-open-questions">9. Decisions and open questions</a></li><li class="doc-toc-level-3"><a href="#10-testing-plan">10. Testing plan</a></li><li class="doc-toc-level-3"><a href="#11-follow-up-features">11. Follow-up features</a></li></ul></nav><article><header class="heading"><h1>Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 12210 words, 6 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-pg-switchover.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">8/22</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs-publishing-images.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/self-hosted-tunnel.md"><code>specs/self-hosted-tunnel.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="self-hosted-tunnel-wireguard-edge-wildcard-https-a-turnup-binary-a-container-join-kit">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</h2>
+<p>Status: <strong>mostly built, in <code>salmon-ops-recipes-experimental</code>; no run against a real machine yet.</strong>
+Written as a design (2026-12-11), since filled in as the work landed: the edge recipe, the
+<code>salmon-tunnel</code> turnup binary, host spokes and both join kits are built and run in Layer 2 tests
+against containers (sections 5 to 7, and 7.5 onwards for what each part ran); the follow-up table
+(section 11) says what each feature still owes. It surveys what salmon already
+has, says what is new, and splits the work into features (last section). Owner request
+(projectz feature <code>adf165d9</code>), 2026-12-11. The owner’s answers to questions 1 to 4 and a local
+check of microdns (projectz feature <code>498f6dae</code>, same day) are folded in: section 9 records the
+decisions, section 4.3.1 what was run against microdns and what it did.</p>
+<h3 id="1-what-is-asked">1. What is asked</h3>
+<p>A self-hosted equivalent of a Cloudflare Tunnel, built from salmon:</p>
+<ul>
+<li>A <strong>public edge</strong> machine: any box reachable over ssh, or a small GCP VM made for the purpose.
+</li>
+<li>A <strong>WireGuard tunnel</strong> from the edge to the hosts or containers that run the services. The
+service side dials out; nothing on it needs a public address or an open inbound port.
+</li>
+<li>A <strong>reverse proxy on the edge</strong> terminating HTTPS for a wildcard domain (<code>*.tun.example.com</code>)
+and forwarding each name over the tunnel to one backend.
+</li>
+<li><strong>DNS on microdns</strong> running on the edge, authoritative for the tunnel’s subdomain, which also
+answers the ACME DNS-01 challenge for the wildcard certificate. The operator’s own DNS work is
+minimal: delegate the subdomain, and (optionally, recommended) add CAA records.
+</li>
+<li>A <strong>salmon binary</strong> (<code>seed → directive → ops</code>, the <code>salmon-apps/src/Migrator.hs</code> /
+<code>salmon-apps/src/Cloudrun.hs</code> shape) that prepares all of the above from one file.
+</li>
+<li>A <strong>join kit</strong>: a small binary plus a key, handed to a Docker image, so that the container joins
+the tunnel and its service is served behind the proxy.
+</li>
+</ul>
+<h3 id="2-overview">2. Overview</h3>
+<pre><code>             operator's DNS (parent zone example.com)
+               tun.example.com.      NS  ns.tun.example.com.
+               ns.tun.example.com.   A   &lt;edge public IPv4&gt;      (glue)
+               example.com.          CAA 0 issue &quot;letsencrypt.org&quot;   (recommended)
+                                │
+   browser ── https://blog.tun.example.com ──┐
+                                             ▼
+   ┌─────────────────────────── edge (public IPv4) ───────────────────────────┐
+   │ microdns  :53 udp only  zone tun.example.com: apex A, ns A, one A per     │
+   │                         route (no wildcard), _acme-challenge TXT (dynamic)│
+   │           web API: binds 0.0.0.0, the nft input chain drops it (4.3.1)   │
+   │ ACME client (salmon node) → wildcard cert *.tun.example.com              │
+   │ reverse proxy :443 (and :80 → redirect)  route table: name → tunnel addr │
+   │ wg0 10.77.0.1/24, listens on udp/51820, hub; no forwarding between spokes │
+   └──────────────────────────────────▲────────────────────▲──────────────────┘
+                                      │ WireGuard (spoke dials out, keepalive)
+                    ┌─────────────────┘                    └──────────────┐
+         host spoke (salmon-managed)                   container spoke (join kit)
+         kernel WireGuard via WireGuardMesh            userspace WireGuard in the kit;
+         10.77.0.10, service on :8080                  10.77.0.20; forwards tunnel tcp:8080
+                                                       to 127.0.0.1:8080 in its netns
+</code></pre>
+<p>The edge is a <strong>hub</strong>: every spoke has the edge as its only peer, and the edge has every spoke as
+a peer with a <code>/32</code> allowed-ip. The edge does not forward between spokes, so a spoke cannot reach
+another spoke. The proxy opens connections <em>to</em> spokes; spokes open nothing to the edge except the
+WireGuard session itself.</p>
+<h3 id="3-what-exists-and-what-each-piece-reuses">3. What exists, and what each piece reuses</h3>
+<table>
+<tr><th>Need</th><th>Exists</th><th>Where</th><th>Gap</th></tr>
+<tr><td>WireGuard interface, peers, keys</td><td>yes</td><td><code>Nodes/WireGuard.hs</code>: <code>iface</code> (idempotent, <code>check</code>ed), <code>peerWith</code> (<code>PeerKeyValue</code>/<code>PeerKeyFile</code>, <code>check</code> from <code>wg show dump</code>, <code>down</code> removes the peer), <code>privateKey</code>/<code>publicKey</code> (generated once, kept)</td><td>the interface does not survive a reboot (documented in <code>iface</code>); no "remove peers that are not declared" node</td></tr>
+<tr><td>Hub/spoke topology, policies, nft input chain</td><td>yes</td><td><code>SreBox.WireGuardMesh</code>: <code>MeshSeed</code> → pure <code>genHost</code> → <code>hostOp</code>; peers without an endpoint dial out with keepalive; declared addresses, <code>validate</code> collects refusals; <code>hostDocument</code> for pull mode</td><td>described in <code>specs/wireguard-mesh.md</code> (F13); no binary; no Layer 2/3 test; two routes over the interface collided in the fold, so an exit node lost one of its split routes (<code>specs/wireguard-mesh.md</code> 6.1; fixed since, salmon-ops 0.5.0.0)</td></tr>
+<tr><td>Roaming / NAT-bound peers through a control plane</td><td>yes, Layer 0</td><td><code>Nodes/Netbird.hs</code> (enrolment with a setup-key <em>file</em>, redaction of the key from error text), <code>SreBox.NetbirdControlPlane</code> (experimental)</td><td>an alternative, not the design here (section 9, Q6)</td></tr>
+<tr><td>microdns server</td><td>yes</td><td><code>SreBox.MicroDNS</code>: builds microdns from git (<code>CabalBuilding.microDNS</code>), uploads binary, self-signed cert, HMAC secret, zone file; systemd unit <code>systemdServiceWatchingKeyed</code> (restart on cert/key/secret change, keyed)</td><td>checked locally (4.3.1): <strong>no wildcard</strong>, CAA served from the zone file and a clean empty answer elsewhere, two TXT values on one name only from the zone file (the API keeps one), <strong>no loopback-only option</strong> for the API, UDP only, no SOA/NS records</td></tr>
+<tr><td>ACME DNS-01 against microdns</td><td>yes, experimental package</td><td><code>Nodes/Acme.hs</code> (<code>acmeAccount</code>, <code>acmeChallenge_dns01</code>, <code>check = checkCertNotExpiringWithin</code> its <code>RenewalWindow</code>, 14 days by default), <code>SreBox.CertSigning.acmeSign</code> (posts the TXT through <code>microdns_cfg_postTxt</code>)</td><td>stays in <code>salmon-ops-recipes-experimental</code> (owner's decision, section 9); with salmon, <code>acme-not-a-joke</code> works only over microdns (DNS-01); orders <strong>one</strong> identifier; a wildcard alone is <strong>issued by pebble</strong> with a SAN CSR (4.4.1), a wildcard plus its apex is not (two TXT values); the concrete <code>postTxt</code> is in the author's personal apps, not tracked</td></tr>
+<tr><td>Reverse proxy</td><td>partly</td><td><code>Nodes/Nginx.hs</code>: one <code>server{}</code> per name, HTTP upstreams, <code>restartService</code>; <code>Nodes/Haproxy.hs</code> (TCP, Patroni-shaped)</td><td>nginx renders no TLS listener, no wildcard, no websocket headers, no default server; one file per vhost (a dropped route's file stays); no reload on certificate change</td></tr>
+<tr><td>Ssh-reachable box: upload self, run a directive there</td><td>yes</td><td><code>Self.uploadAndCallSelfAsSudo</code> (as <code>MicroDNS.setupDNS</code> uses it), <code>RemoteFile.remoteFile</code>, <code>SecretDelivery.uploadSecretFile</code></td><td>none</td></tr>
+<tr><td>A GCP VM from an image, reachable over ssh</td><td>yes, Layer 0 + toy</td><td><code>SreBox.Gcp.VmProvision</code> (<code>provisionedVmReadingHost</code> reads a reserved address), <code>Compute.address</code>, <code>Compute.firewallRule</code>, <code>Compute.gceInstance</code> (boot disk by image or family)</td><td>none for the shape; a live run is owed as for the rest of GCP</td></tr>
+<tr><td>Reading a value produced during the pass</td><td>yes</td><td><code>Nodes/Deferred.hs</code> (<code>deferred</code>)</td><td>none</td></tr>
+<tr><td>One JSON file → turnup binary</td><td>yes, as a pattern</td><td><code>salmon-apps/src/Cloudrun.hs</code>: unknown key refused, <code>turnupProblems</code> collects refusals, kept nodes on <code>down</code></td><td>none (copy the pattern)</td></tr>
+<tr><td>Containers as systemd services</td><td>yes</td><td><code>Nodes/Podman/Quadlet.hs</code> (<code>quadletContainer</code>, keyed watch of files, binds)</td><td>no pod / shared-netns helper for a sidecar (section 7.4)</td></tr>
+<tr><td>DNS preflight</td><td>yes</td><td><code>salmon-report --domain D --ns S --caa ISSUER</code> (delegation probe, and the CAA probe of F11: may ISSUER issue for D and <code>*.D</code>)</td><td>DNSSEC not checked; <code>accounturi=</code> reported, not judged</td></tr>
+<tr><td>Waiting for a URL to answer</td><td>yes</td><td><code>Nodes/Readiness.hs</code></td><td>none</td></tr>
+</table>
+<p>New: the edge recipe, the turnup binary, the join kit binary, a peer-set prune node, nginx TLS
+rendering, and the microdns changes listed in 4.3.1.</p>
+<h3 id="4-the-edge">4. The edge</h3>
+<h4 id="41-turning-it-up">4.1 Turning it up</h4>
+<p>The turnup binary runs on the <strong>control machine</strong> (the operator’s laptop or CI). It reaches the
+edge one of two ways, chosen by the turnup file:</p>
+<ul>
+<li><strong><code>edge.ssh</code></strong>: an existing box. Host, port, user, identity file and known-hosts file (paths).
+The binary uploads itself and runs the edge directive there, under sudo, exactly as
+<code>SreBox.MicroDNS.setupDNS</code> does with <code>Self.uploadAndCallSelfAsSudo</code>.
+</li>
+<li><strong><code>edge.gcp</code></strong>: a VM made for the purpose. <code>SreBox.Gcp.VmProvision.provisionedVmReadingHost</code>
+with: a reserved <strong>static</strong> external address (<code>Compute.address</code>; the delegation’s glue record
+points at it, so it must outlive the VM), firewall rules for udp/51820 (WireGuard), udp+tcp/53
+(DNS), tcp/443 and tcp/80, an instance from an image or image family, the ssh CA start-up
+script. The hand-off then runs the same edge directive as the ssh case.
+</li>
+</ul>
+<p>Everything below runs <strong>on the edge</strong>, as one directive.</p>
+<h4 id="42-wireguard-hub">4.2 WireGuard hub</h4>
+<ul>
+<li>The edge’s private key is generated <strong>on the edge</strong> (<code>WG.privateKey</code>), kept, never sent. Its
+public key is read back once and written into every spoke’s configuration (it is not a secret).
+Regenerating it would cut every spoke, so <code>down</code> keeps it (as <code>keptNode</code> in <code>Cloudrun.hs</code>).
+</li>
+<li><strong>AppArmor (card <code>3494b183</code>, owner’s answer on escalation <code>13cdf1f5</code>).</strong> Ubuntu 26.04 enforces a
+<code>wg</code> profile letting <code>/usr/bin/wg</code> open files under <code>/etc/wireguard/</code> only, so <code>wg set IFACE private-key PATH</code> fails for the edge’s default key path (<code>/var/lib/salmon-tunnel/NAME/wireguard/</code>).
+The key does not move: the edge declares a local override of the <code>wg</code> profile
+(<code>AppArmor.localOverride</code>, <code>/etc/apparmor.d/local/wg</code>: <code>PATH r,</code>), after the <code>wg</code> package and
+before every node that runs <code>wg</code>. It does nothing on a host without the profile, is not declared
+when the key is already under <code>/etc/wireguard/</code>, and <code>edge_wg_apparmor: &quot;none&quot;</code> turns it off (a
+host whose <code>local/wg</code> holds site rules, which the override refuses to take over). Layer 0 only;
+what ran is in the module notes (“<code>SreBox.TunnelEdge</code>”, AppArmor).
+</li>
+<li><code>WG.iface</code> for <code>wg0</code> with the hub address, and one <code>WG.peerWith (PeerKeyValue pub)</code> per spoke
+with allowed-ips <code>&lt;spoke&gt;/32</code> and no endpoint (spokes dial in).
+</li>
+<li>The nft input chain on <code>wg0</code> comes from <code>WireGuardMesh</code>’s generator: established/related, then
+nothing from spokes to the edge (the proxy initiates; replies ride on established), then drop.
+No <code>RouterDecl</code>, so the edge does not forward and spokes are isolated from one another.
+</li>
+<li><strong>New: a prune node</strong> (<code>WG.peersExactly</code>, name to be chosen): its <code>check</code> lists peers in
+<code>wg show wg0 dump</code> that are not declared and answers <code>Failure</code> naming how many (never the keys’
+bytes in a reason beyond the public key, which is public); its <code>up</code> runs <code>wg set wg0 peer K remove</code> for each. Without it, revoking a kit under plain <code>run up</code> leaves the peer on the
+interface, because a node dropped from a declaration is only taken down by <code>run serve</code>’s
+ledger or an explicit <code>run down</code> of the old directive. This takes over the interface’s whole
+peer set, so the interface must be dedicated to the tunnel: the turnup refuses a name it does
+not own (identity, section 8). <code>wg syncconf</code> is the obvious set verb but whether a peers-only
+file leaves the interface’s private key alone was not checked; the prune node avoids the
+question. Built in F3; what it does is in <code>specs/wireguard-mesh.md</code> (section 4).
+</li>
+<li><strong>Reboot.</strong> <code>WG.iface</code> does not survive a reboot. Two options (Q5): run the edge’s directive
+under <code>run serve</code> from a systemd unit (the tending loop re-creates the interface from <code>check</code>,
+and also renews the certificate, section 4.4), or a new <code>systemd-networkd</code> netdev node. The
+first reuses what exists and gives renewal for free; the recommendation is that.
+<strong>F10 (2026-12-12) built the recommended option</strong>: the turnup’s edge directive carries
+<code>edge_serve: &quot;install&quot;</code>, which adds a copy of the binary, the directive itself (as
+<code>&quot;tending&quot;</code>) and an enabled unit <code>salmon-tunnel-NAME.service</code> running <code>run serve --up-directive ... --listen ...</code> on it. A <code>run up</code> of the installing directive stops that
+unit before the first node it applies and starts it at the end, so the loop and the <code>run up</code>
+never act at once. What ran is in the module notes (“<code>SreBox.TunnelEdge</code>”, F10).
+</li>
+</ul>
+<h4 id="43-dns-on-microdns">4.3 DNS on microdns</h4>
+<ul>
+<li><code>SreBox.MicroDNS</code> installs microdns on the edge, authoritative for <code>tun.example.com</code>. The
+zone, rendered by the turnup from the file: <code>ns</code> A and apex A to the edge’s address, and <strong>one
+A record per route</strong> (<code>blog.tun.example.com. A &lt;edge&gt;</code>). microdns has no wildcard (4.3.1), but
+every route name is in the turnup file (no self-enrolment, Q7), so the explicit records cover
+exactly the names the proxy serves, and adding a route rewrites the zone file (microdns reads
+it once at start: the unit must restart on a zone change, which <code>systemdServiceWatchingKeyed</code>
+does not watch today). microdns’s zone format has no SOA or NS records. With <code>edge.gcp</code> the
+address is only known once reserved, so the zone node sits in a <code>Deferred</code> sub-graph reading
+<code>Compute.readAddress</code> (as <code>provisionedVmReadingHost</code> does for the ssh host).
+</li>
+<li>The HMAC secret and microdns’s self-signed cert are generated <strong>on the edge</strong> when the ACME
+client runs there (4.4): nothing needs to leave the box. Today <code>setupDNS</code> generates them on the
+control machine and rsyncs them up; the edge recipe needs a variant, or <code>setupDNS</code> grows an
+option that defaults to today’s behaviour (convention: do not change what existing
+declarations render).
+</li>
+<li>The web API should listen on loopback only. microdns has no bind-address flag: it listens on
+<code>0.0.0.0</code> (4.3.1). Until microdns grows one, the nft input chain on the public interface drops
+the web port, and the edge recipe declares that rule as a dependency of the microdns unit.
+This matters beyond the HMAC: <code>GET /registrations</code> answers without one.
+</li>
+<li>Port 53: Ubuntu images run <code>systemd-resolved</code>’s stub on <code>127.0.0.53:53</code>. microdns binding
+<code>0.0.0.0:53</code> collides with it. The edge recipe either binds microdns to the public address or
+declares a precondition node that refuses (with the reason) rather than disabling resolved.
+microdns’s DNS socket also binds <code>0.0.0.0</code> with no address flag, so today it is the
+precondition node, or a bind-address flag added to microdns.
+</li>
+</ul>
+<h5 id="431-microdns-checked-locally-2026-12-11">4.3.1 microdns, checked locally (2026-12-11)</h5>
+<p>What was run: microdns cloned from <code>https://github.com/lucasdicioccio/microdns.git</code> at
+<code>97d6c41</code> (version 0.2.0.0, the source <code>CabalBuilding.microDNS</code> builds), built with <code>cabal build exe:microdns</code> (GHC 9.10.3) on the author’s workstation, and run as an unprivileged local
+process, not in a container and not on any shared machine: <code>microdns plain --dnsPort 15353 --dnsApex tun.example.test. --webHmacSecretFile &lt;throwaway file&gt; --webPort 18053 --zoneFile &lt;file&gt;</code>. Queries with <code>dig @127.0.0.1 -p 15353 +norecurse</code>, API calls with <code>curl</code> and the HMAC
+computed as microdns expects (<code>hex(hmac-sha256(secret, apex-param ++ leaf))</code>). The <code>tls</code>
+subcommand (what <code>SreBox.MicroDNS</code> runs) was not run; it differs only in how the web listener
+is wrapped. Zone file:</p>
+<pre><code>A tun.example.test. 192.0.2.1
+A ns.tun.example.test. 192.0.2.1
+CAA tun.example.test. &quot;issue&quot; &quot;letsencrypt.org&quot;
+TXT two.tun.example.test. &quot;first&quot;
+TXT two.tun.example.test. &quot;second&quot;
+</code></pre>
+<table>
+<tr><th>Capability</th><th>Result</th><th>What was seen</th></tr>
+<tr><td>Wildcard A</td><td><strong>does not work</strong></td><td>A zone file with <code>A <em>.tun.example.test. 192.0.2.1</code> makes microdns exit at start (<code>Prelude.read: no parse</code>): the zone parser's names admit letters, digits, <code>.</code>, <code>-</code>, <code>_</code> only. Through the API, <code>POST /register/a/%2A/192.0.2.9</code> is accepted (200) but stores a literal <code></em>.tun.example.test.</code> that only an exact query for <code>*</code> matches: <code>blog.tun.example.test A</code> answers NOERROR with no answer. The lookup is exact-name only (<code>MicroDNS.Handler.lookupRecord</code>); the README says "there are no wildcards".</td></tr>
+<tr><td>CAA</td><td><strong>works</strong></td><td><code>tun.example.test CAA</code> answers <code>0 issue "letsencrypt.org"</code> (aa set) from the zone file. <code>blog.tun.example.test CAA</code> (no record) answers NOERROR with an empty answer, not SERVFAIL, so a CA's CAA walk is not blocked. CAA can only be set in the zone file (no API route).</td></tr>
+<tr><td>Two TXT values on one name</td><td><strong>zone file only</strong></td><td>Two <code>TXT</code> lines on one name: both values come back. Through the API (the path ACME uses): <code>POST /register/txt/_acme-challenge/value-one</code> then <code>.../value-two</code>, both 200; the query returns <code>value-two</code> only. The API's <code>insertRR</code> replaces every record with the same name, whatever its type, so one dynamic TXT per name, and a dynamic TXT would also hide a dynamic A on that name.</td></tr>
+<tr><td>Loopback-only API</td><td><strong>does not work</strong></td><td>No flag for it (<code>microdns plain --help</code>: dnsPort, dnsApex, webHmacSecretFile, webPort, zoneFile). <code>ss -lntu</code> showed the web port on <code>0.0.0.0:18053</code> (tcp) and DNS on <code>0.0.0.0:15353</code> (udp); the API answered on a non-loopback address of the host. <code>GET /registrations</code> answered 200 with the stored records and <strong>no HMAC header</strong>.</td></tr>
+</table>
+<p>Also seen, relevant to the edge:</p>
+<ul>
+<li><strong>DNS over UDP only.</strong> <code>dig +tcp</code> was refused: nothing listens on tcp. A truncated answer has
+no TCP fallback. The answers this design needs are small, but the edge’s firewall rule for
+tcp/53 is pointless until microdns serves TCP.
+</li>
+<li><strong>No SOA or NS records</strong> in the zone format, and none synthesised: <code>SOA</code> and <code>NS</code> queries for
+the apex answer NOERROR with nothing, and an unknown name also answers NOERROR (never
+NXDOMAIN). Resolvers mostly follow the parent’s delegation and glue, but this is not what an
+authoritative server is expected to return; a live check with Let’s Encrypt staging is owed.
+</li>
+<li><strong><code>POST /register/a</code> stores the address with its octets reversed</strong>: <code>.../register/a/host1/192.0.2.10</code>
+answered <code>10.2.0.192</code>. The tunnel puts its A records in the zone file, so it is not affected;
+<code>SreBox.DNSRegistration</code> uses <code>/register/auto</code> (address from the socket), which was not run.
+</li>
+</ul>
+<p>Changes to microdns that would close the gaps (its own repository; F1): a web bind-address flag
+(and one for DNS), wildcard lookup, keeping several dynamic TXT values per name (with a delete
+route, so a finished challenge can be withdrawn), authentication on <code>/registrations</code>, TCP, and
+SOA/NS in the zone format. None is needed for v1 if the edge renders one A per route, firewalls
+the web port, and orders a certificate with one identifier.</p>
+<h4 id="44-the-wildcard-certificate">4.4 The wildcard certificate</h4>
+<ul>
+<li><code>Acme.acmeAccount</code> and <code>Acme.acmeChallenge_dns01</code> <strong>on the edge</strong>, posting the TXT to
+microdns on loopback. The TLS key and the ACME account key are made on the edge and never leave
+it. The DNS-01 name for <code>*.tun.example.com</code> is <code>_acme-challenge.tun.example.com</code>, inside the
+zone microdns serves.
+</li>
+<li>The certificate is the wildcard only (<code>*.tun.example.com</code>). Adding the apex as a second name
+means two TXT values on <code>_acme-challenge.tun.example.com</code> at once, and microdns’s API keeps
+only the last one posted (4.3.1), so v1 leaves the apex out.
+</li>
+<li><strong>Tested against pebble (F2, 4.4.1):</strong> the wildcard alone (<code>*.tun.example.test</code>, one
+identifier) is issued through <code>CertSigning.acmeSignWith</code> over microdns, provided the CSR
+carries a <code>subjectAltName</code> (<code>CommonNameAndSAN</code>; <code>acmeSign</code>’s CN-only CSR passes the challenge
+and is refused at finalize by pebble). The wildcard with its apex fails as expected. The
+fallback, one certificate per route name, each its own one-identifier DNS-01 order at
+<code>_acme-challenge.&lt;route&gt;</code> (one TXT at a time, which microdns supports), is issued too; nginx
+then holds one certificate per <code>server{}</code>. So the edge (F5) orders the wildcard alone with a
+SAN CSR; the per-route fallback stays available. Neither has run against Let’s Encrypt
+(staging or production). The HTTP-01 route belongs to the kitchen-sink proxy (4.5), not to
+this one.
+</li>
+<li>Renewal: <code>acmeChallenge_dns01</code>’s <code>check</code> is <code>checkCertNotExpiringWithin</code> its renewal window
+(<code>Acme.RenewalWindow</code>, 14 days by default since feature <code>291943db</code>; it was a fixed day), so the
+edge’s tending loop renews. The window is the file’s optional <code>acme.renew_days</code> (5.1), carried
+as the edge directive’s <code>edge_acme_renew_days</code>; absent, neither is written. The proxy must then <strong>reload</strong>: both <code>SreBox.MicroDNS</code> and
+<code>SreBox.KitchenSinkMultiSites</code> shipped exactly this defect (renewed cert on disk, old one
+served) before their units watched the files (module notes, “<code>SreBox.MicroDNS</code> (self-signed
+cert lifetime and restarts)”). The proxy’s unit watches cert and key, keyed
+(<code>systemdServiceWatchingKeyed</code>), since the key must not have a plain digest in a world-readable
+unit.
+</li>
+</ul>
+<h5 id="441-acme-over-microdns-tested-against-pebble-2026-12-11">4.4.1 ACME over microdns, tested against pebble (2026-12-11)</h5>
+<p>What was run: <code>Test.AcmeMicrodnsSpec</code> (Layer 2, in <code>salmon-ops-recipes-experimental</code>’s test
+suite), on the author’s workstation: Let’s Encrypt’s <code>pebble</code> <strong>2.9.0</strong>
+(<code>ghcr.io/letsencrypt/pebble:2.9.0</code>) in a disposable rootless podman container (<code>--network host</code>, listening on loopback only, <code>PEBBLE_VA_NOSLEEP=1</code>, <code>PEBBLE_WFE_NONCEREJECT=0</code>,
+<code>PEBBLE_AUTHZREUSE=0</code>, <code>-dnsserver</code> pointed at microdns), and microdns <code>97d6c41</code> (the binary built
+for 4.3.1) as a local <code>plain</code> process serving <code>tun.example.test.</code> on a UDP port, its TXT API on a
+loopback HTTP port with a throwaway HMAC secret. The salmon side is the real recipe:
+<code>CertSigning.acmeSignWith</code> with <code>Acme.acmeAccount</code> and <code>Acme.acmeChallenge_dns01</code> run by
+<code>upTree</code>, posting each proof to microdns’s <code>/register/txt/&lt;leaf&gt;/&lt;proof&gt;</code> with
+<code>MicroDNS.hmacHeader</code>. No public CA was contacted.</p>
+<table>
+<tr><th>Order</th><th>Result</th><th>What was seen</th></tr>
+<tr><td><code>*.tun.example.test</code> alone, SAN CSR</td><td><strong>issued</strong></td><td>one authorization (<code>tun.example.test</code>, wildcard), TXT at <code>_acme-challenge</code>; the certificate has <code>DNS:*.tun.example.test</code>, issuer <code>Pebble Intermediate CA</code></td></tr>
+<tr><td><code>*.tun.example.test</code> alone, <code>acmeSign</code>'s CN-only CSR</td><td><strong>refused at finalize</strong></td><td>the DNS-01 challenge passes; pebble: <code>unauthorized: Order includes different number of DNSnames identifiers than CSR specifies</code> (it reads names from the SAN only). Whether Let's Encrypt accepts the CN-only CSR was not checked here</td></tr>
+<tr><td><code>*.tun.example.test</code> + <code>tun.example.test</code> in one order</td><td><strong>fails</strong></td><td>two authorizations for <code>tun.example.test</code>, two proofs posted to <code>_acme-challenge</code> in turn; microdns kept the second: the wildcard's authorization is <code>invalid</code> (<code>Correct value not found for DNS challenge</code>), the apex's is <code>valid</code>, the order is <code>invalid</code>. Driven through <code>acme-not-a-joke</code>'s dance directly: <code>acmeChallenge_dns01</code> orders one identifier only</td></tr>
+<tr><td>per-route fallback: <code>blog.</code> and <code>api.tun.example.test</code>, one order each</td><td><strong>issued</strong></td><td>TXT at <code>_acme-challenge.blog</code> and <code>_acme-challenge.api</code>; each certificate has its own name</td></tr>
+<tr><td>a proof posted at the wrong name</td><td><strong><code>up</code> fails</strong></td><td>pebble: <code>No TXT records found for DNS challenge</code>; <code>upTree</code> returns <code>False</code> and no certificate is written</td></tr>
+</table>
+<p>Found on the way, and what changed:</p>
+<ul>
+<li><strong>A failed order left <code>up</code> successful.</strong> The dance returns <code>()</code> whatever happened and the
+step handlers do not throw, so an invalid order ended <code>acmeChallenge_dns01</code>’s <code>up</code> normally
+with no certificate on disk (found by reading the code while writing the last case; that case
+only ran with the fix). <code>up</code> now throws with the server’s reason when the dance ends in
+<code>InvalidOrder</code>, <code>OtherError</code> or <code>AcmeFailure</code>, or without a certificate.
+</li>
+<li><strong>The order was polled in a tight loop</strong>: <code>CertSigning</code>’s handler ignored
+<code>WaitingForValidation</code>. It now sleeps 1 s per poll.
+</li>
+<li><strong><code>acme-not-a-joke-0.2</code> against pebble</strong> (not changed here; its own repository): it fetches
+<code>&lt;base&gt;directory</code> (pebble serves <code>/dir</code>), and its <code>Meta</code> requires <code>website</code>, <code>caaIdentities</code> and
+<code>termsOfService</code>, all optional in RFC 8555 (pebble 2.10.3 omits <code>website</code>, 2.9.0 also
+<code>caaIdentities</code>). The test serves pebble’s directory through a small shim that adds them; every
+other request goes to pebble. Pebble <strong>2.10.3</strong> also offers a <code>dns-persist-01</code> challenge with
+no <code>token</code> in every authorization, and the library requires a token on every challenge, so it
+cannot read the authorization at all (“could not read authorization”): hence 2.9.0. If Let’s
+Encrypt starts offering a token-less challenge type, salmon’s ACME stops working until the
+library skips unknown challenges.
+</li>
+</ul>
+<p>Not run: Let’s Encrypt (staging or production), microdns’s <code>tls</code> subcommand (the edge’s), the
+edge’s own <code>postTxt</code> (in the author’s personal apps), a renewal, the nginx reload on a new
+certificate (those two since run by F10’s Layer 2 steps, and a renewal that came due by time by feature <code>5527f284</code>’s), CAA (pebble 2.9.0 does not check it), and any of this on a real edge. (F12’s Layer 2 test has since run
+microdns’s <code>tls</code> listener and the edge’s <code>postTxtLoopback</code> against pebble, on an edge container.)</p>
+<ul>
+<li>Packaging (decided, section 9): the ACME code <strong>stays experimental</strong>. At this point,
+<code>acme-not-a-joke</code> with salmon works only over microdns (DNS-01 via microdns’s TXT API); no
+other DNS provider and no HTTP-01 is wired. So <code>salmon-tunnel</code>, or at least its ACME part,
+lives in the experimental package and is built only through <code>cabal.perso.project</code>. Splitting
+the binary so that everything but the certificate builds in the default set is possible (the
+certificate path is then an operator-provided file) but is not planned.
+</li>
+</ul>
+<h4 id="45-the-reverse-proxy">4.5 The reverse proxy</h4>
+<p>Decided (section 9): <strong>nginx</strong> now, extended as below. Later, kitchen-sink with configured
+HTTP-01 TLS is a second option; it is filed as its own feature (projectz <code>6cbf1a36</code>) and is not
+part of this design’s v1. With HTTP-01 each route name gets its own certificate from the proxy,
+so it does not depend on microdns’s wildcard or TXT limits.
+First slice (2026-12-12): <code>SreBox.KitchenSinkEdge</code> takes the same routes; its ACME mode is
+kitchen-sink’s own, <strong>TLS-ALPN-01 on port 443</strong> (kitchen-sink 0.2/0.3 implement no HTTP-01), still
+one certificate per route name. Layer 0 only; module notes, “<code>SreBox.KitchenSinkEdge</code>”.</p>
+<ul>
+<li>One rendered file holding the whole route table (not one file per route): a route removed from
+the turnup file disappears under plain <code>run up</code>, the same set semantics as the prune node.
+</li>
+<li>A <code>listen 443 ssl</code> default server with the wildcard certificate that answers 404 for an
+unknown name; one <code>server{}</code> per route <code>NAME.tun.example.com</code> with <code>proxy_pass http://&lt;spoke addr&gt;:&lt;port&gt;</code>, <code>Host</code>/<code>X-Forwarded-*</code> as today, plus the <code>Upgrade</code>/<code>Connection</code>
+headers for websockets; port 80 redirects to 443.
+</li>
+<li>This is a new renderer beside <code>Nginx.renderVHost</code>, or options on it that default to rendering
+nothing new: existing <code>Nginx</code> callers must render byte-for-byte what they render today.
+</li>
+<li>The upstream leg is plain HTTP inside WireGuard. A service that wants end-to-end TLS is the
+HAProxy SNI-passthrough option, which the owner did not pick (9.1).
+</li>
+</ul>
+<h3 id="5-the-turnup-binary-salmon-tunnel">5. The turnup binary: <code>salmon-tunnel</code></h3>
+<p>Same protocol as every salmon binary (<code>CommandLine.execCommandOrSeed</code>):</p>
+<pre><code class="language-sh">salmon-tunnel config --file tunnel.json | salmon-tunnel run tree
+salmon-tunnel config --file tunnel.json | salmon-tunnel run up
+salmon-tunnel config kit-issue --file tunnel.json --peer blog | salmon-tunnel run up
+salmon-tunnel config kit-rotate --file tunnel.json --peer blog | salmon-tunnel run up
+</code></pre>
+<p>F6’s first slice (2026-12-12) is <code>SreBox.TunnelTurnup</code> and the <code>salmon-tunnel</code> executable, both in
+<code>salmon-ops-recipes-experimental</code>. Differences from the sketch below: <code>edge.microdns_bin</code> names a binary already on
+the edge, or, since feature <code>4c244621</code>, <code>edge.microdns_upload</code> names one on the control machine that the turnup uploads
+beside itself (<code>~/tmp/microdns</code>, over rsync with the edge’s ssh options) and the edge installs as
+<code>STATE_DIR/bin/microdns</code> (0755, compared by bytes, removed by the edge’s <code>run down</code>; the two keys are exclusive; Layer
+0, and Layer 2 for the edge’s half, module notes), host spokes get a pull-mode document under <code>hosts_dir</code> (signed for
+the peer’s label when the file sets <code>hosts_signing_key</code>, section 6) and, for a host peer with its own <code>ssh</code>, the spoke
+directive applied over ssh as the edge’s is (section 6, feature <code>f9c8d9ba</code>), a route’s <code>probe</code> defaults to false, the edge’s public key is read back into <code>kits_dir/edge.pub</code>, and
+<code>edge.gcp</code> was refused by name until F7. What ran is in <code>resources/module-notes.md</code> (“<code>SreBox.TunnelTurnup</code>”).</p>
+<h4 id="51-the-file">5.1 The file</h4>
+<p>JSON, parsed by hand like <code>Cloudrun.hs</code>: <strong>an unknown key is refused</strong>, and a <code>*Problems</code>
+function collects every refusal before anything runs. Sketch:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;tun&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;domain&quot;</span><span class="fu">:</span> <span class="st">&quot;tun.example.com&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;acme&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;directory&quot;</span><span class="fu">:</span> <span class="st">&quot;https://acme-v02.api.letsencrypt.org/directory&quot;</span><span class="fu">,</span> <span class="dt">&quot;email&quot;</span><span class="fu">:</span> <span class="st">&quot;ops@example.com&quot;</span><span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;edge&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;ssh&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="st">&quot;203.0.113.7&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">22</span><span class="fu">,</span> <span class="dt">&quot;user&quot;</span><span class="fu">:</span> <span class="st">&quot;admin&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>            <span class="dt">&quot;identity&quot;</span><span class="fu">:</span> <span class="st">&quot;keys/edge&quot;</span><span class="fu">,</span> <span class="dt">&quot;known_hosts&quot;</span><span class="fu">:</span> <span class="st">&quot;keys/edge.known_hosts&quot;</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;wg_port&quot;</span><span class="fu">:</span> <span class="dv">51820</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.1&quot;</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;subnet&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.0/24&quot;</span><span class="fu">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;kits_dir&quot;</span><span class="fu">:</span> <span class="st">&quot;kits&quot;</span><span class="fu">,</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;peers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;nas&quot;</span><span class="fu">,</span>  <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;host&quot;</span><span class="fu">,</span> <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.10&quot;</span><span class="fu">,</span> <span class="dt">&quot;public_key&quot;</span><span class="fu">:</span> <span class="st">&quot;base64...&quot;</span><span class="fu">,</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>     <span class="dt">&quot;routes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;photos&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">2342</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span><span class="ot">,</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;blog&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;kit&quot;</span><span class="fu">,</span>  <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.20&quot;</span><span class="fu">,</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>     <span class="dt">&quot;routes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;blog&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>acme.renew_days</code> (optional, 1 or more; feature <code>291943db</code>): how many days before expiry the edge renews its
+certificate. Absent, 14, and the directive is unchanged. Keep it shorter than the CA’s certificates (90 days at
+Let’s Encrypt today), or every pass of the edge’s loop orders a new one.</p>
+<p><code>edge.gcp</code> replaces <code>edge.ssh</code> with <code>project</code>, <code>zone</code>, <code>machine_type</code>, <code>image</code> or
+<code>image_family</code>, <code>address_name</code>, <code>network</code>. F7’s first slice (2026-12-12) adds <code>image_project</code>, <code>subnet</code>, <code>user</code>,
+<code>keys_dir</code>, <code>disk_gb</code> and a required <code>ssh_source_ranges</code> (the hand-off’s tcp/22), refuses <code>public_address</code> beside
+<code>gcp</code>, writes the reserved address into <code>kits_dir/edge.address</code>; its second slice marks the instance and rules and deletes
+them on <code>run down</code> under those marks (5.2); Layer 0 only
+(module notes, “<code>SreBox.TunnelTurnup</code>”, F7). Refusals include: a peer address outside the subnet
+or equal to another’s (<code>WireGuardMesh.validate</code> already does the address ones), a route name that
+is not a single DNS label, two routes with one name, a route on a peer with no address, a <code>kit</code>
+peer with an inline <code>public_key</code> (its key is issued, 5.3), a <code>host</code> peer without one.</p>
+<h4 id="52-the-directive-and-the-graph">5.2 The directive and the graph</h4>
+<p>The directive is the file with defaults written out. <code>run up</code> on the control machine:</p>
+<ol>
+<li>(gcp) the address, firewall rules and instance, as 4.1.
+</li>
+<li>For each <code>kit</code> peer, the local key pair under <code>kits_dir/&lt;peer&gt;/</code> (5.3), if not there yet.
+</li>
+<li>The edge call: a <code>Deferred</code> node that reads the kits’ public key files and the edge address
+at <code>up</code> time, builds the edge directive with every public key inline, uploads the binary and
+runs it there. Public keys are not secrets; they may be in the directive and its argv.
+</li>
+<li>For each <code>host</code> peer, its spoke configuration (section 6).
+</li>
+<li>For each route, a <code>Readiness</code> probe of <code>https://NAME.tun.example.com/</code> from the control
+machine, last, so <code>run up</code> ends with “it answers” or says which name does not. (Optional per
+route: a spoke that is not running yet would otherwise fail the pass.)
+</li>
+</ol>
+<p><code>run down</code> removes the routes, the proxy configuration and the peers. It <strong>keeps</strong> the edge’s
+WireGuard private key, the static address, the ACME account, and the kits’ keys, and says so in
+<code>notes</code> (the <code>keptNode</code> pattern): the delegation and every issued kit point at them.
+Built for <code>edge.ssh</code> (2026-12-12, F6’s second slice): the turnup’s edge call uploads the binary
+again and runs the edge directive’s <code>run down</code> there; the edge keeps the WireGuard key and the
+ACME account with their directories (<code>TunnelEdge.keptOnDown</code>, escalation <code>5fed85bb</code>, option b),
+and removes the serve unit’s copy of the binary so its directory can go; the serve unit itself is
+disabled (<code>systemctl disable --now</code>, <code>Systemd.disablingOnDown</code>, feature <code>c4633739</code>: Layer 0 for the edge, Layer 2
+against a user manager), so no <code>multi-user.target.wants</code> link is left to a removed unit file. The certificate and its key
+are renamed aside by their retained directories, not kept in place. Since the Layer 2 run (feature
+<code>4f965d58</code>, 2026-12-12): no Debian package is removed, microdns’s directory (its secret) is kept and
+its self-signed certificate removed. Since feature <code>fbe643eb</code> (escalation <code>3ca836a5</code>, option B) the
+edge’s <code>run down</code> also deletes, last, the WireGuard interface and the <code>tunnel_NAME</code> nft table, each only
+if it carries the marker <code>salmon:tunnel:NAME</code> that the <code>run up</code> creating it set (the interface’s alias,
+the table’s comment); one without it is left and reported, and one already gone is nothing to do, so a
+second <code>run down</code> succeeds. Spokes are other declarations on other machines and are not ordered before
+it: taking the edge down cuts every live spoke (said in the root’s help and notes). The mesh’s
+<code>mesh_IFACE</code> table stays (module notes, “<code>SreBox.TunnelEdge</code>”, “What <code>run down</code> deletes last”). Since
+feature <code>133a1b15</code> the edge’s table and its <code>microdns-web</code> chain have a <code>check</code> (absent is <code>Failure</code>), so
+<code>run up</code> and <code>serve</code>’s tending notice a deleted table and make it again, marked; under <code>serve</code>, renaming
+the edge while keeping <code>edge_wg_iface</code> keeps the interface (same ref, one node, still wanted), but it
+keeps the old name’s marker, so the renamed declaration’s <code>run down</code> leaves it and reports it. With <code>edge.gcp</code> (F7’s second slice, 2026-12-12), <code>run down</code> deletes the instance and the two
+firewall rules, each only if it carries the tunnel’s ownership mark (the label <code>salmon-tunnel=NAME</code> on the
+instance, the description <code>salmon:tunnel:NAME</code> on a rule; one without it is left), and keeps the address, the CA
+and its metadata; the edge itself is not called. Layer 0 only.</p>
+<h4 id="53-issuing-rotating-and-revoking-a-kit-key">5.3 Issuing, rotating and revoking a kit key</h4>
+<ul>
+<li><strong>Issue</strong> (<code>kit-issue</code>): <code>WG.privateKey</code> writes <code>kits_dir/&lt;peer&gt;/private.key</code> (0600) on the
+control machine, <code>WG.publicKey</code> writes <code>public.key</code>, and a non-secret <code>join.json</code> is written
+beside them: edge endpoint (<code>host:port</code>), edge public key, the peer’s tunnel address, the
+subnet’s prefix, the keepalive (6.1), and the ports to forward. <code>join.json</code> holds no secret, so its
+full contents may be in <code>notes</code>; <code>private.key</code> is in nothing but itself.
+</li>
+<li><strong>Hand-off to the container</strong> is the operator’s: mount <code>private.key</code> as a file (a Docker or
+podman secret, a read-only bind). The kit takes <code>--key-file PATH</code>, never the key as a value or
+an environment variable: <code>docker inspect</code> prints the environment.
+</li>
+<li><strong>Revoke</strong>: remove the peer from the file and <code>run up</code>. The edge’s prune node removes the
+WireGuard peer and the route table loses its routes. No server-side token exists to revoke.
+</li>
+<li><strong>Rotate</strong> (<code>kit-rotate</code>): moves <code>private.key</code> aside under a timestamped name, issues a new
+pair; the next <code>run up</code> replaces the edge’s peer (the old public key is pruned, the new one
+added). The container must be restarted with the new key; between the two it is cut off.
+</li>
+<li>A stolen kit key lets its holder stand in for <strong>that one backend</strong>: receive the proxied
+requests for that peer’s routes. It reaches nothing else: the edge accepts nothing from spokes
+and forwards nothing between them.
+</li>
+</ul>
+<h3 id="6-host-spokes-salmon-managed-machines">6. Host spokes (salmon-managed machines)</h3>
+<p>A host spoke is a <code>WireGuardMesh</code> peer: the turnup builds a <code>MeshSeed</code> with the edge (endpoint)
+and every host peer (no endpoint, keepalive), one policy <code>edge → host</code> on the routes’ TCP ports,
+no router. <code>genHost</code> gives each host’s <code>HostSpec</code>; <code>hostOp</code> applies it. Delivery is the
+operator’s choice: over ssh like the edge (the file then needs ssh details per host), or
+<code>hostDocument</code> for pull mode (the host already runs <code>serve --follow</code>). Each host generates its own
+private key, as <code>WireGuardMesh</code> already does, and its public key goes in the file. Nothing new
+here beyond the turnup’s translation. What the mesh renders on a host, and what <code>down</code> and a
+dropped peer do under each driver, is in <code>specs/wireguard-mesh.md</code> (section 2).</p>
+<p>Built (feature <code>9ddf2fac</code>, 2026-12-12): pull mode only. With <code>hosts_signing_key</code> (a JWK private key from
+<code>salmon-fleet keygen</code>, never under <code>hosts_dir</code>), each <code>hosts_dir/PEER.json</code> is a signed envelope of pull mode’s own
+signature scheme (<code>Follow.Signature</code>), labelled <code>PEER</code> inside what is signed; the host verifies before applying with
+<code>salmon-tunnel run serve --follow REGISTRY --label PEER --follow-key PEER=KEY.pub</code>, so a document copied to another
+host’s address is refused there. Without the key the document is unsigned, as before. Layer 0 (the signing, the
+node’s check and up, and the directory registry plus verifier in process), and since feature <code>1a9eb5d5</code> Layer 2
+(<code>Test.TunnelLayer2Spec</code> step 14b): a host in a rootless podman container with kernel WireGuard followed its signed
+document with <code>run serve --follow DIR --label nas --follow-key nas=PUB</code>, served a page through the edge beside a kit,
+and refused a document signed by another key, keeping what it had applied (module notes). The key may be Ed25519,
+ECDSA (P-256, P-384, P-521) or RSA (2048 bits and up), made by <code>salmon-fleet keygen --alg</code> (feature <code>f10537ae</code>); a
+symmetric key, a smaller RSA key or a key-agreement key is refused at <code>check</code> and <code>up</code>, naming the path, since it
+would sign documents no host can verify. ECDSA and RSA signatures differ at each signing, so the node compares what
+the host would apply, not bytes. Layer 0 and the follow loop in process only for those kinds; every Layer 2 pass
+still signs with Ed25519.</p>
+<p>Delivery over ssh (feature <code>f9c8d9ba</code>, 2026-12-13): a host peer may carry <code>ssh</code> (<code>host</code>, <code>port</code>, <code>user</code>,
+<code>identity</code>, <code>known_hosts</code>, as <code>edge.ssh</code>). The turnup then, after the edge call and the key read-back, makes
+<code>~/tmp</code> on the host over ssh, uploads itself there over rsync and runs <code>sudo tmp/salmon-tunnel run up</code> with the
+host’s <code>spoke</code> directive (the document’s, built from <code>kits_dir/edge.pub</code> and the kits’ public keys) on stdin;
+<code>config host-push --file F --peer P</code> does that for one host alone from the keys a turnup left. <code>run down</code> runs
+the directive’s <code>run down</code> there before the edge’s: the host’s link to the edge goes, its interface, key and
+packages stay (the spoke directive keeps the packages and the key’s directory, which the mesh host alone would
+have removed). Layer 0, and Layer 2 against a throwaway sshd in a rootless podman container with a pinned host
+key (<code>Test.TunnelSshDeliverySpec</code>: up, up unchanged, refused under another pinned key, down, up again). The
+turnup’s own pass with an edge ran against containers (feature <code>2b268f83</code>, <code>Test.TunnelTurnupSshSpec</code>): one <code>run up</code>
+uploaded the binary and microdns to an ssh-reached systemd edge, applied the edge directive with pebble, read the key
+back and delivered a host’s spoke over ssh on port 2222 (a WireGuard handshake followed); a second pass changed nothing;
+a new microdns upload restarted microdns once; <code>run down</code> tore the host’s link and then the edge down over ssh, keeping
+both WireGuard keys and the ACME account. Since feature <code>c6d2b8b8</code> (part 7) the same pass runs with a kit peer
+and <code>hosts_signing_key</code>: a wrong pinned edge key is refused by ssh before anything reaches the edge, the salmon-binary
+kit joins with what the turnup issued and its service is served through the edge, the host document verifies for its
+label only, and a <code>run up</code> after the <code>run down</code> brings the edge back on its kept key with both spokes handshaking
+again (the kit untouched). Since feature <code>2b8c7dfa</code> (part 9) the pass signs with a P-256 key and then, rotated,
+an RSA 2048 key (ES256 then PS512; each re-signed once and then left as it is), and the kit after the re-up is
+idle: it came back on its own keepalive and WireGuard’s rekey timer, about 2 minutes later (6.1). Since feature
+<code>6a8949e6</code> (part 10) a second kit with <code>keepalive_seconds: 0</code> and a re-up with the idle kit’s session already past
+120 s are in the pass too (6.1). Since feature <code>c855f17f</code> (part 11) the Rust kit is in the pass too, beside the
+salmon-binary kits, from what the turnup issued (served through the edge, back after each re-up, 6.1), and a long
+edge outage it must come back from without a restart, which found and fixed a defect in the kit (6.1). Not run: the
+GCP edge, a host under <code>run serve</code> in that pass, the edge re-applied without a <code>run down</code>, any real machine.</p>
+<p>Under systemd, with its own <code>run down</code> (feature <code>777d5dc5</code>, part 6 of the Layer 2 follow-ups, 2026-12-13): on the
+host, <code>salmon-tunnel config host-follow --peer PEER --registry REGISTRY [--follow-key KEY.pub] | salmon-tunnel run up</code> installs <code>salmon-tunnel-host-PEER.service</code>, which runs <code>run serve --follow REGISTRY --label PEER --follow-key PEER=KEY.pub</code> with a cache of the documents it applied, enabled at boot (“<code>SreBox.TunnelHost</code>”). Its <code>run down</code>
+stops and disables the unit, then walks down the spoke the loop applied, read from that cache (verified again under
+the key), not from the registry, which may no longer have it: the host’s link to the edge goes, its interface, key
+and packages stay. Layer 0, and Layer 2 in one systemd container (<code>Test.TunnelHostFollowSpec</code>: up, up unchanged, a
+reboot of the container, the document revoked and kept, down from the cache, down again). Not run: another
+registry kind, <code>edge.endpoint_name</code> with it, an edge at the other end (step 14b’s), a real reboot.</p>
+<h4 id="61-keepalive-for-a-service-host-behind-a-nat">6.1 Keepalive for a service host behind a NAT</h4>
+<p>The owner asks for a WireGuard <code>PersistentKeepalive</code> where the service-end host is behind a NAT.
+The service side is the one that dials out, so it is the one that sends the keepalive: without
+it, the NAT’s UDP mapping expires after the spoke stops talking, and the edge, which has no
+endpoint for the spoke and initiates every proxied connection, can no longer reach it until the
+spoke happens to send something. The edge sets none (it does not know the spoke’s address, and
+a keepalive toward a roaming endpoint is useless).</p>
+<ul>
+<li><strong>Host spokes</strong>: <code>WireGuardMesh</code> already sets 25 seconds on a peer link whenever the local
+host has no declared endpoint (<code>link_keepalive</code>), which is the NAT case. The turnup only has to
+leave the host’s endpoint undeclared. <code>WG.peerWith</code>’s <code>check</code> compares the keepalive, so a
+changed value is applied by <code>run up</code>.
+</li>
+<li><strong>Kit spokes</strong>: <code>join.json</code> carries the keepalive and the kit sets it on its only peer.
+</li>
+<li><strong>The turnup file</strong>: a top-level <code>keepalive_seconds</code> (default 25, the value the WireGuard
+documentation suggests), overridable per peer; <code>0</code> turns it off for a peer with a public
+address. The default goes into <code>WireGuardMesh</code>‘s link only through a new optional field that
+renders nothing when unset, so existing mesh declarations keep their peers’ settings.
+</li>
+<li><strong>Built (F15, 2026-12-12):</strong> <code>WireGuardMesh.PeerDecl.peer_keepalive</code> (absent from the JSON when unset; when set,
+on every link of that host, <code>0</code> sent as <code>persistent-keepalive 0</code>), and the turnup’s <code>keepalive_seconds</code> on host
+peers, set only on the host’s own mesh peer so the edge directive is unchanged. Layer 0 only; what ran is in
+<code>resources/module-notes.md</code> (“<code>SreBox.TunnelTurnup</code>”).
+</li>
+<li><strong>An idle kit after an edge re-up (measured, part 9, feature <code>2b8c7dfa</code>).</strong> An edge <code>run down</code> then <code>run up</code>
+makes a new interface, so the kit’s session is gone and the edge has no endpoint for it. A kit with no traffic of
+its own came back 122 s after the re-up started (its session 15 s old then): its keepalives on the old session are
+dropped, and a packet sent on a session it initiated more than 120 s ago (<code>REKEY_AFTER_TIME</code>) starts a new
+handshake. So an idle kit is unreachable for up to about 120 s plus one keepalive after its last handshake; a kit
+with traffic of its own comes back within seconds. <strong>Decided: no new default.</strong> Kits already get 25 s in
+<code>join.json</code> by default, and it is what brings an idle kit back at all; a shorter one cannot shorten the 120 s, and
+<code>keepalive_seconds</code> per peer is already the opt-in. Nothing renders differently. Shortening the window would be
+the edge’s business (not deleting its interface on a re-up), left open.
+</li>
+<li><strong>The edge cases (measured, part 10, feature <code>6a8949e6</code>).</strong> A kit with <code>keepalive_seconds: 0</code> does not come back
+after an edge re-up on its own at all (still absent 122 s after it); the first packet it sends, on a session older
+than 120 s, brought it back 2 s later. A kit whose session was already older than 120 s when the re-up started
+came back 17 s after the re-up (its first keepalive past 120 s starts the handshake), against about two minutes
+with a fresh session. So the window is the session’s distance to 120 s plus up to one keepalive. No decision
+changes; nothing renders differently.
+</li>
+<li><strong>The Rust kit (measured, part 11, feature <code>c855f17f</code>).</strong> boringtun does not rekey on a keepalive at 120 s; it
+drops a session 180 s after it was made and the next keepalive starts a handshake. An idle Rust kit came back
+185 s after an edge re-up’s start (its last handshake 16 s before it): its window is the session’s distance to
+180 s plus up to one keepalive. Not changed (the owner accepted the idle-kit outage after an edge down/up).
+<strong>A defect, fixed:</strong> after an outage longer than its session plus boringtun’s 90 s of handshake retries, the kit
+sent nothing more and never came back until restarted (boringtun waits to be asked for a handshake). The kit now
+asks once per keepalive interval while boringtun has given up, as kernel WireGuard’s keepalive does; with
+keepalive <code>0</code> nothing changes. Nothing renders differently.
+</li>
+</ul>
+<h3 id="7-the-join-kit">7. The join kit</h3>
+<h4 id="71-what-it-is">7.1 What it is</h4>
+<p>A small static binary, <code>salmon-tunnel-kit</code>, that:</p>
+<ol>
+<li>reads <code>join.json</code> and the private key file;
+</li>
+<li>runs WireGuard <strong>in user space</strong> with a user-space TCP/IP stack, so it needs no
+<code>CAP_NET_ADMIN</code>, no <code>/dev/net/tun</code>, no kernel module: it runs in an unprivileged container;
+</li>
+<li>accepts TCP connections arriving through the tunnel on the declared ports and splices each to
+<code>127.0.0.1:&lt;port&gt;</code> in its own network namespace;
+</li>
+<li>logs connection counts and handshake age, never the key, never <code>join.json</code>’s path contents
+beyond the edge endpoint.
+</li>
+</ol>
+<p>As a Rust kit it is not a salmon binary: it runs no graph and has no <code>up</code>/<code>down</code>. As a salmon
+binary (7.2) it is one. Either way it is configured by salmon (<code>kit-issue</code>) and its peer lives
+in salmon’s edge declaration.</p>
+<h4 id="72-language-decided-section-9">7.2 Language (decided, section 9)</h4>
+<p>The owner’s answer: <strong>Rust, or another salmon binary</strong>. Go is out.</p>
+<ul>
+<li><strong>Rust</strong>, in <code>rs/</code> beside <code>salmon-serve-client</code> (already outside every default build):
+boringtun for the WireGuard protocol and a user-space TCP/IP stack such as smoltcp, so the kit
+needs no <code>CAP_NET_ADMIN</code> and no <code>/dev/net/tun</code>. The inbound path (accept TCP on the tunnel
+address, splice to loopback) works with these crates (boringtun 0.7, smoltcp 0.14): F8’s first
+slice, <code>rs/salmon-tunnel-kit</code>, section 7.5.
+</li>
+<li><strong>A salmon binary</strong> (Haskell, in <code>salmon-apps</code>): Haskell has no user-space WireGuard, so such
+a kit drives <strong>kernel</strong> WireGuard through the existing <code>Nodes/WireGuard.hs</code> nodes inside the
+container. It then needs <code>NET_ADMIN</code> and the host’s WireGuard module, i.e. the container
+shape the next paragraph already allows. In exchange it is an ordinary salmon binary
+(<code>config</code>/<code>run up</code>, a <code>check</code> on the handshake age, <code>run serve</code> for upkeep) with no second
+language.
+</li>
+</ul>
+<p>Both satisfy the same <code>join.json</code> + key-file contract (5.3), so the choice is the kit’s alone.
+Suggested order: the salmon binary first for hosts that grant <code>NET_ADMIN</code> (it reuses tested
+nodes), the Rust kit for unprivileged containers.</p>
+<p>A host that grants <code>NET_ADMIN</code> can skip the kit and use kernel WireGuard through
+<code>WireGuardMesh</code> like a host spoke.</p>
+<h4 id="73-docker-usage">7.3 Docker usage</h4>
+<p>Two shapes, both supported because the kit only ever dials <code>127.0.0.1</code>:</p>
+<ul>
+<li><strong>Wrapper</strong>: the image’s entrypoint is <code>salmon-tunnel-kit --config /run/tunnel/join.json --key-file /run/secrets/tunnel.key -- &lt;the service's command&gt;</code>; the kit starts the service as
+its child (stdin from <code>/dev/null</code>) and exits when it exits.
+</li>
+<li><strong>Sidecar</strong>: an unmodified service image, and the kit in its own container sharing the
+service’s network namespace (<code>network_mode: service:app</code> in compose, a pod or
+<code>Network=container:</code> with podman).
+</li>
+</ul>
+<p>The sidecar needs no image change, so it is the documented default.</p>
+<h4 id="74-under-salmon-podman-hosts">7.4 Under salmon (podman hosts)</h4>
+<p>A small recipe: <code>quadletContainer</code> for the service and one for the kit sharing its network, the
+key placed by <code>SecretDelivery</code> (or already on the host) and bound read-only, the kit’s quadlet
+<strong>watching</strong> the key and <code>join.json</code> keyed (<code>Quadlet</code>’s keyed watch exists), so a rotated key
+restarts the kit. Needs a shared-netns option on <code>Quadlet.Container</code> that renders nothing when
+unset.</p>
+<p>Built by F9 (2026-12-12): <code>Quadlet.containerNetworkOf</code> (<code>Network=container:NAME</code> plus
+<code>Requires=</code>/<code>After=</code>/<code>PartOf=</code> the service, so a restarted service restarts the kit into its new
+namespace) and <code>SreBox.TunnelSidecar</code> (<code>kitContainer</code>, <code>tunnelSidecar</code>). What ran is in
+<code>resources/module-notes.md</code> (“<code>SreBox.TunnelSidecar</code>”).</p>
+<p>The kit’s hardening (feature <code>34dfc83e</code>, 2026-12-12): <code>Quadlet.Container</code> renders
+<code>DropCapability=</code>, <code>AddCapability=</code>, <code>ReadOnly=true</code> and <code>NoNewPrivileges=true</code> (each renders
+nothing when unset), <code>Quadlet.hardened</code> sets the first, third and fourth, and
+<code>Sidecar.sidecarHardened</code> gives the kit <code>compose.yaml</code>’s shape: every capability dropped, the
+root read-only, no new privileges. It shipped opt-in; since feature <code>5461e77d</code> (the owner’s
+choice) it is <strong>the default</strong> (<code>True</code> in <code>sidecar</code>), so every kit declared before renders a new
+quadlet and restarts once at its next <code>up</code>. <code>sidecarHardened = False</code> is the opt-out, for system
+scope or rootful podman where a key file not owned by the container’s user may need a capability
+or <code>User=</code>; it renders the kit with podman’s default capabilities, as before hardening. Run:
+Layer 0, podman’s generator in dry-run, and <code>Test.TunnelLayer2Spec</code> with the real kit image,
+hardened, under user systemd (the kernel’s view of the running kit checked: no capability in any
+set, <code>NoNewPrivs</code>, root <code>ro</code>). System scope and rootful podman were not run.</p>
+<h4 id="75-what-f8-built-2026-12-12">7.5 What F8 built (2026-12-12)</h4>
+<p><code>rs/salmon-tunnel-kit</code>, the Rust kit: <code>join.json</code> (shape in <code>rs/fixtures/join.json</code>, and since 7.8
+<code>rs/fixtures/join-remap.json</code>, which F6’s
+<code>kit-issue</code> must write: <code>version</code>, <code>endpoint</code>, <code>edge_public_key</code>, <code>address</code>, <code>subnet</code>,
+<code>keepalive_seconds</code>, <code>ports</code>, every key required), <code>--key-file</code>, the keepalive from <code>join.json</code>,
+the inbound splice to <code>127.0.0.1:&lt;port&gt;</code>, the wrapper and sidecar modes, and <code>docker/</code>
+(<code>Dockerfile</code>, <code>Dockerfile.wrapper</code>, <code>compose.yaml</code>). Tested in process against a boringtun
+stand-in edge, and under rootless podman as a sidecar of an unchanged <code>nginx:alpine</code> with every
+capability dropped. Kernel WireGuard interop was tested by F12’s Layer 2 test (the edge’s <code>wg-tun</code>); the images were built later (7.7); the
+salmon-binary kit (kernel WireGuard) came later (7.11). What ran and what did not is in
+<code>resources/module-notes.md</code> (“<code>rs/salmon-tunnel-kit</code>”).</p>
+<h4 id="76-following-an-edge-that-changes-address-feature-6020e5cb-2026-12-12">7.6 Following an edge that changes address (feature <code>6020e5cb</code>, 2026-12-12)</h4>
+<p>An edge may come back on another address (a rebuilt box, a provider’s new IP). A kit dials what
+<code>join.json</code>’s <code>endpoint</code> says; before this, a literal address meant reissuing <code>join.json</code> and
+restarting every kit, and a name was resolved once at start, so a restart anyway.</p>
+<ul>
+<li><strong>The turnup</strong>: an optional <code>edge.endpoint_name</code> (a DNS name, not an address). When set,
+<code>kit-issue</code> writes <code>NAME:wg_port</code> as every kit’s <code>endpoint</code>; unset, the address as before
+(nothing renders differently). The edge directive keeps the address. Host spokes were given
+the address too at first, kernel WireGuard resolving an endpoint once; since 7.9 they dial the
+name and follow it with a node of their own. Keeping the record pointing at the edge is the
+operator’s DNS, not salmon’s.
+</li>
+<li><strong>The kit</strong>: an endpoint whose host is not an address literal is looked up again while the
+session is stale, as <code>wireguard-tools</code>’ <code>reresolve-dns.sh</code> does: no handshake for 135 s (a live
+session rekeys about every 120 s; with none yet, since the start or the last move), at most
+every 30 s, on a helper thread so traffic never waits on DNS. When the answer no longer holds
+the address in use, the kit moves to the first address of the same family (else the first),
+rebinding its UDP socket if the family changed, and starts a handshake there at once; the edge
+learns the kit’s new source from it, as WireGuard always does. A failed or empty answer keeps
+the address in use. The first lookup is still at start, and its failure still exits the kit.
+</li>
+<li>What ran (in-process tests with a test resolver, shortened timings, an IPv4 and an IPv4-to-IPv6
+move) and what did not (a real DNS record changing, the default timings, kernel WireGuard on the
+far side of a move) is in <code>resources/module-notes.md</code> (“<code>rs/salmon-tunnel-kit</code>”,
+“<code>SreBox.TunnelTurnup</code>”).
+</li>
+</ul>
+<h4 id="77-the-kits-images-built-feature-950468e5-2026-12-12">7.7 The kit’s images, built (feature <code>950468e5</code>, 2026-12-12)</h4>
+<p><code>docker/Dockerfile</code> and <code>docker/Dockerfile.wrapper</code> were built as written under rootless podman,
+local tags only (<code>localhost/salmon-tunnel-kit</code>, 1.4 MB, the static musl binary on <code>scratch</code>), and
+nothing was pushed. The kit’s own podman test runs the sidecar from that image in <code>compose.yaml</code>’s
+shape and the wrapper image alone when they are named, and F12’s Layer 2 test uses the image as
+<code>SreBox.TunnelSidecar</code>’s kit when it is there instead of its stand-in. Building the wrapper found
+that it inherited <code>nginx:alpine</code>’s <code>STOPSIGNAL SIGQUIT</code>, which the kit (PID 1) never sees, so a stop
+waited out its timeout and killed it; the wrapper now sets <code>STOPSIGNAL SIGTERM</code>. Where and how
+the images are published was decided on 2026-12-13 (the kit only, on ghcr.io, <code>kit-v*</code> tags,
+amd64/arm64, digest pinning; <code>specs/publishing-images.md</code>) but nothing is published yet, and <code>compose.yaml</code> was not
+run by a compose tool. What ran is in <code>resources/module-notes.md</code> (“<code>rs/salmon-tunnel-kit</code>”).</p>
+<p>Still open from the same card: bringing <code>compose.yaml</code> up with a compose tool; IPv6
+<strong>inside</strong> the tunnel (the outer endpoint may now be IPv6); forwarding a tunnel port to a different
+loopback port (done since, 7.8); the salmon-binary kit (kernel WireGuard, 7.2); re-resolving the edge’s name for
+host spokes (done since, 7.9). After 7.9, the card’s part 4 still owes <code>compose.yaml</code> under a compose
+tool, IPv6 inside the tunnel and the salmon-binary kit.</p>
+<h4 id="78-a-service-on-another-port-than-the-one-the-edge-dials-feature-e97a75b0-2026-12-12">7.8 A service on another port than the one the edge dials (feature <code>e97a75b0</code>, 2026-12-12)</h4>
+<p>The edge’s nginx proxies <code>NAME.DOMAIN</code> to <code>http://&lt;spoke address&gt;:&lt;route port&gt;</code>. Before this a
+kit forwarded tunnel port P to <code>127.0.0.1:P</code> only, so the route’s port had to be the port the
+service listens on. Now a <strong>kit</strong> route may say where the service really is:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;blog&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;kit&quot;</span><span class="fu">,</span> <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.77.0.20&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;routes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;blog&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">,</span> <span class="dt">&quot;local_port&quot;</span><span class="fu">:</span> <span class="dv">80</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><strong>The turnup file</strong>: an optional <code>local_port</code> on a route. The edge directive does not see it
+(the edge dials <code>port</code>, as before). Refused: <code>local_port</code> on a <strong>host</strong> peer’s route (the edge
+dials the host’s port itself; no kit is there to forward), a <code>local_port</code> outside 1 to 65535,
+and one tunnel port of a kit sent to two different local ports by two routes. Unset, nothing
+renders differently: the directive has no <code>local_port</code> key and <code>join.json</code> is byte for byte as
+before.
+</li>
+<li><strong><code>join.json</code></strong>: an entry of <code>ports</code> is a bare port (forward to the same port, what every
+<code>join.json</code> held so far) or <code>{&quot;port&quot;: P, &quot;local_port&quot;: L}</code>; <code>kit-issue</code> writes the object only
+when the two differ (<code>rs/fixtures/join-remap.json</code>, which the Haskell renderer and the kit both
+test against). <code>version</code> stays 1: an older kit refuses an object entry by name
+(<code>ports: {...} is not a TCP port</code>) and exits 2, it does not forward to the wrong port. Two tunnel
+ports may go to one local port. The join node’s notes and the kit’s start and <code>--check</code> lines
+spell a remapped entry <code>8080-&gt;80</code>.
+</li>
+<li><strong>The kit</strong>: listens on the tunnel port and splices to <code>127.0.0.1:local_port</code>. The local port is
+not open on the tunnel unless it is listed itself.
+</li>
+<li>What ran is in <code>resources/module-notes.md</code> (“<code>rs/salmon-tunnel-kit</code>”, “<code>Test.TunnelLayer2Spec</code>”).
+</li>
+</ul>
+<h4 id="79-a-host-spoke-following-the-edges-name-feature-4bb5fc38-2026-12-13">7.9 A host spoke following the edge’s name (feature <code>4bb5fc38</code>, 2026-12-13)</h4>
+<p>7.6 left host spokes on the edge’s address: kernel WireGuard looks an endpoint name up once, when
+it is set, so a host whose edge moved kept dialling the old address until its peer was set again
+by hand. Now:</p>
+<ul>
+<li><strong>The node</strong>: <code>WG.followEndpoint</code> (<code>Nodes/WireGuard.hs</code>), <code>reresolve-dns.sh</code>’s rule as a salmon
+node. Its <code>check</code> reads the peer’s latest handshake from <code>wg show IF dump</code>; younger than 135 s,
+it is satisfied without asking DNS. Older (or none, or no endpoint yet), it looks the name up
+(<code>getaddrinfo</code>, as <code>wg</code> does) and is satisfied when one answer is the address in use, so a name
+with several addresses does not flap; otherwise it fails naming both, and <code>up</code> runs
+<code>wg set IF peer KEY endpoint NAME:PORT</code>, which resolves the name again and roams there. The next
+packet out (the host’s keepalive) starts the handshake with the new address. A failed or empty
+lookup is <code>Unknown</code> and keeps the address in use; <code>up</code> then throws. <code>down</code> does nothing.
+</li>
+<li><strong>The mesh</strong>: <code>PeerDecl.peer_follow_endpoint</code> (optional; absent from the JSON when unset) makes
+every host linking to that peer follow its name: the link carries <code>link_follow_endpoint</code>
+(written only when true) and <code>hostOp</code> adds the node after the peer, as a dependency of the host
+node only, so a failed lookup holds no route. Refused on a peer without an endpoint or with a
+literal one. Unset, no seed, host document or graph changes.
+</li>
+<li><strong>The turnup</strong>: with <code>edge.endpoint_name</code>, a host’s document dials <code>NAME:wg_port</code> and follows it
+(<code>hostSpecOf</code>); the host document node’s notes say so. The edge directive and the edge’s own
+view do not change. <strong>This changes the host documents of files that already set
+<code>edge.endpoint_name</code></strong> (their hosts dialled the address before); no host is known to have
+applied one, and without <code>endpoint_name</code> the documents are byte for byte as before.
+</li>
+<li>Under <code>run serve</code> the tending loop re-runs the <code>check</code>, so a host following its document moves
+by itself once its session is stale; under <code>run up</code> the move happens at the next pass. How
+often the loop asks (so how often a stale host asks its resolver) is the loop’s own interval;
+there is no 30 s floor like the kit’s (decided in 7.10, from a run under <code>serve</code>).
+</li>
+<li>What ran: Layer 0 (the pure decision on dump fixtures, the node’s shape, the mesh’s flag,
+refusals and JSON, the turnup’s document and graph) and <strong>Layer 2</strong>,
+<code>Test.TunnelHostSpokeSpec</code>: the real <code>salmon-tunnel run up</code> of a real <code>spoke</code> directive in a
+rootless podman container with kernel WireGuard, against two hand-made edges sharing one key;
+the spoke followed the name from the first edge to the second once its session was stale, and
+kept the first while the name still gave it. Not run: <code>run serve</code> tending it; a real DNS record
+changing (the name was in the container’s <code>/etc/hosts</code>); a real edge over a real network.
+Details in <code>resources/module-notes.md</code> (“<code>WG.followEndpoint</code>”).
+</li>
+</ul>
+<h4 id="710-the-follow-node-under-run-serve-and-no-lookup-floor-feature-4feb5931-2026-12-13">7.10 The follow node under <code>run serve</code>, and no lookup floor (feature <code>4feb5931</code>, 2026-12-13)</h4>
+<p>7.9 ran the follow node under <code>run up</code> only. Now under <code>run serve</code> too, with nothing typed:
+<code>Test.TunnelHostSpokeSpec</code>’s second case runs the spoke as a real host does,
+<code>salmon-tunnel run serve --follow DIR --label nas</code> on a directory holding its document (one inline
+<code>spoke</code> directive), stdin closed, so after the first convergence only the tending loop can act.
+The edge’s name is a <strong>real DNS record</strong> this time: microdns (<code>97d6c41</code>) in a container of its own
+on port 53, the spoke’s <code>resolv.conf</code> naming it (a podman network without aardvark-dns, so no
+forwarder caches the record’s 300 s TTL), the record changed by restarting microdns on a new zone.
+An nftables counter in the spoke’s own network namespace counts its DNS queries.</p>
+<p>What it saw (2026-12-13, the author’s workstation, podman 5.7, kernel 7.0): the loop applied the
+document in 6 s and the spoke handshook with A; <strong>0 DNS queries in 60 s of a fresh session</strong>;
+A gone, the session stale after about 140 s; <strong>4 queries in 125 s while stale with the record
+still on A</strong> (two looks, an A and an AAAA query each: the loop’s 60 s cap between looks of a
+satisfied check), the endpoint kept on A; the record pointed at B, <strong>the loop moved the endpoint
+32 s later</strong> (<code>Eval</code>/<code>Done</code> of the follow node in the serve log, the <code>wg set ... endpoint</code> it ran),
+the spoke handshook with B and B counted bytes from it; a minute later still on B (the peer node
+did not put the old address back); the serve log holds no byte of the spoke’s private key.</p>
+<p><strong>The lookup floor: not needed.</strong> The kit has a 30 s floor because its loop ticks continuously.
+Under <code>serve</code> a satisfied check’s next look backs off by doubling from 500 ms to the loop’s 60 s
+cap (<code>Upkeep.delayCap</code>), so a stale spoke asks its resolver about once a minute in the steady
+state, as measured, and a fresh one never. The one burst is the ladder’s first minute or two
+after <code>serve</code> starts or after a move (looks at 0.5, 1, 2, … s; at most about eight lookups, and
+only while the session is stale); a floor would only trim that. Under <code>run up</code> it is one lookup
+per pass. So <code>WG.followEndpoint</code> keeps no rate limit of its own. The cost of the cap is latency:
+a moved edge is followed at most about 60 s after the session goes stale (135 s after its latest
+handshake), plus the record’s own propagation.</p>
+<p>Not run: a record served by a real provider’s DNS (microdns stands for it, with no TTL or cache in
+between), the spoke under systemd (the <code>host_follow</code> unit) during a move (run since, 7.12), a real edge over a real
+network, IPv6 endpoints against a real <code>wg</code>.</p>
+<p>Still open from the card (part 5): <code>compose.yaml</code> under a compose tool (none is installed on the
+author’s workstation, and none was installed for this), IPv6 <strong>inside</strong> the tunnel, and the
+salmon-binary kit (kernel WireGuard, 7.2).</p>
+<h4 id="711-the-salmon-binary-kit-kernel-wireguard-feature-99a4efb0-2026-12-13">7.11 The salmon-binary kit, kernel WireGuard (feature <code>99a4efb0</code>, 2026-12-13)</h4>
+<p>7.2’s other kit: <code>salmon-tunnel config kit-join</code> (<code>SreBox.TunnelKitJoin</code>), run in the service’s
+network namespace by a container that has <code>NET_ADMIN</code>. It reads the same <code>join.json</code> and key
+file as the Rust kit, so the choice stays the kit’s alone; nothing on the edge or in <code>kit-issue</code>
+changes, and <code>join.json</code> is byte for byte what it was.</p>
+<pre><code class="language-sh"># the service owns the namespace; route_localnet must be set at its creation (below)
+podman run -d --name blog --sysctl net.ipv4.conf.all.route_localnet=1 IMAGE
+podman run -d --name blog-tunnel --network container:blog --cap-add NET_ADMIN \
+    -v ./kits/blog/join.json:/run/tunnel/join.json:ro \
+    -v ./kits/blog/private.key:/etc/wireguard/tunnel.key:ro \
+    KIT-IMAGE sh -c 'salmon-tunnel config kit-join --join /run/tunnel/join.json \
+        --key-file /etc/wireguard/tunnel.key &gt; /run/kit.json \
+        &amp;&amp; exec salmon-tunnel run serve --up-directive /run/kit.json --listen /run/kit.sock'
+</code></pre>
+<p>(<code>KIT-IMAGE</code> is any image with <code>salmon-tunnel</code>, <code>wireguard-tools</code>, <code>nftables</code> and <code>iproute2</code>;
+none is built. The <code>run serve</code> line ran since, as written, in 7.14; <code>--listen</code> is what keeps the
+loop up once standard input, <code>/dev/null</code> in a detached container, has ended.)</p>
+<ul>
+<li><strong>What it declares</strong>: the <code>WireGuardMesh</code> host of a kit (the interface, <code>wg-tun</code> unless told,
+with the kit’s address and the subnet’s prefix; one peer, the edge, on <code>join.json</code>’s endpoint,
+allowed-ips the subnet, its keepalive; <code>WG.followEndpoint</code> when the endpoint is a name); one
+DNAT rule per port to <code>127.0.0.1:local_port</code> (what the Rust kit’s splice does), with one accept
+per local port in the mesh’s input chain before its drop, so a port not listed, or the local
+port dialled directly, is dropped; <code>route_localnet</code> on the interface.
+</li>
+<li><strong>The key is provided, never made</strong>: a missing file or one that is not a WireGuard key fails
+<code>up</code>. <code>config</code> reads <code>join.json</code> only; the key is read by <code>wg</code>, and by the key node to tell
+whether it is a key, never printed. <code>join.json</code> is now also <strong>read in Haskell</strong> with the Rust
+kit’s rules, and both fixtures round-trip byte for byte.
+</li>
+<li><strong>Two constraints found under rootless podman</strong>, which shape the usage above:
+the host’s AppArmor profile for <code>wg</code> (Ubuntu) holds inside containers too and lets <code>wg</code> read
+keys under <code>/etc/wireguard/</code> only, so the key is mounted there and not at <code>/run/secrets/</code>; and
+<code>/proc/sys</code> is read-only in a container that joins another’s namespace, so <code>route_localnet</code>
+must come from the service’s container (<code>--sysctl net.ipv4.conf.all.route_localnet=1</code>); the
+kit checks it and fails <code>up</code> naming that flag when it is missing. Also found: salmon’s
+<code>Sysctl.set</code> reports success when <code>sysctl -w</code> ignored a read-only key (it exits 0); left for
+the owner, see the module notes.
+</li>
+<li><strong><code>run down</code></strong> removes the link to the edge; the interface, the rules and the key stay (they
+go with the container’s namespace). Packages are kept.
+</li>
+<li>What ran: Layer 0 (<code>Test.TunnelKitJoinSpec</code>) and Layer 2 (<code>Test.TunnelKitJoinLayer2Spec</code>:
+a hand-made kernel WireGuard edge, <code>nginx:alpine</code> unchanged, the kit in its namespace; the edge
+got nginx’s page through the tunnel on a remapped port, the service’s own port was dropped, a
+second pass changed nothing, <code>run down</code> removed the link, and the two refusals above). Not run:
+the kit under <code>run serve</code> and a name endpoint (both ran since, 7.14), a kit image, the real edge directive and <code>kit-issue</code>
+at the other end, a service listening on loopback only, Docker. Details in
+<code>resources/module-notes.md</code> (“<code>SreBox.TunnelKitJoin</code>”).
+</li>
+</ul>
+<p>Still open from the card (part 6): <code>compose.yaml</code> under a compose tool (none installed here) and
+IPv6 <strong>inside</strong> the tunnel (neither kit has it).</p>
+<h4 id="712-the-hosts-unit-with-an-edge-an-http-registry-and-the-edges-name-feature-b90eb6aa-2026-12-13">7.12 The host’s unit with an edge, an HTTP registry and the edge’s name (feature <code>b90eb6aa</code>, 2026-12-13)</h4>
+<p>Part 7 of the Layer 2 follow-ups, test-only (nothing renders differently): <code>Test.TunnelHostFollowEdgeSpec</code> runs the
+<code>host_follow</code> unit (section 6, <code>SreBox.TunnelHost</code>) as an installed host does, which <code>Test.TunnelHostFollowSpec</code> did
+not: the registry is <strong>HTTP</strong> (<code>--registry http://REGISTRY/hosts</code>, nginx serving the signed document), the file sets
+<strong><code>edge.endpoint_name</code></strong> (a podman network alias resolved by aardvark-dns), and <strong>an edge answers</strong> (two hand-made
+kernel WireGuard edges sharing one key, the edge before and after a move).</p>
+<p>What it saw: the unit’s loop fetched and applied the document at once; the host handshook with the edge on its own
+keepalive; a republished document was applied after <code>304</code>s for the unchanged rounds (the HTTP registry’s
+<code>If-None-Match</code>); the name moved to the second edge and, with nothing typed, the unit’s loop moved the endpoint
+123 s later (the session going stale, then the follow node’s next look, 7.10) and handshook there; <code>run down</code> left
+no unit and no peer. Details in <code>resources/module-notes.md</code> (“<code>Test.TunnelHostFollowEdgeSpec</code>”).</p>
+<p>Still not run: git, DNS-index, bucket or HTTPS registries under the unit (git and a DNS index over HTTPS ran since,
+7.13); the edge directive (rather than a
+hand-made edge) at the other end of this unit (run since, 7.16); the kit image pulled from a throwaway local registry; the sidecar in
+system scope or under rootful podman; a real machine.</p>
+<h4 id="713-the-hosts-unit-from-a-git-registry-and-a-dns-index-over-https-feature-654b897c-2026-12-13">7.13 The host’s unit from a git registry and a DNS index over HTTPS (feature <code>654b897c</code>, 2026-12-13)</h4>
+<p>Part 8 of the Layer 2 follow-ups: <code>Test.TunnelHostFollowRegistriesSpec</code> runs the <code>host_follow</code> unit with the other
+two kinds of <code>--follow</code> address, the edge answering: <code>git+git://registry.l2.test/hosts.git#main:hosts</code> (<code>git daemon</code>)
+and <code>dns:hosts.l2.test</code> (dnsmasq’s <code>TXT</code> announcing <code>https://registry.l2.test/hosts/nas.json</code>, nginx with a CA made
+for the run and trusted by the host). Both applied at once and the host handshook with the edge; a commit, and a
+record moved to a new digest, were applied; under the DNS index the store was not asked while the record stood, and
+a record announcing a digest the store did not serve was refused with the document in force kept.</p>
+<p><strong>Found and fixed:</strong> under a git registry the loop’s checkout is <code>STATE/cache/checkout</code>, and <code>run down</code> failed on the
+cache directory’s own <code>down</code>, which removes it only when empty. The teardown now removes that checkout; its notes
+name it for a git registry only, so a directory, HTTP, DNS-index or bucket <code>host_follow</code> renders as before (pinned).</p>
+<p>Still not run: bucket registries under the unit; git over HTTPS (run since, 7.17) or ssh; the edge directive (rather than a hand-made
+edge) at the other end of the unit (run since, 7.16); the kit image pulled from a throwaway local registry; the sidecar in system scope
+or under rootful podman; a real machine. Details in <code>resources/module-notes.md</code>
+(“<code>Test.TunnelHostFollowRegistriesSpec</code>”).</p>
+<h4 id="714-the-salmon-binary-kit-under-run-serve-following-the-edges-name-feature-fe1bc2f7-2026-12-13">7.14 The salmon-binary kit under <code>run serve</code>, following the edge’s name (feature <code>fe1bc2f7</code>, 2026-12-13)</h4>
+<p>Part 7 of the join kit follow-ups, test-only: nothing renders differently (no option, no directive, <code>join.json</code>,
+note or document changed). 7.11 ran the kernel kit under <code>run up</code> against a literal endpoint, and 7.10 ran
+<code>WG.followEndpoint</code> under <code>run serve</code> for a host spoke; <code>Test.TunnelKitJoinServeSpec</code> runs the two together, in
+7.11’s container shape: the kit container’s <strong>own command</strong> is <code>config kit-join ... &gt; /run/kit.json &amp;&amp; exec salmon-tunnel run serve --up-directive /run/kit.json --listen /run/kit.sock</code>, <code>join.json</code> and the key bind-mounted
+read-only (the key at <code>/etc/wireguard/tunnel.key</code>), stdin <code>/dev/null</code>, so after the first convergence only the
+tending loop acts. <code>join.json</code>’s endpoint is a name (<code>edge.l2.test:51820</code>, a podman network alias resolved by
+aardvark-dns, as in 7.12) and two hand-made kernel WireGuard edges share one key, the edge before and after a move.</p>
+<p>What it saw (2026-12-13, the author’s workstation, podman 5.7, kernel 7.0): the loop applied the directive and the
+kit dialled A by name and handshook at once; <strong>A got nginx’s page through the tunnel</strong> (8080 to the service’s 80);
+<strong>0 DNS queries in 60 s of a fresh session</strong>; A’s interface gone, stale after about 140 s; <strong>4 queries in 125 s while
+stale with the name still on A</strong>, the endpoint kept (the same once-a-minute rhythm as the host spoke, 7.10); the alias
+moved to B and <strong>the loop moved the endpoint 39 s later</strong> (<code>Eval</code>/<code>Done</code> of the follow node and its <code>wg set ... endpoint</code> in the serve log), the kit handshook with B and <strong>B got nginx’s page through the tunnel</strong>; a minute later
+still on B, one peer, the loop still running. The directive, the serve log and the container’s output hold no byte of
+the kit’s private key. 372 s.</p>
+<p>Not run: a kit image of its own (the host build is bind-mounted in the tunnel’s test image); the real edge directive
+and <code>kit-issue</code> at the other end (the edges are made by hand); a record served by a real provider’s DNS; a service
+listening on loopback only; Docker; IPv6 inside the tunnel (neither kit has it). Details in
+<code>resources/module-notes.md</code> (“<code>Test.TunnelKitJoinServeSpec</code>”).</p>
+<p>Still open from the card (part 8): the kernel kit against the real edge directive with <code>kit-issue</code> at the other end,
+IPv6 <strong>inside</strong> the tunnel, and <code>compose.yaml</code> under a compose tool (none installed here).</p>
+<h4 id="715-the-salmon-binary-kit-against-the-real-edge-directive-and-kit-issue-feature-c18c9e10-2026-12-13">7.15 The salmon-binary kit against the real edge directive and <code>kit-issue</code> (feature <code>c18c9e10</code>, 2026-12-13)</h4>
+<p>Part 8 of the join kit follow-ups, test-only: nothing renders differently (no source module changed; every directive,
+<code>join.json</code>, note and document is byte for byte what it was). <code>Test.TunnelKitJoinEdgeSpec</code> puts the kernel kit (7.11)
+at the end of what an operator actually has: the edge made by the real edge directive (<code>edgeSpecOf</code> on the turnup
+file, with microdns, an ACME wildcard from pebble and nginx) and the kit’s files written by <code>kit-issue</code>. The service
+listens on <strong>loopback only</strong> (<code>listen 127.0.0.1:80</code>), which is what the kit’s DNAT to <code>127.0.0.1</code> with
+<code>route_localnet</code> is for and what no test had served.</p>
+<p>Layer 0: for one turnup file, the edge’s mesh view and the kernel kit’s view of <code>kit-issue</code>’s <code>join.json</code> agree (keys,
+endpoint, the kit’s <code>/32</code> on the edge, the edge’s address in the kit’s allowed-ips, the prefix, the dialled port being
+a forwarded one), with and without <code>edge.endpoint_name</code>.</p>
+<p>What it saw (2026-12-13, the author’s workstation, podman 5.7, kernel 7.0, 22 s): <code>kit-issue</code>’s <code>join.json</code> read by
+the Haskell reader and rendered back byte for byte; the kit handshook with the edge at once; a client resolved
+<code>blog.tun.example.test</code> through microdns and <strong>got the loopback-only service’s page over TLS</strong>, verified against
+pebble’s root, through the edge’s nginx, the tunnel and the kit; port 80 was refused from the network and dropped
+through the tunnel; a second <code>run up</code> changed no rule; <code>run down</code> stopped the page and <code>run up</code> brought it back. No
+output held the kit’s private key. Details in <code>resources/module-notes.md</code> (“<code>Test.TunnelKitJoinEdgeSpec</code>”).</p>
+<p>Not run: the kernel kit under <code>run serve</code> against the real edge and a revoke with the kernel kit (both ran since, 7.19);
+a kit image of its own
+(only the Rust kit is published, <code>specs/publishing-images.md</code>). Still open from the card: IPv6 <strong>inside</strong> the tunnel
+(neither kit has it) and <code>compose.yaml</code> under a compose tool (none installed here).</p>
+<h4 id="716-the-hosts-unit-against-the-real-edge-directive-feature-15382fb6-2026-12-13">7.16 The host’s unit against the real edge directive (feature <code>15382fb6</code>, 2026-12-13)</h4>
+<p>Part 9 of the Layer 2 follow-ups, test-only: nothing renders differently (no source module changed).
+<code>Test.TunnelHostFollowRealEdgeSpec</code> puts the <code>host_follow</code> unit (section 6) at the other end of the real edge
+directive (<code>edgeSpecOf</code> on the turnup file, with microdns, an ACME wildcard from pebble and nginx), which 7.12 and 7.13
+replaced with hand-made edges, and serves <strong>a page from a service on the host</strong> through it, which no test had done
+for a host (7.15 did it for the kernel kit; the turnup’s ssh pass saw a host’s handshake only).</p>
+<p>Layer 0: the edge’s mesh view and the host’s document agree for a host peer (keys, endpoint, the host’s <code>/32</code> on the
+edge, the edge’s address in the host’s allowed-ips, the prefix, the host’s input rule admitting the edge on the
+route’s port). The host’s document does not carry the host’s own key, so it can be published before the host has
+made its key and is the same afterwards; only the edge directive changes when the key is written into the file.</p>
+<p>What it saw (2026-12-13, the author’s workstation, podman 5.7, kernel 7.0, 51 s): the unit applied the document
+fetched over HTTP and made the host’s key; with that key in the file, the edge directive made the host its one peer
+and they handshook; a client resolved <code>photos.tun.example.test</code> through microdns and <strong>got the host’s page over TLS</strong>,
+verified against pebble’s root, through the edge’s nginx and the tunnel; a republished document (keepalive 20) was
+applied under the unit with the page still served; the edge directive without the host (a revoke at the edge) took
+the peer and the page away and left the unit alone; with the host again, the host handshook 16 s later (the test
+sending traffic from the host) and the page came back; <code>run down</code> left no unit, no peer and no page. No output, log or
+journal held the host’s private key or the signing key’s <code>d</code>. Details in <code>resources/module-notes.md</code>
+(“<code>Test.TunnelHostFollowRealEdgeSpec</code>”).</p>
+<p>Not run: the re-admission with no traffic from the host; the edge’s <code>run serve</code> tending the host’s peer;
+<code>edge.endpoint_name</code> with the real edge; git, DNS-index or bucket registries with the real edge; git over HTTPS
+(run since with a hand-made edge, 7.17) or ssh; bucket registries under the unit; the kit image pulled from a throwaway local registry; the sidecar in system
+scope or under rootful podman; a real machine.</p>
+<h4 id="717-the-hosts-unit-from-git-over-https-with-a-credential-feature-8ca3a6b1-2026-12-13">7.17 The host’s unit from git over HTTPS, with a credential (feature <code>8ca3a6b1</code>, 2026-12-13)</h4>
+<p>Part 10 of the Layer 2 follow-ups, test-only: nothing renders differently (no source module changed; Layer 0 pins a
+<code>git+https://</code> registry’s <code>config</code>, <code>ExecStart=</code>, checkout and teardown notes, the same as <code>git+git://</code>’s).
+<code>Test.TunnelHostFollowRegistriesSpec</code> gains a case with <code>git+https://registry.l2.test/git/hosts.git#main:hosts</code>:
+smart HTTP (<code>git http-backend</code>) behind nginx’s TLS (the run’s CA) and basic authentication, the edge hand-made as in
+7.13. Without a credential on the host the unit ran and every round failed at once (git’s prompt is off under the
+loop) with nothing applied; with <strong>the operator’s</strong> git credential helper in <code>/etc/gitconfig</code> (salmon’s unit and argv
+hold no credential) the loop cloned and applied and the host handshook; a force-pushed branch was followed; <code>run down</code> removed the checkout. The password was in no output, journal, access log or checkout configuration. Details in
+<code>resources/module-notes.md</code> (“git over HTTPS under the unit”).</p>
+<p>Open question for the owner: a registry URL carrying its password (<code>https://user:pass@host/...</code>) is accepted today
+and would be written into the unit’s <code>ExecStart=</code> and failure text; refusing it in <code>hostFollowProblems</code> would change
+what such a directive does (it would fail), so it is not done here. <strong>Decided since</strong> (feature <code>0e61b420</code>): such a
+URL is refused, the refusal quotes it with the password redacted and points to a git credential helper or netrc.</p>
+<p>Not run: git over ssh (<strong>run since</strong>, 7.18); the edge’s <code>run serve</code> tending the host’s peer; the kit image pulled from a throwaway local
+registry; bucket registries; a real machine.</p>
+<h4 id="718-the-hosts-unit-from-git-over-ssh-feature-f763afd5-2026-12-13">7.18 The host’s unit from git over ssh (feature <code>f763afd5</code>, 2026-12-13)</h4>
+<p>Part 11 of the Layer 2 follow-ups, test-only: no source module changed, so every directive, unit, note and document
+renders as before (Layer 0 pins <code>git+ssh://git@registry.l2.test/srv/git/hosts.git#main:hosts</code> and the scp-like
+<code>git+git@registry.l2.test:/srv/git/hosts.git#main:hosts</code>: <code>config</code> keeps them verbatim, <code>ExecStart=</code> carries them,
+the directive has the keys it had, the checkout is the loop’s and the teardown’s notes name it with the same line as
+for <code>git://</code>). A new module, <code>Test.TunnelHostFollowGitSshSpec</code>, runs 7.17’s set-up from a new image
+(<code>Containerfile.registries-ssh</code>: the registries image plus sshd and the ssh client) with sshd in the registry
+container (host key made at start, public-key authentication only, one login <code>git</code> with <code>git-shell</code>). With no ssh
+configuration on the host the unit ran and every round failed at once (<code>Host key verification failed.</code>: ssh has no
+terminal under the unit to ask on, so it refuses rather than hangs) with nothing applied; with <strong>the operator’s</strong>
+drop-in in <code>/etc/ssh/ssh_config.d</code> naming a key the host made and a known-hosts file pinning the registry’s host key,
+but the key not yet authorized, rounds failed on <code>Permission denied (publickey)</code>; the key authorized at the registry
+and <code>run up</code> again (the unit not restarted), the loop cloned over ssh and applied and the host handshook with the
+edge; a force-pushed branch was followed; <code>run down</code> removed the checkout. salmon’s unit, argv and directive hold no
+ssh material; the host’s ssh private key was in no output, journal or sshd log. Details in
+<code>resources/module-notes.md</code> (“<code>Test.TunnelHostFollowGitSshSpec</code>”).</p>
+<p>Not run: the edge’s <code>run serve</code> tending the host’s peer; the kit image pulled from a throwaway local registry; bucket
+registries; git over ssh with the real edge directive; an ssh key with a passphrase or an agent (<strong>run since</strong>, 7.19);
+a host key rotated at the registry under the loop (<strong>run since</strong>, 7.19); a real forge or a real machine.</p>
+<h4 id="719-git-over-ssh-the-scp-like-form-a-passphrase-key-through-an-agent-a-rotated-host-key-feature-81e25968-2026-12-14">7.19 Git over ssh: the scp-like form, a passphrase key through an agent, a rotated host key (feature <code>81e25968</code>, 2026-12-14)</h4>
+<p>Part 12 of the Layer 2 follow-ups, test-only: no source module changed, so nothing renders differently. A second Layer
+2 group in <code>Test.TunnelHostFollowGitSshSpec</code>, with its own containers, gives the registry in the scp-like form
+(<code>git+git@registry.l2.test:/srv/git/hosts.git#main:hosts</code>). The host’s key has a passphrase and is authorized from
+the start: every round failed on <code>Permission denied (publickey)</code> (ssh cannot ask for the passphrase under the unit;
+no hang) and nothing was applied. The operator’s ssh agent on the host, named by <code>IdentityAgent</code> in the operator’s
+drop-in (nothing in salmon’s unit or environment), made the next <code>run up</code> clone and apply without restarting the
+unit. The registry’s host key rotated under the loop with a commit pushed: rounds failed on <code>Host key verification failed.</code> and the document in force stayed (peer, keepalive, checkout); the operator pinned the new key and the commit
+was applied. Neither the private key nor its passphrase was in any output, journal or sshd log. Details in
+<code>resources/module-notes.md</code> (“<code>Test.TunnelHostFollowGitSshSpec</code>”, part 12).</p>
+<p>Not run: the edge’s <code>run serve</code> tending the host’s peer; the kit image pulled from a throwaway local registry; bucket
+registries; endpoint_name, git and DNS-index registries with the real edge; re-admission with keepalive only; hashed
+<code>known_hosts</code> or <code>StrictHostKeyChecking=accept-new</code>; a real forge or a real machine.</p>
+<h4 id="719-the-salmon-binary-kit-under-run-serve-against-the-real-edge-a-revoke-and-a-re-admission-feature-279795d9-2026-12-13">7.19 The salmon-binary kit under <code>run serve</code> against the real edge; a revoke and a re-admission (feature <code>279795d9</code>, 2026-12-13)</h4>
+<p>Part 9 of the join kit follow-ups, test-only: nothing renders differently. <code>Test.TunnelKitJoinEdgeServeSpec</code> is
+7.15’s set-up (the real edge directive, <code>kit-issue</code>, a loopback-only service) with 7.14’s kit container (its own
+command <code>config kit-join ... &amp;&amp; exec salmon-tunnel run serve ... --listen ...</code>, nothing typed into it) and
+<code>edge.endpoint_name</code> set, so the kit dials the edge by name.</p>
+<p>What it saw (2026-12-13, the author’s workstation, podman 5.7, kernel 7.0, 213 s): the loop applied the directive and
+the kit handshook with the edge by name; a client got the loopback-only page over TLS through the edge. <strong>Revoke</strong>
+(5.3: the edge directive without the peer): the edge had no peer, the page went, the edge could not reach the kit’s
+address; the kit’s session went stale 137 s later and a minute after that the kit’s loop was still running, the edge
+still its one peer on the same endpoint, nothing failed in its log: a revoked kit cannot tell a revoke from an outage,
+and nothing on its side needs to. <strong>Re-admission</strong>: the edge directive with the peer again, and the kit handshook
+1 s later with nothing done on its side (its 25 s keepalive retries the handshake), the page back. No output held
+the kit’s private key. Details in <code>resources/module-notes.md</code> (“<code>Test.TunnelKitJoinEdgeServeSpec</code>”).</p>
+<p>Not run: the edge’s <code>run serve</code> tending the kit’s peer; <code>kit-rotate</code> with the kernel kit; the name moving with the real
+edge; a kit image of its own; Docker; a real machine.</p>
+<p>Left for the owner (feature <code>279795d9</code>’s notes), not done:</p>
+<ul>
+<li><strong>IPv6 inside the tunnel.</strong> Neither kit has it, and it is a design change, not a test: the turnup file has one IPv4
+<code>subnet</code>, <code>WireGuardMesh</code> parses IPv4 only (<code>parseIpv4 :: Text -&gt; Maybe Word32</code>), <code>join.json</code>’s <code>address</code> is an
+IPv4 address in both readers (<code>Ipv4Addr</code> in the Rust kit), and the kernel kit’s DNAT to a loopback-only service
+has no IPv6 counterpart (Linux has no <code>route_localnet</code> for <code>::1</code>; a DNAT to <code>::1</code> from another interface is not
+routed), so a v6 path to a loopback-only service needs a user-space relay or a service listening beyond loopback.
+The edge’s nginx dials spokes over the tunnel’s private IPv4 subnet, which has room for any number of spokes, so
+what IPv6 inside the tunnel would buy is not stated anywhere; whether it is wanted is the owner’s call.
+</li>
+<li><strong><code>compose.yaml</code> under a compose tool.</strong> No compose tool (<code>podman-compose</code>, <code>docker compose</code>) is installed on the
+workstation the tests run on; installing one is the owner’s call.
+</li>
+</ul>
+<h3 id="8-conventions-point-by-point">8. Conventions, point by point</h3>
+<ul>
+<li><strong>Secrets.</strong> The secrets are: the edge’s WireGuard private key, microdns’s HMAC secret and TLS
+key, the ACME account key and the certificate’s key (all made on the edge and kept there), and
+each kit’s private key (made on the control machine, handed to a container by the operator).
+None is in the file, the directive, <code>help</code>, <code>notes</code>, argv, a report or failure text, nor is a
+digest of any: where a fingerprint is needed (a unit or quadlet watching a key) it is the keyed
+one. Each is read at <code>up</code>/<code>check</code> time. The kit takes a key <em>file</em>. The kit-issue node’s
+<code>notes</code> carry the public key only.
+</li>
+<li><strong>Idempotent <code>up</code>.</strong> Interface: <code>ip address replace</code>, link added only if absent (existing).
+Peers: <code>wg set</code> (a set verb). Prune: removes only undeclared peers, so a second run removes
+nothing. Route table and zone: whole-file <code>filecontents</code>. Keys: generated only if absent.
+Certificate: <code>check</code> skips a certificate that is not expiring.
+</li>
+<li><strong>Identity guards.</strong> The edge takes over an interface, a zone file, an nginx site file and a
+microdns unit that it names; before the prune node or a <code>down</code> acts on an interface, it must be
+one salmon made: the interface name is tunnel-specific (<code>wg-&lt;name&gt;</code> by default), and the prune
+node refuses an interface whose listen port or address is not the declared one rather than
+emptying someone else’s peer set. A GCP delete is guarded by the ownership label, as elsewhere
+in <code>Nodes/Gcp/</code>; the static address is kept, not deleted. A kit key that already exists is
+never overwritten by <code>kit-issue</code> (rotation is a separate seed that moves it aside).
+</li>
+<li><strong>No child inherits stdin.</strong> The binary’s processes go through <code>Binary</code>
+(<code>execDetached</code>/<code>detachedStdin</code>); gcloud with <code>--quiet</code>. The kit’s wrapper mode gives its child
+<code>/dev/null</code>.
+</li>
+<li><strong>Do not change what existing declarations render.</strong> New options on <code>Nginx</code>, <code>MicroDNS.setupDNS</code>
+and <code>Quadlet.Container</code> default to rendering nothing, pinned in their specs.
+</li>
+<li><strong>Nothing decides a machine is dead.</strong> The edge does not health-check spokes out of the route
+table; nginx answers 502 for a spoke that is down, and the operator removes a peer on purpose.
+</li>
+</ul>
+<h3 id="9-decisions-and-open-questions">9. Decisions and open questions</h3>
+<h4 id="91-decided-by-the-owner-2026-12-11">9.1 Decided by the owner (2026-12-11)</h4>
+<ol>
+<li><strong>Reverse proxy: nginx for now</strong> (4.5). Kitchen-sink with configured HTTP-01 TLS comes later,
+filed as its own feature (projectz <code>6cbf1a36</code>). Caddy and HAProxy SNI passthrough are not
+pursued.
+</li>
+<li><strong>ACME stays experimental.</strong> <code>Nodes/Acme.hs</code> and <code>acme-not-a-joke</code> do not move into the
+default package set. At this point, <code>acme-not-a-joke</code> with salmon works only over microdns
+(DNS-01 via microdns). A wildcard alone has since been issued by pebble over microdns, a
+wildcard plus its apex has not (4.4.1, F2).
+</li>
+<li><strong>microdns.</strong> The owner expected wildcard A, CAA, two TXT values on one name and a
+loopback-only API. Checked locally (4.3.1): CAA works; two TXT values work from the zone file
+but not through the API that ACME uses; wildcard A and a loopback-only API do not exist in
+microdns <code>97d6c41</code>. The design works around all three for v1 (one A per route, nft drop of
+the web port, one identifier per order); patching microdns is F1.
+</li>
+<li><strong>Join kit: Rust, or another salmon binary</strong> (7.2), not Go. <strong>WireGuard PersistentKeepalive</strong>
+on the service side when it is behind a NAT (6.1).
+</li>
+</ol>
+<h4 id="92-open-at-first-5-to-7-since-decided">9.2 Open at first (5 to 7 since decided)</h4>
+<ol start="5">
+<li><strong>Edge reboot.</strong> Run the edge directive under <code>run serve</code> from a systemd unit (recommended:
+also gives certificate renewal), or a <code>systemd-networkd</code> netdev node and a renewal timer?
+F10 built the recommended option (4.2); the networkd alternative is not built.
+<strong>Decided (owner, 2026-12-12): the edge runs under <code>run serve</code> from a systemd unit, as F10
+built it.</strong> The networkd alternative is not pursued.
+</li>
+<li><strong>How join keys are issued and revoked.</strong> This design: issued by the operator on the control
+machine, revoked by removal from the file, no server on the edge. The alternative is a
+registration endpoint on the edge accepting a single-use join token (NetBird’s setup-key
+model), so a container generates its own key and enrols itself. That is a service to secure and
+a new failure mode; is self-enrolment wanted?
+<strong>Decided (owner, 2026-12-12): no.</strong> Join keys are issued by the operator only (5.3); there is
+no registration server on the edge.
+</li>
+<li><strong>Do peers register their own subdomain?</strong> Here, no: names are in the turnup file. With
+self-enrolment (Q6) a token could carry the name it may claim. Wanted?
+<strong>Decided (owner, 2026-12-12): no.</strong> Route names are in the turnup file, written by the
+operator. F14 (self-enrolment) is therefore not wanted.
+</li>
+<li><strong>Apex and several domains.</strong> Is <code>tun.example.com</code> itself to be served, and is one tunnel
+ever to serve two domains (two zones, two certificates)?
+</li>
+<li><strong>CAA strength.</strong> Plain <code>issue &quot;letsencrypt.org&quot;</code>, or also <code>accounturi=</code> pinned to the edge’s
+ACME account (stronger, but the parent record must change when the account does)?
+</li>
+</ol>
+<h3 id="10-testing-plan">10. Testing plan</h3>
+<ul>
+<li><strong>Layer 0</strong>: the file parser and every refusal; the rendered zone, route table and nginx file;
+the edge’s <code>HostSpec</code>; <code>join.json</code>’s shape; that no node’s <code>help</code>/<code>notes</code>/argv contains a
+private key’s bytes (generate a key in the test, grep the folded graph); the prune node’s
+<code>check</code> on hand-written <code>wg show dump</code> output.
+</li>
+<li><strong>Layer 2</strong> (podman, skipped loudly without it): an edge container (microdns, nginx, user-space
+or kernel WireGuard as the runner allows), Let’s Encrypt’s <code>pebble</code> as the ACME server pointed
+at microdns for DNS-01, a kit sidecar in front of <code>nginx:alpine</code>, and a request to
+<code>https://blog.tun.test</code> resolved through microdns returning the page; then revoke and see it
+stop.
+</li>
+<li><strong>Layer 2, first slice (F12, 2026-12-12)</strong>: <code>Test.TunnelLayer2Spec</code>. The edge is an Ubuntu 26.04 container booted
+with systemd and <code>NET_ADMIN</code> running the real edge directive (kernel WireGuard in its namespace, microdns, nginx);
+pebble validates through microdns; <code>kit-issue</code> runs in a control container; the Rust kit, beside an unchanged
+<code>nginx:alpine</code>, handshakes with the edge’s kernel WireGuard; a client gets <code>https://blog.tun.example.test</code> through
+microdns and the proxy; removing the peer and running up again stops it (no peer, no record, 404). It found four
+defects (fixed) and two that need a decision (AppArmor’s <code>wg</code> profile and <code>Systemd</code>’s missed restarts); what ran and
+what did not is in <code>resources/module-notes.md</code> (“<code>Test.TunnelLayer2Spec</code>”).
+</li>
+<li><strong>Layer 2, <code>kit-rotate</code> and the edge’s <code>run down</code> (feature <code>4f965d58</code>, 2026-12-12)</strong>: the same test, extended. The
+rotation moves the pair aside and issues a new one, the edge swaps the peer, the old kit is cut off and the restarted
+one serves; the edge’s <code>run down</code> keeps the WireGuard key and the ACME account byte for byte, and the <code>run up</code> after
+it serves through the untouched kit again. It found four defects in the edge’s teardown (fixed) and one decision (the
+interface and nft table have no <code>down</code>).
+</li>
+<li><strong>Layer 2, the edge’s teardown of its interface and table (feature <code>fbe643eb</code>, 2026-12-12)</strong>: the same test; after
+the edge’s <code>run down</code>, <code>wg-tun</code> and <code>tunnel_tun</code> (both marked) are gone, a second <code>run down</code> exits 0, and a third
+over a hand-made <code>wg-tun</code> and <code>tunnel_tun</code> without the marker leaves both and reports them.
+</li>
+<li><strong>Layer 2, the kit hardened (feature <code>34dfc83e</code>, 2026-12-12)</strong>: the same test, the quadlet kit with
+<code>sidecarHardened</code> on the real kit image; every step passed, and the running kit was checked confined (no
+capabilities, no new privileges, read-only root) after its first start and after its restart on the rotated key.
+</li>
+<li><strong>Layer 2, renewal by time (feature <code>5527f284</code>, 2026-12-12)</strong>: the same test. The forced renewal is ordered from a
+second pebble issuing certificates valid a day and three minutes; then, untouched, that certificate comes due and
+the edge’s loop renews it from the first pebble, and nginx serves it (step 10b, module notes). Renewal under the
+one-day <code>checkend</code> is shown to come due by time alone; Let’s Encrypt’s own renewal was not run. Since feature
+<code>291943db</code> the default window is 14 days, and the test’s turnup file sets <code>acme.renew_days: 1</code>.
+</li>
+<li><strong>Live, by hand</strong>: one GCP edge with a real delegation and Let’s Encrypt staging, recorded in
+<code>resources/module-notes.md</code> with what ran and what did not.
+</li>
+<li><strong>First real try, by hand (feature <code>cad9669a</code>, 2026-12-15)</strong>: one VPS edge over ssh and one Rust kit on a
+laptop, staging then production. The owner runs it, following <code>resources/tunnel-first-try.md</code>, which also lists
+what to check at each step, how to read failures, what teardown leaves, and the known limits. Not run yet.
+</li>
+</ul>
+<h3 id="11-follow-up-features">11. Follow-up features</h3>
+<p>Sizes: S is about a day, M two to four days, L a week or more.</p>
+<table>
+<tr><th>#</th><th>Feature</th><th>Size</th><th>Depends on</th></tr>
+<tr><td>F1</td><td>Patch microdns (its own repository) for what 4.3.1 found missing: web and DNS bind-address flags, wildcard lookup, several dynamic TXT values per name with a delete route, HMAC on <code>/registrations</code>, the reversed octets of <code>/register/a</code>; TCP and SOA/NS if wanted. The verification itself is done (4.3.1). Not needed for v1</td><td>M</td><td>–</td></tr>
+<tr><td>F2</td><td>Test a wildcard certificate: order <code>*.&lt;domain&gt;</code> through <code>acme-not-a-joke</code> over microdns (Let's Encrypt staging or pebble), record what ran; if it fails, the per-route-name certificate fallback of 4.4. Packaging is decided: ACME stays experimental. Done against pebble (4.4.1)</td><td>S–M</td><td>–</td></tr>
+<tr><td>F3</td><td><code>WG</code> prune node: remove undeclared peers from a dedicated interface, with the identity guard; Layer 0 on <code>wg show dump</code> fixtures. Done: <code>WireGuard.peersExactly</code> (4.2)</td><td>S</td><td>–</td></tr>
+<tr><td>F4</td><td>nginx TLS rendering: wildcard cert, one route-table file, default 404 server, websocket headers, 80→443, reload on cert change (keyed watch); existing rendering pinned unchanged. Done: <code>Nginx.Edge</code> (salmon-ops 0.5.0.0)</td><td>M</td><td>–</td></tr>
+<tr><td>F5</td><td><code>SreBox.TunnelEdge</code> (experimental package, since it uses ACME): the edge directive (WireGuard hub via <code>WireGuardMesh</code>, prune, microdns zone with one A per route and the edge-local secret/cert variant of <code>setupDNS</code>, a microdns restart on zone change, the nft drop of microdns's web port, ACME on the edge, proxy). First slice done, Layer 0 only (module notes, "<code>SreBox.TunnelEdge</code>"); <code>run down</code>'s kept nodes done in F6's second slice</td><td>L</td><td>F2, F3, F4</td></tr>
+<tr><td>F6</td><td><code>salmon-tunnel</code> binary (built through <code>cabal.perso.project</code>): file parser and refusals, <code>config</code>/<code>run</code>, <code>kit-issue</code>/<code>kit-rotate</code>, the <code>Deferred</code> edge call, host spokes, <code>Readiness</code> per route. First slice done, Layer 0 only (module notes, "<code>SreBox.TunnelTurnup</code>"); second slice: <code>run down</code> over ssh with the edge's kept nodes (Layer 0 only); microdns's upload and signed host documents built since (Layer 0; Layer 2 for the edge's half of the upload); host delivery over ssh built since (feature <code>f9c8d9ba</code>, Layer 2 against a throwaway sshd with <code>host-push</code>); the turnup's own <code>run up</code> and <code>run down</code> with an ssh edge and an ssh host on port 2222, live against containers (feature <code>2b268f83</code>, <code>Test.TunnelTurnupSshSpec</code>); a run against a real machine still owed (the GCP edge's <code>run down</code> is F7's second slice)</td><td>M–L</td><td>F5</td></tr>
+<tr><td>F7</td><td>GCP edge option: static address, firewall rules, instance from image through <code>VmProvision</code>. First slice done, Layer 0 only (module notes, "<code>SreBox.TunnelTurnup</code>", F7); second slice: ownership marks and the guarded teardown on <code>run down</code> (Layer 0 only); a live run still owed</td><td>M</td><td>F6</td></tr>
+<tr><td>F8</td><td>Join kit (7.2: Rust in <code>rs/</code> with boringtun and a user-space stack, or a salmon binary driving kernel WireGuard with <code>NET_ADMIN</code>; not Go): <code>join.json</code> + key file, keepalive from <code>join.json</code>, inbound TCP splice to loopback, wrapper and sidecar modes, a Dockerfile/compose example. First step: prove the inbound path in the chosen language. First slice done in Rust (7.5); endpoint re-resolution and <code>edge.endpoint_name</code> (7.6); the images built (7.7); port remapping (7.8)</td><td>L</td><td>–</td></tr>
+<tr><td>F9</td><td>Podman recipe for a kit sidecar: shared-netns option on <code>Quadlet.Container</code>, keyed watch of the key. Done: <code>SreBox.TunnelSidecar</code> (7.4)</td><td>S–M</td><td>F8</td></tr>
+<tr><td>F10</td><td>Edge reboot survival and renewal: the edge's <code>run serve</code> systemd unit (or a networkd netdev node). First slice done: the <code>run serve</code> unit, with the Layer 2 test's reboot and renewal (module notes, "<code>SreBox.TunnelEdge</code>", F10); renewal that comes due by time, Layer 2 (feature <code>5527f284</code>)</td><td>S–M</td><td>F5, Q5</td></tr>
+<tr><td>F11</td><td><code>salmon-report</code> CAA probe beside the existing delegation probe, as the operator's preflight. Done: <code>salmon-report --caa</code> (salmon-apps 0.5.0.0)</td><td>S</td><td>–</td></tr>
+<tr><td>F12</td><td>Layer 2 test: podman edge + pebble + microdns + kit sidecar, revoke. First slice done (<code>Test.TunnelLayer2Spec</code>, module notes): the real edge directive on a systemd container with kernel WireGuard, pebble over microdns, <code>kit-issue</code>, the Rust kit as a sidecar, a page over TLS, revoke; since then <code>kit-rotate</code> and the edge's <code>run down</code> (feature <code>4f965d58</code>); the quadlet sidecar (feature <code>bae678ad</code>), hardened (feature <code>34dfc83e</code>); a host spoke beside the kit, following its signed document under <code>run serve --follow</code> (feature <code>1a9eb5d5</code>); a host reached over ssh by <code>host-push</code>, against a throwaway sshd (feature <code>f9c8d9ba</code>, <code>Test.TunnelSshDeliverySpec</code>); a host following its document under systemd with its own <code>run down</code> (feature <code>777d5dc5</code>, <code>Test.TunnelHostFollowSpec</code>); the turnup's own ssh pass with an edge, a host on port 2222 and a new microdns upload restarting microdns (feature <code>2b268f83</code>, <code>Test.TunnelTurnupSshSpec</code>); that unit with an HTTP registry, <code>edge.endpoint_name</code> moving and a handshake with an edge (feature <code>b90eb6aa</code>, <code>Test.TunnelHostFollowEdgeSpec</code>, 7.12); that unit against the real edge directive, a host's page through the edge (feature <code>15382fb6</code>, <code>Test.TunnelHostFollowRealEdgeSpec</code>, 7.16); the sidecar in system scope still owed</td><td>L</td><td>F5, F6, F8</td></tr>
+<tr><td>F13</td><td>Write <code>specs/wireguard-mesh.md</code> (referenced, missing) or drop the references. Done: <code>specs/wireguard-mesh.md</code> written</td><td>S</td><td>–</td></tr>
+<tr><td>F14</td><td>(not wanted: Q6/Q7 decided no, 9.2) self-enrolment: join tokens, a registration endpoint on the edge, peers claiming a subdomain. Needs microdns wildcard or dynamic A records (F1)</td><td>L</td><td>F6, F1</td></tr>
+<tr><td>F15</td><td>Keepalive for NAT-bound spokes (6.1): <code>keepalive_seconds</code> in the turnup file (default 25, per-peer override, <code>0</code> off), an optional <code>WireGuardMesh</code> link field that renders nothing when unset, the value in <code>join.json</code>; Layer 0 on the rendered links. Done (6.1)</td><td>S</td><td>F6</td></tr>
+</table>
+<p>Filed separately, not part of this list: kitchen-sink as the edge proxy with configured HTTP-01
+TLS (projectz <code>6cbf1a36</code>), the owner’s “later” option of 9.1.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

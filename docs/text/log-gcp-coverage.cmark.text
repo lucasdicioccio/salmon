@@ -1,0 +1,115 @@
+# Google Cloud in salmon: what exists, and how little of it has met a real project
+
+Salmon has seventeen Google Cloud builtin modules, six recipes and two binaries. This post lists them by what you can build, explains how a GCP node behaves, and says how much of it has actually run against Google. The answer to that last question comes first, because it should shape how you read the rest: **most of the GCP coverage is Layer 0 today.**
+
+Layer 0 means in-process tests. They check the rendered `gcloud` argument lists and the pure functions that turn `gcloud` output into a verdict. Some of them also run the generated shell scripts against a stand-in `gcloud`, which is a shell function and not a recording. The JSON those tests feed in is mostly written from the APIs' documented resource shapes; it was not captured from a real project. Such tests show that the code does what its author meant, not that Google agrees. The [maturity matrix](/maturity.html ) gives the same picture for the whole project.
+
+## How a GCP node works
+
+Every GCP node is an ordinary salmon `Op` with an `up`, a `check` and a `down`, and they act through the `gcloud` CLI found on `PATH` (the load balancer through generated bash scripts that call it). The [design record](/specs-gcloud-support.html ) chose this "gcloud-first" approach for the same reason salmon wraps `systemctl` and `psql` instead of linking their APIs. Phase 2 of that design, direct REST calls, is not built.
+
+The rules they share:
+
+- **`--quiet` everywhere.** Under `run serve`, standard input is the command channel, so a prompt could never be answered. `Core.gcloudProc` appends `--quiet`. Generated bash scripts export `CLOUDSDK_CORE_DISABLE_PROMPTS=1` first. `Test/GcpQuietSpec.hs` fails the build when a new `gcloud` command has no sample to check.
+
+- **`check` reads `describe`.** A node's check describes the resource, usually with `--format=json`, and a pure function compares the result with the declaration. Many compare more than presence: a firewall rule's ports and ranges, an instance's machine type, a Cloud Run service's image.
+
+- **A failed describe does not mean "absent".** Several nodes now classify a describe in three ways (`Core.describePresence`): present, absent (only when the error says the resource was not found), or undetermined. On an undetermined answer, `up` asks again instead of creating, and `down` refuses instead of skipping.
+
+- **Eventual consistency is waited out.** A create issued just after its API was enabled can be refused for a minute. A grant that names a service account created moments before can be rejected. `Core.retryingIO` retries those calls.
+
+- **Deletes are guarded by proof of ownership.** Salmon does not delete what it cannot prove it made. Cloud Run services can carry a `salmon-turnup=NAME` label (`CloudRun.croOwner`), and Compute instances an owner label. Firewall rules carry a description marker, because they have no labels. Uptime checks and dashboards carry `managed-by=salmon`. A log-based metric ends its description with a marker line. Load balancer leftovers are marked `salmon:lb:<name>`. A resource with the right name but without the mark is reported as foreign, `up` refuses to take it over, and `down` leaves it alone. **The one exception is a Cloud DNS record set.** Its name and type are the effect site, so `up` takes over a record made by hand and `down` deletes it, whatever it holds.
+
+- **Some things are never deleted.** `salmon-cloudrun` keeps secrets, service accounts, grants and the proxy-only subnet on `run down`: none carries a mark, and a secret is data.
+
+
+## What you can build
+
+The modules live in [salmon-ops/src/Salmon/Builtin/Nodes/Gcp/](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Builtin/Nodes/Gcp/Core.hs ) and the recipes in [salmon-ops-recipes/src/SreBox/Gcp/](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/Gcp/VmProvision.hs ). Per-node reference cards are in the [builtin index](/builtin-index.html ).
+
+### A project to work in
+
+- `Gcp.ResourceManager.project` creates and deletes a project. A deleted project stays in `DELETE_REQUESTED` for about 30 days, and the check reports that state with its own message.
+
+- `Gcp.Billing.linkBillingAccount` links a billing account, and `Billing.budget` declares a budget on it.
+
+- `Gcp.ServiceUsage.enableService` enables one API per node.
+
+- `Gcp.Iam` covers service accounts, role bindings on a project or on a resource, a binding for a principal known only at run time (such as the default Compute account, named after the project number), custom roles and service-account keys.
+
+- `Gcp.Core.applicationDefaultCredentials` validates ADC. `Core.declaredAccount` refuses to go on unless gcloud's active account is the declared one. It never switches the account.
+
+
+### A Cloud Run service with secrets, alerts and a balancer in front
+
+- `Gcp.ArtifactRegistry` declares a repository and offers two logins: one for the commanding machine, and `instanceLogin`, which logs an instance in with the metadata server's token.
+
+- `SreBox.Gcp.CloudRunDeploy` builds an image with podman, pushes it under one fully qualified reference, and deploys it with `Gcp.CloudRun.cloudRunService`. `SreBox.Gcp.PreviewEnvironment` folds several such deploys into one named node.
+
+- `Gcp.SecretManager` declares secrets, and versions whose check compares the current `latest` with the bytes it would upload, so a pass with no change adds no version. Cloud Run binds those secrets as variables or mounted files. `SreBox.Gcp.PostgrestCloudRun` deals with Cloud Run mounting secrets with mode 0444, which libpq refuses for a key.
+
+- `SreBox.Gcp.CloudRunAlerts` declares four alert policies (5xx ratio, p99 latency, memory, instances at max) on one email channel. `Gcp.Monitoring` takes any threshold, absence or log-match condition. `Gcp.Uptime`, `Gcp.Dashboard` and `Gcp.Logging` (counter metrics, log retention) complete the monitoring side.
+
+- `Gcp.LoadBalancing.applicationLoadBalancer` is one declaration that unfolds into a node per resource: health checks, backend services, serverless NEGs or instance groups, the URL map with host and path rules, Certificate Manager certificates with their DNS authorizations, proxies and forwarding rules. The balancer can be regional external (the default), global or regional internal.
+
+- `salmon-cloudrun` declares services, their accounts, environment and secret bindings, and an optional regional balancer from one JSON file. See [the binaries page](/docs-salmon-apps.html ).
+
+
+### A VM, turned up and then driven over SSH
+
+`SreBox.Gcp.VmProvision` is the "objective" of the design record. It works in four steps:
+
+- .1 Generate an SSH CA with salmon's key nodes.
+
+- .1 Put its public key in project metadata (`Gcp.SshAccess.installMetadataCaKey`).
+
+- .1 Boot the instance with a startup script that makes sshd trust that CA.
+
+- .1 Sign a client certificate, wait until SSH answers as that user (`SshAccess.sshAvailable`), then rsync the salmon binary over and run it with `run up`.
+
+
+The pieces under it are in `Gcp.Compute`: instances (with power state, machine type, scopes and run limit), reserved addresses, firewall rules, subnets and instance groups. GCP picks an external address only at creation, but an `Op` must be built before any `up` runs. `provisionedVmReadingHost` bridges that gap with a `Deferred` node, which reads the address at `up` time and builds the SSH half of the graph from it.
+
+### DNS
+
+`Gcp.CloudDns.managedZone` declares a public zone. `readNameServers` reads the name servers Cloud DNS assigned, which you give to your registrar. `recordSet` declares A, AAAA, CNAME, TXT and MX records. `resolvedRecordSet` declares a record whose data is read at `up` time, such as a balancer's address.
+
+### Storage
+
+`Gcp.Storage.bucket` declares a bucket with uniform bucket-level access, plus bucket IAM bindings, lifecycle rules, website settings, and `bucketContents`, which publishes a local directory with `gcloud storage rsync` and checks with a dry run. `SreBox.Gcp.PlakarGcsBackup` puts a Plakar backup store in a bucket.
+
+## What has run against Google, or been seen live
+
+The notes record exactly these:
+
+- **`salmon-gcp-toy` tiers 0 and 1.** Tier 0 covers the project, billing, APIs, a bucket, a service account, two IAM bindings and an Artifact Registry repository. Tier 1 covers a podman build, a push and a Cloud Run deploy through `CloudRunDeploy`. Those runs found two eventual-consistency failures, which led to the retries above, and a teardown bug: `podman logout` emptied the authfile but left it in place, so the work directory could not be removed. Login's `down` now deletes the file.
+
+- **Captured dry-run output.** The dry-run parser of `bucketContents` is tested on output captured from a real `gcloud` 573.0.0. No non-dry run of it is recorded.
+
+- **One failure seen in use.** On a live regional external balancer, a path rule routing to a backend bucket made every service host answer 503 while the backends were healthy. Removing that rule restored service. The cause is not known. Salmon now refuses bucket routes unless the declaration opts in with a constructor whose name says why.
+
+
+## What has not
+
+Everything else is Layer 0 or less. In particular, none of the following has met a real project:
+
+- the rest of the toy: the one-pass tier 2 hand-off, the second VM reached over internal addresses, the secret delivery to the VM, tier 3's container on the VM, the DNS zone, and the HTTPS balancer with its host and path rules, certificate swap and cleanup of leftover resources;
+
+- the serverless NEG backend, global balancers and internal balancers;
+
+- `salmon-cloudrun`: no node's `up`, `check` or `down` has run at all, even against a stand-in;
+
+- instance resizing, scope changes and run limits; firewall drift repair; owner labels on instances;
+
+- record sets; bucket lifecycle and website settings; alert policies and notification channels, uptime checks, dashboards, log metrics and budgets;
+
+- the Cloud console links on the web UI cards.
+
+
+The [validation playbook](/docs-gcp-toy-validation.html ) lists, for each gap, the exact commands and output shapes that are assumed and not yet recorded. The [module notes](/docs-module-notes.html ) say for each module what was run and what was not.
+
+## What comes next
+
+Running the toy by hand closed the first gaps, and it is slow to repeat. The plan is opt-in tests that run against a real GCP project you provide, kept out of the default `cabal test`, like the qemu tests. **They are planned, not built.** Until they exist, read the GCP modules as careful, documented guesses about Google's behavior, checked against Google in only a few places. Each module's notes say which places those are.
+
+

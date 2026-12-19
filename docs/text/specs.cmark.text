@@ -24,19 +24,25 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Two-node Postgres with salmon-driven switchover and failover**](/specs-pg-switchover.html ) — _Status:_ implemented — phases 1 to 6 of the phased plan and the disaster
 
+- [**Publishing container images: which ones, and how**](/specs-publishing-images.html ) — _Status:_ **decided by the owner on 2026-12-13; nothing published yet.** projectz feature
+
 - [**Pull mode: a `serve` that fetches its own declarations**](/specs-pull-mode.html ) — _Status:_ milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,
 
 - [**Local qemu VMs + tap/bridge networking for recipe testing**](/specs-qemu-test-vms.html ) — _Status:_ phases 1 to 5 of the phased plan are implemented:
 
 - [**Implementation progress: `specs/qemu-test-vms.md`**](/specs-qemu-test-vms-progress.html ) — _Status:_ living doc, update as work continues. Companion to
 
-- [**Salmon as PID 1: an init system whose unit graph is a real DAG**](/specs-salmon-as-init.html ) — _Status:_ the init system itself is not implemented — milestones 1 to 6
+- [**Salmon as PID 1: an init system whose unit graph is a real DAG**](/specs-salmon-as-init.html ) — _Status:_ milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,
+
+- [**Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit**](/specs-self-hosted-tunnel.html ) — _Status:_ **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**
 
 - [**Property-based testing for `run serve`**](/specs-serve-property-testing.html ) — _Status:_ v1 implemented, in `salmon-ops-recipes/test/Test/ServeModelSpec.hs`.
 
 - [**Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail**](/specs-service-sandboxing.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
 
 - [**Terraform integration: consuming (and optionally driving) existing Terraform-managed infra**](/specs-terraform-integration.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
+
+- [**WireGuard mesh, UPnP port mapping, NetBird peer**](/specs-wireguard-mesh.html ) — _Status:_ **implemented, Layer 0 only**. This document describes what the code does today
 
 
 

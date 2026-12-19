@@ -1,0 +1,29 @@
+/* the generated reference pages (website/scripts/reference.py): one table
+   per package, module | summary | tests; the maturity matrix's layer cells */
+table.reference {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0 2rem;
+  font-size: 0.92rem;
+}
+table.reference th, table.reference td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+  vertical-align: top;
+}
+table.reference thead th {
+  background: var(--surface-alt);
+  position: sticky;
+  top: 0;
+}
+table.reference td:first-child { white-space: nowrap; }
+table.reference tr:target { background: var(--accent-soft); }
+table.matrix td.yes, table.matrix td.never, table.matrix td:nth-child(2),
+table.matrix td:nth-child(3), table.matrix td:nth-child(4), table.matrix td:nth-child(5) {
+  text-align: center;
+  width: 2.5rem;
+}
+table.matrix td.yes { color: var(--accent); }
+table.matrix td.never { color: var(--muted); }
+table.matrix td:nth-child(6), table.matrix td:nth-child(7) { font-size: 0.85rem; }

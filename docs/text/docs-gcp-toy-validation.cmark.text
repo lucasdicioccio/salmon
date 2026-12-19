@@ -100,7 +100,11 @@ The point is the contrast with the paragraph above: an internal address is the c
 <tr><td><code>Gcp.Compute.instanceGroupMember</code></td><td>the tier-2 VM, put in it</td></tr>
 <tr><td><code>Gcp.Compute.firewallRule</code></td><td><code>tcp:&lt;--lb-port&gt;</code> from the proxy range <strong>and</strong> the health-check ranges, to instances tagged <code>&lt;prefix&gt;-lb</code></td></tr>
 <tr><td><code>Gcp.LoadBalancing.applicationLoadBalancer</code></td><td>health check, backend service, named ports, URL map, target proxy, forwarding rule (a node each, under one root)</td></tr>
-<tr><td><code>Systemd.systemdService</code> (on the VM)</td><td><code>salmon-toy-web.service</code>, a <code>python3 -m http.server</code> over a page salmon wrote</td></tr>
+<tr><td><code>Podman.buildImage</code>, <code>Podman.pushLoggingIn</code></td><td><code>&lt;region&gt;-docker.pkg.dev/&lt;project&gt;/&lt;prefix&gt;-repo/page:&lt;--image-tag&gt;</code>, an <code>nginx:alpine</code> with the page copied in, built in <code>&lt;workdir&gt;/page</code> and pushed before the instance is created</td></tr>
+<tr><td><code>Gcp.Compute.gceInstance</code> (the tier-2 VM, changed)</td><td>created as <code>&lt;prefix&gt;-sa</code> with the <code>cloud-platform</code> scope; tier 0's <code>roles/artifactregistry.reader</code> grant and the account are now its prerequisites</td></tr>
+<tr><td><code>Debian.deb</code> (on the VM)</td><td><code>podman</code></td></tr>
+<tr><td><code>Gcp.ArtifactRegistry.instanceLogin</code> (on the VM)</td><td><code>/var/lib/salmon-toy/registry-auth.json</code>, the metadata server's token as <code>oauth2accesstoken</code></td></tr>
+<tr><td><code>Podman.Quadlet.quadletContainer</code> (on the VM)</td><td><code>/etc/containers/systemd/salmon-toy-page.container</code>, so <code>salmon-toy-page.service</code>: the image's port 80 on <code>--lb-port</code></td></tr>
 </table>
 ```
 
@@ -126,6 +130,10 @@ The VM serves one page, so `/slow/*` answers `404` through the balancer; the pat
 Three of those exist only because a regional external ALB is an Envoy fleet rather than a Google frontend, and that is what the tier is really testing: the proxies run _inside_ the VPC, in a proxy-only subnet that must already exist in the region; they reach the backends **from that subnet's range**, so the backend firewall has to allow it — as does the separate `35.191.0.0/16` + `130.211.0.0/22` pair the _health checks_ come from, which is a different source entirely and the usual reason a balancer that came up cleanly still answers `502`; and a VM is not a backend, an instance group is.
 
 The web server is declared on the **VM side**, by the tier-2 payload. That is deliberate: a forwarding rule that merely exists proves nothing, so what the script checks is a `200` carrying the project id, and the only thing that can put that body there is salmon running on the machine. A green tier 3 is therefore a second, independent proof that the tier-2 hand-off worked — this time through the front door.
+
+The page is not a file salmon wrote on the VM. It is baked into an image the control side builds and pushes to the toy's own repository, and the VM runs that image as a quadlet in **system scope**, having logged podman in to the registry with the token the metadata server gives the instance's service account. So the body (`served by salmon-gcp-toy from <project>, in a container pulled from <image>`) is also the evidence for three things that were written from documentation: `quadletContainer` as root under the system manager, `instanceLogin` on a real instance, and a pull through the auth file that login wrote. The script's verdict line says `from the VM's container` only when the body names the image. **None of this has been run against a real project yet** (see the gaps below for what was run instead).
+
+Until this change tier 3 served the page from an authored unit, `salmon-toy-web.service` (`python3 -m http.server`). A VM provisioned by that toy is not converted: its account and scopes were fixed when it was created (the instance node then fails on the scopes and changes nothing), and its old unit would still hold the port. Take the toy down and up again.
 
 ## Step 1 — dry run, no GCP calls
 
@@ -291,6 +299,12 @@ The script exits non-zero on any failure, retry, unexpected re-apply, or leftove
 - **Tier 3's proxy range must avoid `10.128.0.0/9`.** The `default` network is an _auto mode_ VPC, and that whole block belongs to the subnets GCP creates per region on its own — including for regions that do not exist yet. Hence the `192.168.100.0/24` default. It also has to be `/26` or larger, and only one `ACTIVE` proxy-only subnet may exist per network per region, so a second concurrent tier-3 run in the _same_ project (not the same organization) will collide.
 
 
+- **Tier 3 builds and pushes an image, so it needs `podman` on the commanding machine** (tier 1 already does) and pulls `docker.io/library/nginx:alpine` there once. The VM pulls only from the toy's repository; what it fetches from elsewhere is the `podman` package, over the external address it has.
+
+
+- **Tier 3 creates the instance as `<prefix>-sa`.** Whoever runs the toy needs `iam.serviceAccounts.actAs` on that account (a project owner has it), and the grant that lets the account read the repository is made minutes before the VM pulls: an IAM binding that has not propagated yet shows as a failed `podman-quadlet-image` on the VM (`denied`), which the script's retry pass is there for.
+
+
 - **A tier-3 backend is `UNHEALTHY` for a minute or two after `up`.** The balancer answers `502` until the first health checks pass, which is why the script waits up to five minutes for the page rather than fetching once. If it never arrives, the script prints the backend's health, because the cause is nearly always a firewall rule rather than the balancer.
 
 
@@ -306,7 +320,10 @@ The script exits non-zero on any failure, retry, unexpected re-apply, or leftove
 - **The secret delivery has not been run against a real VM yet.** The remote scripts are covered by Layer 0 tests that run them under a local `sh`, and the ssh command line by its rendering; `sudo -n sh -c` reading the secret from ssh's standard input on a real guest is what the first tier-2 run will show.
 
 
-- **`Gcp.SecretManager.secretFile` is not exercised by the toy at all.** It is the on-machine transport (the instance reads Secret Manager as its own service account); the toy's VM has no service account granted on anything, and only the `gcloud` argv and the local placement are tested.
+- **`Gcp.SecretManager.secretFile` is not exercised by the toy at all.** It is the on-machine transport (the instance reads Secret Manager as its own service account); the toy's VM runs as `<prefix>-sa` at tier 3 only, which is granted nothing on a secret, and only the `gcloud` argv and the local placement are tested.
+
+
+- **Tier 3's container has not been run against a real project yet.** What was run: Layer 0 tests of both graphs (`Test/GcpToySpec.hs`: the same image reference on both sides, login before pull before the unit, the instance standing on the push, the account and the grant, tier 2 and the peer unchanged); podman 4.9.3's _system_ generator in dry-run on the rendered `salmon-toy-page.container`, which it accepts; and the page's Containerfile built and run by hand with rootless podman, answering with the page. What the first tier-3 run will show: that `gcloud compute instances create --service-account ... --scopes cloud-platform` is accepted, that the metadata server's token logs podman in to Artifact Registry (`instanceLogin` has only ever met a stand-in), that the pull through that auth file works, that `quadletContainer` behaves as root under the system manager as it does in user scope (`/etc/containers/systemd`, the key-less label check, `daemon-reload` and restart), and that a second pass skips the login (its expiry stamp), the pull and the unit. The quadlet declares no `containerReady`, so `up` is done when the container exists; whether it serves is what the balancer's health check and the script's fetch say.
 
 
 - **An instance's addresses are not checked for drift.** `gceInstance`'s check reads the instance's status only, so an instance that exists on another internal address than the declared one is reported satisfied.

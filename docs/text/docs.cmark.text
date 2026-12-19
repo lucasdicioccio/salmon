@@ -1,23 +1,66 @@
-# Guides
+# Documentation
 
-These pages are generated straight from the `resources/` directory of the [salmon repository](https://github.com/lucasdicioccio/salmon/tree/master/resources ) — the repository is always the canonical source, and may be ahead of what is published here.
+The site is in five parts. If you are new, read [Getting started](/getting-started.html ) and then [The salmon model](/docs-salmon-core.html ); come back to the rest when you have a task in mind.
 
-- [**The salmon model**](/docs-salmon-core.html ) — the general, domain-independent model that lives in `salmon-core` (`Graph`, `OpGraph`, `Track`, `Eval`), why it is shaped this way, and where else it could be pointed. Start here for the _why_.
+Most pages are generated from the [salmon repository](https://github.com/lucasdicioccio/salmon ), which is the canonical source and may be ahead of what is published here.
 
-- [**How to write and test salmon ops**](/docs-howto-ops.html ) — the cookbook: copy the patterns, adapt the names, and you produce a valid `Op`. Written to be usable as a reference even by less-context-heavy tooling. Start here for the _how_.
+## Articles: what salmon is and why
 
-- [**Salmon ops patterns**](/docs-salmon-ops-patterns.html ) — recurring shapes worth reusing across recipes, such as a one-time privileged bootstrap.
+- [**The salmon model**](/docs-salmon-core.html ): `Graph`, `OpGraph`, `Track`, `Eval`, and why "create a file" and "turn a server up" are one type.
 
-- [**`run serve`: convergence and supervision**](/docs-serve-supervision.html ) — what the long-running mode gives you for free (convergence, `status`/`force`/`pause`, self-healing on re-declaration), how to try it, the line protocol, the HTTP API and event stream, the web UI, TLS over TCP, pull mode and the status sink, and what to decorate a node with (`check`, `Supervision`, `managed`) to get more out of it.
+- [**`run serve`: convergence and supervision**](/docs-serve-supervision.html ): the long-running mode, what it gives for free, the line protocol, the HTTP API and web UI, pull mode.
 
-- [**A Postgres pair whose primary is declared, not discovered**](/docs-postgres-pair.html ) — what a switchover does step by step, when the recipe refuses and why, and how to watch a client keep writing across one with the `salmon-toy-qemu-pg-ha` demo.
+- [**A Postgres pair whose primary is declared, not discovered**](/docs-postgres-pair.html ): switchover step by step, refused failovers, rejoins.
 
-- [**Validating the GCP builtins against a real project**](/docs-gcp-toy-validation.html ) — the playbook for exercising the `Gcp.*` builtins in a sandbox you are willing to destroy, with the `salmon-gcp-toy` binary.
+- [**Salmon next to Ansible, Terraform, Patroni and repmgr**](/docs-comparison.html ): what it does that they do not, and when to choose one of them instead.
+
+- [**Salmon ops patterns**](/docs-salmon-ops-patterns.html ): recurring shapes across recipes, such as a one-time privileged bootstrap.
 
 
-One more document exists only in the repository:
+## How-tos: one task each
 
-- [`CLAUDE.md`](https://github.com/lucasdicioccio/salmon/blob/master/CLAUDE.md ) — the architecture module by module and the repository-level conventions (package layering, idempotency, failure propagation), for anyone, human or AI, working in the codebase.
+[**All how-tos**](/howtos.html ), by task. The long ones:
+
+- [**How to write and test salmon ops**](/docs-howto-ops.html ): the cookbook for writing a node, wiring it into a binary and testing it.
+
+- [**The self-hosted tunnel: first real try**](/docs-tunnel-first-try.html ): one public edge, one machine behind NAT.
+
+- [**Validating the GCP builtins against a real project**](/docs-gcp-toy-validation.html ): a throwaway, tiered exercise in a sandbox project.
+
+
+## Reference: generated from the source tree
+
+[**Reference**](/builtins.html ) has the index. Everything listed there is generated when the site is built, so it cannot miss a module or a binary:
+
+- [**Builtin nodes**](/reference-builtins.html ) and [**Recipes**](/reference-recipes.html ): every module, what it covers, the deepest test layer that reaches it.
+
+- [**Binaries**](/reference-binaries.html ): every executable the repository builds, and which are released; the long entries are in [The salmon-apps binaries](/docs-salmon-apps.html ).
+
+- [**Maturity matrix**](/maturity.html ): per module and per test layer, what the test suite exercises.
+
+
+## Log: what we did and what we found
+
+Dated articles on how things are built and how far they have been taken, each ending with what has actually been run. [All log articles](/log.html ).
+
+- [**How we test recipes**](/log-how-we-test.html )
+
+- [**Google Cloud coverage**](/log-gcp-coverage.html )
+
+- [**Fleet mode**](/log-fleet-mode.html )
+
+- [**The tunnel's modes**](/log-tunnel-modes.html )
+
+
+## For contributors
+
+- [**Module notes**](/docs-module-notes.html ): module by module, what is load-bearing, what was a defect first, and what has and has not been run. Long, and written for people changing the code.
+
+- [**Graph profiles**](/docs-graph-profiles.html ): how the graph machinery scales, measured.
+
+- [**Design specs**](/specs.html ): design sketches, each headed by what of it has shipped.
+
+- [`CLAUDE.md`](https://github.com/lucasdicioccio/salmon/blob/master/CLAUDE.md ): the architecture and the conventions for node authors, in one page.
 
 
 

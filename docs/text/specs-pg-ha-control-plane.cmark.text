@@ -2,7 +2,7 @@ _Generated from [`specs/pg-ha-control-plane.md`](https://github.com/lucasdiciocc
 
 # HA Postgres + bouncer + app-instance + LB control plane
 
-Status: draft / not implemented as a whole. Of the phased plan, only the first half of phase 1 exists: the operator-driven pair of `specs/pg-switchover.md` (`SreBox.PostgresPair`, `salmon-pgpair`); the Patroni half is still a sketch, and phases 3–7 (app-instance recipe, LB and DNS wiring, `ControlPlaneSeed`, hardware profiles, monitoring) have no code. This is a design sketch to react to, not a committed plan.
+Status: draft / not implemented as a whole. Of the phased plan, only the first half of phase 1 exists: the operator-driven pair of `specs/pg-switchover.md` (`SreBox.PostgresPair`, `salmon-pgpair`); the Patroni half is still a sketch. Phase 3 has its recipe (`SreBox.AppInstance`: one instance against one bouncer of a pair), phase 4 its pure fan-out (`SreBox.DnsFanout`), and phase 5 a first slice, `salmon-control-plane` (`ControlPlane.*`, on the pair only; see "`salmon-control-plane`" in `resources/module-notes.md`), all Layer 0 only. Phases 6–7 (hardware profiles, monitoring) have no code. This is a design sketch to react to, not a committed plan.
 
 The database tier (§1–2) has moved to `pg-switchover.md` (operator-driven, two nodes) and `pg-patroni.md` (automatic failover). This spec keeps the bouncer/app/LB/DNS/monitoring picture around them.
 
@@ -192,6 +192,8 @@ Two independently-shippable pieces, not one:
 
 - **Monitoring stack**: Prometheus + node_exporter + something for alerts (Alertmanager? a hosted service?) — needs a decision before §5 can be more than a stub.
 
+- (Decided for phase 3, see "`SreBox.AppInstance`" in `resources/module-notes.md`: a generic app instance of which internaltool is one, and one connection string to one named bouncer, since every bouncer of a `PostgresPair` routes to the declared primary. The two questions below are kept as they were asked.)
+
 - **"Internaltool" vs. generic app-instance**: is `SreBox.Postgrest` close enough to fork/mirror directly, or does internaltool need meaningfully different shape (its own migrations, non-PostgREST HTTP surface, different secret set)? Affects whether §4's `AppInstanceSeed` is its own new module or a thin renaming of `PostgrestSeed`.
 
 - **Cross-wiring in the diagram** (every `internaltool.X.N` reaching _both_ bouncers, not just its "own" one): intentional (read replicas via the standby-side bouncer, or just redundancy), or a simplification in the sketch? Determines whether `AppInstanceSetup` takes one connstring or a primary/replica pair.
@@ -211,7 +213,7 @@ Two independently-shippable pieces, not one:
 
 - .1 `ControlPlaneSeed` (§4) tying 1–4 together end to end for one tier.
 
-- .1 `HardwareProfile`/`Tier` (§3) threaded through, second tier added.
+- .1 `HardwareProfile`/`Tier` (§3) threaded through, second tier added. (Done, Layer 0: `cp_profile`, see "`cp_profile`" in `resources/module-notes.md`; the tier decides placement, the profile's sizes feed the pair's settings and the bouncers' pool fields; no tier carries default numbers.)
 
 - .1 Monitoring (§5), stub scope.
 

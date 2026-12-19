@@ -1,0 +1,383 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - The salmon-apps binaries</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - The salmon-apps binaries"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - The salmon-apps binaries"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><meta property="og:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/docs-salmon-apps.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-salmon-apps.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,","headline":"The salmon-apps binaries","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html" class="doc-nav-current" aria-current="page">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#the-salmon-apps-binaries">The salmon-apps binaries</a></li><li class="doc-toc-level-3"><a href="#getting-them">Getting them</a></li><li class="doc-toc-level-3"><a href="#how-what-has-been-run-is-meant">How “what has been run” is meant</a></li><li class="doc-toc-level-3"><a href="#at-a-glance">At a glance</a></li><li class="doc-toc-level-3"><a href="#postgres">Postgres</a></li><li class="doc-toc-level-3"><a href="#machines-and-fleets">Machines and fleets</a></li><li class="doc-toc-level-3"><a href="#google-cloud">Google Cloud</a></li><li class="doc-toc-level-3"><a href="#test-harnesses-and-demos">Test harnesses and demos</a></li><li class="doc-toc-level-3"><a href="#repository-tooling">Repository tooling</a></li></ul></nav><article><header class="heading"><h1>The salmon-apps binaries</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2859 words, 17 code snippets, 22 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-tunnel-first-try.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">10/12</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-howto-ops.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-apps.md"><code>resources/salmon-apps.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="the-salmon-apps-binaries">The salmon-apps binaries</h2>
+<p><code>salmon-apps</code> is the package of shipped binaries: each one is a small <code>Main</code>
+over a recipe or a reader, and this page has one entry per binary, saying what
+it is for, what its seed looks like, the shortest command line that does
+something, and what of it has actually been run.</p>
+<p>Most of them speak the protocol every salmon binary shares
+(<code>Salmon.Builtin.CommandLine</code>): <code>config &lt;seed args&gt;</code> prints a JSON directive,
+and <code>run up|down|tree|dag|serve</code> reads one on stdin.</p>
+<pre><code class="language-sh">salmon-X config &lt;seed args&gt; | salmon-X run tree   # what would be declared
+salmon-X config &lt;seed args&gt; | salmon-X run up     # converge it
+salmon-X config &lt;seed args&gt; | salmon-X run down   # tear it down
+salmon-X run serve --http PATH                    # keep converging; seeds arrive as lines
+</code></pre>
+<p>Three do not, because they converge nothing: <code>salmon-fleet</code> and <code>salmon-tui</code>
+read what other binaries report, and <code>salmon-report</code> has a driver of its own
+that only ever runs <code>check</code>s.</p>
+<h3 id="getting-them">Getting them</h3>
+<p><code>salmon-migrator</code>, <code>salmon-pgpair</code>, <code>salmon-fleet</code> and <code>salmon-tui</code> are
+published as prebuilt, stripped binaries on
+<a href="https://github.com/lucasdicioccio/salmon/releases">GitHub Releases</a>,
+linux-x86_64 only:</p>
+<pre><code class="language-sh">curl -fsSL https://github.com/lucasdicioccio/salmon/releases/latest/download/salmon-pgpair-linux-x86_64 -o salmon-pgpair &amp;&amp; chmod +x salmon-pgpair
+</code></pre>
+<p>Every other binary here is build-from-source only, being a demo, a test
+harness or an internal tool rather than something to depend on:</p>
+<pre><code class="language-sh">cabal build salmon-apps            # all of them
+cabal list-bin salmon-gcp-toy      # where one of them landed
+</code></pre>
+<h3 id="how-what-has-been-run-is-meant">How “what has been run” is meant</h3>
+<p>The repository’s tests come in layers (see <code>salmon-ops-recipes/test/Test/Harness.hs</code>):
+<strong>Layer 0</strong> is pure or in-process (the graph a seed declares, rendered scripts
+and argument lists, parsers); <strong>Layer 2</strong> runs real recipes in disposable
+podman containers or user-scope systemd; <strong>Layer 3</strong> boots qemu VMs. A binary
+said to be “Layer 0 only” has had its declarations checked and nothing it
+declares actually applied by a test. Where something was run by hand, the
+entry says so, and says against what.</p>
+<h3 id="at-a-glance">At a glance</h3>
+<table>
+<tr><th>Binary</th><th>For</th><th>Released</th><th>Exercised</th></tr>
+<tr><td><code>salmon-migrator</code></td><td>Postgres migrations, template databases, clones</td><td>yes</td><td><code>template</code> in a VM (Layer 3); template/clone nodes in a container (Layer 2)</td></tr>
+<tr><td><code>salmon-pgpair</code></td><td>a Postgres primary/standby pair whose primary is declared</td><td>yes</td><td>switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers</td></tr>
+<tr><td><code>salmon-pg-backup</code></td><td>a <code>pg_dump</code> now, or the cron job that keeps taking one, here or over ssh</td><td>no</td><td><code>dump --over</code> and <code>schedule</code> in a VM (Layer 3)</td></tr>
+<tr><td><code>salmon-pgvector-demo</code></td><td>index a directory into pgvector, then search it by similarity</td><td>no</td><td>Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary</td></tr>
+<tr><td><code>salmon-init-locally</code></td><td>the salmon user, its sudoers entry, an authorized key</td><td>no</td><td>no test of its own</td></tr>
+<tr><td><code>salmon-fleet</code></td><td>the controller's side of pull mode: fold status documents, make and use signing keys</td><td>yes</td><td>Layer 0</td></tr>
+<tr><td><code>salmon-tui</code></td><td>a terminal client of <code>run serve --http</code> / <code>--http-tcp</code></td><td>yes</td><td>its client library against a real in-process server; the screen has no test</td></tr>
+<tr><td><code>salmon-report</code></td><td>a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability)</td><td>no</td><td>end to end on loopback; no real NAT or gateway</td></tr>
+<tr><td><code>salmon-gcp-toy</code></td><td>a tiered, throwaway exercise of the GCP builtins</td><td>no</td><td>tiers 0 and 1 against a real project; several later options not yet</td></tr>
+<tr><td><code>salmon-cloudrun</code></td><td>Cloud Run services, secrets and a load balancer from one JSON file</td><td>no</td><td>Layer 0 only</td></tr>
+<tr><td><code>salmon-toy-qemu-pg-ha</code></td><td>the <code>salmon-pgpair</code> demo on three qemu guests it makes itself</td><td>no</td><td>the one-shot demo; the <code>run serve</code> session not with guests booted</td></tr>
+<tr><td><code>salmon-toy-clickhouse</code></td><td>a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill</td><td>no</td><td>Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary</td></tr>
+<tr><td><code>salmon-patroni-rootfs</code></td><td>the root filesystems of the three-VM Patroni test harness</td><td>no</td><td>builds what that harness boots; no test of its own</td></tr>
+<tr><td><code>salmon-docs-sync</code></td><td>rebuild, commit and push this website when its sources change</td><td>no</td><td>runs on this repository</td></tr>
+</table>
+<h3 id="postgres">Postgres</h3>
+<h4 id="salmon-migrator">salmon-migrator</h4>
+<p>Applies SQL migrations to a Postgres database on a Debian-like machine, in two
+sets: <em>superuser</em> migrations, run first as the <code>postgres</code> system user, and
+<em>owner</em> migrations, run as the database’s owner role with a password read
+from a file. Three subcommands share that shape:</p>
+<ul>
+<li><code>migrate</code> moves a live database forward in place;
+</li>
+<li><code>template</code> builds a template database from the same migrations: created
+from nothing, migrated, then locked (<code>IS_TEMPLATE</code>, no connections), skipped
+while the migration files are unchanged and dropped and rebuilt when any of
+them changes; it refuses to replace a database salmon did not build as a
+template;
+</li>
+<li><code>clone</code> copies a database from such a template (one per preview branch,
+say); <code>--retain</code> keeps it on <code>down</code>, without it <code>down</code> drops it; it refuses
+to touch a database salmon did not itself clone.
+</li>
+</ul>
+<p>The <code>apt-get</code> installs are batched by a registered rewrite, so under
+<code>run serve</code> they are collected across every declaration the server holds.</p>
+<pre><code class="language-sh">salmon-migrator config migrate --db app --db-owner app --db-passfile /etc/app/db.pass \
+  --superuser-root migrations/superuser --owner-root migrations/owner \
+  | salmon-migrator run up
+salmon-migrator config template --db app_template --db-owner app --db-passfile /etc/app/db.pass | salmon-migrator run up
+salmon-migrator config clone --db preview_my_branch --template app_template --retain | salmon-migrator run up
+</code></pre>
+<p><strong>Run:</strong> <code>config template</code> is driven through the real binary on a real
+Postgres in a qemu VM (<code>Test/MigratorTemplateSpec.hs</code>, Layer 3): build, skip
+when unchanged, rebuild on a changed migration, and plain-SQL clones of the
+result. The template and clone nodes underneath are run against a container
+(<code>Test/PostgresTemplateSpec.hs</code>, Layer 2). No test drives <code>config migrate</code> or
+<code>config clone</code> through the binary itself. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Migrator.hs"><code>Migrator.hs</code></a>.</p>
+<h4 id="salmon-pgpair">salmon-pgpair</h4>
+<p>A two-machine Postgres pair with a <em>declared</em> primary, and a pgbouncer that
+follows it. Moving the primary is an edit to one word of the seed, not a
+procedure: a pass makes the machines agree with it (pause the bouncer, stop the
+old primary cleanly, promote the other, repoint the bouncer, rejoin the old one
+through <code>pg_rewind</code>). A failover with a lost member is refused unless
+<code>--may-discard</code> names the side whose writes may be lost; <code>--seed</code> builds one
+side from the other the first time; <code>--reseed</code> allows re-cloning a standby that
+has fallen too far behind. Run it from a machine that is neither member.</p>
+<p>It assumes what it does not provision, because a recipe that ships secrets
+picks a transport for everybody: a cluster on both machines, pgbouncer and its
+<code>userlist.txt</code> on the bouncer, and the <code>.pgpass</code> files it names on all three
+(<code>SreBox.PostgresPairPrereqs</code> declares that layer for a binary composing the
+pair as a library; this one does not).</p>
+<pre><code class="language-sh">salmon-pgpair config --primary A --a HOST_A --b HOST_B --bouncer HOST_C | salmon-pgpair run up
+salmon-pgpair config --primary B --a HOST_A --b HOST_B --bouncer HOST_C | salmon-pgpair run up   # the switchover
+</code></pre>
+<p><code>--conn-security plain|tls-scram|tls-cert</code> (with <code>--tls-ca</code>,
+<code>--tls-verify-full</code>, <code>--tls-server-cert</code>/<code>--tls-server-key</code>) sets what the
+replication and rewind connections between the two machines must be.
+<code>--keep-lost-member-slot</code> makes a promotion first give the new primary a
+replication slot for the member it replaces, so that member can be rewound
+and rejoin rather than be re-seeded (bounded by <code>max_slot_wal_keep_size</code>).
+Without it the directive is the one it always was.</p>
+<p><strong>Run:</strong> the binary is driven in qemu VMs with a client writing through the
+bouncer while the primary moves twice (<code>Test/PgPairDemoSpec.hs</code>, Layer 3).
+The <code>--conn-security</code> modes were exercised by hand on two Debian trixie
+containers (Postgres 17), not in the qemu tier. The full story, including what
+it refuses and why, is the <a href="/salmon/docs-postgres-pair.html">Postgres pair guide</a>. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PgPair.hs"><code>PgPair.hs</code></a>.</p>
+<h4 id="salmon-pg-backup">salmon-pg-backup</h4>
+<p>Takes a Postgres dump, or installs the <code>cron.d</code> job that keeps taking one
+(and takes one immediately, so a broken credential shows now rather than at
+03:17 tomorrow). With <code>--over USER@HOST</code> it uploads <em>itself</em> to that machine,
+runs there with the same directive, and with <code>--fetch-into DIR</code> pulls the dump
+back; the target needs nothing beyond <code>rsync</code>, <code>bash</code> and a Postgres client.
+The dump’s timestamp is frozen in the directive on the controlling machine, so
+both ends name the same file and re-running the same directive is a no-op.</p>
+<p>Credentials never go on a command line: <code>--pgpass</code>, <code>--pg-service-file</code> with
+<code>--pg-service</code>, or <code>--client-cert</code>/<code>--client-key</code>/<code>--client-ca</code> become libpq
+environment variables, and the default is peer authentication over the local
+socket. The binary creates none of those files.</p>
+<pre><code class="language-sh">salmon-pg-backup config --database app | salmon-pg-backup run up                         # dump here, now
+salmon-pg-backup config --database app --action schedule | salmon-pg-backup run up       # daily, at 03:17
+salmon-pg-backup config --database app --over root@db1 --fetch-into ./dumps | salmon-pg-backup run up
+</code></pre>
+<p><strong>Run:</strong> <code>--action dump --over</code> (upload, dump, fetch, the row found in the
+fetched file) and <code>--action schedule</code> (the <code>cron.d</code> entry) against a real
+Postgres in a qemu VM (<code>Test/PgBackupSpec.hs</code>, Layer 3); the generated script
+and the freshness verdict are Layer 0 (<code>Test/PostgresBackupSpec.hs</code>). The
+<code>--gcs-bucket</code> copy and the non-peer credential modes are not in those tests.
+Code: <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PgBackup.hs"><code>PgBackup.hs</code></a>.</p>
+<h4 id="salmon-pgvector-demo">salmon-pgvector-demo</h4>
+<p><code>SreBox.PgVectorDemo</code> as a binary: walk a directory, embed each file, upsert
+the vectors into a pgvector table of a local cluster, and search them by cosine
+distance. The embedder is one of three: <code>--hash-dimension N</code> (a sha256
+stand-in with no meaning, so the whole path runs with no model), a llama.cpp
+server (<code>--llama-*</code>), or clip.cpp (<code>--clip-*</code>). Rows record their embedder, a
+second pass embeds only what changed, and nothing is ever deleted (rows of
+removed files are counted as stale). <code>search</code> reads the same directive on stdin
+and never writes.</p>
+<pre><code class="language-sh">t=salmon-pgvector-demo
+$t config --dir ./notes --hash-dimension 64 | $t run up
+$t config --dir ./notes --hash-dimension 64 | $t search --text &quot;wal archiving&quot; --limit 5
+</code></pre>
+<p><strong>Run:</strong> Layer 0 (<code>Test/PgVectorDemoSpec.hs</code>), and the recipe’s nodes once in
+a <code>debian:trixie</code> container with PostgreSQL 17 and the stand-in embedder
+(Layer 2, on 2026-10-17). <strong>Not run:</strong> the binary beyond <code>config</code> and
+<code>run tree</code>, <code>search</code> from the binary, any real model, the PGDG source, <code>serve</code>.
+The details are in the <a href="/salmon/docs-module-notes.html">module notes</a>. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PgVectorDemo.hs"><code>PgVectorDemo.hs</code></a>.</p>
+<h3 id="machines-and-fleets">Machines and fleets</h3>
+<h4 id="salmon-init-locally">salmon-init-locally</h4>
+<p>The local-machine salmon setup: a <code>salmon</code> user in the <code>sudo</code> group with no
+password, <code>/etc/sudoers.d/salmon</code> granting it passwordless sudo, its home
+directory, and, with <code>--authorized-key-file</code>, one public key appended to its
+<code>authorized_keys</code> (the file is read on the commanding machine at <code>config</code>
+time; the recipe only sees the key it is handed).</p>
+<pre><code class="language-sh">salmon-init-locally config --authorized-key-file ~/.ssh/id_ed25519.pub | sudo salmon-init-locally run up
+</code></pre>
+<p><strong>Run:</strong> no test exercises it. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Initializer.hs"><code>Initializer.hs</code></a>,
+over <code>SreBox.Initialize</code>.</p>
+<h4 id="salmon-fleet">salmon-fleet</h4>
+<p>The controller’s side of pull mode (see the
+<a href="/salmon/docs-serve-supervision.html"><code>run serve</code> guide</a>). It writes nothing a host reads.</p>
+<ul>
+<li><code>status DIR [--label L] [--stale SECONDS] [--json]</code> folds the status
+documents that each host’s <code>run serve --status-sink</code> writes into <code>DIR</code>, one
+line per host. Tab-separated when piped; a bordered table on a terminal
+(<code>--pretty</code>/<code>--no-pretty</code> force either).
+</li>
+<li><code>keygen --out FILE [--alg KIND]</code> writes a key pair as JWK files: <code>FILE</code>
+(mode 0600) and <code>FILE.pub</code>, which hosts are given as <code>--follow-key</code>. It
+refuses to overwrite an existing key. <code>KIND</code> is <code>ed25519</code> (the default),
+<code>p256</code>, <code>p384</code>, <code>p521</code>, <code>rsa2048</code>, <code>rsa3072</code> or <code>rsa4096</code>; ECDSA and RSA
+signatures differ at each signing, and hosts verify them all the same.
+</li>
+<li><code>sign --key FILE [--label L] [--out FILE]</code> wraps the document on stdin in a
+signed envelope; a host following another label refuses it.
+</li>
+<li><code>describe</code> and <code>run DIR</code> expose <code>status</code> alone as a one-shot JSON tool for
+other programs.
+</li>
+</ul>
+<pre><code class="language-sh">salmon-fleet status /srv/salmon-status
+salmon-fleet keygen --out fleet.jwk
+salmon-fleet sign --key fleet.jwk --label web &lt; directive.json &gt; signed.json
+</code></pre>
+<p><strong>Run:</strong> Layer 0: the table and the tab-separated output are pinned by goldens
+(<code>salmon-apps/test/Test/FleetSpec.hs</code>), and the fold and the signature format
+are tested in-process with the status sink and pull mode
+(<code>Test/StatusSinkSpec.hs</code>, <code>Test/FollowSignatureSpec.hs</code>). Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Fleet.hs"><code>Fleet.hs</code></a>.</p>
+<h4 id="salmon-tui">salmon-tui</h4>
+<p>A terminal client of a running <code>run serve</code>: over the unix socket given to
+<code>--http PATH</code>, or over <code>--http-tcp</code>’s TLS listener with a bearer token read
+from a file (refused if others can read it) and, optionally, a pinned
+certificate. It reads <code>/dag</code> once, follows <code>/events</code>, and draws the node table;
+<code>enter</code> expands a node (help, notes, edges, last check, a live tail of its
+output), <code>r</code> re-reads, <code>q</code> quits. Only a line typed after <code>:</code> touches the loop,
+sent as a serve command; every other read bypasses it.</p>
+<pre><code class="language-sh">salmon-tui $XDG_RUNTIME_DIR/my.http
+salmon-tui https://host:8443 --token-file token --cacert server.crt
+</code></pre>
+<p><strong>Run:</strong> the client underneath (<code>Salmon.Client.Model</code>, <code>Salmon.Client.Http</code>)
+is tested: QuickCheck properties of the model against a reference, and the HTTP
+client against a real in-process server over TLS (<code>Test/ServeTlsSpec.hs</code>). The
+<code>brick</code> screen itself has no automated test. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Tui.hs"><code>Tui.hs</code></a>.</p>
+<h4 id="salmon-report">salmon-report</h4>
+<p>A read-only report of what a network can do, built from probes: each probe is
+an ordinary node whose <code>check</code> gathers one fact, and the binary’s own driver
+runs every <code>check</code> concurrently with a per-probe timeout and never calls <code>up</code>.
+Nothing is converged, and no third-party service is contacted unless declared:
+there is no default target, server or port list.</p>
+<ul>
+<li><code>--name</code>, <code>--tcp HOST:PORT</code>, <code>--echo URL</code>, and UPnP/NAT-PMP discovery of the
+gateway (<code>--no-upnp</code>, <code>--no-natpmp</code> to skip);
+</li>
+<li><code>--domain D</code> with <code>--ns</code>, <code>--zone PROJECT/ZONE</code> (read with <code>gcloud</code>),
+<code>--record</code> and <code>--resolver</code>: is the domain delegated to the servers meant to
+serve it, do they agree, do declared names resolve as the zone says;
+</li>
+<li><code>--domain D --caa ISSUER</code> (repeatable): may that certificate authority issue
+for <code>D</code> and <code>*.D</code>, by the CAA records from <code>D</code> up to its TLD (RFC 8659);
+</li>
+<li><code>--nmap HOST:PORTS</code>: one unprivileged connect scan of one declared host;
+</li>
+<li><code>--stun HOST:PORT</code>: the mapped address each declared STUN server sees, and
+whether the NAT’s mapping depends on the destination;
+</li>
+<li><code>--inbound HOST:PORT[@LISTEN]</code> with <code>--vantage-ssh [USER@]HOST</code>: does a
+connection from a second, declared machine arrive;
+</li>
+<li><code>--hairpin [ADDR:]PORT[@LISTEN]</code>: does a connection to the gateway’s
+external address on an already-mapped port come back in.
+</li>
+</ul>
+<pre><code class="language-sh">salmon-report config --name example.org --tcp example.org:443 | salmon-report run report
+salmon-report config --nmap example.org:22,443 | salmon-report run report --json
+</code></pre>
+<p><strong>Run:</strong> end to end on loopback (nmap scans, a stand-in STUN responder, a
+stand-in <code>ssh</code> for the inbound probes, hairpin with discovery turned off), with
+parsers on captured or standard fixtures. <strong>Not run:</strong> a real STUN server,
+NAT or gateway, a real second machine over <code>ssh</code>, <code>upnpc</code> itself, and the
+<code>--zone</code> read through <code>gcloud</code>. The filtering half of the NAT type is not done.
+The per-probe detail is in the <a href="/salmon/docs-module-notes.html">module notes</a>. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Report.hs"><code>Report.hs</code></a>.</p>
+<h3 id="google-cloud">Google Cloud</h3>
+<h4 id="salmon-gcp-toy">salmon-gcp-toy</h4>
+<p>A throwaway, tiered exercise of the <code>Gcp.*</code> builtins against a real project,
+in a sandbox meant to be deleted. Tiers are cumulative and ordered by cost:
+<strong>0</strong> a project (created by default), billing, APIs, a bucket, a service
+account, IAM, an Artifact Registry repository; <strong>1</strong> an image built with
+podman, pushed, and deployed to Cloud Run; <strong>2</strong> a VM trusting a
+salmon-generated SSH CA, onto which the binary uploads and runs itself;
+<strong>3</strong> a regional external Application Load Balancer in front of that VM.
+When the toy created the project, <code>run down</code> removes every resource one by one
+and then deletes the project, which sweeps whatever a buggy <code>down</code> left.</p>
+<pre><code class="language-sh">salmon-apps/scripts/gcp-toy-validate.sh -- \
+  --project salmon-toy-$(date +%s) --organization ORG_ID --billing-account BILLING_ID --tier 0
+</code></pre>
+<p>The script drives <code>up</code> → <code>up</code> → <code>down</code> and reports what each pass did;
+<code>salmon-apps/scripts/gcp-toy-serve.sh</code> keeps the same binary under <code>run serve</code>.</p>
+<p><strong>Run:</strong> tiers 0 and 1 against a real project; those runs found the
+eventual-consistency retries and the authfile fix the
+<a href="/salmon/docs-gcp-toy-validation.html">playbook</a> records. <strong>Not run against a real project
+yet:</strong> the one-pass tier 2, the peer, the secret delivery, tier 3’s container,
+the DNS zone and the HTTPS balancer; the playbook lists each gap and what was
+run instead. Code: <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/GcpToy.hs"><code>GcpToy.hs</code></a>.</p>
+<h4 id="salmon-cloudrun">salmon-cloudrun</h4>
+<p>A Cloud Run turnup from one JSON file: the services (deployed from images
+already in a registry), the account each runs as (<code>{&quot;create&quot;: ID}</code> or
+<code>{&quot;email&quot;: ADDRESS}</code>), its plain environment, the Secret Manager secrets bound
+to it as variables or files, the secrets the turnup itself makes (optionally
+uploaded from a <code>source_file</code> path), and optionally a regional external
+Application Load Balancer in front. An unknown key in the file is refused, and
+<code>config</code> collects every problem it finds before printing anything. No secret
+byte is in the file, the directive, a node’s text or a command line.</p>
+<p><code>run down</code> removes only what is provably this turnup’s and holds no data: the
+services, which carry a <code>salmon-turnup=NAME</code> label, and the balancer’s
+resources. Secrets, service accounts, grants, the proxy-only subnet and the
+APIs are kept, and their nodes say so.</p>
+<pre><code class="language-sh">salmon-cloudrun config --file turnup.json | salmon-cloudrun run tree
+salmon-cloudrun config --file turnup.json | salmon-cloudrun run up
+</code></pre>
+<p><strong>Layer 0 only.</strong> The parser, the refusals, the folded graph and the deploy’s
+argument list are tested (<code>salmon-apps/test/Test/CloudrunSpec.hs</code>), and
+<code>config</code> and <code>run tree</code> were run by hand on the documented example. No node’s
+<code>up</code>, <code>check</code> or <code>down</code> has been run, and nothing has been run against a real
+project. The example file is in the module header of
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Cloudrun.hs"><code>Cloudrun.hs</code></a>.</p>
+<h3 id="test-harnesses-and-demos">Test harnesses and demos</h3>
+<h4 id="salmon-toy-qemu-pg-ha">salmon-toy-qemu-pg-ha</h4>
+<p>The <code>salmon-pgpair</code> demo, on three qemu guests the binary makes for itself (two
+Postgres members and a bouncer), with a client that keeps writing while the
+primary moves and says at the end how many inserts were acknowledged, failed,
+or went missing. <code>prereqs</code> is the only part that needs root (debootstrapped
+root filesystems); everything after it runs as an unprivileged user with two
+capabilities granted once and membership of the <code>kvm</code> group.</p>
+<pre><code class="language-sh">t=$(cabal list-bin salmon-toy-qemu-pg-ha)
+sudo $t config prereqs | sudo $t run up               # once: three root filesystems
+$t config up --primary A --seed B | $t run up         # once: the pair, B built from A
+$t config client --seconds 120 | $t run up &amp;          # a client, writing
+$t config up --primary B | $t run up                  # the switchover, under the client
+</code></pre>
+<p>Under <code>run serve</code> the guests stay booted and the demo is driven one line at a
+time, with extra seeds for that: <code>guests</code>, <code>writer</code> (a client the server
+holds), and faults as declarations, <code>frozen --machine M</code> and
+<code>partition --machine M --from N</code> (<code>up</code> injects, <code>down</code> heals);
+<code>salmon-apps/scripts/qemu-pg-ha-serve.sh</code> is those lines with names.</p>
+<p><strong>Run:</strong> the one-shot demo above (the module header quotes a run: 460 inserts
+acknowledged, none failed, none missing); the seeds’ graphs are Layer 0
+(<code>salmon-apps/test/Test/QemuPgHaToySpec.hs</code>), and pausing and resuming a real
+qemu process is tested without a guest. <strong>Not run with guests booted:</strong> the
+<code>run serve</code> session, the partition route inside a guest, and the held writer
+against a live pair. Its secrets are constants in the source, on purpose: it is
+a demo to read, not a deployment. See the <a href="/salmon/docs-postgres-pair.html">Postgres pair guide</a>
+(“Driving it live”). Code: <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/QemuPgHaToy.hs"><code>QemuPgHaToy.hs</code></a>.</p>
+<h4 id="salmon-toy-clickhouse">salmon-toy-clickhouse</h4>
+<p>The ClickHouse modules wired end to end, under rootless podman rather than
+qemu. <code>up</code> declares a network, three servers that each embed a member of one
+Keeper ensemble, cluster <code>main</code> (one shard, three replicas), database <code>toy</code>
+<code>ON CLUSTER</code>, the migrations of a directory, and a scheduled backup on member 1
+(hourly by default; GCS shipping only with <code>--gcs-bucket</code>/<code>--gcs-project</code>).
+<code>drill</code> is a fourth server on no network and in no cluster of the three, which
+restores <code>toy</code> from one backup file (by default the newest), so a drill reads a
+backup without touching what it is a backup of. Every container is a
+user-scope quadlet; the secrets are written once under <code>ROOT/secrets/</code>.</p>
+<pre><code class="language-sh">t=$(cabal list-bin salmon-toy-clickhouse)
+$t config up --root $HOME/chtoy --migrations salmon-apps/clickhouse-toy/migrations | $t run up
+$t config drill --root $HOME/chtoy | $t run up      # the newest backup, restored on chtoy-drill
+$t config drill --root $HOME/chtoy | $t run down
+$t config up --root $HOME/chtoy --migrations salmon-apps/clickhouse-toy/migrations | $t run down
+</code></pre>
+<p><strong>Run:</strong> Layer 0 (<code>salmon-apps/test/Test/ClickHouseToySpec.hs</code>), and the same
+graphs in process against podman and this user’s systemd, opt-in with
+<code>SALMON_TEST_CLICKHOUSE_TOY=1</code> (Layer 2); the same steps were also run by hand
+through the binary. <strong>Not run:</strong> GCS shipping or a drill from GCS, the timer
+firing on its own, a member stopped mid-way. The full demo and its rootless
+caveats are in the <a href="/salmon/docs-module-notes.html">module notes</a>. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/ClickHouseToy.hs"><code>ClickHouseToy.hs</code></a>.</p>
+<h4 id="salmon-patroni-rootfs">salmon-patroni-rootfs</h4>
+<p>The root filesystems of the three-VM Patroni test harness: one Debian rootfs
+per guest under <code>/var/lib/salmon-test-vms/patroni-{1,2,3}/root</code>, each with
+<code>postgresql</code>, <code>patroni</code>, <code>python3-etcd</code>, <code>etcd-server</code>, <code>haproxy</code> and
+<code>pgbackrest</code> baked in (the guests have no network past boot), bootable over
+9p, and with <code>/etc/ssh</code> handed to the user who typed <code>sudo</code> so the tests can
+write each guest’s SSH trust into it.</p>
+<pre><code class="language-sh">t=$(cabal list-bin salmon-patroni-rootfs)
+sudo $t config prereqs | sudo $t run up
+</code></pre>
+<p><strong>Run:</strong> it has no test of its own; what it builds is what the Layer 3
+Patroni harness (<code>Test/PatroniVms.hs</code>) boots. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PatroniRootfs.hs"><code>PatroniRootfs.hs</code></a>.</p>
+<h3 id="repository-tooling">Repository tooling</h3>
+<h4 id="salmon-docs-sync">salmon-docs-sync</h4>
+<p>Salmon on its own repository: keeps this website (<code>docs/</code>, what GitHub Pages
+serves) in step with what it is generated from. Its <code>check</code> fingerprints every
+tracked file under <code>resources/</code>, <code>specs/</code>, <code>website/src/</code> and
+<code>website/scripts/</code>, plus <code>README.md</code>, and compares the result with the stamp
+committed as <code>docs/.docs-sync-stamp</code>; its <code>up</code> runs
+<code>website/scripts/build-site.sh</code>, writes the stamp, commits <code>docs/</code> as
+<code>docs: regenerate site</code>, and pushes with the repository’s own authentication.
+It touches nothing outside <code>docs/</code>. Run it once, from cron or a post-merge
+hook, or keep it under <code>run serve</code> so a change is noticed without anybody
+asking.</p>
+<pre><code class="language-sh">salmon-docs-sync config --repo . --no-push | salmon-docs-sync run up
+</code></pre>
+<p><strong>Run:</strong> on this repository; its commits are in the history of <code>docs/</code>. It
+has no test in the suite. Code: <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/DocsSync.hs"><code>DocsSync.hs</code></a>.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/builtins.html">Reference</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/builtin-index.html">Builtin node pages</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

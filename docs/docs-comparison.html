@@ -1,0 +1,126 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Salmon next to Ansible, Terraform, Patroni and repmgr</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-comparison.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Salmon next to Ansible, Terraform, Patroni and repmgr"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Salmon next to Ansible, Terraform, Patroni and repmgr"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-comparison.html"><meta property="og:description" content="What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres"><meta name="article:published_time" content="2026-12-19T10:51:22Z"><meta name="article:modified_time" content="2026-12-19T10:51:22Z"><meta name="ks:article_json" content="/salmon/json/docs-comparison.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-comparison.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T10:51:22Z","datePublished":"2026-12-19T10:51:22Z","description":"What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres","headline":"Salmon next to Ansible, Terraform, Patroni and repmgr","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-comparison.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html" class="doc-nav-current" aria-current="page">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#salmon-next-to-ansible-terraform-patroni-and-repmgr">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li class="doc-toc-level-3"><a href="#the-one-paragraph-version">The one-paragraph version</a></li><li class="doc-toc-level-3"><a href="#against-a-general-provisioner-ansible-terraform">Against a general provisioner (Ansible, Terraform)</a></li><li class="doc-toc-level-3"><a href="#against-a-postgres-ha-tool-patroni-repmgr">Against a Postgres HA tool (Patroni, repmgr)</a></li><li class="doc-toc-level-3"><a href="#see-it-rather-than-read-it">See it rather than read it</a></li></ul></nav><article><header class="heading"><h1>Salmon next to Ansible, Terraform, Patroni and repmgr</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 794 words, 1 code snippets, 7 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-postgres-pair.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">4/12</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-graph-profiles.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/comparison.md"><code>resources/comparison.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="salmon-next-to-ansible-terraform-patroni-and-repmgr">Salmon next to Ansible, Terraform, Patroni and repmgr</h2>
+<p>What salmon does that the tools you already know do not, what they do that
+salmon does not, and when to choose one of them over it. Two kinds of tool
+are compared: general provisioners (Ansible, Terraform) and tools built only
+for Postgres high availability (Patroni, repmgr). Salmon overlaps with each,
+but it is not a replacement for either.</p>
+<p>Statements about the other tools describe their usual, documented use, not
+every plugin or wrapper built around them. Statements about salmon say what
+has been run and what has not, as the rest of this repository does.</p>
+<h3 id="the-one-paragraph-version">The one-paragraph version</h3>
+<p>Salmon is a library for building <strong>one kind of graph</strong>: every node has a
+<code>check</code> (“is this already in place?”), an <code>up</code> (“make it so”), a <code>down</code>
+(“undo it”), and edges that say what must come first. A node can be as small
+as one line in a file or as large as a Postgres switchover. One binary can run
+the graph once (<code>run up</code>, <code>run down</code>), or keep it converged with <code>run serve</code>,
+which asks every node’s <code>check</code> again between commands and re-applies what has
+gone away. Ansible and Terraform each give you part of this. Patroni and
+repmgr give you a better version of one node of it. The rest of this page
+goes through the details.</p>
+<h3 id="against-a-general-provisioner-ansible-terraform">Against a general provisioner (Ansible, Terraform)</h3>
+<table>
+<tr><th></th><th>Ansible</th><th>Terraform</th><th>Salmon</th></tr>
+<tr><td>What you write</td><td>YAML task lists (playbooks, roles)</td><td>HCL resources</td><td>Haskell values: a <code>Track</code> from a JSON spec to an <code>Op</code> graph</td></tr>
+<tr><td>Ordering</td><td>playbook order, plus handlers</td><td>a dependency graph inferred from references</td><td>a dependency graph you declare (<code>deps</code>, <code>inject</code>) and can print (<code>run tree</code>, <code>run dag</code>)</td></tr>
+<tr><td>"Already done?"</td><td>each module decides, by its own convention; <code>--check</code> mode depends on module support</td><td>a refresh compares the state file with the provider's API</td><td>every node can have a <code>check</code> that asks the world directly; there is no state file to drift from</td></tr>
+<tr><td>Undo</td><td>write the opposite tasks (<code>state: absent</code>) by hand</td><td><code>terraform destroy</code>, for every resource</td><td><code>run down</code>, for every node: each node carries its own <code>down</code>, run in reverse dependency order</td></tr>
+<tr><td>Scope of one node</td><td>a task on a host</td><td>a resource behind a provider API</td><td>any IO: a file, a unit, a package, a cloud resource, a database role, a process to keep running, a Postgres switchover</td></tr>
+<tr><td>Keeping it true afterwards</td><td>runs once; <code>ansible-pull</code> on a timer is the usual pattern for repeating it</td><td>runs once; drift is found at the next <code>plan</code></td><td><code>run serve</code> stays up: it tends nodes between commands under a per-node restart policy, holds long-running processes (<code>managed</code>), serves an HTTP API, an event stream and a web UI, and can pull signed declarations from a registry</td></tr>
+<tr><td>Failure</td><td>the play stops on that host (unless told to ignore it)</td><td>apply stops; partial state is recorded</td><td>a failed <code>up</code> blocks only its dependants, and the rest of the graph keeps converging</td></tr>
+<tr><td>Ecosystem</td><td>very large</td><td>very large</td><td>small: the builtins listed in the README</td></tr>
+</table>
+<p>What this means in practice:</p>
+<ul>
+<li><strong>Same semantics at every size.</strong> In Ansible, “write this config file” and
+“move this database’s primary” are different kinds of thing: a module, and
+then a role full of conditionals. In Terraform the second does not fit the
+resource model. In salmon both are an <code>Op</code> with a <code>check</code> and an <code>up</code>, so
+they compose, print and supervise the same way (<code>SreBox.PostgresPair</code>’s role
+node is an ordinary node).
+</li>
+<li><strong>Undo comes with the node.</strong> <code>run down</code> is defined for every graph,
+including the parts Terraform’s providers would not cover, such as files,
+units and database objects on a machine you already have.
+</li>
+<li><strong>No state file.</strong> A node’s <code>check</code> asks the machine, so a change made by
+hand is seen at the next pass, not at the next <code>plan</code>. The price is that
+<code>check</code> has to be written, and a node without one runs its <code>up</code> every pass
+(see <code>Immaterial</code> in <a href="/salmon/docs-howto-ops.html">the cookbook</a>).
+</li>
+<li><strong>One long-running mode.</strong> <code>run serve</code> is the same graph kept alive, not a
+second product: see <a href="/salmon/docs-serve-supervision.html"><code>run serve</code></a>.
+</li>
+</ul>
+<p>When to choose one of them instead:</p>
+<ul>
+<li><strong>You need a provider salmon does not have.</strong> Terraform’s provider catalogue
+and Ansible’s module collections are far larger than salmon’s builtins.
+Salmon’s GCP builtins exist, but much of that code is tested at Layer 0 only
+(see <a href="/salmon/docs-gcp-toy-validation.html">the GCP playbook</a>), and there is no AWS or Azure
+support.
+</li>
+<li><strong>Your team works in YAML or HCL, not Haskell.</strong> Writing a salmon graph means
+writing Haskell. Operating one does not (<code>config | run up</code> takes plain
+arguments and JSON), but someone has to write it.
+</li>
+<li><strong>Terraform already owns your infrastructure.</strong> Salmon does not read
+Terraform state today; <a href="/salmon/specs-terraform-integration.html"><code>specs/terraform-integration.md</code></a>
+is a design sketch, not an implementation. The natural split is Terraform for
+machines and salmon for what runs on them.
+</li>
+</ul>
+<h3 id="against-a-postgres-ha-tool-patroni-repmgr">Against a Postgres HA tool (Patroni, repmgr)</h3>
+<table>
+<tr><th></th><th>Patroni</th><th>repmgr</th><th>Salmon's pair (<code>SreBox.PostgresPair</code>)</th></tr>
+<tr><td>Who decides the primary</td><td>a leader lock in a consensus store (etcd, Consul, ZooKeeper, Kubernetes)</td><td>the operator, or the <code>repmgrd</code> daemon voting among nodes (optionally with a witness)</td><td><strong>the operator, always</strong>: the primary is a field in a declaration</td></tr>
+<tr><td>Automatic failover</td><td>yes</td><td>yes, with <code>repmgrd</code></td><td><strong>no, never</strong>: an unproven promotion is refused, and the operator accepts a named loss with <code>--may-discard</code></td></tr>
+<tr><td>Machines needed</td><td>three or more consensus voters (they can sit beside Postgres)</td><td>two or more, plus a witness to break ties</td><td>two</td></tr>
+<tr><td>Planned switchover</td><td><code>patronictl switchover</code></td><td><code>repmgr standby switchover</code></td><td>change one word (<code>--primary B</code>): the next pass pauses the bouncer, stops the old primary cleanly, promotes, repoints, rejoins with <code>pg_rewind</code></td></tr>
+<tr><td>An interrupted switchover</td><td>Patroni's loop re-evaluates</td><td>rerun or repair by hand</td><td>state is re-derived every pass: the next <code>run up</code> finishes it (scenario S2)</td></tr>
+<tr><td>Everything else on the machine</td><td>out of scope</td><td>out of scope</td><td>the same graph: packages, units, <code>pg_hba</code>, roles, certificates, pgbouncer, the application</td></tr>
+</table>
+<p>The difference that matters: <strong>Patroni and repmgr are HA tools, not
+provisioners.</strong> Something still has to install Postgres, write their
+configuration, create the replication roles, set up the bouncer and supervise
+the daemons. Salmon is one graph that does all of that, and its pair recipe is
+one more node in it.</p>
+<p>What salmon’s pair is good for:</p>
+<ul>
+<li><strong>Two machines and a person available.</strong> A planned switchover loses nothing
+and, with pgbouncer <code>PAUSE</code>, clients see latency rather than errors.
+A failover is a decision someone makes and writes down (<code>--may-discard A</code>),
+not a timeout.
+</li>
+<li><strong>Testing failure on purpose.</strong> The declared primary is a setting a test can
+change. The disaster catalogue S1 to S8 (crashed primaries, partitions,
+killed controllers, a stranger’s cluster where a member should be) is run
+against real VMs by <code>Test.PostgresSwitchoverSpec</code> and <code>Test.PgPairDemoSpec</code>.
+See <a href="/salmon/docs-postgres-pair.html#what-is-tested-and-what-that-is-worth">the Postgres pair guide</a>.
+</li>
+</ul>
+<p>When to choose Patroni (or repmgr) instead:</p>
+<ul>
+<li><strong>Nobody will be awake at 3am.</strong> Deciding that a machine is dead needs
+consensus, which needs three voters. Salmon’s pair does neither, by design.
+This is Patroni’s job.
+</li>
+<li>You can also <strong>use both</strong>: salmon has a <code>Patroni</code> builtin (<code>patroniMember</code>,
+run against a real Patroni and etcd in containers) plus <code>Etcd</code>, <code>PgBackRest</code>
+and <code>Haproxy</code> builtins. In that layout salmon provisions and supervises and
+Patroni decides. Those nodes exist; the recipe that combines them into a
+cluster is still a design sketch (<a href="/salmon/specs-pg-patroni.html"><code>specs/pg-patroni.md</code></a>),
+and the HAProxy node is tested at Layer 0 only.
+</li>
+</ul>
+<h3 id="see-it-rather-than-read-it">See it rather than read it</h3>
+<p><code>salmon-toy-qemu-pg-ha</code> builds three qemu guests, runs the pair on two and
+pgbouncer on the third, and keeps a client writing while the primary moves.
+On the machine where the guide was written, one declared switchover ended with:</p>
+<pre><code>  inserts acknowledged through the bouncer: 460
+  inserts that came back an error:          0
+  acknowledged rows missing afterwards:     0
+</code></pre>
+<p>The commands, the root-only <code>prereqs</code> step, and what has and has not been run
+are in <a href="/salmon/docs-postgres-pair.html#watching-it-happen">the Postgres pair guide</a>.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

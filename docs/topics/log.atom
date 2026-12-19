@@ -1,0 +1,732 @@
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-19T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/log.html</id><title type="text">Log</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="log"&gt;Log&lt;/h2&gt;
+&lt;p&gt;Dated articles on how things are built, tested and taken further. Each one
+ends with what has actually been run and what has not; where an article and
+the &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt; disagree, the notes are newer.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/salmon/log-how-we-test.html"&gt;&lt;strong&gt;How we test recipes&lt;/strong&gt;&lt;/a&gt;: the four test layers,
+what each catches, and how the &lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; is read off
+the suite.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/log-gcp-coverage.html"&gt;&lt;strong&gt;Google Cloud coverage&lt;/strong&gt;&lt;/a&gt;: what the GCP builtins
+and recipes can build, and how little of it has met a real project.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/log-fleet-mode.html"&gt;&lt;strong&gt;Fleet mode&lt;/strong&gt;&lt;/a&gt;: many hosts pulling their
+declarations from a registry, signed, with status flowing back.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/log-tunnel-modes.html"&gt;&lt;strong&gt;The tunnel’s modes&lt;/strong&gt;&lt;/a&gt;: exposing a machine behind
+NAT through a public edge, and the four ways a machine can join.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The same list as a feed: &lt;a href="/salmon/topics/log.atom"&gt;log.atom&lt;/a&gt;.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log.html" rel="alternate"/><summary type="text">Dated articles on how salmon is built and tested, and how far each part has been taken.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-how-we-test.html</id><title type="text">How we test recipes</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="how-we-test-recipes"&gt;How we test recipes&lt;/h2&gt;
+&lt;p&gt;A salmon node is a promise: &lt;code&gt;check&lt;/code&gt; says whether an effect is in place, &lt;code&gt;up&lt;/code&gt;
+makes it so, &lt;code&gt;down&lt;/code&gt; takes it back, and a second &lt;code&gt;up&lt;/code&gt; changes nothing. Most of
+what can go wrong with such a promise is invisible from the Haskell types.
+A graph can be perfectly shaped and still run &lt;code&gt;apt-get remove&lt;/code&gt; on a package
+another service needs, or ask Postgres a question in a form only an older
+version understood. So the suite is organised by &lt;em&gt;how much of the real world
+a test lets in&lt;/em&gt;, and each recipe is tested at the cheapest layer that can
+catch what it might get wrong.&lt;/p&gt;
+&lt;p&gt;This article describes those layers, the harness behind them, and what the
+&lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; does and does not tell you.&lt;/p&gt;
+&lt;h3 id="the-four-layers"&gt;The four layers&lt;/h3&gt;
+&lt;p&gt;The layers are defined in the test harness,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/test/Test/Harness.hs"&gt;&lt;code&gt;Test.Harness&lt;/code&gt;&lt;/a&gt;,
+and the cookbook’s &lt;a href="/salmon/docs-howto-ops.html#10-testing-ops"&gt;testing section&lt;/a&gt;
+shows how to write a test at each.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Layer 0: pure.&lt;/strong&gt; The graph is built and inspected, nothing runs. Does
+the Postgres pair declare its replication slot before the standby that uses
+it? Is the rendered &lt;code&gt;patroni.yml&lt;/code&gt;, unit file or &lt;code&gt;nft&lt;/code&gt; rule exactly what it
+should be? Does a parser accept what the tool prints? A large share of these
+are golden tests, and many renderings are pinned by hash. That pinning
+matters more than it looks: a node whose rendered content changes is a node
+that &lt;code&gt;run serve&lt;/code&gt; re-applies, and a changed unit file restarts a running
+service, so “this declaration still renders the same bytes” is a property
+worth a test. QuickCheck properties cover parsers, plans and comparisons.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Layer 1: real IO in a scratch place.&lt;/strong&gt; The real &lt;code&gt;up&lt;/code&gt; and &lt;code&gt;down&lt;/code&gt; run, but
+only against something throwaway: a temporary directory, an in-process value,
+or a &lt;em&gt;stand-in&lt;/em&gt; binary put first on &lt;code&gt;PATH&lt;/code&gt; that records its arguments and
+answers like the real tool would. The GCP builtins are tested this way,
+against a stand-in &lt;code&gt;gcloud&lt;/code&gt;. This layer catches idempotency mistakes (does
+the second &lt;code&gt;up&lt;/code&gt; skip?), failure propagation (does a failed &lt;code&gt;up&lt;/code&gt; block its
+dependants?) and secret hygiene (does a failure message quote a file’s
+contents?). It cannot tell you whether the real tool agrees with the
+stand-in.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Layer 2: a real service in a disposable container.&lt;/strong&gt; The test starts a
+rootless podman container, or a user-scope systemd unit, and runs the recipe
+against the real thing inside it: Postgres, PgBouncer, Patroni with etcd,
+ClickHouse with Keeper, nginx, WireGuard. The harness dogfoods salmon’s own
+&lt;code&gt;Podman&lt;/code&gt; builtins to provision the sandbox, and can redirect the commands a
+recipe shells out to (&lt;code&gt;apt-get&lt;/code&gt;, &lt;code&gt;psql&lt;/code&gt;, &lt;code&gt;sudo&lt;/code&gt;) into the container with
+&lt;code&gt;PATH&lt;/code&gt; shims, so the recipe’s own command lines run unmodified. Layer 2 is
+where the instructive bugs turn up: a cluster version hard-coded where the
+container had another, a &lt;code&gt;run down&lt;/code&gt; that would have uninstalled &lt;code&gt;wireguard&lt;/code&gt;
+and &lt;code&gt;nftables&lt;/code&gt; from a host, an AppArmor profile that refuses a key read from
+an unusual path even inside an unconfined container. None of those were
+visible at Layer 0, because the graphs were correct.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Layer 3: a whole machine.&lt;/strong&gt; Some things a container cannot show: systemd
+as PID 1, real network interfaces, a guest’s own clock, cron
+firing on its own schedule, &lt;code&gt;kill -9&lt;/code&gt; in the middle of an &lt;code&gt;up&lt;/code&gt;. For those the
+harness boots qemu guests from a debootstrapped root filesystem on a test
+bridge, again provisioned with salmon’s own &lt;code&gt;LinuxBridge&lt;/code&gt; and &lt;code&gt;Qemu&lt;/code&gt;
+builtins, copies a small fixture binary onto the guest and drives it over
+ssh. This tier is opt-in (&lt;code&gt;SALMON_TEST_VMS=1&lt;/code&gt;), needs prepared guest images
+and either root or a few one-time capability grants, and takes minutes per
+case.&lt;/p&gt;
+&lt;h3 id="what-a-skip-means"&gt;What a skip means&lt;/h3&gt;
+&lt;p&gt;Layer 2 and 3 tests do not fail where their tools are missing: a Layer 2
+test without podman on &lt;code&gt;PATH&lt;/code&gt;, or a Layer 3 test without the opt-in, prints a
+&lt;code&gt;SKIPPED:&lt;/code&gt; line and passes. That keeps &lt;code&gt;cabal test&lt;/code&gt; usable on any machine,
+but it means a green run is not evidence that the heavy layers ran. Reading
+the output for &lt;code&gt;SKIPPED:&lt;/code&gt; lines is part of running the suite. The heavy
+layers also share process-wide resources (the &lt;code&gt;PATH&lt;/code&gt; shims, the one test
+bridge), so they run one after another in a sequential group, while the
+pure and Layer 1 groups run in parallel in the same process.&lt;/p&gt;
+&lt;h3 id="scale-separately"&gt;Scale, separately&lt;/h3&gt;
+&lt;p&gt;The graph machinery has its own tests, apart from the recipes:
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/test/Test/GraphFixture.hs"&gt;&lt;code&gt;Test.GraphFixture&lt;/code&gt;&lt;/a&gt;
+generates synthetic graphs (chains, fans, trees, diamonds, layered and seeded
+random graphs) of any size, with closed-form expectations for how many nodes
+the fold must find. The default run keeps them small; the million-node case
+is opt-in. See &lt;a href="/salmon/docs-graph-profiles.html"&gt;Graph profiles&lt;/a&gt; for what those
+runs measured.&lt;/p&gt;
+&lt;h3 id="writing-down-what-ran"&gt;Writing down what ran&lt;/h3&gt;
+&lt;p&gt;A test that exists is not a test that ran. The repository keeps, module by
+module, notes on what was actually run and what was not: “Layer 2, run”,
+“Layer 3, written, never run”, “never run against a real project”. The
+rule for anyone adding code is to say what was run and to claim nothing
+more. Those notes are published as the &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt;;
+they are long and written for contributors, but they are the source to
+check before trusting a recipe with something that matters.&lt;/p&gt;
+&lt;h3 id="the-maturity-matrix"&gt;The maturity matrix&lt;/h3&gt;
+&lt;p&gt;The &lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; puts one row per builtin and recipe and
+one column per layer. It is generated each time the site is built, from the
+test sources, by a short script: every test case of every spec module the
+suites run is scanned for the harness functions it reaches (a qemu guest, a
+podman container, a scratch directory) and attributed to the modules whose
+functions it names. So the matrix cannot fall behind the suite, but it is a
+static reading, with two consequences:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;A mark means a test at that layer &lt;em&gt;exists and is in the suite&lt;/em&gt;. For
+Layers 0 and 1 that is close to “runs on every &lt;code&gt;cabal test&lt;/code&gt;”. For Layer 2
+it means “runs where podman is installed”, and for Layer 3 “runs when
+someone opts in and has the guest images”.
+&lt;/li&gt;
+&lt;li&gt;A module is credited for every test that calls into it, including tests
+whose subject is another recipe built on top of it. A builtin such as
+&lt;code&gt;Systemd&lt;/code&gt; or &lt;code&gt;Podman&lt;/code&gt; collects marks at every layer that way, which is
+accurate (the code ran there) but says less about that module’s corner
+cases than a test written for it would.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The notes are read only to lower a mark: where every test of a module at
+Layer 2 or 3 is one the notes call “written, never run”, the mark is shown
+hollow. Nothing in the notes can raise one.&lt;/p&gt;
+&lt;p&gt;What the matrix does not cover: the Rust crates under &lt;code&gt;rs/&lt;/code&gt; (tested with
+&lt;code&gt;cargo test&lt;/code&gt;), the drivers and the &lt;code&gt;serve&lt;/code&gt; loop (tested at length, but they
+are not recipes), and anything run by hand against real infrastructure. For
+the last, see the articles on &lt;a href="/salmon/log-gcp-coverage.html"&gt;GCP coverage&lt;/a&gt;, &lt;a href="/salmon/log-fleet-mode.html"&gt;fleet
+mode&lt;/a&gt; and &lt;a href="/salmon/log-tunnel-modes.html"&gt;the tunnel&lt;/a&gt;, each of
+which ends with what has actually been run.&lt;/p&gt;
+&lt;h3 id="what-is-missing"&gt;What is missing&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;A record of runs.&lt;/strong&gt; The matrix says what exists; the notes say, in
+prose, what ran. A machine-readable record of each heavy run (which cases
+passed, skipped, on which date) would let the matrix say “ran” instead of
+“exists”. It does not exist yet.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Continuous runs of the heavy layers.&lt;/strong&gt; Layers 2 and 3 run on a
+developer’s machine, when someone runs them; there is no CI for them.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Real cloud projects.&lt;/strong&gt; Cloud builtins stop at Layer 1 against stand-ins.
+Opt-in tests against a real, disposable project are planned, not built; see
+&lt;a href="/salmon/log-gcp-coverage.html"&gt;GCP coverage&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-how-we-test.html" rel="alternate"/><summary type="text">Four test layers, from pure graph checks to qemu guests, what each one can and cannot catch, and how the maturity matrix is read off the suite.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-fleet-mode.html</id><title type="text">Fleet mode: many hosts in pull mode</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="fleet-mode-many-hosts-in-pull-mode"&gt;Fleet mode: many hosts in pull mode&lt;/h2&gt;
+&lt;p&gt;Salmon describes infrastructure as a graph of idempotent operations, each with
+&lt;code&gt;up&lt;/code&gt;, &lt;code&gt;down&lt;/code&gt; and &lt;code&gt;check&lt;/code&gt;. One binary, one directive, one machine is the easy
+case. This post is about the other one: tens of hosts, each converging on its
+own share of the declarations, and someone on a controller asking which of them
+got there. Salmon calls the arrangement pull mode; “fleet mode” is pull mode
+plus the controller’s side of it.&lt;/p&gt;
+&lt;h3 id="push-and-why-it-stops-scaling"&gt;Push, and why it stops scaling&lt;/h3&gt;
+&lt;p&gt;Without pull mode, a declaration reaches a remote machine because a controller
+ssh-es in and runs &lt;code&gt;run up&lt;/code&gt; with the directive on stdin. That works and it is
+still how a host is bootstrapped, but it has three costs that grow with the
+fleet:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;every host needs an inbound path from the controller (ssh, a key, a firewall
+rule), and the controller has to be up at the moment a change is wanted;
+&lt;/li&gt;
+&lt;li&gt;a long-running &lt;code&gt;run serve&lt;/code&gt; started over ssh can only be talked to through
+that one session;
+&lt;/li&gt;
+&lt;li&gt;nothing answers “which hosts have converged to which declaration”.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The inverse shape is the one used by kubelet or a Puppet agent: each host
+periodically fetches its desired state from a store and converges on it. That
+needs no control plane and no inbound port on any host, only a place to put
+documents. The design is in &lt;a href="/salmon/specs-pull-mode.html"&gt;the pull-mode spec&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="the-model-a-host-follows-a-document-it-is-labelled-for"&gt;The model: a host follows a document it is labelled for&lt;/h3&gt;
+&lt;p&gt;A host runs the usual long-lived loop with two more flags:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;my-salmon run serve --follow REGISTRY --label web --label common
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;A &lt;strong&gt;registry&lt;/strong&gt; is anything that answers “the latest document for this label”.
+A &lt;strong&gt;label&lt;/strong&gt; is an address into it, nothing more: there is no selector language
+and no membership service. A &lt;strong&gt;document&lt;/strong&gt; is the &lt;em&gt;desired set&lt;/em&gt; of seeds for that
+label, not a log of commands:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;salmon&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;1&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;id&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;web@42&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;label&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;web&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;published&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;2026-12-18T09:00:00Z&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;seeds&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="ot"&gt;[&lt;/span&gt;&lt;/span&gt;
+&lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;seed&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="ot"&gt;[&lt;/span&gt;&lt;span class="st"&gt;&amp;quot;--dir&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/srv/www&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;--name&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;site&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;--file&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;index.html&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;]&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="8"&gt;&lt;a href="#8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;directive&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;...&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;a directive, as the binary&amp;#39;s config step would print it&amp;quot;&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="9"&gt;&lt;a href="#9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="ot"&gt;]&lt;/span&gt;&lt;/span&gt;
+&lt;span id="10"&gt;&lt;a href="#10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;A host following several labels wants the union of their documents. When a
+document changes, the fetcher diffs it against the one it last applied for that
+label and hands the loop one batch: &lt;code&gt;up&lt;/code&gt; for seeds newly present, &lt;code&gt;down&lt;/code&gt; for
+seeds no longer present and not carried by another followed label. Seeds an
+operator typed into the loop by hand are left alone. Groups, canaries and
+staged rollouts are therefore registry writes: publish a version under
+&lt;code&gt;canary&lt;/code&gt;, watch status, then publish it under &lt;code&gt;web&lt;/code&gt;.&lt;/p&gt;
+&lt;h3 id="the-moving-parts"&gt;The moving parts&lt;/h3&gt;
+&lt;p&gt;&lt;strong&gt;Registries.&lt;/strong&gt; The backend is chosen by the shape of the &lt;code&gt;--follow&lt;/code&gt; address: a
+directory (&lt;code&gt;DIR/&amp;lt;label&amp;gt;.json&lt;/code&gt;), a git repository
+(&lt;code&gt;git+URL#BRANCH:SUBDIR&lt;/code&gt;), an HTTP(S) base or URL template, a &lt;code&gt;dns:ZONE&lt;/code&gt; index
+whose &lt;code&gt;TXT&lt;/code&gt; record announces a URL and a sha256, or a public or presigned
+&lt;code&gt;s3://&lt;/code&gt;/&lt;code&gt;gs://&lt;/code&gt; object. Each backend has a cheap “has it moved?” test (mtime and
+size, the branch’s commit, &lt;code&gt;ETag&lt;/code&gt;/&lt;code&gt;304&lt;/code&gt;, the record’s digest), the sha256 of the
+bytes decides whether anything changed, and &lt;strong&gt;an unchanged round reaches the
+loop not at all&lt;/strong&gt;. That rule is load-bearing: every command the loop receives
+stands its tending machines down, so a fetcher that injected on every poll would
+keep the host from ever reaching a steady state.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The scheduler.&lt;/strong&gt; Two schedules point in opposite directions. Toward the
+registry, successful rounds run every &lt;code&gt;--follow-base&lt;/code&gt; seconds (30), failed rounds
+back off exponentially up to &lt;code&gt;--follow-cap&lt;/code&gt; (600), and every delay is jittered so
+a fleet does not poll in step. Toward the loop, a changed document waits until
+the registry has been quiet for &lt;code&gt;--follow-debounce&lt;/code&gt; (5 s), or at most
+&lt;code&gt;--follow-max-wait&lt;/code&gt; (60 s); three quick writes by a publisher become one batch
+and one pass, and a half-published state is not applied. The &lt;code&gt;fetch&lt;/code&gt; command
+cuts both short.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The follow cache.&lt;/strong&gt; The loop’s state is in memory. A host restarted while its
+registry is unreachable would come up empty, tear nothing down and look
+converged, which is worse than having no puller. &lt;code&gt;--follow-cache DIR&lt;/code&gt; keeps each
+label’s last applied document and replays it at startup when the fetch fails;
+&lt;code&gt;status&lt;/code&gt; then reports &lt;code&gt;mode: replay&lt;/code&gt; instead of &lt;code&gt;following&lt;/code&gt;, until a round in
+which every label answers.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Refusing older documents.&lt;/strong&gt; With &lt;code&gt;--follow-refuse-older&lt;/code&gt;, a document whose
+&lt;code&gt;published&lt;/code&gt; timestamp is older than the one already applied for its label is
+refused. That is what a registry serving from a lagging replica would otherwise
+do to a host. Off by default; a document without &lt;code&gt;published&lt;/code&gt; is never refused.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The verifier.&lt;/strong&gt; Every document, fetched or replayed from the cache, goes
+through a verifier on its raw bytes before it is parsed. A refusal is a failed
+round: nothing is injected or cached and the last good document stays in force.
+Without &lt;code&gt;--follow-key&lt;/code&gt; the verifier accepts everything.&lt;/p&gt;
+&lt;h3 id="what-is-signed-and-why"&gt;What is signed, and why&lt;/h3&gt;
+&lt;p&gt;With &lt;code&gt;--follow-key&lt;/code&gt;, a host requires every document to arrive in a signed
+envelope. The registry is then only storage: someone who can write to it but
+does not hold the signing key cannot change what hosts converge on. The cache is
+verified the same way on replay, since a cache file is as writable as a registry
+file.&lt;/p&gt;
+&lt;p&gt;The signature covers the canonical encoding of the document (parsed, keys
+sorted), so a proxy or store that re-serialises the envelope does not break it,
+and only a change of content does. Keys are JWK files, Ed25519 by default
+(ECDSA and RSA are available); a key’s id is its RFC 7638 thumbprint.&lt;/p&gt;
+&lt;p&gt;A signature is also bound to a label. Without that, a validly signed &lt;code&gt;canary&lt;/code&gt;
+document copied to &lt;code&gt;prod&lt;/code&gt;’s address would be applied by every &lt;code&gt;prod&lt;/code&gt; host. So
+the signed document names its &lt;code&gt;label&lt;/code&gt;, the host refuses a document whose label
+is not the one it fetched, and a key given as &lt;code&gt;--follow-key LABEL=FILE&lt;/code&gt; speaks
+for that label only. A signed document with no label is refused unless
+&lt;code&gt;--follow-accept-unlabelled&lt;/code&gt; is given for a migration window.&lt;/p&gt;
+&lt;p&gt;Rotation is running hosts with both the old and the new key while documents are
+re-signed, then dropping the old one. There is no revocation and no key carried
+in documents.&lt;/p&gt;
+&lt;h3 id="a-walkthrough"&gt;A walkthrough&lt;/h3&gt;
+&lt;p&gt;On the controller, make a key pair and sign a document for &lt;code&gt;web&lt;/code&gt;:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-fleet keygen --out /etc/my-salmon/fleet.key
+# writes fleet.key (0600) and fleet.key.pub
+salmon-fleet sign --key /etc/my-salmon/fleet.key --label web \
+  &amp;lt; web.json &amp;gt; web.signed.json
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Publish &lt;code&gt;web.signed.json&lt;/code&gt; as &lt;code&gt;web.json&lt;/code&gt; wherever the registry lives, for
+instance &lt;code&gt;https://registry.example.com/hosts/web.json&lt;/code&gt;. Copy only
+&lt;code&gt;fleet.key.pub&lt;/code&gt; to hosts.&lt;/p&gt;
+&lt;p&gt;On each host, bootstrapped once by the usual push (copy the binary, install a
+systemd unit for it):&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;my-salmon run serve \
+  --follow https://registry.example.com/hosts --label web \
+  --follow-key web=/etc/my-salmon/fleet.key.pub \
+  --follow-cache /var/lib/my-salmon/follow \
+  --follow-refuse-older \
+  --status-sink /var/lib/my-salmon/status/web-1.json
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;From then on the controller only writes documents. A tampered or unsigned
+document is reported by the host and not applied:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;follow: refusing the document for web (sha256=6fd186d7f55f):
+no signature verifies against any of the 1 configured key(s): ...
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;history&lt;/code&gt; on a host says which declarations came from which document:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;#0 up [active] --dir /srv/www --name site --file index.html [fetched https://registry.example.com/hosts label=web id=web@42 sha256=32ea59311d97]
+&lt;/code&gt;&lt;/pre&gt;
+&lt;h3 id="what-the-controller-sees"&gt;What the controller sees&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;--status-sink PATH&lt;/code&gt; makes the host write a JSON document after every
+convergence pass, after every follow injection, and every
+&lt;code&gt;--status-sink-interval&lt;/code&gt; seconds (10) otherwise. It holds the host’s name, the
+time written, the mode, the document applied per label, the same object
+&lt;code&gt;status --json&lt;/code&gt; prints, and the last convergence and follow reports. A file is
+written to a temporary name and renamed; an &lt;code&gt;http(s)://&lt;/code&gt; address is &lt;code&gt;POST&lt;/code&gt;ed
+instead. The sink is a reporter beside the loop, not a node in the graph, so a
+write never disturbs tending, and a failed write is reported once per run of
+failures.&lt;/p&gt;
+&lt;p&gt;How the documents get from hosts into one directory is up to you: a shared
+filesystem, a sync job, or your own receiver for the &lt;code&gt;POST&lt;/code&gt;. Salmon does not
+ship that receiver. Given the directory, &lt;code&gt;salmon-fleet status&lt;/code&gt; folds it into one
+line per host:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;$ salmon-fleet status /srv/fleet-status
+host      mode       labels                      converged  errored  age   flags
+web-1     following  web=web@42@32ea59311d97     4/4        0        3s
+web-2     following  web=web@42@32ea59311d97     3/4        1        5s
+db-1      replay     db=db@7@d00ef24caea4        3/3        0        94s   stale
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;--label&lt;/code&gt; filters, &lt;code&gt;--stale&lt;/code&gt; sets the age at which a host is flagged, and
+&lt;code&gt;--json&lt;/code&gt; prints the rows as an array. It only reads. A stale host is a visible
+fact, not a decision: nothing in salmon decides that a machine is dead.&lt;/p&gt;
+&lt;h3 id="limits"&gt;Limits&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;No rollout brake: a new document reaches every host within roughly one poll
+interval plus the debounce. A deterministic stagger and a “hold” marker were
+considered in the spec and are not implemented.
+&lt;/li&gt;
+&lt;li&gt;Labels are start-time flags; a host cannot change its labels without a restart.
+&lt;/li&gt;
+&lt;li&gt;Bucket registries take public or presigned objects only; there is no
+authenticated bucket access, and the sink has no bucket writer.
+&lt;/li&gt;
+&lt;li&gt;The follow cache keeps fetched documents; a journal of the loop’s whole
+declared state across restarts is decided but not built.
+&lt;/li&gt;
+&lt;li&gt;No key revocation beyond removing a &lt;code&gt;--follow-key&lt;/code&gt;.
+&lt;/li&gt;
+&lt;li&gt;The store is a shared dependency. Pick a durable one.
+&lt;/li&gt;
+&lt;li&gt;Secrets do not belong in documents; seeds should name pre-provisioned files.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="what-has-been-run"&gt;What has been run&lt;/h3&gt;
+&lt;p&gt;Stated narrowly, from &lt;a href="/salmon/docs-module-notes.html"&gt;the module notes&lt;/a&gt; and the test
+suites. See also &lt;a href="/salmon/maturity.html"&gt;the maturity matrix&lt;/a&gt;.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;In-process (Layer 0/1).&lt;/strong&gt; The diff and starvation rule, the scheduler, the
+cache and replay, &lt;code&gt;--follow-refuse-older&lt;/code&gt;, each registry backend, the
+signature format and label binding, the status sink (file and &lt;code&gt;POST&lt;/code&gt; to a
+local test server), and &lt;code&gt;salmon-fleet status&lt;/code&gt; output (pinned by goldens).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Layer 2, rootless podman on one workstation, December 2026&lt;/strong&gt;, through the
+experimental tunnel package’s host-follow unit, &lt;code&gt;run serve --follow&lt;/code&gt; ran as a
+real process (in some cases under systemd booted inside a container) and
+applied documents from: a directory registry; a directory with a signed
+document and a label-bound &lt;code&gt;--follow-key&lt;/code&gt;, also refusing a document signed by
+another key; an HTTP registry (its log showed &lt;code&gt;304&lt;/code&gt;s on unchanged rounds); a
+&lt;code&gt;git://&lt;/code&gt; registry following a new commit; a DNS index over HTTPS, including
+refusing a body whose digest did not match the record; git over HTTPS with
+basic authentication; and git over ssh.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Not run outside tests:&lt;/strong&gt; &lt;code&gt;--status-sink&lt;/code&gt; and &lt;code&gt;salmon-fleet status&lt;/code&gt; against
+real hosts; cache replay and &lt;code&gt;--follow-refuse-older&lt;/code&gt; against a real registry
+outage; bucket registries; a real DNS provider (dnsmasq stood in); a real
+machine’s reboot; and anything resembling a fleet of more than a handful of
+containers on one machine.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;In short: the mechanics are tested and the transports have run end to end in
+containers. Nothing here has run a fleet.&lt;/p&gt;
+&lt;h3 id="read-more"&gt;Read more&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-serve-supervision.html"&gt;The &lt;code&gt;run serve&lt;/code&gt; guide, section 12&lt;/a&gt;, for every
+flag and report.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-salmon-apps.html"&gt;&lt;code&gt;salmon-fleet&lt;/code&gt; in the apps guide&lt;/a&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/specs-pull-mode.html"&gt;The pull-mode spec&lt;/a&gt;, including what was considered
+and not built.
+&lt;/li&gt;
+&lt;li&gt;Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow.hs"&gt;&lt;code&gt;Follow.hs&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Signature.hs"&gt;&lt;code&gt;Follow/Signature.hs&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Scheduler.hs"&gt;&lt;code&gt;Follow/Scheduler.hs&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Registry.hs"&gt;&lt;code&gt;Follow/Registry.hs&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Serve/StatusSink.hs"&gt;&lt;code&gt;Serve/StatusSink.hs&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Fleet.hs"&gt;&lt;code&gt;Actions/Fleet.hs&lt;/code&gt;&lt;/a&gt;
+and &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Fleet.hs"&gt;&lt;code&gt;salmon-apps/src/Fleet.hs&lt;/code&gt;&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-fleet-mode.html" rel="alternate"/><summary type="text">How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html</id><title type="text">Google Cloud in salmon: what exists, and how little of it has met a real project</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="google-cloud-in-salmon-what-exists-and-how-little-of-it-has-met-a-real-project"&gt;Google Cloud in salmon: what exists, and how little of it has met a real project&lt;/h2&gt;
+&lt;p&gt;Salmon has seventeen Google Cloud builtin modules, six recipes and two
+binaries. This post lists them by what you can build, explains how a GCP
+node behaves, and says how much of it has actually run against Google. The
+answer to that last question comes first, because it should shape how you
+read the rest: &lt;strong&gt;most of the GCP coverage is Layer 0 today.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;Layer 0 means in-process tests. They check the rendered &lt;code&gt;gcloud&lt;/code&gt; argument
+lists and the pure functions that turn &lt;code&gt;gcloud&lt;/code&gt; output into a verdict. Some
+of them also run the generated shell scripts against a stand-in &lt;code&gt;gcloud&lt;/code&gt;,
+which is a shell function and not a recording. The JSON those tests feed in
+is mostly written from the APIs’ documented resource shapes; it was not
+captured from a real project. Such tests show that the code does what its
+author meant, not that Google agrees. The
+&lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; gives the same picture for the whole
+project.&lt;/p&gt;
+&lt;h3 id="how-a-gcp-node-works"&gt;How a GCP node works&lt;/h3&gt;
+&lt;p&gt;Every GCP node is an ordinary salmon &lt;code&gt;Op&lt;/code&gt; with an &lt;code&gt;up&lt;/code&gt;, a &lt;code&gt;check&lt;/code&gt; and a
+&lt;code&gt;down&lt;/code&gt;, and they act through the &lt;code&gt;gcloud&lt;/code&gt; CLI found on &lt;code&gt;PATH&lt;/code&gt; (the load
+balancer through generated bash scripts that call it). The
+&lt;a href="/salmon/specs-gcloud-support.html"&gt;design record&lt;/a&gt; chose this “gcloud-first” approach
+for the same reason salmon wraps &lt;code&gt;systemctl&lt;/code&gt; and &lt;code&gt;psql&lt;/code&gt; instead of linking
+their APIs. Phase 2 of that design, direct REST calls, is not built.&lt;/p&gt;
+&lt;p&gt;The rules they share:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;--quiet&lt;/code&gt; everywhere.&lt;/strong&gt; Under &lt;code&gt;run serve&lt;/code&gt;, standard input is the command
+channel, so a prompt could never be answered. &lt;code&gt;Core.gcloudProc&lt;/code&gt; appends
+&lt;code&gt;--quiet&lt;/code&gt;. Generated bash scripts export &lt;code&gt;CLOUDSDK_CORE_DISABLE_PROMPTS=1&lt;/code&gt;
+first. &lt;code&gt;Test/GcpQuietSpec.hs&lt;/code&gt; fails the build when a new &lt;code&gt;gcloud&lt;/code&gt; command
+has no sample to check.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;check&lt;/code&gt; reads &lt;code&gt;describe&lt;/code&gt;.&lt;/strong&gt; A node’s check describes the resource,
+usually with &lt;code&gt;--format=json&lt;/code&gt;, and a pure function compares the result with
+the declaration. Many compare more than presence: a firewall rule’s ports
+and ranges, an instance’s machine type, a Cloud Run service’s image.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A failed describe does not mean “absent”.&lt;/strong&gt; Several nodes now classify a
+describe in three ways (&lt;code&gt;Core.describePresence&lt;/code&gt;): present, absent (only when
+the error says the resource was not found), or undetermined. On an
+undetermined answer, &lt;code&gt;up&lt;/code&gt; asks again instead of creating, and &lt;code&gt;down&lt;/code&gt;
+refuses instead of skipping.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Eventual consistency is waited out.&lt;/strong&gt; A create issued just after its API
+was enabled can be refused for a minute. A grant that names a service
+account created moments before can be rejected. &lt;code&gt;Core.retryingIO&lt;/code&gt; retries
+those calls.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Deletes are guarded by proof of ownership.&lt;/strong&gt; Salmon does not delete what
+it cannot prove it made. Cloud Run services can carry a &lt;code&gt;salmon-turnup=NAME&lt;/code&gt;
+label (&lt;code&gt;CloudRun.croOwner&lt;/code&gt;), and Compute instances an owner label. Firewall
+rules carry a description marker, because they have no labels. Uptime
+checks and dashboards carry &lt;code&gt;managed-by=salmon&lt;/code&gt;. A log-based metric ends its
+description with a marker line. Load balancer leftovers are marked
+&lt;code&gt;salmon:lb:&amp;lt;name&amp;gt;&lt;/code&gt;. A resource with the right name but without the mark is
+reported as foreign, &lt;code&gt;up&lt;/code&gt; refuses to take it over, and &lt;code&gt;down&lt;/code&gt; leaves it
+alone. &lt;strong&gt;The one exception is a Cloud DNS record set.&lt;/strong&gt; Its name and type
+are the effect site, so &lt;code&gt;up&lt;/code&gt; takes over a record made by hand and &lt;code&gt;down&lt;/code&gt;
+deletes it, whatever it holds.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Some things are never deleted.&lt;/strong&gt; &lt;code&gt;salmon-cloudrun&lt;/code&gt; keeps secrets,
+service accounts, grants and the proxy-only subnet on &lt;code&gt;run down&lt;/code&gt;: none
+carries a mark, and a secret is data.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="what-you-can-build"&gt;What you can build&lt;/h3&gt;
+&lt;p&gt;The modules live in
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Builtin/Nodes/Gcp/Core.hs"&gt;salmon-ops/src/Salmon/Builtin/Nodes/Gcp/&lt;/a&gt;
+and the recipes in
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/Gcp/VmProvision.hs"&gt;salmon-ops-recipes/src/SreBox/Gcp/&lt;/a&gt;.
+Per-node reference cards are in the &lt;a href="/salmon/builtin-index.html"&gt;builtin index&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="a-project-to-work-in"&gt;A project to work in&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;Gcp.ResourceManager.project&lt;/code&gt; creates and deletes a project. A deleted
+project stays in &lt;code&gt;DELETE_REQUESTED&lt;/code&gt; for about 30 days, and the check reports
+that state with its own message.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.Billing.linkBillingAccount&lt;/code&gt; links a billing account, and
+&lt;code&gt;Billing.budget&lt;/code&gt; declares a budget on it.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.ServiceUsage.enableService&lt;/code&gt; enables one API per node.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.Iam&lt;/code&gt; covers service accounts, role bindings on a project or on a
+resource, a binding for a principal known only at run time (such as the
+default Compute account, named after the project number), custom roles and
+service-account keys.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.Core.applicationDefaultCredentials&lt;/code&gt; validates ADC.
+&lt;code&gt;Core.declaredAccount&lt;/code&gt; refuses to go on unless gcloud’s active account is
+the declared one. It never switches the account.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4 id="a-cloud-run-service-with-secrets-alerts-and-a-balancer-in-front"&gt;A Cloud Run service with secrets, alerts and a balancer in front&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;Gcp.ArtifactRegistry&lt;/code&gt; declares a repository and offers two logins: one
+for the commanding machine, and &lt;code&gt;instanceLogin&lt;/code&gt;, which logs an instance in
+with the metadata server’s token.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;SreBox.Gcp.CloudRunDeploy&lt;/code&gt; builds an image with podman, pushes it under one
+fully qualified reference, and deploys it with &lt;code&gt;Gcp.CloudRun.cloudRunService&lt;/code&gt;.
+&lt;code&gt;SreBox.Gcp.PreviewEnvironment&lt;/code&gt; folds several such deploys into one named
+node.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.SecretManager&lt;/code&gt; declares secrets, and versions whose check compares
+the current &lt;code&gt;latest&lt;/code&gt; with the bytes it would upload, so a pass with no
+change adds no version. Cloud Run binds those secrets as variables or
+mounted files. &lt;code&gt;SreBox.Gcp.PostgrestCloudRun&lt;/code&gt; deals with Cloud Run
+mounting secrets with mode 0444, which libpq refuses for a key.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;SreBox.Gcp.CloudRunAlerts&lt;/code&gt; declares four alert policies (5xx ratio, p99
+latency, memory, instances at max) on one email channel.
+&lt;code&gt;Gcp.Monitoring&lt;/code&gt; takes any threshold, absence or log-match condition.
+&lt;code&gt;Gcp.Uptime&lt;/code&gt;, &lt;code&gt;Gcp.Dashboard&lt;/code&gt; and &lt;code&gt;Gcp.Logging&lt;/code&gt; (counter metrics, log
+retention) complete the monitoring side.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Gcp.LoadBalancing.applicationLoadBalancer&lt;/code&gt; is one declaration that
+unfolds into a node per resource: health checks, backend services,
+serverless NEGs or instance groups, the URL map with host and path rules,
+Certificate Manager certificates with their DNS authorizations, proxies and
+forwarding rules. The balancer can be regional external (the default),
+global or regional internal.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt; declares services, their accounts, environment and
+secret bindings, and an optional regional balancer from one JSON file. See
+&lt;a href="/salmon/docs-salmon-apps.html"&gt;the binaries page&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4 id="a-vm-turned-up-and-then-driven-over-ssh"&gt;A VM, turned up and then driven over SSH&lt;/h4&gt;
+&lt;p&gt;&lt;code&gt;SreBox.Gcp.VmProvision&lt;/code&gt; is the “objective” of the design record. It works
+in four steps:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;Generate an SSH CA with salmon’s key nodes.
+&lt;/li&gt;
+&lt;li&gt;Put its public key in project metadata
+(&lt;code&gt;Gcp.SshAccess.installMetadataCaKey&lt;/code&gt;).
+&lt;/li&gt;
+&lt;li&gt;Boot the instance with a startup script that makes sshd trust that CA.
+&lt;/li&gt;
+&lt;li&gt;Sign a client certificate, wait until SSH answers as that user
+(&lt;code&gt;SshAccess.sshAvailable&lt;/code&gt;), then rsync the salmon binary over and run it
+with &lt;code&gt;run up&lt;/code&gt;.
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;The pieces under it are in &lt;code&gt;Gcp.Compute&lt;/code&gt;: instances (with power state,
+machine type, scopes and run limit), reserved addresses, firewall rules,
+subnets and instance groups. GCP picks an external address only at creation,
+but an &lt;code&gt;Op&lt;/code&gt; must be built before any &lt;code&gt;up&lt;/code&gt; runs. &lt;code&gt;provisionedVmReadingHost&lt;/code&gt;
+bridges that gap with a &lt;code&gt;Deferred&lt;/code&gt; node, which reads the address at &lt;code&gt;up&lt;/code&gt;
+time and builds the SSH half of the graph from it.&lt;/p&gt;
+&lt;h4 id="dns"&gt;DNS&lt;/h4&gt;
+&lt;p&gt;&lt;code&gt;Gcp.CloudDns.managedZone&lt;/code&gt; declares a public zone. &lt;code&gt;readNameServers&lt;/code&gt; reads
+the name servers Cloud DNS assigned, which you give to your registrar.
+&lt;code&gt;recordSet&lt;/code&gt; declares A, AAAA, CNAME, TXT and MX records.
+&lt;code&gt;resolvedRecordSet&lt;/code&gt; declares a record whose data is read at &lt;code&gt;up&lt;/code&gt; time, such
+as a balancer’s address.&lt;/p&gt;
+&lt;h4 id="storage"&gt;Storage&lt;/h4&gt;
+&lt;p&gt;&lt;code&gt;Gcp.Storage.bucket&lt;/code&gt; declares a bucket with uniform bucket-level access, plus
+bucket IAM bindings, lifecycle rules, website settings, and &lt;code&gt;bucketContents&lt;/code&gt;,
+which publishes a local directory with &lt;code&gt;gcloud storage rsync&lt;/code&gt; and checks
+with a dry run. &lt;code&gt;SreBox.Gcp.PlakarGcsBackup&lt;/code&gt; puts a Plakar backup store in
+a bucket.&lt;/p&gt;
+&lt;h3 id="what-has-run-against-google-or-been-seen-live"&gt;What has run against Google, or been seen live&lt;/h3&gt;
+&lt;p&gt;The notes record exactly these:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;salmon-gcp-toy&lt;/code&gt; tiers 0 and 1.&lt;/strong&gt; Tier 0 covers the project, billing,
+APIs, a bucket, a service account, two IAM bindings and an Artifact
+Registry repository. Tier 1 covers a podman build, a push and a Cloud Run
+deploy through &lt;code&gt;CloudRunDeploy&lt;/code&gt;. Those runs found two eventual-consistency
+failures, which led to the retries above, and a teardown bug: &lt;code&gt;podman logout&lt;/code&gt; emptied the
+authfile but left it in place, so the work directory could not be removed.
+Login’s &lt;code&gt;down&lt;/code&gt; now deletes the file.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Captured dry-run output.&lt;/strong&gt; The dry-run parser of &lt;code&gt;bucketContents&lt;/code&gt; is
+tested on output captured from a real &lt;code&gt;gcloud&lt;/code&gt; 573.0.0. No non-dry run of
+it is recorded.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;One failure seen in use.&lt;/strong&gt; On a live regional
+external balancer, a path rule routing to a backend bucket made every
+service host answer 503 while the backends were healthy. Removing that
+rule restored service. The cause is not known. Salmon now refuses bucket
+routes unless the declaration opts in with a constructor whose name says
+why.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="what-has-not"&gt;What has not&lt;/h3&gt;
+&lt;p&gt;Everything else is Layer 0 or less. In particular, none of the following has
+met a real project:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;the rest of the toy: the one-pass tier 2 hand-off, the second VM reached
+over internal addresses, the secret delivery to the VM, tier 3’s
+container on the VM, the DNS zone, and the HTTPS balancer with its host and
+path rules, certificate swap and cleanup of leftover resources;
+&lt;/li&gt;
+&lt;li&gt;the serverless NEG backend, global balancers and internal balancers;
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt;: no node’s &lt;code&gt;up&lt;/code&gt;, &lt;code&gt;check&lt;/code&gt; or &lt;code&gt;down&lt;/code&gt; has run at all, even
+against a stand-in;
+&lt;/li&gt;
+&lt;li&gt;instance resizing, scope changes and run limits; firewall drift repair;
+owner labels on instances;
+&lt;/li&gt;
+&lt;li&gt;record sets; bucket lifecycle and website settings; alert policies and
+notification channels, uptime checks, dashboards, log metrics and budgets;
+&lt;/li&gt;
+&lt;li&gt;the Cloud console links on the web UI cards.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The &lt;a href="/salmon/docs-gcp-toy-validation.html"&gt;validation playbook&lt;/a&gt; lists, for each gap,
+the exact commands and output shapes that are assumed and not yet recorded.
+The &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt; say for each module what was run
+and what was not.&lt;/p&gt;
+&lt;h3 id="what-comes-next"&gt;What comes next&lt;/h3&gt;
+&lt;p&gt;Running the toy by hand closed the first gaps, and it is slow to repeat.
+The plan is opt-in tests that run against a real GCP project you
+provide, kept out of the default &lt;code&gt;cabal test&lt;/code&gt;, like the qemu tests. &lt;strong&gt;They
+are planned, not built.&lt;/strong&gt; Until they exist, read the GCP modules as careful,
+documented guesses about Google’s behavior, checked against Google in only a
+few places. Each module’s notes say which places those are.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html" rel="alternate"/><summary type="text">An inventory of the Google Cloud nodes, recipes and binaries in salmon, grouped by what they let you build, with a plain account of which parts have run against a real project and which are tested in-process only.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html</id><title type="text">The self-hosted tunnel and its four ways to join</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="the-self-hosted-tunnel-and-its-four-ways-to-join"&gt;The self-hosted tunnel and its four ways to join&lt;/h2&gt;
+&lt;p&gt;The self-hosted tunnel is salmon’s answer to a common problem: a service runs on a machine with
+no public address (a home server, a laptop, a container behind NAT) and should be reachable at
+&lt;code&gt;https://blog.tun.example.com/&lt;/code&gt;. The design is in the &lt;a href="/salmon/specs-self-hosted-tunnel.html"&gt;tunnel spec&lt;/a&gt;;
+this article is a map of the pieces, of the ways a machine can join, and of how far each has been
+tested.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Status first.&lt;/strong&gt; None of the tunnel has run against a real machine, a real DNS delegation or Let’s
+Encrypt. Everything below ran against containers on one workstation, or in process. A
+&lt;a href="/salmon/docs-tunnel-first-try.html"&gt;first-try runbook&lt;/a&gt; for one VPS and one kit exists precisely because
+that run has not happened yet. The &lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; places the tunnel among the
+rest of salmon.&lt;/p&gt;
+&lt;h3 id="the-shape"&gt;The shape&lt;/h3&gt;
+&lt;p&gt;A small public machine, the &lt;strong&gt;edge&lt;/strong&gt;, is a WireGuard hub (for example &lt;code&gt;wg-tun&lt;/code&gt;, &lt;code&gt;10.77.0.1/24&lt;/code&gt;,
+listening on udp/51820 at &lt;code&gt;203.0.113.7&lt;/code&gt;). Every &lt;strong&gt;spoke&lt;/strong&gt; dials out to it and keeps the NAT
+mapping open with a keepalive (25 s by default); nothing on the spoke needs a public address or an
+open inbound port. The edge forwards nothing between spokes. On the edge:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;microdns&lt;/strong&gt; is authoritative for the delegated subdomain &lt;code&gt;tun.example.com&lt;/code&gt;, with one &lt;code&gt;A&lt;/code&gt; record
+per route, and answers the ACME DNS-01 challenge;
+&lt;/li&gt;
+&lt;li&gt;an ACME node orders one wildcard certificate, &lt;code&gt;*.tun.example.com&lt;/code&gt;;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;nginx&lt;/strong&gt; terminates HTTPS and proxies each name over the tunnel to one spoke address and port.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The edge directive is
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelEdge.hs"&gt;&lt;code&gt;SreBox.TunnelEdge&lt;/code&gt;&lt;/a&gt;.
+One JSON file describes the edge, the subdomain and every peer, and the &lt;code&gt;salmon-tunnel&lt;/code&gt; binary
+(&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelTurnup.hs"&gt;&lt;code&gt;SreBox.TunnelTurnup&lt;/code&gt;&lt;/a&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/app/SalmonTunnel.hs"&gt;&lt;code&gt;app/SalmonTunnel.hs&lt;/code&gt;&lt;/a&gt;)
+turns it into directives. &lt;code&gt;config --file F | run up&lt;/code&gt; uploads the binary and microdns to the edge over
+ssh, applies the edge directive there under sudo, reads the edge’s public key back, and can deliver
+host spokes over ssh too. &lt;code&gt;config kit-issue&lt;/code&gt; and &lt;code&gt;config kit-rotate&lt;/code&gt; write a kit’s &lt;code&gt;join.json&lt;/code&gt; and
+private key; revoking a peer is removing it from the file and running the edge directive again. The
+same file can describe a GCP edge instead of an ssh-reachable box.&lt;/p&gt;
+&lt;p&gt;An alternative edge proxy exists,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/KitchenSinkEdge.hs"&gt;&lt;code&gt;SreBox.KitchenSinkEdge&lt;/code&gt;&lt;/a&gt;:
+kitchen-sink in place of nginx, with one certificate per route name obtained by TLS-ALPN-01 on port
+443. It is not wired into the edge directive.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Where the code lives.&lt;/strong&gt; The edge, the turnup, the host spoke and the salmon-binary kit are in
+&lt;code&gt;salmon-ops-recipes-experimental&lt;/code&gt;, which is not in &lt;code&gt;cabal.project&lt;/code&gt; (the edge uses ACME through
+&lt;code&gt;acme-not-a-joke&lt;/code&gt;); it builds only through &lt;code&gt;cabal.perso.project&lt;/code&gt;. The Rust kit lives in &lt;code&gt;rs/&lt;/code&gt;, a
+Cargo workspace outside every default build. Only the podman sidecar recipe is in the default
+&lt;code&gt;salmon-ops-recipes&lt;/code&gt; package.&lt;/p&gt;
+&lt;h3 id="four-ways-to-join"&gt;Four ways to join&lt;/h3&gt;
+&lt;p&gt;The three kit modes read the same contract, a &lt;code&gt;join.json&lt;/code&gt; (edge endpoint and public key, tunnel
+address, subnet, keepalive, ports) and a key file, both written by &lt;code&gt;kit-issue&lt;/code&gt;. The host spoke reads
+a signed document the turnup publishes.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;1. The userspace join kit&lt;/strong&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/rs/salmon-tunnel-kit"&gt;&lt;code&gt;rs/salmon-tunnel-kit&lt;/code&gt;&lt;/a&gt;.
+A small Rust binary running WireGuard in user space (boringtun) with a user-space TCP/IP stack
+(smoltcp). It needs no &lt;code&gt;CAP_NET_ADMIN&lt;/code&gt;, no &lt;code&gt;/dev/net/tun&lt;/code&gt; and no kernel module. It accepts TCP on
+its tunnel address for the listed ports and splices each connection to &lt;code&gt;127.0.0.1:&amp;lt;port&amp;gt;&lt;/code&gt; (or a
+remapped local port) in its own network namespace, as a wrapper around the service’s command or as
+a sidecar, and re-resolves the edge’s name when its session goes stale. It is not a salmon binary:
+no graph, no &lt;code&gt;up&lt;/code&gt;/&lt;code&gt;down&lt;/code&gt;. Its image is built locally; nothing is published.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;2. The kit as a podman sidecar&lt;/strong&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/TunnelSidecar.hs"&gt;&lt;code&gt;SreBox.TunnelSidecar&lt;/code&gt;&lt;/a&gt;.
+A salmon recipe that leaves the service’s quadlet as it was and adds the Rust kit as a second quadlet
+in the service’s network namespace (&lt;code&gt;Network=container:&lt;/code&gt;). The kit is hardened by default: every
+capability dropped, read-only root, no new privileges. The key is watched through a keyed fingerprint,
+so a rotated key restarts the kit and not the service. No binary uses the recipe yet.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;3. A host spoke following its document under systemd&lt;/strong&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelHost.hs"&gt;&lt;code&gt;SreBox.TunnelHost&lt;/code&gt;&lt;/a&gt;.
+For a machine salmon manages, with kernel WireGuard. On the host,
+&lt;code&gt;salmon-tunnel config host-follow --peer nas --registry R --follow-key K.pub | salmon-tunnel run up&lt;/code&gt;
+installs a &lt;code&gt;salmon-tunnel-host-nas.service&lt;/code&gt; unit (the &lt;code&gt;host_follow&lt;/code&gt; directive) that runs
+&lt;code&gt;run serve --follow R&lt;/code&gt;: pull mode. The document is signed on the control machine and verified on
+the host for its own label, so a document copied to another host’s address is refused. The registry
+&lt;code&gt;R&lt;/code&gt; may be a directory, HTTP(S), git over &lt;code&gt;git://&lt;/code&gt;, &lt;code&gt;https://&lt;/code&gt; or ssh, or a DNS index (a &lt;code&gt;TXT&lt;/code&gt;
+record announcing a URL and digest). Credentials stay in the host’s own git, netrc or ssh
+configuration; a registry URL carrying a password is refused. &lt;code&gt;run down&lt;/code&gt; walks the spoke down from the loop’s own cache,
+not from the registry, which may no longer hold it. &lt;code&gt;config host-push&lt;/code&gt; is the push alternative: the
+turnup applies the spoke over ssh.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;4. The salmon-binary kit with kernel WireGuard&lt;/strong&gt;,
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelKitJoin.hs"&gt;&lt;code&gt;SreBox.TunnelKitJoin&lt;/code&gt;&lt;/a&gt;.
+&lt;code&gt;salmon-tunnel config kit-join --join join.json --key-file KEY&lt;/code&gt; turns the same &lt;code&gt;join.json&lt;/code&gt; into a
+directive for a container that shares the service’s namespace and has &lt;code&gt;NET_ADMIN&lt;/code&gt;: a kernel WireGuard
+interface, one DNAT rule per port to &lt;code&gt;127.0.0.1&lt;/code&gt;, an input chain that drops everything else, and a
+node that follows the edge’s name. The intended way to run it is the container’s own command
+&lt;code&gt;... &amp;amp;&amp;amp; exec salmon-tunnel run serve --up-directive kit.json --listen kit.sock&lt;/code&gt;, so the tending loop
+keeps it in place. Testing found two constraints: on Ubuntu the key must be mounted under
+&lt;code&gt;/etc/wireguard/&lt;/code&gt; (the &lt;code&gt;wg&lt;/code&gt; AppArmor profile), and &lt;code&gt;route_localnet&lt;/code&gt; must be set by the service’s
+container. No image of it is built.&lt;/p&gt;
+&lt;h3 id="choosing-a-mode"&gt;Choosing a mode&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Privileges.&lt;/strong&gt; If the container cannot get &lt;code&gt;NET_ADMIN&lt;/code&gt; or the host’s WireGuard module, only the
+Rust kit (modes 1 and 2) works. With &lt;code&gt;NET_ADMIN&lt;/code&gt;, the salmon-binary kit (mode 4) uses kernel
+WireGuard and the same salmon nodes as the rest of the toolkit. A whole machine you administer is
+a host spoke (mode 3) and needs root.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Kernel or user space.&lt;/strong&gt; Kernel WireGuard is the well-trodden data path and comes with salmon’s
+&lt;code&gt;check&lt;/code&gt;s. The Rust kit trades that for running unprivileged; its throughput was never measured.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Static or followed configuration.&lt;/strong&gt; The Rust kit and the sidecar read a static &lt;code&gt;join.json&lt;/code&gt;; a
+change means a new file and a restart (the sidecar’s keyed watch does the restart). The host spoke
+follows a signed document from a registry, so the operator changes the file, republishes, and the
+host applies it without anyone logging in. The salmon-binary kit is in between: a static
+&lt;code&gt;join.json&lt;/code&gt;, but tended by &lt;code&gt;run serve&lt;/code&gt;, which follows the edge’s DNS name.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Podman or not.&lt;/strong&gt; On a podman host managed by salmon, use the sidecar recipe. Elsewhere the
+Rust kit’s &lt;code&gt;compose.yaml&lt;/code&gt; is the documented shape, never brought up by a compose tool.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Revocation and re-admission&lt;/strong&gt; work the same in every mode: the edge directive without the peer
+removes it from the interface, from microdns and from nginx. The spoke is not told; it cannot tell a
+revoke from an outage and keeps trying. Putting the peer back is enough for it to return. One cost is
+measured: after an edge &lt;code&gt;run down&lt;/code&gt; then &lt;code&gt;run up&lt;/code&gt;, an idle kit is unreachable until WireGuard rekeys,
+about 120 s plus a keepalive for kernel WireGuard and about 180 s plus a keepalive for the Rust kit.
+A kit with &lt;code&gt;keepalive_seconds: 0&lt;/code&gt; does not come back by itself.&lt;/p&gt;
+&lt;h3 id="what-has-been-run"&gt;What has been run&lt;/h3&gt;
+&lt;p&gt;Every run below is on one developer workstation under rootless podman, each machine a container on
+a test network of its own, the CA a local pebble. Details are in the
+&lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The edge and the turnup.&lt;/strong&gt; The real edge directive, under systemd in a container: microdns, a
+wildcard from pebble through microdns, nginx, a page served over TLS through the Rust kit, the same
+directive applied again with the page still served, a revoke, the interface deleted by hand and re-created by the edge’s &lt;code&gt;run serve&lt;/code&gt;
+loop, a container restart, a renewal ordered by the loop when the certificate came due, &lt;code&gt;kit-rotate&lt;/code&gt;,
+and the edge’s &lt;code&gt;run down&lt;/code&gt; and &lt;code&gt;run up&lt;/code&gt; keeping its key and ACME account. The turnup’s pass over ssh ran
+against systemd containers: upload, edge directive, key read-back, a host spoke and a handshake,
+&lt;code&gt;run down&lt;/code&gt;. The GCP edge and the kitchen-sink proxy are
+Layer 0 only: no gcloud call, no kitchen-sink process, no order.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The Rust kit.&lt;/strong&gt; In process against a stand-in edge over real WireGuard on loopback, including
+re-resolution with a test resolver and shortened timings. Under rootless podman as a sidecar of an unchanged &lt;code&gt;nginx:alpine&lt;/code&gt; with every capability
+dropped, and against the edge’s kernel WireGuard with files from &lt;code&gt;kit-issue&lt;/code&gt;. Not run: a real edge,
+a real network with loss or NAT, a real DNS record changing, the default re-resolution timings.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The sidecar.&lt;/strong&gt; Layer 0 (the rendered quadlet pinned, no key bytes or digest anywhere), and Layer 2
+under user systemd: the page through the tunnel from the recipe’s quadlets, hardened, with the real
+kit image, a rotated key restarting the kit and not the service. Not run: system scope, rootful
+podman, a pull of the kit’s image.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The host spoke.&lt;/strong&gt; The unit in a systemd container: install, a second pass, a container restart
+standing in for a reboot, a document deleted from the registry (kept in force), &lt;code&gt;run down&lt;/code&gt; from the
+cache. With an edge at the other end: HTTP, git over &lt;code&gt;git://&lt;/code&gt;, &lt;code&gt;https://&lt;/code&gt; and ssh, and a DNS index
+over HTTPS, each applied and followed through a new document, commit or record; the edge’s name moved between
+two edges and followed. Against the real edge directive, over an HTTP registry: a page from the host
+over TLS, a revoke at the edge, a re-admission (the host back about 14 to 16 s later), and the edge’s
+serve loop putting back a peer removed by hand. Not run: bucket registries, the real edge with a git
+or DNS-index registry or with the edge’s name, a re-admission after a long revoke, a real reboot.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The salmon-binary kit.&lt;/strong&gt; Layer 0, then Layer 2 against a hand-made kernel WireGuard edge (page on a
+remapped port, other ports dropped, a second pass changing nothing, &lt;code&gt;run down&lt;/code&gt;). Under &lt;code&gt;run serve&lt;/code&gt;
+following the edge’s name from one edge to another with nothing typed. Against the real edge
+directive and &lt;code&gt;kit-issue&lt;/code&gt;, serving a loopback-only service over TLS, then under &lt;code&gt;run serve&lt;/code&gt; with a
+revoke and a re-admission (back 1 s after). Not run: an image of its own, &lt;code&gt;kit-rotate&lt;/code&gt; with it, Docker.&lt;/p&gt;
+&lt;h3 id="what-has-not-been-run-anywhere"&gt;What has not been run, anywhere&lt;/h3&gt;
+&lt;p&gt;A real VPS, a real DNS delegation, Let’s Encrypt (staging or production), CAA, microdns over TCP, a
+real NAT or lossy network, a real machine’s reboot, Docker, a compose tool, IPv6 inside the tunnel
+(neither kit has it; the subnet is IPv4 only), and the edge’s &lt;code&gt;apt-get&lt;/code&gt; path (every test image had the
+packages). The &lt;a href="/salmon/docs-tunnel-first-try.html"&gt;first-try runbook&lt;/a&gt; is the plan for the first of these.
+Until it has run and its results are written down, treat the tunnel as container-tested and
+experimental.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html" rel="alternate"/><summary type="text">How salmon exposes a service on a machine behind NAT through a public WireGuard edge, the four ways a spoke can join it, when to pick which, and exactly what has and has not been run.</summary></entry></feed>

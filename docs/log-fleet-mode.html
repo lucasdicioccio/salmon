@@ -1,0 +1,221 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Fleet mode: many hosts in pull mode</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/log-fleet-mode.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="log, fleet, pull mode, follow, registry, signed documents, status sink, salmon-fleet, serve"><meta name="description" content="How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Fleet mode: many hosts in pull mode"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Fleet mode: many hosts in pull mode"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/log-fleet-mode.html"><meta property="og:description" content="How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it."><meta name="article:published_time" content="2026-12-19T12:00:00Z"><meta name="article:modified_time" content="2026-12-19T12:00:00Z"><meta name="ks:article_json" content="/salmon/json/log-fleet-mode.cmark.json"><meta name="ks:article_text" content="/salmon/text/log-fleet-mode.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-19T12:00:00Z","datePublished":"2026-12-19T12:00:00Z","description":"How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it.","headline":"Fleet mode: many hosts in pull mode","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/log-fleet-mode.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="log"><meta name="article:tag" content="fleet"><meta name="article:tag" content="pull mode"><meta name="article:tag" content="follow"><meta name="article:tag" content="registry"><meta name="article:tag" content="signed documents"><meta name="article:tag" content="status sink"><meta name="article:tag" content="salmon-fleet"><meta name="article:tag" content="serve"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></li><li><a href="/salmon/log-fleet-mode.html" class="doc-nav-current" aria-current="page">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#fleet-mode-many-hosts-in-pull-mode">Fleet mode: many hosts in pull mode</a></li><li class="doc-toc-level-3"><a href="#push-and-why-it-stops-scaling">Push, and why it stops scaling</a></li><li class="doc-toc-level-3"><a href="#the-model-a-host-follows-a-document-it-is-labelled-for">The model: a host follows a document it is labelled for</a></li><li class="doc-toc-level-3"><a href="#the-moving-parts">The moving parts</a></li><li class="doc-toc-level-3"><a href="#what-is-signed-and-why">What is signed, and why</a></li><li class="doc-toc-level-3"><a href="#a-walkthrough">A walkthrough</a></li><li class="doc-toc-level-3"><a href="#what-the-controller-sees">What the controller sees</a></li><li class="doc-toc-level-3"><a href="#limits">Limits</a></li><li class="doc-toc-level-3"><a href="#what-has-been-run">What has been run</a></li><li class="doc-toc-level-3"><a href="#read-more">Read more</a></li></ul></nav><article><header class="heading"><h1>Fleet mode: many hosts in pull mode</h1><p>On <span>Sat, 19 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1581 words, 7 code snippets, 13 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/log-how-we-test.html">‹</a></span><a class="topic-link" href="/salmon/topics/log.html"><span class="topic-name">log</span><span class="topic-count">3/5</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/log-gcp-coverage.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><h2 id="fleet-mode-many-hosts-in-pull-mode">Fleet mode: many hosts in pull mode</h2>
+<p>Salmon describes infrastructure as a graph of idempotent operations, each with
+<code>up</code>, <code>down</code> and <code>check</code>. One binary, one directive, one machine is the easy
+case. This post is about the other one: tens of hosts, each converging on its
+own share of the declarations, and someone on a controller asking which of them
+got there. Salmon calls the arrangement pull mode; “fleet mode” is pull mode
+plus the controller’s side of it.</p>
+<h3 id="push-and-why-it-stops-scaling">Push, and why it stops scaling</h3>
+<p>Without pull mode, a declaration reaches a remote machine because a controller
+ssh-es in and runs <code>run up</code> with the directive on stdin. That works and it is
+still how a host is bootstrapped, but it has three costs that grow with the
+fleet:</p>
+<ul>
+<li>every host needs an inbound path from the controller (ssh, a key, a firewall
+rule), and the controller has to be up at the moment a change is wanted;
+</li>
+<li>a long-running <code>run serve</code> started over ssh can only be talked to through
+that one session;
+</li>
+<li>nothing answers “which hosts have converged to which declaration”.
+</li>
+</ul>
+<p>The inverse shape is the one used by kubelet or a Puppet agent: each host
+periodically fetches its desired state from a store and converges on it. That
+needs no control plane and no inbound port on any host, only a place to put
+documents. The design is in <a href="/salmon/specs-pull-mode.html">the pull-mode spec</a>.</p>
+<h3 id="the-model-a-host-follows-a-document-it-is-labelled-for">The model: a host follows a document it is labelled for</h3>
+<p>A host runs the usual long-lived loop with two more flags:</p>
+<pre><code class="language-sh">my-salmon run serve --follow REGISTRY --label web --label common
+</code></pre>
+<p>A <strong>registry</strong> is anything that answers “the latest document for this label”.
+A <strong>label</strong> is an address into it, nothing more: there is no selector language
+and no membership service. A <strong>document</strong> is the <em>desired set</em> of seeds for that
+label, not a log of commands:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;salmon&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;web@42&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;label&quot;</span><span class="fu">:</span> <span class="st">&quot;web&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;published&quot;</span><span class="fu">:</span> <span class="st">&quot;2026-12-18T09:00:00Z&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;seeds&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;seed&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;--dir&quot;</span><span class="ot">,</span> <span class="st">&quot;/srv/www&quot;</span><span class="ot">,</span> <span class="st">&quot;--name&quot;</span><span class="ot">,</span> <span class="st">&quot;site&quot;</span><span class="ot">,</span> <span class="st">&quot;--file&quot;</span><span class="ot">,</span> <span class="st">&quot;index.html&quot;</span><span class="ot">]</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;directive&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;a directive, as the binary&#39;s config step would print it&quot;</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>A host following several labels wants the union of their documents. When a
+document changes, the fetcher diffs it against the one it last applied for that
+label and hands the loop one batch: <code>up</code> for seeds newly present, <code>down</code> for
+seeds no longer present and not carried by another followed label. Seeds an
+operator typed into the loop by hand are left alone. Groups, canaries and
+staged rollouts are therefore registry writes: publish a version under
+<code>canary</code>, watch status, then publish it under <code>web</code>.</p>
+<h3 id="the-moving-parts">The moving parts</h3>
+<p><strong>Registries.</strong> The backend is chosen by the shape of the <code>--follow</code> address: a
+directory (<code>DIR/&lt;label&gt;.json</code>), a git repository
+(<code>git+URL#BRANCH:SUBDIR</code>), an HTTP(S) base or URL template, a <code>dns:ZONE</code> index
+whose <code>TXT</code> record announces a URL and a sha256, or a public or presigned
+<code>s3://</code>/<code>gs://</code> object. Each backend has a cheap “has it moved?” test (mtime and
+size, the branch’s commit, <code>ETag</code>/<code>304</code>, the record’s digest), the sha256 of the
+bytes decides whether anything changed, and <strong>an unchanged round reaches the
+loop not at all</strong>. That rule is load-bearing: every command the loop receives
+stands its tending machines down, so a fetcher that injected on every poll would
+keep the host from ever reaching a steady state.</p>
+<p><strong>The scheduler.</strong> Two schedules point in opposite directions. Toward the
+registry, successful rounds run every <code>--follow-base</code> seconds (30), failed rounds
+back off exponentially up to <code>--follow-cap</code> (600), and every delay is jittered so
+a fleet does not poll in step. Toward the loop, a changed document waits until
+the registry has been quiet for <code>--follow-debounce</code> (5 s), or at most
+<code>--follow-max-wait</code> (60 s); three quick writes by a publisher become one batch
+and one pass, and a half-published state is not applied. The <code>fetch</code> command
+cuts both short.</p>
+<p><strong>The follow cache.</strong> The loop’s state is in memory. A host restarted while its
+registry is unreachable would come up empty, tear nothing down and look
+converged, which is worse than having no puller. <code>--follow-cache DIR</code> keeps each
+label’s last applied document and replays it at startup when the fetch fails;
+<code>status</code> then reports <code>mode: replay</code> instead of <code>following</code>, until a round in
+which every label answers.</p>
+<p><strong>Refusing older documents.</strong> With <code>--follow-refuse-older</code>, a document whose
+<code>published</code> timestamp is older than the one already applied for its label is
+refused. That is what a registry serving from a lagging replica would otherwise
+do to a host. Off by default; a document without <code>published</code> is never refused.</p>
+<p><strong>The verifier.</strong> Every document, fetched or replayed from the cache, goes
+through a verifier on its raw bytes before it is parsed. A refusal is a failed
+round: nothing is injected or cached and the last good document stays in force.
+Without <code>--follow-key</code> the verifier accepts everything.</p>
+<h3 id="what-is-signed-and-why">What is signed, and why</h3>
+<p>With <code>--follow-key</code>, a host requires every document to arrive in a signed
+envelope. The registry is then only storage: someone who can write to it but
+does not hold the signing key cannot change what hosts converge on. The cache is
+verified the same way on replay, since a cache file is as writable as a registry
+file.</p>
+<p>The signature covers the canonical encoding of the document (parsed, keys
+sorted), so a proxy or store that re-serialises the envelope does not break it,
+and only a change of content does. Keys are JWK files, Ed25519 by default
+(ECDSA and RSA are available); a key’s id is its RFC 7638 thumbprint.</p>
+<p>A signature is also bound to a label. Without that, a validly signed <code>canary</code>
+document copied to <code>prod</code>’s address would be applied by every <code>prod</code> host. So
+the signed document names its <code>label</code>, the host refuses a document whose label
+is not the one it fetched, and a key given as <code>--follow-key LABEL=FILE</code> speaks
+for that label only. A signed document with no label is refused unless
+<code>--follow-accept-unlabelled</code> is given for a migration window.</p>
+<p>Rotation is running hosts with both the old and the new key while documents are
+re-signed, then dropping the old one. There is no revocation and no key carried
+in documents.</p>
+<h3 id="a-walkthrough">A walkthrough</h3>
+<p>On the controller, make a key pair and sign a document for <code>web</code>:</p>
+<pre><code class="language-sh">salmon-fleet keygen --out /etc/my-salmon/fleet.key
+# writes fleet.key (0600) and fleet.key.pub
+salmon-fleet sign --key /etc/my-salmon/fleet.key --label web \
+  &lt; web.json &gt; web.signed.json
+</code></pre>
+<p>Publish <code>web.signed.json</code> as <code>web.json</code> wherever the registry lives, for
+instance <code>https://registry.example.com/hosts/web.json</code>. Copy only
+<code>fleet.key.pub</code> to hosts.</p>
+<p>On each host, bootstrapped once by the usual push (copy the binary, install a
+systemd unit for it):</p>
+<pre><code class="language-sh">my-salmon run serve \
+  --follow https://registry.example.com/hosts --label web \
+  --follow-key web=/etc/my-salmon/fleet.key.pub \
+  --follow-cache /var/lib/my-salmon/follow \
+  --follow-refuse-older \
+  --status-sink /var/lib/my-salmon/status/web-1.json
+</code></pre>
+<p>From then on the controller only writes documents. A tampered or unsigned
+document is reported by the host and not applied:</p>
+<pre><code>follow: refusing the document for web (sha256=6fd186d7f55f):
+no signature verifies against any of the 1 configured key(s): ...
+</code></pre>
+<p><code>history</code> on a host says which declarations came from which document:</p>
+<pre><code>#0 up [active] --dir /srv/www --name site --file index.html [fetched https://registry.example.com/hosts label=web id=web@42 sha256=32ea59311d97]
+</code></pre>
+<h3 id="what-the-controller-sees">What the controller sees</h3>
+<p><code>--status-sink PATH</code> makes the host write a JSON document after every
+convergence pass, after every follow injection, and every
+<code>--status-sink-interval</code> seconds (10) otherwise. It holds the host’s name, the
+time written, the mode, the document applied per label, the same object
+<code>status --json</code> prints, and the last convergence and follow reports. A file is
+written to a temporary name and renamed; an <code>http(s)://</code> address is <code>POST</code>ed
+instead. The sink is a reporter beside the loop, not a node in the graph, so a
+write never disturbs tending, and a failed write is reported once per run of
+failures.</p>
+<p>How the documents get from hosts into one directory is up to you: a shared
+filesystem, a sync job, or your own receiver for the <code>POST</code>. Salmon does not
+ship that receiver. Given the directory, <code>salmon-fleet status</code> folds it into one
+line per host:</p>
+<pre><code>$ salmon-fleet status /srv/fleet-status
+host      mode       labels                      converged  errored  age   flags
+web-1     following  web=web@42@32ea59311d97     4/4        0        3s
+web-2     following  web=web@42@32ea59311d97     3/4        1        5s
+db-1      replay     db=db@7@d00ef24caea4        3/3        0        94s   stale
+</code></pre>
+<p><code>--label</code> filters, <code>--stale</code> sets the age at which a host is flagged, and
+<code>--json</code> prints the rows as an array. It only reads. A stale host is a visible
+fact, not a decision: nothing in salmon decides that a machine is dead.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>No rollout brake: a new document reaches every host within roughly one poll
+interval plus the debounce. A deterministic stagger and a “hold” marker were
+considered in the spec and are not implemented.
+</li>
+<li>Labels are start-time flags; a host cannot change its labels without a restart.
+</li>
+<li>Bucket registries take public or presigned objects only; there is no
+authenticated bucket access, and the sink has no bucket writer.
+</li>
+<li>The follow cache keeps fetched documents; a journal of the loop’s whole
+declared state across restarts is decided but not built.
+</li>
+<li>No key revocation beyond removing a <code>--follow-key</code>.
+</li>
+<li>The store is a shared dependency. Pick a durable one.
+</li>
+<li>Secrets do not belong in documents; seeds should name pre-provisioned files.
+</li>
+</ul>
+<h3 id="what-has-been-run">What has been run</h3>
+<p>Stated narrowly, from <a href="/salmon/docs-module-notes.html">the module notes</a> and the test
+suites. See also <a href="/salmon/maturity.html">the maturity matrix</a>.</p>
+<ul>
+<li><strong>In-process (Layer 0/1).</strong> The diff and starvation rule, the scheduler, the
+cache and replay, <code>--follow-refuse-older</code>, each registry backend, the
+signature format and label binding, the status sink (file and <code>POST</code> to a
+local test server), and <code>salmon-fleet status</code> output (pinned by goldens).
+</li>
+<li><strong>Layer 2, rootless podman on one workstation, December 2026</strong>, through the
+experimental tunnel package’s host-follow unit, <code>run serve --follow</code> ran as a
+real process (in some cases under systemd booted inside a container) and
+applied documents from: a directory registry; a directory with a signed
+document and a label-bound <code>--follow-key</code>, also refusing a document signed by
+another key; an HTTP registry (its log showed <code>304</code>s on unchanged rounds); a
+<code>git://</code> registry following a new commit; a DNS index over HTTPS, including
+refusing a body whose digest did not match the record; git over HTTPS with
+basic authentication; and git over ssh.
+</li>
+<li><strong>Not run outside tests:</strong> <code>--status-sink</code> and <code>salmon-fleet status</code> against
+real hosts; cache replay and <code>--follow-refuse-older</code> against a real registry
+outage; bucket registries; a real DNS provider (dnsmasq stood in); a real
+machine’s reboot; and anything resembling a fleet of more than a handful of
+containers on one machine.
+</li>
+</ul>
+<p>In short: the mechanics are tested and the transports have run end to end in
+containers. Nothing here has run a fleet.</p>
+<h3 id="read-more">Read more</h3>
+<ul>
+<li><a href="/salmon/docs-serve-supervision.html">The <code>run serve</code> guide, section 12</a>, for every
+flag and report.
+</li>
+<li><a href="/salmon/docs-salmon-apps.html"><code>salmon-fleet</code> in the apps guide</a>.
+</li>
+<li><a href="/salmon/specs-pull-mode.html">The pull-mode spec</a>, including what was considered
+and not built.
+</li>
+<li>Code: <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow.hs"><code>Follow.hs</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Signature.hs"><code>Follow/Signature.hs</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Scheduler.hs"><code>Follow/Scheduler.hs</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Registry.hs"><code>Follow/Registry.hs</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Serve/StatusSink.hs"><code>Serve/StatusSink.hs</code></a>,
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Fleet.hs"><code>Actions/Fleet.hs</code></a>
+and <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Fleet.hs"><code>salmon-apps/src/Fleet.hs</code></a>.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: what exists, and how little of it has met a real project</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

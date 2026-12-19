@@ -406,7 +406,7 @@ follow: /srv/reg for web every 30s (...)
 follow: web id=web@1 sha256=b2014a4513e7: 1 seed(s) up, 0 down
 ```
 
-The document rides inside the envelope as you wrote it (annotations and all); the signature is over its _canonical_ bytes — aeson's own encoding of the parsed value, keys sorted — so a registry or a proxy that re-serialises the envelope (other key order, other whitespace) leaves the signature valid, and only a change of content breaks it. What the loop parses is the document inside; the `sha256` in reports, `history` and the cache is that of the bytes as fetched, the envelope's. Keys are JWK files (the format `Keys.jwkKey` already writes), Ed25519, and a key's id is its RFC 7638 thumbprint.
+The document rides inside the envelope as you wrote it (annotations and all); the signature is over its _canonical_ bytes — aeson's own encoding of the parsed value, keys sorted — so a registry or a proxy that re-serialises the envelope (other key order, other whitespace) leaves the signature valid, and only a change of content breaks it. What the loop parses is the document inside; the `sha256` in reports, `history` and the cache is that of the bytes as fetched, the envelope's. Keys are JWK files (the format `Keys.jwkKey` already writes), Ed25519 by default (`salmon-fleet keygen --alg` also makes ECDSA P-256/384/521 and RSA 2048/3072/4096 keys, which hosts verify the same way), and a key's id is its RFC 7638 thumbprint.
 
 Hand-edit the file inside its envelope, and the host says why:
 
@@ -668,7 +668,9 @@ my-salmon run serve --http /run/my-salmon.http \
 xdg-open https://localhost:8443/        # redirected to /auth; paste the token
 ```
 
-A self-signed certificate is a browser warning to click through (or add it to the browser's trust store). Without a TCP listener, a forward of the unix socket still works — `ssh -L 8080:/run/my-salmon.http host` from another machine, or `socat TCP-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/my-salmon.http` locally — but bind it to `127.0.0.1`: the port inherits none of the socket's file permissions, and whoever reaches it has the socket. The layout is a small longest-path layering with barycentre ordering written in `salmon-ops/ui/ui.js` itself — no bundler, no framework, no vendored library — so the three files are readable as they are served.
+A self-signed certificate is a browser warning to click through (or add it to the browser's trust store). Without a TCP listener, a forward of the unix socket still works — `ssh -L 8080:/run/my-salmon.http host` from another machine, or `socat TCP-LISTEN:8080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/my-salmon.http` locally — but bind it to `127.0.0.1`: the port inherits none of the socket's file permissions, and whoever reaches it has the socket — any local process, and any web page open in the same browser (a blind cross-origin `POST`).
+
+To show the page without handing out the controls, start the loop with `--http-read-only`: every HTTP listener (`--http` and `--http-tcp` alike) still serves the page, `/dag`, `/status`, `/history`, `/help/seed` and `/events`, but answers every `POST /command` with `403` whatever the line — before reading the body, so nothing is queued or numbered — and the page, reading `GET /access` (`{"access": "read-only"}`), hides its buttons, seed form and command line. Stdin and `--listen` are not HTTP and are not restricted: the operator who started the loop keeps control. The flag alone, with neither HTTP listener, is refused. It does not check `Host` or `Origin`, and there is no per-command grain (a harmless `status` is refused as well as `clear`). The layout is a small longest-path layering with barycentre ordering written in `salmon-ops/ui/ui.js` itself — no bundler, no framework, no vendored library — so the three files are readable as they are served.
 
 ## 15. Gotchas
 

@@ -1,0 +1,16 @@
+# Log
+
+Dated articles on how things are built, tested and taken further. Each one ends with what has actually been run and what has not; where an article and the [module notes](/docs-module-notes.html ) disagree, the notes are newer.
+
+- [**How we test recipes**](/log-how-we-test.html ): the four test layers, what each catches, and how the [maturity matrix](/maturity.html ) is read off the suite.
+
+- [**Google Cloud coverage**](/log-gcp-coverage.html ): what the GCP builtins and recipes can build, and how little of it has met a real project.
+
+- [**Fleet mode**](/log-fleet-mode.html ): many hosts pulling their declarations from a registry, signed, with status flowing back.
+
+- [**The tunnel's modes**](/log-tunnel-modes.html ): exposing a machine behind NAT through a public edge, and the four ways a machine can join.
+
+
+The same list as a feed: [log.atom](/topics/log.atom ).
+
+

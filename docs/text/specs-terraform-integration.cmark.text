@@ -121,9 +121,9 @@ Terraform providers commonly generate credentials (a random DB password, a provi
 
 - .0 `SreBox.TerraformState.readOutputs` (§1) against a captured `tf-outputs.json` file only — no live `terraform output` shell-out yet, no `Op` involved at all, just JSON parsing into typed values. Cheapest possible slice, immediately unblocks the pg-ha control-plane spec's "where do machine addresses come from" question.
 
-- .0 Wire a `TerraformSource` into `ControlPlaneSeed` (from the pg-ha spec) as an alternative to hand-typed machine addresses.
+- .0 Wire a `TerraformSource` into `ControlPlaneSeed` (from the pg-ha spec) as an alternative to hand-typed machine addresses. (Done: `cp_terraform`, `ControlPlane.Terraform`; see its entry in `resources/module-notes.md`.)
 
-- .0 Live shell-out variant (`terraform output -json`, not just a captured file), once the captured-file path has been exercised for real.
+- .0 Live shell-out variant (`terraform output -json`, not just a captured file), once the captured-file path has been exercised for real. (Done: `LiveWorkdir`, the workspace chosen with `terraform workspace select` (an existing one only, the previous selection restored); see "`SreBox.TerraformState`" in `resources/module-notes.md`.)
 
 - .0 Model B (`Terraform.apply`, §3), only if/when there's a concrete need for salmon to drive `apply` itself rather than assuming it already ran.
 
