@@ -229,11 +229,19 @@ data ClusterSpec
     , cs_bootstrap_parameters :: Map Text Text
     , cs_packages :: [Text]
     , cs_members :: [MemberSpec]
+    , cs_failsafe_at_bootstrap :: Maybe Bool
+    -- ^ @failsafe_mode@ at a new cluster's bootstrap (the Patroni builtin's
+    -- @pat_failsafe_at_bootstrap@); 'Nothing': on. Absent from the JSON when
+    -- 'Nothing', so a cluster that does not set it is the same directive as
+    -- before.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON ClusterSpec
-instance ToJSON ClusterSpec
+instance FromJSON ClusterSpec where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON ClusterSpec where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 data MemberSpec
     = MemberSpec

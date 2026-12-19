@@ -4896,11 +4896,24 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   So on an existing member nothing is written, no existing node's ref/help/notes changes, the unit does not
   watch the fragment, and the DCS is not patched: what an existing declaration gains is one node whose
   check is satisfied. A new member joining an existing cluster gets the file and never reads it (it
-  clones). A cluster whose every data directory and DCS were wiped is new and gets it. Turning it off for
-  a new cluster is `ClusterConfig.failsafeMode False` after bootstrap (no declaration-level opt-out).
+  clones). **A cluster wiped entirely (every data directory and the DCS) counts as new and gets it
+  again: intended, the owner's answer.** (Wiping only some members is not a new cluster: they clone.)
+  **Opting out, for a new cluster:** `PatroniConfig.pat_failsafe_at_bootstrap = False` leaves the node
+  out of `patroniMember`'s graph entirely (chosen over a node that writes nothing: the graph is then
+  exactly the pre-`a61ddfaa` one, and there is no node to explain). A new cluster then bootstraps on
+  Patroni's default (off). It is not a retraction: a fragment already written while the field was
+  `True` stays (nothing removes it), and on a member with data it was never written anyway. The
+  control plane carries it as `cp_patroni.cluster_failsafe_at_bootstrap` (optional; absent is on) into
+  `ClusterSpec.cs_failsafe_at_bootstrap :: Maybe Bool`, whose JSON now omits `Nothing` fields (the
+  `omitNothing` options, as `HaproxySetup`), so a declaration that does not set it is the same
+  directive bytes as before; `patroniConfigOf` reads `Nothing` as `True`. After bootstrap the setting
+  is the cluster config's: `ClusterConfig.failsafeMode` (one DCS patch, no restart).
   Layer 0: the fragment's exact text and path, the verdict table, the node once in `patroniMember`'s
   graph, `dataDirInUse` on absent/empty/non-empty directories, and the node run on temp directories (no
-  data: written once; `PG_VERSION` present: neither the check-then-up nor a bare `up` writes it).
+  data: written once; `PG_VERSION` present: neither the check-then-up nor a bare `up` writes it); opted out,
+  no fragment node and every other node (shorthand, ref, help, notes) and `patroni.yml` as with it on;
+  the control plane's seed with the field absent puts no `failsafe` key in any directive and every
+  member lays the node, with `false` the directive carries it and no member lays it.
   **Layer 2, run** (2026-12-19, same lab, members laid with the fragment as the node writes it): `/config` holds
   `failsafe_mode: true` with no cluster config declared, the `/failsafe` key lists both members; two etcd
   members stopped: the leader took all 51 writes over 90s, the replica none; the replica's Patroni

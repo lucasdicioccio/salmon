@@ -185,6 +185,7 @@ patroniCfg archive =
         , Patroni.pat_ready_timeout_seconds = 60
         , Patroni.pat_archive = archive
         , Patroni.pat_tags = Patroni.noTags
+        , Patroni.pat_failsafe_at_bootstrap = True
         }
 
 -- The shapes below are pgBackRest 2.x's @info --output=json@, cut down to what is read plus a few fields that are not.

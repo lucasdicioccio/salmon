@@ -125,6 +125,12 @@ data ClusterSeed
     -- ^ Debian packages each member needs besides @patroni@. Absent:
     -- @postgresql-VERSION@ and @python3-etcd@.
     , cluster_members :: [ClusterMemberSeed]
+    , cluster_failsafe_at_bootstrap :: Maybe Bool
+    -- ^ whether a /new/ cluster bootstraps with Patroni's @failsafe_mode@
+    -- on. Absent: on. @false@ leaves the bootstrap fragment out, so a new
+    -- cluster starts on Patroni's default (off). Either way nothing changes
+    -- on a member that already holds data: afterwards the setting is the
+    -- cluster config's (@failsafeMode@).
     }
     deriving (Eq, Show, Generic)
 

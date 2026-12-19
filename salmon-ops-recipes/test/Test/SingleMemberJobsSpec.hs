@@ -294,6 +294,7 @@ cfg =
         , pat_ready_timeout_seconds = 60
         , pat_archive = Nothing
         , pat_tags = noTags
+        , pat_failsafe_at_bootstrap = True
         }
 
 -- 'CronTask' has no 'Show': a counterexample is shown as its ungated file

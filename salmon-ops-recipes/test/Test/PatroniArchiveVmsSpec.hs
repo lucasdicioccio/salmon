@@ -119,6 +119,7 @@ memberFor version name addr etcdAddr =
         , Patroni.pat_ready_timeout_seconds = 120
         , Patroni.pat_archive = Just (patroniArchive (archiveFor version))
         , Patroni.pat_tags = Patroni.noTags
+        , Patroni.pat_failsafe_at_bootstrap = True
         }
   where
     bridgeNet = testBridgeCidr.cidrAddr `withLastOctet` "0" <> "/24"
