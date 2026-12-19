@@ -372,9 +372,15 @@ appears in a directive" is a rule rather than a guideline.
   `pending_restart` set, replicas first, and the leader behind a
   maintenance-window gate (what the Zalando operator does; see the leaning
   under the config node above).
-- ~~**`failsafe_mode` default** (see T5).~~ *Off, Patroni's own: the builtin renders
-  no `failsafe_mode`; a cluster opts in with `ClusterConfig.failsafeMode True`. Both modes were
-  observed at Layer 2 in `Test/PatroniQuorumSpec.hs`.*
+- ~~**`failsafe_mode` default** (see T5).~~ *First off, Patroni's own (PR 401). Then the
+  owner's decision: **on for new clusters only**. `patroni.yml` still renders no
+  `failsafe_mode`; a separate fragment, `bootstrap-failsafe.yml` in the configuration
+  directory, carries `bootstrap.dcs.failsafe_mode: true`. Patroni reads `bootstrap.dcs` only
+  when it initialises a cluster, and the builtin writes the fragment only on a member whose
+  data directory is absent or empty (`Patroni.newClusterDefaults`), so an existing member's
+  files, unit and DCS are untouched. Either way a cluster changes it afterwards with
+  `ClusterConfig.failsafeMode`. Both modes were observed at Layer 2 in
+  `Test/PatroniQuorumSpec.hs`.*
 - **REST API authentication:** Patroni's unsafe endpoints (`/switchover`,
   `PATCH /config`, `/restart`) need `restapi.authentication`. The
   credentials come in as a pre-provisioned file.

@@ -4681,14 +4681,15 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   verdict cases passed. No qemu, tap or unit was left. **Not run** at Layer 3: T2/T6 (`PatroniPartitionSpec`), T5
   (`PatroniQuorumSpec`), T4; a second T1/T3 run.
   **T5, etcd quorum lost, and the `failsafe_mode` default** (feature `4b5c5d65`),
-  `Test/PatroniQuorumSpec.hs`. **The default is off, Patroni's own**: `renderPatroni` writes no
+  `Test/PatroniQuorumSpec.hs`. **The default was off, Patroni's own; it is now on for new clusters
+  only** (below). `renderPatroni` still writes no
   `failsafe_mode` (Layer 0 property over varied configs, plus the exact key list of `bootstrap.dcs`), so
   renders are unchanged. Opting in is `ClusterConfig.failsafeMode True`, a DCS key that Patroni applies
   without a restart. `failsafeMode False` is not the same as declaring nothing: it writes the key and owns it.
   The scenario (`t5`) is written against a `QuorumLab` and judges **writes**, tried through each member's
   own Postgres and timed from the loss (`WriteSample`; `readOnlyProblems`, `keptWritingProblems`, with unit
   cases and properties). It does not judge `/patroni`'s role, which lags behind (the T2 finding).
-  **Layer 2, run** (rootless podman, Debian trixie's Patroni 4, heavy group): one `--init` container,
+  **Layer 2, run before `a61ddfaa`, off first** (rootless podman, Debian trixie's Patroni 4, heavy group): one `--init` container,
   three etcd members on 127.0.0.1 (ports 2379/2479/2579) and two Patroni members. With `/config`
   asserted free of `failsafe_mode`, two etcd members are stopped. No member takes a write after 60s
   (ttl + loop_wait + retry_timeout + 10); the leader's last write came at 16.3s and at 18.0s in the two runs of
@@ -4703,6 +4704,32 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   **Not run:** etcd over TLS, `restapi.authentication` (the leader's `POST /failsafe` to a member that
   requires auth), three or more Patroni members, a network partition instead of a stopped process, and
   HAProxy in front.
+  **`failsafe_mode` on for new clusters only** (feature `a61ddfaa`, the owner's decision after PR 401).
+  `patroni.yml` is untouched: the setting is a separate node, `Patroni.newClusterDefaults` (ref
+  `patroni-new-cluster-defaults` on the fragment's path), under `patroni-setup`, writing
+  `bootstrap-failsafe.yml` (`bootstrap: dcs: failsafe_mode: true`) beside `patroni.yml`. Patroni merges
+  every `*.yml` of the directory (the secrets fragment already relies on it) and reads `bootstrap.dcs` only
+  when it initialises a cluster. How a new cluster is told from an existing one: **the member's data
+  directory is absent or empty** (`dataDirInUse`; an unreadable one counts as in use, so a run without
+  root does not mistake an existing member for a new one). The check is `Success` when the fragment is
+  there or the data directory is in use, and `up` looks again and writes nothing if it now is; never
+  rewritten, `down` leaves it.
+  So on an existing member nothing is written, no existing node's ref/help/notes changes, the unit does not
+  watch the fragment, and the DCS is not patched: what an existing declaration gains is one node whose
+  check is satisfied. A new member joining an existing cluster gets the file and never reads it (it
+  clones). A cluster whose every data directory and DCS were wiped is new and gets it. Turning it off for
+  a new cluster is `ClusterConfig.failsafeMode False` after bootstrap (no declaration-level opt-out).
+  Layer 0: the fragment's exact text and path, the verdict table, the node once in `patroniMember`'s
+  graph, `dataDirInUse` on absent/empty/non-empty directories, and the node run on temp directories (no
+  data: written once; `PG_VERSION` present: neither the check-then-up nor a bare `up` writes it).
+  **Layer 2, run** (2026-12-19, same lab, members laid with the fragment as the node writes it): `/config` holds
+  `failsafe_mode: true` with no cluster config declared, the `/failsafe` key lists both members; two etcd
+  members stopped: the leader took all 51 writes over 90s, the replica none; the replica's Patroni
+  `SIGSTOP`ped: the leader's last write at 8.8s, none after 60s; quorum back, then
+  `clusterConfig [failsafeMode False]` run up (check `Success`) and the loss repeated: the leader's last
+  write at 17.7s, none after 60s. One pass, 290s. Run with the case moved first in `heavy` locally
+  (uncommitted), since a `-p` on it otherwise pulls in every heavy case before it.
+  **Layer 3**: `vmScenario` lays the fragment too and follows the same order; **not run**.
   **T2 and T6** (feature `cfe4e11c`), `Test/PatroniPartitionSpec.hs`: one scenario (`t6ThenT2ThenT6`)
   on T1's `Lab` plus a `Cut` (partition and heal a member, its Postgres over TCP, its server log). T1/T3's
   module now exports `Lab`, `observe`, the awaits, `sandboxMember` and `withVmLab` (the VM lab pulled out of
