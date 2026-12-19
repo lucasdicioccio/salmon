@@ -43,6 +43,7 @@ guide_place() {
     howto-ops) echo "How-tos 210" ;;
     tunnel-first-try) echo "How-tos 230" ;;
     gcp-toy-validation) echo "How-tos 240" ;;
+    gcp-real-tests) echo "How-tos 245" ;;
     salmon-apps) echo "Reference 335" ;;
     graph-profiles) echo "Developer_notes 720" ;;
     module-notes) echo "Developer_notes 710" ;;

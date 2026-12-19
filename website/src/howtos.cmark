@@ -71,6 +71,7 @@ sections live inside a longer guide; the guide around them explains why.
 - [Expose a service behind NAT through a public edge (the tunnel)](/docs-tunnel-first-try.html)
 - [Exercise the GCP builtins against a throwaway project](/docs-gcp-toy-validation.html)
 - [Do a dry run first, with no GCP call](/docs-gcp-toy-validation.html#step-1--dry-run-no-gcp-calls)
+- [Provide a project for the opt-in real-GCP tests](/docs-gcp-real-tests.html)
 
 =base:main-css.tramaj-json
 { "format": "css"

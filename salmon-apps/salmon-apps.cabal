@@ -245,6 +245,8 @@ test-suite salmon-apps-test
                     , Test.DevHostSpec
                     , Test.GuestFixturesSpec
                     , Test.FleetSpec
+                    , Test.GcpLive
+                    , Test.GcpLiveSpec
                     , Test.GcpToySpec
                     , Test.MigratorSpec
                     , Test.QemuPgHaToySpec
@@ -272,6 +274,10 @@ test-suite salmon-apps-test
                     , temporary ^>=1.3
                     , text ^>=2.1.3
                     , time ^>=1.12.2
+                    , unix ^>=2.8.7.0
+    -- puts both binaries on the PATH of `cabal test`, for the opt-in real-GCP
+    -- tier (Test.GcpLive); it runs them as children, with an environment of its own
+    build-tool-depends: salmon-apps:salmon-gcp-toy, salmon-apps:salmon-cloudrun
     ghc-options:      -Wall
     default-language: Haskell2010
     default-extensions: OverloadedStrings

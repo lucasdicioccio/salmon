@@ -10,6 +10,7 @@ import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
 import qualified Test.DevHostSpec as DevHostSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
 import qualified Test.FleetSpec as FleetSpec
+import qualified Test.GcpLiveSpec as GcpLiveSpec
 import qualified Test.GcpToySpec as GcpToySpec
 import qualified Test.MigratorSpec as MigratorSpec
 import qualified Test.QemuPgHaToySpec as QemuPgHaToySpec
@@ -30,6 +31,7 @@ main =
             , DevHostSpec.tests
             , GuestFixturesSpec.tests
             , FleetSpec.tests
+            , GcpLiveSpec.tests
             , GcpToySpec.tests
             , MigratorSpec.tests
             , QemuPgHaToySpec.tests

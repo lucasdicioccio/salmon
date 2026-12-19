@@ -54,6 +54,8 @@ cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental s
 - Test layers: Layer 0 is pure/in-process (graph shape, rendered scripts, parsers); Layer 2 runs
   real recipes in disposable podman containers or user-scope systemd (skipped loudly when the
   tool is missing); Layer 3 is qemu VMs, opt-in with `SALMON_TEST_VMS=1`. See `salmon-ops-recipes/test/Test/Harness.hs`.
+  Layer 4 is a real GCP project the owner provides (`salmon-apps`' `Test.GcpLive`, opt-in with
+  `SALMON_TEST_GCP_PROJECT` and `SALMON_TEST_GCP_KEY_FILE`; setup in `resources/gcp-real-tests.md`; never run yet).
 - `Test/GraphFixture.hs` generates synthetic `Op` graphs (chain, fan, tree, diamonds, layered,
   seeded random) of any size with closed-form counts, for scale tests. The million-node case
   is opt-in (`SALMON_TEST_GRAPH_FIXTURE_SIZE`); keep large sizes out of the default run.
