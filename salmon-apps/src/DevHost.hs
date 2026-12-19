@@ -258,14 +258,14 @@ grants =
     capsh = Capabilities.grantCapabilities reportPrint Debian.setcap capshPath capshCapabilities `inject` deb (Package "libcap2-bin")
     qemu = Capabilities.grantCapabilities reportPrint Debian.setcap qemuPath qemuCapabilities `inject` deb (Package "qemu-system-x86")
 
--- | 'Debootstrap.vmEssentials' over 9p, @etc\/ssh@ handed over: @salmon-qemu-smoke-rootfs-fixture@'s graph.
+-- | 'Debootstrap.smokeGuestPackages' over 9p, @etc\/ssh@ handed over: @salmon-qemu-smoke-rootfs-fixture@'s graph.
 smokeRootfs :: Spec -> Op
 smokeRootfs spec =
     handOver `inject` bootable
   where
     rootfs = smokeRootfsOf spec.specRoot
     owner = User.Owner (User.User spec.specUser) (User.Group spec.specUser)
-    tree = Debootstrap.RootTree Debootstrap.Stable rootfs Debootstrap.vmEssentials
+    tree = Debootstrap.RootTree Debootstrap.Stable rootfs Debootstrap.smokeGuestPackages
     bootable =
         Debootstrap.ensureVm9pBoot reportPrint bashTrack tree
             `inject` (Debootstrap.rootTree reportPrint Debian.debootstrap tree `inject` deb (Package "debian-archive-keyring"))

@@ -63,6 +63,18 @@ vmEssentials =
     , Package "openssh-server"
     ]
 
+{- | The smoke guest's packages (@salmon-qemu-smoke-rootfs-fixture@ and
+@salmon-dev-host@'s smoke rootfs, the tree most Layer 3 specs boot):
+'vmEssentials' and @openssl@, the command and its @\/etc\/ssl\/openssl.cnf@
+(@libssl3@ alone ships neither; @openssl req@ refuses to run without the
+configuration). "Test.CertClockVmSpec" runs the guest's own @openssl@.
+
+A tree debootstrapped before @openssl@ was on this list does not get it:
+'rootTree' skips a tree that is already there. Move it aside and rebuild.
+-}
+smokeGuestPackages :: Includes
+smokeGuestPackages = vmEssentials <> [Package "openssl"]
+
 data RootTree
     = RootTree
     { suite :: Suite
