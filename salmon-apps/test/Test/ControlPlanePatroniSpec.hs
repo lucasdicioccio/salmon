@@ -1119,6 +1119,7 @@ seed0 =
         , cp_profile = Nothing
         , cp_terraform = Nothing
         , cp_replicas = Nothing
+        , cp_monitoring = Nothing
         }
 
 tool :: AppSeed

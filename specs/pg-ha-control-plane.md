@@ -302,6 +302,10 @@ Two independently-shippable pieces, not one:
    the tier decides placement, the profile's sizes feed the pair's settings and the
    bouncers' pool fields; no tier carries default numbers.)
 7. Monitoring (§5), stub scope.
+   (Done for the Patroni variant, Layer 0 plus a podman hand-run: `cp_monitoring`, see "`cp_monitoring`" in
+   `resources/module-notes.md`: node_exporter on every machine of the database tier, HAProxy's own exporter on
+   every box, Patroni's `/metrics` on every member, one `file_sd_configs` file on a collector machine. No alert
+   rules, dashboards or collector: the stack question below is still open.)
 
 ## Future work
 

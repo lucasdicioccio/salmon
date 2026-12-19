@@ -8075,6 +8075,9 @@ old leader, and reads and writes there fail or are refused (no dual write, but a
 `interval * fall` does not shorten). The new leader was promoted within the window in both runs, so both members may
 pass the check at once and the listener (no `balance` line for `Primary`) spreads over the two; that last part is
 inferred from the timings, not observed. Nothing is rendered differently for it.
+`haproxy_prometheus` (feature `aa79a491`, `Nothing` in `patroniRouter`, so nothing renders differently without
+it) adds HAProxy's own exporter, a `frontend prometheus` on its address and port; the Patroni control plane's
+`cp_monitoring` is its only user (see "`cp_monitoring`").
 
 `Nodes/Monitoring.hs` is `specs/pg-ha-control-plane.md` §5 at its stub scope (feature 4229c8d5): a metrics agent per
 machine and a scrape-target list, **no collector, alert rules or dashboards** (the stack is still an open question
@@ -8103,7 +8106,8 @@ argument). Hand-run once (2026-12-18, rootless podman, host network, upstream `p
 `node_md_`/`promhttp_` series), and Prometheus with `file_sd_configs` on `renderTargets`'s output discovered and
 scraped it (`health: up`, the quoted/accented label intact), then dropped it without a restart when the file became
 `[]`. **Not run**: `setup` itself (salmon's unit under systemd, Debian's package, the `prometheus` user), `run down`,
-anything under `serve`, a collector reading a YAML-named file, any control-plane wiring (none exists).
+anything under `serve`, a collector reading a YAML-named file. Control-plane wiring since: the Patroni variant's
+`cp_monitoring` (feature `aa79a491`, see "`cp_monitoring`"), which uses both pieces unchanged.
 
 `Nodes/ClickHouse.hs` is a ClickHouse server and what lives in it. The server is the official image as a system-scope
 quadlet (`serverOp`/`serverContainer`): a data directory bound at `/var/lib/clickhouse` (created if missing, never
@@ -10501,7 +10505,8 @@ filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as
 (feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
 (feature `a0bacc4c`, done: see "`cluster_live_settings`" below); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`, done:
 see "`cp_terraform` for a Patroni declaration" below); a
-`/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`).
+`/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`, done: see "`cp_monitoring`"
+below).
 
 **Run, for "every bouncer lists every box" (feature `5d8b7788`):** Layer 0: `-p ControlPlane` in
 `salmon-apps-test` (185 cases, also at `--quickcheck-tests 1000`: each bouncer's order and hosts, the new refusals,
@@ -10678,6 +10683,85 @@ problems. **Not run:** the deployment's node against a Patroni cluster made by t
 has run on a machine, see above), the commanding machine reaching the members' REST APIs across a network, and
 `restapi.authentication` (the builtin's own Layer 2 T4 has none). The builtin's patch, rolling restarts and decrease
 refusal are the ones T4 ran against a real Patroni (Layer 2, `Test/PatroniClusterConfigSpec.hs`).
+
+### `cp_monitoring`: health and lag metrics for the Patroni variant (`ControlPlane.Patroni.Monitoring`, feature `aa79a491`)
+
+A follow-up card of PR 388 ("health and lag monitoring for members, HAProxy and bouncers"). The pair shape has no
+monitoring of its own beyond its role node's `check` (an observation of both members and every bouncer over ssh,
+`Degraded` as `Unknown`), and the project's convention is `Nodes/Monitoring.hs` (node_exporter plus a
+`file_sd_configs` file, no collector, no alert rules), so this is that builtin placed on the Patroni tier. Opt-in:
+a declaration without `cp_monitoring` renders exactly what it did. With it:
+
+- **Members**: no change on the member. Patroni's REST API already serves `GET /metrics` (the port the boxes ask
+  `/primary` on); it is the health and lag source: `patroni_postgres_running`, `patroni_primary`/`patroni_replica`,
+  `patroni_postgres_streaming`, `patroni_xlog_location` (on the leader) and `patroni_xlog_received_location`/
+  `patroni_xlog_replayed_location` (on a replica; lag is a difference across members), `patroni_cluster_unlocked`,
+  `patroni_failsafe_mode_is_active`, `patroni_pending_restart`. Every member is a target, labelled by name; nothing
+  names a leader (the test checks no label value says primary/leader/replica/standby). `GET /metrics` is not one of
+  Patroni's "unsafe" endpoints, so `restapi.authentication` does not cover it.
+- **HAProxy boxes**: a new optional `Haproxy.haproxy_prometheus :: Maybe (Text, Int)` renders a `frontend
+  prometheus` (`http-request use-service prometheus-exporter if { path /metrics }`, plain HTTP) after the status
+  page and before the listeners; `Nothing` renders nothing, so every existing `haproxy.cfg` is unchanged (the
+  builtin's only constructor, `patroniRouter`, sets `Nothing`). `validate` counts its port and refuses a listener
+  named `prometheus`. Every box gets it on `mon_haproxy_port` (8404), every address: how many members pass each
+  listener's check, per box. Needs HAProxy built with `USE_PROMEX` (Debian trixie's 3.0.11 is).
+- **Every machine** (members, boxes, bouncers): `Monitoring.setup`'s node_exporter, listening on `mon_agent_listen`
+  (absent: `0.0.0.0`, as Debian's package does) and `mon_agent_port` (9100), with `--collector.systemd` and
+  `--collector.systemd.unit-include=(patroni[.]service|haproxy[.]service|pgbouncer[.]service)` (a dot as `[.]`:
+  the builtin refuses a backslash in a unit's flag). The **same** agent on every machine, so a machine holding a
+  box and a bouncer gets one unit from both self-calls (same representative, no fight). On the target it sits
+  beside the target's own graph under `patroni-control-plane-monitored` (`withAgent`): neither waits for the other
+  (a failing exporter install holds back no role, no unit). **PgBouncer exports nothing** without a stats login (a
+  credential, so a pre-provisioned file and a new user in `pgbouncer.ini`): a bouncer is watched through its unit
+  and its machine only.
+- **The collector**: `mon_collector_ssh_user`/`mon_collector_ssh_host`, a machine that already runs a collector,
+  gets a self-call (`PatroniCollectorTarget CollectorSetup`, a new appended `Spec` constructor) writing
+  `mon_targets_file` with `Monitoring.scrapeTargets` (`.json`/`.yml`/`.yaml`, absolute; `down` removes the file,
+  never the directory). One group per member (`job=patroni`, `cp_member`), per box (`job=haproxy`,
+  `cp_haproxy_box`, at `hb_for_bouncers`) and per machine (`job=node`, `cp_machine` = its ssh host, `cp_parts`
+  e.g. `haproxy:haproxy-a,bouncer:bouncer-a`, at the first address the declaration gives it), all with
+  `cp_deployment`, `cp_cluster` and `mon_labels` (which may not name those, nor start with `__`). The `job` label
+  comes from the file (Prometheus keeps a discovered `job` over the scrape config's). The call waits for nothing
+  and nothing but the deployment's node waits for it: the list is most useful while a member is down.
+- **Rendering unchanged when absent**: `MemberSetup` switches to `omitNothing` (it had no `Maybe` field, so its
+  bytes are the same); `mset_agent`, `hset_metrics_port`, `hset_agent`, `bset_agent` are omitted when `Nothing`;
+  `PatroniPlan` keeps its generic encoding (`ppl_dns` still says `null`) and drops `ppl_collector` when
+  `Nothing` (a hand-written `toJSON`; the directive's bytes go through `toJSON`, keys sorted). Pinned by
+  `test/fixtures/control-plane-patroni-directive-before-monitoring.json`, captured from master's binary. New
+  notes (the deployment's `monitoring: ...`, each machine call's `node_exporter on ...`, the box's exporter port)
+  appear only when set. With monitoring, the seven machine self-calls' directives change (they carry the agent),
+  so their upload/call nodes are new representatives: turning monitoring on re-runs each machine's call once.
+- Refused: an exporter port that is not one, on a port the tier already uses (Postgres, Patroni's REST API, a
+  box's leader or replica listener, a bouncer), or both exporters on one port; a relative targets file or one
+  `file_sd_configs` does not read; a reserved or invalid label; a bad collector login or host; whatever
+  `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
+- **Not here** (the spec's §5 stub scope; owner's decisions): alert rules and their thresholds (lag in bytes or
+  seconds, no leader, `/primary` passing on zero or two members per box), dashboards, the collector itself,
+  PgBouncer's own metrics (needs a stats credential), TLS or auth on any exporter, hardening of node_exporter's
+  unit (`noHardening`, as the builtin).
+
+**Run:** Layer 0, `-p ControlPlane` in `salmon-apps-test`, 272 cases (35 new in
+`Test.ControlPlanePatroniMonitoringSpec`), also at `--quickcheck-tests 1000`, all passed: the byte fixture; no
+monitoring key in any directive without it, no exporter in any box's file or target graph; the exporter's block
+the only difference in a box's file; every group's labels and targets for the fixture; the rendered file parsed
+back; a shared box/bouncer machine as one node target; the agent's `ExecStart=`; the graphs (exporter beside each
+target, neither reaching the other; the collector's call waiting for nothing; no named deployment ref changed);
+14 refusals; properties (absent: no key; present: stripping the new fields gives the plan without monitoring,
+generated deployments fold without conflict and list every member, box and machine once, JSON round trips).
+`salmon-ops-recipes-test -p '/Nodes.Haproxy/ || /Nodes.Monitoring/ || /Builtin.Cards/'`: 90 passed (two new
+`Haproxy` cases: the block only when asked for, the port and name refusals). By hand, same build directory:
+master's and this branch's `salmon-control-plane config --file` of the pair's fixture, the Patroni fixture and the
+Patroni fixture with `cp_replicas` gave identical bytes, and `run tree`/`run dag` of each identical text. `run up`
+of a `PatroniCollectorTarget` directive (from `config` of a declaration with `cp_monitoring`, file under a
+temporary directory) wrote the targets file. Under rootless podman (Debian trixie, no network, all on 127.0.0.1;
+Patroni 4.0.7 with one member and etcd, PostgreSQL 17, HAProxy 3.0.11, node_exporter 1.9.0, Prometheus 2.53.3):
+HAProxy started on the `haproxy.cfg` rendered from the declaration (`haproxyConfigOf`), node_exporter on
+`agentArgs` of the derived agent, Prometheus with `file_sd_configs` on the file `run up` wrote: all five targets
+`up` with the file's labels; `patroni_primary{cp_member="pg1"}` 1 and the `patroni_xlog_*` series present;
+`haproxy_backend_active_servers{proxy="leader"}` 1 on the box. The systemd collector parsed the unit filter and
+failed for want of systemd in the container (`/run/systemd/private`). **Not run:** any target on a machine (the
+agent's unit under systemd, the systemd collector's unit states, the box's `haproxy.cfg` under its unit), a
+replica's lag (one member only), several boxes or members behind one collector, PgBouncer at all, Layer 3.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

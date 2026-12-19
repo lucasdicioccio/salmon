@@ -35,6 +35,7 @@ library
                     ControlPlane.Gen
                     ControlPlane.Ops
                     ControlPlane.Patroni.Gen
+                    ControlPlane.Patroni.Monitoring
                     ControlPlane.Patroni.Ops
                     ControlPlane.Patroni.Seed
                     ControlPlane.Seed
@@ -240,6 +241,7 @@ test-suite salmon-apps-test
     other-modules:    Test.ClickHouseToySpec
                     , Test.ControlPlaneSpec
                     , Test.ControlPlanePatroniSpec
+                    , Test.ControlPlanePatroniMonitoringSpec
                     , Test.ControlPlaneTerraformSpec
                     , Test.CloudrunSpec
                     , Test.DevHostSpec

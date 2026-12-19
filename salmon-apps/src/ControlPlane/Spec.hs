@@ -17,6 +17,8 @@ encoding of the others as it was:
 * 'PatroniMemberTarget': one Patroni member, evaluated on its machine.
 * 'PatroniBouncerTarget': one bouncer machine (PgBouncer).
 * 'PatroniHaproxyTarget': one HAProxy box, routing to whichever member leads.
+* 'PatroniCollectorTarget': the scrape-target file on a collector's machine
+  (only with monitoring, @cp_monitoring@).
 
 Everything in here is public: names, hosts, ports and /paths/ of
 pre-provisioned secrets, never a secret.
@@ -51,6 +53,11 @@ module ControlPlane.Spec (
     defaultReplicaAliasSuffix,
     BouncerUser (..),
     PatroniInstance (..),
+    AgentSpec (..),
+    PlannedCollector (..),
+    CollectorSetup (..),
+    ScrapeGroup (..),
+    ScrapeTarget (..),
 ) where
 
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
@@ -76,6 +83,7 @@ data Spec
     | PatroniMemberTarget MemberSetup
     | PatroniBouncerTarget BouncerSetup
     | PatroniHaproxyTarget HaproxySetup
+    | PatroniCollectorTarget CollectorSetup
     deriving (Generic)
 
 instance FromJSON Spec
@@ -212,19 +220,28 @@ data PatroniPlan
     -- ^ the declared settings applied to the running cluster. Absent from
     -- the JSON when 'Nothing' (and only this field: 'ppl_dns' still shows
     -- as @null@), so a plan without it is the same directive as before.
+    , ppl_collector :: Maybe PlannedCollector
+    -- ^ the scrape-target file's machine, with monitoring only. Absent from
+    -- the JSON when 'Nothing' (unlike 'ppl_dns', which says @null@), so a
+    -- plan without monitoring is the same directive as before.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON PatroniPlan
 
-{- | The generic encoding, less a 'Nothing' 'ppl_cluster_config'. The
-default 'toEncoding' goes through this 'toJSON' (keys in order), as before
-the field existed.
+{- | The generic encoding, less a 'Nothing' 'ppl_cluster_config' or
+'ppl_collector'. The default 'toEncoding' goes through this 'toJSON' (keys in
+order), as before the fields existed.
 -}
 instance ToJSON PatroniPlan where
-    toJSON p = case (genericToJSON defaultOptions p, p.ppl_cluster_config) of
-        (Object o, Nothing) -> Object (KeyMap.delete "ppl_cluster_config" o)
-        (v, _) -> v
+    toJSON p = case genericToJSON defaultOptions p of
+        Object o ->
+            Object
+                ( maybe (KeyMap.delete "ppl_collector") (const id) p.ppl_collector
+                    . maybe (KeyMap.delete "ppl_cluster_config") (const id) p.ppl_cluster_config
+                    $ o
+                )
+        v -> v
 
 {- | The cluster-config node of a deployment
 ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), run from the commanding
@@ -321,11 +338,17 @@ data MemberSetup
     , mset_member :: Text
     -- ^ which of 'cs_members' this machine is.
     , mset_applications :: [ClusterApplication]
+    , mset_agent :: Maybe AgentSpec
+    -- ^ node_exporter on this machine (monitoring only). Absent from the
+    -- JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON MemberSetup
-instance ToJSON MemberSetup
+instance FromJSON MemberSetup where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON MemberSetup where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 data PlannedHaproxy
     = PlannedHaproxy
@@ -358,6 +381,12 @@ data HaproxySetup
     , hset_replicas :: Maybe HaproxyReplicas
     -- ^ a second listener, to the replicas. Absent from the JSON when
     -- 'Nothing', so a box without one is the same directive as before.
+    , hset_metrics_port :: Maybe Int
+    -- ^ HAProxy's own Prometheus exporter, on every address (monitoring
+    -- only). Absent from the JSON when 'Nothing'.
+    , hset_agent :: Maybe AgentSpec
+    -- ^ node_exporter on this machine (monitoring only). Absent from the
+    -- JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
@@ -422,6 +451,9 @@ data BouncerSetup
     , bset_max_client_conn :: Int
     , bset_default_pool_size :: Int
     , bset_replicas :: Maybe BouncerReplicas
+    , bset_agent :: Maybe AgentSpec
+    -- ^ node_exporter on this machine (monitoring only). Absent from the
+    -- JSON when 'Nothing'.
     -- ^ read-only aliases through the boxes' replica listener. Absent from
     -- the JSON when 'Nothing'.
     }
@@ -504,3 +536,71 @@ instance FromJSON PatroniInstance where
 instance ToJSON PatroniInstance where
     toJSON = genericToJSON omitNothing
     toEncoding = genericToEncoding omitNothing
+
+-------------------------------------------------------------------------------
+-- Monitoring (cp_monitoring), "ControlPlane.Patroni.Monitoring"
+
+{- | Prometheus' node_exporter on one machine of the database tier. Every
+machine gets the same one (machines may be shared between a box and a
+bouncer, whose two self-calls then declare the same unit).
+-}
+data AgentSpec
+    = AgentSpec
+    { ag_listen_addr :: Text
+    , ag_port :: Int
+    , ag_units :: [Text]
+    -- ^ the systemd units its systemd collector reports, by name.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON AgentSpec
+instance ToJSON AgentSpec
+
+-- | The collector's machine, reached as every other target.
+data PlannedCollector
+    = PlannedCollector
+    { pco_ssh_user :: Text
+    , pco_ssh_host :: Text
+    , pco_setup :: CollectorSetup
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedCollector
+instance ToJSON PlannedCollector
+
+{- | What the collector's machine evaluates: one scrape-target file
+("Salmon.Builtin.Nodes.Monitoring".'Monitoring.scrapeTargets').
+-}
+data CollectorSetup
+    = CollectorSetup
+    { cset_name :: Text
+    -- ^ the deployment's name.
+    , cset_scope :: Text
+    , cset_file :: FilePath
+    , cset_groups :: [ScrapeGroup]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON CollectorSetup
+instance ToJSON CollectorSetup
+
+-- | Targets sharing their labels.
+data ScrapeGroup
+    = ScrapeGroup
+    { sg_labels :: Map Text Text
+    , sg_targets :: [ScrapeTarget]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ScrapeGroup
+instance ToJSON ScrapeGroup
+
+data ScrapeTarget
+    = ScrapeTarget
+    { st_host :: Text
+    , st_port :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ScrapeTarget
+instance ToJSON ScrapeTarget
