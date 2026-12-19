@@ -21,6 +21,14 @@ real @salmon-init@ as PID 1 in a qemu guest, driven over its serial console:
 * __@salmon_init.backoff=off@ on the kernel command line__ makes an
   exit-immediately supervisor (@\/bin\/busybox false@) restart every 100 ms,
   though the file asks for an hour.
+* __A cabal-built role supervisor boots__ (milestone 3, @RoleBoot@): the
+  supervisor slot is @salmon-role-supervisor-fixture@
+  ("SreBox.RoleSupervisorFixture", "Salmon.Builtin.RoleSupervisor") with no
+  argument. It reads @\/etc\/salmon-init.json@, configures its one seed,
+  converges once (PID 1 spawns the @sleep@, a child of PID 1), and serves
+  its socket; on the console, the same binary as @ctl status@ (and as a
+  @salmon-role-supervisor-fixturectl@ symlink) answers, @ctl quit@ is
+  refused, and @ctl poweroff@ goes to PID 1, which powers off.
 
 Each case ends with @kill -USR2 1@ and the power-off seen on the monitor.
 
@@ -54,6 +62,12 @@ Prerequisites, each skipped loudly when missing:
 
 > t=$(cabal list-bin salmon-guest-fixtures)
 > $t config build --static > gf.json && $t run up < gf.json
+
+* for @RoleBoot@ instead, a static role fixture:
+  @$SALMON_ROLE_SUPERVISOR_FIXTURE@, else the musl build of
+  @salmon-role-supervisor-fixture@ under the same directory (it is not a
+  default target: @config build --static --target
+  salmon-role-supervisor-fixture@);
 
 Every binary is checked to be static ('elfIsStatic'): the guest has no
 dynamic loader. KVM is used when @\/dev\/kvm@ opens, TCG otherwise.
@@ -118,6 +132,10 @@ import Salmon.Reporter (silent)
 import qualified SreBox.GuestFixtures as GuestFixtures
 import SreBox.InitSupervisorFixture (ReportKind (..), parseReportLine, renderReport)
 import qualified SreBox.InitSupervisorFixture as Fixture
+import qualified SreBox.RoleSupervisorFixture as RoleFixture
+import qualified Salmon.Builtin.RoleSupervisor as RoleSupervisor
+import qualified Salmon.Actions.Follow as Follow
+import Data.Aeson (eitherDecodeStrict)
 import Test.Harness (kvmUsable, runUp, vmTierOptInSkip, vmTierOptedIn, withSocketDir, withTempDir)
 import Test.InitBootVmSpec (connectSerial, readInto, stopQemu, waitFor, waitPoweredOff)
 
@@ -131,7 +149,9 @@ tests =
             , testProperty "a process report renders to one line and parses back" propReportRoundTrip
             , testProperty "a report line is found after any console bytes" propReportAfterNoise
             , testProperty "other reports render to one line and parse as no process" propOtherReports
-            , testCase "the three confs" confsPinned
+            , testCase "the confs" confsPinned
+            , testCase "the role boot: its conf, its boot document, its placements" roleBootPinned
+            , testProperty "the role fixture's node lines parse to their pid" propRoleNodeLines
             , testCase "kernel args: init=, then ro after the tier's rw, backoff=off only for its case" kernelArgs
             , testProperty "readOnlyRoot touches only the root fsdev, once" propReadOnlyRoot
             , testCase "readOnlyRoot on consoleBootArgs" readOnlyOnConsoleBoot
@@ -148,15 +168,25 @@ tests =
             [ testCase "kill the supervisor: the service survives and the new supervisor re-attaches" (vmCase Reattach)
             , testCase "a conf with a NUL byte is ignored whole, and the boot reaches a shell" (vmCase CorruptConf)
             , testCase "salmon_init.backoff=off: an exit-immediately supervisor restarts every 100ms" (vmCase BackoffOff)
+            , testCase "a cabal-built role supervisor boots, converges, serves its ctl, and powers off through PID 1" (vmCase RoleBoot)
             ]
         ]
 
 -------------------------------------------------------------------------------
 -- The guest, as values
 
--- | The three boots.
-data Boot = Reattach | CorruptConf | BackoffOff
+-- | The four boots.
+data Boot = Reattach | CorruptConf | BackoffOff | RoleBoot
     deriving (Eq, Show, Enum, Bounded)
+
+-- | Where 'RoleBoot' puts the role binary, and its boot document.
+roleTarget, bootDocTarget :: FilePath
+roleTarget = "/sbin/salmon-role-supervisor-fixture"
+bootDocTarget = "/etc/salmon-init.json"
+
+-- | The role's boot document: one seed, the sleeper slot, a day of sleep.
+roleBootDocument :: Text
+roleBootDocument = "{\"salmon\": 1, \"id\": \"vm-boot-1\", \"seeds\": [{\"seed\": [\"--slot\", \"sleeper\", \"--seconds\", \"86400\"]}]}\n"
 
 supervisorTarget, busyboxTarget, consoleTarget, confTarget :: FilePath
 supervisorTarget = "/sbin/salmon-init-supervisor-fixture"
@@ -199,6 +229,13 @@ confFor = \case
             , "initial_delay = 1h"
             , "max_delay = 2h"
             ]
+    RoleBoot ->
+        Text.unlines
+            [ "# Test.InitReattachVmSpec: a cabal-built role supervisor, no argument"
+            , "[slot.supervisor]"
+            , "command = " <> Text.pack roleTarget
+            , "max_delay = 1s"
+            ]
 
 -- | After 'Qemu.kernelCmdlineWith''s own @rw@: @ro@ (last wins, for the kernel and for Debian's initrd).
 kernelArgsFor :: Boot -> [Text]
@@ -224,10 +261,11 @@ consoleStandIn =
 placementsFor :: FilePath -> FilePath -> Boot -> [InitImage.Placement]
 placementsFor busybox supervisor b =
     [ InitImage.Placement (InitImage.FromHostFile busybox) busyboxTarget 0o755
-    , InitImage.Placement (InitImage.FromHostFile supervisor) supervisorTarget 0o755
+    , InitImage.Placement (InitImage.FromHostFile supervisor) (if b == RoleBoot then roleTarget else supervisorTarget) 0o755
     , InitImage.Placement (InitImage.Literal consoleStandIn) consoleTarget 0o755
     , InitImage.Placement (InitImage.Literal (confFor b)) confTarget 0o644
     ]
+        <> [InitImage.Placement (InitImage.Literal roleBootDocument) bootDocTarget 0o644 | b == RoleBoot]
 
 -- | The root 9p export made read-only (@readonly=on@); every other argument as it was.
 readOnlyRoot :: [Text] -> [Text]
@@ -538,8 +576,8 @@ data Inputs = Inputs
 defaultKernelRoot :: FilePath
 defaultKernelRoot = "/var/lib/salmon-test-vms/smoke/root"
 
-prerequisites :: IO (Either String Inputs)
-prerequisites = do
+prerequisites :: Boot -> IO (Either String Inputs)
+prerequisites b = do
     optedIn <- vmTierOptedIn
     qemu <- findExecutable "qemu-system-x86_64"
     case qemu of
@@ -551,7 +589,10 @@ prerequisites = do
             initBin <- firstOf [lookupEnv "SALMON_INIT_BIN", pure (Just "../rs/target/x86_64-unknown-linux-musl/release/salmon-init")]
             busybox <- firstOf [lookupEnv "SALMON_INIT_VM_BUSYBOX", pure (Just "/usr/bin/busybox")]
             fixtures <- GuestFixtures.defaultOutputRoot
-            sup <- firstOf [lookupEnv "SALMON_INIT_SUPERVISOR_FIXTURE", pure (Just (GuestFixtures.flavourOutputDirFor GuestFixtures.MuslStatic fixtures </> "salmon-init-supervisor-fixture"))]
+            sup <-
+                if b == RoleBoot
+                    then firstOf [lookupEnv "SALMON_ROLE_SUPERVISOR_FIXTURE", pure (Just (GuestFixtures.flavourOutputDirFor GuestFixtures.MuslStatic fixtures </> "salmon-role-supervisor-fixture"))]
+                    else firstOf [lookupEnv "SALMON_INIT_SUPERVISOR_FIXTURE", pure (Just (GuestFixtures.flavourOutputDirFor GuestFixtures.MuslStatic fixtures </> "salmon-init-supervisor-fixture"))]
             case kernel of
                 Left (e :: SomeException) ->
                     pure (Left ("no 9p-capable kernel and initrd under " <> kroot <> "/boot (set SALMON_INIT_VM_KERNEL_ROOT): " <> show e))
@@ -561,7 +602,9 @@ prerequisites = do
                             (uncurry staticOr)
                             [ (initBin, "a static salmon-init (SALMON_INIT_BIN; cd rs && cargo build -p salmon-init --release --target x86_64-unknown-linux-musl)")
                             , (busybox, "a static busybox (SALMON_INIT_VM_BUSYBOX; busybox-static)")
-                            , (sup, "a static salmon-init-supervisor-fixture (SALMON_INIT_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)")
+                            , if b == RoleBoot
+                                then (sup, "a static salmon-role-supervisor-fixture (SALMON_ROLE_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static --target salmon-role-supervisor-fixture | salmon-guest-fixtures run up)")
+                                else (sup, "a static salmon-init-supervisor-fixture (SALMON_INIT_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)")
                             ]
                     pure $ case [m | Just m <- checks] of
                         (m : _) -> Left m
@@ -581,7 +624,7 @@ prerequisites = do
 
 vmCase :: Boot -> Assertion
 vmCase b = do
-    pre <- prerequisites
+    pre <- prerequisites b
     case pre of
         Left why -> hPutStrLn stderr ("SKIPPED: " <> why)
         Right inputs -> withTempDir $ \tmp -> do
@@ -601,6 +644,8 @@ data Guest = Guest
     , gTranscript :: IORef ByteString.ByteString
     , linesAfter :: Int -> IO [Text]
     , powerOff :: Int -> IO ()
+    , powerOffBy :: String -> Int -> IO ()
+    -- ^ the same, with this shell command in place of @kill -USR2 1@
     -- ^ @kill -USR2 1@, the power-off on the monitor, @sync, then@ after the offset
     }
 
@@ -639,17 +684,19 @@ withGuest inputs root b body = withSocketDir $ \dir -> do
                         , gQemuLog = qemuLog
                         , gTranscript = transcript
                         , linesAfter = \from -> wholeLines from <$> readIORef transcript
-                        , powerOff = \from -> do
-                            SocketBS.sendAll serial (C8.pack "kill -USR2 1\r")
-                            off <- waitPoweredOff ph qemuLog transcript monitorPath (120 :: Int)
-                            assertBool "the guest powered itself off" off
-                            _ <- waitFor ph qemuLog transcript "salmon-init: sync, then" from 1
-                            pure ()
+                        , powerOff = poweringOff serial ph qemuLog transcript monitorPath "kill -USR2 1"
+                        , powerOffBy = poweringOff serial ph qemuLog transcript monitorPath
                         }
             r <- body g
             dumpTranscript transcript
             pure r
   where
+    poweringOff serial ph qemuLog transcript monitorPath cmd from = do
+        SocketBS.sendAll serial (C8.pack (cmd <> "\r"))
+        off <- waitPoweredOff ph qemuLog transcript monitorPath (120 :: Int)
+        assertBool "the guest powered itself off" off
+        _ <- waitFor ph qemuLog transcript "salmon-init: sync, then" from 1
+        pure ()
     dumpTranscript ref = do
         verbose <- lookupEnv "SALMON_INIT_VM_TRANSCRIPT"
         when (verbose == Just "1") $ readIORef ref >>= \acc -> hPutStrLn stderr ("--- serial ---\n" <> C8.unpack acc)
@@ -768,12 +815,81 @@ scenario b g = case b of
         assertBool "no supervisor was started" (not (any (isJust . supervisorStartedPid) ls))
         assertBool "the compiled-in defaults were used" (any ("compiled-in defaults" `Text.isInfixOf`) ls)
         g.powerOff at0
+    RoleBoot -> do
+        -- the role supervisor is up: PID 1's channel, then the boot document
+        _ <- g.expect (roleSays "PID 1's channel answers") 0 300
+        _ <- g.expect (roleSays "booting from /etc/salmon-init.json (id vm-boot-1, 1 seed(s))") 0 60
+        (sup0, _) <- awaitLine g "the supervisor's start" 0 60 supervisorStartedPid
+        -- one converge pass: the node asked PID 1 for the sleeper
+        (svc0, _) <- awaitLine g "the sleeper's spawn, reported by the role's node" 0 60 roleNodePid
+        at0 <- shellReady g 0
+        (cmd0, at1) <- askShell g at0 "cmdline" ("tr '\\0' _ < /proc/" <> show svc0 <> "/cmdline")
+        assertEqual "the service is the seed's sleep" "/bin/busybox_sleep_86400_" cmd0
+        (ppid0, at2) <- askShell g at1 "ppid" ("cut -d' ' -f4 /proc/" <> show svc0 <> "/stat")
+        assertEqual "the service is PID 1's child, not the supervisor's" "1" ppid0
+        (supParent, at3) <- askShell g at2 "supppid" ("cut -d' ' -f4 /proc/" <> show sup0 <> "/stat")
+        assertEqual "the role supervisor is PID 1's child" "1" supParent
+        (sock, at4) <- askShell g at3 "sock" "test -S /run/salmon-role-supervisor-fixture/serve.sock && echo yes"
+        assertEqual "the serve socket" "yes" sock
+
+        -- the same binary is the client
+        g.send (roleTarget <> " ctl status; echo ctlstatus$(true)-$?")
+        at5 <- g.expect "ctlstatus-0" at4 60
+        statusLines <- filter (Text.isInfixOf "\"kind\":\"status\"") <$> g.linesAfter at4
+        assertBool ("a status report naming the sleeper: " <> show statusLines) (any (Text.isInfixOf "sleeper") statusLines)
+        g.send (roleTarget <> " ctl quit; echo ctlquit$(true)-$?")
+        at6 <- g.expect "ctlquit-1" at5 60
+        quitLines <- g.linesAfter at5
+        assertBool ("quit refused: " <> show quitLines) (any (Text.isInfixOf "quit is refused") quitLines)
+        -- and as <role>ctl, through a symlink
+        g.send ("ln -s " <> roleTarget <> " /run/bin/salmon-role-supervisor-fixturectl; salmon-role-supervisor-fixturectl status --select sleeper; echo ctlsym$(true)-$?")
+        at7 <- g.expect "ctlsym-0" at6 60
+        -- the supervisor is still the same process: quit ended nothing
+        (supAlive, at8) <- askShell g at7 "supalive" ("test -d /proc/" <> show sup0 <> " && echo yes")
+        assertEqual "the supervisor survived quit" "yes" supAlive
+        -- poweroff goes to PID 1's socket
+        g.powerOffBy (roleTarget <> " ctl poweroff") at8
     BackoffOff -> do
         _ <- g.expect "salmon-init: config: supervisor: initial_delay=100ms" 0 300
         at0 <- shellReady g 0
         -- an hour, the file said; ten restarts at 100ms take about a second
         waitFlatRestarts g 10 30
         g.powerOff at0
+
+-- | The role fixture's own lines on the console ("SreBox.RoleSupervisorFixture").
+roleSays :: String -> String
+roleSays = ("salmon-role-supervisor-fixture: " <>)
+
+{- | The pid in the role fixture's node report that the sleeper slot's
+process was spawned or started: @PREFIX Spawned "sleeper" N@ (the report's
+'show').
+-}
+roleNodePid :: Text -> Maybe Int
+roleNodePid l =
+    case [rest | k <- ["Spawned", "Started"], let (_, hit) = Text.breakOn (RoleFixture.reportPrefix <> k <> " \"sleeper\" ") l, not (Text.null hit), let rest = Text.drop (Text.length RoleFixture.reportPrefix + Text.length k + 11) hit] of
+        (rest : _) | let ds = Text.takeWhile isDigit rest, not (Text.null ds) -> Just (read (Text.unpack ds))
+        _ -> Nothing
+
+roleBootPinned :: Assertion
+roleBootPinned = do
+    assertBool "the role binary is the supervisor slot, with no argument" (("command = " <> Text.pack roleTarget) `elem` Text.lines (confFor RoleBoot))
+    case eitherDecodeStrict (Text.encodeUtf8 roleBootDocument) of
+        Left e -> assertFailure e
+        Right doc -> assertEqual "the boot document" (Follow.Document "vm-boot-1" [Follow.SeedWords ["--slot", "sleeper", "--seconds", "86400"]] Nothing) doc
+    let targets = map InitImage.placementTarget (placementsFor "/h/bb" "/h/role" RoleBoot)
+    assertBool "the role and its document are placed" (roleTarget `elem` targets && bootDocTarget `elem` targets)
+    assertBool "not the other fixture" (supervisorTarget `notElem` targets)
+    assertEqual "the role's default socket" "/run/salmon-role-supervisor-fixture/serve.sock" (RoleSupervisor.roleListen RoleFixture.fixtureRole)
+    assertEqual "the role's boot document is where it is placed" bootDocTarget (RoleSupervisor.roleBootDocument RoleFixture.fixtureRole)
+    forM_ [Reattach, CorruptConf, BackoffOff] $ \b ->
+        assertBool (show b <> ": no boot document") (bootDocTarget `notElem` map InitImage.placementTarget (placementsFor "/h/bb" "/h/sup" b))
+
+propRoleNodeLines :: Property
+propRoleNodeLines = forAll ((,,) <$> chooseInt (2, 4194304) <*> elements ["", "\r", "[  1.2] "] <*> elements [True, False]) $ \(p, noise, spawned) ->
+    let rep = if spawned then Spawned "sleeper" p else Started "sleeper" p
+        other = RoleFixture.renderReport (Spawned "other" p)
+     in (roleNodePid (Text.pack noise <> RoleFixture.renderReport rep), roleNodePid other, roleNodePid (RoleFixture.renderReport (Attached "sleeper" p)))
+            === (Just p, Nothing, Nothing)
 
 -- | Until the transcript holds @n@ flat restarts of the supervisor, up to @secs@.
 waitFlatRestarts :: Guest -> Int -> Int -> IO ()

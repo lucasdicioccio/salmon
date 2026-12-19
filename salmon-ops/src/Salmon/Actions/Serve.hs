@@ -134,6 +134,7 @@ module Salmon.Actions.Serve (
     serveSayingWith,
     serveSayingEnding,
     Ending (..),
+    quitRefusedText,
     Followed (..),
     AppliedDocument (..),
     Mode (..),
@@ -1847,9 +1848,21 @@ The verdict is the first pass's 'ConvergeStop', which the loop reports as it
 always does; a caller wanting an exit code reads it off the report stream
 (see @run serve --once@ in "Salmon.Builtin.CommandLine"). The loop reports
 nothing else on the way out: no 'Stopped', since input did not close.
+
+'QuitRefused' is 'UntilQuit' except that @quit@\/@exit@ do not end it: the
+command is answered with a 'BadCommand' saying so and the loop reads on.
+It is the role supervisor's ("Salmon.Builtin.RoleSupervisor"): under
+@salmon-init@ the loop is PID 1's supervisor slot, and a @quit@ typed on its
+socket would at best be a restart by PID 1. Like 'UntilQuit' it starts
+supervising. 'Eof' from 'Stdin' still ends it; such a loop is run with no
+'Stdin' producer.
 -}
-data Ending = UntilQuit | AfterFirstPass
+data Ending = UntilQuit | AfterFirstPass | QuitRefused
     deriving (Show, Eq)
+
+-- | What a 'QuitRefused' loop answers to @quit@.
+quitRefusedText :: Text
+quitRefusedText = "quit is refused here: this loop is a role supervisor (restart it through salmon-init instead)"
 
 -- | 'serveSayingWith', choosing when the loop ends; see 'Ending'.
 serveSayingEnding ::
@@ -1901,7 +1914,7 @@ serveLoop ::
 serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeReporter parseSeed configure program onFetch producers = do
     world <- newIORef emptyWorld
     observe (readIORef world)
-    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending == UntilQuit) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False
+    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending /= AfterFirstPass) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False
     inbox <- newTChanIO
     readers <- traverse (\p -> forkIO (produceInto p inbox)) producers
     runReporter r Started
@@ -2285,7 +2298,11 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     stepCommand tending depth world origin cmd =
                 case cmd of
                     Noop -> pure True
-                    Quit -> pure False
+                    Quit
+                        | ending == QuitRefused -> do
+                            runReporter r (BadCommand quitRefusedText)
+                            pure True
+                        | otherwise -> pure False
                     Help mtopic -> do
                         runReporter r (HelpText mtopic)
                         pure True
