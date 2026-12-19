@@ -27,6 +27,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.Foldable (toList)
 import Data.Functor.Identity (runIdentity)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (intercalate, nub, sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -52,6 +53,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Command (..))
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -61,7 +63,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..))
-import Salmon.Reporter (silent)
+import Salmon.Reporter (Reporter, ReporterM (..), silent)
 
 tests :: TestTree
 tests =
@@ -74,7 +76,8 @@ tests =
         , testCase "a running but disabled unit is not satisfied" disabledIsFailure
         , testCase "a unit systemd has never heard of is not satisfied" unknownUnitIsFailure
         , testCase "properties are read by name, not by position" orderIndependent
-        , testCase "reset-failed, scoped (run by an authored service's up just before restart)" $ do
+        , testGroup "a restart refused for the start limit (restartPastStartLimit)" startLimitShapeTests
+        , testCase "reset-failed, scoped (run by an authored service's up after a restart refused for the start limit)" $ do
             let argv c = case cmdspec (prepare Systemd.callSystemctl c) of
                     RawCommand x xs -> Just (x : xs)
                     _ -> Nothing
@@ -642,7 +645,124 @@ userTests =
             withUserUnits $ \unitDir -> withFreshServices unitDir $ \names -> mapM_ (disablingPass step unitDir) (take 1 names)
         , testCaseSteps "a unit systemd gave up on (start-limit-hit) is brought up by the next run up once its cause is fixed" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (startLimitPass step unitDir tmp) (take 1 names)
+        , testCaseSteps "the common path runs no reset-failed: a first up, a unit that failed below its start limit, and a restart refused by an assert" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (noResetPass step unitDir tmp) (take 1 names)
         ]
+
+{- | Layer 0 for 'Systemd.refusedAtStartLimit', on the three properties as
+systemd 259 printed them (user scope) before and after a @systemctl restart@
+that the start limit refused.
+-}
+startLimitShapeTests :: [TestTree]
+startLimitShapeTests =
+    [ testCase "asserts passed again and the unit never left inactive: refused for the start limit" $
+        assertBool "" (Systemd.refusedAtStartLimit (Just before) (Just refused))
+    , testCase "the unit left inactive (it started, then failed): not the start limit" $
+        assertBool "" (not (Systemd.refusedAtStartLimit (Just before) (Just ["AssertResult=yes", "AssertTimestampMonotonic=1668531279892", "InactiveExitTimestampMonotonic=1668531280001"])))
+    , testCase "an assert failed: not the start limit" $
+        assertBool "" (not (Systemd.refusedAtStartLimit (Just before) (Just ["AssertResult=no", "AssertTimestampMonotonic=1668531279892", "InactiveExitTimestampMonotonic=1668528616226"])))
+    , testCase "the asserts were not evaluated (a dependency failed first): not the start limit" $
+        assertBool "" (not (Systemd.refusedAtStartLimit (Just before) (Just before)))
+    , testCase "systemctl show failed, or a property is missing: not the start limit" $ do
+        assertBool "before" (not (Systemd.refusedAtStartLimit Nothing (Just refused)))
+        assertBool "after" (not (Systemd.refusedAtStartLimit (Just before) Nothing))
+        assertBool "missing" (not (Systemd.refusedAtStartLimit (Just before) (Just (take 2 refused))))
+    , testCase "properties are read by name, not by position" $
+        assertBool "" (Systemd.refusedAtStartLimit (Just (reverse before)) (Just (reverse refused)))
+    ]
+  where
+    before = ["AssertResult=yes", "AssertTimestampMonotonic=1668528599100", "InactiveExitTimestampMonotonic=1668528616226"]
+    refused = ["AssertResult=yes", "AssertTimestampMonotonic=1668531279892", "InactiveExitTimestampMonotonic=1668528616226"]
+
+-- | The @systemctl@ calls a run made, in order, from the node's reporter.
+recordingCalls :: IO (Reporter Systemd.Report, IO [Systemd.SystemCtlCall])
+recordingCalls = do
+    ref <- newIORef []
+    let r = ReporterM $ \rep -> case rep of
+            Systemd.CallSystemCtl call b | started b -> atomicModifyIORef' ref (\xs -> (call : xs, ()))
+            _ -> pure ()
+        started (Binary.CommandStart _) = True
+        started (Binary.Requested _ b) = started b
+        started _ = False
+    pure (r, reverse <$> readIORef ref)
+
+isResetFailed :: Systemd.SystemCtlCall -> Bool
+isResetFailed (Systemd.ResetFailed _ _) = True
+isResetFailed _ = False
+
+tag :: Systemd.SystemCtlCall -> String
+tag c
+    | isRestart c = "restart"
+    | isResetFailed c = "reset-failed"
+    | otherwise = "other"
+
+isRestart :: Systemd.SystemCtlCall -> Bool
+isRestart (Systemd.Up _ _) = True
+isRestart _ = False
+
+{- | The owner's answer on #414: @reset-failed@ only after a restart the start
+limit refused. A first @run up@, a unit that crashed once (below its limit)
+and is brought back, and a restart an assert refuses (a refusal, but not the
+start limit, so the node fails and nothing is reset): none runs
+@reset-failed@, and each restarts once.
+-}
+noResetPass :: (String -> IO ()) -> FilePath -> FilePath -> Text -> IO ()
+noResetPass step unitDir tmp name = do
+    let script = tmp </> "start.sh"
+        ok = tmp </> "ok"
+        dropInDir = unitDir </> (Text.unpack name <> ".d")
+        noRestart = dropInDir </> "no-restart.conf"
+        dropIn = dropInDir </> "assert.conf"
+        crasher = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start script []) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
+        cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = crasher, Systemd.config_install = Systemd.Install "default.target"}
+        svcWith r = Systemd.systemdService r ignoreTrack ignoreTrack cfg
+        upRecording = do
+            (r, calls) <- recordingCalls
+            ok' <- runUp (svcWith r)
+            (,) ok' <$> calls
+        waitState :: Text -> Int -> IO Text
+        waitState want n = do
+            st <- showProperty name "ActiveState"
+            if st == want || n <= 0 then pure st else threadDelay 100000 >> waitState want (n - 1)
+    writeFile script ("#!/bin/sh\n[ -e " <> ok <> " ] && exec /bin/sleep infinity\nexit 1\n")
+    setFileMode script 0o755
+    writeFile ok ""
+    -- Restart=no in a drop-in: a crash leaves the unit failed with no
+    -- restart of systemd's own, so its start count stays far below the limit.
+    createDirectoryIfMissing True dropInDir
+    writeFile noRestart "[Service]\nRestart=no\n"
+    let quietly act = void (try act :: IO (Either IOError ()))
+    flip finally (quietly (removeFile dropIn) >> quietly (removeFile noRestart) >> quietly (removeDirectory dropInDir)) $ do
+        step "a first run up"
+        (upOk, calls) <- upRecording
+        step ("calls: " <> show calls)
+        assertBool "the first run up failed" upOk
+        assertEqual "restarts" 1 (length (filter isRestart calls))
+        assertBool "the first run up ran reset-failed" (not (any isResetFailed calls))
+        step "the unit crashes once (SIGKILL, Restart=no: far below its start limit), then the next run up"
+        _ <- readProcessWithExitCode "systemctl" ["--user", "kill", "--signal=KILL", Text.unpack name] ""
+        st <- waitState "failed" 50
+        assertEqual "the unit did not end failed" "failed" st
+        (upOk', calls') <- upRecording
+        step ("calls: " <> show calls')
+        assertBool "run up failed" upOk'
+        assertEqual "" "active" =<< showProperty name "ActiveState"
+        assertEqual "restarts" 1 (length (filter isRestart calls'))
+        assertBool "run up ran reset-failed on a unit below its start limit" (not (any isResetFailed calls'))
+        step "a restart refused by a failing assert: the node fails, one restart, no reset-failed"
+        writeFile dropIn ("[Unit]\nAssertPathExists=" <> tmp </> "absent" <> "\n")
+        _ <- readProcessWithExitCode "systemctl" ["--user", "stop", Text.unpack name] ""
+        (upOk'', calls'') <- upRecording
+        step ("calls: " <> show calls'')
+        assertBool "run up succeeded with a failing assert" (not upOk'')
+        assertEqual "AssertResult" "no" =<< showProperty name "AssertResult"
+        assertEqual "restarts" 1 (length (filter isRestart calls''))
+        assertBool "a refusal that is not the start limit ran reset-failed" (not (any isResetFailed calls''))
+        removeFile dropIn
+        removeFile noRestart
+        step "down"
+        _ <- readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] ""
+        assertBool "down failed" =<< runDown (svcWith silent)
 
 {- | Projectz feature 39d86f48: a unit that crashed often enough for systemd
 to stop restarting it (@start-limit-hit@) is refused by @systemctl restart@
@@ -685,12 +805,15 @@ startLimitPass step unitDir tmp name = do
         writeFile ok ""
         (startCode, _, _) <- readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
         assertBool "systemctl start was not refused: the unit is not at its start limit, so this test shows nothing" (startCode /= ExitSuccess)
-        step "the next run up brings it up"
-        upOk <- runUp svc
+        step "the next run up brings it up: restart (refused), reset-failed, restart"
+        (r, recorded) <- recordingCalls
+        upOk <- runUp (Systemd.systemdService r ignoreTrack ignoreTrack cfg)
+        calls <- recorded
         after <- state
-        step ("the unit after that run up: " <> show after)
+        step ("the unit after that run up: " <> show after <> "; calls: " <> show calls)
         assertBool "run up failed on a unit at its start limit" upOk
         assertEqual "" "active" (fst after)
+        assertEqual "the restarts and resets, in order" ["restart", "reset-failed", "restart"] [tag c | c <- calls, tag c /= "other"]
         step "a further run up skips it"
         before <- showProperty name "InactiveExitTimestampMonotonic"
         assertBool "a further run up failed" =<< runUp svc

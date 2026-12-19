@@ -224,10 +224,10 @@ authoredService unitFile checking r systemctl t cfg =
                                     , notes = [disablingNote cfg]
                                     , ref = mkRef "systemd-unit" cfg.config_target
                                     , check = checking
-                                    , -- reset-failed before restart: a unit that crashed
-                                      -- into its start limit refuses restart too
-                                      -- (projectz feature 39d86f48, see 'ResetFailed')
-                                      up = reload >> enable >> resetFailed >> up
+                                    , -- restart; reset-failed and a second restart only when
+                                      -- systemd refused the first for the unit's start limit
+                                      -- (projectz feature 39d86f48, see 'restartPastStartLimit')
+                                      up = reload >> enable >> restartPastStartLimit cfg.config_scope cfg.config_target resetFailed up
                                     , down = downDisablingUsing disable stop cfg
                                     }
   where
@@ -238,6 +238,89 @@ authoredService unitFile checking r systemctl t cfg =
             g callbin = f (callbin (r' cmd))
          in
             withBinary systemctl callSystemctl cmd g
+
+{- | @restart@; when systemd refused that restart for the unit's start limit,
+@resetFailed@ and @restart@ once more (projectz feature 39d86f48, the
+owner's answer on #414: only after a refused restart, so systemd's count is
+left alone in the common case).
+
+A unit that crashed often enough for systemd to stop restarting it
+(@StartLimitBurst=@ starts within @StartLimitIntervalSec=@) has @restart@
+refused as well, whatever was fixed since, until the interval passes.
+@systemctl@ cannot say so: systemd 259 keeps the unit's first failure in
+@Result=@ (@exit-code@, not @start-limit-hit@) and @systemctl restart@ prints
+"the control process exited with error code"; only the journal names the
+limit. So the refusal is recognised by its shape, read from @systemctl show@
+just before and just after the failed restart ('refusedAtStartLimit'): the
+unit's asserts were evaluated again and passed (@AssertTimestampMonotonic@
+moved, @AssertResult=yes@), yet the unit never left the inactive state
+(@InactiveExitTimestampMonotonic@ did not move). systemd tests the start
+limit right after the asserts and before it starts anything.
+
+Any other failure (the process failed, a dependency failed, @systemctl@
+could not be asked) is rethrown as it was, and @reset-failed@ is not run.
+A refusal of the same shape for another reason (a resource failure before
+the fork) gets one more restart, which fails the same way and is thrown.
+-}
+restartPastStartLimit :: Scope -> UnitTarget -> IO () -> IO () -> IO ()
+restartPastStartLimit scope target resetFailed restart = do
+    before <- startMarks scope target
+    first <- try restart :: IO (Either Binary.CommandFailed ())
+    case first of
+        Right () -> pure ()
+        Left e -> do
+            after <- startMarks scope target
+            if refusedAtStartLimit before after
+                then resetFailed >> restart
+                else throwIO e
+
+{- | What 'refusedAtStartLimit' compares: @systemctl show@'s
+@AssertResult@, @AssertTimestampMonotonic@ and
+@InactiveExitTimestampMonotonic@ for the unit, or 'Nothing' when
+@systemctl show@ failed.
+-}
+startMarks :: Scope -> UnitTarget -> IO (Maybe [Text])
+startMarks scope target = do
+    (code, out, _err) <-
+        readCreateProcessWithExitCode
+            ( proc
+                "systemctl"
+                ( scopeArgs scope
+                    <> [ "show"
+                       , Text.unpack target
+                       , "--property=AssertResult"
+                       , "--property=AssertTimestampMonotonic"
+                       , "--property=InactiveExitTimestampMonotonic"
+                       ]
+                )
+            )
+            ""
+    pure $ case code of
+        ExitSuccess -> Just (Text.lines (Text.decodeUtf8With TextError.lenientDecode out))
+        ExitFailure _ -> Nothing
+
+{- | Whether a failed restart, between the two readings of 'startMarks', was
+refused after the unit's asserts passed and before the unit left the
+inactive state: the shape of a start-limit refusal (see
+'restartPastStartLimit'). Pure; anything unreadable is 'False'.
+-}
+refusedAtStartLimit :: Maybe [Text] -> Maybe [Text] -> Bool
+refusedAtStartLimit (Just before) (Just after) =
+    case (number before "AssertTimestampMonotonic", number after "AssertTimestampMonotonic", number before "InactiveExitTimestampMonotonic", number after "InactiveExitTimestampMonotonic") of
+        (Just asserted0, Just asserted1, Just exited0, Just exited1) ->
+            property after "AssertResult" == Just "yes" && asserted1 > asserted0 && exited1 == exited0
+        _ -> False
+  where
+    property :: [Text] -> Text -> Maybe Text
+    property ls name =
+        case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
+            (x : _) | not (Text.null x) -> Just x
+            _ -> Nothing
+    number :: [Text] -> Text -> Maybe Integer
+    number ls name = case reads . Text.unpack <$> property ls name of
+        Just [(n, "")] -> Just n
+        _ -> Nothing
+refusedAtStartLimit _ _ = False
 
 {- | The unit file of a 'systemdServiceWatching': 'filecontents' at
 @config_unit_dir/config_target@, standing on a 'unitDirectory' rather than on
@@ -832,7 +915,8 @@ data SystemCtlCall
       -- restarting it (the start limit: @StartLimitBurst=@ starts within
       -- @StartLimitIntervalSec=@) has 'Up' refused as well ("Start request
       -- repeated too quickly"), whatever was fixed since, until the interval
-      -- passes; the authored service's @up@ runs this just before 'Up'.
+      -- passes; the authored service's @up@ runs this, and 'Up' once more,
+      -- only when 'Up' was refused that way ('restartPastStartLimit').
       -- Exits 0 for a loaded unit in any state, non-zero for one systemd has
       -- not loaded.
       ResetFailed Scope UnitTarget
