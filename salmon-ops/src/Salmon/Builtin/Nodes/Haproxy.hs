@@ -12,6 +12,22 @@ failover is HAProxy's checks moving the traffic, with no reload, no rewrite
 and no pass of salmon involved; rerunning @run up@ after one changes nothing
 (the spec's T3), because nothing this module writes depended on who led.
 
+__A partitioned old leader keeps passing the @\/primary@ check for about 50s
+after it stops taking writes.__ Measured at Layer 2 (two runs of
+@Test.PatroniPartitionSpec@, Patroni 4.0.7, PostgreSQL 17, the leader cut
+from etcd and the other member): the old leader's last accepted write was
+answered 18-20s after the cut, but its REST API kept reporting @primary@ until
+about 71s after it. Cut off from the DCS, Patroni demotes with a fast
+shutdown, and that shutdown waits for the walsender to the replica it can no
+longer reach (@wal_sender_timeout@, 60s). For routing, this means a listener
+asking 'Primary' can still send connections to the stale primary for that
+window, and whatever reaches it fails or is refused. It accepts nothing, so
+this is no dual write, but it is an outage for those clients that HAProxy's
+checks do not shorten. The new leader was promoted inside the window in both
+runs, so for a while both members may pass the check, and the listener spreads
+connections over the two (inferred from the timings, not observed). HAProxy
+itself was not in the measured setup.
+
 Deliberately decoupled from the Patroni module, like
 "Salmon.Builtin.Nodes.PgBouncer" is from Postgres: a 'Member' is a name, an
 address and two ports, since the router usually runs on a machine that is not
