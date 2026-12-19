@@ -7,6 +7,8 @@ reaches a machine, an etcd, a Patroni, a HAProxy or a PgBouncer.
 module Test.ControlPlanePatroniSpec (tests, genSeed, planOf, seed0) where
 
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (isInfixOf, nub, sort)
 import qualified Data.Map.Strict as Map
@@ -55,8 +57,145 @@ tests =
         , testGroup "the graphs" graphTests
         , testGroup "the members' applications script (sh, a stand-in runuser)" scriptTests
         , testGroup "declarations" declarationTests
+        , testGroup "read traffic (cp_replicas)" replicaTests
         , testGroup "properties" propertyTests
         ]
+
+-------------------------------------------------------------------------------
+
+replicaTests :: [TestTree]
+replicaTests =
+    [ testCase "absent: no directive says anything of it, no box listens for it, no bouncer routes it" $ do
+        let plan = planOf seed0
+            encoded = LByteString.toStrict (Aeson.encode (PatroniControlPlane plan))
+        assertBool "no replica key in the deployment's directive" (not (any (`ByteString.isInfixOf` encoded) newKeys))
+        mapM_ (\h -> assertEqual "" [leaderListener 5000] (haproxyConfigOf h.pha_setup).haproxy_listeners) plan.ppl_haproxies
+        mapM_ (\b -> assertEqual "" Nothing b.pbo_setup.bset_replicas) plan.ppl_bouncers
+        mapM_ (\i -> assertEqual "" Nothing (App.app_cfg_replica <$> either (const Nothing) Just (instanceConfig i) >>= fmap App.replica_connstring_flag)) plan.ppl_instances
+    , testCase "present: every box listens on the replica port, to whichever members answer /replica?lag=N, by least connections" $ do
+        let hs = (planOf seedR).ppl_haproxies
+        mapM_
+            ( \h -> do
+                let cfg = haproxyConfigOf h.pha_setup
+                    rendered = Text.unpack (Haproxy.renderConfig cfg)
+                assertEqual "" [] (Haproxy.validate cfg)
+                assertEqual "" [leaderListener 5000, Haproxy.Listener "replicas" "*" 5001 (Haproxy.ReplicaWithin 1048576)] cfg.haproxy_listeners
+                mapM_ (\needle -> assertBool needle (needle `isInfixOf` rendered)) ["listen replicas", "bind *:5001", "option httpchk GET /replica?lag=1048576", "balance leastconn"]
+            )
+            hs
+        assertEqual "" 1 (length (nub [(h.pha_setup){hset_name = ""} | h <- hs]))
+    , testCase "present, no lag bound: /replica" $
+        assertEqual "" [Haproxy.Listener "replicas" "*" 5002 Haproxy.Replica] (drop 1 (haproxyConfigOf (firstOf (planOf seedR{cp_replicas = Just (ReplicasSeed (Just 5002) Nothing [])}).ppl_haproxies).pha_setup).haproxy_listeners)
+    , testCase "present: the boxes' limit counts a pool per bouncer for each read-only alias" $ do
+        let limit seed = [(haproxyConfigOf h.pha_setup).haproxy_maxconn | h <- (planOf seed).ppl_haproxies]
+            profiled = Just (HardwareProfile Shared Nothing (Just 1000) (Just 80) Nothing)
+        assertEqual "two roles, two bouncers of 80" [320, 320] (limit seed0{cp_profile = profiled})
+        assertEqual "and one read-only alias" [480, 480] (limit seedR{cp_profile = profiled})
+    , testCase "present: pgbouncer.ini routes the asking application's database a second time, as DATABASE_replica, through every box's replica port" $ do
+        let b = (firstOf (planOf seedR).ppl_bouncers).pbo_setup
+        assertEqual "" (Just (BouncerReplicas 5001 ["reporting"])) b.bset_replicas
+        case bouncerConfigOf b{bset_haproxies = ["haproxy-a", "haproxy-b"], bset_haproxy_hosts = ["haproxy-a.db", "10.0.0.7"], bset_haproxy_port = 5000} of
+            Left e -> assertFailure (Text.unpack e)
+            Right cfg ->
+                assertEqual
+                    ""
+                    ( Text.unlines
+                        [ "[databases]"
+                        , "internal_tool = host=haproxy-a.db,10.0.0.7 port=5000 dbname=internal_tool load_balance_hosts=disable"
+                        , "reporting = host=haproxy-a.db,10.0.0.7 port=5000 dbname=reporting load_balance_hosts=disable"
+                        , "reporting_replica = host=haproxy-a.db,10.0.0.7 port=5001 dbname=reporting load_balance_hosts=disable"
+                        , ""
+                        , "[pgbouncer]"
+                        , "listen_addr = *"
+                        , "listen_port = 6432"
+                        , "auth_type = scram-sha-256"
+                        , "auth_file = /etc/pgbouncer/userlist.txt"
+                        , "pool_mode = transaction"
+                        , "max_client_conn = 200"
+                        , "default_pool_size = 20"
+                        ]
+                    )
+                    (PgBouncer.renderIni cfg)
+    , testCase "present: the asking application's instances get a second connection string, to the alias on their own bouncer; the others none" $ do
+        let is = (planOf seedR).ppl_instances
+            replicaOf :: PatroniInstance -> Maybe (Text, Text)
+            replicaOf i = either (error . show) (fmap (\rc -> (rc.replica_connstring_flag, App.publicConnstring rc.replica_connection)) . (.app_cfg_replica)) (instanceConfig i)
+            host :: PatroniInstance -> Text
+            host i = if i.pin_bouncer == "bouncer-a" then "bouncer-a.apps:6432" else "10.0.0.5:6433"
+        assertEqual
+            ""
+            [ (i.pin_name, if i.pin_name == "reports.x" then Just ("--read-db=", "postgresql://reports@" <> host i <> "/reporting_replica") else Nothing)
+            | i <- is
+            ]
+            [(i.pin_name, replicaOf i) | i <- is]
+    , testCase "present: the deployment folds without conflict, its notes say it, and nothing names a leader" $ do
+        let dag = foldOf (patroniPlanOp program (planOf seedR))
+            top = extension <$> Dag.representativeOf dag (mkRef "control-plane-patroni" ("prod" :: Text))
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertBool "" (maybe False (any ("read-only connection string" `Text.isInfixOf`) . (.notes)) top)
+        let boxes = [e | e <- allExts dag, "HAProxy box" `Text.isPrefixOf` e.help]
+        assertBool (show (map (.notes) boxes)) (not (null boxes) && all (any ("replica listener on port 5001, to whichever members answer /replica?lag=1048576" ==) . (.notes)) boxes)
+    , testCase "present: a box's target says it in a note, and still folds without conflict" $ do
+        let h = firstOf (planOf seedR).ppl_haproxies
+            dag = foldOf (haproxyTargetOp h.pha_setup)
+            top = mkRef "patroni-control-plane-haproxy" ("prod-db" :: Text, "haproxy-a" :: Text)
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertEqual "" (Just ["replica listener on port 5001, to whichever members answer /replica?lag=1048576"]) ((.notes) . extension <$> Dag.representativeOf dag top)
+    , testCase "present: the directives read back as written" $ do
+        let plan = planOf seedR
+        assertEqual "" (Just plan) (Aeson.decode (Aeson.encode plan))
+        assertEqual "" (Just seedR) (Aeson.decode (Aeson.encode seedR))
+    , testCase "a declaration with cp_replicas decodes, and one without reads as Nothing" $ do
+        let withIt = "{\"rep_port\": 5001, \"rep_apps\": [{\"ra_app\": \"reports\", \"ra_connstring_flag\": \"--read-db=\"}]}"
+        assertEqual "" (Just (ReplicasSeed (Just 5001) Nothing [ReplicaAppSeed "reports" "--read-db="])) (Aeson.decode withIt)
+        case Aeson.toJSON seed0 of
+            Aeson.Object o -> assertEqual "" (Just seed0) (Aeson.decode (Aeson.encode (Aeson.Object (KeyMap.delete "cp_replicas" o))))
+            other -> assertFailure (show other)
+    , refuses "an application that is not one" "cp_replicas: the application \"nope\": is not an application" (withApps [ReplicaAppSeed "nope" "--read-db="])
+    , refuses "an application listed twice" "cp_replicas: the application \"reports\" is listed twice" (withApps [ReplicaAppSeed "reports" "--a=", ReplicaAppSeed "reports" "--b="])
+    , refuses "an empty flag" "cp_replicas: the application \"reports\": the flag is empty" (withApps [ReplicaAppSeed "reports" ""])
+    , refuses "the application's own flag" "the flag \"--db=\" is the application's own connection string's" (withApps [ReplicaAppSeed "reports" "--db="])
+    , refuses "an alias that is another application's database" "the read-only alias \"reporting_replica\" is another application's database" $
+        (withApps [ReplicaAppSeed "reports" "--read-db="]){cp_apps = [tool{app_database = Just "reporting_replica"}, reports]}
+    , refuses "a port that is not one" "cp_replicas: the port 70000 is not a port" seedR{cp_replicas = Just (ReplicasSeed (Just 70000) Nothing [])}
+    , refuses "the leader's port" "port 5000 is bound more than once" seedR{cp_replicas = Just (ReplicasSeed (Just 5000) Nothing [])}
+    , refuses "a negative lag bound" "cp_replicas: the lag bound -1 is negative" seedR{cp_replicas = Just (ReplicasSeed Nothing (Just (-1)) [])}
+    , refuses "a bouncer on its box's replica port" "the HAProxy box \"haproxy-a\"'s replica listener and the bouncer \"bouncer-a\" both listen on port 5001 of \"10.0.0.4\"" $
+        seedR{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.4"}, haproxyB], cp_bouncers = [bouncerA{pb_listen_port = Just 5001}, bouncerB]}
+    , testProperty "a generated seed with replicas unfolds and folds without conflict; the asking applications' instances, and only those, read" $
+        forAll genSeed $ \seed -> forAll (sublistOf (map (.app_name) seed.cp_apps)) $ \asking ->
+            let seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing [ReplicaAppSeed a "--read-db=" | a <- asking])}
+                plan = planOf seed'
+             in counterexample (show (patroniProblems seed'))
+                    ( null (patroniProblems seed')
+                        .&&. length (Dag.dagConflicts (foldOf (patroniPlanOp program plan))) === 0
+                        .&&. [i.pin_name | i <- plan.ppl_instances, Just _ <- [i.pin_replica_connstring_flag]]
+                            === [i.pin_name | i <- plan.ppl_instances, any (\a -> (a <> ".") `Text.isPrefixOf` i.pin_name) asking]
+                    )
+    , testProperty "absent, the encoded directives are what they were: no key added to any of them" $
+        forAll genSeed $ \seed ->
+            let plan = planOf seed
+                encodings =
+                    LByteString.toStrict (Aeson.encode (PatroniControlPlane plan))
+                        : [LByteString.toStrict (Aeson.encode (PatroniHaproxyTarget h.pha_setup)) | h <- plan.ppl_haproxies]
+                            <> [LByteString.toStrict (Aeson.encode (PatroniBouncerTarget b.pbo_setup)) | b <- plan.ppl_bouncers]
+             in not (any (\e -> any (`ByteString.isInfixOf` e) newKeys) encodings)
+    ]
+  where
+    -- every key this feature added, as the JSON would spell it
+    newKeys = ["\"hset_replicas\"", "\"bset_replicas\"", "\"pin_replica_connstring_flag\"", "\"app_setup_replica\"", "\"cp_replicas\""]
+    withApps as = seedR{cp_replicas = Just (ReplicasSeed Nothing Nothing as)}
+    refuses name needle seed =
+        testCase ("refused: " <> name) $ do
+            let ps = patroniProblems seed
+            assertBool (show ps) (any (needle `Text.isInfixOf`) ps)
+            case genPatroni self0 seed of
+                Left _ -> pure ()
+                Right _ -> assertFailure "genPatroni accepted it"
+
+-- | The example, its reports application asking for a read-only connection string, replicas at most 1 MiB behind.
+seedR :: PatroniControlPlaneSeed
+seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="])}
 
 -------------------------------------------------------------------------------
 
@@ -743,6 +882,7 @@ seed0 =
         , cp_dns = Just (DnsSeed "my-project" "example-zone" "example.com." 300)
         , cp_profile = Nothing
         , cp_terraform = Nothing
+        , cp_replicas = Nothing
         }
 
 tool :: AppSeed

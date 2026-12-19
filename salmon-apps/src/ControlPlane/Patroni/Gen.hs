@@ -60,10 +60,14 @@ module ControlPlane.Patroni.Gen (
     haproxyConfigOf,
     bouncerConfigOf,
     leaderListener,
+    replicaListener,
+    replicaApps,
     haproxyOfBouncer,
     haproxiesOfBouncer,
     defaultLeaderPort,
     defaultBouncerPort,
+    defaultReplicaPort,
+    replicaConnectionOf,
 ) where
 
 import Data.Bits (xor)
@@ -142,6 +146,10 @@ genPatroni self cp = case patroniProblems cp of
 -- | HAProxy's leader listener on a box, when it declares none.
 defaultLeaderPort :: Int
 defaultLeaderPort = 5000
+
+-- | HAProxy's replica listener on every box, when 'cp_replicas' declares none.
+defaultReplicaPort :: Int
+defaultReplicaPort = 5001
 
 -- | PgBouncer's, when a bouncer declares none.
 defaultBouncerPort :: Int
@@ -231,13 +239,26 @@ plannedHaproxies cp =
                 , hset_pg_port = cluster.cs_pg_port
                 , hset_rest_port = cluster.cs_rest_port
                 , hset_listen_port = fromMaybe defaultLeaderPort h.hb_listen_port
-                , hset_maxconn = max 100 (sum [poolSizeOf cp b * length cp.cp_apps | b <- cp.cp_bouncers])
+                , hset_maxconn = max 100 (sum [poolSizeOf cp b * (length cp.cp_apps + length (replicaApps cp)) | b <- cp.cp_bouncers])
+                , hset_replicas = haproxyReplicas <$> cp.cp_replicas
                 }
         }
     | h <- cp.cp_haproxy_boxes
     ]
   where
     cluster = clusterSpecOf cp
+    haproxyReplicas :: ReplicasSeed -> HaproxyReplicas
+    haproxyReplicas r = HaproxyReplicas (fromMaybe defaultReplicaPort r.rep_port) r.rep_max_lag_bytes
+
+{- | The applications that asked for a read-only connection string
+('rep_apps'), in declaration order; none without 'cp_replicas'. Each adds
+one pool per bouncer (its role on 'replicaAlias'), which is counted in every
+box's connection limit.
+-}
+replicaApps :: PatroniControlPlaneSeed -> [AppSeed]
+replicaApps cp = case cp.cp_replicas of
+    Nothing -> []
+    Just r -> [app | app <- cp.cp_apps, app.app_name `elem` map (.ra_app) r.rep_apps]
 
 {- | The HAProxy box a bouncer tries first: its pin, else the one with the
 highest 'rendezvousScore' of the bouncer's name and the box's. Removing a box
@@ -282,6 +303,9 @@ plannedBouncers cp =
                 , bset_users = [BouncerUser (roleOf app) (cp.cp_bouncer_password_dir </> Text.unpack (roleOf app)) | app <- cp.cp_apps]
                 , bset_max_client_conn = sized cp b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
                 , bset_default_pool_size = poolSizeOf cp b
+                , bset_replicas =
+                    (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))))
+                        <$> cp.cp_replicas
                 }
         }
     | b <- cp.cp_bouncers
@@ -316,6 +340,9 @@ plannedInstances cp =
         , pin_args = app.app_args
         , pin_connstring_flag = app.app_connstring_flag
         , pin_binary = app.app_binary
+        , pin_replica_connstring_flag = case [ra.ra_connstring_flag | Just r <- [cp.cp_replicas], ra <- r.rep_apps, ra.ra_app == app.app_name] of
+            (f : _) -> Just f
+            [] -> Nothing
         }
     | app <- cp.cp_apps
     , i <- app.app_instances
@@ -395,13 +422,20 @@ hostPort h p
 leaderListener :: Int -> Haproxy.Listener
 leaderListener p = Haproxy.Listener "leader" "*" p Haproxy.Primary
 
-{- | HAProxy on a box: one listener, to whichever member leads. Its
-connection limit (also each member's) is 'hset_maxconn'.
+{- | A HAProxy box's replica listener, on every address: whichever members
+answer @\/replica@ (@\/replica?lag=N@ with a bound), by least connections.
+-}
+replicaListener :: HaproxyReplicas -> Haproxy.Listener
+replicaListener r = Haproxy.Listener "replicas" "*" r.hrep_port (maybe Haproxy.Replica Haproxy.ReplicaWithin r.hrep_max_lag_bytes)
+
+{- | HAProxy on a box: one listener, to whichever member leads, then the
+replica listener if the box has one. Its connection limit (also each
+member's, per listener) is 'hset_maxconn'.
 -}
 haproxyConfigOf :: HaproxySetup -> Haproxy.HaproxyConfig
 haproxyConfigOf s =
     (Haproxy.patroniRouter members)
-        { Haproxy.haproxy_listeners = [leaderListener s.hset_listen_port]
+        { Haproxy.haproxy_listeners = leaderListener s.hset_listen_port : maybe [] (pure . replicaListener) s.hset_replicas
         , Haproxy.haproxy_maxconn = s.hset_maxconn
         }
   where
@@ -415,7 +449,15 @@ upstream), transaction pooling as the pair's bouncers.
 -}
 bouncerConfigOf :: BouncerSetup -> Either Text PgBouncer.BouncerConfig
 bouncerConfigOf s = do
-    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstreamInOrder s.bset_haproxy_hosts (leaderListener s.bset_haproxy_port) d) s.bset_databases
+    leaderDbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstreamInOrder s.bset_haproxy_hosts (leaderListener s.bset_haproxy_port) d) s.bset_databases
+    readDbs <- case s.bset_replicas of
+        Nothing -> pure []
+        Just r ->
+            -- the lag bound is the box's business; any replica role renders the same alias
+            traverse
+                (\d -> PgBouncer.BouncerDatabase (replicaAlias d) <$> PgBouncer.replicaUpstreamInOrder s.bset_haproxy_hosts (replicaListener (HaproxyReplicas r.brep_port Nothing)) d)
+                r.brep_databases
+    let dbs = leaderDbs <> readDbs
     pure
         PgBouncer.BouncerConfig
             { PgBouncer.bouncer_config_dir = "/etc/pgbouncer"
@@ -467,6 +509,15 @@ patroniProblems cp =
           , let p = fromMaybe defaultBouncerPort b.pb_listen_port
           , p == fromMaybe defaultLeaderPort h.hb_listen_port
           ]
+        , [ "the HAProxy box " <> quoted h.hb_name <> "'s replica listener and the bouncer " <> quoted b.pb_name <> " both listen on port " <> showT p <> " of " <> quoted b.pb_ssh_host
+          | Just r <- [cp.cp_replicas]
+          , b <- cp.cp_bouncers
+          , h <- cp.cp_haproxy_boxes
+          , h.hb_ssh_host == b.pb_ssh_host
+          , let p = fromMaybe defaultBouncerPort b.pb_listen_port
+          , p == fromMaybe defaultReplicaPort r.rep_port
+          ]
+        , foldMap replicasProblems cp.cp_replicas
         , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
         , [ field <> " " <> quoted (Text.pack d) <> " is not an absolute path"
           | (field, d) <- [("cp_member_passfile_dir", cp.cp_member_passfile_dir), ("cp_app_passfile_dir", cp.cp_app_passfile_dir), ("cp_bouncer_password_dir", cp.cp_bouncer_password_dir)]
@@ -552,6 +603,33 @@ patroniProblems cp =
       where
         who = "HAProxy box " <> quoted h.hb_name <> ": "
 
+    replicasProblems :: ReplicasSeed -> [Text]
+    replicasProblems r =
+        concat
+            [ ["cp_replicas: the port " <> showT p <> " is not a port" | Just p <- [r.rep_port], not (port p)]
+            , ["cp_replicas: the lag bound " <> showT l <> " is negative" | Just l <- [r.rep_max_lag_bytes], l < 0]
+            , ["cp_replicas: the application " <> quoted n <> " is listed twice" | n <- repeated (map (.ra_app) r.rep_apps)]
+            , concatMap replicaAppProblems r.rep_apps
+            ]
+
+    replicaAppProblems :: ReplicaAppSeed -> [Text]
+    replicaAppProblems ra =
+        concat
+            [ [who <> "the flag is empty" | Text.null ra.ra_connstring_flag]
+            , [who <> "the flag has a line break" | Text.any (`elem` ("\n\r" :: String)) ra.ra_connstring_flag]
+            , case [app | app <- cp.cp_apps, app.app_name == ra.ra_app] of
+                [] -> [who <> "is not an application"]
+                (app : _) ->
+                    let alias = replicaAlias (databaseOf app)
+                     in concat
+                            [ [who <> "the flag " <> quoted ra.ra_connstring_flag <> " is the application's own connection string's" | ra.ra_connstring_flag == app.app_connstring_flag]
+                            , [who <> "the read-only alias " <> quoted alias <> " is another application's database" | alias `elem` map databaseOf cp.cp_apps]
+                            , [who <> "the read-only alias " <> quoted alias <> " is longer than 63 characters" | Text.length alias > 63]
+                            ]
+            ]
+      where
+        who = "cp_replicas: the application " <> quoted ra.ra_app <> ": "
+
     bouncerProblems :: BouncerSeed -> [Text]
     bouncerProblems b =
         concat
@@ -598,6 +676,7 @@ instanceSetup i =
                 }
         , App.app_setup_args = i.pin_args
         , App.app_setup_connstringFlag = i.pin_connstring_flag
+        , App.app_setup_replica = replicaConnectionOf i
         }
 
 -- | Settings Patroni sets itself from the member's configuration.
@@ -643,3 +722,22 @@ stripSlash :: FilePath -> FilePath
 stripSlash p
     | length p > 1 && last p == '/' = init p
     | otherwise = p
+
+{- | An instance's read-only connection, if its application asked for one:
+the same bouncer, role and passfile, to 'replicaAlias' of its database.
+-}
+replicaConnectionOf :: PatroniInstance -> Maybe App.ReplicaConnection
+replicaConnectionOf i = case i.pin_replica_connstring_flag of
+    Nothing -> Nothing
+    Just flag ->
+        Just
+            App.ReplicaConnection
+                { App.replica_connection =
+                    Postgres.ConnString
+                        { Postgres.connstring_server = Postgres.Server i.pin_bouncer_host i.pin_bouncer_port
+                        , Postgres.connstring_user = Postgres.User i.pin_role
+                        , Postgres.connstring_user_pass = i.pin_passfile
+                        , Postgres.connstring_db = Postgres.Database (replicaAlias i.pin_database)
+                        }
+                , App.replica_connstring_flag = flag
+                }

@@ -270,6 +270,20 @@ bouncerTests =
         mapM_
             (\h -> assertBool (show h) (either (const True) (const False) (inOrder ["a", h])))
             ["b,c", "b c", "b:5001", "fd00::1"]
+    , testCase "reads through several routers: the replica listener's port, the same host list, never a /primary listener" $ do
+        let [primary, replicas] = (Haproxy.patroniRouter []).haproxy_listeners
+            inOrder hs = PgBouncer.replicaUpstreamInOrder hs replicas "app"
+        case inOrder ["haproxy-b.internal", "10.0.0.7"] of
+            Left e -> fail (Text.unpack e)
+            Right up -> do
+                let ini = PgBouncer.renderIni bouncerCfg{PgBouncer.bouncer_databases = [PgBouncer.BouncerDatabase "app_replica" up]}
+                assertBool (Text.unpack ini) ("app_replica = host=haproxy-b.internal,10.0.0.7 port=5001 dbname=app load_balance_hosts=disable\n" `Text.isInfixOf` ini)
+        assertEqual "primary" (Left "listener primary routes to the leader (it asks /primary), not to replicas") (fmap show (PgBouncer.replicaUpstreamInOrder ["h"] primary "app"))
+        assertEqual "none" (Left "no host to reach the listener at") (fmap show (inOrder []))
+        assertEqual "twice" (Left "the listener's host a is listed twice") (fmap show (inOrder ["a", "b", "a"]))
+        mapM_
+            (\role -> assertBool (show role) (either (const False) (const True) (PgBouncer.replicaUpstreamInOrder ["h"] (Haproxy.Listener "r" "*" 5001 role) "app")))
+            [Haproxy.Replica, Haproxy.ReplicaWithin 0, Haproxy.ReadOnly]
     , testCase "pgbouncer --version is parsed; 1.24.0 is the first with load_balance_hosts" $ do
         assertEqual "1.24.1" (Just (1, 24, 1)) (PgBouncer.parsePgBouncerVersion "PgBouncer 1.24.1\nlibevent 2.1.13-stable\n")
         assertEqual "1.18.0" (Just (1, 18, 0)) (PgBouncer.parsePgBouncerVersion "PgBouncer 1.18.0\n")

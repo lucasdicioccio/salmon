@@ -69,7 +69,7 @@ import qualified SreBox.AppInstance as App
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
-import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, patroniConfigOf)
+import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, patroniConfigOf, replicaConnectionOf)
 import ControlPlane.Spec
 
 {- | The deployment. The first argument is the program the machines run
@@ -90,6 +90,10 @@ patroniPlanOp self plan =
                 , Text.pack (show (length plan.ppl_lbs)) <> " load balancers"
                 , maybe "no DNS zone" (\d -> "DNS zone " <> d.pd_zone <> " in " <> d.pd_project) plan.ppl_dns
                 ]
+                    <> [ Text.pack (show n) <> " application instances with a read-only connection string, through each box's replica listener"
+                       | let n = length [() | i <- plan.ppl_instances, Just _ <- [i.pin_replica_connstring_flag]]
+                       , n > 0
+                       ]
             }
   where
     members = map memberNode plan.ppl_members
@@ -123,6 +127,7 @@ patroniPlanOp self plan =
                     [ "listens on port " <> Text.pack (show h.pha_setup.hset_listen_port) <> ", reached by the bouncers at " <> h.pha_for_bouncers
                     , "to whichever member answers /primary"
                     ]
+                        <> [replicaNote r | Just r <- [h.pha_setup.hset_replicas]]
                 }
       where
         call = selfCall h.pha_ssh_user h.pha_ssh_host (PatroniHaproxyTarget h.pha_setup)
@@ -138,6 +143,10 @@ patroniPlanOp self plan =
                     , "through the HAProxy boxes " <> Text.intercalate ", " b.pbo_setup.bset_haproxies <> ", tried in that order, at " <> Text.intercalate "," b.pbo_setup.bset_haproxy_hosts <> " port " <> Text.pack (show b.pbo_setup.bset_haproxy_port)
                     , "routes " <> Text.intercalate ", " b.pbo_setup.bset_databases
                     ]
+                        <> [ "routes " <> Text.intercalate ", " (map replicaAlias r.brep_databases) <> " through the same boxes' replica listener, port " <> Text.pack (show r.brep_port)
+                           | Just r <- [b.pbo_setup.bset_replicas]
+                           , not (null r.brep_databases)
+                           ]
                 }
       where
         call = selfCall b.pbo_ssh_user b.pbo_ssh_host (PatroniBouncerTarget b.pbo_setup)
@@ -202,6 +211,7 @@ instanceConfig i
                         }
                 , App.app_cfg_args = i.pin_args
                 , App.app_cfg_connstringFlag = i.pin_connstring_flag
+                , App.app_cfg_replica = replicaConnectionOf i
                 }
 
 -------------------------------------------------------------------------------
@@ -365,4 +375,15 @@ haproxyTargetOp s =
         actions
             { ref = mkRef "patroni-control-plane-haproxy" (s.hset_scope, s.hset_name)
             , help = "HAProxy box " <> s.hset_name <> " of " <> s.hset_scope <> ": to whichever member answers /primary"
+            , notes = actions.notes <> [replicaNote r | Just r <- [s.hset_replicas]]
             }
+
+{- | What a box's replica listener asks, for @notes@ (only when the box has
+one: a box without it says what it said before).
+-}
+replicaNote :: HaproxyReplicas -> Text.Text
+replicaNote r =
+    "replica listener on port "
+        <> Text.pack (show r.hrep_port)
+        <> ", to whichever members answer "
+        <> maybe "/replica" (\l -> "/replica?lag=" <> Text.pack (show l)) r.hrep_max_lag_bytes
