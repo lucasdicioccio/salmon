@@ -64,6 +64,8 @@ module SreBox.AppInstance (
     startArgs,
     connstringFlagArgs,
     replicaConnstringPath,
+    defaultReplicaConnstringFile,
+    replicaConnstringFileProblems,
     publicConnstring,
     renderConnstring,
     percentEncode,
@@ -217,11 +219,19 @@ data ReplicaConnection
     -- ^ the password is a passfile's path, on the target, as for the first.
     , replica_connstring_flag :: Text
     -- ^ as 'app_connstring_flag', but never empty and never the first's.
+    , replica_connstring_file :: Maybe FilePath
+    -- ^ the file's name in the instance's run directory
+    -- ('replicaConnstringPath'). Absent: 'defaultReplicaConnstringFile', and
+    -- absent from the JSON, so a connection that does not name one is the
+    -- same bytes as before the field existed.
     }
     deriving (Generic)
 
-instance FromJSON ReplicaConnection
-instance ToJSON ReplicaConnection
+instance FromJSON ReplicaConnection where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON ReplicaConnection where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 {- | Everything wrong with an instance declared against a pair, not the first
 thing. Empty exactly when 'configOnPair' succeeds.
@@ -326,6 +336,7 @@ setupProblems s =
             , [rwho <> "the flag is empty (only the first connection string may be the last argument on its own)" | Text.null rc.replica_connstring_flag]
             , [rwho <> "the flag " <> quoted rc.replica_connstring_flag <> " is the first connection string's" | rc.replica_connstring_flag == s.app_setup_connstringFlag]
             , [rwho <> "the flag has a line break" | Text.any (`elem` ("\n\r" :: String)) rc.replica_connstring_flag]
+            , map (rwho <>) (foldMap replicaConnstringFileProblems rc.replica_connstring_file)
             ]
       where
         r = rc.replica_connection
@@ -415,11 +426,40 @@ startArgs :: FilePaths -> AppInstanceSetup -> [Text]
 startArgs paths s =
     s.app_setup_args
         <> connstringFlagArgs s.app_setup_connstringFlag (paths.connstringPath s.app_setup_name)
-        <> foldMap (\rc -> connstringFlagArgs rc.replica_connstring_flag (replicaConnstringPath paths s.app_setup_name)) s.app_setup_replica
+        <> foldMap (\rc -> connstringFlagArgs rc.replica_connstring_flag (replicaConnstringPath paths s.app_setup_name rc)) s.app_setup_replica
 
--- | Where a 'ReplicaConnection' is written: next to the first, @replica-connstring@.
-replicaConnstringPath :: FilePaths -> Text -> FilePath
-replicaConnstringPath paths name = takeDirectory (paths.connstringPath name) </> "replica-connstring"
+{- | Where a 'ReplicaConnection' is written: next to the first, under its
+'replica_connstring_file', else 'defaultReplicaConnstringFile'.
+-}
+replicaConnstringPath :: FilePaths -> Text -> ReplicaConnection -> FilePath
+replicaConnstringPath paths name rc =
+    takeDirectory (paths.connstringPath name) </> fromMaybe defaultReplicaConnstringFile rc.replica_connstring_file
+
+-- | @replica-connstring@.
+defaultReplicaConnstringFile :: FilePath
+defaultReplicaConnstringFile = "replica-connstring"
+
+{- | Why a name cannot be a 'replica_connstring_file' (empty when it can): it
+must be a plain file name (ASCII letters, digits, @.@, @_@, @-@; not @.@ or
+@..@, not starting with @-@) and none of the names 'defaultFilePaths' keeps
+in an instance's run directory (the first connection string's file, the
+binary's directory).
+-}
+replicaConnstringFileProblems :: FilePath -> [Text]
+replicaConnstringFileProblems f =
+    concat
+        [ ["the file name " <> quoted (Text.pack f) <> " is not a plain file name" | not plain]
+        , ["the file name " <> quoted (Text.pack f) <> " is the first connection string's file" | f == takeFileName (defaultFilePaths.connstringPath probe)]
+        , ["the file name " <> quoted (Text.pack f) <> " is the directory of the instance's binary" | f == takeFileName (takeDirectory (defaultFilePaths.binPath probe))]
+        ]
+  where
+    probe = "instance"
+    plain =
+        not (null f)
+            && length f <= 255
+            && all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ("._-" :: String)) f
+            && f `notElem` [".", ".."]
+            && take 1 f /= "-"
 
 {- | The unit: the program as root, like "SreBox.Postgrest"'s, in its run
 directory, restarted by systemd when it fails. Arguments go through
@@ -692,7 +732,7 @@ systemdAppInstanceUnit r paths setup
         Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest watched (contramap SetupSystemd r) Debian.systemctl trackConfig (unitConfig paths setup)
   where
     name = setup.app_setup_name
-    watched = [paths.binPath name, paths.connstringPath name] <> [replicaConnstringPath paths name | Just _ <- [setup.app_setup_replica]]
+    watched = [paths.binPath name, paths.connstringPath name] <> [replicaConnstringPath paths name rc | Just rc <- [setup.app_setup_replica]]
 
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->
@@ -720,7 +760,7 @@ connstringFile paths setup =
 -}
 replicaConnstringFile :: FilePaths -> AppInstanceSetup -> ReplicaConnection -> Op
 replicaConnstringFile paths setup rc =
-    connstringFileAt "the read-only connection string of app instance" (replicaConnstringPath paths setup.app_setup_name) rc.replica_connection setup
+    connstringFileAt "the read-only connection string of app instance" (replicaConnstringPath paths setup.app_setup_name rc) rc.replica_connection setup
 
 connstringFileAt :: Text -> FilePath -> Postgres.ConnString FilePath -> AppInstanceSetup -> Op
 connstringFileAt what target conn setup =

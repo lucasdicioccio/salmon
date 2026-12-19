@@ -47,12 +47,14 @@ module ControlPlane.Spec (
     BouncerSetup (..),
     BouncerReplicas (..),
     replicaAlias,
+    defaultReplicaAliasSuffix,
     BouncerUser (..),
     PatroniInstance (..),
 ) where
 
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
 import Data.Map.Strict (Map)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import GHC.Generics (Generic)
 import System.FilePath ((</>))
@@ -395,15 +397,26 @@ data BouncerReplicas
     = BouncerReplicas
     { brep_port :: Int
     , brep_databases :: [Text]
+    , brep_alias_suffix :: Maybe Text
+    -- ^ as 'replicaAlias' takes it. Absent from the JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON BouncerReplicas
-instance ToJSON BouncerReplicas
+instance FromJSON BouncerReplicas where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON BouncerReplicas where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
--- | The bouncer alias a database's reads go through: @DATABASE_replica@.
-replicaAlias :: Text -> Text
-replicaAlias d = d <> "_replica"
+{- | The bouncer alias a database's reads go through: the database followed
+by the declared suffix, else 'defaultReplicaAliasSuffix' (@DATABASE_replica@).
+-}
+replicaAlias :: Maybe Text -> Text -> Text
+replicaAlias suffix d = d <> fromMaybe defaultReplicaAliasSuffix suffix
+
+-- | @_replica@.
+defaultReplicaAliasSuffix :: Text
+defaultReplicaAliasSuffix = "_replica"
 
 data BouncerUser
     = BouncerUser
@@ -434,6 +447,11 @@ data PatroniInstance
     -- ^ the flag of a second, read-only connection string, to
     -- 'replicaAlias' of the database on the same bouncer. Absent from the
     -- JSON when 'Nothing'.
+    , pin_replica_alias_suffix :: Maybe Text
+    -- ^ as 'replicaAlias' takes it. Absent from the JSON when 'Nothing'.
+    , pin_replica_connstring_file :: Maybe FilePath
+    -- ^ the read-only connection string's file name
+    -- ('App.replica_connstring_file'). Absent from the JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 

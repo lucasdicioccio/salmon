@@ -32,6 +32,7 @@ import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Patroni as Patroni
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
@@ -85,7 +86,7 @@ replicaTests =
             hs
         assertEqual "" 1 (length (nub [(h.pha_setup){hset_name = ""} | h <- hs]))
     , testCase "present, no lag bound: /replica" $
-        assertEqual "" [Haproxy.Listener "replicas" "*" 5002 Haproxy.Replica] (drop 1 (haproxyConfigOf (firstOf (planOf seedR{cp_replicas = Just (ReplicasSeed (Just 5002) Nothing [])}).ppl_haproxies).pha_setup).haproxy_listeners)
+        assertEqual "" [Haproxy.Listener "replicas" "*" 5002 Haproxy.Replica] (drop 1 (haproxyConfigOf (firstOf (planOf seedR{cp_replicas = Just (ReplicasSeed (Just 5002) Nothing [] Nothing Nothing)}).ppl_haproxies).pha_setup).haproxy_listeners)
     , testCase "present: the boxes' limit counts a pool per bouncer for each read-only alias" $ do
         let limit seed = [(haproxyConfigOf h.pha_setup).haproxy_maxconn | h <- (planOf seed).ppl_haproxies]
             profiled = Just (HardwareProfile Shared Nothing (Just 1000) (Just 80) Nothing)
@@ -93,7 +94,7 @@ replicaTests =
         assertEqual "and one read-only alias" [480, 480] (limit seedR{cp_profile = profiled})
     , testCase "present: pgbouncer.ini routes the asking application's database a second time, as DATABASE_replica, through every box's replica port" $ do
         let b = (firstOf (planOf seedR).ppl_bouncers).pbo_setup
-        assertEqual "" (Just (BouncerReplicas 5001 ["reporting"])) b.bset_replicas
+        assertEqual "" (Just (BouncerReplicas 5001 ["reporting"] Nothing)) b.bset_replicas
         case bouncerConfigOf b{bset_haproxies = ["haproxy-a", "haproxy-b"], bset_haproxy_hosts = ["haproxy-a.db", "10.0.0.7"], bset_haproxy_port = 5000} of
             Left e -> assertFailure (Text.unpack e)
             Right cfg ->
@@ -147,7 +148,7 @@ replicaTests =
         assertEqual "" (Just seedR) (Aeson.decode (Aeson.encode seedR))
     , testCase "a declaration with cp_replicas decodes, and one without reads as Nothing" $ do
         let withIt = "{\"rep_port\": 5001, \"rep_apps\": [{\"ra_app\": \"reports\", \"ra_connstring_flag\": \"--read-db=\"}]}"
-        assertEqual "" (Just (ReplicasSeed (Just 5001) Nothing [ReplicaAppSeed "reports" "--read-db="])) (Aeson.decode withIt)
+        assertEqual "" (Just (ReplicasSeed (Just 5001) Nothing [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing)) (Aeson.decode withIt)
         case Aeson.toJSON seed0 of
             Aeson.Object o -> assertEqual "" (Just seed0) (Aeson.decode (Aeson.encode (Aeson.Object (KeyMap.delete "cp_replicas" o))))
             other -> assertFailure (show other)
@@ -157,14 +158,53 @@ replicaTests =
     , refuses "the application's own flag" "the flag \"--db=\" is the application's own connection string's" (withApps [ReplicaAppSeed "reports" "--db="])
     , refuses "an alias that is another application's database" "the read-only alias \"reporting_replica\" is another application's database" $
         (withApps [ReplicaAppSeed "reports" "--read-db="]){cp_apps = [tool{app_database = Just "reporting_replica"}, reports]}
-    , refuses "a port that is not one" "cp_replicas: the port 70000 is not a port" seedR{cp_replicas = Just (ReplicasSeed (Just 70000) Nothing [])}
-    , refuses "the leader's port" "port 5000 is bound more than once" seedR{cp_replicas = Just (ReplicasSeed (Just 5000) Nothing [])}
-    , refuses "a negative lag bound" "cp_replicas: the lag bound -1 is negative" seedR{cp_replicas = Just (ReplicasSeed Nothing (Just (-1)) [])}
+    , refuses "a port that is not one" "cp_replicas: the port 70000 is not a port" seedR{cp_replicas = Just (ReplicasSeed (Just 70000) Nothing [] Nothing Nothing)}
+    , refuses "the leader's port" "port 5000 is bound more than once" seedR{cp_replicas = Just (ReplicasSeed (Just 5000) Nothing [] Nothing Nothing)}
+    , refuses "a negative lag bound" "cp_replicas: the lag bound -1 is negative" seedR{cp_replicas = Just (ReplicasSeed Nothing (Just (-1)) [] Nothing Nothing)}
     , refuses "a bouncer on its box's replica port" "the HAProxy box \"haproxy-a\"'s replica listener and the bouncer \"bouncer-a\" both listen on port 5001 of \"10.0.0.4\"" $
         seedR{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.4"}, haproxyB], cp_bouncers = [bouncerA{pb_listen_port = Just 5001}, bouncerB]}
+    , testCase "named: the alias suffix and the file name reach pgbouncer.ini, the instance's string and its unit" $ do
+        let plan = planOf (named (Just "_ro") (Just "read-connstring"))
+            b = (firstOf plan.ppl_bouncers).pbo_setup
+        assertEqual "" (Just (BouncerReplicas 5001 ["reporting"] (Just "_ro"))) b.bset_replicas
+        case bouncerConfigOf b of
+            Left e -> assertFailure (Text.unpack e)
+            Right cfg -> do
+                let ini = PgBouncer.renderIni cfg
+                assertBool (Text.unpack ini) ("\nreporting_ro = host=" `Text.isInfixOf` ini && "port=5001 dbname=reporting " `Text.isInfixOf` ini)
+                assertBool (Text.unpack ini) (not ("_replica" `Text.isInfixOf` ini))
+        let reportsX = firstOf [i | i <- plan.ppl_instances, i.pin_name == "reports.x"]
+            setup = instanceSetup reportsX
+            unit = Systemd.render_config (App.unitConfig App.defaultFilePaths setup)
+        assertEqual "" [] (App.setupProblems setup)
+        assertBool "" (maybe False (("/reporting_ro" `Text.isSuffixOf`) . App.publicConnstring . (.replica_connection)) setup.app_setup_replica)
+        assertBool (Text.unpack unit) ("--read-db=/opt/rundir/app-instance/reports.x/read-connstring" `Text.isInfixOf` unit)
+        assertEqual "" [] [i.pin_name | i <- plan.ppl_instances, i.pin_name /= "reports.x", i.pin_replica_alias_suffix /= Nothing || i.pin_replica_connstring_file /= Nothing]
+        assertEqual "" 0 (length (Dag.dagConflicts (foldOf (patroniPlanOp program plan))))
+        assertEqual "" (Just plan) (Aeson.decode (Aeson.encode plan))
+    , testCase "named with the defaults: the same files as unnamed" $ do
+        let explicit = named (Just "_replica") (Just "replica-connstring")
+            inis seed = [PgBouncer.renderIni <$> bouncerConfigOf b.pbo_setup | b <- (planOf seed).ppl_bouncers]
+            units seed = [Systemd.render_config (App.unitConfig App.defaultFilePaths (instanceSetup i)) | i <- (planOf seed).ppl_instances]
+        assertEqual "" (inis seedR) (inis explicit)
+        assertEqual "" (units seedR) (units explicit)
+    , testCase "the new fields decode, and read as Nothing when left out" $ do
+        let withNames = "{\"rep_apps\": [], \"rep_alias_suffix\": \"_ro\", \"rep_connstring_file\": \"read-connstring\"}"
+        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] (Just "_ro") (Just "read-connstring"))) (Aeson.decode withNames)
+        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] Nothing Nothing)) (Aeson.decode "{\"rep_apps\": []}")
+    , refuses "an empty alias suffix" "cp_replicas: the alias suffix is empty" (named (Just "") Nothing)
+    , refuses "an alias suffix that is not an identifier's" "the read-only alias \"reporting-RO\" is not a plain identifier" (named (Just "-RO") Nothing)
+    , refuses "a named alias that is another application's database" "the read-only alias \"reporting_tool\" is another application's database" $
+        (named (Just "_tool") Nothing){cp_apps = [tool{app_database = Just "reporting_tool"}, reports]}
+    , refuses "a named alias longer than 63 characters" "is longer than 63 characters" (named (Just (Text.replicate 60 "x")) Nothing)
+    , refuses "the first connection string's file" "cp_replicas: rep_connstring_file: the file name \"connstring\" is the first connection string's file" (named Nothing (Just "connstring"))
+    , refuses "the binary's directory" "the file name \"bin\" is the directory of the instance's binary" (named Nothing (Just "bin"))
+    , refuses "a path, not a file name" "the file name \"a/b\" is not a plain file name" (named Nothing (Just "a/b"))
+    , refuses "the parent directory" "the file name \"..\" is not a plain file name" (named Nothing (Just ".."))
+    , refuses "an empty file name" "the file name \"\" is not a plain file name" (named Nothing (Just ""))
     , testProperty "a generated seed with replicas unfolds and folds without conflict; the asking applications' instances, and only those, read" $
         forAll genSeed $ \seed -> forAll (sublistOf (map (.app_name) seed.cp_apps)) $ \asking ->
-            let seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing [ReplicaAppSeed a "--read-db=" | a <- asking])}
+            let seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing [ReplicaAppSeed a "--read-db=" | a <- asking] Nothing Nothing)}
                 plan = planOf seed'
              in counterexample (show (patroniProblems seed'))
                     ( null (patroniProblems seed')
@@ -183,8 +223,9 @@ replicaTests =
     ]
   where
     -- every key this feature added, as the JSON would spell it
-    newKeys = ["\"hset_replicas\"", "\"bset_replicas\"", "\"pin_replica_connstring_flag\"", "\"app_setup_replica\"", "\"cp_replicas\""]
-    withApps as = seedR{cp_replicas = Just (ReplicasSeed Nothing Nothing as)}
+    newKeys = ["\"hset_replicas\"", "\"bset_replicas\"", "\"pin_replica_connstring_flag\"", "\"pin_replica_alias_suffix\"", "\"pin_replica_connstring_file\"", "\"app_setup_replica\"", "\"cp_replicas\""]
+    withApps as = seedR{cp_replicas = Just (ReplicasSeed Nothing Nothing as Nothing Nothing)}
+    named suffix file = seedR{cp_replicas = (\r -> r{rep_alias_suffix = suffix, rep_connstring_file = file}) <$> seedR.cp_replicas}
     refuses name needle seed =
         testCase ("refused: " <> name) $ do
             let ps = patroniProblems seed
@@ -195,7 +236,7 @@ replicaTests =
 
 -- | The example, its reports application asking for a read-only connection string, replicas at most 1 MiB behind.
 seedR :: PatroniControlPlaneSeed
-seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="])}
+seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing)}
 
 -------------------------------------------------------------------------------
 
