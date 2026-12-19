@@ -2,9 +2,9 @@
 @ecc9bd66@, "Layer 3: CronTask job actually fires in a guest").
 
 The pass is "SreBox.CronFires" (a job script, and a @cron.d@ entry running it
-every minute), run on the smoke guest by @salmon-crontask-fixture@, a static
+every minute), run on a qemu guest by @salmon-crontask-fixture@, a static
 binary copied in. The guest's own cron daemon (Debian's @cron@, installed and
-enabled in the smoke rootfs) is what fires it. One boot:
+enabled in the tree) is what fires it. One boot:
 
 * @run up@ exits 0 and @\/etc\/cron.d\/salmon-NAME@ holds exactly what
   'Cron.renderCronFile' renders;
@@ -14,14 +14,19 @@ enabled in the smoke rootfs) is what fires it. One boot:
 * @run down@ exits 0, the file is gone, and the job does not fire across the
   next two minute boundaries.
 
-No root and no new rootfs. The smoke guest's root is a 9p export of a shared,
-root-owned tree, so before anything is declared the guest mounts an overlay on
-@\/etc\/cron.d@ with its upper layer in @\/run@: the entry lands in guest
-memory and is gone at power-off. The state directory is in @\/run@, the
-fixture in @\/tmp@ (both tmpfs). Without the fixture built the case skips
-loudly, naming the command that builds it.
+No root needed, and its own tree: the guest boots @crontask@ ('ownRootfs',
+@SALMON_TEST_VMS_ROOT\/crontask\/root@), a tree built the way the smoke one
+is (@salmon-qemu-smoke-rootfs-fixture "$USER" TREE@, or rootless under
+@salmon-qemu-rootless-rootfs build@; see "Test.QemuSmokeSpec"), and booted by
+no other spec. The entry lands in that tree's @\/etc\/cron.d@ for real and
+@run down@ takes it out: after the case the host checks the tree has no
+entry left. A run that failed before its @run down@ leaves the entry behind,
+so the boot first removes it in the guest ('clearLeftovers', said on stderr
+when there was one). The state directory is in @\/run@, the fixture in
+@\/tmp@ (both tmpfs). Opt-in with @SALMON_TEST_VMS=1@; without the tree or
+the fixture the case skips loudly, naming the command that builds it.
 
-Not covered: a 'Cron.gatedCrontask' firing. The smoke guest has no @curl@ (and
+Not covered: a 'Cron.gatedCrontask' firing. The guest has no @curl@ (and
 no network to install it), and the gate runs @curl@; a gated entry there
 would fail every tick with "curl: not found".
 
@@ -42,7 +47,7 @@ import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import System.Directory (doesFileExist, findExecutable)
+import System.Directory (doesFileExist, doesPathExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
@@ -80,7 +85,7 @@ tests =
 vmTests :: TestTree
 vmTests =
     sequentialTestGroup
-        "CronTask fires (Layer 3, the smoke guest's cron daemon)"
+        "CronTask fires (Layer 3, the guest's own cron daemon)"
         AllFinish
         [ testCase "a crontask entry fires every minute as its user, and stops after run down" cronFiresOnGuest
         ]
@@ -201,10 +206,11 @@ propReadsName = forAll genName $ \n ->
 fixtureName :: String
 fixtureName = "salmon-crontask-fixture"
 
-smokeRootfs :: FilePath
-smokeRootfs = vmRootfs "smoke"
+-- | This spec's own tree, booted by no other spec (see the module header).
+ownRootfs :: FilePath
+ownRootfs = vmRootfs "crontask"
 
--- | Where the guest keeps the overlay and the spec.
+-- | Where the guest keeps the spec (a tmpfs).
 guestWork :: FilePath
 guestWork = "/run/salmon-crontask-test"
 
@@ -217,8 +223,8 @@ requireGuest act = do
     optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     hasQemu <- (/= Nothing) <$> findExecutable "qemu-system-x86_64"
-    hasRootfs <- doesFileExist (smokeRootfs <> "/etc/issue")
-    hasCron <- doesFileExist (smokeRootfs <> "/usr/sbin/cron")
+    hasRootfs <- doesFileExist (ownRootfs <> "/etc/issue")
+    hasCron <- doesFileExist (ownRootfs <> "/usr/sbin/cron")
     fixture <- GuestFixtures.lookupGuestBinary fixtureName
     root <- GuestFixtures.defaultOutputRoot
     case fixture of
@@ -226,8 +232,8 @@ requireGuest act = do
             | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
-            | not hasRootfs -> skip ("no VM rootfs at " <> smokeRootfs <> " (build it with salmon-qemu-smoke-rootfs-fixture, see Test.QemuSmokeSpec)")
-            | not hasCron -> skip ("no /usr/sbin/cron in " <> smokeRootfs <> " (a rootfs with Debian's cron package installed and enabled)")
+            | not hasRootfs -> skip ("no VM rootfs at " <> ownRootfs <> " (build it with salmon-qemu-smoke-rootfs-fixture \"$USER\" " <> ownRootfs <> ", as root or under salmon-qemu-rootless-rootfs build; see Test.QemuSmokeSpec)")
+            | not hasCron -> skip ("no /usr/sbin/cron in " <> ownRootfs <> " (a rootfs with Debian's cron package installed and enabled)")
         Nothing ->
             skip
                 ( "no container-built "
@@ -295,53 +301,60 @@ cronJournal access = do
     pure (out <> err)
 
 cronFiresOnGuest :: Assertion
-cronFiresOnGuest = requireGuest $ \fixture -> withTempDir $ \tmp -> withVm smokeRootfs $ \access -> do
-    let s = CF.defaultSpec "salmon-cron-fires"
-        task = CF.cronTask s
-        entry = Cron.cronPath task
-        upper = guestWork </> "overlay/upper"
-        work = guestWork </> "overlay/work"
-        guestSpec = guestWork </> "spec.json"
-        local = tmp </> "spec.json"
-    -- the guest's cron daemon is running before anything is declared
-    cronUp <- waitFor access 60 "systemctl is-active --quiet cron"
-    unless cronUp $ cronJournal access >>= \j -> assertFailure ("cron is not active on the smoke guest:\n" <> j)
-    _ <-
-        guestOk access "overlaying /etc/cron.d" $
-            unwords
-                [ "set -e; mkdir -p " <> q upper <> " " <> q work <> ";"
-                , "mount -t overlay overlay -o lowerdir=/etc/cron.d,upperdir=" <> upper <> ",workdir=" <> work <> " /etc/cron.d"
-                ]
-    Aeson.encodeFile local s
-    scpToVm access fixture guestBin
-    scpToVm access local guestSpec
+cronFiresOnGuest = requireGuest $ \fixture -> do
+    withTempDir $ \tmp -> withVm ownRootfs $ \access -> do
+        let s = CF.defaultSpec "salmon-cron-fires"
+            task = CF.cronTask s
+            entry = Cron.cronPath task
+            guestSpec = guestWork </> "spec.json"
+            local = tmp </> "spec.json"
+        -- the guest's cron daemon is running before anything is declared
+        cronUp <- waitFor access 60 "systemctl is-active --quiet cron"
+        unless cronUp $ cronJournal access >>= \j -> assertFailure ("cron is not active on the guest:\n" <> j)
+        clearLeftovers access entry
+        _ <- guestOk access "the work directory" ("mkdir -p " <> q guestWork)
+        Aeson.encodeFile local s
+        scpToVm access fixture guestBin
+        scpToVm access local guestSpec
 
-    -- run up: the entry is what renderCronFile renders
-    (code1, out1) <- passOnGuest access "up" guestSpec
-    assertEqual ("run up:\n" <> out1) ExitSuccess code1
-    written <- guestOk access "reading the entry" ("cat " <> q entry)
-    written @?= Text.unpack (Cron.renderCronFile Nothing task)
+        -- run up: the entry is what renderCronFile renders
+        (code1, out1) <- passOnGuest access "up" guestSpec
+        assertEqual ("run up:\n" <> out1) ExitSuccess code1
+        written <- guestOk access "reading the entry" ("cat " <> q entry)
+        written @?= Text.unpack (Cron.renderCronFile Nothing task)
 
-    -- it fires, then fires again on a later tick
-    first <- waitFor access 150 (firesAtLeast s 1)
-    unless first $ cronJournal access >>= \j -> assertFailure ("the job never fired within 150 s of run up:\n" <> j)
-    second <- waitFor access 100 (firesAtLeast s 2)
-    unless second $ cronJournal access >>= \j -> assertFailure ("the job fired once, not twice, within 100 s:\n" <> j)
-    fires <- readFires access s
-    forM_ fires $ \(_, u) -> assertEqual "the user the job ran as" (Text.unpack s.specUser) u
-    case map fst fires of
-        (t1 : t2 : _) ->
-            assertBool ("two fires " <> show (t2 - t1) <> " s apart, not about a minute") (t2 - t1 >= 50 && t2 - t1 <= 70)
-        ts -> assertFailure ("fires: " <> show ts)
+        -- it fires, then fires again on a later tick
+        first <- waitFor access 150 (firesAtLeast s 1)
+        unless first $ cronJournal access >>= \j -> assertFailure ("the job never fired within 150 s of run up:\n" <> j)
+        second <- waitFor access 100 (firesAtLeast s 2)
+        unless second $ cronJournal access >>= \j -> assertFailure ("the job fired once, not twice, within 100 s:\n" <> j)
+        fires <- readFires access s
+        forM_ fires $ \(_, u) -> assertEqual "the user the job ran as" (Text.unpack s.specUser) u
+        case map fst fires of
+            (t1 : t2 : _) ->
+                assertBool ("two fires " <> show (t2 - t1) <> " s apart, not about a minute") (t2 - t1 >= 50 && t2 - t1 <= 70)
+            ts -> assertFailure ("fires: " <> show ts)
 
-    -- run down: the entry is gone and nothing fires across two minute boundaries
-    (code2, out2) <- passOnGuest access "down" guestSpec
-    assertEqual ("run down:\n" <> out2) ExitSuccess code2
-    (gone, _, _) <- guestSh access ("test ! -e " <> q entry)
-    assertEqual (entry <> " is still there after run down") ExitSuccess gone
-    -- a job cron had already started when the entry went may still append
-    threadDelay 5000000
-    before <- length <$> readFires access s
-    threadDelay 125000000
-    after <- length <$> readFires access s
-    assertEqual "fires after run down" before after
+        -- run down: the entry is gone and nothing fires across two minute boundaries
+        (code2, out2) <- passOnGuest access "down" guestSpec
+        assertEqual ("run down:\n" <> out2) ExitSuccess code2
+        (gone, _, _) <- guestSh access ("test ! -e " <> q entry)
+        assertEqual (entry <> " is still there after run down") ExitSuccess gone
+        -- a job cron had already started when the entry went may still append
+        threadDelay 5000000
+        before <- length <$> readFires access s
+        threadDelay 125000000
+        after <- length <$> readFires access s
+        assertEqual "fires after run down" before after
+    let entryInTree = ownRootfs </> dropWhile (== '/') (Cron.cronPath (CF.cronTask (CF.defaultSpec "salmon-cron-fires")))
+    leftInTree <- doesPathExist entryInTree
+    assertBool (entryInTree <> " is still in the tree after run down") (not leftInTree)
+
+{- | Removes the entry, in the guest: what a run that failed before its
+@run down@ left in the tree. Not salmon's @down@ (that is what the case tests).
+-}
+clearLeftovers :: VmAccess -> FilePath -> IO ()
+clearLeftovers access entry = do
+    out <- guestOk access "clearing an earlier run's entry" ("if test -e " <> q entry <> "; then rm -f " <> q entry <> " && echo " <> q entry <> "; fi")
+    unless (all isSpace out) $
+        hPutStrLn stderr ("NOTE: removed what an earlier run left in " <> ownRootfs <> ": " <> out)
