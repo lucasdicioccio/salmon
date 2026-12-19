@@ -7837,9 +7837,23 @@ harness that shims `apt-get`/`dpkg-query` into a sandbox must shim `apt-cache` t
 declaration) removes every package the graph declared, `Debian.OS` installers included: `Debian.systemctl` is a
 `systemd` package node, `Debian.wg`/`ip`/`nft`/`sysctl` are `wireguard`/`iproute2`/`nftables`/`procps`,
 `Debian.rsync`/`ssh` on the *commanding* machine for anything going through `Self`. The owner kept this: the
-builtins do not change. What has stopped it so far is apt (as root, `remove` without `-y` asks, and the detached
-stdin aborts the prompt; `systemd` is protected; as an ordinary user it fails on the lock), and the failed `down`
-then blocks the teardown below it. **The rule:** a recipe whose packages are the machine's rather than its own wraps
+builtins do not change. Until bug `15bfcaba` what stopped it was apt (as root, `remove` without `-y` asked, and the
+detached stdin aborted the prompt; `systemd` is protected; as an ordinary user it fails on the lock), and the failed
+`down` then blocked the teardown below it. **Since bug `15bfcaba` (escalation `adaf4623`, 2026-12-19) the removal
+really happens, guarded** (`removePackages`, the `down` of `deb`, `debs` and both `batchPackages` batches): first
+`apt-get -s remove -q PKG...` (`LC_ALL=C`, no root, changes nothing); `interpretRemovalSimulation` reads its
+`Remv`/`Purg` lines (architecture suffix dropped; a name apt reports `Note, selecting 'X' instead of 'Y'` for counts
+`X` as declared) and its summary line, whose `N to remove` must equal the lines read or the plan is called
+unreadable. Anything other than the declared packages to be removed, or an unreadable plan, throws `RemovalRefused`
+(failure text `refusing to remove A: apt-get would also remove packages not declared here: B (apt-get -s remove);
+nothing was removed`) and nothing runs; nothing to remove runs nothing; otherwise `apt-get remove -y -q PKG...` with
+`DEBIAN_FRONTEND=noninteractive`. Stdin stays detached for both. Only `down` changed: refs, shorthands, help, notes
+and the install argv of `deb`/`debs`/`aptIndex`/the batches are pinned in `Test.DebianPackageSpec`
+"deb, debs and their batches render as before". Not closed: a dependant installed between simulation and removal
+would go with it (apt has no "remove only these" flag). **Consequence for unwrapped recipes** (the audit below): a
+`run down` that used to fail at the prompt now removes their declared packages when nothing else needs them
+(`rsync`, `openssl`, `postgresql`'s metapackage...) and fails, naming the dependants, when something does (`systemd`,
+`coreutils`). **The rule:** a recipe whose packages are the machine's rather than its own wraps
 its graph in `Debian.Package.packagesKept`, which makes every `deb` node's `down` a no-op (an `fmap`, so the whole
 graph). Only `down` changes: refs, help, notes and `dynamics` do not, so an existing declaration can adopt it without
 a changed representative (pinned in `Test.DebianPackageSpec` "packagesKept": same refs, `sameRepresentative` on
@@ -10239,7 +10253,13 @@ rootless rootfses exist (card `3cd0511d`); moving failure-injection specs to the
 `salmon-debian-packages-fixture`, a real `execCommandOrSeedWithRewrites` binary (`config --package ...`, then
 `run up`/`run down` with the directive on stdin) with `batchPackages` registered as `salmon-migrator` does, or with no
 rewrite when given `--unbatched` first. Static musl, built with `salmon-guest-fixtures config build --static --target
-salmon-debian-packages-fixture` (not a default target, so the default build directive renders as before).
+salmon-debian-packages-fixture`, or by the plain default build: it is a `GuestFixtures.defaultTargets` entry since the
+owner's answer on PR #405, after `salmon-interrupted-up-fixture`, so `QemuSmokeSpec`'s second case also starts it on the
+guest with `--help`. **What that changed for anyone running the default guest-fixtures directive** (both flavours),
+as for the interrupted-up fixture: one more target built and copied out, `specTargets` in `config build` output gains
+it, and the `guest-fixtures-build` node's `help` gains `, salmon-debian-packages-fixture`, so its representative
+changes and the next `run up` runs it (it has no check and always runs anyway). Its `ref` and `notes` are unchanged. A
+saved directive with its own `specTargets` renders as it did.
 
 - **No network, so a local repository.** The test bridge is host-only (no NAT), so the guest builds a flat repository
   itself (`renderRepoScript`: three synthetic `Architecture: all` packages written by `printf`, packed by its own
@@ -10259,13 +10279,20 @@ salmon-debian-packages-fixture` (not a default target, so the default build dire
 - **Counted, not inferred.** A shim `/usr/local/sbin/apt-get` in the chroot logs each argv. Pass 1: exactly one
   `update -q`, first; then `install -y -q salmon-smoke-app salmon-smoke-extra` batched, or one install each
   unbatched (the second index node sees the candidates). All three installed, the `postinst` ran, the command runs.
-  Pass 2: no `apt-get` at all. `run down`: one `remove` batched, one per package unbatched.
-- **Bug found: `run down` never removes (bug `15bfcaba`, escalated `adaf4623`).** `aptUninstallProcess` is
-  `apt-get remove -q` without `-y`; apt always prompts before a removal and, its stdin being the empty pipe
-  `untrackedExec` gives it, prints `Do you want to continue? [Y/n] Abort.` and exits 1. Both modes. Adding `-y` would
-  also remove reverse dependencies unasked, hence the escalation (options: plain `-y`, `-y` behind an `apt-get -s`
-  guard, or `down` keeps packages). Until then each case prints `KNOWN DEFECT (bug 15bfcaba)` on stderr, checks
-  nothing was removed, and passes; once `run down` succeeds it checks the two are gone and the dependency stays.
+  Pass 2: no `apt-get` at all. `run down`: `-s remove -q A B` then `remove -y -q A B` batched, one such pair per
+  package unbatched (each removal after its own simulation); both declared packages gone, the undeclared dependency
+  still installed (`remove`, not `autoremove`).
+- **Bug found: `run down` never removed (bug `15bfcaba`, escalated `adaf4623`, fixed in the same PR).**
+  `aptUninstallProcess` was `apt-get remove -q` without `-y`; apt always prompts before a removal and, its stdin being
+  the empty pipe `untrackedExec` gives it, printed `Do you want to continue? [Y/n] Abort.` and exited 1, both modes.
+  The owner chose `-y` behind an `apt-get -s` guard (see "What `run down` does to packages").
+- **The refusal** (third case, its own boot): `config --package salmon-smoke-base`, `run up`, then
+  `salmon-smoke-app` installed by hand with the real `apt-get` (not the shim); `run down` batched, then unbatched, each
+  fails, its output names `salmon-smoke-app` as not declared, the shim saw only `-s remove -q salmon-smoke-base`, and
+  both packages are still installed.
+- **Layer 0** (`Test.DebianPackageSpec` "interpretRemovalSimulation"): exactly the declared, a dependant refused and
+  named, both declared, nothing installed, a virtual name's provider, that provider's dependant refused, an
+  architecture suffix, `Purg`, no summary line and a disagreeing count refused, the two argvs and environments.
 - **Layer 0** (`DebianPackageSmoke (Layer 0 ...)`): graph shape unbatched and after `batchPackages`, the control file
   and the sources script pinned, the repository script's order, its file-writing half run locally (the host has no
   `apt-ftparchive`) and the tree compared; QuickCheck: spec JSON round-trip, any package set folds with no conflict
@@ -10275,3 +10302,10 @@ salmon-debian-packages-fixture` (not a default target, so the default build dire
 `PATH` without `podman`):** the first run failed both cases at `run down` (the bug above); with the known-defect
 branch both pass (54 s and 47 s, boot included), the rest of the run up to them skipping or passing
 (`QemuSmokeSpec`'s boot). Layer 0 passed. No qemu process was left.
+
+**Run after the owner's answers (2026-12-19, rebased on master `9d36fdd`, same host and guest, a fresh static build of
+the fixture alone):** the three Layer 3 cases passed (62 s, 57 s, 55 s, boot included), `QemuSmokeSpec`'s
+fixture-start case started the new default target with `--help`; Layer 0 (`Debian.Package` and `DebianPackageSmoke`,
+53 cases with the rewrite specs) and `salmon-apps-test` (the seven default targets) passed; `cabal build all` green.
+No qemu process was left. Not run: a default (all seven) guest-fixture build, the Debian-flavour build, the guarded
+`down` against a real mirror, a virtual name or under `run serve`.

@@ -14,12 +14,16 @@ seed → directive → ops binary) on the smoke guest with real @apt-get@ and
   refreshes it once, installs both (and the dependency, whose @postinst@
   runs);
 * a second @run up@ calls @apt-get@ not at all;
-* @run down@ asks @apt-get remove@ for the two declared packages (one call
-  batched, one each unbatched). Today that call stops at apt's
-  "Do you want to continue? [Y/n]" and exits 1 (no @-y@; bug @15bfcaba@,
-  escalated): the case says so on stderr (@KNOWN DEFECT@), checks nothing was
-  removed, and passes. Once that is fixed it checks instead that the two are
-  gone and the dependency apt pulled in stays (@remove@, not @autoremove@).
+* @run down@ first simulates (@apt-get -s remove@), then removes the two
+  declared packages with @-y@ (one simulation and one removal batched, one
+  each unbatched): both are gone and the dependency apt pulled in stays
+  (@remove@, not @autoremove@). Before bug @15bfcaba@ was fixed the removal
+  stopped at apt's "Do you want to continue? [Y/n]" and removed nothing.
+
+A third case, on its own boot, declares only @salmon-smoke-base@ while
+@salmon-smoke-app@ (installed by hand, not declared) depends on it: @run
+down@, batched and unbatched, refuses, naming @salmon-smoke-app@, runs no
+removal, and both stay installed.
 
 Every @apt-get@ the passes run is logged by a shim ahead of it on @PATH@, so
 "refreshed once" and "not at all" are counted, not inferred.
@@ -41,8 +45,8 @@ What a chroot does not exercise: a package whose maintainer scripts start a
 service (@invoke-rc.d@\/@systemctl@ refuse in a chroot); none of these has one.
 
 Opt-in with @SALMON_TEST_VMS=1@, with the smoke rootfs and its prerequisites
-("Test.QemuSmokeSpec"); without the fixture built the cases skip loudly,
-naming the command that builds it.
+("Test.QemuSmokeSpec"); without the fixture built (a default guest-fixture
+target) the cases skip loudly, naming the command that builds it.
 -}
 module Test.DebianPackageVmSpec (
     tests,
@@ -104,6 +108,7 @@ vmTests =
         AllFinish
         [ testCase "batched: converges from an empty index, then nothing, then run down" (converges Batched)
         , testCase "unbatched: converges from an empty index, then nothing, then run down" (converges Unbatched)
+        , testCase "run down refuses when apt would also remove an undeclared dependant (batched, then unbatched)" refusesDependant
         ]
 
 -------------------------------------------------------------------------------
@@ -336,9 +341,7 @@ requireGuest act = do
                     <> fixtureName
                     <> " under "
                     <> root
-                    <> " (salmon-guest-fixtures config build --static --target "
-                    <> fixtureName
-                    <> " | salmon-guest-fixtures run up)"
+                    <> " (salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)"
                 )
         Just path -> act path
 
@@ -414,21 +417,7 @@ converges mode = requireGuest $ \fixture -> do
     before@(_, _, presentBefore) <- hostView
     unless (null presentBefore) $
         assertFailure ("the smoke tree already holds files of the synthetic packages (left by an earlier run?): " <> show presentBefore)
-    withTempDir $ \tmp -> withVm smokeRootfs $ \access -> do
-        _ <- guestOk access "the overlay and the chroot" prepareScript
-        let repoScript = tmp </> "repo.sh"
-            sourcesScript' = tmp </> "sources.sh"
-        writeFile repoScript (Text.unpack (Smoke.renderRepoScript repoDir Smoke.syntheticPackages))
-        writeFile sourcesScript' (Text.unpack (Smoke.renderAptSourcesScript repoDir))
-        scpToVm access fixture (merged <> fixtureBin)
-        scpToVm access repoScript (merged </> "root/repo.sh")
-        scpToVm access sourcesScript' (merged </> "root/sources.sh")
-        _ <- chrootOk access "building the local repository" "sh /root/repo.sh"
-        _ <- chrootOk access "making it apt's only source" "sh /root/sources.sh"
-        -- clean: none installed, and apt has no candidate for any of them
-        forM_ (fmap (.synName) Smoke.syntheticPackages) $ \n -> do
-            st <- status access n
-            assertEqual (Text.unpack n <> " is installed before the first pass") "" st
+    withGuest fixture $ \access -> do
         policy <- chrootOk access "apt-cache policy" ("LC_ALL=C apt-cache policy " <> unwords (fmap Text.unpack declared))
         assertBool ("apt already has a candidate before the first pass:\n" <> policy) (not ("Candidate: 1.0-1" `Text.isInfixOf` Text.pack policy))
         _ <- chrootOk access "config" (fixtureCmd mode <> " config " <> unwords ["--package " <> Text.unpack n | n <- declared] <> " > /root/directive.json")
@@ -458,47 +447,99 @@ converges mode = requireGuest $ \fixture -> do
         calls2 <- aptCalls access
         assertEqual "apt-get in the second pass" [] calls2
 
-        -- down: the declared packages go, the dependency stays
+        -- down: simulated, then the declared packages go, the dependency stays
         resetCalls access
         (c3, out3) <- pass access mode "down"
         calls3 <- aptCalls access
-        let removes = filter ("remove " `isPrefixOf`) calls3
-            promptAborted = "Do you want to continue? [Y/n] Abort." `Text.isInfixOf` Text.pack out3
-        if c3 /= ExitSuccess && promptAborted
-            then do
-                -- bug 15bfcaba: `apt-get remove -q` without -y stops at apt's
-                -- prompt. Said loudly, checked to have removed nothing, and
-                -- left to that card's decision.
-                hPutStrLn stderr "KNOWN DEFECT (bug 15bfcaba): run down failed, apt-get remove aborted at its prompt (no -y); nothing removed"
-                forM_ declared $ \n -> do
-                    st <- status access n
-                    assertEqual (Text.unpack n <> " after the aborted run down") "installed" st
-            else do
-                assertEqual ("run down:\n" <> out3) ExitSuccess c3
-                forM_ declared $ \n -> do
-                    st <- status access n
-                    assertBool (Text.unpack n <> " is still installed after run down (" <> st <> ")") (st /= "installed")
-                base <- status access "salmon-smoke-base"
-                assertEqual "the dependency after run down (apt-get remove does not autoremove)" "installed" base
-        -- the argv, either way (without the flags, which are the bug's to choose)
+        assertEqual ("run down:\n" <> out3) ExitSuccess c3
+        forM_ declared $ \n -> do
+            st <- status access n
+            assertBool (Text.unpack n <> " is still installed after run down (" <> st <> ")") (st /= "installed")
+        base <- status access "salmon-smoke-base"
+        assertEqual "the dependency after run down (apt-get remove does not autoremove)" "installed" base
         case mode of
-            Batched -> fmap removedNames removes @?= [["salmon-smoke-app", "salmon-smoke-extra"]]
-            Unbatched -> sort (fmap removedNames removes) @?= [["salmon-smoke-app"], ["salmon-smoke-extra"]]
+            Batched -> calls3 @?= ["-s remove -q salmon-smoke-app salmon-smoke-extra", "remove -y -q salmon-smoke-app salmon-smoke-extra"]
+            Unbatched -> do
+                sort calls3 @?= sort ["-s remove -q salmon-smoke-app", "remove -y -q salmon-smoke-app", "-s remove -q salmon-smoke-extra", "remove -y -q salmon-smoke-extra"]
+                -- each package's removal after its own simulation
+                forM_ ["salmon-smoke-app", "salmon-smoke-extra"] $ \n ->
+                    assertBool ("removed before simulated: " <> show calls3) $
+                        indexOf ("-s remove -q " <> n) calls3 < indexOf ("remove -y -q " <> n) calls3
     after <- hostView
     assertEqual "the smoke tree changed (dpkg status size/mtime, package files present)" before after
   where
-    status access n =
-        trim
-            <$> chrootOk
-                access
-                ("dpkg-query " <> Text.unpack n)
-                ("dpkg-query -W -f='${db:Status-Status}' " <> Text.unpack n <> " 2>/dev/null || true")
-    aptCalls access = filter (not . null) . lines <$> chrootOk access "the apt-get log" ("cat " <> aptLog)
-    resetCalls access = () <$ chrootOk access "resetting the apt-get log" (": > " <> aptLog)
+    indexOf x xs = length (takeWhile (/= x) xs)
 
--- | The package names of an @apt-get remove@ line: its words after the flags.
-removedNames :: String -> [String]
-removedNames = filter (not . ("-" `isPrefixOf`)) . drop 1 . words
+{- | Only @salmon-smoke-base@ declared, and @salmon-smoke-app@, which depends
+on it, installed by hand: @run down@ must refuse (apt would remove the app
+too), name the app, run no removal, and leave both installed. Batched, then
+unbatched, on one boot.
+-}
+refusesDependant :: Assertion
+refusesDependant = requireGuest $ \fixture -> do
+    before@(_, _, presentBefore) <- hostView
+    unless (null presentBefore) $
+        assertFailure ("the smoke tree already holds files of the synthetic packages (left by an earlier run?): " <> show presentBefore)
+    withGuest fixture $ \access -> do
+        _ <- chrootOk access "config" (fixtureBin <> " config --package salmon-smoke-base > /root/directive.json")
+        (c1, out1) <- pass access Batched "up"
+        assertEqual ("run up of the base alone:\n" <> out1) ExitSuccess c1
+        -- the undeclared dependant, behind salmon's back (and the shim's)
+        _ <- chrootOk access "installing salmon-smoke-app by hand" "DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get install -y -q salmon-smoke-app"
+        forM_ ["salmon-smoke-base", "salmon-smoke-app"] $ \n -> do
+            st <- status access n
+            assertEqual (Text.unpack n <> " before run down") "installed" st
+        forM_ [Batched, Unbatched] $ \mode -> do
+            resetCalls access
+            (c, out) <- pass access mode "down"
+            calls <- aptCalls access
+            assertBool ("run down " <> show mode <> " succeeded:\n" <> out) (c /= ExitSuccess)
+            assertBool
+                ("run down " <> show mode <> " does not name the undeclared dependant:\n" <> out)
+                ("apt-get would also remove packages not declared here: salmon-smoke-app" `Text.isInfixOf` Text.pack out)
+            assertEqual ("apt-get calls of run down " <> show mode) ["-s remove -q salmon-smoke-base"] calls
+            forM_ ["salmon-smoke-base", "salmon-smoke-app"] $ \n -> do
+                st <- status access n
+                assertEqual (Text.unpack n <> " after the refused run down " <> show mode) "installed" st
+    after <- hostView
+    assertEqual "the smoke tree changed (dpkg status size/mtime, package files present)" before after
+
+{- | A booted smoke guest with the overlay and its chroot, the fixture in it,
+the local repository built and made apt's only source, and none of the
+synthetic packages installed.
+-}
+withGuest :: FilePath -> (VmAccess -> IO ()) -> IO ()
+withGuest fixture act =
+    withTempDir $ \tmp -> withVm smokeRootfs $ \access -> do
+        _ <- guestOk access "the overlay and the chroot" prepareScript
+        let repoScript = tmp </> "repo.sh"
+            sourcesScript' = tmp </> "sources.sh"
+        writeFile repoScript (Text.unpack (Smoke.renderRepoScript repoDir Smoke.syntheticPackages))
+        writeFile sourcesScript' (Text.unpack (Smoke.renderAptSourcesScript repoDir))
+        scpToVm access fixture (merged <> fixtureBin)
+        scpToVm access repoScript (merged </> "root/repo.sh")
+        scpToVm access sourcesScript' (merged </> "root/sources.sh")
+        _ <- chrootOk access "building the local repository" "sh /root/repo.sh"
+        _ <- chrootOk access "making it apt's only source" "sh /root/sources.sh"
+        -- clean: none installed
+        forM_ (fmap (.synName) Smoke.syntheticPackages) $ \n -> do
+            st <- status access n
+            assertEqual (Text.unpack n <> " is installed before the first pass") "" st
+        act access
+
+status :: VmAccess -> Text -> IO String
+status access n =
+    trim
+        <$> chrootOk
+            access
+            ("dpkg-query " <> Text.unpack n)
+            ("dpkg-query -W -f='${db:Status-Status}' " <> Text.unpack n <> " 2>/dev/null || true")
+
+aptCalls :: VmAccess -> IO [String]
+aptCalls access = filter (not . null) . lines <$> chrootOk access "the apt-get log" ("cat " <> aptLog)
+
+resetCalls :: VmAccess -> IO ()
+resetCalls access = () <$ chrootOk access "resetting the apt-get log" (": > " <> aptLog)
 
 fixtureCmd :: Mode -> String
 fixtureCmd Batched = fixtureBin
