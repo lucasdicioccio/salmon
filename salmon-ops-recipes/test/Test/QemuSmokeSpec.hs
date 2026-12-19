@@ -38,7 +38,10 @@ never two guests on it at once.
 -}
 module Test.QemuSmokeSpec (tests, harnessTests) where
 
+import Control.Exception (bracket)
 import Control.Monad (filterM, forM_)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Network.Socket as Socket
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Char8 as ByteString
 import Data.List (nub)
@@ -95,6 +98,37 @@ harnessTests =
             assertEqual "decodes to the key" (Right pub) (Base64.decode (ByteString.pack (Text.unpack (Text.drop (Text.length prefix) arg))))
             assertBool "drop-in" (("TrustedUserCAKeys /run/credentials/@system/" <> Text.unpack vmSshCaCredential) `elem` lines (ByteString.unpack vmSshDropIn))
             assertBool "no password" ("PasswordAuthentication no" `elem` lines (ByteString.unpack vmSshDropIn))
+        , testCase "a lease skips a block another run holds and a block whose addresses answer" $ do
+            log' <- newIORef []
+            let note x = modifyIORef' log' (<> [x])
+                lease k
+                    | k == 0 = note ("held " <> show k) >> pure Nothing
+                    | otherwise = note ("lease " <> show k) >> pure (Just (note ("release " <> show k)))
+                answering k = note ("probe " <> show k) >> pure (k == 1)
+            got <- firstFreeBlock lease answering [0 .. 3]
+            assertEqual "block" (Just 2) got
+            readIORef log' >>= assertEqual "steps" ["held 0", "lease 1", "probe 1", "release 1", "lease 2", "probe 2"]
+        , testCase "a lease finds nothing when every block is held or answering, and gives back what it probed" $ do
+            log' <- newIORef []
+            let lease k
+                    | even k = pure Nothing
+                    | otherwise = pure (Just (modifyIORef' log' (<> [k])))
+            got <- firstFreeBlock lease (const (pure True)) [0 .. 5]
+            assertEqual "block" Nothing got
+            readIORef log' >>= assertEqual "released" [1, 3, 5 :: Int]
+        , testCase "an address answers when a port accepts or refuses, not when nothing replies" $ do
+            let loopback = Socket.SockAddrInet 0 (Socket.tupleToHostAddress (127, 0, 0, 1))
+                listening = bracket (Socket.socket Socket.AF_INET Socket.Stream Socket.defaultProtocol) Socket.close
+            listening $ \s -> do
+                Socket.bind s loopback
+                Socket.listen s 1
+                port <- Socket.socketPort s
+                addrAnswers 2000000 "127.0.0.1" (fromIntegral port) >>= assertBool "accepted"
+            -- a port just freed: the kernel refuses it
+            closed <- listening $ \s -> Socket.bind s loopback >> Socket.socketPort s
+            addrAnswers 2000000 "127.0.0.1" (fromIntegral closed) >>= assertBool "refused"
+            -- TEST-NET-1 (RFC 5737): dropped, or unreachable without a route
+            addrAnswers 300000 "192.0.2.1" 22 >>= assertBool "silent" . not
         ]
 
 smokeRootfs :: FilePath
