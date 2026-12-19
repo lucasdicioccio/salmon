@@ -14,7 +14,10 @@ On the commanding machine ('patroniPlanOp'):
   every member's call (so that the member leading at the time made the role
   and database) and after its bouncer's;
 * the load-balancer boxes and the DNS fan-out, exactly as in the pair
-  variant ("ControlPlane.Front".'lbNode', 'dnsNodes').
+  variant ("ControlPlane.Front".'lbNode', 'dnsNodes');
+* with monitoring only, the collector's machine: this program called on it
+  with a 'PatroniCollectorTarget' (the scrape-target file), waiting for
+  nothing.
 
 On a member ('memberTargetOp'): the packages, Patroni
 ("Salmon.Builtin.Nodes.Patroni".'Patroni.patroniMember'), then the
@@ -30,6 +33,9 @@ through every HAProxy box in order, started only once the installed
 PgBouncer is 'PgBouncer.loadBalanceHostsMinVersion' or later
 ('PgBouncer.versionAtLeast').
 
+With monitoring, each member, box and bouncer target also runs node_exporter
+beside its own graph ("ControlPlane.Patroni.Monitoring".'withAgent').
+
 Nothing here names a leader, in a @ref@, a @help@, a @note@ or a file.
 -}
 module ControlPlane.Patroni.Ops (
@@ -37,6 +43,7 @@ module ControlPlane.Patroni.Ops (
     memberTargetOp,
     bouncerTargetOp,
     haproxyTargetOp,
+    collectorTargetOp,
     applicationsScript,
     instanceConfig,
 ) where
@@ -70,6 +77,7 @@ import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
 import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, patroniConfigOf, replicaConnectionOf)
+import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, collectorTargetOp, withAgent)
 import ControlPlane.Spec
 
 {- | The deployment. The first argument is the program the machines run
@@ -78,7 +86,7 @@ the graph.
 -}
 patroniPlanOp :: Track' Spec -> PatroniPlan -> Op
 patroniPlanOp self plan =
-    op "control-plane-patroni" (deps (members <> haproxies <> bouncers <> apps <> lbs <> dns)) $ \actions ->
+    op "control-plane-patroni" (deps (members <> haproxies <> bouncers <> apps <> lbs <> dns <> collector)) $ \actions ->
         actions
             { ref = mkRef "control-plane-patroni" plan.ppl_name
             , help = "the deployment " <> plan.ppl_name <> ", on the Patroni cluster " <> plan.ppl_cluster.cs_scope
@@ -94,6 +102,7 @@ patroniPlanOp self plan =
                        | let n = length [() | i <- plan.ppl_instances, Just _ <- [i.pin_replica_connstring_flag]]
                        , n > 0
                        ]
+                    <> ["monitoring: " <> collectorNote c.pco_setup <> ", listed for the collector on " <> c.pco_ssh_host | Just c <- [plan.ppl_collector]]
             }
   where
     members = map memberNode plan.ppl_members
@@ -112,6 +121,7 @@ patroniPlanOp self plan =
                     [ "reached at " <> m.ms_address
                     , Text.pack (show (length pm.pm_setup.mset_applications)) <> " application roles, made here only while this member is not in recovery"
                     ]
+                        <> [agentNote a | Just a <- [pm.pm_setup.mset_agent]]
                 }
       where
         m = pm.pm_member
@@ -128,6 +138,8 @@ patroniPlanOp self plan =
                     , "to whichever member answers /primary"
                     ]
                         <> [replicaNote r | Just r <- [h.pha_setup.hset_replicas]]
+                        <> [metricsNote p | Just p <- [h.pha_setup.hset_metrics_port]]
+                        <> [agentNote a | Just a <- [h.pha_setup.hset_agent]]
                 }
       where
         call = selfCall h.pha_ssh_user h.pha_ssh_host (PatroniHaproxyTarget h.pha_setup)
@@ -147,6 +159,7 @@ patroniPlanOp self plan =
                            | Just r <- [b.pbo_setup.bset_replicas]
                            , not (null r.brep_databases)
                            ]
+                        <> [agentNote a | Just a <- [b.pbo_setup.bset_agent]]
                 }
       where
         call = selfCall b.pbo_ssh_user b.pbo_ssh_host (PatroniBouncerTarget b.pbo_setup)
@@ -178,6 +191,19 @@ patroniPlanOp self plan =
     lbs = map (lbNode self plan.ppl_name plan.ppl_self) plan.ppl_lbs
 
     dns = dnsNodes plan.ppl_dns lbs
+
+    collector = [collectorNode c | Just c <- [plan.ppl_collector]]
+
+    collectorNode :: PlannedCollector -> Op
+    collectorNode c =
+        op "control-plane-patroni-collector" (deps [trackedGraph call]) $ \actions ->
+            actions
+                { ref = mkRef "control-plane-patroni-collector" (plan.ppl_name, c.pco_setup.cset_file)
+                , help = Text.unwords ["scrape targets of", plan.ppl_cluster.cs_scope, "on", c.pco_ssh_user <> "@" <> c.pco_ssh_host]
+                , notes = [collectorNote c.pco_setup <> ", in " <> Text.pack c.pco_setup.cset_file]
+                }
+      where
+        call = selfCall c.pco_ssh_user c.pco_ssh_host (PatroniCollectorTarget c.pco_setup)
 
     selfCall user host directive =
         Self.uploadAndCallSelfAsSudo
@@ -224,7 +250,7 @@ memberTargetOp :: MemberSetup -> Op
 memberTargetOp setup = case [m | m <- c.cs_members, m.ms_name == setup.mset_member] of
     [m] ->
         let member = Patroni.patroniMember reportPrint Debian.systemctl (patroniPackages c) (patroniConfigOf c m)
-         in applicationsNode setup `inject` member
+         in withAgent c.cs_scope ("member " <> m.ms_name) setup.mset_agent (applicationsNode setup `inject` member)
     _ ->
         op "patroni-control-plane-member" nodeps $ \actions ->
             actions
@@ -341,7 +367,7 @@ routed to the leader refuses.
 bouncerTargetOp :: BouncerSetup -> Op
 bouncerTargetOp s = case bouncerConfigOf s of
     Right cfg ->
-        op "patroni-control-plane-bouncer" (deps [bouncer cfg]) $ \actions ->
+        withAgent s.bset_scope ("bouncer " <> s.bset_name) s.bset_agent $ op "patroni-control-plane-bouncer" (deps [bouncer cfg]) $ \actions ->
             actions
                 { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
                 , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through the HAProxy boxes " <> Text.intercalate ", " s.bset_haproxies <> " in that order, to whichever member leads"
@@ -371,12 +397,16 @@ bouncerTargetOp s = case bouncerConfigOf s of
 -- | HAProxy, one listener to whichever member answers @\/primary@.
 haproxyTargetOp :: HaproxySetup -> Op
 haproxyTargetOp s =
-    op "patroni-control-plane-haproxy" (deps [Haproxy.setup reportPrint Debian.systemctl (Debian.installWith "haproxy") (haproxyConfigOf s)]) $ \actions ->
+    withAgent s.hset_scope ("HAProxy box " <> s.hset_name) s.hset_agent $ op "patroni-control-plane-haproxy" (deps [Haproxy.setup reportPrint Debian.systemctl (Debian.installWith "haproxy") (haproxyConfigOf s)]) $ \actions ->
         actions
             { ref = mkRef "patroni-control-plane-haproxy" (s.hset_scope, s.hset_name)
             , help = "HAProxy box " <> s.hset_name <> " of " <> s.hset_scope <> ": to whichever member answers /primary"
-            , notes = actions.notes <> [replicaNote r | Just r <- [s.hset_replicas]]
+            , notes = actions.notes <> [replicaNote r | Just r <- [s.hset_replicas]] <> [metricsNote p | Just p <- [s.hset_metrics_port]]
             }
+
+-- | Where a box's HAProxy exporter listens, for @notes@ (only when it has one).
+metricsNote :: Int -> Text.Text
+metricsNote p = "HAProxy's Prometheus exporter on port " <> Text.pack (show p) <> ", GET /metrics"
 
 {- | What a box's replica listener asks, for @notes@ (only when the box has
 one: a box without it says what it said before).

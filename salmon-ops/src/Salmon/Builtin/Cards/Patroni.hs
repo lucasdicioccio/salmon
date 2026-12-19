@@ -251,6 +251,7 @@ haproxyCard c =
                    ]
                 <> [("members", commas [m.member_name <> " (" <> m.member_host <> ":" <> tshow m.member_pg_port <> ")" | m <- c.haproxy_members])]
                 <> [("stats", a <> ":" <> tshow p) | Just (a, p) <- [c.haproxy_stats]]
+                <> [("prometheus", a <> ":" <> tshow p <> "/metrics") | Just (a, p) <- [c.haproxy_prometheus]]
         , cardVerdicts =
             Verdicts
                 { verdictInPlace = "haproxy is active and enabled, as loaded"

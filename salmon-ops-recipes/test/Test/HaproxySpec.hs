@@ -51,6 +51,26 @@ tests =
             assertBool "" (not ("listen stats" `Text.isInfixOf` Haproxy.renderConfig cfg))
             let withStats = Haproxy.renderConfig cfg{Haproxy.haproxy_stats = Just ("127.0.0.1", 7000)}
             assertBool "" ("listen stats\n    mode http\n    bind 127.0.0.1:7000\n" `Text.isInfixOf` withStats)
+        , testCase "HAProxy's Prometheus exporter is there only when asked for, after the status page and before the listeners" $ do
+            assertBool "" (not ("prometheus" `Text.isInfixOf` Haproxy.renderConfig cfg))
+            let withBoth = Haproxy.renderConfig cfg{Haproxy.haproxy_stats = Just ("127.0.0.1", 7000), Haproxy.haproxy_prometheus = Just ("*", 8404)}
+                block = "\nfrontend prometheus\n    mode http\n    bind *:8404\n    http-request use-service prometheus-exporter if { path /metrics }\n    no log\n"
+            assertBool (Text.unpack withBoth) (block `Text.isInfixOf` withBoth)
+            assertEqual "" (Haproxy.renderConfig cfg{Haproxy.haproxy_stats = Just ("127.0.0.1", 7000)}) (Text.replace block "" withBoth)
+            assertBool "" (Text.isInfixOf "listen stats" (fst (Text.breakOn "frontend prometheus" withBoth)))
+            assertEqual "" (length (Haproxy.haproxy_listeners cfg)) (length (filter ("listen " `Text.isPrefixOf`) (Text.lines (snd (Text.breakOn "frontend prometheus" withBoth)))))
+        , testCase "the exporter's port and name are not a listener's to take" $
+            assertEqual
+                ""
+                [ "listener name \"prometheus\" is taken by the metrics exporter"
+                , "port 5000 is bound more than once"
+                ]
+                ( Haproxy.validate
+                    cfg
+                        { Haproxy.haproxy_prometheus = Just ("*", 5000)
+                        , Haproxy.haproxy_listeners = [Haproxy.Listener "prometheus" "*" 5000 Haproxy.Primary]
+                        }
+                )
         , testCase "the watched file is the one rendered" $
             assertEqual "" "/etc/haproxy/haproxy.cfg" (Haproxy.configPath cfg)
         , testCase "a sound configuration has nothing said against it" $
