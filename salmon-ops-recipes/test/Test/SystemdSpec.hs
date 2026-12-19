@@ -19,7 +19,8 @@ QuickCheck properties that the file node renders what it rendered before.
 -}
 module Test.SystemdSpec (tests, userTests, authoredServiceNotes) where
 
-import Control.Exception (bracket, try)
+import Control.Concurrent (threadDelay)
+import Control.Exception (bracket, finally, try)
 import Control.Monad (forM_, void, when)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as ByteString
@@ -32,13 +33,14 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Numeric (showHex)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, getSymbolicLinkTarget, getXdgDirectory, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, getSymbolicLinkTarget, getXdgDirectory, removeDirectory, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, readFile', stderr)
 import System.Posix.Process (getProcessID)
 import System.Posix.User (getRealUserID)
 import System.Process (readProcessWithExitCode)
+import System.Process.ListLike (CmdSpec (..), CreateProcess (..))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode, statusChangeTimeHiRes)
 import Test.QuickCheck (Gen, counterexample, elements, forAll, ioProperty, listOf, listOf1, (.&&.), (===), (==>))
 import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
@@ -49,6 +51,7 @@ import Test.Harness (runDown, runDownCapturing, runUp, withTempDir)
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (Command (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -71,6 +74,12 @@ tests =
         , testCase "a running but disabled unit is not satisfied" disabledIsFailure
         , testCase "a unit systemd has never heard of is not satisfied" unknownUnitIsFailure
         , testCase "properties are read by name, not by position" orderIndependent
+        , testCase "reset-failed, scoped (run by an authored service's up just before restart)" $ do
+            let argv c = case cmdspec (prepare Systemd.callSystemctl c) of
+                    RawCommand x xs -> Just (x : xs)
+                    _ -> Nothing
+            assertEqual "" (Just ["systemctl", "reset-failed", "a.service"]) (argv (Systemd.ResetFailed Systemd.System "a.service"))
+            assertEqual "" (Just ["systemctl", "--user", "reset-failed", "a.service"]) (argv (Systemd.ResetFailed Systemd.User "a.service"))
         , testGroup "watched config files" watchedTests
         , testGroup "the watched files' keyed digest" keyedTests
         , testGroup "the unit directory" unitDirTests
@@ -631,7 +640,63 @@ userTests =
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> samePass step unitDir tmp names
         , testCaseSteps "the default down (disablingOnDown's): run down stops, disables and leaves no link; a second run down is clean; the opt-out's dangling link is removed" $ \step ->
             withUserUnits $ \unitDir -> withFreshServices unitDir $ \names -> mapM_ (disablingPass step unitDir) (take 1 names)
+        , testCaseSteps "a unit systemd gave up on (start-limit-hit) is brought up by the next run up once its cause is fixed" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (startLimitPass step unitDir tmp) (take 1 names)
         ]
+
+{- | Projectz feature 39d86f48: a unit that crashed often enough for systemd
+to stop restarting it (@start-limit-hit@) is refused by @systemctl restart@
+too ("Start request repeated too quickly") until the limit's interval
+passes, also once whatever made it crash is fixed. The unit is the one
+'Systemd.systemdService' renders (its own @Restart=on-failure@ is what drives
+it into the limit), with a drop-in, written and removed here, that makes the
+limit two starts in ten minutes so the test does not race the interval.
+-}
+startLimitPass :: (String -> IO ()) -> FilePath -> FilePath -> Text -> IO ()
+startLimitPass step unitDir tmp name = do
+    let script = tmp </> "start.sh"
+        ok = tmp </> "ok"
+        dropInDir = unitDir </> (Text.unpack name <> ".d")
+        cfg = (service unitDir name){Systemd.config_scope = Systemd.User, Systemd.config_service = crasher, Systemd.config_install = Systemd.Install "default.target"}
+        crasher = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start script []) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
+        svc = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
+        state = (,) <$> showProperty name "ActiveState" <*> showProperty name "Result"
+        waitFailed :: Int -> IO (Text, Text)
+        waitFailed n = do
+            st <- state
+            restarts <- showProperty name "NRestarts"
+            if (fst st == "failed" && restarts == "2") || n <= 0 then pure st else threadDelay 200000 >> waitFailed (n - 1)
+    writeFile script ("#!/bin/sh\n[ -e " <> ok <> " ] && exec /bin/sleep infinity\nexit 1\n")
+    setFileMode script 0o755
+    createDirectoryIfMissing True dropInDir
+    writeFile (dropInDir </> "start-limit.conf") "[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=2\n"
+    flip finally (void (try (removeFile (dropInDir </> "start-limit.conf")) :: IO (Either IOError ())) >> void (try (removeDirectory dropInDir) :: IO (Either IOError ()))) $ do
+        step "up while the service crashes: systemd restarts it until it gives up"
+        _ <- runUp svc
+        st <- waitFailed 100
+        restarts <- showProperty name "NRestarts"
+        step ("the unit after crashing: " <> show st <> ", NRestarts=" <> Text.unpack restarts)
+        assertEqual "the unit did not end failed" "failed" (fst st)
+        -- systemd 259 keeps Result=exit-code when it refuses a start for the
+        -- limit (only the journal says "Start request repeated too quickly"),
+        -- so the limit is shown by what it does: with the cause fixed, a
+        -- plain start is still refused.
+        step "the cause fixed: a plain systemctl start is still refused (the start limit)"
+        writeFile ok ""
+        (startCode, _, _) <- readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
+        assertBool "systemctl start was not refused: the unit is not at its start limit, so this test shows nothing" (startCode /= ExitSuccess)
+        step "the next run up brings it up"
+        upOk <- runUp svc
+        after <- state
+        step ("the unit after that run up: " <> show after)
+        assertBool "run up failed on a unit at its start limit" upOk
+        assertEqual "" "active" (fst after)
+        step "a further run up skips it"
+        before <- showProperty name "InactiveExitTimestampMonotonic"
+        assertBool "a further run up failed" =<< runUp svc
+        assertEqual "a satisfied unit was restarted" before =<< showProperty name "InactiveExitTimestampMonotonic"
+        step "down"
+        assertBool "down failed" =<< runDown svc
 
 disablingPass :: (String -> IO ()) -> FilePath -> Text -> IO ()
 disablingPass step unitDir name = do
