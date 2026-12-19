@@ -142,7 +142,9 @@ The nested build mirrors the local one, every statement over libpq:
 2. the owner role and each extra user, their passwords generated where the
    graph runs into the same files as the local build ('passfileForUser'),
    set through the admin;
-3. the template database given to the owner, as the local @pg-db-ownership@;
+3. the template database given to the owner, as the local @pg-db-ownership@
+   (an admin that is not a superuser grants itself the owner first, see
+   'ownershipSql');
 4. the owner migrations, as the owner, connected to the template database,
    every one of them after steps 2 and 3.
 
@@ -184,8 +186,41 @@ remoteBuildTemplate psql openssl a fp superuser owner =
                     , up = Remote.upWith a (pure (ownershipSql db owner.setup_user.userRole)) batch (contramap (Remote.RemoteTemplateBatch db) reportPrint)
                     }
 
+{- | Gives the template database to its owner, through an admin that may not
+be a superuser (a managed server's @CREATEDB CREATEROLE@ admin).
+
+On PostgreSQL 16, @OWNER TO@ needs the admin to be able to @SET ROLE@ to the
+owner, and everything salmon does to the template afterwards (stamp and
+lock it, drop it to rebuild or on @down@, a clone @OWNER@ it) needs the
+owner's privileges, i.e. a membership that inherits. A @CREATEROLE@ admin
+that created the owner holds only the @ADMIN@ option on it (unless the
+server's @createrole_self_grant@ says otherwise), so when the admin is not a
+superuser and lacks either, it grants the owner to itself first: a plain
+@GRANT owner TO CURRENT_USER@, with @SET@ and @INHERIT@ (the admin's own
+@INHERIT@ attribute) by default, the syntax every supported version takes.
+The grant is left in place: the template stays the owner's, and the next
+rebuild or teardown needs it again. Nothing is granted to a superuser, or to
+an admin that already has both, so their statements are the same as before
+but for the one query that asks. @SET@ is only asked from 16 on, where it
+exists (@CASE@ keeps older servers from evaluating it).
+
+An admin without @ADMIN@ on the owner (a role it did not create) cannot
+grant it; it never gets here, its @ALTER ROLE@ for the owner's password is
+refused first (@permission denied to alter role@).
+-}
 ownershipSql :: Postgres.DatabaseName -> Postgres.RoleName -> Text
-ownershipSql db role = "ALTER DATABASE " <> Postgres.quoteIdent db <> " OWNER TO " <> Postgres.quoteIdent role <> ";\n"
+ownershipSql db role =
+    mconcat
+        [ "SELECT NOT r.rolsuper AND NOT (pg_has_role(current_user, "
+        , Postgres.quoteLiteral role
+        , ", 'USAGE') AND CASE WHEN current_setting('server_version_num')::int < 160000 THEN true ELSE pg_has_role(current_user, "
+        , Postgres.quoteLiteral role
+        , ", 'SET') END) AS salmon_grant_owner FROM pg_roles r WHERE r.rolname = current_user \\gset\n"
+        , "\\if :salmon_grant_owner\n"
+        , "GRANT " <> Postgres.quoteIdent role <> " TO CURRENT_USER;\n"
+        , "\\endif\n"
+        , "ALTER DATABASE " <> Postgres.quoteIdent db <> " OWNER TO " <> Postgres.quoteIdent role <> ";\n"
+        ]
 
 {- | A migration graph applied through an admin's connection: each file read
 at @up@ and sent on psql's stdin, after @prereq@ when there is one. Not
