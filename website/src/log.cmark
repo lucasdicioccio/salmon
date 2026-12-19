@@ -1,0 +1,59 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Log"
+,"order":500
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-19T12:00:00Z"
+,"title": "Log"
+}
+
+=base:topic.json
+{"topics":["log"]
+,"keywords":["log", "articles"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+Dated articles on how salmon is built and tested, and how far each part has been taken.
+
+=base:main-content.cmark
+
+# Log
+
+Dated articles on how things are built, tested and taken further. Each one
+ends with what has actually been run and what has not; where an article and
+the [module notes](/docs-module-notes.html) disagree, the notes are newer.
+
+- [**How we test recipes**](/log-how-we-test.html): the four test layers,
+  what each catches, and how the [maturity matrix](/maturity.html) is read off
+  the suite.
+- [**Google Cloud coverage**](/log-gcp-coverage.html): what the GCP builtins
+  and recipes can build, and how little of it has met a real project.
+- [**Fleet mode**](/log-fleet-mode.html): many hosts pulling their
+  declarations from a registry, signed, with status flowing back.
+- [**The tunnel's modes**](/log-tunnel-modes.html): exposing a machine behind
+  NAT through a public edge, and the four ways a machine can join.
+
+The same list as a feed: [log.atom](/topics/log.atom).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

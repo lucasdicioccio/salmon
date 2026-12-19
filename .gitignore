@@ -16,7 +16,8 @@ website/src/docs-*.cmark
 website/src/builtin-*.cmark
 website/src/specs-*.cmark
 website/src/specs.cmark
-website/src/builtins.cmark
+website/src/reference-*.cmark
+website/src/maturity.cmark
 
 # python bytecode from website/scripts
 __pycache__/

@@ -1,0 +1,291 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Log"
+,"order":530
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-19T12:00:00Z"
+,"title": "Fleet mode: many hosts in pull mode"
+}
+
+=base:topic.json
+{"topics":["log"]
+,"keywords":["fleet", "pull mode", "follow", "registry", "signed documents", "status sink", "salmon-fleet", "serve"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it.
+
+=base:main-content.cmark
+
+# Fleet mode: many hosts in pull mode
+
+Salmon describes infrastructure as a graph of idempotent operations, each with
+`up`, `down` and `check`. One binary, one directive, one machine is the easy
+case. This post is about the other one: tens of hosts, each converging on its
+own share of the declarations, and someone on a controller asking which of them
+got there. Salmon calls the arrangement pull mode; "fleet mode" is pull mode
+plus the controller's side of it.
+
+## Push, and why it stops scaling
+
+Without pull mode, a declaration reaches a remote machine because a controller
+ssh-es in and runs `run up` with the directive on stdin. That works and it is
+still how a host is bootstrapped, but it has three costs that grow with the
+fleet:
+
+- every host needs an inbound path from the controller (ssh, a key, a firewall
+  rule), and the controller has to be up at the moment a change is wanted;
+- a long-running `run serve` started over ssh can only be talked to through
+  that one session;
+- nothing answers "which hosts have converged to which declaration".
+
+The inverse shape is the one used by kubelet or a Puppet agent: each host
+periodically fetches its desired state from a store and converges on it. That
+needs no control plane and no inbound port on any host, only a place to put
+documents. The design is in [the pull-mode spec](/specs-pull-mode.html).
+
+## The model: a host follows a document it is labelled for
+
+A host runs the usual long-lived loop with two more flags:
+
+```sh
+my-salmon run serve --follow REGISTRY --label web --label common
+```
+
+A **registry** is anything that answers "the latest document for this label".
+A **label** is an address into it, nothing more: there is no selector language
+and no membership service. A **document** is the *desired set* of seeds for that
+label, not a log of commands:
+
+```json
+{
+  "salmon": 1,
+  "id": "web@42",
+  "label": "web",
+  "published": "2026-12-18T09:00:00Z",
+  "seeds": [
+    { "seed": ["--dir", "/srv/www", "--name", "site", "--file", "index.html"] },
+    { "directive": { "...": "a directive, as the binary's config step would print it" } }
+  ]
+}
+```
+
+A host following several labels wants the union of their documents. When a
+document changes, the fetcher diffs it against the one it last applied for that
+label and hands the loop one batch: `up` for seeds newly present, `down` for
+seeds no longer present and not carried by another followed label. Seeds an
+operator typed into the loop by hand are left alone. Groups, canaries and
+staged rollouts are therefore registry writes: publish a version under
+`canary`, watch status, then publish it under `web`.
+
+## The moving parts
+
+**Registries.** The backend is chosen by the shape of the `--follow` address: a
+directory (`DIR/<label>.json`), a git repository
+(`git+URL#BRANCH:SUBDIR`), an HTTP(S) base or URL template, a `dns:ZONE` index
+whose `TXT` record announces a URL and a sha256, or a public or presigned
+`s3://`/`gs://` object. Each backend has a cheap "has it moved?" test (mtime and
+size, the branch's commit, `ETag`/`304`, the record's digest), the sha256 of the
+bytes decides whether anything changed, and **an unchanged round reaches the
+loop not at all**. That rule is load-bearing: every command the loop receives
+stands its tending machines down, so a fetcher that injected on every poll would
+keep the host from ever reaching a steady state.
+
+**The scheduler.** Two schedules point in opposite directions. Toward the
+registry, successful rounds run every `--follow-base` seconds (30), failed rounds
+back off exponentially up to `--follow-cap` (600), and every delay is jittered so
+a fleet does not poll in step. Toward the loop, a changed document waits until
+the registry has been quiet for `--follow-debounce` (5 s), or at most
+`--follow-max-wait` (60 s); three quick writes by a publisher become one batch
+and one pass, and a half-published state is not applied. The `fetch` command
+cuts both short.
+
+**The follow cache.** The loop's state is in memory. A host restarted while its
+registry is unreachable would come up empty, tear nothing down and look
+converged, which is worse than having no puller. `--follow-cache DIR` keeps each
+label's last applied document and replays it at startup when the fetch fails;
+`status` then reports `mode: replay` instead of `following`, until a round in
+which every label answers.
+
+**Refusing older documents.** With `--follow-refuse-older`, a document whose
+`published` timestamp is older than the one already applied for its label is
+refused. That is what a registry serving from a lagging replica would otherwise
+do to a host. Off by default; a document without `published` is never refused.
+
+**The verifier.** Every document, fetched or replayed from the cache, goes
+through a verifier on its raw bytes before it is parsed. A refusal is a failed
+round: nothing is injected or cached and the last good document stays in force.
+Without `--follow-key` the verifier accepts everything.
+
+## What is signed, and why
+
+With `--follow-key`, a host requires every document to arrive in a signed
+envelope. The registry is then only storage: someone who can write to it but
+does not hold the signing key cannot change what hosts converge on. The cache is
+verified the same way on replay, since a cache file is as writable as a registry
+file.
+
+The signature covers the canonical encoding of the document (parsed, keys
+sorted), so a proxy or store that re-serialises the envelope does not break it,
+and only a change of content does. Keys are JWK files, Ed25519 by default
+(ECDSA and RSA are available); a key's id is its RFC 7638 thumbprint.
+
+A signature is also bound to a label. Without that, a validly signed `canary`
+document copied to `prod`'s address would be applied by every `prod` host. So
+the signed document names its `label`, the host refuses a document whose label
+is not the one it fetched, and a key given as `--follow-key LABEL=FILE` speaks
+for that label only. A signed document with no label is refused unless
+`--follow-accept-unlabelled` is given for a migration window.
+
+Rotation is running hosts with both the old and the new key while documents are
+re-signed, then dropping the old one. There is no revocation and no key carried
+in documents.
+
+## A walkthrough
+
+On the controller, make a key pair and sign a document for `web`:
+
+```sh
+salmon-fleet keygen --out /etc/my-salmon/fleet.key
+# writes fleet.key (0600) and fleet.key.pub
+salmon-fleet sign --key /etc/my-salmon/fleet.key --label web \
+  < web.json > web.signed.json
+```
+
+Publish `web.signed.json` as `web.json` wherever the registry lives, for
+instance `https://registry.example.com/hosts/web.json`. Copy only
+`fleet.key.pub` to hosts.
+
+On each host, bootstrapped once by the usual push (copy the binary, install a
+systemd unit for it):
+
+```sh
+my-salmon run serve \
+  --follow https://registry.example.com/hosts --label web \
+  --follow-key web=/etc/my-salmon/fleet.key.pub \
+  --follow-cache /var/lib/my-salmon/follow \
+  --follow-refuse-older \
+  --status-sink /var/lib/my-salmon/status/web-1.json
+```
+
+From then on the controller only writes documents. A tampered or unsigned
+document is reported by the host and not applied:
+
+```
+follow: refusing the document for web (sha256=6fd186d7f55f):
+no signature verifies against any of the 1 configured key(s): ...
+```
+
+`history` on a host says which declarations came from which document:
+
+```
+#0 up [active] --dir /srv/www --name site --file index.html [fetched https://registry.example.com/hosts label=web id=web@42 sha256=32ea59311d97]
+```
+
+## What the controller sees
+
+`--status-sink PATH` makes the host write a JSON document after every
+convergence pass, after every follow injection, and every
+`--status-sink-interval` seconds (10) otherwise. It holds the host's name, the
+time written, the mode, the document applied per label, the same object
+`status --json` prints, and the last convergence and follow reports. A file is
+written to a temporary name and renamed; an `http(s)://` address is `POST`ed
+instead. The sink is a reporter beside the loop, not a node in the graph, so a
+write never disturbs tending, and a failed write is reported once per run of
+failures.
+
+How the documents get from hosts into one directory is up to you: a shared
+filesystem, a sync job, or your own receiver for the `POST`. Salmon does not
+ship that receiver. Given the directory, `salmon-fleet status` folds it into one
+line per host:
+
+```
+$ salmon-fleet status /srv/fleet-status
+host      mode       labels                      converged  errored  age   flags
+web-1     following  web=web@42@32ea59311d97     4/4        0        3s
+web-2     following  web=web@42@32ea59311d97     3/4        1        5s
+db-1      replay     db=db@7@d00ef24caea4        3/3        0        94s   stale
+```
+
+`--label` filters, `--stale` sets the age at which a host is flagged, and
+`--json` prints the rows as an array. It only reads. A stale host is a visible
+fact, not a decision: nothing in salmon decides that a machine is dead.
+
+## Limits
+
+- No rollout brake: a new document reaches every host within roughly one poll
+  interval plus the debounce. A deterministic stagger and a "hold" marker were
+  considered in the spec and are not implemented.
+- Labels are start-time flags; a host cannot change its labels without a restart.
+- Bucket registries take public or presigned objects only; there is no
+  authenticated bucket access, and the sink has no bucket writer.
+- The follow cache keeps fetched documents; a journal of the loop's whole
+  declared state across restarts is decided but not built.
+- No key revocation beyond removing a `--follow-key`.
+- The store is a shared dependency. Pick a durable one.
+- Secrets do not belong in documents; seeds should name pre-provisioned files.
+
+## What has been run
+
+Stated narrowly, from [the module notes](/docs-module-notes.html) and the test
+suites. See also [the maturity matrix](/maturity.html).
+
+- **In-process (Layer 0/1).** The diff and starvation rule, the scheduler, the
+  cache and replay, `--follow-refuse-older`, each registry backend, the
+  signature format and label binding, the status sink (file and `POST` to a
+  local test server), and `salmon-fleet status` output (pinned by goldens).
+- **Layer 2, rootless podman on one workstation, December 2026**, through the
+  experimental tunnel package's host-follow unit, `run serve --follow` ran as a
+  real process (in some cases under systemd booted inside a container) and
+  applied documents from: a directory registry; a directory with a signed
+  document and a label-bound `--follow-key`, also refusing a document signed by
+  another key; an HTTP registry (its log showed `304`s on unchanged rounds); a
+  `git://` registry following a new commit; a DNS index over HTTPS, including
+  refusing a body whose digest did not match the record; git over HTTPS with
+  basic authentication; and git over ssh.
+- **Not run outside tests:** `--status-sink` and `salmon-fleet status` against
+  real hosts; cache replay and `--follow-refuse-older` against a real registry
+  outage; bucket registries; a real DNS provider (dnsmasq stood in); a real
+  machine's reboot; and anything resembling a fleet of more than a handful of
+  containers on one machine.
+
+In short: the mechanics are tested and the transports have run end to end in
+containers. Nothing here has run a fleet.
+
+## Read more
+
+- [The `run serve` guide, section 12](/docs-serve-supervision.html), for every
+  flag and report.
+- [`salmon-fleet` in the apps guide](/docs-salmon-apps.html).
+- [The pull-mode spec](/specs-pull-mode.html), including what was considered
+  and not built.
+- Code: [`Follow.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow.hs),
+  [`Follow/Signature.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Signature.hs),
+  [`Follow/Scheduler.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Scheduler.hs),
+  [`Follow/Registry.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Follow/Registry.hs),
+  [`Serve/StatusSink.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Serve/StatusSink.hs),
+  [`Actions/Fleet.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops/src/Salmon/Actions/Fleet.hs)
+  and [`salmon-apps/src/Fleet.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Fleet.hs).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

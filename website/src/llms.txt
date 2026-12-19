@@ -5,9 +5,15 @@ Getting started: https://lucasdicioccio.github.io/salmon/getting-started.html
 The model (salmon-core): https://lucasdicioccio.github.io/salmon/docs-salmon-core.html
 Writing and testing ops (cookbook): https://lucasdicioccio.github.io/salmon/docs-howto-ops.html
 run serve, convergence and supervision: https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html
-Builtins, recipes and binaries: https://lucasdicioccio.github.io/salmon/builtins.html
+Reference index: https://lucasdicioccio.github.io/salmon/builtins.html
+Builtin nodes (generated): https://lucasdicioccio.github.io/salmon/reference-builtins.html
+Recipes (generated): https://lucasdicioccio.github.io/salmon/reference-recipes.html
+Binaries (generated): https://lucasdicioccio.github.io/salmon/reference-binaries.html
+Maturity matrix, test layers per module (generated): https://lucasdicioccio.github.io/salmon/maturity.html
 The salmon-apps binaries (one entry each, with what has been run): https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html
-Guides index: https://lucasdicioccio.github.io/salmon/docs.html
+Documentation index: https://lucasdicioccio.github.io/salmon/docs.html
+How-tos by task: https://lucasdicioccio.github.io/salmon/howtos.html
+Log articles (testing, GCP coverage, fleet mode, tunnel modes): https://lucasdicioccio.github.io/salmon/log.html
 Specs index (design sketches, each with a Status line): https://lucasdicioccio.github.io/salmon/specs.html
 
 Canonical sources, on GitHub:

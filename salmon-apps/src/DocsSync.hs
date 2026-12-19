@@ -9,7 +9,10 @@ manual step; this is that step as a salmon node, so it can be run once
 (@run up@), from cron, or tended by @run serve@.
 
 __check__ fingerprints the inputs — every /tracked/ file under @resources/@,
-@specs/@, @website/src/@ and @website/scripts/@, plus @README.md@ — and
+@specs/@, @website/src/@ and @website/scripts/@, plus @README.md@, and what
+the generated reference pages and maturity matrix are read from (the builtin
+and recipe modules, the binaries' cabal stanzas and mains, the test suites;
+'inputRoots' lists them) — and
 compares the result with the stamp stored in @docs/.docs-sync-stamp@. The
 stamp is committed with @docs/@, so "what was the site built from" travels
 with the site. Gitignored files (the mirrored @docs-*.cmark@ pages, which
@@ -131,7 +134,27 @@ stampPath repo = repo </> "docs" </> ".docs-sync-stamp"
 
 -- | The tracked files the site is generated from.
 inputRoots :: [String]
-inputRoots = ["resources", "specs", "README.md", "website/src", "website/scripts"]
+inputRoots =
+    ["resources", "specs", "README.md", "website/src", "website/scripts"]
+        -- what website/scripts/reference.py reads: the modules and binaries the
+        -- reference pages list, and the test suites the maturity matrix scans
+        <> [ "salmon-ops/src/Salmon/Builtin/Nodes"
+           , "salmon-ops-recipes/src"
+           , "salmon-ops-recipes/test"
+           , "salmon-ops-recipes-experimental/src"
+           , "salmon-ops-recipes-experimental/test"
+           , "salmon-apps/app"
+           , "salmon-apps/src"
+           , "salmon-apps/test"
+           , "salmon-ops-recipes-experimental/app"
+           , "salmon-ops/fixtures"
+           , "salmon-ops-recipes/fixtures"
+           , "salmon-ops/salmon-ops.cabal"
+           , "salmon-ops-recipes/salmon-ops-recipes.cabal"
+           , "salmon-ops-recipes-experimental/salmon-ops-recipes-experimental.cabal"
+           , "salmon-apps/salmon-apps.cabal"
+           , ".github/workflows/release.yml"
+           ]
 
 step :: FilePath -> String -> [String] -> IO String
 step repo cmd args = do

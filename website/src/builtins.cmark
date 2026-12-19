@@ -1,0 +1,66 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Reference"
+,"order":300
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-19T12:00:00Z"
+,"title": "Reference"
+}
+
+=base:topic.json
+{"topics":["reference"]
+,"keywords":["reference", "builtins", "recipes", "binaries", "maturity"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+The reference pages, generated from the source tree and the test suites when the site is built.
+
+=base:main-content.cmark
+
+# Reference
+
+These pages are generated each time the site is built, from the repository
+itself (the module sources, the cabal files, the test suites), by
+[`website/scripts/reference.py`](https://github.com/lucasdicioccio/salmon/blob/master/website/scripts/reference.py).
+They cannot miss a module, a binary or a test; what they say about each is
+what its own documentation says.
+
+- [**Builtin nodes**](/reference-builtins.html): the near-atomic nodes, one
+  module per concern (files, systemd, podman, Postgres, WireGuard, GCP, ...).
+- [**Recipes**](/reference-recipes.html): opinionated compositions of the
+  builtins (a Postgres pair, a WireGuard mesh, a Cloud Run deploy, ...).
+- [**Binaries**](/reference-binaries.html): every executable, which package
+  builds it, and which are released as prebuilt binaries.
+- [**Maturity matrix**](/maturity.html): which test layers reach each builtin
+  and recipe.
+
+Written by hand, and longer:
+
+- [**The salmon-apps binaries**](/docs-salmon-apps.html): one entry per
+  application binary, with a command line and what of it has been run.
+- [**Builtin node cards**](/builtin-index.html): one page per builtin that
+  has a card in the `serve` web UI.
+- [**Glossary**](/glossary.html).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

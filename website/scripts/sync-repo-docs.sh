@@ -4,7 +4,8 @@
 #   resources/<name>.md -> website/src/docs-<name>.cmark
 #   resources/builtins/<slug>.md -> website/src/builtin-<slug>.cmark (README.md -> builtin-index.cmark)
 #   specs/<name>.md     -> website/src/specs-<name>.cmark
-#   README.md's tables  -> website/src/builtins.cmark   (Builtin nodes / Recipes / Binaries)
+#   the source tree     -> website/src/reference-{builtins,recipes,binaries}.cmark (reference.py)
+#   the test suites     -> website/src/maturity.cmark  (reference.py)
 #   the specs' Status:  -> website/src/specs.cmark      (one line per spec)
 #
 # so the site never needs hand-copying when a doc changes. Everything this
@@ -18,6 +19,7 @@ OUT=website/src
 MIRROR="python3 website/scripts/mirror.py"
 GITHUB="https://github.com/lucasdicioccio/salmon/blob/master"
 DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+export SALMON_SITE_DATE="$DATE"
 
 title_of() { sed -n '1s/^# //p' "$1"; }
 
@@ -27,26 +29,33 @@ summary_of() {
     | tr '\n' ' ' | sed -e 's/  */ /g' -e 's/ $//' | cut -c1-240
 }
 
-# position of a guide among the documentation pages (the Guides index is 100)
-guide_order() {
+# where a guide sits on the site: "group order" (sidebar group, position).
+# The groups, in sidebar order: Start here (<100), Articles (1xx), How-tos
+# (2xx), Reference (3xx), Builtin node cards (4xx), Log (5xx, hand-written
+# log-*.cmark), Developer notes (7xx), Design specs (8xx).
+guide_place() {
   case "$1" in
-    salmon-core) echo 110 ;;
-    howto-ops) echo 120 ;;
-    salmon-ops-patterns) echo 130 ;;
-    serve-supervision) echo 140 ;;
-    postgres-pair) echo 150 ;;
-    gcp-toy-validation) echo 160 ;;
-    salmon-apps) echo 165 ;;
-    comparison) echo 170 ;;
-    *) echo 199 ;;
+    salmon-core) echo "Articles 110" ;;
+    serve-supervision) echo "Articles 120" ;;
+    postgres-pair) echo "Articles 130" ;;
+    comparison) echo "Articles 140" ;;
+    salmon-ops-patterns) echo "Articles 150" ;;
+    howto-ops) echo "How-tos 210" ;;
+    tunnel-first-try) echo "How-tos 230" ;;
+    gcp-toy-validation) echo "How-tos 240" ;;
+    salmon-apps) echo "Reference 335" ;;
+    graph-profiles) echo "Developer_notes 720" ;;
+    module-notes) echo "Developer_notes 710" ;;
+    *) echo "Articles 199" ;;
   esac
 }
 
 # resources/: the guides
 for src in resources/*.md; do
   name="$(basename "$src" .md)"
+  read -r group order <<<"$(guide_place "$name")"
   $MIRROR --kind docs --source "$src" --title "$(title_of "$src")" --topic docs \
-    --keywords "guide, documentation" --group "Guides" --order "$(guide_order "$name")" --summary "$(summary_of "$src")" \
+    --keywords "guide, documentation" --group "${group//_/ }" --order "$order" --summary "$(summary_of "$src")" \
     --github "$GITHUB/$src" --date "$DATE" > "$OUT/docs-$name.cmark"
 done
 
@@ -56,12 +65,12 @@ rm -f "$OUT"/builtin-*.cmark
 for src in resources/builtins/*.md; do
   name="$(basename "$src" .md)"
   if [ "$name" = README ]; then
-    page=index order=300
+    page=index order=400
   else
-    page="$name" order=310
+    page="$name" order=410
   fi
   $MIRROR --kind docs --source "$src" --title "$(title_of "$src")" --topic reference \
-    --keywords "builtins, nodes" --group "Builtin nodes" --order "$order" --summary "$(summary_of "$src")" \
+    --keywords "builtins, nodes" --group "Builtin node cards" --order "$order" --summary "$(summary_of "$src")" \
     --github "$GITHUB/$src" --date "$DATE" > "$OUT/builtin-$page.cmark"
 done
 
@@ -70,17 +79,16 @@ for src in specs/*.md; do
   name="$(basename "$src" .md)"
   status="$(grep -m1 -i '^status:' "$src" | sed 's/^[Ss]tatus: *//' | cut -c1-240)"
   $MIRROR --kind specs --source "$src" --title "$(title_of "$src")" --topic specs \
-    --keywords "spec, design" --group "Design specs" --summary "Status: $status" \
+    --keywords "spec, design" --group "Design specs" --order 810 --summary "Status: $status" \
     --github "$GITHUB/$src" --date "$DATE" > "$OUT/specs-$name.cmark"
 done
 
-# README's three tables, as one page
-$MIRROR --kind readme-section --source README.md --title "Builtins, recipes and binaries" \
-  --topic reference --keywords "builtins, recipes, binaries, nodes" --group "Reference" --order 200 \
-  --summary "Every builtin node module, every recipe and every shipped binary, one line each, as the README lists them." \
-  --github "$GITHUB/README.md" --date "$DATE" \
-  --section-from "## Builtin nodes" --section-to "## Docs" \
-  --intro "# Builtins, recipes and binaries" > "$OUT/builtins.cmark"
+# the reference pages and the maturity matrix, generated from the source
+# tree and the test suites (reference.py says how)
+for page in builtins recipes binaries; do
+  python3 website/scripts/reference.py "$page" > "$OUT/reference-$page.cmark"
+done
+python3 website/scripts/reference.py maturity > "$OUT/maturity.cmark"
 
 # the specs index: title, status, link, one entry per spec
 {
@@ -89,7 +97,7 @@ $MIRROR --kind readme-section --source README.md --title "Builtins, recipes and 
 {"layout":"documentation"
 ,"publicationStatus":"Public"
 ,"group":"Design specs"
-,"order":300
+,"order":800
 }
 
 =base:preamble.json
@@ -145,4 +153,4 @@ EOF
 EOF
 } > "$OUT/specs.cmark"
 
-echo "synced $(ls $OUT/docs-*.cmark | wc -l) docs, $(ls $OUT/builtin-*.cmark | wc -l) builtin pages, $(ls $OUT/specs-*.cmark | wc -l) specs, builtins.cmark, specs.cmark"
+echo "synced $(ls $OUT/docs-*.cmark | wc -l) docs, $(ls $OUT/builtin-*.cmark | wc -l) builtin pages, $(ls $OUT/specs-*.cmark | wc -l) specs, 3 reference pages, maturity.cmark, specs.cmark"
