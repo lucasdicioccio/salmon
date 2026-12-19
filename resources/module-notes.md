@@ -10232,3 +10232,46 @@ render); the start-limit case (`start-limit-hit`, whose recovery by the next pas
 `reset-failed`: card `39d86f48`, test it and `reset-failed` in `up` if it fails); `run serve` instead of `run up`;
 TCG; a Debian-flavour (glibc) build of the fixture. The shared smoke guest with its in-guest overlay is kept until
 rootless rootfses exist (card `3cd0511d`); moving failure-injection specs to their own rootfs is card `a5f2ab25`.
+
+### `Test.DebianPackageVmSpec`: a Debian package graph converges on a clean guest (feature `48d02cd9`)
+
+`SreBox.DebianPackageSmoke`'s graph (one `Debian.deb` per package under a root, so one `aptIndex` each) run by
+`salmon-debian-packages-fixture`, a real `execCommandOrSeedWithRewrites` binary (`config --package ...`, then
+`run up`/`run down` with the directive on stdin) with `batchPackages` registered as `salmon-migrator` does, or with no
+rewrite when given `--unbatched` first. Static musl, built with `salmon-guest-fixtures config build --static --target
+salmon-debian-packages-fixture` (not a default target, so the default build directive renders as before).
+
+- **No network, so a local repository.** The test bridge is host-only (no NAT), so the guest builds a flat repository
+  itself (`renderRepoScript`: three synthetic `Architecture: all` packages written by `printf`, packed by its own
+  `dpkg-deb --root-owner-group`, indexed by `apt-ftparchive packages`/`release`, `apt-utils` being in the smoke
+  rootfs) and makes it apt's only source (`renderAptSourcesScript`: `deb [trusted=yes] file:/srv/salmon-smoke-repo ./`,
+  lists and `pkgcache.bin` removed). So the first pass starts from an index that knows none of the packages, the
+  fresh-cloud-image case `aptIndex` exists for. `salmon-smoke-app` depends on `salmon-smoke-base` (not declared, with
+  a `postinst`); `salmon-smoke-extra` stands alone. Not exercised: a real Debian mirror, a signed repository, a
+  package whose maintainer scripts start a service, a virtual name.
+- **The shared tree is not written.** Unlike `InterruptedUpVmSpec`'s overlay of one directory, apt and dpkg write all
+  over `/usr`, `/etc` and `/var`, so the guest mounts a 256 MiB tmpfs on `/run/salmon-debian-packages`, an overlay
+  with `lowerdir=/` (the 9p root; nested mounts are not part of it) and its upper on that tmpfs, binds `/proc`,
+  `/sys`, `/dev`, and runs everything in `chroot` of the merged tree with a clean environment. The host checks the
+  tree's `var/lib/dpkg/status` size and mtime are unchanged and no package file or the repository is in it. Checked by
+  hand too (`find -newer` over the tree after a run): only what any boot writes (journal, `wtmp`, `random-seed`,
+  the harness's `etc/ssh` files).
+- **Counted, not inferred.** A shim `/usr/local/sbin/apt-get` in the chroot logs each argv. Pass 1: exactly one
+  `update -q`, first; then `install -y -q salmon-smoke-app salmon-smoke-extra` batched, or one install each
+  unbatched (the second index node sees the candidates). All three installed, the `postinst` ran, the command runs.
+  Pass 2: no `apt-get` at all. `run down`: one `remove` batched, one per package unbatched.
+- **Bug found: `run down` never removes (bug `15bfcaba`, escalated `adaf4623`).** `aptUninstallProcess` is
+  `apt-get remove -q` without `-y`; apt always prompts before a removal and, its stdin being the empty pipe
+  `untrackedExec` gives it, prints `Do you want to continue? [Y/n] Abort.` and exits 1. Both modes. Adding `-y` would
+  also remove reverse dependencies unasked, hence the escalation (options: plain `-y`, `-y` behind an `apt-get -s`
+  guard, or `down` keeps packages). Until then each case prints `KNOWN DEFECT (bug 15bfcaba)` on stderr, checks
+  nothing was removed, and passes; once `run down` succeeds it checks the two are gone and the dependency stays.
+- **Layer 0** (`DebianPackageSmoke (Layer 0 ...)`): graph shape unbatched and after `batchPackages`, the control file
+  and the sources script pinned, the repository script's order, its file-writing half run locally (the host has no
+  `apt-ftparchive`) and the tree compared; QuickCheck: spec JSON round-trip, any package set folds with no conflict
+  and batches to one install of exactly those, control fields one per line, `shellQuote` read back by `sh`.
+
+**Run (2026-12-19, qemu 10.2.1, KVM, the smoke guest Debian 13, the fixture from the Alpine musl container,
+`PATH` without `podman`):** the first run failed both cases at `run down` (the bug above); with the known-defect
+branch both pass (54 s and 47 s, boot included), the rest of the run up to them skipping or passing
+(`QemuSmokeSpec`'s boot). Layer 0 passed. No qemu process was left.
