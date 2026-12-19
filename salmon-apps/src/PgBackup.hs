@@ -237,6 +237,11 @@ configure = Configure $ \seed -> do
         DumpNow -> do
             now <- getCurrentTime
             pure (Just (Text.pack (formatTime defaultTimeLocale (Text.unpack seed.seedTimestampFormat) now)))
+    -- The cron entry's name is the database's: refused here, before any
+    -- graph, when Debian's cron would silently ignore the file.
+    when (seed.seedAction == InstallSchedule) $
+        let task = Backup.scheduledBackupTask (backupConfig seed Nothing)
+         in mapM_ (\why -> fail (show (Cron.InvalidCronTaskName task.name why))) (Cron.cronTaskNameProblem task.name)
     self <- traverse (const Self.readSelfPath_linux) seed.seedOver
     remoteSpec <- traverse (parseOver seed) seed.seedOver
     pure $

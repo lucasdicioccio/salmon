@@ -10402,12 +10402,13 @@ enabled) and runs `SreBox.CronFires` there through `salmon-crontask-fixture`, a 
   QuickCheck: the spec's JSON round-trips, one cron line of five `*`, the user, `/bin/sh`, the script; no `%` on it;
   two names share no node and do not conflict; `cronDReadsName` (the test's model of which `cron.d` file names
   Debian's cron reads: letters, digits, `-`, `_`).
-- **Found, not fixed (owner's call)**: (1) the ungated `renderCronFile` does not escape `%` in `command`/`commandArgs`
-  (only the gate's URL is escaped), so an argument with `%` (a `date +%F` in a backup path) is cut at the `%` by
-  cron and the rest fed to stdin; escaping it would change what existing declarations render. (2) A `Cron.name` with
-  a `.` (or any character but letters, digits, `-`, `_`) gives a file Debian's cron silently ignores; nothing
-  refuses it. (3) A `gatedCrontask` cannot fire on the smoke guest: no `curl` there (and no network to install it),
-  and the gate runs `curl`; a gated entry would exit 127 every tick.
+- **Found here, and the owner's answers (2026-12-19)**: (1) the ungated `renderCronFile` does not escape `%` in
+  `command`/`commandArgs` (only the gate's URL is escaped), so an argument with `%` (a `date +%F` in a backup path) is
+  cut at the `%` by cron and the rest fed to stdin; escaping it would change what existing declarations render.
+  **Not fixed here**: its own card, `da2b0319`. (2) A `Cron.name` with a `.` (or any character but letters, digits,
+  `-`, `_`) gave a file Debian's cron silently ignores. **Now refused at graph build**, below. (3) A `gatedCrontask`
+  cannot fire on the smoke guest: no `curl` there (and no network to install it), and the gate runs `curl`; a gated
+  entry would exit 127 every tick. The fixture stays opt-in (not a default guest-fixtures target), as answered.
 
 **Run (2026-12-19, qemu with KVM, the smoke guest, the fixture from the Alpine musl container):** the case passed
 (about 265 s, boot and teardown included), with `PATH` lacking `podman` so the Layer 2 specs ahead of it skipped
@@ -10416,3 +10417,36 @@ cron line's user set to a user the guest does not have failed at "the job never 
 passed; `cabal build all` green; no qemu process left. **Not run / not covered**: a gated entry firing (above);
 `hourlyAt`/`dailyAt`/`weeklyAt` schedules under real time (only `everyMinute`); a non-root user that exists; `run
 serve`; a Debian-flavour (glibc) build of the fixture.
+
+**Names cron would ignore are refused at graph build (owner's answer, 2026-12-19).** `crontask` and `gatedCrontask`
+force `refuseInvalidName task` before building the node, so evaluating the `Op` (any `expand`/`foldDag`: `run
+tree`, `run dag`, `run up`/`down`, `serve`) throws `InvalidCronTaskName` (pure `throw`, before any IO), whose text
+names the bad name, the offending character (or "empty") and the rule. The rule is Debian's cron(8) (package `cron`
+3.0pl1, the `/etc/cron.d` section; read in the man page on the dev host): files there "must consist solely of upper-
+and lower-case letters, digits, underscores, and hyphens ... they cannot contain any dots", run-parts(8)'s
+convention, and others are skipped silently (that is how `.dpkg-old` files are kept from running). Letters are ASCII
+(run-parts' `^[a-zA-Z0-9_-]+$`); `cron -l` (LSB names, off by default) is not modelled. An empty name is refused
+too, though cron would read `salmon-`: it names no task. `cronTaskNameProblem :: Text -> Maybe Text` is exported for
+callers that want to refuse earlier: `salmon-pg-backup config --action schedule` asks it of `pg-backup-DATABASE`
+(`PostgresBackup.scheduledBackupTask`, factored out of `scheduledBackup`, same task) and fails before printing a
+directive; other `config` steps do not build the graph, so for them the refusal is at `run`. Rendering is unchanged
+for valid names (`renderCronFile`, `cronPath`, `ref`, `help`, `notes` untouched; the in-tree names pinned).
+
+In-tree call sites (all names valid with the in-tree values; the ones built from input now refuse a bad input
+instead of writing an ignored file): `SreBox.CronFires` (`salmon-cron-fires` in the tests); `SreBox.PostgresBackup`
+(`pg-backup-DATABASE`, from `salmon-pg-backup --database`: a dotted database name is now refused at `config`);
+`Nodes/PgBackRest.hs` (`pgbackrest-NAME`, `bs_name`; `nightly` in the tests); `Nodes/Plakar.hs` (`jobName`, also
+via `SreBox.Gcp.PlakarGcsBackup`'s `gbJobName`; `nightly` in the tests); `SreBox.DNSRegistration`
+(`register-dns_NAME`, a microdns machine name: a dotted name, which was silently never registered by cron, is now
+refused; no in-tree caller). `salmon-ops-recipes-experimental`: no call site (grep), and it builds.
+
+Layer 0 (`Test/CronTaskNameSpec.hs`, "CronTask names Debian's cron reads"): a dotted and an empty name refused on
+evaluation, `gatedCrontask` likewise, folding a graph that holds a refused entry throws, the five in-tree name
+shapes pinned (path, render, `ref`, `help`, no `notes`); QuickCheck: any non-empty name of allowed characters is
+accepted with the node `crontask` always built, any name with one forbidden character inserted (a dot, space,
+slash, `%`, non-ASCII, NUL, arbitrary) is refused, and the rule agrees with the test's own model
+(`CronTaskVmSpec.cronDReadsName`). **Run**: the whole `salmon-ops-recipes-test` suite (4068 cases; Layer 2 skipped,
+no `podman` on `PATH`; Layer 3 not opted in), `cabal build all`, the experimental package through a scratch
+project file, and `salmon-pg-backup config --database app.db --action schedule` (refused, exit 1) and `run tree` /
+`run dag` on a directive edited to `app.db` (refused, exit 1). **Not run**: the Layer 3 case again (the fixture's
+name is valid and its render unchanged).
