@@ -8847,8 +8847,8 @@ apply:
 `nft add rule` itself is *not* idempotent — reapplying the same graph would append a duplicate
 rule every time instead of a no-op, since nft rule handles aren't content-addressed the way a
 file path or a SQL role name is. `Netfilter.rule` instead uses `check` for this (rather than a
-SQL/shell guard): `skipIfNftRuleExists` shells out to `nft list chain` and reports `Success` if
-a line matching the rule's own rendered text is already there — the same "does the effect already
+SQL/shell guard): `skipIfNftRuleExists` shells out to `nft -a list chain` and reports `Success` if
+the rule is already listed there (one normalisation, shared with `down`, below) — the same "does the effect already
 exist" shape as `Salmon.Actions.UpDown.skipIfFileExists`, just backed by a command's output
 instead of the filesystem. Worth remembering as a template for any other node whose underlying
 tool has no idempotent "set" verb at all (nothing to `replace`, no `IF NOT EXISTS`): check output,
@@ -8859,9 +8859,10 @@ Until then the rule's `down` was the default no-op, so `run down` left every rul
 `down` (`deleteNftRule`) lists the chain with `nft -a list chain` and deletes, by handle
 (`nft delete rule ... handle N`, the new `DeleteRule` command), every rule whose listed text is
 *exactly* the rule's words (`ruleHandles`, pure; a block-opening line such as the chain's own is
-skipped). Exact where `check`'s `skipIfNftRuleExists` is a substring match, so a `down` never
+skipped). Exact where `check`'s `skipIfNftRuleExists` was a substring match, so a `down` never
 deletes a different rule whose text contains this one; a rule `nft` prints back in other words
-(`counter` grows its counts) is seen by neither. A chain that cannot be listed has nothing to
+(`counter` grows its counts) was seen by neither (since feature `217510cb`, below, both share one
+lookup that sees it). A chain that cannot be listed has nothing to
 remove and `down` succeeds. `nft-table`/`nft-chain` still have no `down`: shared by many rules,
 they are kept like shared directories. `ref`, `help`, `notes` and the `add` argv are unchanged
 (pinned in the spec); no recipe in the tree declares `Netfilter.rule` yet, so no `run down`
@@ -8884,6 +8885,43 @@ Note that `-p` on it pulls in the whole qemu tier before it (tasty runs a select
 `SALMON_TEST_VMS=1`, KVM, no podman on `PATH`: passes (about 90 s for the case), twice; Layer 0
 10 cases, QuickCheck at 5000. **Not run:** the graph from a salmon *on* the guest (the shim is the
 transport), the two guests on distinct trees, concurrent runs (card `2ce1db2d`).
+
+**`Netfilter.rule`'s `check` and `down` find a rule through one lookup (feature `217510cb`).**
+Until then `check` matched the declared words as a substring of `nft list chain` and `down` matched
+them exactly, so a rule nft prints back in other words was seen by neither (and `run up` appended
+a copy of it every pass). Now both go through `findRuleHandles`: list the chain (`nft -a list
+chain`), and a listed rule is this rule when its text equals a candidate, both through
+`normaliseRuleText` (whitespace collapsed; `counter packets N bytes M` is `counter`, a quota's `used
+N bytes` and `last used X` dropped: nft's state, which moves while the rule stays). The candidates
+are the declared words, and, only when those match nothing in a chain that has rules, **nft's own
+printing of the rule** (`canonicalRuleText`): one `nft -e` invocation, `create chain T
+salmon-canonical-PID-N ; add rule T salmon-canonical-PID-N WORDS ; delete chain T
+salmon-canonical-PID-N`, in the rule's own table (so sets, maps and jump targets resolve), the
+commands joined by `;` words (one transaction, nothing on stdin, works through the VM spec's
+`ssh -n` shim), and the echoed `add rule` line read back. The ruleset is the same before and after
+(checked); only its generation moves, and an `nft monitor` sees the add and delete. `create`, not
+`add`: a chain of that name already there fails the transaction, which is never taken as
+ownership. If nft refuses (an older nft, a rule only valid in a base chain), the declared words are
+all there is. Matching is of whole rules: `check` no longer takes a rule for present because its
+words are part of a longer listed rule. The rewrites nft 1.1.7 was seen to make: `meta l4proto tcp
+th dport 9` to `tcp dport 9`, `iifname eth0` to `iifname "eth0"`, `{80,443}` to `{ 80, 443 }`,
+`ip6 nexthdr icmpv6` to `ip6 nexthdr ipv6-icmp`, `limit rate 10/minute` gains `burst 5 packets`,
+`dnat to` in an inet table becomes `dnat ip to`. `ref`, `help`, `notes`, `dynamics` and the `add`
+argv are unchanged (pinned). **What changes for `run up`:** recipes declare `Netfilter.rule`
+(`WireGuardMesh`, `WireGuardVpn`, `TunnelEdge`, `TunnelKitJoin`; the earlier "no recipe declares it"
+was wrong), all in nft's listed form already, so their rules are found as before without the
+scratch transaction; a rule whose words were a part of another listed rule in the same chain is
+now added (it was skipped); a rule written in another form than nft lists (e.g. a mesh's own
+`NftRuleSpec` words, a `counter`) is now skipped when there instead of appended again each pass,
+and `run down` removes it. Under `serve`, such a non-canonical rule costs a scratch transaction on
+every check. *Run (2026-12-19):* Layer 0 on output captured from nftables 1.1.7 (Alpine 3, rootless
+podman, `--cap-add NET_ADMIN`, its own netns): the counted listing, the echoes, the argv, a handle
+comment inside a rule's comment; Layer 2 `Test.NetfilterVmsSpec.sandboxTests` against the real nft
+in such a container (an `nft` shim on `PATH`): counted, folded (`meta l4proto`), quoted-set and a
+short rule plus a hand-added longer decoy: check sees each after `up` and with moving counters, a
+second `up` adds nothing, `down` leaves only the decoy, no scratch chain left. **Not run:** the
+Layer 3 two-VM case (no rewritten rule there anyway), nftables older than 1.1.6, families other than
+`inet` (the node has only `Inet`).
 
 **`check`, not `prelim`.** `Extension` used to carry both a `prelim :: IO Requirement`
 (implemented by 22 nodes, consulted by `upTree`) and a never-implemented `check :: IO ()` with a
