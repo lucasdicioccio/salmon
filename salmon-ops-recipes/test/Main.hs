@@ -93,6 +93,7 @@ import qualified Test.PatroniPreferredLeaderSpec as PatroniPreferredLeaderSpec
 import qualified Test.PatroniRollingMaintenanceSpec as PatroniRollingMaintenanceSpec
 import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
 import qualified Test.PatroniFailoverSpec as PatroniFailoverSpec
+import qualified Test.PatroniJoinSpec as PatroniJoinSpec
 import qualified Test.PatroniHarnessSpec as PatroniHarnessSpec
 import qualified Test.PgPairDemoSpec as PgPairDemoSpec
 import qualified Test.PostgresPairSpec as PostgresPairSpec
@@ -226,6 +227,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , PgBackRestSpec.sandboxTests
                 , PatroniClusterConfigSpec.sandboxTests
                 , PatroniFailoverSpec.sandboxTests
+                , PatroniJoinSpec.sandboxTests
                 , PgTextSearchSpec.sandboxTests
                 , PgVectorDemoSpec.sandboxTests
                 , PeerDBSpec.sandboxTests
@@ -245,6 +247,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , PatroniHarnessSpec.tests
                         , PatroniArchiveVmsSpec.vmTests
                         , PatroniFailoverSpec.vmTests
+                        , PatroniJoinSpec.vmTests
                         , WireGuardMeshVmsSpec.vmTests
                         ]
                     <> [ -- the user's own systemd manager and podman
@@ -343,6 +346,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PatroniRollingMaintenanceSpec.tests
             , PatroniArchiveVmsSpec.tests
             , PatroniFailoverSpec.tests
+            , PatroniJoinSpec.tests
             , PgBackRestSpec.tests
             , PostgresPairSpec.tests
             , PostgresPairPrereqsSpec.tests

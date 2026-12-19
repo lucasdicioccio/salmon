@@ -329,6 +329,12 @@ the leader's processes killed) and are written, not run, for the three VMs
 its `up` would find is checked. HAProxy is not in it. See
 `resources/module-notes.md`.*
 
+*T7 runs at Layer 2 (four machines' etcd and Patroni members in one podman
+container; the newcomer's etcd joins by `member add` and `existing`, one cluster
+id; its Patroni, reaching only its own etcd, is built by pgBackRest) and is
+written, not run, for the three VMs, where the newcomer is a third member
+(`Test/PatroniJoinSpec.hs`).*
+
 T3 is the test the whole design rests on, and the reason "the primary never
 appears in a directive" is a rule rather than a guideline.
 
@@ -341,8 +347,10 @@ appears in a directive" is a rule rather than a guideline.
 3. **`Patroni`** plus the cluster-wide config node; T1, T3, T4.
 4. **Routing:** multi-host connection strings first, then HAProxy; T2, T6.
 5. **Archive and PITR** (pgBackRest or WAL-G), and backups on one member; T7.
-   *pgBackRest builtin and the Patroni wiring are in; T7's replica from the
-   archive runs on the VMs, its etcd join does not.*
+   *pgBackRest builtin and the Patroni wiring are in; T7 (etcd's join phase and
+   the replica from the archive, together) runs at Layer 2 with four members in
+   one container (`Test/PatroniJoinSpec.hs`) and is written, not run, for the
+   VMs; see `resources/module-notes.md`.*
 6. **The opt-in preferred leader.**
 
 ## Open questions

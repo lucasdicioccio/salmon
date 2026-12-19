@@ -37,6 +37,8 @@ module Test.PatroniArchiveVmsSpec (
     memberFor,
     etcdRunArgv,
     patroniRunArgv,
+    pipeBetween,
+    writeOn,
 ) where
 
 import Control.Concurrent (threadDelay)
