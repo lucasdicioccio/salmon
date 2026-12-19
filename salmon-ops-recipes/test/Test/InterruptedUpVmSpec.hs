@@ -65,7 +65,7 @@ import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
 import qualified SreBox.GuestFixtures as GuestFixtures
 import qualified SreBox.InterruptedUp as IU
-import Test.Harness (VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
+import Test.Harness (vmRootfs, VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
 
 tests :: TestTree
 tests =
@@ -311,7 +311,7 @@ fixtureName :: String
 fixtureName = "salmon-interrupted-up-fixture"
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 -- | Where the guest keeps the overlay and the passes' files.
 guestWork :: FilePath

@@ -65,7 +65,7 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 import Salmon.Builtin.Nodes.Binary (detachedStdin)
 import qualified Salmon.Builtin.Nodes.InitImage as InitImage
 import qualified Salmon.Builtin.Nodes.Qemu as Qemu
-import Test.Harness (hasCapability, vmTierOptInSkip, vmTierOptedIn, withSocketDir)
+import Test.Harness (vmRootfs, hasCapability, vmTierOptInSkip, vmTierOptedIn, withSocketDir)
 
 tests :: TestTree
 tests =
@@ -75,7 +75,7 @@ tests =
 
 -- | Where "salmon-qemu-init-rootfs-fixture" builds it.
 initRootfs :: FilePath
-initRootfs = "/var/lib/salmon-test-vms/init/root"
+initRootfs = vmRootfs "init"
 
 bootsToShell :: IO ()
 bootsToShell = do

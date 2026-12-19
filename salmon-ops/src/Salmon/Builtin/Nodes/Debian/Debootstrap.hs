@@ -139,8 +139,8 @@ that a 9p mount tag will never produce, then panics with @\/dev\/root does
 not exist@.
 
 Needs root (bind-mounts @\/proc@,@\/sys@,@\/dev@ into the chroot and
-unmounts them after) — same privileged-execution assumption the rest of
-this VM tier already carries. Idempotent: 'check' skips once
+unmounts them after), or the root of a user namespace with its own mount
+and pid namespaces: "Salmon.Builtin.Nodes.Debian.RootlessTree" runs it so. Idempotent: 'check' skips once
 @\/etc\/initramfs-tools\/modules@ already mentions @9pnet_virtio@, so
 rerunning after modules are already merged in only exits early rather than
 running @update-initramfs@ (and its bind-mount dance) again.
@@ -192,9 +192,15 @@ ensureVm9pBootScript rootdir =
         , "for m in 9p 9pnet 9pnet_virtio virtio virtio_pci virtio_ring; do"
         , "  grep -qxF \"$m\" \"$modules\" || echo \"$m\" >> \"$modules\""
         , "done"
-        , "for d in proc sys dev; do mount --bind \"/$d\" \"$root/$d\"; done"
+        , -- a plain bind first, as root has always done it; under a user
+          -- namespace (a rootless build, "Salmon.Builtin.Nodes.Debian.RootlessTree")
+          -- that is refused for @/sys@ and @/dev@, whose submounts are locked
+          -- there, and a recursive bind made a slave (so nothing unmounted
+          -- under it reaches the host) is what is allowed
+          "for d in proc sys dev; do mount --bind \"/$d\" \"$root/$d\" 2>/dev/null || { mount --rbind \"/$d\" \"$root/$d\" && mount --make-rslave \"$root/$d\"; }; done"
         , "chroot " <> shellQuote rootdir <> " update-initramfs -u -k all"
-        , "for d in dev sys proc; do umount \"$root/$d\"; done"
+        , -- a locked submount can only leave with its parent: detach lazily
+          "for d in dev sys proc; do umount -R \"$root/$d\" 2>/dev/null || umount -l \"$root/$d\"; done"
         ]
 
 shellQuote :: FilePath -> String

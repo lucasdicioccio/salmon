@@ -81,7 +81,7 @@ import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import Salmon.Reporter (silent)
 import qualified SreBox.DebianPackageSmoke as Smoke
 import qualified SreBox.GuestFixtures as GuestFixtures
-import Test.Harness (VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
+import Test.Harness (vmRootfs, VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
 
 tests :: TestTree
 tests =
@@ -305,7 +305,7 @@ fixtureName :: String
 fixtureName = "salmon-debian-packages-fixture"
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 -- | The tmpfs holding the overlay; everything the passes write is under it.
 guestWork :: FilePath

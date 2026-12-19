@@ -136,7 +136,7 @@ import qualified SreBox.RoleSupervisorFixture as RoleFixture
 import qualified Salmon.Builtin.RoleSupervisor as RoleSupervisor
 import qualified Salmon.Actions.Follow as Follow
 import Data.Aeson (eitherDecodeStrict)
-import Test.Harness (kvmUsable, runUp, vmTierOptInSkip, vmTierOptedIn, withSocketDir, withTempDir)
+import Test.Harness (vmRootfs, kvmUsable, runUp, vmTierOptInSkip, vmTierOptedIn, withSocketDir, withTempDir)
 import Test.InitBootVmSpec (connectSerial, readInto, stopQemu, waitFor, waitPoweredOff)
 
 tests :: TestTree
@@ -574,7 +574,7 @@ data Inputs = Inputs
     }
 
 defaultKernelRoot :: FilePath
-defaultKernelRoot = "/var/lib/salmon-test-vms/smoke/root"
+defaultKernelRoot = vmRootfs "smoke"
 
 prerequisites :: Boot -> IO (Either String Inputs)
 prerequisites b = do

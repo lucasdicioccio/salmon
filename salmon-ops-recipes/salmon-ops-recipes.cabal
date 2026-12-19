@@ -329,6 +329,7 @@ test-suite salmon-ops-recipes-test
                     , Test.CronTaskVmSpec
                     , Test.CronTaskNameSpec
                     , Test.QemuResolveKernelSpec
+                    , Test.RootlessTreeSpec
                     , Test.QemuShutdownSpec
                     , Test.QemuSmokeSpec
                     , Test.CertClockVmSpec

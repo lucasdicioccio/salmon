@@ -105,7 +105,7 @@ clientsAcrossAFailover = requirePgVmPrereqs $ requireBouncerRootfs $ do
                         }
 
 bouncerRootfs :: FilePath
-bouncerRootfs = "/var/lib/salmon-test-vms/pg-bouncer/root"
+bouncerRootfs = vmRootfs "pg-bouncer"
 
 appPassword, consolePassword :: String
 appPassword = "demo-app-password"

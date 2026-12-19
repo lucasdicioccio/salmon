@@ -42,7 +42,7 @@ tests =
         [testCase "debootstraps a fresh root and makes it 9p-bootable" debootstrapsAndFixes9pBoot]
 
 freshRootPath :: FilePath
-freshRootPath = "/var/lib/salmon-test-vms/debootstrap-op-smoke/root"
+freshRootPath = vmRootfs "debootstrap-op-smoke"
 
 debootstrapCmdTrack :: Track' (Binary.Binary "debootstrap")
 debootstrapCmdTrack = ignoreTrack
