@@ -27,6 +27,11 @@ project it works in, which makes the project the deepest node of the graph, so
 validated) and then deletes the project, which sweeps anything a buggy `down`
 left behind.
 
+For a repeatable, automated run, there is also an opt-in test tier (tier 0 of
+the toy and a `salmon-cloudrun` turnup, in a disposable project someone else
+provides, through a service-account key): `resources/gcp-real-tests.md` is its
+setup guide. It has not run against a real project yet.
+
 ## What the toy declares
 
 Tiers are cumulative, ordered by cost. Pick one with `--tier`.
