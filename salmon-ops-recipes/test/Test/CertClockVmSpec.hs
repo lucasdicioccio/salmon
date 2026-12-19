@@ -236,7 +236,7 @@ vmTests =
         [testCase "issuance and rotation follow the guest's clock, not the host's" guestClock]
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 fixtureName :: String
 fixtureName = "salmon-cert-clock-fixture"

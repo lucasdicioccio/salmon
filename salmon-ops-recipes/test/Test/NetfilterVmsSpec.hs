@@ -68,7 +68,7 @@ import Test.Harness
 -- the declaration
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 filterTable :: Netfilter.Table
 filterTable = Netfilter.Table "salmon_test_filter" Netfilter.Inet

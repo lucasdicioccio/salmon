@@ -40,7 +40,7 @@ import Test.Harness
 -- | One rootfs per guest, numbered from 1.
 patroniRootfs :: [FilePath]
 patroniRootfs =
-    [ "/var/lib/salmon-test-vms/patroni-" <> show n <> "/root"
+    [ vmRootfs ("patroni-" <> show n)
     | n <- [1 .. 3 :: Int]
     ]
 

@@ -23,6 +23,10 @@ It needs root (debootstrap, and the bind mounts around @update-initramfs@):
 > sudo $(cabal list-bin salmon-qemu-smoke-rootfs-fixture) "$USER"
 > sudo $(cabal list-bin salmon-qemu-smoke-rootfs-fixture) "$USER" /some/other/root
 
+Or without root: @salmon-qemu-rootless-rootfs build TREE -- $(cabal list-bin
+salmon-qemu-smoke-rootfs-fixture) "$USER" TREE@ (see
+"Salmon.Builtin.Nodes.Debian.RootlessTree").
+
 Idempotent, and that cuts both ways: both Debootstrap nodes have a 'check'
 (@etc\/issue@ exists; the modules file names @9pnet_virtio@), so a tree
 that is already there is left as it is, however it was made. To /rebuild/

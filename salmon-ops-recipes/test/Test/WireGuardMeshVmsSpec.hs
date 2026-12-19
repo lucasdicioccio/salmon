@@ -267,8 +267,8 @@ tests =
 -- Layer 3
 
 leftRootfs, rightRootfs :: FilePath
-leftRootfs = "/var/lib/salmon-test-vms/wg-left/root"
-rightRootfs = "/var/lib/salmon-test-vms/wg-right/root"
+leftRootfs = vmRootfs "wg-left"
+rightRootfs = vmRootfs "wg-right"
 
 vmTests :: TestTree
 vmTests =

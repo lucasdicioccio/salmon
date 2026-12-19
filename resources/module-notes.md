@@ -10238,6 +10238,86 @@ one is debootstrapped as root under `/var/lib/salmon-test-vms`, and none exists 
 has run on a guest yet, statically linked or not (the musl NSS caveat above still stands), and `guestBinary`'s
 resolution is exercised only by the skip paths. The Debian-flavour (trixie) fixture outputs were not rebuilt.
 
+### Rootless rootfses: `RootlessTree` and `salmon-qemu-rootless-rootfs` (feature `3cd0511d`)
+
+Every Layer 3 tree but the smoke one could only be built as root (debootstrap, `chroot`, bind mounts), so on a host
+without sudo those specs skipped. `Salmon.Builtin.Nodes.Debian.RootlessTree` builds them without root, with the
+existing builders unchanged, and `salmon-qemu-rootless-rootfs` (`salmon-ops/fixtures`) is the command:
+
+```sh
+R=$HOME/salmon-test-vms; mkdir -p $R/wg-left
+$(cabal list-bin salmon-qemu-rootless-rootfs) build $R/wg-left/root -- $(cabal list-bin salmon-wireguard-mesh-fixture) rootfs "$USER" $R/wg-left/root
+SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=$R cabal test salmon-ops-recipes ...   # the specs find $R/<name>/root
+$(cabal list-bin salmon-qemu-rootless-rootfs) release $R/wg-left/root && podman unshare rm -rf $R/wg-left/root
+```
+
+- **Two steps, two nodes.** `buildInUserNamespace` runs the builder argv under `podman unshare unshare --mount --pid
+  --fork --mount-proc`. Root of a user namespace is enough for debootstrap (it cannot `mknod`, detects that and
+  bind-mounts the few devices it needs), for `chroot` and for the bind mounts around `update-initramfs`. Then
+  `reclaimOwnership` boots the tree once (no network, `init=/tmp/salmon-rootless-ownership`, a Perl script using
+  only `perl-base`), which `lchown`s every file from the host id the namespace gave it back to the id inside the
+  namespace (the map is read from `podman unshare cat /proc/self/{uid,gid}_map`), restores the set-id bits a
+  `chown` clears, removes itself and powers off; the host reads `salmon-rootless-ownership: done files=N
+  unmapped=M` off the console and then checks the tree's root is owned by `0`. The tree is then numerically the
+  tree a `sudo` build makes, and `withVmAt` boots it unchanged.
+- **Why `podman`, not `unshare --user` or `mmdebstrap --mode=unshare`.** Ubuntu 26.04 sets
+  `kernel.apparmor_restrict_unprivileged_userns=1`: only binaries with an AppArmor profile allowing `userns` may
+  create a user namespace (`podman`, `buildah`, `crun`, `runc`, and `mmdebstrap`, which is not installed). A bare
+  `unshare --user --map-root-user` fails writing `uid_map`. `podman` is already a Layer 2 requirement.
+  `podman unshare` alone has no pid namespace (so debootstrap's `mount -t proc` fails), hence the inner `unshare`.
+- **Why a boot and not a host-side `chown`.** The namespace maps its root to the invoking user and `1..65536` to
+  the subordinate ids, so a namespace-built tree is owned on the host by `1000` (guest `root`) and `100000+n`
+  (guest uid `n+1`). The tier's 9p export is `security_model=passthrough`, so the guest would see those ids. Only
+  root can `chown` to `0` on the host; the one unprivileged process allowed to is qemu, with the tier's existing
+  one-time grant (`cap_chown,cap_fowner,cap_dac_override`, `salmon-qemu-host-setup-fixture`). So the 9p server
+  does the `chown`s on the guest's behalf. No new privilege. Without the grant the script's first `lchown` should
+  fail and say so on the console, and the node then fails; that case was not run.
+- **Considered and not done:** booting the namespace-built tree *inside* the namespace (qemu under `podman
+  unshare`, so passthrough shows in-namespace ids and no reclaim is needed): it changes how every guest of the
+  tier is started and puts `podman` on the VM runs' `PATH`, which those runs keep free of `podman` on purpose.
+  `security_model=mapped-xattr` (ids in xattrs, files owned by the user): `Qemu.hs` records that `mapped` breaks
+  boot on Debian's `/bin -> usr/bin` symlinks. An ext4 image (`mkfs.ext4 -d` inside the namespace): the harness
+  writes into the tree from the host (`ensureVmSshAccess`) and the specs rely on the tree persisting as a
+  directory.
+- **`ensureVm9pBoot`'s script changed, without changing what it does as root.** A plain `mount --bind` of `/sys` or
+  `/dev` is refused in a user namespace (their submounts are locked there). The script now tries the plain bind
+  first and falls back to `--rbind` + `--make-rslave` (so no unmount under it propagates to the host), and
+  unmounts with `umount -R`, falling back to `umount -l`. Under root the plain bind succeeds as before.
+- **The script detaches every mount but `/` before walking**: the initramfs moves `/dev`, `/proc`, `/sys` and
+  `/run` onto the root, and the tree's own directories under them would otherwise keep the namespace's ids. It
+  walks one filesystem and each inode once (a hard link must not be translated twice).
+- **What is not carried over:** file capabilities set during the build (`setcap` in a user namespace writes a
+  namespaced one, and `chown` drops it anyway; the guests' commands run as root); device nodes under the tree's
+  `/dev` (debootstrap could not make them; the guests mount `devtmpfs` there).
+- **Idempotent.** The build node's check is "the tree's root is owned by `0`", so a reclaimed tree is left alone
+  (a namespace root could not write it any more). `release` is the inverse boot (guest ids back to namespace ids),
+  after which the user can rebuild in place or `podman unshare rm -rf` the tree. The id map has to be the one the
+  tree was built with: changing `/etc/subuid` in between makes the reclaim count ids as `unmapped`.
+- **`SALMON_TEST_VMS_ROOT`** (`Test.Harness.vmRootfs NAME` = `BASE/NAME/root`, read once per process, default
+  `/var/lib/salmon-test-vms`): every spec that named a tree under `/var/lib/salmon-test-vms` now asks `vmRootfs`.
+  Unset, every path is what it was. The skip messages still print the `sudo` recipes.
+
+**Run (2026-12-19, Ubuntu 26.04 host, no sudo, podman 5.7.0, qemu 10.2.1 with KVM):** Layer 0
+(`Test.RootlessTreeSpec`: id map parsing, both translations, the script compiled with `perl -c` both ways, qemu's
+argv, the namespace argv, the bind fallback, `treeOwnership`, `vmRootfsUnder`). `wg-left` and `wg-right` built
+without root under the scratchpad with `salmon-wireguard-mesh-fixture rootfs`: about 4 minutes each (debootstrap
+of Debian stable with the mesh's tools, `ensureVm9pBoot` in the namespace, then the ownership boot, `done
+files=14667 unmapped=0`); the trees' roots, `/proc`, `/dev`, `/run` owned by `0`, `etc/ssh` by the user, `su`
+still set-uid. `release`, `podman unshare rm -rf` and a rebuild from nothing were run on both, and a second
+`build` on a released tree (the builder's nodes all skipped, then the reclaim). Then `Test.WireGuardMeshVmsSpec`
+with `SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=<scratch>` (and no `podman` on `PATH`): both guests booted off the
+rootless trees, answered ssh, and **every assertion up to the last step passed** (ICMP both ways through the
+tunnel, handshakes, TCP allowed one way and refused the other, a second `up` changing no peer, a 190 s partition
+at the bridge followed by a fresh handshake); the **final `down` failed**, on the recipe, not the tree:
+`WireGuard.privateKey` has no `down`, so the key stays in `/root/salmon-wg-mesh` and that directory's `FS.dir`
+node throws `removeDirectory: ... Directory not empty`. This is the first time the spec ran end to end; whether
+`down` should delete the mesh's private key, or the key's directory should not be removed, is the owner's call.
+Every other Layer 3 spec in the same run skipped loudly, naming a path under `SALMON_TEST_VMS_ROOT`.
+**Not run:** any other builder under `salmon-qemu-rootless-rootfs` (smoke, init, Patroni, the hand-made Postgres
+trees, whose recipes are `sudo` shell steps rather than one builder command), any spec other than the WireGuard
+mesh on a rootless tree, the reclaim without qemu's grant, and the root path of the changed `ensureVm9pBoot`
+script (no root here; the plain bind it tries first is the old command).
+
 ## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
 
 The `Certificates` builtins never read a clock themselves: the check is `openssl x509 -checkend 86400` (compares

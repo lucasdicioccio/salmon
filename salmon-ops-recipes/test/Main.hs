@@ -122,6 +122,7 @@ import qualified Test.CronTaskVmSpec as CronTaskVmSpec
 import qualified Test.CronTaskNameSpec as CronTaskNameSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
+import qualified Test.RootlessTreeSpec as RootlessTreeSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
 import qualified Test.CertClockVmSpec as CertClockVmSpec
@@ -394,6 +395,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
               InitReattachVmSpec.tests
             , RoleSupervisorSpec.tests
             , QemuResolveKernelSpec.tests
+            , RootlessTreeSpec.tests
             , QemuShutdownSpec.tests
             , QuerySpec.tests
             , ReadinessSpec.tests

@@ -56,8 +56,8 @@ import Test.Harness
 import Test.Tasty.HUnit (assertBool)
 
 primaryRootfs, standbyRootfs :: FilePath
-primaryRootfs = "/var/lib/salmon-test-vms/pg-primary/root"
-standbyRootfs = "/var/lib/salmon-test-vms/pg-standby/root"
+primaryRootfs = vmRootfs "pg-primary"
+standbyRootfs = vmRootfs "pg-standby"
 
 {- | Skips loudly rather than failing when the machine cannot run these:
 qemu, the bridge privileges, and the two rootfses. See

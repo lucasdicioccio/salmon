@@ -65,6 +65,9 @@ module Test.Harness (
     withVm,
     withVmAt,
     withVmsSharingRootAt,
+    vmRootfs,
+    vmRootfsUnder,
+    defaultVmRootfsBase,
     VmAccess (..),
     sshToVm,
     sshArgv,
@@ -482,8 +485,10 @@ withPrependedPath dir act = do
 -- 'testHarnessUser'\/'hasVmPrivileges'), that prerequisite no longer has to
 -- mean root: a one-time @setcap@ on @ip@ and @qemu-system-x86_64@ plus
 -- @kvm@ group membership is enough for routine test runs, with root (or
--- @sudo@) only still needed for building rootfses (@debootstrap@ itself
--- always needs a real chroot) and, once, granting those capabilities.
+-- @sudo@) only still needed, once, for granting those capabilities. The
+-- rootfses can be built either as root or without it
+-- (@salmon-qemu-rootless-rootfs@, "Salmon.Builtin.Nodes.Debian.RootlessTree"),
+-- and 'vmRootfs' says where the specs look for them.
 --
 -- The guest-networking scheme here (static IP via the kernel @ip=@ cmdline
 -- parameter, assumed @eth0@ naming) has booted for real: "Test.QemuSmokeSpec"
@@ -528,6 +533,30 @@ first and skips loudly ('vmTierOptInSkip') without it.
 -}
 vmTierOptedIn :: IO Bool
 vmTierOptedIn = (== Just "1") <$> lookupEnv "SALMON_TEST_VMS"
+
+{- | Where a Layer 3 spec finds the guest tree it boots: @BASE\/NAME\/root@,
+@BASE@ being @$SALMON_TEST_VMS_ROOT@ when it is set and not empty, else
+'defaultVmRootfsBase' (where the @sudo@-built trees have always been).
+A tree built without root ("Salmon.Builtin.Nodes.Debian.RootlessTree",
+@salmon-qemu-rootless-rootfs@) can live anywhere the user can write, and
+this is how a run is pointed at it. Read once per process.
+-}
+vmRootfs :: String -> FilePath
+vmRootfs = vmRootfsUnder vmRootfsBaseFromEnv
+
+{-# NOINLINE vmRootfsBaseFromEnv #-}
+vmRootfsBaseFromEnv :: Maybe FilePath
+vmRootfsBaseFromEnv = unsafePerformIO (lookupEnv "SALMON_TEST_VMS_ROOT")
+
+-- | 'vmRootfs' with the variable's value given.
+vmRootfsUnder :: Maybe FilePath -> String -> FilePath
+vmRootfsUnder base name = maybe defaultVmRootfsBase id (mfilterNonEmpty base) </> name </> "root"
+  where
+    mfilterNonEmpty (Just b) | not (null b) = Just b
+    mfilterNonEmpty _ = Nothing
+
+defaultVmRootfsBase :: FilePath
+defaultVmRootfsBase = "/var/lib/salmon-test-vms"
 
 -- | What a Layer 3 spec prints when 'vmTierOptedIn' is false.
 vmTierOptInSkip :: String

@@ -326,6 +326,12 @@ not yet run for real (see its row above).
   package-created default cluster; primary vs. standby role is entirely a
   runtime distinction made by the fixture, not baked into the rootfs.
 
+- **Without root (2026-12-19, feature `3cd0511d`)**: any of these trees can be built by an unprivileged user
+  with `salmon-qemu-rootless-rootfs build TREE -- BUILDER ARGS...` (the builder runs as root of a user
+  namespace under `podman unshare`, then one no-network boot of the tree maps its owners back), and the specs
+  find trees outside `/var/lib/salmon-test-vms` through `SALMON_TEST_VMS_ROOT`. How, and what was run:
+  `resources/module-notes.md`, "Rootless rootfses".
+
 ## 3. What's still open
 
 1. ~~KVM never actually exercised end to end.~~ **Done (2026-08-20).**

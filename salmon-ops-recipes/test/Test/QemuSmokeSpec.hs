@@ -61,7 +61,7 @@ tests =
         ]
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 bootsAndAnswersSsh :: IO ()
 bootsAndAnswersSsh = requireSmokeVm $

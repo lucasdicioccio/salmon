@@ -30,6 +30,12 @@ because the test bridge has no route out of a guest. It needs root:
 > sudo $(cabal list-bin salmon-wireguard-mesh-fixture) rootfs "$USER" /var/lib/salmon-test-vms/wg-left/root
 > sudo $(cabal list-bin salmon-wireguard-mesh-fixture) rootfs "$USER" /var/lib/salmon-test-vms/wg-right/root
 
+Without root, under @podman unshare@ (see "Salmon.Builtin.Nodes.Debian.RootlessTree"),
+with the specs pointed at the trees by @SALMON_TEST_VMS_ROOT@:
+
+> R=$HOME/salmon-test-vms; mkdir -p $R/wg-left
+> $(cabal list-bin salmon-qemu-rootless-rootfs) build $R/wg-left/root -- $(cabal list-bin salmon-wireguard-mesh-fixture) rootfs "$USER" $R/wg-left/root
+
 Idempotent the same way as the smoke fixture: a tree already there is left
 as it is, however it was made.
 -}

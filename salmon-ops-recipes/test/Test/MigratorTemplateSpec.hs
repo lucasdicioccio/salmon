@@ -49,7 +49,7 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
-import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
+import Test.Harness (vmRootfs, VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, scpToVm, sshToVm, testVmAddr4, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -60,7 +60,7 @@ tests =
 
 -- | This spec's __own__ rootfs; see the module header.
 rootfs :: FilePath
-rootfs = "/var/lib/salmon-test-vms/pg-template/root"
+rootfs = vmRootfs "pg-template"
 
 templateDb, ownerRole, workDir :: String
 templateDb = "fixture_tpl"

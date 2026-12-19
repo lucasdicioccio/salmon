@@ -87,6 +87,7 @@ library
                    , Salmon.Builtin.Nodes.Continuation
                    , Salmon.Builtin.Nodes.CronTask
                    , Salmon.Builtin.Nodes.Debian.Debootstrap
+                   , Salmon.Builtin.Nodes.Debian.RootlessTree
                    , Salmon.Builtin.Nodes.Debian.AptRepository
                    , Salmon.Builtin.Nodes.Debian.Package
                    , Salmon.Builtin.Nodes.Debian.OS
@@ -311,6 +312,21 @@ executable salmon-qemu-smoke-rootfs-fixture
     default-extensions: OverloadedStrings
                       , OverloadedRecordDot
                       , ScopedTypeVariables
+
+executable salmon-qemu-rootless-rootfs
+    main-is:          QemuRootlessRootfsFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , directory ^>=1.3.8.5
+                    , mtl ^>=2.3.1
+                    , salmon-core ^>=0.1.0.0
+                    , salmon-ops ^>=0.5.0.0
+    ghc-options:      -threaded
+    default-language: Haskell2010
+    default-extensions: OverloadedStrings
+                      , OverloadedRecordDot
+                      , ScopedTypeVariables
+                      , DataKinds
 
 executable salmon-qemu-init-rootfs-fixture
     main-is:          QemuInitRootfsFixture.hs

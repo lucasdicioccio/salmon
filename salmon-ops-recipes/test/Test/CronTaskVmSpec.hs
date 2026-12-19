@@ -59,7 +59,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import qualified SreBox.CronFires as CF
 import qualified SreBox.GuestFixtures as GuestFixtures
-import Test.Harness (VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
+import Test.Harness (vmRootfs, VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
 
 tests :: TestTree
 tests =
@@ -202,7 +202,7 @@ fixtureName :: String
 fixtureName = "salmon-crontask-fixture"
 
 smokeRootfs :: FilePath
-smokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
+smokeRootfs = vmRootfs "smoke"
 
 -- | Where the guest keeps the overlay and the spec.
 guestWork :: FilePath

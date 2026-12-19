@@ -71,7 +71,7 @@ import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, 
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
 
-import Test.Harness (VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
+import Test.Harness (vmRootfs, VmAccess (..), guestBinary, hasVmPrivileges, vmTierOptInSkip, vmTierOptedIn, quoteForRemoteShell, sshToVm, testVmAddr3, withTempDir, withVmAt)
 
 tests :: TestTree
 tests =
@@ -84,7 +84,7 @@ tests =
 module header for why that is not a preference.
 -}
 pgRootfs :: FilePath
-pgRootfs = "/var/lib/salmon-test-vms/pg-backup/root"
+pgRootfs = vmRootfs "pg-backup"
 
 testDatabase :: String
 testDatabase = "backup_test"
