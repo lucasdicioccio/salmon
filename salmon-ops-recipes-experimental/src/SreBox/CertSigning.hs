@@ -23,6 +23,7 @@ import System.FilePath ((</>))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Acme as Acme
 import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
@@ -91,7 +92,7 @@ data CsrNames
 installs it as a Debian package) and where the CSR names the domain.
 -}
 acmeSignWith :: Reporter Report -> Track' (Binary "openssl") -> CsrNames -> AcmeConfig -> Track' MicroDNSConfig -> (Certs.Domain, Text) -> Op
-acmeSignWith r opensslBin csrNames cfg mkDNS (domain, txtrecord) =
+acmeSignWith r opensslBin csrNames cfg mkDNS (domain, txtrecord) = packagesKept $
     op "acme-sign" (deps [Acme.acmeChallenge_dns01 chall challenger]) $ \actions ->
         actions
             { ref = mkRef "acme-sign" (Certs.getDomain domain)

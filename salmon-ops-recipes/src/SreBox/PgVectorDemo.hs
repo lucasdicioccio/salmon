@@ -114,6 +114,7 @@ import Text.Printf (printf)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.ClipCpp as ClipCpp
 import qualified Salmon.Builtin.Nodes.Debian.Package as Package
@@ -334,7 +335,7 @@ pgVectorDemo ::
     Demo ->
     Embedder ->
     Op
-pgVectorDemo r pgr pkgr psql source mkdb demo emb =
+pgVectorDemo r pgr pkgr psql source mkdb demo emb = packagesKept $
     indexDirectory r demo emb `inject` tables `inject` emb.embNode
   where
     tables = schema demo emb.embDimension `inject` pgvector pgr pkgr psql source mkdb (PgVector demo.pvdMajor demo.pvdPort [demo.pvdDatabase] False)

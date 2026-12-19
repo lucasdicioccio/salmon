@@ -15,6 +15,7 @@ import System.Process.ListLike (CreateProcess, cwd, proc)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -52,7 +53,7 @@ data GenSite
     }
 
 generateSite :: Reporter Report -> GenSite -> Op
-generateSite r genSite =
+generateSite r genSite = packagesKept $
     op "github-site" (deps [pushTheBlog]) $ \actions ->
         actions
             { help = mconcat ["builds a KitchenSink-generated GitHub site for ", genSite.genSiteName]
@@ -121,7 +122,7 @@ data GenKitchenSinkSite
     }
 
 generateKitchenSinkSite :: Reporter Report_KS -> GenKitchenSinkSite -> Op
-generateKitchenSinkSite r base =
+generateKitchenSinkSite r base = packagesKept $
     generateSite (contramap GenerateSite r) $
         GenSite
             base.genKitchenSinkSiteBuildDir
@@ -349,7 +350,7 @@ autoPublishKitchenSinkSite rks r = autoPublishKitchenSinkSiteRefreshing rks r []
 serving the output) after each push.
 -}
 autoPublishKitchenSinkSiteRefreshing :: Reporter Report_KS -> Reporter Report_Publish -> [RefreshHook] -> GenKitchenSinkSite -> Op
-autoPublishKitchenSinkSiteRefreshing rks r refreshHooks base =
+autoPublishKitchenSinkSiteRefreshing rks r refreshHooks base = packagesKept $
     autoPublishSite r $
         AutoPublish
             { autoPublishName = base.genKitchenSinkSiteName

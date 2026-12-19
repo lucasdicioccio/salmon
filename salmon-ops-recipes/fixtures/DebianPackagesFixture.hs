@@ -41,6 +41,8 @@ main = do
             ("--unbatched" : more) -> ([], more)
             _ -> ([Debian.batchPackages reportPrint], args)
     cmd <- handleParseResult (execParserPure (prefs mempty) (info parseRecord mempty) rest)
+    -- The graph is 'Smoke.packagesGraph', whose packages are removed on
+    -- @run down@ by choice ('Debian.packagesRemovedOnDown' there).
     CLI.execCommandOrSeedWithRewrites
         Serve.reportText
         reportPrint

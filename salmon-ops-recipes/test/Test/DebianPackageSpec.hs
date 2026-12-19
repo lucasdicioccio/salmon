@@ -39,7 +39,11 @@ import Salmon.Builtin.Nodes.Debian.Package (
     interpretRemovalSimulation,
     isPackageNode,
     packagesKept,
+    packagesKeptTrack,
+    packagesKeptTracked,
  )
+import Salmon.Op.KeptOnDown (isKeptOnDown, isKeptOnDownDynamic)
+import Salmon.Op.Track (Track (..), Tracked (..), trackedGraph)
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef, unRef)
@@ -191,6 +195,35 @@ keptTests =
             assertEqual "refs" (Map.keys plain) (Map.keys kept)
             assertEqual "three nodes: the consumer, the deb, the apt index" 3 (Map.size kept)
             assertBool "representatives" (and (Map.elems (Map.intersectionWith Dag.sameRepresentative plain kept)))
+            assertEqual
+                "rendered representatives (what /dag and the cards show)"
+                (Dag.representative <$> plain)
+                (Dag.representative <$> kept)
+        , testCase "the package node is marked KeptOnDown, once however many times it is wrapped; no other node is" $ do
+            down <- newIORef (0 :: Int)
+            let marks o = [(isPackageNode a.extension, length (filter isKeptOnDownDynamic a.extension.dynamics)) | a <- Map.elems (Dag.dagNodes (fold o))]
+            assertEqual "unwrapped" [] (filter ((> 0) . snd) (marks (consumer down)))
+            assertEqual "wrapped" [(True, 1)] (filter ((> 0) . snd) (marks (packagesKept (consumer down))))
+            assertEqual "wrapped twice" [(True, 1)] (filter ((> 0) . snd) (marks (packagesKept (packagesKept (consumer down)))))
+        , testCase "batchPackages leaves kept nodes out of the removal batch, and batches the rest" $ do
+            let root = op "root" (deps [packagesKept (deb (Package "rsync")), deb (Package "git")]) $ \x -> x{ref = mkRef "debian-package-spec" ("root-kept" :: Text)}
+                dag = fold root
+                retiring = Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.empty, phaseIgnored = Set.empty} dag
+                upward = Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.fromList (Map.keys (Dag.dagNodes dag)), phaseIgnored = Set.empty} dag
+                debRef p = mkRef "debian-deb" (p :: Text)
+                members c = Map.elems (Rewrite.computedMembers c)
+            assertBool "git is in a removal batch" (any (Set.member (debRef "git")) (members retiring))
+            assertBool "rsync is in no removal batch" (all (Set.notMember (debRef "rsync")) (members retiring))
+            assertBool "rsync stays as declared, its down a no-op" $
+                maybe False (isKeptOnDown . (.extension)) (Map.lookup (debRef "rsync") (Dag.dagNodes (Rewrite.computedDag retiring)))
+            assertBool "going up, both are installed in one batch" (any (\m -> Set.member (debRef "git") m && Set.member (debRef "rsync") m) (members upward))
+        , testCase "packagesKeptTrack and packagesKeptTracked reach the same nodes" $ do
+            down <- newIORef (0 :: Int)
+            let viaTrack = run (packagesKeptTrack (Track (const (consumer down)))) ()
+                viaTracked = trackedGraph (packagesKeptTracked (Tracked (Track (const (consumer down))) ()))
+                keptRefs o = [r | (r, a) <- Map.toList (Dag.dagNodes (fold o)), isKeptOnDown a.extension]
+            assertEqual "track" (keptRefs (packagesKept (consumer down))) (keptRefs viaTrack)
+            assertEqual "tracked" (keptRefs (packagesKept (consumer down))) (keptRefs viaTracked)
         ]
   where
     fold :: Op -> Dag.Dag Extension

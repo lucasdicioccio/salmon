@@ -181,6 +181,7 @@ library
                    , Salmon.Op.Dag
                    , Salmon.Op.Guard
                    , Salmon.Op.Contained
+                   , Salmon.Op.KeptOnDown
                    , Salmon.Op.Reattach
                    , Salmon.Op.Ledger
                    , Salmon.Op.Mailbox

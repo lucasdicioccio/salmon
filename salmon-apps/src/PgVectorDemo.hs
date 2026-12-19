@@ -51,6 +51,7 @@ import Text.Printf (printf)
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.ClipCpp as ClipCpp
 import Salmon.Builtin.Nodes.Debian.AptRepository (pgdg, viaRepository)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -203,7 +204,7 @@ embedderOf e = case e of
          in clipEmbedder reportPrint ClipCpp.debianTools (ClipCpp.defaultClipCpp src model e.clipDimension)
 
 program :: Track' Spec
-program = Track $ \spec ->
+program = packagesKeptTrack $ Track $ \spec ->
     pgVectorDemo
         reportPrint
         reportPrint

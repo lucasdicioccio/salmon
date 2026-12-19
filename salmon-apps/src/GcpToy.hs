@@ -98,6 +98,7 @@ import System.Process (readProcessWithExitCode)
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Gcp.ArtifactRegistry as ArtifactRegistry
 import qualified Salmon.Builtin.Nodes.Gcp.Billing as Billing
@@ -440,7 +441,7 @@ configure = Configure $ \seed -> do
 -- Program
 
 program :: Track' Spec
-program = Track $ \spec -> case spec.role of
+program = packagesKeptTrack $ Track $ \spec -> case spec.role of
     OnVm -> onVm spec
     Control -> control spec
 

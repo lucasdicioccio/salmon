@@ -5,6 +5,7 @@ import qualified Data.Text as Text
 import System.FilePath (takeFileName, (</>))
 
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept, packagesKeptTracked)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Cabal as Cabal
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -43,7 +44,7 @@ isReleaseSuccess r = case r of
 -------------------------------------------------------------------------------
 
 cabalBinUpload :: Reporter Report -> Tracked' FilePath -> Rsync.Remote -> Tracked' FilePath
-cabalBinUpload r mkbin remote =
+cabalBinUpload r mkbin remote = packagesKeptTracked $
     mkbin `bindTracked` go
   where
     go localpath =
@@ -54,7 +55,7 @@ cabalBinUpload r mkbin remote =
     remotePath local = distpath </> takeFileName local
 
 microDNS :: Reporter Report -> BinaryDir -> Tracked' FilePath
-microDNS r bindir =
+microDNS r bindir = packagesKeptTracked $
     cabalRepoBuild
         r
         "microdns"
@@ -68,7 +69,7 @@ microDNS r bindir =
         []
 
 kitchenSink :: Reporter Report -> BinaryDir -> Tracked' FilePath
-kitchenSink r bindir =
+kitchenSink r bindir = packagesKeptTracked $
     cabalRepoBuild
         r
         "kitchensink"
@@ -82,7 +83,7 @@ kitchenSink r bindir =
         []
 
 kitchenSink_dev :: Reporter Report -> Tracked' FilePath
-kitchenSink_dev r =
+kitchenSink_dev r = packagesKeptTracked $
     cabalRepoBuild
         r
         "kitchensink-dev"
@@ -96,7 +97,7 @@ kitchenSink_dev r =
         []
 
 postgrest :: Reporter Report -> Tracked' FilePath
-postgrest r =
+postgrest r = packagesKeptTracked $
     cabalRepoBuild
         r
         "postgrest"
@@ -134,7 +135,7 @@ cabalRepoBuild ::
     SubDir ->
     Cabal.CabalFlags ->
     Tracked' FilePath
-cabalRepoBuild r dirname bindir sysdeps target binname remote branch subdir flags =
+cabalRepoBuild r dirname bindir sysdeps target binname remote branch subdir flags = packagesKeptTracked $
     Tracked (Track $ const $ op `inject` sysdeps) binpath
   where
     op = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath -> upxpack `inject` localInstall repopath
@@ -229,7 +230,7 @@ cabalRepoOnlyBuildWith ::
     SubDir ->
     Cabal.CabalFlags ->
     Op
-cabalRepoOnlyBuildWith pol r runAs provision base dirname _bindir sysdeps target remote branch subdir flags =
+cabalRepoOnlyBuildWith pol r runAs provision base dirname _bindir sysdeps target remote branch subdir flags = packagesKept $
     op `inject` sysdeps
   where
     op = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath ->
@@ -256,7 +257,7 @@ publishHackage ::
     Git.BranchName ->
     SubDir ->
     Op
-publishHackage r dirname sdistdir sdisttarget target version remote branch subdir =
+publishHackage r dirname sdistdir sdisttarget target version remote branch subdir = packagesKept $
     uploadOp
   where
     tgzOp = FS.withFile (Git.repofile mkrepo repo subdir) $ \repopath ->

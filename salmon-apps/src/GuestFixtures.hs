@@ -37,6 +37,7 @@ import System.FilePath ((</>))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Track (Track (..))
@@ -107,4 +108,4 @@ specBuild spec =
         }
 
 program :: Track' Spec
-program = Track $ \spec -> GF.buildGuestFixtures reportPrint Debian.podman (specBuild spec)
+program = packagesKeptTrack $ Track $ \spec -> GF.buildGuestFixtures reportPrint Debian.podman (specBuild spec)

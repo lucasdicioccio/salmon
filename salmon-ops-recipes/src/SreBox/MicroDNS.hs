@@ -25,6 +25,7 @@ import System.FilePath
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept, packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Continuation as Continuation
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -97,7 +98,7 @@ setupDNS ::
     (MicroDNSSetup -> directive) ->
     MicroDNSConfig ->
     Op
-setupDNS r mkRemote simulate selfRemote selfpath toSpec cfg =
+setupDNS r mkRemote simulate selfRemote selfpath toSpec cfg = packagesKept $
     using (cabalBinUpload (contramap Upload r) (microDNS (contramap Build r) optBuildsBindir) rsyncRemote) $ \remotepath ->
         let
             setup = MicroDNSSetup remotepath cfg.microdns_cfg_apex cfg.microdns_cfg_portnum remotePem remoteKey remoteSecret cfg.microdns_cfg_zonefileContents
@@ -147,7 +148,7 @@ dnsZoneFile path contents =
     FS.filecontents (FS.FileContents path contents)
 
 dnsSecretFile :: Reporter Report -> FilePath -> Op
-dnsSecretFile r path =
+dnsSecretFile r path = packagesKept $
     Secrets.sharedSecretFile
         (contramap GenSecret r)
         Debian.openssl
@@ -189,7 +190,7 @@ zoneFilePath = "/opt/rundir/microdns/microdns.zone"
 
 -- | 'systemdMicroDNS' with 'UnitOptions'.
 systemdMicroDNSWith :: Reporter Report -> UnitOptions -> MicroDNSSetup -> Op
-systemdMicroDNSWith r opts arg =
+systemdMicroDNSWith r opts arg = packagesKept $
     -- microdns reads its cert, key and HMAC secret once, at start: watch them so
     -- a renewed self-signed cert (30 days) restarts the service instead of the
     -- box serving the expired one until someone restarts it by hand. Keyed,
@@ -300,7 +301,7 @@ makeTlsManagerForSelfSigned hostname dir = do
     relaxedChecks = Crypton.defaultChecks{checkLeafV3 = False}
 
 sharedToken :: Reporter Report -> FilePath -> Text -> FilePath -> Op
-sharedToken r secret_path hashedpart token_path =
+sharedToken r secret_path hashedpart token_path = packagesKept $
     op "microdns-token" (deps [prepareSecret, enclosingdir]) $ \actions ->
         actions
             { help = "store token built from " <> Text.pack secret_path <> " at " <> Text.pack token_path
@@ -323,11 +324,11 @@ hmacHeader :: ByteString -> Text -> (CI ByteString, ByteString)
 hmacHeader s t = ("x-microdns-hmac", hmacHashedPart s t)
 
 selfSignedCert :: Reporter Report -> MicroDNSConfig -> Track' FilePath
-selfSignedCert r cfg =
+selfSignedCert r cfg = packagesKeptTrack $
     -- a year rather than openssl's 30-day default: this cert is only pinned
     -- by our own clients (makeTlsManagerForSelfSigned), never a browser.
     Track $ \p -> Certs.selfSignForDays 365 (contramap SelfSign r) Debian.openssl (Certs.SelfSigned p cfg.microdns_cfg_selfCsr)
 
 selfSigningKey :: Reporter Report -> MicroDNSConfig -> Track' FilePath
-selfSigningKey r cfg =
+selfSigningKey r cfg = packagesKeptTrack $
     Track $ const $ Certs.tlsKey (contramap SelfSign r) Debian.openssl cfg.microdns_cfg_key

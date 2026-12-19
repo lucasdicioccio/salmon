@@ -8,6 +8,7 @@ import GHC.Generics (Generic)
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
@@ -69,7 +70,7 @@ on its group and its role.) The injections onto the grouping nodes are
 kept: they order nothing more, and leave those nodes' edges as they were.
 -}
 setupPG :: Reporter Report -> InitSetup (FS.File "passfile") -> Op
-setupPG r setup =
+setupPG r setup = packagesKept $
     op "pg-setup" (deps [memberships, groupAcls, userAcls `inject` basics]) id
   where
     basics = op "pg-basics" (deps [users `inject` groups `inject` db, dbOwner `inject` db]) id
@@ -151,7 +152,7 @@ setupPG r setup =
 
 -- | typical setup with a single connection account
 setupSingleUserPG :: Reporter Report -> Postgres.ConnString FilePath -> Op
-setupSingleUserPG r connstring =
+setupSingleUserPG r connstring = packagesKept $
     setupPG r setup
   where
     setup = InitSetup d1 (u1, FS.PreExisting pass1) users []
@@ -169,7 +170,7 @@ setupMultiUserPG ::
     [(Postgres.User, FS.File "passfile", [Postgres.PGRight], [Postgres.Group])] ->
     [(Postgres.Group, [Postgres.PGRight])] ->
     Op
-setupMultiUserPG r ownerConnstring users groups =
+setupMultiUserPG r ownerConnstring users groups = packagesKept $
     setupPG r setup
   where
     setup = InitSetup d1 (u1, FS.PreExisting pass1) users groups
@@ -180,7 +181,7 @@ setupMultiUserPG r ownerConnstring users groups =
     pass1 = ownerConnstring.connstring_user_pass
 
 setupNakedPG :: Reporter Report -> Postgres.DatabaseName -> Op
-setupNakedPG r dbname =
+setupNakedPG r dbname = packagesKept $
     Postgres.database
         (contramap InitPostgres r)
         cluster
@@ -199,7 +200,7 @@ remoteSetupPG ::
     (InitSetup FilePath -> directive) ->
     InitSetup FilePath ->
     Op
-remoteSetupPG r simulate selfRemote selfpath toSpec cfg =
+remoteSetupPG r simulate selfRemote selfpath toSpec cfg = packagesKept $
     op "init-remotely" (deps [remoteInit `inject` uploadSecrets]) id
   where
     rsyncRemote :: Rsync.Remote

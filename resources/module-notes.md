@@ -2185,7 +2185,7 @@ copy of the binary as `run serve --follow R --label P [--follow-key P=K] [--foll
 - **Found by the Layer 2 run and fixed:** the unit's `systemctl` comes with a `systemd` package node whose `down` is
   `apt-get remove -q systemd`: the first `run down` failed on it (apt asked for confirmation; it would otherwise have
   removed systemd from the host). The whole graph is `Edge.packagesKept`, as the edge's is. Any other recipe
-  declaring a unit through `Debian.systemctl` without that has the same `down` (audited under "What `run down`
+  declaring a unit through `Debian.systemctl` without that has the same `down` (all are wrapped now, see "What `run down`
   does to packages"; the wrapper is `Debian.Package.packagesKept` since feature `cb9ccf13`).
 **Run (2026-12-13, the author's workstation, podman 5.7, kernel 7.0):** Layer 0, `Test.TunnelHostFollowSpec` (6
 cases: the seed with and without a key, the directive's round trip and unknown keys, the unset fields absent from the
@@ -7850,30 +7850,45 @@ nothing was removed`) and nothing runs; nothing to remove runs nothing; otherwis
 `DEBIAN_FRONTEND=noninteractive`. Stdin stays detached for both. Only `down` changed: refs, shorthands, help, notes
 and the install argv of `deb`/`debs`/`aptIndex`/the batches are pinned in `Test.DebianPackageSpec`
 "deb, debs and their batches render as before". Not closed: a dependant installed between simulation and removal
-would go with it (apt has no "remove only these" flag). **Consequence for unwrapped recipes** (the audit below): a
+would go with it (apt has no "remove only these" flag). **Consequence for an unwrapped graph** (in the tree, only the smoke recipe that opts in, see "Wrapped" below): a
 `run down` that used to fail at the prompt now removes their declared packages when nothing else needs them
 (`rsync`, `openssl`, `postgresql`'s metapackage...) and fails, naming the dependants, when something does (`systemd`,
 `coreutils`). **The rule:** a recipe whose packages are the machine's rather than its own wraps
 its graph in `Debian.Package.packagesKept`, which makes every `deb` node's `down` a no-op (an `fmap`, so the whole
-graph). Only `down` changes: refs, help, notes and `dynamics` do not, so an existing declaration can adopt it without
-a changed representative (pinned in `Test.DebianPackageSpec` "packagesKept": same refs, `sameRepresentative` on
-every node, the package node's `down` runs nothing, another node's still runs). It moved there from
-`SreBox.TunnelEdge` (which keeps `Edge.packagesKept` as an alias, so the tunnel recipes are unchanged). Two limits:
-it sees `deb` nodes only (`isPackageNode`: a `Package` on `dynamics`); a `debs` set carries none and keeps its
-`down`. And it does nothing in a binary registering `batchPackages` (`salmon-migrator`): on the way down the rewrite
-replaces the wrapped nodes with one `apt-get remove` batch built from the same `Package`s.
-**Audit (2026-12-13, nothing changed):** no recipe in `salmon-ops-recipes` applies `packagesKept`, so each removes
-on `run down` what it declares. Shared system packages among them: `MicroDNS` and `Postgrest` (`systemd` through
-`Debian.systemctl`, plus `openssl`/`rsync`/`git-core`), `Initialize` (`passwd`, `coreutils`), `DNSRegistration`
-(`curl`, `openssl`, `rsync`), `PostgresMigrations` (`rsync`, `openssl`), `PostgresInit` (`postgresql`,
-`postgresql-client`, `postgresql-common`, `rsync`), `CabalBuilding` (`git-core`, `upx-ucl`, `libpq-dev`, `rsync`);
-in `salmon-ops`, `Self` (`rsync`, `ssh-client` on the commanding machine). `WireGuardMesh.hostOp`, `WireGuardVpn`,
-`TunnelSidecar` and `PgVectorDemo` take their binaries as arguments, so the caller decides: the only caller passing
-`Debian.wg`/`ip`/`nft` is `SreBox.TunnelEdge`, which wraps (as do `TunnelHost`, `TunnelKitJoin` and
-`TunnelTurnup.spokeOp`). In `salmon-apps`, `GcpToy` (`systemd`, `podman`, `ssh-client`), `PgVectorDemo`
-(`systemd`), `PgBackup` (`bash`, `rsync`) and `Migrator` (`openssl`, under `batchPackages`) do not wrap. Which of
-those should keep their packages is the owner's call; none was changed, since adopting the wrapper changes what
-their `run down` does.
+graph) and marks it `KeptOnDown` (`Salmon.Op.KeptOnDown`, a `dynamics` marker left out of `Representative` like
+`Contained`). Refs, help, notes and rendered `dynamics` do not change, so an existing declaration adopts it without a
+changed representative (pinned in `Test.DebianPackageSpec` "packagesKept": same refs, same `Representative` on every
+node, the package node's `down` runs nothing, another node's still runs, the marker is there once however often
+wrapped). `batchPackages` reads the marker: kept nodes are left out of the removal batch and stay as declared (still
+batched going up), so it now works under `salmon-migrator`'s rewrite. `packagesKeptTrack`/`packagesKeptTracked` wrap a
+`Track'`/`Tracked'`. It moved there from `SreBox.TunnelEdge` (which keeps `Edge.packagesKept` as an alias). Limit
+left: it sees `deb` nodes only (`isPackageNode`); a `debs` set carries no `Package` and keeps its `down` (nothing
+outside `Debian.Package` builds one). Two declarations of one package, one kept and one not, compare equal and the
+fold keeps whichever it met first, hence wrapping at the binary too.
+**Wrapped (owner's answer on PR 405, 2026-12-19: `run down` keeps their packages, as when it failed at apt's
+prompt).** Recipes, at their entry points: `MicroDNS` (`setupDNS`, `systemdMicroDNSWith`, `dnsSecretFile`,
+`sharedToken`, `selfSignedCert`, `selfSigningKey`), `Postgrest` (`setupPostgrest`, `systemdPostgrest`,
+`postgrestMigratedApi`), `Initialize.initialize`, `DNSRegistration` (`setupRegistration`, `registerMachine`),
+`PostgresMigrations` (`remoteMigrateOpaqueSetupAfter`, `pgPassword`, `pgConnstringFile`), `PostgresInit` (`setupPG`,
+`setupSingleUserPG`, `setupMultiUserPG`, `setupNakedPG`, `remoteSetupPG`), `CabalBuilding` (every builder and
+`cabalBinUpload`, `publishHackage`), `AppInstance` (`setupAppInstanceAfter`, `appInstanceOnPair`,
+`systemdAppInstance`, `uploadBinary`), `Gcp.VmProvision.handOff`, `PgVectorDemo.pgVectorDemo`; experimental:
+`CertSigning.acmeSignWith`, `GeneratedSite` (`generateSite`, `generateKitchenSinkSite`,
+`autoPublishKitchenSinkSiteRefreshing`), `KitchenSinkBlog` (`setupKS`, `systemdKitchenSinkBlog`),
+`KitchenSinkMultiSites` (`setupKS`, `stanzaUploadCerts`, `stanzaUploadSources`, `systemdKitchenSink`), and
+`TunnelTurnup.program` (the commanding side; the edge, host and kit graphs already were). Binaries, at `program`
+(`packagesKeptTrack`): `salmon-migrator` (under `batchPackages`), `salmon-gcp-toy`, `salmon-control-plane`,
+`salmon-init-locally`, `salmon-pg-backup`, `salmon-pgvector-demo`, `salmon-guest-fixtures`,
+`salmon-patroni-rootfs`, `salmon-toy-qemu-pg-ha` (`salmon-dev-host` already was); the WireGuard mesh fixture's
+rootfs graph. Opted in to removal (`packagesRemovedOnDown`, an identity that records the choice):
+`SreBox.DebianPackageSmoke.packagesGraph` and its fixture, whose point is the removal. Nothing re-renders: the
+binaries' Layer 0 pins (`salmon-apps-test`, the specs of each recipe) pass unchanged. **Guard:**
+`Test.PackagesKeptLintSpec` (Layer 0, source) fails on a module of `salmon-ops-recipes` (`src`, `fixtures`),
+`salmon-apps` (`src`, `app`) or the experimental package that imports a module of `salmon-ops` reaching
+`Debian.Package` (computed: `Debian.OS`, `Self`, `Netbird`, `PgVector`, `ClipCpp`, `Debootstrap`, `AptRepository`)
+unless it names `packagesKept`/`packagesKeptTrack`/`packagesKeptTracked`/`packagesRemovedOnDown`, or every module
+importing it is covered. It reads text, so it cannot see a covered module that wraps one graph and not another.
+**Not run:** a `run down` of any wrapped recipe on a machine; the experimental modules are compiled, not tested.
 
 `Debian.AptRepository`: the suite is `FixedSuite`, `CodenameSuffixed suffix` or `CodenameInfixed prefix suffix`
 (Google's `google-cloud-ops-agent-<codename>-2`), the codename read from `/etc/os-release` when the sources node

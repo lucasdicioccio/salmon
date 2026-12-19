@@ -80,16 +80,18 @@ program :: Reporter Debian.Report -> Track' Spec
 program r = Track (packagesGraph r)
 
 {- | One 'Debian.debWith' per package under a root, as a recipe declares them.
-With no package the root has nothing under it.
+With no package the root has nothing under it. Its @run down@ removes them
+('Debian.packagesRemovedOnDown'): the removal is what the Layer 3 cases test.
 -}
 packagesGraph :: Reporter Debian.Report -> Spec -> Op
 packagesGraph r s =
-    op "debian-packages" (deps [Debian.debWith r (Debian.Package p) | p <- s.specPackages]) $ \actions ->
-        actions
-            { help = "the Debian packages of the package-graph smoke test"
-            , notes = s.specPackages
-            , ref = mkRef "debian-package-smoke" s.specPackages
-            }
+    Debian.packagesRemovedOnDown $
+        op "debian-packages" (deps [Debian.debWith r (Debian.Package p) | p <- s.specPackages]) $ \actions ->
+            actions
+                { help = "the Debian packages of the package-graph smoke test"
+                , notes = s.specPackages
+                , ref = mkRef "debian-package-smoke" s.specPackages
+                }
 
 -------------------------------------------------------------------------------
 -- The local package source
