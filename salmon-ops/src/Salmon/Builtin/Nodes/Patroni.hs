@@ -44,6 +44,16 @@ judged: a replica is as healthy as a leader. @pending_restart@ is likewise
 parsed and /not/ judged -- whether a pending restart is the member's problem is
 the cluster-wide config node's question, not this one's. The REST API is
 spoken over plain HTTP; the unauthenticated @GET@s are all this needs.
+
+__@failsafe_mode@ is off__ (@specs\/pg-patroni.md@, T5): 'renderPatroni'
+writes no @failsafe_mode@, in @bootstrap.dcs@ or anywhere, so the cluster runs
+on Patroni's own default. When etcd loses quorum, the leader demotes itself
+and the cluster stays read-only until etcd is back; no member takes writes
+without the DCS. A cluster that would rather keep its leader writing while it
+can reach every member opts in through the cluster config node
+("Salmon.Builtin.Nodes.Patroni.ClusterConfig"'s @failsafeMode True@), a DCS key
+that Patroni applies without restarting anything. Both behaviours are
+observed on a real Patroni in @Test\/PatroniQuorumSpec.hs@.
 -}
 module Salmon.Builtin.Nodes.Patroni where
 

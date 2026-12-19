@@ -60,6 +60,7 @@ module Salmon.Builtin.Nodes.Patroni.ClusterConfig (
     parameter,
     dcsKey,
     absent,
+    failsafeMode,
     clusterConfig,
     configPatch,
 
@@ -155,6 +156,20 @@ parameter k v = Setting ["postgresql", "parameters", k] (String v)
 -- | A top-level DCS key, e.g. @loop_wait@ or @synchronous_mode@.
 dcsKey :: Text -> Value -> Setting
 dcsKey k = Setting [k]
+
+{- | @failsafe_mode@ (@specs\/pg-patroni.md@, T5): with it on, a leader that
+loses the DCS keeps its role for as long as every member listed in the DCS's
+@\/failsafe@ key answers its @POST \/failsafe@; with it off, the leader demotes
+itself when it cannot update its lease, and the cluster is read-only until the
+DCS is back.
+
+__Off is the default__, Patroni's own: "Salmon.Builtin.Nodes.Patroni" renders
+no @failsafe_mode@, so nothing turns it on unless a cluster config declares
+@failsafeMode True@. @failsafeMode False@ is not the same declaration as
+declaring nothing: it writes the key, and owns it.
+-}
+failsafeMode :: Bool -> Setting
+failsafeMode = dcsKey "failsafe_mode" . Bool
 
 -- | The key must not be in the DCS configuration; the patch removes it.
 absent :: [Text] -> Setting
