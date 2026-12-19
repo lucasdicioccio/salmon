@@ -57,11 +57,14 @@ module Test.Harness (
     testVmAddr4,
     testVmAddr5,
     testVmAddr6,
+    testVmAddr7,
+    testVmAddr8,
     ensureTestBridge,
     detachFromBridge,
     reattachToBridge,
     withVm,
     withVmAt,
+    withVmsSharingRootAt,
     VmAccess (..),
     sshToVm,
     sshArgv,
@@ -646,6 +649,13 @@ testVmAddr5, testVmAddr6 :: Text.Text
 testVmAddr5 = "10.99.0.6"
 testVmAddr6 = "10.99.0.7"
 
+{- | A seventh and eighth, for "Test.NetfilterVmsSpec"'s two guests on the
+smoke tree ('withVmsSharingRootAt'), on the same reasoning as 'testVmAddr3'.
+-}
+testVmAddr7, testVmAddr8 :: Text.Text
+testVmAddr7 = "10.99.0.8"
+testVmAddr8 = "10.99.0.9"
+
 {- | Takes a guest's tap off the shared bridge: a partition at the bridge,
 below anything the guest runs. Nothing reaches the guest and nothing leaves
 it, the harness's own ssh included, so whatever a spec does while it lasts
@@ -777,32 +787,69 @@ withVmAt addr rootfs act = do
     base <- shortTempBase
     withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir -> do
         identityFile <- ensureVmSshAccess tmpdir rootfs
-        (vmOp, tapName) <- bringUpVm tmpdir identityFile
-        -- Once 'upTree' above has returned successfully, the qemu process
-        -- exists — from here on, 'runDown vmOp' must run no matter what,
-        -- including a 'waitForSsh' timeout. This inner 'bracket' owns that
-        -- teardown outright; the outer 'withTempDirectory' can no
-        -- longer be the only thing standing between a thrown exception and
-        -- an orphaned qemu process.
-        bracket
-            (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName))
-            (const (void (runDown vmOp)))
-            (\access -> (waitForSsh access `onException` reportVmUnit tmpdir) >> act access)
+        bootVmAt tmpdir identityFile addr rootfs act
+
+{- | Several guests booted from /one/ rootfs at once, one per address, all
+up before the action runs and all taken down after it, however it exits.
+
+Not two nested 'withVmAt' calls on the same tree: each of those writes a
+fresh CA into the tree's @\/etc\/ssh\/ca.pub@, and sshd reads that file
+at every login, so the second boot locks the harness out of the first guest.
+Here one CA and one client key are made for all of them, and each guest
+gets its own directory (monitor socket, unit name) as 'withVmAt' gives it.
+
+The guests share a writable 9p root: what one writes to it the other sees,
+and it outlives both. A spec using this keeps its state in each guest's
+kernel or under @\/run@ (a tmpfs per guest) and writes nothing to the tree.
+-}
+withVmsSharingRootAt :: [Text.Text] -> FilePath -> ([VmAccess] -> IO a) -> IO a
+withVmsSharingRootAt addrs rootfs act = do
+    base <- shortTempBase
+    withTempDirectory base "salmon-ops-recipes-test-vm-keys" $ \keydir -> do
+        identityFile <- ensureVmSshAccess keydir rootfs
+        let boot [] acc = act (reverse acc)
+            boot (addr : rest) acc =
+                withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir ->
+                    bootVmAt tmpdir identityFile addr rootfs (\access -> boot rest (access : acc))
+        boot addrs []
+
+{- | Boots one guest whose directory and login are already made, then runs the
+action; see 'withVmAt'.
+
+Teardown ('runDown vmOp') is guaranteed from the moment 'upTree' has
+actually brought the qemu process up, whatever happens afterwards --
+including 'waitForSsh' timing out: once 'upTree' succeeds, an inner
+@bracket _ (const (void (runDown vmOp)))@ owns teardown outright, and
+'waitForSsh' runs strictly inside that scope.
+-}
+bootVmAt :: FilePath -> FilePath -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
+bootVmAt tmpdir identityFile addr rootfs act = do
+    (vmOp, tapName) <- bringUpVm
+    -- Once 'upTree' above has returned successfully, the qemu process
+    -- exists — from here on, 'runDown vmOp' must run no matter what,
+    -- including a 'waitForSsh' timeout. This inner 'bracket' owns that
+    -- teardown outright; the caller's temporary directory can no longer be
+    -- the only thing standing between a thrown exception and an orphaned
+    -- qemu process.
+    bracket
+        (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName))
+        (const (void (runDown vmOp)))
+        (\access -> (waitForSsh access `onException` reportVmUnit) >> act access)
   where
-    vmNameOf :: FilePath -> Text.Text
-    vmNameOf tmpdir = Text.pack ("salmon-test-vm-" <> takeWhile (/= '/') (reverse tmpdir))
+    vmName :: Text.Text
+    vmName = Text.pack ("salmon-test-vm-" <> takeWhile (/= '/') (reverse tmpdir))
     -- qemu's stderr and the guest's serial console go to the unit's journal:
     -- without them a guest that never answers SSH looks the same as a qemu
     -- that never started.
-    reportVmUnit :: FilePath -> IO ()
-    reportVmUnit tmpdir = do
-        let unit = "salmon-vm-" <> Text.unpack (vmNameOf tmpdir) <> ".service"
+    reportVmUnit :: IO ()
+    reportVmUnit = do
+        let unit = "salmon-vm-" <> Text.unpack vmName <> ".service"
         r <- try (readProcessWithExitCode "journalctl" ["--user", "--unit", unit, "--no-pager", "--output", "cat", "--lines", "40"] "") :: IO (Either IOException (ExitCode, String, String))
         hPutStrLn stderr $ case r of
             Right (_, out, _) -> "withVm: the last lines of " <> unit <> "'s journal (qemu's stderr, the guest console):\n" <> out
             Left e -> "withVm: could not read " <> unit <> "'s journal: " <> show e
-    bringUpVm :: FilePath -> FilePath -> IO (Op, LinuxBridge.DevName)
-    bringUpVm tmpdir identityFile = do
+    bringUpVm :: IO (Op, LinuxBridge.DevName)
+    bringUpVm = do
         ensureTestBridge
         tapName <- freshTapName
         mac <- freshMac
@@ -814,7 +861,7 @@ withVmAt addr rootfs act = do
         (reporterTap, _) <- capture
         let cfg =
                 Qemu.VmConfig
-                    { Qemu.vm_name = vmNameOf tmpdir
+                    { Qemu.vm_name = vmName
                     , Qemu.vm_memory_mb = 512
                     , Qemu.vm_smp = 1
                     , Qemu.vm_rootfs = rootfs
