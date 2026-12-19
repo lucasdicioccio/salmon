@@ -1,20 +1,25 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | T5 of @specs\/pg-patroni.md@: lose etcd quorum (stop two of three
-members) and watch what the leader does, with @failsafe_mode@ off and on; and
+members) and watch what the leader does, with @failsafe_mode@ on and off; and
 pin the default the Patroni builtin runs with.
 
-__The default is off__, and it is Patroni's own: 'Patroni.renderPatroni'
-writes no @failsafe_mode@ (pinned in 'tests'), so a cluster declared with the
-builtin demotes its leader when the DCS goes, and opting in is a cluster config
-declaration ('failsafeMode' @True@), a DCS key Patroni applies with no restart.
+__The default is on, for a new cluster only.__ 'Patroni.renderPatroni' still
+writes no @failsafe_mode@ (pinned in 'tests'), so an existing member's
+@patroni.yml@ is unchanged; the setting is a bootstrap-only fragment beside it
+('Patroni.newClusterDefaults'), written only where the data directory holds no
+cluster yet. So a cluster the builtin creates bootstraps with it on, and a
+cluster that existed before keeps what its DCS says. Either changes it later
+through a cluster config declaration ('failsafeMode'), a DCS key Patroni
+applies with no restart.
 
 One scenario ('t5'), written against a 'QuorumLab' (how a member is reached,
 how an etcd member is stopped and started, how a member's Patroni is frozen),
 and run on two labs:
 
 * __Layer 2__ ('sandboxTests'): three etcd members and two Patroni members in
-  one rootless podman container (started with @--init@, which reaps the
+  one rootless podman container, a new cluster bootstrapped with the
+  builtin's fragment (started with @--init@, which reaps the
   postmaster a demotion stops, as T2's lab found). An
   etcd member stopped is its process terminated; started again, it is the same
   command on the same data directory. Freezing a Patroni is @SIGSTOP@ to it:
@@ -53,14 +58,16 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (sort)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Network.HTTP.Client (defaultManagerSettings, httpLbs, managerResponseTimeout, newManager, parseRequest, responseBody, responseStatus, responseTimeoutMicro)
 import Network.HTTP.Types.Status (statusCode)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, stderr)
+import System.IO (hPutStrLn, readFile', stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
 import Test.QuickCheck (Gen, Property, chooseInt, counterexample, elements, forAll, listOf, shuffle, (===), (==>))
@@ -78,7 +85,10 @@ import Salmon.Builtin.Nodes.Patroni.RollingMaintenance (RollingMaintenance (..))
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..), Actions (..))
+import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Ref (mkRef)
+import Salmon.Reporter (silent)
 
 import Test.Harness
 import Test.PatroniVms
@@ -137,6 +147,10 @@ secs t = Text.pack (show (fromIntegral (round (t * 10) :: Int) / 10 :: Double)) 
 
 -------------------------------------------------------------------------------
 -- Layer 0
+
+-- | Every node of an op's graph, folded as the drivers fold it.
+graphNodes :: Op -> [Act Extension]
+graphNodes o = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
 
 genSample :: [Text] -> Gen WriteSample
 genSample ns = WriteSample . (/ 4) . fromIntegral <$> chooseInt (0, 400) <*> elements ns <*> elements [False, True]
@@ -225,23 +239,74 @@ tests =
                 assertEqual "c" Nothing (lastAcceptedBy "c" ss)
             ]
         , testGroup
-            "the default is pinned: off, Patroni's own"
+            "the default is pinned: on at bootstrap, patroni.yml unchanged"
             [ testProperty "no patroni.yml the builtin renders mentions failsafe_mode" $
                 forAll genConfig $ \c -> not ("failsafe" `Text.isInfixOf` Patroni.renderPatroni c)
             , testCase "bootstrap.dcs carries exactly the timings, the lag bound and postgresql" $ do
                 let yml = Text.lines (Patroni.renderPatroni (sandboxMember "a" 5432 8008 "17"))
                     dcsKeys = [Text.strip (Text.takeWhile (/= ':') l) | l <- takeWhile (Text.isPrefixOf "    ") (drop 1 (dropWhile (/= "  dcs:") yml)), not (Text.isPrefixOf "      " l)]
                 assertEqual "" ["ttl", "loop_wait", "retry_timeout", "maximum_lag_on_failover", "postgresql"] dcsKeys
-            , testCase "opting in is one DCS key, patched as a boolean" $ do
+            , testCase "the fragment is bootstrap.dcs.failsafe_mode and nothing else, beside patroni.yml" $ do
+                assertEqual "" "bootstrap:\n  dcs:\n    failsafe_mode: true\n" Patroni.renderNewClusterDefaults
+                let c = sandboxMember "a" 5432 8008 "17"
+                assertEqual "" "/etc/patroni-a/bootstrap-failsafe.yml" (Patroni.newClusterDefaultsFile c)
+            , testCase "every member declares it once, under the setup Patroni starts on" $ do
+                let c = sandboxMember "a" 5432 8008 "17"
+                    acts = graphNodes (Patroni.patroniMember silent ignoreTrack ignoreTrack c)
+                    mine = [a | a <- acts, a.shorthand == "patroni-new-cluster-defaults"]
+                assertEqual "nodes" 1 (length mine)
+                assertEqual "ref" [mkRef "patroni-new-cluster-defaults" (Patroni.newClusterDefaultsFile c)] [a.extension.ref | a <- mine]
+            , testCase "written only where no cluster is: the verdict" $ do
+                assertEqual "fragment there" Success (Patroni.newClusterDefaultsVerdict True False)
+                assertEqual "fragment there, cluster too" Success (Patroni.newClusterDefaultsVerdict True True)
+                assertEqual "a member that already has data" Success (Patroni.newClusterDefaultsVerdict False True)
+                assertBool "a member with no data yet" (isFailure (Patroni.newClusterDefaultsVerdict False False))
+            , testCase "a member with no data yet: up writes the fragment, once" $ withTempDir $ \tmp -> do
+                let frag = tmp </> "etc" </> "bootstrap-failsafe.yml"
+                    node = Patroni.newClusterDefaultsAt frag (tmp </> "data")
+                assertBool "check before" . isFailure =<< checkOf node
+                assertBool "up" =<< runUp node
+                assertEqual "written" (Text.unpack Patroni.renderNewClusterDefaults) =<< readFile' frag
+                assertEqual "check after" Success =<< checkOf node
+            , testCase "a member that already has data: nothing is written" $ withTempDir $ \tmp -> do
+                let frag = tmp </> "etc" </> "bootstrap-failsafe.yml"
+                    dat = tmp </> "data"
+                    node = Patroni.newClusterDefaultsAt frag dat
+                createDirectoryIfMissing True dat
+                writeFile (dat </> "PG_VERSION") "17\n"
+                assertEqual "check" Success =<< checkOf node
+                assertBool "up" =<< runUp node
+                assertBool "the fragment was written on an existing member" . not =<< doesFileExist frag
+                -- and up alone (a cluster that appeared after the check) writes nothing either
+                case node.node of
+                    Actions a -> a.extension.up
+                    Actionless -> assertFailure "no actions"
+                assertBool "up wrote on an existing member" . not =<< doesFileExist frag
+            , testCase "an empty data directory is no cluster; an absent one neither" $ withTempDir $ \tmp -> do
+                let dat = tmp </> "data"
+                assertBool "absent" . not =<< Patroni.dataDirInUse dat
+                createDirectoryIfMissing True dat
+                assertBool "empty" . not =<< Patroni.dataDirInUse dat
+                writeFile (dat </> "postmaster.opts") ""
+                assertBool "anything in it" =<< Patroni.dataDirInUse dat
+            , testCase "changing it is one DCS key, patched as a boolean" $ do
                 assertEqual "on" (object ["failsafe_mode" .= True]) (patchBody [failsafeMode True])
                 assertEqual "off" (object ["failsafe_mode" .= False]) (patchBody [failsafeMode False])
-            , testCase "a cluster on the default differs from an opt-in, and from an explicit off" $ do
+            , testCase "a cluster without the key differs from either declaration" $ do
                 let def = object ["ttl" .= (30 :: Int)]
                 assertEqual "on" ["failsafe_mode: declared true, absent"] (differences [failsafeMode True] def)
                 assertEqual "off" ["failsafe_mode: declared false, absent"] (differences [failsafeMode False] def)
                 assertEqual "in place" [] (differences [failsafeMode True] (object ["failsafe_mode" .= True]))
             ]
         ]
+  where
+    checkOf :: Op -> IO CheckResult
+    checkOf o = case o.node of
+        Actions a -> a.extension.check
+        Actionless -> assertFailure "no actions"
+    isFailure r = case r of
+        Failure _ -> True
+        _ -> False
 
 -------------------------------------------------------------------------------
 -- The scenario, on any lab
@@ -339,43 +404,24 @@ demoteBound = 60
 note :: String -> IO ()
 note s = hPutStrLn stderr ("NOTE: " <> s)
 
-{- | T5 on a lab whose members are up and replicating, on the builtin's
-default (no @failsafe_mode@ in the DCS).
+{- | T5 on a lab whose members are up and replicating, on a cluster that the
+builtin's fragment bootstrapped: @failsafe_mode@ on from the start, with no
+cluster config declared. Then the cluster config node turns it off and the
+same loss is repeated.
 -}
 t5 :: QuorumLab -> IO ()
 t5 lab = do
     let ms = lab.ql_members
         rm = RollingMaintenance "demo" [(m.qm_config.pat_name, m.qm_rest) | m <- ms] Nothing Nothing 180
-        optIn = clusterConfig (ClusterConfig [failsafeMode True] rm)
+        optOut = clusterConfig (ClusterConfig [failsafeMode False] rm)
         [_, e2, e3] = lab.ql_etcd
 
-    -- the default, as the cluster sees it: no failsafe_mode in the DCS
+    -- the default, as a new cluster sees it: failsafe_mode on in the DCS, from bootstrap alone
     leader0 <- awaitSettled lab "settled"
     cfg <- httpGet (head ms).qm_rest "/config"
     case cfg >>= \(_, b) -> decodeStrict b of
-        Just v | v /= Object KeyMap.empty -> assertEqual "the default: no failsafe_mode in /config" Nothing (lookupPath ["failsafe_mode"] v)
+        Just v | v /= Object KeyMap.empty -> assertEqual "a new cluster's default: failsafe_mode on in /config" (Just (Bool True)) (lookupPath ["failsafe_mode"] v)
         _ -> failWithLogs lab ("no /config: " <> show cfg)
-    note ("T5 starts with " <> Text.unpack leader0 <> " leading, failsafe_mode absent")
-
-    -- off: stop two of three etcd members; the leader goes read-only
-    lostOff <- getCurrentTime
-    lab.ql_stop_etcd e2
-    lab.ql_stop_etcd e3
-    off <- sampleWrites lab "off" lostOff (demoteBound + 20)
-    note ("failsafe off: " <> Text.unpack leader0 <> " last took a write " <> show (lastAcceptedBy leader0 off) <> "s after quorum was lost")
-    unless (null (readOnlyProblems demoteBound off)) $
-        failWithLogs lab ("T5, failsafe off: " <> show (readOnlyProblems demoteBound off) <> "\nsamples: " <> show off)
-    lab.ql_start_etcd e2
-    lab.ql_start_etcd e3
-    leader1 <- awaitSettled lab "back-1"
-
-    -- opt in through the cluster config node: one DCS key, nothing restarted
-    ok <- runUp optIn
-    unless ok $ failWithLogs lab "the failsafe_mode opt-in's run up failed"
-    top <- case optIn.node of
-        Actions a -> pure a.extension
-        Actionless -> assertFailure "no actions"
-    assertEqual "opt-in check" Success =<< top.check
     -- the leader records who it must reach in the DCS once it runs with failsafe_mode on
     deadline <- addUTCTime 60 <$> getCurrentTime
     let awaitKey = do
@@ -387,27 +433,48 @@ t5 lab = do
                     | now > deadline -> failWithLogs lab ("the DCS's /failsafe key never listed every member; last: " <> show k)
                     | otherwise -> threadDelay 2000000 >> awaitKey
     awaitKey
-    leader2 <- awaitSettled lab "opted-in"
-    when (leader2 /= leader1) $ note ("the opt-in moved the leader from " <> Text.unpack leader1 <> " to " <> Text.unpack leader2)
+    note ("T5 starts with " <> Text.unpack leader0 <> " leading, failsafe_mode on from bootstrap")
 
-    -- on: the same loss; the leader keeps writing while it reaches every member
+    -- on: stop two of three etcd members; the leader keeps writing while it reaches every member
     lostOn <- getCurrentTime
     lab.ql_stop_etcd e2
     lab.ql_stop_etcd e3
     on <- sampleWrites lab "on" lostOn (3 * 30)
-    note ("failsafe on: " <> Text.unpack leader2 <> " took " <> show (length [() | s <- on, s.ws_member == leader2, s.ws_accepted]) <> " writes over 90s without quorum")
-    unless (null (keptWritingProblems leader2 on)) $
-        failWithLogs lab ("T5, failsafe on: " <> show (keptWritingProblems leader2 on) <> "\nsamples: " <> show on)
+    note ("failsafe on: " <> Text.unpack leader0 <> " took " <> show (length [() | s <- on, s.ws_member == leader0, s.ws_accepted]) <> " writes over 90s without quorum")
+    unless (null (keptWritingProblems leader0 on)) $
+        failWithLogs lab ("T5, failsafe on: " <> show (keptWritingProblems leader0 on) <> "\nsamples: " <> show on)
 
     -- ... and only while it reaches every member: freeze the other member's Patroni
-    let [other] = filter (/= leader2) (names lab)
+    let [other] = filter (/= leader0) (names lab)
     frozenAt <- getCurrentTime
     lab.ql_freeze other
     unreached <- sampleWrites lab "unreached" frozenAt (demoteBound + 20)
     lab.ql_thaw other
-    note ("failsafe on, " <> Text.unpack other <> " out of reach: " <> Text.unpack leader2 <> " last took a write " <> show (lastAcceptedBy leader2 unreached) <> "s after")
+    note ("failsafe on, " <> Text.unpack other <> " out of reach: " <> Text.unpack leader0 <> " last took a write " <> show (lastAcceptedBy leader0 unreached) <> "s after")
     unless (null (readOnlyProblems demoteBound unreached)) $
         failWithLogs lab ("T5, failsafe on, a member out of reach: " <> show (readOnlyProblems demoteBound unreached) <> "\nsamples: " <> show unreached)
+    lab.ql_start_etcd e2
+    lab.ql_start_etcd e3
+    leader1 <- awaitSettled lab "back-1"
+
+    -- off, through the cluster config node: one DCS key, nothing restarted
+    ok <- runUp optOut
+    unless ok $ failWithLogs lab "the failsafe_mode opt-out's run up failed"
+    top <- case optOut.node of
+        Actions a -> pure a.extension
+        Actionless -> assertFailure "no actions"
+    assertEqual "opt-out check" Success =<< top.check
+    leader2 <- awaitSettled lab "opted-out"
+    when (leader2 /= leader1) $ note ("the opt-out moved the leader from " <> Text.unpack leader1 <> " to " <> Text.unpack leader2)
+
+    -- off: the same loss; the leader goes read-only
+    lostOff <- getCurrentTime
+    lab.ql_stop_etcd e2
+    lab.ql_stop_etcd e3
+    off <- sampleWrites lab "off" lostOff (demoteBound + 20)
+    note ("failsafe off: " <> Text.unpack leader2 <> " last took a write " <> show (lastAcceptedBy leader2 off) <> "s after quorum was lost")
+    unless (null (readOnlyProblems demoteBound off)) $
+        failWithLogs lab ("T5, failsafe off: " <> show (readOnlyProblems demoteBound off) <> "\nsamples: " <> show off)
 
     lab.ql_start_etcd e2
     lab.ql_start_etcd e3
@@ -420,7 +487,7 @@ sandboxTests :: TestTree
 sandboxTests =
     testGroup
         "Patroni T5 (Layer 2, three etcd and two Patroni members in a podman sandbox)"
-        [ testCase "T5: two of three etcd members stopped; failsafe off goes read-only, on keeps writing while every member answers" sandboxScenario
+        [ testCase "T5: a new cluster bootstraps with failsafe on and keeps writing through two of three etcd members stopped; turned off, it goes read-only" sandboxScenario
         ]
 
 sandboxMember :: String -> Int -> Int -> Text -> Patroni.PatroniConfig
@@ -539,6 +606,8 @@ sandboxScenario = requireExecutable "podman" $ withTempDir $ \dir -> do
                 let c = m.qm_config
                 _ <- sh "root" ("mkdir -p " <> c.pat_config_dir <> " " <> Patroni.pgConfigDir c <> " && touch " <> Patroni.pgConfigDir c <> "/postgresql.conf && chown -R postgres " <> c.pat_config_dir <> " " <> Patroni.pgConfigDir c)
                 write (Patroni.patroniFile c) (Text.unpack (Patroni.renderPatroni c))
+                -- what the builtin's newClusterDefaults writes on a member with no data yet
+                write (Patroni.newClusterDefaultsFile c) (Text.unpack Patroni.renderNewClusterDefaults)
                 write c.pat_secrets_file secretsFragment
                 void (sh "root" ("chown postgres " <> Patroni.patroniFile c <> " " <> c.pat_secrets_file <> " && chmod 0600 " <> c.pat_secrets_file))
             startPatroni n = void (sh "postgres" ("nohup /usr/bin/patroni /etc/patroni-" <> Text.unpack n <> " > /tmp/patroni-" <> Text.unpack n <> ".log 2>&1 &"))
@@ -596,7 +665,7 @@ vmTests :: TestTree
 vmTests =
     testGroup
         "Patroni T5 (Layer 3, three guests)"
-        [ testCase "T5: etcd on every guest, two stopped; failsafe off goes read-only, on keeps writing while every member answers" vmScenario
+        [ testCase "T5: etcd on every guest, two stopped; a new cluster keeps writing with failsafe on from bootstrap, goes read-only once turned off" vmScenario
         ]
 
 -- | A member on a guest: its own address, etcd on every guest, the bridge's /24 admitted.
@@ -679,6 +748,7 @@ vmScenario = requirePatroniVmPrereqs $
                         , "&& chown -R postgres:postgres", c.pat_config_dir, "/etc/postgresql"
                         ]
                     writeOn vm (Patroni.patroniFile c) (Text.unpack (Patroni.renderPatroni c))
+                    writeOn vm (Patroni.newClusterDefaultsFile c) (Text.unpack Patroni.renderNewClusterDefaults)
                     writeOn vm c.pat_secrets_file secretsFragment
                     let unit = Patroni.unitConfig c
                     writeOn vm (Systemd.unitFilePath unit) (Text.unpack (Systemd.render_config unit))

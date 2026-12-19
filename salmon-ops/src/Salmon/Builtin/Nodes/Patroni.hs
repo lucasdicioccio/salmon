@@ -45,20 +45,30 @@ parsed and /not/ judged -- whether a pending restart is the member's problem is
 the cluster-wide config node's question, not this one's. The REST API is
 spoken over plain HTTP; the unauthenticated @GET@s are all this needs.
 
-__@failsafe_mode@ is off__ (@specs\/pg-patroni.md@, T5): 'renderPatroni'
-writes no @failsafe_mode@, in @bootstrap.dcs@ or anywhere, so the cluster runs
-on Patroni's own default. When etcd loses quorum, the leader demotes itself
-and the cluster stays read-only until etcd is back; no member takes writes
-without the DCS. A cluster that would rather keep its leader writing while it
-can reach every member opts in through the cluster config node
-("Salmon.Builtin.Nodes.Patroni.ClusterConfig"'s @failsafeMode True@), a DCS key
-that Patroni applies without restarting anything. Both behaviours are
-observed on a real Patroni in @Test\/PatroniQuorumSpec.hs@.
+__@failsafe_mode@ is on for a new cluster, and only for a new one__
+(@specs\/pg-patroni.md@, T5; the owner's decision after PR 401). With it on,
+a leader that loses the DCS keeps writing while it can reach every member;
+with it off (Patroni's own default) it demotes itself and the cluster stays
+read-only until etcd is back. 'renderPatroni' still writes no
+@failsafe_mode@, so a declared member's @patroni.yml@ is what it was before.
+The setting is a separate fragment in the configuration directory
+('newClusterDefaults', @bootstrap-failsafe.yml@), carrying only
+@bootstrap.dcs.failsafe_mode: true@: Patroni reads @bootstrap.dcs@ only when
+it initialises a cluster, so the key reaches the DCS of a cluster that does
+not exist yet and of no other. The fragment is written only on a member
+whose data directory is absent or empty ('dataDirInUse'), so a member that
+already has data never gets the file, the unit does not watch it, and
+nothing on an existing member changes or restarts. A new member joining an
+existing cluster does get it and never reads it (it clones, it does not
+initialise). A cluster changes the setting afterwards through the cluster
+config node ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"'s @failsafeMode@),
+a DCS key that Patroni applies without restarting anything. Both behaviours
+are observed on a real Patroni in @Test\/PatroniQuorumSpec.hs@.
 -}
 module Salmon.Builtin.Nodes.Patroni where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Exception (Exception, IOException, SomeException, throwIO, try)
 import Control.Monad (when)
 import Data.Char (isAlphaNum)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, encode, withObject, (.!=), (.:?))
@@ -80,8 +90,8 @@ import Network.HTTP.Client (
  )
 import Network.HTTP.Types.Status (statusCode)
 import Network.HTTP.Types.URI (renderSimpleQuery)
-import System.Directory (doesFileExist)
-import System.FilePath ((</>))
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.FilePath (takeDirectory, (</>))
 import qualified System.Posix.Types as Posix
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -555,7 +565,7 @@ patroniMember r systemctl patroniBin c =
     prereqs =
         op
             "patroni-setup"
-            (deps [justInstall patroniBin, configFile, secrets, mask, pgConfSeed c])
+            (deps [justInstall patroniBin, configFile, secrets, mask, pgConfSeed c, newClusterDefaults c])
             id
 
     configFile = FS.filecontentsInSharedDir (FS.FileContents (patroniFile c) (renderPatroni c))
@@ -564,6 +574,68 @@ patroniMember r systemctl patroniBin c =
     secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode))
 
     mask = Systemd.maskedUnit r systemctl Systemd.System (debianClusterUnit c)
+
+{- | @failsafe_mode: true@ in @bootstrap.dcs@, for a cluster that does not
+exist yet (the module's header says why). A YAML fragment beside
+@patroni.yml@ ('newClusterDefaultsFile'), which Patroni merges into it when it
+loads the directory; 'renderPatroni' is untouched.
+
+The check is satisfied when the fragment is there, or when the member's data
+directory already holds a cluster: then bootstrap is behind it and the
+fragment is not written, which is what keeps an existing member's
+configuration directory as it was. Otherwise @up@ writes it (and still writes
+nothing if a cluster appeared in between). Written once: afterwards it is
+never rewritten, and @down@ leaves it, like @patroni.yml@'s directory.
+-}
+newClusterDefaults :: PatroniConfig -> Op
+newClusterDefaults c = newClusterDefaultsAt (newClusterDefaultsFile c) (pgDataDir c)
+
+-- | Where 'newClusterDefaults' writes the fragment.
+newClusterDefaultsFile :: PatroniConfig -> FilePath
+newClusterDefaultsFile c = c.pat_config_dir </> "bootstrap-failsafe.yml"
+
+-- | The fragment, the same for every member and every cluster.
+renderNewClusterDefaults :: Text
+renderNewClusterDefaults = renderYaml (YM [("bootstrap", YM [("dcs", YM [("failsafe_mode", YB True)])])])
+
+-- | Whether 'newClusterDefaults' has anything to write: the fragment present, then the data directory in use ('dataDirInUse').
+newClusterDefaultsVerdict :: Bool -> Bool -> CheckResult
+newClusterDefaultsVerdict fragmentPresent clusterPresent
+    | fragmentPresent = Success
+    | clusterPresent = Success
+    | otherwise = Failure "no cluster here yet, and no failsafe_mode for its bootstrap"
+
+-- | 'newClusterDefaults' with its two paths given: the fragment, and the data directory it is guarded by.
+newClusterDefaultsAt :: FilePath -> FilePath -> Op
+newClusterDefaultsAt fragment dataDir =
+    op "patroni-new-cluster-defaults" (deps [FS.sharedDir (FS.Directory (takeDirectory fragment))]) $ \actions ->
+        actions
+            { help = "failsafe_mode on at bootstrap, for a cluster that does not exist yet: " <> Text.pack fragment
+            , notes =
+                [ "bootstrap.dcs only: Patroni reads it when it initialises a cluster, never afterwards"
+                , "not written where the data directory already holds a cluster; never rewritten"
+                ]
+            , ref = mkRef "patroni-new-cluster-defaults" fragment
+            , check = newClusterDefaultsVerdict <$> doesFileExist fragment <*> clusterPresent
+            , up = do
+                present <- clusterPresent
+                when (not present) $ do
+                    ByteString.writeFile fragment (Text.encodeUtf8 renderNewClusterDefaults)
+                    FS.applyOwnership (FS.FileOwnership fragment Nothing Nothing (0o644 :: Posix.FileMode))
+            }
+  where
+    clusterPresent = dataDirInUse dataDir
+
+{- | Whether a data directory holds (or may hold) a cluster: present and not
+empty, or present and not readable. Patroni initialises only an absent or
+empty one, and an unreadable one is not taken for empty.
+-}
+dataDirInUse :: FilePath -> IO Bool
+dataDirInUse dataDir = do
+    present <- doesDirectoryExist dataDir
+    if not present
+        then pure False
+        else either (\(_ :: IOException) -> True) (not . null) <$> try (listDirectory dataDir)
 
 {- | Postgres' configuration directory, the service user's, holding a
 @postgresql.conf@ for Patroni to build on.
