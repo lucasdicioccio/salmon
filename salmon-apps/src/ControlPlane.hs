@@ -19,14 +19,13 @@ Every secret is pre-provisioned on the machine that reads it: the pair's
 passfiles where "SreBox.PostgresPairPrereqs" says, and each application
 role's @.pgpass@ under the declared directories. This binary moves none.
 -}
-module ControlPlane (main, configure, Declaration (..), loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith) where
+module ControlPlane (main, configure, Declaration (..), loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith, loadPatroniWith) where
 
 import Control.Exception (throwIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import Data.Bifunctor (first)
-import Data.List (intercalate)
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
 import Options.Applicative (execParser, fullDesc, header, info, progDesc)
@@ -85,29 +84,21 @@ loadDeclaration :: FilePath -> IO (Either String Declaration)
 loadDeclaration = loadDeclarationWith Nothing
 
 {- | The declaration in a file: a Patroni one when it has a @cp_patroni@ key
-(its binaries anchored as 'loadSeed' anchors them), else a pair's, read by
-'loadSeedWith'. A Patroni declaration does not read @cp_terraform@ yet: one
-that has it, or @cp_pair@, or a @--terraform-outputs@, is refused rather
-than half-read.
+(read by 'loadPatroniWith'), else a pair's, read by 'loadSeedWith'. One with
+both @cp_patroni@ and @cp_pair@ is refused rather than half-read.
 -}
 loadDeclarationWith :: Maybe FilePath -> FilePath -> IO (Either String Declaration)
 loadDeclarationWith outputsOverride path = do
     bytes <- LByteString.readFile path
-    home <- takeDirectory <$> makeAbsolute path
     case Aeson.eitherDecode bytes of
         Right (Aeson.Object o)
             | KeyMap.member "cp_patroni" o ->
-                pure $ case refusals o of
-                    [] -> PatroniDeclaration . anchoredPatroni home <$> Aeson.parseEither Aeson.parseJSON (Aeson.Object o)
-                    rs -> Left (intercalate "; " rs)
+                if present "cp_pair" o
+                    then pure (Left "a declaration with cp_patroni has no cp_pair: the database tier is one or the other")
+                    else fmap PatroniDeclaration <$> loadPatroniWith outputsOverride path
         _ -> fmap PairDeclaration <$> loadSeedWith outputsOverride path
   where
     present k o = maybe False (/= Aeson.Null) (KeyMap.lookup k o)
-    refusals o =
-        [ "a declaration with cp_patroni has no cp_pair: the database tier is one or the other" | present "cp_pair" o]
-            <> ["cp_terraform is not read for a Patroni declaration yet: write its addresses" | present "cp_terraform" o]
-            <> ["--terraform-outputs was given, but a Patroni declaration does not read Terraform outputs yet" | Just _ <- [outputsOverride]]
-    anchoredPatroni home cp = cp{PatroniSeed.cp_apps = [app{app_binary = anchorPath home app.app_binary} | app <- cp.cp_apps]}
 
 {- | The declaration in a file, the applications' binaries anchored at its
 directory when relative, and the addresses it leaves to Terraform filled
@@ -122,7 +113,18 @@ path in the declaration (a captured file, or a @live_workdir@) is read from
 the declaration's directory; one given here, from the current directory.
 -}
 loadSeedWith :: Maybe FilePath -> FilePath -> IO (Either String ControlPlaneSeed)
-loadSeedWith outputsOverride path = do
+loadSeedWith = loadWith Terraform.PairShape (\home cp -> cp{cp_apps = [app{app_binary = anchorPath home app.app_binary} | app <- cp.cp_apps]})
+
+{- | A Patroni declaration in a file ('loadSeedWith' for that shape): its
+binaries anchored, and the addresses its @cp_terraform@ leaves to Terraform
+(members, HAProxy boxes, bouncers, instances, load balancer boxes) filled in.
+-}
+loadPatroniWith :: Maybe FilePath -> FilePath -> IO (Either String PatroniControlPlaneSeed)
+loadPatroniWith = loadWith Terraform.PatroniShape (\home cp -> cp{PatroniSeed.cp_apps = [app{app_binary = anchorPath home app.app_binary} | app <- cp.cp_apps]})
+
+-- | Read, fill from Terraform (on the JSON, before decoding), decode, anchor.
+loadWith :: (Aeson.FromJSON a) => Terraform.Shape -> (FilePath -> a -> a) -> Maybe FilePath -> FilePath -> IO (Either String a)
+loadWith shape anchored outputsOverride path = do
     bytes <- LByteString.readFile path
     home <- takeDirectory <$> makeAbsolute path
     override <- traverse makeAbsolute outputsOverride
@@ -137,18 +139,16 @@ loadSeedWith outputsOverride path = do
                     r <- readOutputs t'.tf_outputs
                     pure $ do
                         outs <- first (Text.unpack . renderReadError) r
-                        v <- first (Text.unpack . Text.intercalate "; ") (Terraform.fillFromOutputs outs t' decl)
+                        v <- first (Text.unpack . Text.intercalate "; ") (Terraform.fillFromOutputsIn shape outs t' decl)
                         pure (setKey "cp_terraform" (Aeson.toJSON t') v)
             pure (anchored home <$> (filled >>= Aeson.parseEither Aeson.parseJSON))
   where
     terraformOf v = Aeson.withObject "ControlPlaneSeed" (\o -> (,) v <$> o Aeson..:? "cp_terraform") v
     withSource f h = h{handleSource = f h.handleSource}
-    anchorSource home (CapturedOutputs p) = CapturedOutputs (anchor home p)
-    anchorSource home (LiveWorkdir d ws) = LiveWorkdir (anchor home d) ws
+    anchorSource home (CapturedOutputs p) = CapturedOutputs (anchorPath home p)
+    anchorSource home (LiveWorkdir d ws) = LiveWorkdir (anchorPath home d) ws
     setKey k x (Aeson.Object o) = Aeson.Object (KeyMap.insert k x o)
     setKey _ _ v = v
-    anchored home cp = cp{cp_apps = [app{app_binary = anchor home app.app_binary} | app <- cp.cp_apps]}
-    anchor = anchorPath
 
 -- | A relative path, read from the declaration's directory.
 anchorPath :: FilePath -> FilePath -> FilePath
