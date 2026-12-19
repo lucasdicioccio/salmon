@@ -154,6 +154,141 @@ connection string's server is not used.
 routedAdmin :: MultiHost -> ConnString FilePath -> Admin
 routedAdmin m c = Admin c [] (Just m)
 
+{- | An unrouted 'Admin' from a libpq connection string, keyword/value
+(@host=db.internal port=5432 user=admin dbname=postgres sslmode=verify-full@)
+or URI (@postgresql://admin\@db.internal:5432/postgres?sslmode=verify-full@),
+and the path of the pre-provisioned file holding the admin's password.
+
+@host@ and @user@ are required (libpq would otherwise fall back to the local
+socket and the local OS user, which depend on the machine the string is read
+on), @port@ defaults to 5432 and @dbname@ to the user, as for libpq. Every
+other keyword goes to 'admin_options' as given (libpq rejects an unknown one
+when psql runs). A repeated keyword keeps its last value, as for libpq.
+
+__Refused, so no secret ends up in a directive, argv or a report__: a
+@password@, @sslpassword@ or @passfile@ keyword (or query parameter), a
+password in a URI's user part, and a list of several hosts or ports (use
+'routedAdmin'). The password goes in the file instead, read at @up@/@check@
+as for every node here. The error text names the problem only, never any part
+of the string, which may hold the very password it refuses.
+-}
+adminFromConninfo :: Text -> FilePath -> Either Text Admin
+adminFromConninfo s passfile = do
+    kvs <- parseConninfoText s
+    let lastValue k = case [v | (k', v) <- kvs, k' == k] of
+            [] -> Nothing
+            vs -> Just (last vs)
+        required k = case lastValue k of
+            Just v | not (Text.null v) -> Right v
+            _ -> Left ("the connection string has no " <> k)
+    case [k | (k, _) <- kvs, Text.toLower k `elem` refusedConninfoKeywords] of
+        [] -> pure ()
+        (k : _) -> Left (refusedSecret (Text.toLower k))
+    host <- required "host"
+    user <- required "user"
+    port <- maybe (Right 5432) portNumber (lastValue "port")
+    if Text.any (== ',') host then Left severalHosts else pure ()
+    let opts = [(k, v) | (k, v) <- kvs, k `notElem` ["host", "port", "user", "dbname"]]
+    pure (Admin (ConnString (Server host port) (User user) passfile (Database (maybe user id (lastValue "dbname")))) opts Nothing)
+  where
+    portNumber p
+        | not (Text.null p) && Text.length p <= 5 && Text.all (\c -> c >= '0' && c <= '9') p && n >= 1 && n <= 65535 = Right n
+        | Text.any (== ',') p = Left severalHosts
+        | otherwise = Left "the connection string's port is not a port number"
+      where
+        n = read (Text.unpack p) :: Int
+    severalHosts = "the connection string names several hosts or ports; give one server"
+
+-- | The refusal of a secret-bearing keyword: names the keyword, never its value.
+refusedSecret :: Text -> Text
+refusedSecret k = "the connection string may not carry " <> k <> "; give the admin's password in a file instead"
+
+-- | Keywords 'adminFromConninfo' refuses, compared in lower case.
+refusedConninfoKeywords :: [Text]
+refusedConninfoKeywords = ["password", "sslpassword", "passfile"]
+
+{- | The keyword/value pairs of a libpq connection string, in order, a URI's
+parts first (@user@, @host@, @port@, @dbname@) then its query parameters. A
+URI's user part with a password is refused (as the keyword @password@). The
+error text never quotes the input.
+-}
+parseConninfoText :: Text -> Either Text [(Text, Text)]
+parseConninfoText s
+    | Just rest <- Text.stripPrefix "postgresql://" s = parseConninfoUri rest
+    | Just rest <- Text.stripPrefix "postgres://" s = parseConninfoUri rest
+    | otherwise = keywordValues (Text.unpack s)
+  where
+    keywordValues :: String -> Either Text [(Text, Text)]
+    keywordValues str = case dropWhile isSpaceC str of
+        [] -> Right []
+        cs -> do
+            let (k, afterK) = break (\c -> isSpaceC c || c == '=') cs
+            if null k then Left "the connection string has a value with no keyword" else pure ()
+            afterEq <- case dropWhile isSpaceC afterK of
+                ('=' : r) -> Right (dropWhile isSpaceC r)
+                _ -> Left "the connection string has a keyword with no '='"
+            (v, rest) <- value afterEq
+            ((Text.pack k, Text.pack v) :) <$> keywordValues rest
+    value :: String -> Either Text (String, String)
+    value ('\'' : r) = quoted r
+    value r = Right (unquoted r)
+    quoted :: String -> Either Text (String, String)
+    quoted ('\\' : c : r) = (\(v, rest) -> (c : v, rest)) <$> quoted r
+    quoted ('\'' : r) = Right ("", r)
+    quoted (c : r) = (\(v, rest) -> (c : v, rest)) <$> quoted r
+    quoted [] = Left "the connection string has an unterminated quoted value"
+    unquoted :: String -> (String, String)
+    unquoted ('\\' : c : r) = let (v, rest) = unquoted r in (c : v, rest)
+    unquoted (c : r) | not (isSpaceC c) = let (v, rest) = unquoted r in (c : v, rest)
+    unquoted r = ("", r)
+    isSpaceC c = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+
+parseConninfoUri :: Text -> Either Text [(Text, Text)]
+parseConninfoUri rest = do
+    let (main, query) = Text.breakOn "?" rest
+        (authority, path) = Text.breakOn "/" main
+        (userinfo, hostport) = case Text.breakOnEnd "@" authority of
+            ("", hp) -> ("", hp)
+            (ui, hp) -> (Text.dropEnd 1 ui, hp)
+    if Text.any (== ':') userinfo then Left (refusedSecret "password") else pure ()
+    user <- pct userinfo
+    (hostRaw, portRaw) <- case Text.uncons hostport of
+        Just ('[', r) -> case Text.breakOn "]" r of
+            (_, "") -> Left "the connection string has an unterminated [host]"
+            (h, afterB) -> case Text.drop 1 afterB of
+                "" -> Right (h, "")
+                t | Just p <- Text.stripPrefix ":" t -> Right (h, p)
+                _ -> Left "the connection string has text after its [host]"
+        _ -> let (h, p) = Text.breakOn ":" hostport in Right (h, Text.drop 1 p)
+    host <- pct hostRaw
+    port <- pct portRaw
+    db <- pct (Text.drop 1 path)
+    params <- traverse param (filter (not . Text.null) (Text.splitOn "&" (Text.drop 1 query)))
+    pure $
+        [("user", user) | not (Text.null user)]
+            <> [("host", host) | not (Text.null host)]
+            <> [("port", port) | not (Text.null port)]
+            <> [("dbname", db) | not (Text.null db)]
+            <> params
+  where
+    param kv = case Text.breakOn "=" kv of
+        (_, "") -> Left "the connection string has a query parameter with no '='"
+        (k, v) -> (,) <$> pct k <*> pct (Text.drop 1 v)
+    pct :: Text -> Either Text Text
+    pct t = do
+        bytes <- go (ByteString.unpack (Text.encodeUtf8 t))
+        either (const (Left "the connection string's percent-encoding is not UTF-8")) Right (Text.decodeUtf8' (ByteString.pack bytes))
+      where
+        go (37 : a : b : r) | Just x <- hex a, Just y <- hex b = ((x * 16 + y) :) <$> go r
+        go (37 : _) = Left "the connection string has a bad percent-encoding"
+        go (c : r) = (c :) <$> go r
+        go [] = Right []
+        hex c
+            | c >= 48 && c <= 57 = Just (c - 48)
+            | c >= 97 && c <= 102 = Just (c - 87)
+            | c >= 65 && c <= 70 = Just (c - 55)
+            | otherwise = Nothing
+
 -- | Why this admin's connection string cannot be rendered; empty for an unrouted one.
 adminProblems :: Admin -> [Text]
 adminProblems a = maybe [] multiHostProblems a.admin_routing

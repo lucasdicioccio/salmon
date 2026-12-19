@@ -89,6 +89,10 @@ defaultMigrationReader =
 data MigrateStyle
     = MigrateUserScript (Track' (ConnString FilePath)) (ConnString FilePath)
     | MigrateAdminScript (Track' DatabaseName) DatabaseName
+    | -- | each file is applied by the node this makes (e.g. through a
+      -- "Salmon.Builtin.Nodes.Postgres.Remote" admin); the walk adds the
+      -- ordering between files, as for the other two.
+      MigrateWith (MigrationFile -> Op)
 
 migrateG ::
     Reporter Report ->
@@ -115,6 +119,8 @@ migrate r psql style (m :< x) =
                     userScript r' psql mksetup connstring (PreExisting m.path)
                 MigrateAdminScript mksetup dbname ->
                     adminScript r' psql localServer.serverPort mksetup dbname (PreExisting m.path)
+                MigrateWith mk ->
+                    mk m
 
         pred :: Op
         pred = evalPred "" x

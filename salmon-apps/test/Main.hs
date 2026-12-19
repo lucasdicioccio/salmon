@@ -11,6 +11,7 @@ import qualified Test.DevHostSpec as DevHostSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
 import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpToySpec as GcpToySpec
+import qualified Test.MigratorSpec as MigratorSpec
 import qualified Test.QemuPgHaToySpec as QemuPgHaToySpec
 import qualified Test.ReportHairpinSpec as ReportHairpinSpec
 import qualified Test.ReportInboundSpec as ReportInboundSpec
@@ -30,6 +31,7 @@ main =
             , GuestFixturesSpec.tests
             , FleetSpec.tests
             , GcpToySpec.tests
+            , MigratorSpec.tests
             , QemuPgHaToySpec.tests
             , ReportHairpinSpec.tests
             , ReportInboundSpec.tests
