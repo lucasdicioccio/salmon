@@ -21,6 +21,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import Test.QuickCheck (Gen, counterexample, elements, forAll, listOf1, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -177,7 +178,9 @@ tests =
 
 {- | Feature 8e96116f: an md5 userlist cannot answer a @scram-sha-256@
 upstream (Postgres 14+'s default), so 'PgBouncer.ScramAuth' writes a
-cleartext one, opt-in. 'PgBouncer.Md5Auth' must render what it always did.
+cleartext one, opt-in. 'PgBouncer.Md5Auth' renders the ini it always did.
+Its userlist node and unit watch line do not (feature 68e61aeb): every auth
+file is @0600@ @postgres:postgres@ and keyed-watched, pinned below.
 The live half is "Test.PgBouncerScramSpec".
 -}
 scramTests :: TestTree
@@ -201,12 +204,12 @@ scramTests =
                 Left (e :: IOException) -> do
                     assertBool (show e) ("router" `isInfixOf` show e)
                     assertBool (show e) (not ("secret-tail" `isInfixOf` show e))
-        , testCase "Md5Auth's userlist node is the plain file node it was; ScramAuth's is 0600 postgres:postgres" $ do
-            assertEqual "md5" (Just ["depends on the enclosing directory"]) (notesAt userlistRef (setupGraph cfg))
-            assertEqual
-                "scram"
-                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
-                (notesAt userlistRef (setupGraph scram))
+        , -- feature 68e61aeb: Md5Auth's was the plain file node (notes
+          -- ["depends on the enclosing directory"]); this is the one changed
+          -- representative of an Md5Auth graph, with the watch key below.
+          testCase "the userlist node is 0600 postgres:postgres under Md5Auth and ScramAuth alike (feature 68e61aeb)" $ do
+            assertEqual "md5" (Just protectedNotes) (notesAt userlistRef (setupGraph cfg))
+            assertEqual "scram" (Just protectedNotes) (notesAt userlistRef (setupGraph scram))
         , testCase "the userlist stands on the shared config directory either way" $
             mapM_
                 ( \c ->
@@ -214,15 +217,34 @@ scramTests =
                         Set.member (mkRef "shared-directory" ("/etc/pgbouncer" :: FilePath)) (graphRefs (setupGraph c))
                 )
                 [cfg, scram]
-        , testCase "ScramAuth keys the unit's watch line (the key node is in the graph); Md5Auth does not" $ do
-            let keyed = Set.filter (\r -> r == mkRef "systemd-unit-watch-key" ("/etc/systemd/system/.salmon-watch.key" :: FilePath)) . graphRefs . setupGraph
-            assertEqual "md5" Set.empty (keyed cfg)
+        , testCase "Md5Auth and ScramAuth both key the unit's watch line: the key node is in both graphs (feature 68e61aeb)" $ do
+            let keyed = Set.filter (\r -> r == watchKeyRef) . graphRefs . setupGraph
+            assertEqual "md5" 1 (Set.size (keyed cfg))
             assertEqual "scram" 1 (Set.size (keyed scram))
-        , testCase "Md5Auth's graph is the graph it was: ScramAuth adds the watch key and nothing else" $
-            assertEqual
-                ""
-                (Set.insert (mkRef "systemd-unit-watch-key" ("/etc/systemd/system/.salmon-watch.key" :: FilePath)) (graphRefs (setupGraph cfg)))
-                (graphRefs (setupGraph scram))
+        , testCase "Md5Auth's graph has ScramAuth's refs (it gained the watch key, feature 68e61aeb)" $
+            assertEqual "" (graphRefs (setupGraph scram)) (graphRefs (setupGraph cfg))
+        , testCase "Md5Auth's unit file, written for real (no systemd): the keyed line over the ini and the userlist, no plain digest, no md5 entry (feature 68e61aeb)" $
+            withTempDir $ \dir -> do
+                let c = cfg{PgBouncer.bouncer_config_dir = dir}
+                    unitCfg = (PgBouncer.systemdConfig c){Systemd.config_unit_dir = dir}
+                    g = PgBouncer.setupUnit [] unitCfg silent (installs "systemctl") (installs "pgbouncer") c
+                    ns = Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g))
+                    watched = [PgBouncer.configPath c, PgBouncer.userlistPath c]
+                    entry = "\"router\" \"md5e81343b564604b20626ce86f44b0c8f5\"\n"
+                -- the two files as the config nodes would leave them (the
+                -- userlist's owner needs root, so it is written here)
+                ByteString.writeFile (PgBouncer.configPath c) "[databases]\n"
+                ByteString.writeFile (PgBouncer.userlistPath c) entry
+                let upAt r = maybe (assertFailure ("no node " <> show r <> " in " <> show (Map.keys ns))) (up . extension) (Map.lookup r ns)
+                upAt (mkRef "systemd-unit-watch-key" (Systemd.watchKeyFile dir))
+                upAt (mkRef "file-contents" (dir </> "pgbouncer.service"))
+                written <- Text.decodeUtf8 <$> ByteString.readFile (dir </> "pgbouncer.service")
+                key <- Systemd.readWatchKeyAt (Systemd.watchKeyFile dir)
+                frames <- Systemd.watchedFrames watched
+                assertEqual "the unit, keyed" (Systemd.render_config unitCfg <> Systemd.keyedWatchLine key frames) written
+                plain <- Systemd.withWatchedFingerprint watched ""
+                assertBool "the plain digest is in the unit" (not (Text.strip plain `Text.isInfixOf` written))
+                assertBool "the md5 entry is in the unit" (not ("md5e81343b564604b20626ce86f44b0c8f5" `Text.isInfixOf` written))
         , testCase "no password appears in any help or note of the ScramAuth graph" $ do
             let texts = concat [help e : notes e | a <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps (setupGraph scram)))), let e = extension a]
             assertBool (show texts) (not (any ("hunter2" `Text.isInfixOf`) texts))
@@ -233,6 +255,17 @@ scramTests =
     userlistRef = mkRef "file-contents" ("/etc/pgbouncer/userlist.txt" :: FilePath)
     notesAt :: Ref -> Op -> Maybe [Text]
     notesAt r g = (\a -> notes (extension a)) <$> Map.lookup r (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))
+
+-- | The userlist node's notes under every 'PgBouncer.BouncerAuth' (feature 68e61aeb).
+protectedNotes :: [Text]
+protectedNotes = ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"]
+
+-- | The unit directory's watch key: in a graph exactly when the watch line is keyed.
+watchKeyRef :: Ref
+watchKeyRef = mkRef "systemd-unit-watch-key" ("/etc/systemd/system/.salmon-watch.key" :: FilePath)
+
+hasWatchKey :: Op -> Bool
+hasWatchKey = Set.member watchKeyRef . graphRefs
 
 {- | Feature 80b35765 (the owner's option b): 'PgBouncer.AuthUser' holds its
 password from graph build on, so it is deprecated and kept rendering as it
@@ -289,11 +322,11 @@ passwordFileTests =
                         assertBool (show after) (not (any ("s3cret-marker" `Text.isInfixOf`) after))
                     )
                     [fileMd5, fileScram]
-        , testCase "Md5Auth with a password file renders the graph an inline AuthUser does: default mode, plain watch line (owner's decision)" $ do
-            assertEqual "userlist notes" (Just ["depends on the enclosing directory"]) (notesAt userlistRef (setupGraph fileMd5))
-            assertBool "not keyed" (not (PgBouncer.protectedUserlist fileMd5))
+        , testCase "Md5Auth with a password file renders the graph an inline AuthUser does: 0600 postgres:postgres, keyed watch line (feature 68e61aeb)" $ do
+            assertEqual "userlist notes" (Just protectedNotes) (notesAt userlistRef (setupGraph fileMd5))
+            assertBool "keyed" (hasWatchKey (setupGraph fileMd5))
             assertEqual "every ref, help and note" (graphTexts (setupGraph cfg)) (graphTexts (setupGraph fileMd5))
-        , testCase "Md5Auth: the userlist (so the unit's plain digest of it) is byte-for-byte the inline AuthUser's with the same password" $
+        , testCase "Md5Auth: the userlist is byte-for-byte the inline AuthUser's with the same password" $
             requireExecutable "openssl" $
                 withTempDir $ \dir -> do
                     let path = dir </> "router.pw"
@@ -301,21 +334,18 @@ passwordFileTests =
                     out <- PgBouncer.renderUserlist [PgBouncer.AuthUserPasswordFile "router" path]
                     assertEqual "" "\"router\" \"md5e81343b564604b20626ce86f44b0c8f5\"\n" out
         , testCase "ScramAuth with a password file writes its userlist 0600 postgres:postgres and keys the watch line" $ do
-            assertEqual
-                "userlist notes"
-                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
-                (notesAt userlistRef (setupGraph fileScram))
-            assertBool "keyed" (PgBouncer.protectedUserlist fileScram)
+            assertEqual "userlist notes" (Just protectedNotes) (notesAt userlistRef (setupGraph fileScram))
+            assertBool "keyed" (hasWatchKey (setupGraph fileScram))
             assertEqual
                 "the graph is the inline ScramAuth graph"
                 (graphTexts (setupGraph cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}))
                 (graphTexts (setupGraph fileScram))
-        , testCase "only ScramAuth protects the userlist, whatever the password source" $ do
+        , testCase "every auth and password source protects the userlist and keys the watch line (feature 68e61aeb)" $ do
             let mixed = cfg{PgBouncer.bouncer_users = [PgBouncer.AuthUser "a" "b", PgBouncer.AuthUserPasswordFile "c" "/d"]}
-            assertBool "md5, AuthUsers" (not (PgBouncer.protectedUserlist cfg))
-            assertBool "md5, mixed" (not (PgBouncer.protectedUserlist mixed))
-            assertBool "scram, AuthUsers" (PgBouncer.protectedUserlist cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
-            assertBool "scram, mixed" (PgBouncer.protectedUserlist mixed{PgBouncer.bouncer_auth = PgBouncer.ScramAuth})
+                protected c = do
+                    assertEqual (show (PgBouncer.bouncer_auth c)) (Just protectedNotes) (notesAt userlistRef (setupGraph c))
+                    assertBool (show (PgBouncer.bouncer_auth c)) (hasWatchKey (setupGraph c))
+            mapM_ protected [cfg, mixed, cfg{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}, mixed{PgBouncer.bouncer_auth = PgBouncer.ScramAuth}]
         , testCase "a password file the format cannot hold is refused: the refusal names the user and the path, not the content" $
             withTempDir $ \dir -> do
                 let path = dir </> "router.pw"
@@ -397,11 +427,8 @@ authQueryTests =
                 assertEqual "rotated, and no other user" "\"pgbouncer_lookup\" \"second\"\n" none
         , testCase "the graph is ScramAuth's: the same refs, the userlist 0600 postgres:postgres, the watch line keyed" $ do
             assertEqual "refs" (graphRefs (setupGraph scram)) (graphRefs (setupGraph (aqCfg aq)))
-            assertBool "protected" (PgBouncer.protectedUserlist (aqCfg aq))
-            assertEqual
-                "userlist notes"
-                (Just ["depends on the enclosing directory", "replaced whole, created with its owner and mode", "owner postgres", "group postgres", "mode 0o600"])
-                (notesAt userlistRef (setupGraph (aqCfg aq)))
+            assertBool "keyed" (hasWatchKey (setupGraph (aqCfg aq)))
+            assertEqual "userlist notes" (Just protectedNotes) (notesAt userlistRef (setupGraph (aqCfg aq)))
         , testCase "building the graph reads no password file, and no help, note or ref changes with its content" $
             withTempDir $ \dir -> do
                 let path = dir </> "lookup.pw"
