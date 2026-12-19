@@ -10077,7 +10077,7 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   (cleartext auth file `0600`), so md5 and scram upstream lines both work.
 - **Sizes**: profile pool sizes on bouncers that leave them unset (then the pair's defaults 200/20); profile
   settings go to the *bootstrap* parameters under `cluster_bootstrap_parameters`. After bootstrap Patroni reads
-  them from etcd: changing them needs `Patroni/ClusterConfig.clusterConfig`, **not wired**.
+  them from etcd: changing them is `cluster_live_settings`'s, opt-in (see "`cluster_live_settings`" below).
 - `loadDeclarationWith` picks the shape; `cp_patroni` with `cp_pair` is refused. `cp_terraform` and
   `--terraform-outputs` are read for this shape since feature `64583417` (see "`cp_terraform` for a Patroni
   declaration" below). A pair declaration still gives the same directive bytes (the PR 373 fixture, still compared).
@@ -10102,7 +10102,7 @@ not attempted (the member and bouncer targets need systemd, sudo and ssh self-ca
 harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Follow-ups,
 filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as existing, plain HTTP, no TLS
 (feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
-(feature `a0bacc4c`); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`, done:
+(feature `a0bacc4c`, done: see "`cluster_live_settings`" below); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`, done:
 see "`cp_terraform` for a Patroni declaration" below); a
 `/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`).
 
@@ -10208,6 +10208,65 @@ bouncer and app-instance directives changed. The podman stand-in above, rerun on
 the named declaration (alias `internal_tool_ro`; `haproxy.cfg` byte-identical to the earlier run's): the same
 three outcomes (b then a after the swap, about 7 s for the leader alias; the alias failing with no `/replica`).
 **Not run** for the names: the renamed file written on a machine under systemd.
+
+### `cluster_live_settings`: the profile's settings after bootstrap (feature `a0bacc4c`)
+
+A follow-up card of PR 388. `cp_profile.profile_pg_settings` reached only Patroni's `bootstrap.dcs`, which Patroni
+reads once, when the cluster is first made; afterwards the parameters live in the DCS and a changed profile changed
+nothing on a running cluster. **Opt-in**: `cp_patroni.cluster_live_settings` (`live_rest_credentials_file`,
+`live_settle_seconds`, both optional). Without it nothing is rendered differently (checked below), since adding the
+node to existing declarations would start patching and restarting their clusters on the next `run up`.
+
+- **What it plans** (`ControlPlane.Patroni.Gen.plannedClusterConfig`): `PatroniPlan.ppl_cluster_config`, a
+  `PlannedClusterConfig` with every key of `profile_pg_settings` at the value the cluster *bootstraps* with
+  (`cs_bootstrap_parameters`, so a key `cluster_bootstrap_parameters` also declares gets the declared value, as at
+  bootstrap: the running cluster and a new one agree), the credentials path and the settle time (120 s,
+  `defaultSettleSeconds`). Only the profile's keys are owned: a bootstrap parameter the profile does not name, and
+  every other DCS key, is left to whoever sets it (`patronictl edit-config`, another declaration).
+- **The node** (`ControlPlane.Patroni.Ops`): `ClusterConfig.clusterConfigAfter members (clusterConfigOf ...)`, in the
+  deployment's dependencies, evaluated **on the commanding machine** against each member's REST API at
+  `ms_address:cs_rest_port` (the addresses the HAProxy boxes check). It is the existing builtin unchanged: one
+  `PATCH /config` to whichever member answers first, `loop_wait` + 2 s, a read-back; then `RollingMaintenance`
+  restarts the members left `pending_restart`, replicas first, the leader by a switchover (`Window.disruptive`,
+  held outside a `--maintenance-window`); the top node wants the keys in place and nothing pending. Nothing names a
+  leader. A decrease of `max_connections` (and the other settings a standby must not run below) is refused by `up`
+  with nothing sent, as the builtin does; the operator restarts the leader in place by hand. A member answering an
+  empty configuration (not bootstrapped) is held, not failed.
+- **Order**: the patch (so the whole chain) after every member's self-call, so a first deployment bootstraps first
+  (and then finds the keys already in place: its check is `Success`, nothing is sent). Nothing waits for it:
+  boxes, bouncers and instances do not (property and graph test). `ClusterConfig` gained
+  `clusterConfigAfter`/`configPatchAfter`; with `[]` they are `clusterConfig`/`configPatch` node for node (pinned in
+  `Test/PatroniClusterConfigSpec.hs`).
+- **Credentials**: `restapi.authentication` guards `PATCH /config` and `POST /restart`; the members' own copy is in
+  the `cluster_secrets_file` fragment, but the node runs on the commanding machine, so it reads its own
+  pre-provisioned `user:password` file there (`live_rest_credentials_file`, the builtin's `rm_credentials_file`),
+  at `up` time, never shown (the path is not in `help`/`notes`, tested). Absent: no credential is sent.
+- **Rendering unchanged when absent**: `ppl_cluster_config` is the last field and `PatroniPlan`'s `toJSON` drops it
+  when `Nothing` (only it: `ppl_dns` still shows `null`; the default `toEncoding` goes through `toJSON`, so the keys
+  come out sorted as before). Members', boxes', bouncers' and instances' directives are the same with the opt-in too
+  (the cluster's `ClusterSpec` is unchanged). The seed's `ToJSON` shows `"cluster_live_settings": null`; the seed's
+  JSON is not a directive.
+- Refusals: the opt-in with no profile, or a profile with no (or an empty) `profile_pg_settings` (nothing to
+  apply); a credentials path that is not absolute; a settle time that is not positive. The keys' names and values
+  already go through the bootstrap parameters' checks (setting name, not Patroni's own, no line break).
+
+**Run:** Layer 0: `-p ControlPlane` in `salmon-apps-test`, 247 cases at `--quickcheck-tests 1000`, all passed (new
+group "profile settings after bootstrap (cluster_live_settings)", 10 cases: byte fixtures captured from master's
+binary for the fixture declaration with no profile and with a profile with settings,
+`test/fixtures/control-plane-patroni-{,profiled-}directive-before-live-settings.json`; the plan's values, a declared
+bootstrap parameter winning; `clusterConfigOf`'s members and addresses; the patch after every member's call and
+before nothing else; every other node's ref, help and notes as without it; the targets' directives unchanged; JSON
+round trips; refusals; a property over generated seeds). `salmon-ops-recipes-test -p '/PatroniClusterConfig/ ||
+/cluster config/ || /ClusterConfig/'`: 43 cases passed (the new `clusterConfigAfter` pin among them), Layer 2 included: T4 against two real Patroni members under podman, now through `clusterConfigAfter []`, passed (105 s). By hand, master's binary and this branch's copied in
+turn to one path: `config --file` of `test/fixtures/control-plane-declaration.json`,
+`control-plane-patroni-declaration.json`, and the latter with a `cp_profile` carrying `shared_buffers`/`work_mem`,
+and `run tree`/`run dag` of the three directives: byte-identical. With `cluster_live_settings` declared, `run tree`
+shows `patroni-cluster-config` <- `patroni-rolling-leader` <- `patroni-rolling-replicas` <-
+`patroni-cluster-config-patch` <- the three member calls, under the deployment; a bad opt-in names its three
+problems. **Not run:** the deployment's node against a Patroni cluster made by the member targets (no member target
+has run on a machine, see above), the commanding machine reaching the members' REST APIs across a network, and
+`restapi.authentication` (the builtin's own Layer 2 T4 has none). The builtin's patch, rolling restarts and decrease
+refusal are the ones T4 ran against a real Patroni (Layer 2, `Test/PatroniClusterConfigSpec.hs`).
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

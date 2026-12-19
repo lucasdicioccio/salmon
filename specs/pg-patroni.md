@@ -121,7 +121,9 @@ switchover behind the window), and a top node whose check also wants no
 member `pending_restart`. A decrease of one of the parameters above is refused
 with nothing sent: restarting a leader in place is not done here. T4 ran on
 two real Patroni members under podman (Layer 2); not on the three VMs. See
-`resources/module-notes.md`.*
+`resources/module-notes.md`. `salmon-control-plane`'s Patroni declarations use
+it, opt-in, for the profile's server settings after bootstrap
+(`cluster_live_settings`, from the commanding machine, after every member).*
 
 ### Routing to the leader
 
