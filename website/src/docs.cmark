@@ -62,6 +62,8 @@ canonical source and may be ahead of what is published here.
   one public edge, one machine behind NAT.
 - [**Validating the GCP builtins against a real project**](/docs-gcp-toy-validation.html):
   a throwaway, tiered exercise in a sandbox project.
+- [**Setting up a disposable GCP project for the real-GCP tests**](/docs-gcp-real-tests.html):
+  the project, APIs, roles, key and budget the opt-in tests need, and the check afterwards.
 
 ## Reference: generated from the source tree
 

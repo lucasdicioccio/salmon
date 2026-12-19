@@ -238,9 +238,9 @@ and what was not.
 
 Running the toy by hand closed the first gaps, and it is slow to repeat.
 Opt-in tests that run against a real GCP project you provide, kept out of
-the default `cabal test` like the qemu tests, are proposed in
-[pull request 417](https://github.com/lucasdicioccio/salmon/pull/417).
-**It is not merged.** Until such tests exist, the automated suite checks
+the default `cabal test` like the qemu tests, are **now wired, and have never
+run**: the [setup guide](/docs-gcp-real-tests.html) is what the project's
+owner follows first. Until a run is recorded, the automated suite checks
 Google's behavior in only a few places; each module's notes say which.
 
 =base:main-css.tramaj-json
