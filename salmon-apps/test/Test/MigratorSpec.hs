@@ -52,7 +52,7 @@ import Salmon.Op.Track (run)
 import Salmon.Reporter (Reporter, ReporterM (..))
 
 import Migrator (configure, program)
-import Migrator.Ops (remoteBuildTemplate, remoteCloneOp)
+import Migrator.Ops (ownershipSql, remoteBuildTemplate, remoteCloneOp)
 import Migrator.Seed (Seed)
 import Migrator.Spec (Spec (..))
 
@@ -64,6 +64,7 @@ tests =
         , testGroup "connection strings" conninfoTests
         , testGroup "the connection-string graph" graphTests
         , testCase "Layer 2: template and clone over a connection string (podman, TCP only)" remoteLifecycle
+        , testCase "Layer 2: the same through a CREATEDB CREATEROLE admin, not a superuser (podman, TCP only)" nonSuperuserLifecycle
         ]
 
 -------------------------------------------------------------------------------
@@ -229,6 +230,18 @@ graphTests =
         let c = nodeOf "pg-remote-clone" (run program remote)
         assertEqual "help" "clone p from template t at db:5432" c.extension.help
         assertEqual "notes" ["copied once: rebuilding the template does not refresh it", "down keeps the database"] c.extension.notes
+    , testCase "the ownership step grants the owner to a non-superuser admin that cannot SET ROLE to it, and only then" $
+        assertEqual
+            "sql"
+            ( Text.unlines
+                [ "SELECT NOT r.rolsuper AND NOT (pg_has_role(current_user, 'it''s', 'USAGE') AND CASE WHEN current_setting('server_version_num')::int < 160000 THEN true ELSE pg_has_role(current_user, 'it''s', 'SET') END) AS salmon_grant_owner FROM pg_roles r WHERE r.rolname = current_user \\gset"
+                , "\\if :salmon_grant_owner"
+                , "GRANT \"it's\" TO CURRENT_USER;"
+                , "\\endif"
+                , "ALTER DATABASE \"tpl\" OWNER TO \"it's\";"
+                ]
+            )
+            (ownershipSql "tpl" "it's")
     , testCase "a migration file is sent without ON_ERROR_STOP, as locally; salmon's own statements keep it" $ do
         let a = either (error . Text.unpack) id (Remote.adminFromConninfo "host=db user=admin sslmode=verify-full" "/run/admin.pass")
             argv cmd = case cmdspec (prepare cmd (Remote.RemoteTemplateStep "t")) of
@@ -364,19 +377,156 @@ remoteLifecycle = requireExecutable "podman" $ requireExecutable "psql" $ requir
         assertEqual "no password in the server log" [] secretsSeen
         reports <- readReports reportsRef
         assertBool "nor in the reports" (not (any (\r -> any (\s -> Text.pack s `Text.isInfixOf` Text.pack (show r)) ["admin-pw", trim ownerPw, trim readerPw]) reports))
+
+trim :: String -> String
+trim = filter (/= '\n')
+
+podmanOk :: [String] -> IO String
+podmanOk args = do
+    (code, out, err) <- readProcessWithExitCode "podman" args ""
+    case code of
+        ExitSuccess -> pure out
+        ExitFailure n -> fail ("podman " <> unwords args <> " exited " <> show n <> ": " <> err)
+
+waitReady :: String -> IO ()
+waitReady name = go (60 :: Int)
   where
-    trim = filter (/= '\n')
-    podmanOk args = do
-        (code, out, err) <- readProcessWithExitCode "podman" args ""
-        case code of
-            ExitSuccess -> pure out
-            ExitFailure n -> fail ("podman " <> unwords args <> " exited " <> show n <> ": " <> err)
-    waitReady name = go (60 :: Int)
-      where
-        go 0 = fail "postgres did not become ready"
-        go n = do
-            (code, _, _) <- readProcessWithExitCode "podman" ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"] ""
-            if code == ExitSuccess then pure () else readProcessWithExitCode "sleep" ["1"] "" >> go (n - 1)
+    go 0 = fail "postgres did not become ready"
+    go n = do
+        (code, _, _) <- readProcessWithExitCode "podman" ["exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"] ""
+        if code == ExitSuccess then pure () else readProcessWithExitCode "sleep" ["1"] "" >> go (n - 1)
+
+{- | The same remote build, clone, rebuild and teardown through an admin that
+is not a superuser: @CREATEDB CREATEROLE@, as a managed server's. The
+ownership step grants the owner to the admin (its only new statement), which
+is what lets it give the template away, then lock, drop and rebuild it and
+clone it @OWNER@ the owner. Then the refusals, each the server's own error
+naming what is missing: an admin without @CREATEROLE@ (the owner role), one
+without @CREATEDB@ (the template), and an owner that exists already and that
+the admin does not administer (its password). No password reaches the
+server log or the reports.
+-}
+nonSuperuserLifecycle :: IO ()
+nonSuperuserLifecycle = requireExecutable "podman" $ requireExecutable "psql" $ requireExecutable "openssl" $ withSystemTempDirectory "salmon-migrator-test" $ \tmp -> do
+    port <- freeTcpPort
+    stamp <- (round . (* 1000) <$> getPOSIXTime) :: IO Integer
+    let name = "salmon-migrator-nsu-test-" <> show stamp
+        superPw = "super-pw-\\'q"
+        adminPw = "nsu-admin-pw-\\'q"
+        runArgs = ["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1:" <> show port <> ":5432", "-e", "POSTGRES_PASSWORD=" <> superPw, "docker.io/library/postgres:16-alpine", "-c", "log_statement=all"]
+    bracket (podmanOk runArgs) (const (void (readProcessWithExitCode "podman" ["rm", "-f", name] ""))) $ \_ -> do
+        waitReady name
+        let suDir = tmp </> "superuser"
+            ownerDir = tmp </> "owner"
+        mapM_ (createDirectoryIfMissing True) ([suDir, ownerDir] <> [tmp </> ("secrets-" <> db) | db <- ["fixture_tpl", "tpl_noroles", "tpl_nodb", "tpl_taken"]])
+        copyFile "test/fixtures/migrator/superuser/tip.sql" (suDir </> "tip.sql")
+        mapM_ (\f -> copyFile ("test/fixtures/migrator/owner" </> f) (ownerDir </> f)) ["base.sql", "tip.sql"]
+        writeFile (tmp </> "admin.pass") adminPw
+        let psqlAs role pw db statements = do
+                (code, out, err) <- readProcessWithExitCode "env" (["PGPASSWORD=" <> pw, "psql", "-X", "-w", "-tA", "-d", "host=127.0.0.1 port=" <> show port <> " user=" <> role <> " dbname=" <> db] <> concatMap (\x -> ["-c", x]) statements) ""
+                pure (code, filter (/= '\n') out, err)
+            sql db s = do
+                (code, out, err) <- psqlAs "postgres" superPw db [s]
+                assertEqual (s <> ": " <> err) ExitSuccess code
+                pure out
+            catalog db = sql "postgres" ("SELECT datistemplate, datallowconn, datdba::regrole FROM pg_database WHERE datname = '" <> db <> "'")
+            oidOf db = sql "postgres" ("SELECT oid FROM pg_database WHERE datname = '" <> db <> "'")
+            remoteArgs admin = ["--conninfo", "host=127.0.0.1 port=" <> show port <> " user=" <> admin <> " dbname=postgres connect_timeout=5", "--admin-password-file", tmp </> "admin.pass"]
+            tplArgs admin db owner =
+                ["template", "--superuser-root", suDir, "--owner-root", ownerDir, "--db", db, "--db-owner", owner, "--db-passfile", tmp </> ("secrets-" <> db) </> (owner <> ".pass"), "--db-extra-user", "reader_" <> db]
+                    <> remoteArgs admin
+            cloneArgs extra db = ["clone", "--db", db, "--template", "fixture_tpl"] <> extra <> remoteArgs "salmon_admin"
+            graphOf spec = case spec of
+                RemoteBuildTemplate a su owner fp -> remoteBuildTemplate ignoreTrack ignoreTrack a fp su owner
+                RemoteClone a ret c -> remoteCloneOp ignoreTrack a ret c
+                _ -> error "expected a connection-string directive"
+        -- the admins, their password kept out of the server log as a managed
+        -- server's console would
+        let roles =
+                [ "CREATE ROLE salmon_admin LOGIN CREATEDB CREATEROLE"
+                , "CREATE ROLE no_roles LOGIN CREATEDB"
+                , "CREATE ROLE no_db LOGIN CREATEROLE"
+                , "CREATE ROLE taken_owner LOGIN"
+                ]
+            passwords = [Text.unpack ("ALTER ROLE " <> r <> " PASSWORD " <> Postgres.quoteLiteral (Text.pack adminPw)) | r <- ["salmon_admin", "no_roles", "no_db"]]
+        (code, _, err) <- psqlAs "postgres" superPw "postgres" (roles <> ["SET log_statement = 'none'"] <> passwords)
+        assertEqual ("the admins: " <> err) ExitSuccess code
+        (sql "postgres" "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolsuper AND rolname <> 'postgres'" >>=) $ assertEqual "no other superuser" ""
+        reportsRef <- newReports
+        let upC spec = do
+                (ok, rs) <- runCapturing True (graphOf spec)
+                appendReports reportsRef rs
+                assertBool ("up failed: " <> show [(x.extension.help, e) | UpDown.Failed x e <- rs]) ok
+                pure rs
+            upRefused spec = do
+                (ok, rs) <- runCapturing True (graphOf spec)
+                appendReports reportsRef rs
+                assertBool "up was refused" (not ok)
+            downC spec = do
+                (ok, rs) <- runCapturing False (graphOf spec)
+                appendReports reportsRef rs
+                pure ok
+            ownerGrant = sql "postgres" "SELECT count(*), bool_and(inherit_option), bool_and(set_option) FROM pg_auth_members WHERE roleid = 'fixture_owner'::regrole AND member = 'salmon_admin'::regrole AND grantor = 'salmon_admin'::regrole"
+
+        v1 <- specOf (tplArgs "salmon_admin" "fixture_tpl" "fixture_owner")
+        _ <- upC v1
+        (catalog "fixture_tpl" >>=) $ assertEqual "locked, owned by the owner" "t|f|fixture_owner"
+        (ownerGrant >>=) $ assertEqual "the admin granted itself the owner, SET and INHERIT" "1|t|t"
+        (nodeOf "pg-remote-template" (graphOf v1)).extension.check >>= assertEqual "the check holds" Success
+        oid1 <- oidOf "fixture_tpl"
+        rs2 <- upC v1
+        assertEqual "a second pass evaluates nothing" 0 (length [() | UpDown.Eval _ <- rs2])
+        (oidOf "fixture_tpl" >>=) $ assertEqual "and does not rebuild" oid1
+
+        c1 <- specOf (cloneArgs [] "copy_one")
+        _ <- upC c1
+        (sql "copy_one" "SELECT body FROM notes WHERE id = 1" >>=) $ assertEqual "the owner migration's row" "salmon-template-canary"
+        (sql "copy_one" "SELECT extname FROM pg_extension WHERE extname = 'citext'" >>=) $ assertEqual "the superuser migration's (trusted) extension, as the database's owner" "citext"
+        (sql "copy_one" "SELECT tableowner FROM pg_tables WHERE tablename = 'notes'" >>=) $ assertEqual "the owner owns the table" "fixture_owner"
+        (catalog "copy_one" >>=) $ assertEqual "a clone without --db-owner is the admin's" "f|t|salmon_admin"
+        readerPw <- readFile (tmp </> "secrets-fixture_tpl" </> "reader_fixture_tpl.pass")
+        (rcode, _, rerr) <- psqlAs "reader_fixture_tpl" readerPw "copy_one" ["SELECT 1"]
+        assertEqual ("the extra user logs in with its generated password: " <> rerr) ExitSuccess rcode
+        c2 <- specOf (cloneArgs ["--db-owner", "fixture_owner", "--retain"] "copy_owned")
+        _ <- upC c2
+        (catalog "copy_owned" >>=) $ assertEqual "a clone OWNER the owner" "f|t|fixture_owner"
+
+        appendFile (ownerDir </> "tip.sql") "INSERT INTO notes VALUES (2, 'second');\n"
+        v2 <- specOf (tplArgs "salmon_admin" "fixture_tpl" "fixture_owner")
+        _ <- upC v2
+        oid2 <- oidOf "fixture_tpl"
+        assertBool "the owner's template dropped and rebuilt from nothing by the admin" (oid1 /= oid2)
+        (catalog "fixture_tpl" >>=) $ assertEqual "locked, owned by the owner again" "t|f|fixture_owner"
+        (ownerGrant >>=) $ assertEqual "no second grant" "1|t|t"
+
+        downC c1 >>= assertBool "a disposable clone goes down"
+        downC c2 >>= assertBool "a retained clone's down succeeds"
+        downC v2 >>= assertBool "the owner's template goes down"
+        (sql "postgres" "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datname IN ('fixture_tpl', 'copy_one', 'copy_owned')" >>=) $ assertEqual "only the retained clone is left" "copy_owned"
+
+        -- the refusals: each `up` fails, and the server says what was missing
+        upRefused =<< specOf (tplArgs "no_roles" "tpl_noroles" "owner_noroles")
+        (sql "postgres" "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'tpl_noroles'" >>=) $ assertEqual "left marked as a build in progress, salmon's to replace" "salmon-template:building"
+        (sql "postgres" "SELECT count(*) FROM pg_roles WHERE rolname = 'owner_noroles'" >>=) $ assertEqual "no owner role" "0"
+        upRefused =<< specOf (tplArgs "no_db" "tpl_nodb" "owner_nodb")
+        (sql "postgres" "SELECT count(*) FROM pg_database WHERE datname = 'tpl_nodb'" >>=) $ assertEqual "no template" "0"
+        upRefused =<< specOf (tplArgs "salmon_admin" "tpl_taken" "taken_owner")
+        (sql "postgres" "SELECT count(*) FROM pg_auth_members WHERE roleid = 'taken_owner'::regrole" >>=) $ assertEqual "nothing granted on a role the admin does not administer" "0"
+
+        (_, logs, logErr) <- readProcessWithExitCode "podman" ["logs", name] ""
+        let logged = Text.pack (logs <> logErr)
+        mapM_
+            (\e -> assertBool ("the server said: " <> e) (Text.pack e `Text.isInfixOf` logged))
+            [ "ERROR:  permission denied to create role"
+            , "ERROR:  permission denied to create database"
+            , "ERROR:  permission denied to alter role"
+            ]
+        assertBool "the grant was logged" ("GRANT \"fixture_owner\" TO CURRENT_USER" `Text.isInfixOf` logged)
+        assertBool "no ownership change was refused" (not ("must be able to SET ROLE" `Text.isInfixOf` logged || "must be owner of database" `Text.isInfixOf` logged))
+        ownerPw <- readFile (tmp </> "secrets-fixture_tpl" </> "fixture_owner.pass")
+        assertEqual "no password in the server log" [] [s | s <- [adminPw, superPw, trim ownerPw, trim readerPw], Text.pack s `Text.isInfixOf` logged]
+        reports <- readReports reportsRef
+        assertBool "nor in the reports" (not (any (\r -> any (\s -> Text.pack s `Text.isInfixOf` Text.pack (show r)) ["nsu-admin-pw", "super-pw", trim ownerPw, trim readerPw]) reports))
 
 -------------------------------------------------------------------------------
 
