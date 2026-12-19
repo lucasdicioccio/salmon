@@ -117,6 +117,7 @@ library
                    , Salmon.Builtin.Nodes.RunAs.Cwd
                    , Salmon.Builtin.Nodes.SalmonInit
                    , Salmon.Builtin.Nodes.SalmonInit.Protocol
+                   , Salmon.Builtin.Nodes.SalmonInit.FromSystemd
                    , Salmon.Builtin.Nodes.RunAs.Env
                    , Salmon.Builtin.Nodes.User.Identity
                    , Salmon.Builtin.Nodes.Keys

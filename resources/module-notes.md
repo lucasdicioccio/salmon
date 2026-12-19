@@ -952,7 +952,45 @@ process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Ser
 - **What was not run**: as PID 1 in a VM (the milestone's "kill the supervisor, services survive"
   boot test), the supervisor's fd-3 channel (`connectChannel`/`connectDefault`/`newSystemClient`), a
   user switch, `down` against the real `salmon-init`, and any recipe or binary using the node (none
-  does yet). A converter from `Systemd.Service` to a `Spawn` is a separate follow-up card.
+  does yet). A converter from `Systemd.Service` to a `Spawn` is `SalmonInit.FromSystemd`, below.
+
+### `Nodes/SalmonInit/FromSystemd.hs`: a `Systemd.Config` as a `SalmonInit.Service` (feature `a3aa876d`)
+
+Pure and opt-in: `fromConfig :: Systemd.Config -> Either (NonEmpty Refusal) Converted` (slot = the unit name
+without `.service`, `slotOfUnit`), `fromService :: Slot -> Systemd.Service -> ...` (a `System` unit's service under
+a slot the caller names). `Converted` = the `SalmonInit.Service` to give `SalmonInit.service` + `[Difference]`.
+`Systemd.hs` is untouched, so every existing declaration renders as before; nothing calls the converter yet.
+
+- **Mapped**: `System` scope (PID 1 is root); `Type=simple`; `User=`/`Group=` -> `spawn_user`/`spawn_group`;
+  `UMask=` (octal text) -> `spawn_umask`; `ExecStart=` -> `spawn_argv` (path, then args); `WorkingDirectory=` ->
+  `spawn_cwd`; systemd's stop for a unit that sets none of it -> `Daemon.Stop SIGTERM` with **90 s** grace
+  (`stopGrace`, systemd's shipped `DefaultTimeoutStopSec=`, not `Daemon.defaultStop`'s 5 s); no env, no `EnvKey`.
+- **Reported, not refused** (`Difference`, fixed order): no unit file (`config_unit_dir`), `Description=`, `After=`
+  (order is the graph's edges), `WantedBy=`, `Restart=on-failure` (PID 1 never restarts; the node's `Supervision`
+  does, default `OnFailure` = restart on non-zero/signal, not on 0, as systemd's; no `RestartSec=`/start limit),
+  `KillMode=process` (a stop signals the slot's process **group**), the service environment (the child gets PID 1's:
+  no systemd `PATH`, no `HOME`/`USER`/`LOGNAME`/`SHELL` for `User=`, no `LANG`/`INVOCATION_ID`/`JOURNAL_STREAM`), and
+  output to `/run/salmon-init/log/<slot>` instead of the journal. Every conversion today has the last four.
+- **Refused** (`Refusal`, all listed): `User` scope (runs as the user manager's account, unnamed); a unit name that is
+  not a slot (`[a-z0-9_-]{1,32}`, not `console`/`supervisor`; `getty@tty1` is refused, use `fromService`); an
+  `ExecStart=` path that is not absolute (also refuses systemd's `-@+!:` prefixes) or holds whitespace, a quote,
+  backslash, `$`, `%` or a line break (`render_service` writes it unquoted); an argument holding `$` or `%` (systemd
+  substitutes them inside quotes, PID 1 never), empty (systemd drops it), a lone `;`, or a line break/NUL; `User=`/
+  `Group=` empty or numeric (PID 1 resolves names only); a `UMask=` not octal 0..0777 (at most 4 digits); a
+  `WorkingDirectory=` not absolute (`~`, `-` prefixes) or with `%`; **every `Hardening` directive** that differs from
+  `noHardening`, one refusal each (PID 1 makes no namespace: the service would run unconfined).
+- **Public text**: refusals name directives, the unit, the path and an argument's *position*, never an argument.
+- **Not seen**: `systemdServiceWatching`'s watched files are an argument of that node, not of the `Config`; a converted
+  service restarts on a changed representative only.
+- **What was run**: `Test.SalmonInitFromSystemdSpec`, Layer 0 (10 cases, the properties also at 2000 tests): a
+  Postgrest-shaped unit mapped field by field, its differences, `checkRequest` accepting it; notes and `Ref` equal to a
+  hand-built `defaultService` of the same spawn (pinned); slot names; each refusal alone and all at once; each
+  sandboxing directive by name; refusal text keeps an argument out; QuickCheck: a declaration with no refused field
+  converts into a request `checkRequest` accepts with the declared argv/umask/cwd/accounts, a `$`/`%` anywhere in an
+  argument is refused at its position, `UMask=` read as octal. `Test.SalmonInitServiceSpec` re-run unchanged.
+- **What was not run**: a converted service under the real `salmon-init` (pretend or PID 1), and against systemd: the
+  claims about systemd's environment, `DefaultTimeoutStopSec=`, `$`/`%` substitution inside quotes and empty-word
+  dropping are from `systemd.exec(5)`/`systemd.service(5)`, not observed here.
 ### `Builtin/RoleSupervisor.hs`: the role supervisor's entry point and `<role>ctl` (feature `faad9a41`, milestone 3)
 
 `specs/salmon-as-init.md`, "The calling convention": one cabal-built role binary, three personalities chosen
