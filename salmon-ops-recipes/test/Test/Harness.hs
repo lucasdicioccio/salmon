@@ -59,6 +59,13 @@ module Test.Harness (
     testVmAddr6,
     testVmAddr7,
     testVmAddr8,
+    testVmAddrAt,
+    vmAddrIn,
+    vmAddrBlocks,
+    macForAddr,
+    vmSshCaCredential,
+    vmSshCaKernelArg,
+    vmSshDropIn,
     ensureTestBridge,
     detachFromBridge,
     reattachToBridge,
@@ -88,6 +95,7 @@ import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket, bracket_, onException, try)
 import Control.Monad (forM_, unless, void)
 import Control.Monad.Identity (Identity, runIdentity)
+import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Char8 as ByteString
 import Data.IORef
 import qualified Data.ByteString.Lazy as LByteString
@@ -114,12 +122,13 @@ import System.Directory (XdgDirectory (XdgConfig), canonicalizePath, createDirec
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO (Handle, hPutStrLn, stderr)
-import System.Posix.IO (FdOption (CloseOnExec), createPipe, fdToHandle, setFdOption)
+import System.IO (Handle, SeekMode (AbsoluteSeek), hPutStrLn, stderr)
+import System.Posix.IO (FdOption (CloseOnExec), LockRequest (WriteLock), OpenFileFlags (cloexec, creat), OpenMode (ReadWrite), closeFd, createPipe, defaultFileFlags, fdToHandle, openFd, setFdOption, setLock, waitToSetLock)
 import System.IO.Temp (withSystemTempDirectory, withTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
-import System.Posix.Files (fileAccess, setFileCreationMask)
+import System.Posix.Files (fileAccess, setFileCreationMask, setFileMode)
 import System.Posix.Types (FileMode)
+import System.Posix.Process (getProcessID)
 import System.Posix.User (getEffectiveUserID, getLoginName)
 import System.Process (CmdSpec (..), CreateProcess (cmdspec), readProcessWithExitCode)
 
@@ -643,17 +652,83 @@ testBridge = LinuxBridge.Bridge "salmontest0"
 testBridgeCidr :: LinuxBridge.Cidr
 testBridgeCidr = LinuxBridge.Cidr "10.99.0.1" 24
 
-{- | Fixed guest address — v1 assumes a single VM under test at a time (see
-@specs/qemu-test-vms.md@'s phased plan: proving the tier end to end comes
-before anything like a real address pool).
+{- | The guest addresses of this test process: a block of the bridge's @\/24@.
+
+Every Layer 3 spec boots its guests at fixed offsets ('testVmAddr' is offset
+2, the Patroni guests 11 to 13), and two runs on one host (two worktrees, two
+sessions) used to boot two guests on one address. Each process now leases one
+of 'vmAddrBlocks' blocks of 'vmAddrBlockSize' addresses the first time it asks
+for one, and an offset is taken in that block: block 0 is the addresses every
+run had before (@10.99.0.2@ ...), block 1 starts at @10.99.0.16@, and so on.
+
+The lease is an @fcntl@ write lock on @\/tmp\/salmon-test-vm-addrs\/block-N@
+('vmAddrLeaseDir'), held by this process until it exits however it exits
+(a crash included), never by a child (@fcntl@ locks are not inherited, and the
+descriptor is close-on-exec). Not under 'shortTempBase': that follows
+@$TMPDIR@, and two runs with different @$TMPDIR@s would not see each other's
+leases, while the bridge is one per host. A guest a killed run left running
+(its user unit outlives the test process) still holds its address: a run that
+leases the same block finds it answering, as before.
+
+Without @SALMON_TEST_VMS=1@ nothing is leased and the block is 0: the Layer 0
+cases that read these addresses take no lock and get the old values.
+-}
+testVmAddrAt :: Int -> Text.Text
+testVmAddrAt offset
+    | offset < 2 || offset > vmAddrBlockSize - 2 =
+        error ("testVmAddrAt " <> show offset <> ": an offset is 2 to " <> show (vmAddrBlockSize - 2) <> " (0 and 1 are the block's first addresses, the bridge's own in block 0, and the last of the last block is the broadcast)")
+    | otherwise = vmAddrIn vmAddrBlock offset
+
+-- | The address at this offset of this block, without leasing anything.
+vmAddrIn :: Int -> Int -> Text.Text
+vmAddrIn block offset = Text.pack ("10.99.0." <> show (block * vmAddrBlockSize + offset))
+
+vmAddrBlockSize, vmAddrBlocks :: Int
+vmAddrBlockSize = 16
+vmAddrBlocks = 256 `div` vmAddrBlockSize
+
+vmAddrLeaseDir :: FilePath
+vmAddrLeaseDir = "/tmp/salmon-test-vm-addrs"
+
+-- | This process's block (see 'testVmAddrAt'), leased on first use.
+vmAddrBlock :: Int
+vmAddrBlock = unsafePerformIO leaseVmAddrBlock
+{-# NOINLINE vmAddrBlock #-}
+
+leaseVmAddrBlock :: IO Int
+leaseVmAddrBlock = do
+    optedIn <- vmTierOptedIn
+    if not optedIn
+        then pure 0
+        else do
+            createDirectoryIfMissing True vmAddrLeaseDir
+            -- shared by every user who runs the tier (the bridge is), so as
+            -- open as /tmp itself; best effort when someone else made it
+            _ <- try (setFileMode vmAddrLeaseDir 0o1777) :: IO (Either IOException ())
+            block <- firstFree [0 .. vmAddrBlocks - 1]
+            hPutStrLn stderr ("NOTE: the Layer 3 guests of this run (lease " <> vmAddrLeaseDir </> ("block-" <> show block) <> ") are at " <> Text.unpack (vmAddrIn block 2) <> " to " <> Text.unpack (vmAddrIn block (vmAddrBlockSize - 2)))
+            pure block
+  where
+    firstFree [] = ioError (userError ("every one of the " <> show vmAddrBlocks <> " Layer 3 address blocks is leased (" <> vmAddrLeaseDir <> "): too many runs at once"))
+    firstFree (k : ks) = do
+        leased <- try (lease k) :: IO (Either IOException ())
+        either (const (firstFree ks)) (const (pure k)) leased
+    -- The descriptor is kept open, unreferenced, for the life of the
+    -- process: closing it (or any other descriptor of this file) would
+    -- drop the lock.
+    lease k = do
+        fd <- openFd (vmAddrLeaseDir </> ("block-" <> show k)) ReadWrite defaultFileFlags{creat = Just 0o666, cloexec = True}
+        setLock fd (WriteLock, AbsoluteSeek, 0, 0) `onException` closeFd fd
+
+{- | Fixed offset 2 of this run's block ('testVmAddrAt'), for single-VM tests.
 -}
 testVmAddr :: Text.Text
-testVmAddr = "10.99.0.2"
+testVmAddr = testVmAddrAt 2
 
--- | A second fixed guest address, for tests that need two VMs up at once
+-- | A second guest address, for tests that need two VMs up at once
 -- (e.g. a primary\/standby pair) via two nested 'withVmAt' calls.
 testVmAddr2 :: Text.Text
-testVmAddr2 = "10.99.0.3"
+testVmAddr2 = testVmAddrAt 3
 
 {- | A third address, so a spec that is not part of the primary\/standby pair
 can boot without waiting for one of theirs to be free.
@@ -665,25 +740,25 @@ one under test. Serializing the specs makes that window small, not absent, so
 a spec with no reason to share should not.
 -}
 testVmAddr3 :: Text.Text
-testVmAddr3 = "10.99.0.4"
+testVmAddr3 = testVmAddrAt 4
 
 -- | A fourth, for "Test.MigratorTemplateSpec", on the same reasoning as 'testVmAddr3'.
 testVmAddr4 :: Text.Text
-testVmAddr4 = "10.99.0.5"
+testVmAddr4 = testVmAddrAt 5
 
 {- | A fifth and sixth, for "Test.WireGuardMeshVmsSpec"'s two guests, on the
 same reasoning as 'testVmAddr3'.
 -}
 testVmAddr5, testVmAddr6 :: Text.Text
-testVmAddr5 = "10.99.0.6"
-testVmAddr6 = "10.99.0.7"
+testVmAddr5 = testVmAddrAt 6
+testVmAddr6 = testVmAddrAt 7
 
 {- | A seventh and eighth, for "Test.NetfilterVmsSpec"'s two guests on the
 smoke tree ('withVmsSharingRootAt'), on the same reasoning as 'testVmAddr3'.
 -}
 testVmAddr7, testVmAddr8 :: Text.Text
-testVmAddr7 = "10.99.0.8"
-testVmAddr8 = "10.99.0.9"
+testVmAddr7 = testVmAddrAt 8
+testVmAddr8 = testVmAddrAt 9
 
 {- | Takes a guest's tap off the shared bridge: a partition at the bridge,
 below anything the guest runs. Nothing reaches the guest and nothing leaves
@@ -705,8 +780,28 @@ reattachToBridge vm = do
 -- | Ensures the shared test bridge (and its address) exist. Idempotent via
 -- the production 'LinuxBridge.bridgeAddr' op's own @check@ — safe to call
 -- before every test.
+--
+-- Two runs starting at once would both find the bridge missing and both
+-- add it, and the second @ip link add@ fails: the check and the add are
+-- held under a lock on a file next to the address leases (an @fcntl@
+-- lock, which serializes processes, plus a lock in this process, which
+-- serializes its threads: @fcntl@ locks do not).
 ensureTestBridge :: IO ()
-ensureTestBridge = do
+ensureTestBridge =
+    withMVar bridgeLock $ \() -> do
+        createDirectoryIfMissing True vmAddrLeaseDir
+        _ <- try (setFileMode vmAddrLeaseDir 0o1777) :: IO (Either IOException ())
+        bracket
+            (openFd (vmAddrLeaseDir </> "bridge") ReadWrite defaultFileFlags{creat = Just 0o666, cloexec = True})
+            closeFd
+            (\fd -> waitToSetLock fd (WriteLock, AbsoluteSeek, 0, 0) >> bringUpBridge)
+
+bridgeLock :: MVar ()
+bridgeLock = unsafePerformIO (newMVar ())
+{-# NOINLINE bridgeLock #-}
+
+bringUpBridge :: IO ()
+bringUpBridge = do
     (nodeReporter, _) <- capture
     (traceReporter, readBack) <- capture
     ok <- upTree traceReporter nat (LinuxBridge.bridgeAddr nodeReporter ipTrack testBridge testBridgeCidr)
@@ -714,35 +809,45 @@ ensureTestBridge = do
         trace <- readBack
         fail ("ensureTestBridge: failed to bring up the shared test bridge:\n" <> unlines (map show trace))
 
--- | CPU time at picosecond resolution, truncated to fit Linux's 15-character
--- interface name limit — same entropy source as 'freshContainerName' above,
--- just shorter (an interface name, unlike a container name, can't be long).
+{- | A tap name no other live guest on the host has: this run's address block
+('vmAddrBlock', two digits), then the low five digits of the process id and a
+counter in this process (three digits), within Linux's 15-character limit.
+
+It was five or six digits of 'getCPUTime', whose clock ticks in nanoseconds
+(so half of them were always zero): unique enough for one run, not across two
+runs at once, where a clash fails the second @ip tuntap add@. Another live run
+has another block; a stale tap of a dead run of this block would also need its
+pid and counter.
+-}
 freshTapName :: IO LinuxBridge.DevName
 freshTapName = do
-    t <- getCPUTime
-    pure (Text.pack ("vmtap" <> take 6 (reverse (show t))))
+    n <- atomicModifyIORef' tapCounter (\c -> (c + 1, c))
+    pid <- getProcessID
+    let pad k x = let d = show x in replicate (k - length d) '0' <> d
+    pure (Text.pack ("vmtap" <> pad 2 vmAddrBlock <> pad 5 (fromIntegral pid `mod` (100000 :: Integer)) <> pad 3 (n `mod` 1000)))
 
-{- | A locally-administered MAC in qemu's own default OUI (@52:54:00@), with
-three CPU-time-derived bytes.
+tapCounter :: IORef Int
+tapCounter = unsafePerformIO (newIORef 0)
+{-# NOINLINE tapCounter #-}
 
-One byte is not enough, and the way it fails is worth remembering: two
-guests that draw the same address are on one bridge claiming one IP, so the
-host's ARP entry for the first is overwritten by the second and the first
-goes unreachable /after/ it has already answered SSH. That reads as a VM
-that died for no reason, in whichever spec boots two at once.
+{- | A locally-administered MAC in qemu's own default OUI (@52:54:00@), whose
+last three bytes are the last three of the guest's address on the bridge
+(@10.99.0.x@ gives @63:00:xx@).
 
-The odds were far worse than one in 256, too: 'getCPUTime' counts
-picoseconds but the clock underneath it ticks in nanoseconds, so the low
-digits are always zero and a single byte of it ranges over a fraction of its
-values. The three bytes here are taken /above/ that dead range.
+Two guests with one MAC on the bridge are what to avoid: the host's ARP or
+forwarding entry for the first is overwritten by the second, and the first
+goes unreachable /after/ it has already answered SSH, which reads as a VM
+that died for no reason. It used to be three bytes of 'getCPUTime', whose
+clock ticks in nanoseconds; two runs at once could draw the same. Two live
+guests never share an address ('testVmAddrAt' gives each run its own block),
+so they never share this MAC either, and a guest booted later at the same
+address gets the same MAC, so a neighbour entry left over is still right.
 -}
-freshMac :: IO Text.Text
-freshMac = do
-    t <- getCPUTime
-    let ticks = t `div` 1000
-        byteAt k = fromInteger ((ticks `div` (256 ^ (k :: Int))) `mod` 256) :: Int
+macForAddr :: Text.Text -> Text.Text
+macForAddr addr =
+    let octets = map (read . Text.unpack) (Text.splitOn "." addr) :: [Int]
         hex2 n = let h = showHex n "" in if length h < 2 then '0' : h else h
-    pure (Text.pack (List.intercalate ":" (["52", "54", "00"] <> map (hex2 . byteAt) [2, 1, 0])))
+     in Text.pack (List.intercalate ":" (["52", "54", "00"] <> map hex2 (drop 1 octets)))
 
 -- | What 'withVm' hands its action: the guest's login plus the private key
 -- to authenticate with (see 'sshToVm' — always pass this explicitly rather
@@ -764,24 +869,29 @@ Login access is entirely this harness's own doing, not the caller's: a
 fresh SSH CA and a client key signed by it (via
 "Salmon.Builtin.Nodes.Keys"'s production 'Keys.sshKey'\/'Keys.signKey', the
 same primitives a real CA-backed recipe would use) are generated per boot
-into the VM's own tmpdir, and the CA's public half plus a
-@TrustedUserCAKeys@\/@PasswordAuthentication no@ sshd drop-in are written
-straight into @rootfs@ before qemu starts — the 9p export means that's the
-guest's own @\/etc\/ssh@, no separate transport step needed. This
-sidesteps two problems hand-validation on 2026-08-20 ran into with relying
-on a developer's own key instead (see @specs/qemu-test-vms-progress.md@):
-running the whole privileged tier under @sudo@ doesn't forward the
-invoking user's ssh-agent, so pubkey auth via a personal key silently never
-succeeds and 'waitForSsh' just times out; and a per-run generated identity
-means nothing here depends on a human having pre-populated
-@root\/.ssh\/authorized_keys@ by hand at all.
+into the VM's own tmpdir. The CA's public half reaches the guest on its
+kernel command line, as the systemd credential 'vmSshCaCredential'
+(@systemd.set_credential_binary=@), which the guest's PID 1 places under
+@\/run\/credentials\/\@system\/@ (a tmpfs of that guest); a constant sshd
+drop-in in @rootfs@ points @TrustedUserCAKeys@ there ('ensureVmSshDropIn').
+Nothing per boot is written into the tree, so two guests booted from one
+tree at once, by one run or by two, each trust their own CA (until feature
+@2ce1db2d@ each boot wrote its CA to the tree's @\/etc\/ssh\/ca.pub@, and
+sshd reads that file at every login, so the later boot locked the harness
+out of the earlier guest). This sidesteps two problems hand-validation on
+2026-08-20 ran into with relying on a developer's own key instead (see
+@specs/qemu-test-vms-progress.md@): running the whole privileged tier under
+@sudo@ doesn't forward the invoking user's ssh-agent, so pubkey auth via a
+personal key silently never succeeds and 'waitForSsh' just times out; and a
+per-run generated identity means nothing here depends on a human having
+pre-populated @root\/.ssh\/authorized_keys@ by hand at all.
 
 @rootfs@ only needs 'Salmon.Builtin.Nodes.Debian.Debootstrap.vmEssentials'
 and 'Salmon.Builtin.Nodes.Debian.Debootstrap.ensureVm9pBoot' already
 applied; no key material needs pre-provisioning by the caller any more.
 
-Fixed at 'testVmAddr' — for more than one VM at a time on the shared test
-bridge (e.g. a primary/standby pair), see 'withVmAt'.
+At 'testVmAddr' (this run's, see 'testVmAddrAt') — for more than one VM at
+a time on the shared test bridge (e.g. a primary/standby pair), see 'withVmAt'.
 -}
 withVm :: FilePath -> (VmAccess -> IO a) -> IO a
 withVm = withVmAt testVmAddr
@@ -815,17 +925,16 @@ withVmAt addr rootfs act = do
     -- all the test saw was 'waitForSsh' timing out (feature 068fdee7).
     base <- shortTempBase
     withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir -> do
-        identityFile <- ensureVmSshAccess tmpdir rootfs
-        bootVmAt tmpdir identityFile addr rootfs act
+        login <- ensureVmSshAccess tmpdir rootfs
+        bootVmAt tmpdir login addr rootfs act
 
 {- | Several guests booted from /one/ rootfs at once, one per address, all
 up before the action runs and all taken down after it, however it exits.
 
-Not two nested 'withVmAt' calls on the same tree: each of those writes a
-fresh CA into the tree's @\/etc\/ssh\/ca.pub@, and sshd reads that file
-at every login, so the second boot locks the harness out of the first guest.
-Here one CA and one client key are made for all of them, and each guest
-gets its own directory (monitor socket, unit name) as 'withVmAt' gives it.
+One CA and one client key are made for all of them (each boot carries it on
+its own kernel command line, see 'withVm'), and each guest gets its own
+directory (monitor socket, unit name) as 'withVmAt' gives it. Two nested
+'withVmAt's on one tree now work as well; this one is kept for its callers.
 
 The guests share a writable 9p root: what one writes to it the other sees,
 and it outlives both. A spec using this keeps its state in each guest's
@@ -835,11 +944,11 @@ withVmsSharingRootAt :: [Text.Text] -> FilePath -> ([VmAccess] -> IO a) -> IO a
 withVmsSharingRootAt addrs rootfs act = do
     base <- shortTempBase
     withTempDirectory base "salmon-ops-recipes-test-vm-keys" $ \keydir -> do
-        identityFile <- ensureVmSshAccess keydir rootfs
+        login <- ensureVmSshAccess keydir rootfs
         let boot [] acc = act (reverse acc)
             boot (addr : rest) acc =
                 withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir ->
-                    bootVmAt tmpdir identityFile addr rootfs (\access -> boot rest (access : acc))
+                    bootVmAt tmpdir login addr rootfs (\access -> boot rest (access : acc))
         boot addrs []
 
 {- | Boots one guest whose directory and login are already made, then runs the
@@ -851,8 +960,8 @@ including 'waitForSsh' timing out: once 'upTree' succeeds, an inner
 @bracket _ (const (void (runDown vmOp)))@ owns teardown outright, and
 'waitForSsh' runs strictly inside that scope.
 -}
-bootVmAt :: FilePath -> FilePath -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
-bootVmAt tmpdir identityFile addr rootfs act = do
+bootVmAt :: FilePath -> VmLogin -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
+bootVmAt tmpdir (VmLogin identityFile caArg) addr rootfs act = do
     (vmOp, tapName) <- bringUpVm
     -- Once 'upTree' above has returned successfully, the qemu process
     -- exists — from here on, 'runDown vmOp' must run no matter what,
@@ -881,7 +990,7 @@ bootVmAt tmpdir identityFile addr rootfs act = do
     bringUpVm = do
         ensureTestBridge
         tapName <- freshTapName
-        mac <- freshMac
+        let mac = macForAddr addr
         user <- testHarnessUser
         unitDir <- getXdgDirectory XdgConfig "systemd/user"
         (kernel, initrd) <- Qemu.resolveKernelInitrd rootfs
@@ -898,6 +1007,7 @@ bootVmAt tmpdir identityFile addr rootfs act = do
                     , Qemu.vm_initrd = initrd
                     , Qemu.vm_extra_kernel_args =
                         [ "ip=" <> addr <> "::" <> testBridgeCidr.cidrAddr <> ":255.255.255.0::eth0:off"
+                        , caArg
                         ]
                     , Qemu.vm_tap = LinuxBridge.Tap tapName testBridge (Just user)
                     , Qemu.vm_mac = mac
@@ -924,35 +1034,72 @@ bootVmAt tmpdir identityFile addr rootfs act = do
         -- the caller's 'bracket' above takes over.
         pure (vmOp, tapName)
 
+-- | A boot's login: the signed client's private key (for 'sshToVm') and the
+-- kernel argument that hands the guest the CA it was signed by.
+data VmLogin = VmLogin FilePath Text.Text
+
 {- | Generates a fresh SSH CA and a client key signed by it (both kept in
-the VM's own @tmpdir@, torn down with everything else there), and wires
-@rootfs@'s sshd to trust that CA instead of relying on
-@root\/.ssh\/authorized_keys@ — see 'withVm's haddock for why. Returns the
-signed client's private key path, for use with 'sshToVm'.
+@keydir@, torn down with everything else there), makes sure @rootfs@'s sshd
+trusts the CA a guest is booted with ('ensureVmSshDropIn'), and returns the
+login: see 'withVm's haddock for why it is done this way.
 -}
-ensureVmSshAccess :: FilePath -> FilePath -> IO FilePath
-ensureVmSshAccess tmpdir rootfs = do
+ensureVmSshAccess :: FilePath -> FilePath -> IO VmLogin
+ensureVmSshAccess keydir rootfs = do
     (reporter, _) <- capture
     let keygenTrack = ignoreTrack :: Track' (Binary.Binary "ssh-keygen")
-        ca = Keys.SSHKeyPair Keys.ED25519 tmpdir "test-ca"
-        client = Keys.SSHKeyPair Keys.ED25519 tmpdir "test-client"
+        ca = Keys.SSHKeyPair Keys.ED25519 keydir "test-ca"
+        client = Keys.SSHKeyPair Keys.ED25519 keydir "test-client"
     okCa <- runUp (Keys.sshKey reporter keygenTrack ca)
     unless okCa (fail "ensureVmSshAccess: failed to generate the test CA key")
     okSign <- runUp (Keys.signKey reporter keygenTrack (Keys.SSHCertificateAuthority ca) (Keys.KeyIdentifier "salmon-test-vm") [Keys.Principal "root"] client)
     unless okSign (fail "ensureVmSshAccess: failed to sign the test client key")
-    caPub <- readFile (Keys.publicKeyPath ca)
-    let sshdDropinDir = rootfs </> "etc/ssh/sshd_config.d"
-    createDirectoryIfMissing True sshdDropinDir
-    writeFile (rootfs </> "etc/ssh/ca.pub") caPub
-    writeFile
-        (sshdDropinDir </> "99-salmon-test.conf")
-        ( unlines
-            [ "TrustedUserCAKeys /etc/ssh/ca.pub"
+    caPub <- ByteString.readFile (Keys.publicKeyPath ca)
+    ensureVmSshDropIn rootfs
+    pure (VmLogin (Keys.privateKeyPath client) (vmSshCaKernelArg caPub))
+
+{- | The systemd credential a guest's CA public key travels as. PID 1 reads
+@systemd.set_credential_binary=@ off the kernel command line and writes the
+credential to @\/run\/credentials\/\@system\/NAME@ (systemd 254 or later;
+Debian 13's is 257), root-only and on that guest's own tmpfs, before any
+unit starts. A public key, so the command line (world-readable in the guest,
+and in the host's process list) is no leak.
+-}
+vmSshCaCredential :: Text.Text
+vmSshCaCredential = "salmon-test-ssh-ca"
+
+-- | The kernel argument carrying this public key ('vmSshCaCredential').
+-- Base64, so the key's space and newline survive the command line.
+vmSshCaKernelArg :: ByteString.ByteString -> Text.Text
+vmSshCaKernelArg caPub =
+    "systemd.set_credential_binary=" <> vmSshCaCredential <> ":" <> Text.pack (ByteString.unpack (Base64.encode caPub))
+
+{- | The tree's sshd drop-in, the same bytes for every boot: trust the CA of
+'vmSshCaCredential', no passwords.
+
+Written only when the file differs, then by a rename ('replaceFile'), so a
+tree that has it is not written at all and two runs at once never see half a
+file. A tree last booted by an older harness has a drop-in naming
+@\/etc\/ssh\/ca.pub@: this replaces it, and the @ca.pub@ that harness left is
+then read by nothing. The smoke tree's builder hands @etc\/ssh@ to the
+unprivileged user who runs the tests, which is what lets this (and the
+older per-boot write) happen without root.
+-}
+ensureVmSshDropIn :: FilePath -> IO ()
+ensureVmSshDropIn rootfs = do
+    let path = rootfs </> "etc/ssh/sshd_config.d/99-salmon-test.conf"
+    current <- try (ByteString.readFile path) :: IO (Either IOException ByteString.ByteString)
+    unless (current == Right vmSshDropIn) $
+        replaceFile path (LByteString.fromStrict vmSshDropIn)
+
+vmSshDropIn :: ByteString.ByteString
+vmSshDropIn =
+    ByteString.pack $
+        unlines
+            [ "# Test.Harness (salmon-ops-recipes): the CA each test boot passes as a systemd credential"
+            , "TrustedUserCAKeys /run/credentials/@system/" <> Text.unpack vmSshCaCredential
             , "PasswordAuthentication no"
             , "KbdInteractiveAuthentication no"
             ]
-        )
-    pure (Keys.privateKeyPath client)
 
 -- | Every ssh call this harness makes against a booted VM goes through
 -- this: explicit identity file (never an agent\/default identity, see

@@ -399,6 +399,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , RoleSupervisorSpec.tests
             , QemuResolveKernelSpec.tests
             , RootlessTreeSpec.tests
+            , QemuSmokeSpec.harnessTests
             , QemuShutdownSpec.tests
             , QuerySpec.tests
             , ReadinessSpec.tests
