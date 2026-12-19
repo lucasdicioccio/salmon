@@ -8350,10 +8350,44 @@ with its generated password; a changed migration rebuilds from nothing (new oid)
 not; the changed file holds a failing statement before an `INSERT`, and the remote build carries on past it and
 succeeds exactly as the local build's own argv (`psqlAdminRun`'s `AdminScript`, pointed at the container through
 `PGHOST`) does on a scratch database: exit 0, the error on stderr, the `INSERT` applied in both; clones and template
-go down; no password (admin or generated) in the server log or the reports. Not run: a
-non-superuser admin (the `OWNER TO` needs the admin to be able to `SET ROLE` to the owner on PostgreSQL 16, which a
-`CREATEROLE` admin is not by default), TLS options against a real server, a managed server, the shipped binary's
-`run up` (its `debs` node wants `apt`; the test runs the same graph in-process with the tools not installed), Layer 3.
+go down; no password (admin or generated) in the server log or the reports. Not run: TLS options against a real
+server, a managed server, the shipped binary's `run up` (its `debs` node wants `apt`; the test runs the same graph
+in-process with the tools not installed), Layer 3.
+
+**A non-superuser admin for `config template|clone --conninfo`** (projectz feature `113653a5`): a managed server's
+`CREATEDB CREATEROLE` admin. On PostgreSQL 16 such an admin, having created the owner role, holds only the `ADMIN`
+option on it (no `SET`, no `INHERIT`, unless the server's `createrole_self_grant` says so), and two things then fail
+(seen by hand, then in the test): `ALTER DATABASE … OWNER TO owner` (`must be able to SET ROLE`), and everything done
+to the template once it is the owner's (stamp, lock, the next rebuild's drop, `down`: `must be owner of database`).
+What is load-bearing:
+- **The ownership step grants the owner to the admin first, only when needed** (`Migrator.Ops.ownershipSql`): one
+  query (`\gset`) asks whether the admin is not a superuser and lacks the owner's privileges (`USAGE`) or, from 16 on,
+  `SET` (a `CASE` keeps older servers from evaluating `'SET'`, which they do not know); `\if` it does, a plain
+  `GRANT owner TO CURRENT_USER` (version-neutral syntax; `SET` and `INHERIT` by default, the latter from the admin's
+  own `INHERIT` attribute). A superuser, or an admin already a member, gets the query and nothing else. The SQL is
+  pinned in `Test.MigratorSpec`. No `ref`, `help`, `notes` or directive changes.
+- **The grant is left in place**: the template stays the owner's, and its next rebuild and its `down` need the owner's
+  privileges again. A clone `--db-owner` needs it too (`CREATE DATABASE … OWNER` asks for `SET`), so a clone made with
+  another non-superuser admin that is not a member fails with the server's `must be able to SET ROLE` (not run).
+- **What cannot work fails with the server's own error naming it**, carried in the nested build's `CommandFailed`
+  stderr (terse): no `CREATEROLE`, `permission denied to create role`; no `CREATEDB`, `permission denied to create
+  database`; an owner that exists and that the admin does not administer (no `ADMIN` option, e.g. made by someone
+  else), `permission denied to alter role` at its password, before any grant is tried. The superuser migrations run
+  as the admin, the database's owner then: a trusted extension (`citext`) is created; anything needing a superuser
+  is a failing statement in a file, which the build carries on past (owner's decision on feature `21fa86ad`).
+- An admin with `NOINHERIT` gets a non-inheriting grant and its lock fails (`must be owner`; reasoned, not run).
+Run: Layer 0 (the SQL pinned) and Layer 2 in `salmon-apps` `Test.MigratorSpec` (`postgres:16-alpine` over TCP,
+`log_statement=all`, no superuser but `postgres`, which only sets up the roles with its statement logging off for
+the passwords): as `salmon_admin` (`LOGIN CREATEDB CREATEROLE`) build, locked and owned by the owner, one grant by
+the admin with `SET` and `INHERIT`, check holds, a second pass evaluates nothing; a clone (the admin's) holding the
+extension, the row and the owner's table, the extra user logging in; a clone `--db-owner --retain` owned by the owner;
+a changed migration rebuilds from nothing (the owner's template dropped by the admin), still one grant; down. Then
+`up` refused for an admin without `CREATEROLE` (template left marked `building`, no role), one without `CREATEDB` (no
+database), and an owner made by `postgres` (nothing granted on it); the three errors in the server log and in the
+printed nested reports; no `must be able to SET ROLE`/`must be owner` anywhere; no password in the server log or the
+reports. Not run: PostgreSQL other than 16 (the `< 160000` branch is reasoned only), a real managed server (Cloud
+SQL, RDS: their admins may already be members, or have `createrole_self_grant` set), a `NOINHERIT` admin, a clone by
+a second admin, TLS, Layer 3.
 
 Roles (`Postgres.user`, `Postgres.userPassFile`, the `pg-user` node). **Its check compares the
 declared password with the verifier in `pg_authid.rolpassword`** (`checkUserPassword`, the pure
