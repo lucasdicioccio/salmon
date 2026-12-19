@@ -365,8 +365,9 @@ declarationTests =
         -- its ref carries the identity since feature 063ed470
         let local = actAt (mkRef "pg-db" ((5432 :: Int, "appdb" :: Text), Postgres.postgresAdminRunAs)) (Postgres.database silent ignoreTrack ignoreTrack 5432 (Postgres.Database "appdb"))
         assertEqual "help" "create db appdb" local.extension.help
-        -- the one note is the identity its psql runs as (feature f5e260b9)
-        assertEqual "notes" ["runs as postgres via runuser"] local.extension.notes
+        -- no note: the default identity adds none (owner, 2026-12-19, feature 3b1da0cf;
+        -- it carried "runs as postgres via runuser" from feature f5e260b9 until then)
+        assertEqual "notes" [] local.extension.notes
     ]
   where
     -- the one node whose shorthand starts with pg-remote-, the declared one

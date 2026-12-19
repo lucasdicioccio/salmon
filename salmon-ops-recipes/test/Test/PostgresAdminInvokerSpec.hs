@@ -7,8 +7,9 @@ to start with @sudo -u postgres@; 'Postgres.adminScript' copies its script
 
 Layer 0 only: argv as rendered (against a copy of the @sudo@ renderer this
 replaced), and each node's @ref@, @help@ and @notes@ (the @help@ is the one
-the nodes had; the notes gain the identity; the @ref@ carries the identity,
-the default one included, since feature 063ed470). No process is
+the nodes had; the notes gain the identity for any identity but the
+default one, since feature 3b1da0cf; the @ref@ carries the identity, the
+default one included, since feature 063ed470). No process is
 started here; the Layer 2 tests in "Test.PostgresInitSpec",
 "Test.PostgresUserSpec", "Test.PostgresTemplateSpec" and others run the
 nodes against a containerised PostgreSQL through a @runuser@ shim.
@@ -234,10 +235,16 @@ nodesOf o = Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o))
 renderedAt :: Ref -> Op -> Maybe (Text, [Text])
 renderedAt r o = (\a -> (a.extension.help, a.extension.notes)) <$> Map.lookup r (nodesOf o)
 
-runsAs :: [Text]
-runsAs = ["runs as postgres via runuser"]
+{- | The notes of an admin node through the default invoker: none. They
+carried @runs as postgres via runuser@ from PR 376 until the owner's
+decision of 2026-12-19 (feature 3b1da0cf): the default identity adds no
+note on any Postgres node; another identity's does ('runsAsSudo').
+-}
+defaultNotes :: [Text]
+defaultNotes = []
 
-{- | Each admin node keeps the @help@ it had and has one note, the identity.
+{- | Each admin node keeps the @help@ it had, with no note for the default
+identity.
 Its 'Ref' is @(key, runAs)@, the identity in the key for the default
 invoker too (feature 063ed470: one rule for every identity; until then the
 default kept the bare key; the last case checks no node is left there).
@@ -246,40 +253,40 @@ nodeTests :: [TestTree]
 nodeTests =
     [ testProperty "database" $ forAll genPort $ \port -> forAll genName $ \db ->
         renderedAt (mkRef "pg-db" ((port, db), viaRunuser)) (Postgres.database silent ignoreTrack ignoreTrack port (Postgres.Database db))
-            === Just ("create db " <> db, runsAs)
+            === Just ("create db " <> db, defaultNotes)
     , testProperty "user" $ forAll genName $ \u ->
         renderedAt (mkRef "pg-user" (u, viaRunuser)) (Postgres.user silent ignoreTrack ignoreTrack 5432 (Postgres.User u) (Postgres.Password "p"))
-            === Just ("create user " <> u, runsAs)
+            === Just ("create user " <> u, defaultNotes)
     , testProperty "userPassFile" $ forAll genName $ \u ->
         renderedAt (mkRef "pg-user" (u, viaRunuser)) (Postgres.userPassFile silent ignoreTrack ignoreTrack 5432 (PreExisting "/run/secrets/x.pass") (Postgres.User u))
-            === Just ("set user password for " <> u <> " from file at /run/secrets/x.pass", runsAs)
+            === Just ("set user password for " <> u <> " from file at /run/secrets/x.pass", defaultNotes)
     , testProperty "group" $ forAll genName $ \g ->
         renderedAt (mkRef "pg-group" (g, viaRunuser)) (Postgres.group silent ignoreTrack ignoreTrack 5432 (Postgres.Group g))
-            === Just ("creates group " <> g, runsAs)
+            === Just ("creates group " <> g, defaultNotes)
     , testProperty "grant" $ forAll genAcl $ \acl ->
         let role = Postgres.roleName acl.access_role
          in renderedAt (mkRef "pg-grant" (role, viaRunuser)) (Postgres.grant silent ignoreTrack 5432 ignoreTrack acl)
-                === Just ("grant " <> role, runsAs)
+                === Just ("grant " <> role, defaultNotes)
     , testProperty "databaseOnwership" $ forAll genName $ \db -> forAll genName $ \u ->
         renderedAt
             (mkRef "pg-ownership" ((db, u), viaRunuser))
             (Postgres.databaseOnwership silent ignoreTrack ignoreTrack 5432 ignoreTrack (Postgres.Database db) ignoreTrack (Postgres.UserRole (Postgres.User u)))
-            === Just ("grant " <> db <> " ownership to " <> u, runsAs)
+            === Just ("grant " <> db <> " ownership to " <> u, defaultNotes)
     , testProperty "groupMember, and the group it stands on" $ forAll genName $ \g -> forAll genName $ \u ->
         let o = Postgres.groupMember silent ignoreTrack ignoreTrack 5432 (Postgres.Group g) ignoreTrack (Postgres.UserRole (Postgres.User u))
-         in (renderedAt (mkRef "pg-member" ((g, u), viaRunuser)) o === Just ("add " <> u <> " to " <> g, runsAs))
-                .&&. (renderedAt (mkRef "pg-group" (g, viaRunuser)) o === Just ("creates group " <> g, runsAs))
+         in (renderedAt (mkRef "pg-member" ((g, u), viaRunuser)) o === Just ("add " <> u <> " to " <> g, defaultNotes))
+                .&&. (renderedAt (mkRef "pg-group" (g, viaRunuser)) o === Just ("creates group " <> g, defaultNotes))
     , testProperty "replicationUser" $ forAll genName $ \u ->
         renderedAt (mkRef "pg-replication-user" (u, viaRunuser)) (Postgres.replicationUser silent ignoreTrack ignoreTrack 5432 (Postgres.User u) (Postgres.Password "p"))
-            === Just ("create replication user " <> u, runsAs)
+            === Just ("create replication user " <> u, defaultNotes)
     , testProperty "alterSystemSet" $ forAll genPort $ \port -> forAll genName $ \param ->
         renderedAt (mkRef "pg-alter-system" ((port, param), viaRunuser)) (Postgres.alterSystemSet silent ignoreTrack port param "on")
-            === Just ("ALTER SYSTEM SET " <> param <> " = on", runsAs)
+            === Just ("ALTER SYSTEM SET " <> param <> " = on", defaultNotes)
     , testProperty "reloadConf" $ forAll genPort $ \port ->
-        fmap snd (renderedAt (mkRef "pg-reload-conf" (port, viaRunuser)) (Postgres.reloadConf silent ignoreTrack port)) === Just runsAs
+        fmap snd (renderedAt (mkRef "pg-reload-conf" (port, viaRunuser)) (Postgres.reloadConf silent ignoreTrack port)) === Just defaultNotes
     , testProperty "replicationSlot" $ forAll genName $ \s ->
         renderedAt (mkRef "pg-replication-slot" (s, viaRunuser)) (Postgres.replicationSlot silent ignoreTrack 5432 s)
-            === Just ("ensure replication slot " <> s, runsAs)
+            === Just ("ensure replication slot " <> s, defaultNotes)
     , testCase "no admin node through the default invoker is at its old bare Ref" $ do
         let acl = Postgres.AccessRight (Postgres.Database "app") (Postgres.UserRole (Postgres.User "u")) [Postgres.CONNECT]
             all12 =
@@ -350,7 +357,7 @@ adminScriptTests =
             tgt = "/opt/salmon/postgres/migrations/admin" </> path
             o = Postgres.adminScript silent ignoreTrack 5432 ignoreTrack "appdb" (PreExisting path)
             ns = nodesOf o
-        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, runsAs)) (renderedAt (mkRef "pg-admin-script" (path, viaRunuser)) o)
+        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, defaultNotes)) (renderedAt (mkRef "pg-admin-script" (path, viaRunuser)) o)
         assertEqual
             "the copy: fileCopy's ref and help, the ownership in its notes"
             (Just ("copies " <> Text.pack path <> " " <> Text.pack tgt, ["replaced whole, created with its owner and mode", "group postgres", "mode 0o640"]))
@@ -374,7 +381,7 @@ adminScriptTests =
             tgt = "/opt/salmon/postgres/migrations/admin/absolute/jr5vC5YRO2sk/001.sql"
             o = Postgres.adminScript silent ignoreTrack 5432 ignoreTrack "appdb" (PreExisting path)
             ns = nodesOf o
-        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, runsAs)) (renderedAt (mkRef "pg-admin-script" (path, viaRunuser)) o)
+        assertEqual "the script node" (Just ("runs pg script " <> Text.pack path, defaultNotes)) (renderedAt (mkRef "pg-admin-script" (path, viaRunuser)) o)
         assertEqual
             "the copy"
             (Just ("copies " <> Text.pack path <> " " <> Text.pack tgt, ["replaced whole, created with its owner and mode", "group postgres", "mode 0o640"]))
@@ -461,8 +468,8 @@ invokerTests =
             .&&. (renderedAt (mkRef "pg-replication-slot" (n, viaSudo)) (Postgres.replicationSlotAs silent sudoInvoker port n) === Just ("ensure replication slot " <> n, runsAsSudo))
     , testProperty "the As variant with the default invoker is the plain node" $ forAll genName $ \n ->
         let viaDefault = Postgres.postgresAdmin ignoreTrack
-         in (renderedAt (mkRef "pg-user" (n, viaRunuser)) (Postgres.userAs silent ignoreTrack viaDefault 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create user " <> n, runsAs))
-                .&&. (renderedAt (mkRef "pg-db" ((5432 :: Int, n), viaRunuser)) (Postgres.databaseAs silent ignoreTrack viaDefault 5432 (Postgres.Database n)) === Just ("create db " <> n, runsAs))
+         in (renderedAt (mkRef "pg-user" (n, viaRunuser)) (Postgres.userAs silent ignoreTrack viaDefault 5432 (Postgres.User n) (Postgres.Password "p")) === Just ("create user " <> n, defaultNotes))
+                .&&. (renderedAt (mkRef "pg-db" ((5432 :: Int, n), viaRunuser)) (Postgres.databaseAs silent ignoreTrack viaDefault 5432 (Postgres.Database n)) === Just ("create db " <> n, defaultNotes))
     , testProperty "a clone and a template are at the default invoker's pg-db site, never the bare one" $
         forAll genPort $ \port -> forAll genName $ \n -> forAll (elements [Postgres.Retain, Postgres.Discard]) $ \ret ->
             let site = mkRef "pg-db" ((port, n), viaRunuser)
