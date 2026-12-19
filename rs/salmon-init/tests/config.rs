@@ -156,6 +156,28 @@ fn the_cmdline() {
 }
 
 #[test]
+fn the_shutdown_deadline_is_the_supervisors_alone() {
+    let (l, problems) = parse_file("[slot.supervisor]\ncommand = /sbin/sup\nshutdown_deadline = 45s\n");
+    assert_eq!(problems, vec![]);
+    assert_eq!(l.shutdown_deadline, Some(s(45)));
+    let c = Config { file: l, cmdline: Default::default() };
+    assert_eq!(c.shutdown_deadline(), s(45));
+    assert_eq!(Config::default().shutdown_deadline(), config::SHUTDOWN_DEADLINE);
+
+    let (l, problems) = parse_file(
+        "shutdown_deadline = 1s\n[slot.console]\nshutdown_deadline = 1s\n[slot.supervisor]\nshutdown_deadline = soon\n",
+    );
+    assert_eq!(problems.iter().map(|p| p.line).collect::<Vec<_>>(), vec![1, 3, 5], "{problems:?}");
+    assert_eq!(l.shutdown_deadline, None);
+
+    let (c, problems) = parse_cmdline("salmon_init.slot.supervisor.shutdown_deadline=0s");
+    assert_eq!(problems, vec![]);
+    assert_eq!(c.layer.shutdown_deadline, Some(s(0)));
+    let (_, problems) = parse_cmdline("salmon_init.slot.x.shutdown_deadline=1s salmon_init.shutdown_deadline=1s");
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
 fn layering_cmdline_over_file_slot_over_file_defaults() {
     let (file, _) = parse_file("initial_delay = 1s\nmax_delay = 1h\n[slot.supervisor]\nmax_delay = 2h\ncommand = /sbin/sup\n");
     let (cmdline, _) = parse_cmdline("salmon_init.max_delay=20s");
@@ -198,8 +220,9 @@ fn layer() -> impl Strategy<Value = Layer> {
         overrides(),
         proptest::collection::vec((slot_name(), overrides()), 0..4),
         proptest::option::of(proptest::collection::vec("[a-z0-9=._-]{1,8}", 0..4)),
+        proptest::option::of(duration()),
     )
-        .prop_map(|(defaults, slots, sup)| {
+        .prop_map(|(defaults, slots, sup, deadline)| {
             let mut seen: Vec<(String, Overrides)> = Vec::new();
             for (n, o) in slots {
                 if n != "supervisor" && !seen.iter().any(|(m, _)| *m == n) {
@@ -214,10 +237,13 @@ fn layer() -> impl Strategy<Value = Layer> {
             if supervisor.is_some() {
                 seen.push(("supervisor".into(), Overrides::default()));
             }
+            // only `[slot.supervisor]` takes one, so only with a supervisor
+            let shutdown_deadline = supervisor.as_ref().and(deadline);
             Layer {
                 defaults,
                 slots: seen,
                 supervisor,
+                shutdown_deadline,
             }
         })
 }
@@ -243,6 +269,9 @@ fn render(l: &Layer) -> String {
         if name == "supervisor" {
             if let Some(argv) = &l.supervisor {
                 out.push_str(&format!("command = {}\n", argv.join(" ")));
+            }
+            if let Some(d) = l.shutdown_deadline {
+                out.push_str(&format!("shutdown_deadline = {}\n", show_duration(d)));
             }
         }
         render_overrides(o, &mut out);

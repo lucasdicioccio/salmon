@@ -113,7 +113,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.Char (isDigit)
 import Data.IORef (IORef, newIORef, readIORef)
-import Data.List (isPrefixOf, isSuffixOf, nub, sort)
+import Data.List (findIndex, isPrefixOf, isSuffixOf, nub, sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing, mapMaybe)
 import Data.Text (Text)
@@ -1129,6 +1129,32 @@ policyScenario tree g = do
                 <> " more time(s) "
                 <> show crasherAgain
     g.powerOff at7
+    standDownOrder =<< g.linesAfter at7
+
+{- | Milestone 6, the ordered shutdown, read off the console after the
+power-off: PID 1 asked the supervisor alone to stand down; the supervisor
+had PID 1 signal its services dependants first (@top@ if it was running,
+then @middle@, then @base@); PID 1 saw the supervisor exit, and only then
+signalled every process.
+-}
+standDownOrder :: [Text] -> IO ()
+standDownOrder ls = do
+    let idx what p = maybe (assertFailure ("no " <> what <> " after the power-off:\n" <> Text.unpack (Text.unlines ls))) pure (findIndex p ls)
+        has = Text.isInfixOf
+        stopOf slot = findIndex (has ("salmon-init: " <> slot <> ": SIGTERM to pid")) ls
+    asked <- idx "PID 1 asking the supervisor" (has "to stand its services down")
+    told <- idx "the supervisor's stand-down line" (has (Text.pack (policySays "asked to stand down")))
+    middle <- maybe (assertFailure "no SIGTERM to middle") pure (stopOf "middle")
+    base <- maybe (assertFailure "no SIGTERM to base") pure (stopOf "base")
+    stood <- idx "the supervisor standing down" (has "stood down")
+    everyone <- idx "SIGTERM to every process" (has "sending SIGTERM to every process")
+    hPutStrLn stderr ("stand-down, line indices: asked " <> show asked <> ", told " <> show told <> ", top " <> show (stopOf "top") <> ", middle " <> show middle <> ", base " <> show base <> ", stood down " <> show stood <> ", everyone " <> show everyone)
+    assertBool "the supervisor was asked before any service was stopped" (asked < middle)
+    assertBool "middle (a dependant) before base" (middle < base)
+    forM_ (stopOf "top") $ \top -> assertBool "top (running again) before middle" (top < middle)
+    assertBool "every service stopped before the supervisor exited" (base < stood)
+    assertBool "everyone else signalled only after the supervisor stood down" (stood < everyone)
+    assertBool "no deadline hit" (not (any (has "shutdown deadline") ls))
 
 -- Layer 0 for PolicyBoot
 

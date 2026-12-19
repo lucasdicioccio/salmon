@@ -332,3 +332,80 @@ fn sighup_rereads_the_conf_and_a_cmdline_file_overrides_it() {
         r.log()
     );
 }
+
+/// Where `needle` first appears in `log`, failing with the log if nowhere.
+fn at(log: &str, needle: &str) -> usize {
+    log.find(needle)
+        .unwrap_or_else(|| panic!("no {needle:?} in:\n{log}"))
+}
+
+/// Ordered shutdown with a real supervisor process: on `SIGUSR2` it alone is
+/// sent `SIGTERM` (its trap says so), PID 1 waits for it to exit, and only
+/// then signals everyone and powers off.
+#[test]
+fn the_supervisor_stands_down_before_everyone_else_is_signalled() {
+    let script = Scratch::new(
+        "sup.sh",
+        "trap 'echo sup: standing down >&2; sleep 1; echo sup: done >&2; exit 0' TERM\n\
+         echo sup: up >&2\n\
+         while :; do sleep 0.1; done\n",
+    );
+    let conf = Scratch::new(
+        "conf",
+        &format!("[slot.supervisor]\ncommand = /bin/sh {}\n", script.path()),
+    );
+    let mut r = Running::start_with(&["--conf", conf.path()], &["/bin/sleep", "30"]);
+    assert!(r.wait_log("sup: up", Duration::from_secs(5)), "{}", r.log());
+    r.signal(libc::SIGUSR2);
+    assert!(r
+        .wait_exit(Duration::from_secs(15))
+        .expect("exits")
+        .success());
+    let log = r.log();
+    let asked = at(&log, "to stand its services down; at most 30s");
+    let standing = at(&log, "sup: standing down");
+    let done = at(&log, "sup: done");
+    let stood = at(&log, "stood down");
+    let everyone = at(&log, "sending SIGTERM to every process");
+    let off = at(&log, "would reboot(2): power off");
+    assert!(asked < standing && standing < done && done < stood, "{log}");
+    assert!(stood < everyone && everyone < off, "{log}");
+    assert!(!log.contains("shutdown deadline"), "{log}");
+    assert_eq!(log.matches("supervisor: started").count(), 1, "{log}");
+}
+
+/// A supervisor that ignores `SIGTERM` is waited for only until the
+/// configured deadline; then everyone is signalled, and it is killed after
+/// the usual grace period.
+#[test]
+fn a_supervisor_ignoring_sigterm_is_cut_off_at_the_shutdown_deadline() {
+    let script = Scratch::new(
+        "sup.sh",
+        "trap '' TERM\necho sup: up >&2\nwhile :; do sleep 0.1; done\n",
+    );
+    let conf = Scratch::new(
+        "conf",
+        &format!(
+            "[slot.supervisor]\ncommand = /bin/sh {}\nshutdown_deadline = 1s\n",
+            script.path()
+        ),
+    );
+    let mut r = Running::start_with(&["--conf", conf.path()], &["/bin/sleep", "30"]);
+    assert!(r.wait_log("sup: up", Duration::from_secs(5)), "{}", r.log());
+    let t0 = Instant::now();
+    r.signal(libc::SIGTERM);
+    assert!(r
+        .wait_exit(Duration::from_secs(20))
+        .expect("exits")
+        .success());
+    let took = t0.elapsed();
+    let log = r.log();
+    let asked = at(&log, "at most 1s");
+    let cut = at(&log, "!!! shutdown deadline: the supervisor");
+    let everyone = at(&log, "sending SIGTERM to every process");
+    let kill = at(&log, "sending SIGKILL to every process");
+    let reboot = at(&log, "would reboot(2): reboot");
+    assert!(asked < cut && cut < everyone && everyone < kill && kill < reboot, "{log}");
+    // 1 s of deadline, then the 5 s grace period before SIGKILL
+    assert!(took >= Duration::from_secs(6), "{took:?}\n{log}");
+}

@@ -17,6 +17,7 @@
 //! command   = /sbin/my-supervisor --init
 //! max_delay = 5s
 //! give_up   = never
+//! shutdown_deadline = 30s # on shutdown, wait this long for it to stand down
 //! ```
 //!
 //! **Nothing here can stop a boot.** A missing file is the compiled-in
@@ -50,6 +51,13 @@ pub const SUPERVISOR: &str = "supervisor";
 /// The supervisor's compiled-in ceiling: come back fast, never give up.
 pub const SUPERVISOR_MAX_DELAY: Duration = Duration::from_secs(5);
 
+/// How long a shutdown waits, by default, for the supervisor to stand its
+/// services down (and exit) before PID 1 signals every process: the
+/// shutdown's global deadline. `shutdown_deadline` under `[slot.supervisor]`
+/// (or `salmon_init.slot.supervisor.shutdown_deadline=`) changes it; `0s`
+/// skips the wait.
+pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(30);
+
 /// Per-key overrides of a [`Policy`]; `None` leaves the value below it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Overrides {
@@ -80,6 +88,8 @@ pub struct Layer {
     pub slots: Vec<(String, Overrides)>,
     /// `[slot.supervisor] command = ...`, split on whitespace. File only.
     pub supervisor: Option<Vec<String>>,
+    /// `[slot.supervisor] shutdown_deadline = ...`.
+    pub shutdown_deadline: Option<Duration>,
 }
 
 impl Layer {
@@ -166,6 +176,16 @@ impl Config {
             };
         }
         p.normalized()
+    }
+
+    /// How long a shutdown waits for the supervisor to stand down: the
+    /// cmdline's, else the file's, else [`SHUTDOWN_DEADLINE`].
+    pub fn shutdown_deadline(&self) -> Duration {
+        self.cmdline
+            .layer
+            .shutdown_deadline
+            .or(self.file.shutdown_deadline)
+            .unwrap_or(SHUTDOWN_DEADLINE)
     }
 
     /// The supervisor's argv, if one is configured and not switched off.
@@ -285,8 +305,8 @@ pub fn parse_file(text: &str) -> (Layer, Vec<Problem>) {
         match &section {
             Section::Bad => problem(format!("{} skipped: under a bad header", echo(key))),
             Section::Defaults => {
-                if key == "command" {
-                    problem("command belongs under [slot.supervisor]".into());
+                if key == "command" || key == SHUTDOWN_KEY {
+                    problem(format!("{key} belongs under [slot.supervisor]"));
                 } else if let Err(e) = set(&mut layer.defaults, key, value) {
                     problem(e);
                 }
@@ -301,6 +321,11 @@ pub fn parse_file(text: &str) -> (Layer, Vec<Problem>) {
                             Err(e) => problem(e),
                         }
                     }
+                } else if key == SHUTDOWN_KEY {
+                    match shutdown_deadline(name, value) {
+                        Ok(d) => layer.shutdown_deadline = Some(d),
+                        Err(e) => problem(e),
+                    }
                 } else {
                     let name = name.clone();
                     if let Err(e) = set(layer.slot_mut(&name), key, value) {
@@ -311,6 +336,22 @@ pub fn parse_file(text: &str) -> (Layer, Vec<Problem>) {
         }
     }
     (layer, problems)
+}
+
+/// The supervisor-only key naming the shutdown's deadline.
+pub const SHUTDOWN_KEY: &str = "shutdown_deadline";
+
+/// `shutdown_deadline` for slot `name`: a duration, and only the supervisor's.
+fn shutdown_deadline(name: &str, value: &str) -> Result<Duration, String> {
+    if name != SUPERVISOR {
+        return Err(format!("{SHUTDOWN_KEY}: only [slot.{SUPERVISOR}] takes one"));
+    }
+    parse_duration(value).ok_or_else(|| {
+        format!(
+            "{SHUTDOWN_KEY}: not a duration (like 100ms, 5s, 2m, 1h): {}",
+            echo(value)
+        )
+    })
 }
 
 /// Whitespace-separated words, the first an absolute path (`execv` does not
@@ -445,6 +486,9 @@ pub fn parse_cmdline(text: &str) -> (Cmdline, Vec<Problem>) {
                     Some((name, k)) if valid_slot_name(name) => {
                         if k == "command" {
                             Err("command: only from the file".into())
+                        } else if k == SHUTDOWN_KEY {
+                            shutdown_deadline(name, value)
+                                .map(|d| c.layer.shutdown_deadline = Some(d))
                         } else {
                             set(c.layer.slot_mut(name), k, value)
                         }

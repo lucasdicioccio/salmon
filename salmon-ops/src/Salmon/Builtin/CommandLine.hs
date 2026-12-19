@@ -909,10 +909,13 @@ data ServeHooks = ServeHooks
     -- ^ in place of what @--once@ says ('Nothing': as it says)
     , hookReadStdin :: !Bool
     -- ^ whether standard input is a producer at all
+    , hookProducers :: ![Serve.Producer]
+    -- ^ more producers, beside the sockets' (the role supervisor's
+    -- stand-down on @SIGTERM@); behind the start-up lines like the others
     }
 
 defaultServeHooks :: ServeHooks
-defaultServeHooks = ServeHooks [] Nothing True
+defaultServeHooks = ServeHooks [] Nothing True []
 
 -- | 'execCommandOrSeedWithRewrites' with 'ServeHooks' for @run serve@; the
 -- other commands ignore them.
@@ -1157,7 +1160,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         observe acc = do
                             traverse_ (`Http.serverObserver` acc) mserver
                             traverse_ (`StatusSink.sinkObserver` acc) msink
-                        more = foldMap (pure . Socket.listenerProducer) mlistener <> foldMap (pure . Http.serverProducer) mserver
+                        more = foldMap (pure . Socket.listenerProducer) mlistener <> foldMap (pure . Http.serverProducer) mserver <> hooks.hookProducers
                         -- what a node says while it works: to the loop's own
                         -- reporter (text or JSON, as `fmt` says), with a
                         -- server to /events on the `output` stream, and with

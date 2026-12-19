@@ -624,6 +624,14 @@ all.
   but a real shutdown also needs a global deadline: converge-down with a
   timeout, then SIGTERM everything remaining, then SIGKILL, then `sync` and
   `reboot(2)`. The deadline cannot live in the graph.
+  *Built (feature `c05432a7`):* the deadline is PID 1's (`shutdown_deadline`
+  under `[slot.supervisor]`, 30 s by default): PID 1 sends `SIGTERM` to the
+  supervisor's process alone and waits for it to exit, up to the deadline,
+  before signalling everyone. The supervisor's answer is to let go of every
+  effect it *holds* (its services) in reverse dependency order, the
+  independent ones together, then exit. It does not run `down` on one-shot
+  nodes: a reboot is not a decommission, and the files and databases are
+  what the next boot finds (an owner question). Still no unmount.
 
 ## Testing
 
@@ -792,3 +800,6 @@ for something whose failure mode is "the VM does not boot".
    re-attach, tested by killing the supervisor and checking `status` from
    the new one shows every slot `Standing`.
 6. **Ordered shutdown**: `downTree` with a global deadline, then `reboot(2)`.
+   *Built (feature `c05432a7`):* see "Shutdown ordering" above and
+   `resources/module-notes.md`, "Ordered shutdown"; `Test.InitReattachVmSpec`'s
+   `PolicyBoot` power-off checks the order on the console.

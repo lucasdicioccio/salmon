@@ -1524,6 +1524,15 @@ data Line
       Batch ![(Origin, ServeCommand)]
     | -- | this producer has nothing more to say and its thread is about to end
       Eof !Origin
+    | {- | stand down and end the loop: every effect a machine still holds
+      (a @managed@ node: a service) is let go in reverse dependency order,
+      dependants first ('Upkeep.releaseKeptInOrder'), and the loop ends
+      as on 'Eof' 'Stdin'. Nothing else is torn down: a one-shot node's
+      effect (a file, a database) stays where it is. Never read from text;
+      the role supervisor pushes it when @salmon-init@ asks it to stand
+      down for a shutdown (@specs\/salmon-as-init.md@, milestone 6).
+      -}
+      Shutdown !Origin
     deriving (Show, Eq)
 
 {- | A source of 'Line's. 'serveProducers' runs 'produceInto' on a thread of
@@ -1965,6 +1974,11 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                 stopTending tending world
                 case line of
                     Eof _ -> runReporter r Stopped
+                    Shutdown origin -> do
+                        writeIORef handling (Just origin)
+                        standDown tending world
+                        writeIORef handling Nothing
+                        runReporter r Stopped
                     Line origin l -> do
                         writeIORef handling (Just origin)
                         keepGoing <- step tending 0 world origin l
@@ -2140,6 +2154,16 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         unless (null goners) $
             modifyIORef' world $ \w0 ->
                 foldr (\rf acc -> setConvergence TurnDown rf Converged acc) w0 goners
+
+    {- | Let go of every effect a machine still holds, dependants first,
+    for a 'Shutdown'. The world is not changed: nothing was retracted, the
+    loop is ending, and what was declared is what a next boot declares. -}
+    standDown :: Tending -> IORef (World seed directive) -> IO ()
+    standDown tending world = do
+        w <- readIORef world
+        kept <- readIORef (tendingKept tending)
+        kept' <- Upkeep.releaseKeptInOrder releaseReporter (const False) (Dag.dependantsOf (worldDag w)) kept
+        writeIORef (tendingKept tending) kept'
 
     wantedUp :: World seed directive -> Ref -> Bool
     wantedUp w rf =

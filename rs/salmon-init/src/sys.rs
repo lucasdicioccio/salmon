@@ -271,6 +271,10 @@ pub trait Sys {
     fn kill_everyone(&mut self, sig: i32);
     /// `kill(-pid, sig)`: a spawned service leads its own process group.
     fn signal_group(&mut self, pid: i32, sig: i32) -> Result<(), Errno>;
+    /// `kill(pid, sig)`: that one process, not its group (the supervisor,
+    /// asked to stand down, whose own children are its business). Refused
+    /// for a pid of 1 or less, which `kill(2)` reads as "everyone".
+    fn signal_pid(&mut self, pid: i32, sig: i32) -> Result<(), Errno>;
 
     /// `mkdir`, an existing directory being fine. Unlike [`Sys::mkdir`] this
     /// is real under `--pretend` too: it is only used under the run

@@ -691,7 +691,8 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
   is dropped by the kernel. A second shutdown signal does not change the command already chosen.
 - **Shutdown** is `kill(-1, SIGTERM)` + `SIGCONT`, up to 5 s (`TERM_GRACE`) for `ECHILD`,
   `kill(-1, SIGKILL)` (repeated each turn), up to 2 s (`KILL_GRACE`), then `sync` and `reboot(2)`.
-  There is no unmount: ordered shutdown is milestone 6. If `reboot(2)` fails PID 1 says so with
+  There is no unmount (still none after milestone 6's ordered shutdown, which puts a stand-down of the
+  supervisor in front of this: see "Ordered shutdown" below). If `reboot(2)` fails PID 1 says so with
   `!!!` and stays `Parked`: still reaping, never respawning, never exiting.
 - **The console's backoff** (`backoff.rs`) is the spec's PID-1 backoff with the spec's
   compiled-in defaults (100 ms, ×2, 30 s ceiling, reset after a 10 s run, shout after 5 quick
@@ -1213,6 +1214,65 @@ rootless guest, `PolicyBoot`.
 - **What was not run**: `force`/`recheck` of the parked crasher (the documented way out of a give-up); `RestForOne`;
   a watchdog; `supStableAfter` resetting a tally; the supervisor itself killed while a node is parked (milestone 5);
   TCG.
+
+### Ordered shutdown: the supervisor stands down first (feature `c05432a7`, milestone 6)
+
+`specs/salmon-as-init.md` "Shutdown ordering": converge down with a deadline, then SIGTERM, SIGKILL, `sync`,
+`reboot(2)`. The deadline is PID 1's (it cannot live in the graph); the order is the supervisor's (only it knows the
+graph).
+
+- **PID 1** (`rs/salmon-init/src/init.rs`): a shutdown (signal or protocol `reboot`/`poweroff`/`halt`) with a
+  supervisor process running now enters `Phase::Draining`: `SIGTERM` to the supervisor's **pid only** (new
+  `Sys::signal_pid`, `kill(pid)`, refused for a pid of 1 or less; not its group, which holds the supervisor's own
+  `untrackedExec` children), console line `...: asking the supervisor (pid N) to stand its services down; at most
+  30s`. Nothing else is signalled. It ends when the supervisor is reaped (`the supervisor (pid N) stood down`) or at
+  the deadline (`!!! shutdown deadline: ...`); either way the old shutdown follows unchanged (everyone `SIGTERM`, 5 s,
+  `SIGKILL`, 2 s, `sync`, `reboot(2)`). While draining the protocol still answers `query`/`attach`/`signal` (that is
+  how the supervisor stops its services) and refuses `spawn`; nothing is restarted, the supervisor included. A second
+  shutdown request changes nothing. No supervisor running (none configured, or waiting out its backoff), or a deadline
+  of `0s`, is exactly the old shutdown.
+- **The deadline**: `shutdown_deadline` under `[slot.supervisor]` (or cmdline
+  `salmon_init.slot.supervisor.shutdown_deadline=`, which wins), a duration, compiled-in 30 s
+  (`config::SHUTDOWN_DEADLINE`). Anywhere else (top level, another slot) it is a bad line. Not logged among the
+  `config:` lines (they would change for every boot); the shutdown line says it.
+- **Guard** (defence in depth, `host.rs`): `reboot(2)` and `kill(-1)` now check `getpid() == 1` themselves and refuse
+  otherwise (`EPERM`; `refusing kill(-1)` on the console), whatever mode the `Host` was made in; `mode::decide`
+  already refused to run outside PID 1 without `--pretend`. `--pretend` still swaps both for stand-ins.
+- **The supervisor** (`RoleSupervisor`): as the supervisor personality only, `installStandDown` catches the **first**
+  `SIGTERM` (`CatchOnce`: a second one, i.e. PID 1's `SIGTERM` to everyone after the deadline, kills it as by
+  default); `standDownProducer` then says `asked to stand down: letting go of every service, dependants first` and
+  pushes `Serve.Shutdown` into the loop (new `CLI.ServeHooks.hookProducers`, default `[]`, so every other binary's
+  `run serve` is unchanged). `superviseRole` installs nothing (a test calling it in-process keeps its `SIGTERM`);
+  `superviseRoleWith` takes the producers.
+- **`Serve.Shutdown origin`** (a new `Line`, never parsed from text; no new report, so no OpenAPI/golden change): the
+  loop finishes the command in hand, runs `stopTending`, then `standDown`: every kept (holding) machine released by
+  **`Upkeep.releaseKeptInOrder`**, then `Stopped`, and the loop ends as on `Eof Stdin`. **Only held effects go**
+  (services); no `down` runs on a one-shot node, so files, databases, users stay for the next boot. The world is not
+  changed. (The spec says "`downTree`"; tearing every effect down at every reboot would be a decommission, and slow:
+  an owner question on the PR.)
+- **`releaseKeptInOrder`** / **`releaseWaves`** (pure): waves of the going refs, each holding those with no going ref
+  among their transitive dependants (through any node, held or not, by `Dag.dependantsOf` of `worldDag`); a wave's
+  machines are cancelled concurrently and its `Released` reports follow. On a cycle the rest go together. A
+  `SalmonInit.service` machine's cancel is its usual stop (`signal stop_signal` over the protocol, grace, `SIGKILL`),
+  so PID 1's console shows `middle: SIGTERM to pid N's group` before `base: ...`. `releaseKept` (used by
+  `settleManaged`, i.e. `down`/`clear`/`only` under `serve`) keeps its by-`Ref`, one-at-a-time order: not changed here,
+  a candidate follow-up.
+- **What was run**: `cargo test -p salmon-init` (all suites) and `cargo clippy -p salmon-init --all-targets`, gnu and
+  musl: `tests/init_loop.rs` (fake: the supervisor asked alone, by pid, everyone else signalled when it exits; cut off
+  at the deadline then `SIGKILL` after the grace; `0s`, a supervisor in backoff, no supervisor: the old shutdown;
+  cmdline over file; a second signal; proptest: everyone else is signalled exactly at the first of the supervisor's
+  exit and the deadline, one `sync` then one `reboot(2)`, the supervisor asked once and never restarted);
+  `tests/config.rs` (the key, where it is refused, the cmdline; the rendered-file round trip now carries it);
+  `tests/pretend.rs` (the real binary, a `/bin/sh` supervisor trapping `TERM`: its trap's lines between PID 1's
+  "asking" and "stood down", then everyone; one ignoring `TERM` with `shutdown_deadline = 1s`: the deadline line, then
+  everyone, `SIGKILL` 5 s later). Haskell: `Test.OrderedShutdownSpec` (Layer 0: `releaseWaves` cases and QuickCheck,
+  a partition, dependants strictly earlier, as early as possible, total on graphs with cycles; Layer 1: a serve loop
+  holding `base` <- `middle` <- {`a`, `b`} over a file node, fed `Serve.Shutdown`: `a` and `b` stopping together,
+  `middle` only after both finished, `base` last, the file still there, `quit` still refused, the loop ended; and
+  `superviseRoleWith` returning when its stand-down producer fires); the `Serve`, `Upkeep`, role supervisor,
+  `SalmonInit` and every `Layer 0` group (854 cases). VM: see the PolicyBoot entry's addition below.
+- **What was not run**: a real `reboot(2)`/`kill(-1)` outside the VM (by design); an unmount (there is none); a
+  stand-down that outruns its deadline under a real PID 1; `SIGINT` (ctrl-alt-del) and `halt` in the VM.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

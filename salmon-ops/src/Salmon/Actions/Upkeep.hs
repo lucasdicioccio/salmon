@@ -212,13 +212,15 @@ module Salmon.Actions.Upkeep (
     noKept,
     keptHeld,
     releaseKept,
+    releaseKeptInOrder,
+    releaseWaves,
 
     -- * Reporting
     Report (..),
 ) where
 
 import Control.Concurrent (ThreadId, forkIO, threadDelay)
-import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, poll, waitCatch, waitCatchSTM, withAsync)
+import Control.Concurrent.Async (Async, async, asyncThreadId, cancel, forConcurrently_, poll, waitCatch, waitCatchSTM, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, takeMVar, withMVar)
 import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, orElse, readTVar, readTVarIO, registerDelay, retry, writeTVar)
 import Control.Exception (SomeAsyncException, SomeException, bracket, finally, fromException, throwIO, try)
@@ -593,6 +595,57 @@ releaseKept report keep (Kept ms) = do
         cancel (machineThread m)
         runReporter report (Released (machineAct m))
     pure (Kept kept)
+
+{- | 'releaseKept' in reverse dependency order: a kept machine is cancelled
+only once every going machine standing on it (directly, or through any
+chain of nodes, held or not) has been cancelled and has finished. The
+third argument is the graph's dependants ('Salmon.Op.Dag.dependantsOf').
+Machines with nothing between them go together, concurrently, a wave at a
+time ('releaseWaves'); each wave's 'Released' reports follow its cancels.
+
+This is the ordered shutdown's teardown (@specs\/salmon-as-init.md@,
+milestone 6): a service must not lose its database while it still runs.
+'releaseKept' itself keeps its order (by 'Ref') for every other caller.
+-}
+releaseKeptInOrder ::
+    Reporter (Report ext) ->
+    (Ref -> Bool) ->
+    (Ref -> [Ref]) ->
+    Kept ext ->
+    IO (Kept ext)
+releaseKeptInOrder report keep dependants (Kept ms) = do
+    let (kept, going) = Map.partitionWithKey (\aref _ -> keep aref) ms
+    forM_ (releaseWaves dependants (Map.keys going)) $ \wave -> do
+        let machines = mapMaybe (`Map.lookup` going) wave
+        forConcurrently_ machines (cancel . machineThread)
+        forM_ machines $ \m -> runReporter report (Released (machineAct m))
+    pure (Kept kept)
+
+{- | The order 'releaseKeptInOrder' releases in: waves of the given 'Ref's,
+each one holding those none of whose transitive dependants (by the
+function, through any node) is still to come. Every 'Ref' appears exactly
+once (duplicates dropped); a dependant always comes in an earlier wave than
+what it stands on. On a cycle, where no 'Ref' is free, the rest go together
+in one last wave rather than never.
+-}
+releaseWaves :: (Ref -> [Ref]) -> [Ref] -> [[Ref]]
+releaseWaves dependants refs = go (Set.fromList refs)
+  where
+    going = Set.fromList refs
+    -- the going refs above each going ref (itself only through a cycle)
+    above :: Map Ref (Set Ref)
+    above = Map.fromSet (\r -> Set.intersection going (reach Set.empty (dependants r))) going
+    reach seen [] = seen
+    reach seen (x : xs)
+        | Set.member x seen = reach seen xs
+        | otherwise = reach (Set.insert x seen) (dependants x <> xs)
+    go remaining
+        | Set.null remaining = []
+        | otherwise =
+            let waitsFor r = Set.delete r (Map.findWithDefault Set.empty r above)
+                free = Set.filter (\r -> Set.disjoint (waitsFor r) remaining) remaining
+                wave = if Set.null free then remaining else free
+             in Set.toList wave : go (remaining `Set.difference` wave)
 
 -- | The live state of every node being tended.
 supervisorStatuses :: Supervisor ext -> Map Ref (TVar Status)
