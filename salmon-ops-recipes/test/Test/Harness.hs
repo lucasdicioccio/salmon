@@ -711,8 +711,9 @@ freshMac = do
 -- construction site in 'withVm' for why that doesn't work here).
 --
 -- 'vmTap' is the guest's tap on the shared bridge, for a spec that
--- partitions it ('detachFromBridge').
-data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath, vmTap :: LinuxBridge.DevName}
+-- partitions it ('detachFromBridge'). 'vmMonitorSocket' is qemu's monitor,
+-- for a spec that resets or pauses the guest ('Qemu.reset').
+data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath, vmTap :: LinuxBridge.DevName, vmMonitorSocket :: FilePath}
 
 {- | Boots a VM from an already-prepared 'Salmon.Builtin.Nodes.Debian.Debootstrap.RootTree'
 directory (built and populated by the caller — this harness does not run
@@ -785,10 +786,12 @@ withVmAt addr rootfs act = do
         -- longer be the only thing standing between a thrown exception and
         -- an orphaned qemu process.
         bracket
-            (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName))
+            (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName (monitorSocketIn tmpdir)))
             (const (void (runDown vmOp)))
             (\access -> (waitForSsh access `onException` reportVmUnit tmpdir) >> act access)
   where
+    monitorSocketIn :: FilePath -> FilePath
+    monitorSocketIn tmpdir = tmpdir </> "monitor.sock"
     vmNameOf :: FilePath -> Text.Text
     vmNameOf tmpdir = Text.pack ("salmon-test-vm-" <> takeWhile (/= '/') (reverse tmpdir))
     -- qemu's stderr and the guest's serial console go to the unit's journal:
@@ -825,7 +828,7 @@ withVmAt addr rootfs act = do
                         ]
                     , Qemu.vm_tap = LinuxBridge.Tap tapName testBridge (Just user)
                     , Qemu.vm_mac = mac
-                    , Qemu.vm_monitor_socket = tmpdir </> "monitor.sock"
+                    , Qemu.vm_monitor_socket = monitorSocketIn tmpdir
                     , Qemu.vm_enable_kvm = kvm
                     , Qemu.vm_user = user
                     , Qemu.vm_group = user
