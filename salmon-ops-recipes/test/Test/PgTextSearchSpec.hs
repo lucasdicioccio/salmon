@@ -802,7 +802,7 @@ and its @psql@ and @pg_ctlcluster@ are shimmed into the container:
   stand-in @pg_config@ names; what it wrote is then copied into the
   container's own directories with @podman cp@. So the zip, the package
   and the plan are the node's work, and the last copy is the test's.
-* 'pgTextSearch' then runs with @sudo@ and @bash@ shimmed: the version
+* 'pgTextSearch' then runs with @sudo@, @runuser@ and @bash@ shimmed: the version
   gate, the preload, the restart, the loaded gate, the settings and the
   extension are the node's, against the container's server.
 -}
@@ -845,7 +845,7 @@ sandbox = requireExecutable "podman" $ requireAll ["dpkg-deb", "dpkg", "unzip", 
                 forM_ names $ \n -> copyInto cid (ext </> n) ("/usr/share/postgresql/17/extension/" <> n)
 
                 started <- psql cid "postgres" "SELECT pg_postmaster_start_time()"
-                withShimmedPath cid ["sudo", "bash"] $ do
+                withShimmedPath cid ["sudo", "runuser", "bash"] $ do
                     ok <- runUp whole
                     assertBool "the whole declaration converges" ok
                 restarted <- psql cid "postgres" "SELECT pg_postmaster_start_time()"
@@ -870,7 +870,7 @@ sandbox = requireExecutable "podman" $ requireAll ["dpkg-deb", "dpkg", "unzip", 
                     >>= assertEqual "ranked: the document with both terms first, then the one with one" "2,3"
 
                 -- a second pass changes nothing, and restarts nothing
-                withShimmedPath cid ["sudo", "bash"] $ do
+                withShimmedPath cid ["sudo", "runuser", "bash"] $ do
                     again <- runUp whole
                     assertBool "a second pass succeeds" again
                     forM_ (Map.elems (Dag.dagNodes (graph cfg))) $ \act -> do
@@ -879,12 +879,12 @@ sandbox = requireExecutable "podman" $ requireAll ["dpkg-deb", "dpkg", "unzip", 
                 psql cid "postgres" "SELECT pg_postmaster_start_time()" >>= assertEqual "no second restart" restarted
 
                 -- down: refused while an index needs the extension, then clean
-                withShimmedPath cid ["sudo", "bash"] $ do
+                withShimmedPath cid ["sudo", "runuser", "bash"] $ do
                     refused <- runDown whole
                     assertBool "a database with a bm25 index refuses the drop" (not refused)
                 psql cid "postgres" "SHOW shared_preload_libraries" >>= assertEqual "and the refusal stopped the rest" "pg_textsearch"
                 _ <- psql cid "app" "DROP TABLE docs"
-                withShimmedPath cid ["sudo", "bash"] $ do
+                withShimmedPath cid ["sudo", "runuser", "bash"] $ do
                     down' <- runDown whole
                     assertBool "goes down" down'
                 psql cid "app" "SELECT count(*) FROM pg_extension WHERE extname = 'pg_textsearch'" >>= assertEqual "extension dropped" "0"

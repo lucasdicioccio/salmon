@@ -3331,14 +3331,13 @@ of the old renderer by QuickCheck).
   - **Siblings on the same effect site**: `Logical.logicalWalLevel` (`pg-alter-system`, `wal_level`) and
     `Logical.logicalSlot` (`pg-replication-slot`) key with `postgresAdminRef (postgresAdmin psql)`, so they still
     collide with `primaryReplicationSetup`'s `wal_level` and `replicationSlot` declared through the default invoker
-    (pinned in `Test/PeerDBSpec.hs`); both have no `down`, so their own `Ref` change is harmless too. They still run
-    `sudo -u postgres` and take no `Invoker`; keying them on the runuser identity is a statement about the effect
-    site, not about how they run.
+    (pinned in `Test/PeerDBSpec.hs`); both have no `down`, so their own `Ref` change is harmless too. Since feature
+    `3b1da0cf` (below) they run through an `Invoker` too (`logicalWalLevelAs`/`logicalSlotAs`), keyed through it.
   - **`cloneDatabase` and `SreBox.PostgresTemplate.template` re-keyed too** (owner's answer on PR 385: "re-key
     clone/template too, with a migration note"). Both key with `Postgres.cloneSiteRef psql port name =
     postgresAdminRef (postgresAdmin psql) "pg-db" (port, name)`, i.e. `database`'s `Ref` through the default invoker,
-    so a `database`, a clone and a template of one name on one port are a `Conflicting` pair again. Like the
-    `Logical` siblings they take no `Invoker` and still run `sudo -u postgres`; the identity in the `Ref` is the fixed
+    so a `database`, a clone and a template of one name on one port are a `Conflicting` pair again. Through the
+    plain names (since feature `3b1da0cf` they run through the default invoker) the identity in the `Ref` is the fixed
     default, so **the `Ref` depends on the port and the name only**, as the bare `(port, name)` did. `help`, `notes`,
     argv, `check`, `up`, `down` are unchanged. A `databaseAs` through another identity is another site, as for any
     admin node.
@@ -3373,10 +3372,8 @@ of the old renderer by QuickCheck).
     above), the qemu `config template` spec.
 - **`runuser` needs the salmon process to be root** (it was `sudo`, which also worked from a non-root process with a
   sudoers rule); such a deployment passes `postgresAdminVia ViaSudo` to the `As` variants.
-- **Not converted**: `psqlQuery_Sudo`/`psqlQueryIn_Sudo` (the checks: `checkUserPassword`, templates, clones,
-  extensions, pending restart), `psqlBatchRun_Sudo`/`psqlBatchIn_Sudo`/`psqlBatchOrThrow_Sudo` (templates, clones,
-  extensions, `PgTextSearch`, the experimental `PgTurret`): they still render `sudo -u postgres`, so `pg-user`'s
-  `up` runs `runuser` and its `check` `sudo`, and a box still needs `sudo` for them.
+- **Not converted here**: `psqlQuery_Sudo` and the `psqlBatch*_Sudo` family; converted by feature `3b1da0cf`
+  (next block), so `pg-user`'s `check` now runs through the same invoker as its `up`.
 - **`adminScript`** copies the script into `/opt/salmon/postgres/migrations/admin/` with `FS.fileCopyWith
   adminScriptOwnership` (group `postgres`, mode `0640`, owner left to the process, root in production) instead of
   `fileCopy` then `chmod a+r` (`ChmodAdminScript`, report `PGChmod`, both deleted, with the todo). Before, every admin
@@ -3431,6 +3428,46 @@ of the old renderer by QuickCheck).
   observed; the qemu (Layer 3) Postgres tests; a salmon process as root on a real box. The `As` variants under
   another invoker (`ViaSudo`) are Layer 0 only (`another invoker` group of the same spec: refs, notes, argv by
   `commandAs`, the copy's ownership); no admin node was run through `sudo`.
+
+**Queries and batches run through the `Invoker`** (feature `3b1da0cf`, the owner's follow-up on PR 376: "convert
+them the same way, with the Invoker parameter; existing declarations keep rendering the same"). `psqlQuery_Sudo`,
+`psqlQueryIn_Sudo`, `psqlBatchRun_Sudo`, `psqlBatchIn_Sudo`, `psqlBatchOrThrow_Sudo` are gone. `psqlBatchRun`/
+`psqlBatchIn` and the new `psqlQueryRun port db :: Command "psql" Text` render the bare `psql ...` (argv otherwise the
+old one, pinned by QuickCheck against a copy of the old renderers); `psqlQueryAs`/`psqlQueryInAs`/`psqlBatchOrThrowAs`
+take an `Invoker "psql"`, and the plain `psqlQuery`/`psqlQueryIn`/`psqlBatchOrThrow` use `postgresQueries =
+postgresAdmin ignoreTrack` (runuser; a check adds nothing to the graph, so its invoker's binary is never tracked).
+Queries go through the new `Binary.untrackedInvokerOutput` (invoked command, env policy at spawn, `guardInvoker`,
+stdin a pipe, exit code and both outputs handed back, nothing reported): a non-zero exit, a refusing wrapper
+included, is still `Left` (so `Unknown`), as a refusing `sudo` was; a missing wrapper is `WrapperFailed`.
+`psqlBatchOrThrowAs` throws `WrapperFailed` for a refusing wrapper (`wrapperRefused`), else `PostgresError` as before.
+
+- **Nodes, each with an `As` variant** (the plain name is `xAs ... (postgresAdmin psql)`; no call site changed):
+  `cloneDatabaseAs`, `extensionAs`, `preloadLibraryAs` (in `Postgres`), `logicalWalLevelAs`, `replicationRoleAs`,
+  `publicationAs`, `logicalSlotAs` (`Postgres.Logical`), `lookupFunctionAs` (`PgBouncer.AuthQuery`),
+  `SreBox.PostgresTemplate.templateAs`. Their checks ask through the same invoker; so do `userAs`/`userPassFileAs`
+  (`checkUserPasswordAs`). Checks without a node's invoker have `As` variants and plain defaults
+  (`checkNoPendingRestart[As]`, `checkTemplate[As]`, `checkClone[As]`, `Logical.checkPublication[As]`,
+  `AuthQuery.checkLookupFunction[As]`). Recipes (`PgTextSearch`, the experimental `PgTurret`,
+  `restartClusterIfPending`) use the defaults; no `As` variant there.
+- **Default rendering unchanged (pinned, `Test/PostgresQueryInvokerSpec.hs`)**: `ref`, `help` and `notes` of every
+  converted node through the plain names are what they were. Two deliberate departures from the admin nodes' rules:
+  (1) `postgresNodeRef` keeps the bare `mkRef kind key` for `postgresAdminRunAs` and keys `(key, runAs)` only for
+  another identity (the rule `postgresAdminRef` had before `063ed470`), for the nodes that were keyed without an
+  identity (`pg-extension`, `pg-preload-library`, `pg-role-replication`, `pg-publication`,
+  `pgbouncer-auth-query-function`); the site-sharing ones (wal level, logical slot, clone, template) keep
+  `postgresAdminRef`/`cloneSiteRefAs` through their invoker, which is their old `Ref` for the default. (2)
+  `keepDefaultNotes` takes `withInvoker`'s `runs as postgres via runuser` note off again for the default identity
+  (any other identity keeps it, as do env/cwd policy notes); `invokedNode` adds the notes and the identity's
+  provisioning to `preloadLibraryAs`, which runs its batches in `IO`. So under `serve` none of these nodes is a
+  changed representative; the twelve admin nodes keep their note (PR 376). What does change: argv (`sudo -u
+  postgres psql` → `runuser -u postgres -- psql`, so these need salmon to be root, like the admin nodes, or the `As`
+  variants with `postgresAdminVia ViaSudo`), a refused/missing wrapper is `WrapperFailed`, and the graph gains the
+  default invoker's `ignoreTrack` identity predecessor (an `Actionless` `realNoop`, as the admin nodes got).
+- **Run**: Layer 0/1 `Test/PostgresQueryInvokerSpec.hs` (argv QuickCheck vs the old renderers; every default node's
+  ref/help/notes pinned and no runs-as note; plain = `As` with `postgresAdmin`; every `As` node under sudo keyed with
+  the identity and noted; `untrackedInvokerOutput` on real `sh` children; the real `runuser` refusing a non-root
+  caller: query `Left`, batch `WrapperFailed`). `runuser` was added to `Test.PgTextSearchSpec`'s Layer 2 shims. See
+  the PR for which Layer 2 suites ran.
 
 **Step 6: `Cabal`, `Git`, `Npm`, `Spago` take an `Invoker`** (feature `3352f3d8`). Every smart constructor that took
 `Track' (Binary x)` (`Cabal.build/install/test/sdist/upload/publish`, `Cabal.Instructions` whose field is now

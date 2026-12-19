@@ -107,7 +107,7 @@ sqlTests =
     [ testCase "the batch stops at the first error" $ do
         -- without ON_ERROR_STOP a refused guard is followed by the DROP it
         -- guards, and psql still exits 0.
-        let args = processArgs (prepare (Postgres.psqlBatchRun_Sudo 5433) Postgres.PsqlBatch)
+        let args = processArgs (prepare (Postgres.psqlBatchRun 5433) Postgres.PsqlBatch)
         assertBool (show args) ("ON_ERROR_STOP=1" `elem` args)
         assertBool (show args) ("5433" `elem` args)
     , testCase "a rebuild refuses before it drops" $

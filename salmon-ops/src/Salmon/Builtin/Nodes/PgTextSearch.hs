@@ -310,7 +310,7 @@ versionGate major port =
                 either refuse pure (gateVerdict major out)
             }
   where
-    ask = Postgres.psqlQuery_Sudo port "SHOW server_version_num"
+    ask = Postgres.psqlQuery port "SHOW server_version_num"
 
 -------------------------------------------------------------------------------
 -- the release's files
@@ -643,7 +643,7 @@ loadedGate port version =
                     _ -> pure ()
             }
   where
-    ask = Postgres.psqlQuery_Sudo port loadedVersionSql
+    ask = Postgres.psqlQuery port loadedVersionSql
 
 -------------------------------------------------------------------------------
 -- settings
@@ -801,14 +801,14 @@ settingsNode psql port s =
   where
     declared = settings s
     names = fmap (.settingName) declared
-    ask = Postgres.psqlQuery_Sudo port (inspectSettingsSql names)
+    ask = Postgres.psqlQuery port (inspectSettingsSql names)
     chk = case problems s of
         ps@(_ : _) -> pure (Failure (Text.intercalate "; " ps))
         [] -> either (const Unknown) (interpretSettings declared) <$> ask
     up = do
         let ps = problems s
         unless (null ps) $ refuse (Text.intercalate "; " ps)
-        Postgres.psqlBatchOrThrow_Sudo port (applySettingsSql declared)
+        Postgres.psqlBatchOrThrow port (applySettingsSql declared)
         settle (20 :: Int)
     -- A reload is a signal: a new session may ask before the postmaster
     -- has read the files. Up to two seconds, then whatever still differs.
@@ -822,10 +822,10 @@ settingsNode psql port s =
                     Failure why -> why
                     _ -> "cannot read the settings back: " <> Text.take 200 out
     down = do
-        loaded <- Postgres.psqlQuery_Sudo port loadedVersionSql
+        loaded <- Postgres.psqlQuery port loadedVersionSql
         case loaded of
             Left err -> refuse ("cannot ask the cluster on port " <> tshow port <> " which library it has loaded: " <> Text.strip err)
-            Right v -> unless (Text.null (Text.strip v)) $ Postgres.psqlBatchOrThrow_Sudo port (resetSettingsSql names)
+            Right v -> unless (Text.null (Text.strip v)) $ Postgres.psqlBatchOrThrow port (resetSettingsSql names)
 
 -------------------------------------------------------------------------------
 
