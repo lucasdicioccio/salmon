@@ -6705,6 +6705,25 @@ shape reported `Failed` in the same setup, graph shape, QuickCheck properties). 
 `Filesystem.filecontentsInSharedDir` (see "Shared system directories" under `Filesystem`); `CronTask` and
 `AptRepository` write their files without a directory node and are not affected.
 
+**An authored service's `up` runs `systemctl reset-failed UNIT` just before `restart`** (projectz feature 39d86f48;
+`ResetFailed`, in `authoredService`, so every `systemdService*` entry point, either scope). A unit that crashed often
+enough for systemd to stop restarting it (`StartLimitBurst=` starts within `StartLimitIntervalSec=`, 5 in 10s by
+default) has `systemctl restart` refused too ("Start request repeated too quickly", exit 1), also once whatever made it
+crash is fixed, until the interval passes; the node's `up` threw and it was `Failed` (blocking its dependants) for that
+long. systemd 259 leaves `Result=exit-code` on such a unit (only the journal names the limit), so nothing in
+`systemctl show` tells this case apart and the reset is unconditional. What changes for `run up`: nothing for a unit
+the check finds satisfied (still skipped); a unit at its start limit now comes up in that pass. Under `serve`: the
+unit file, `ref`, `help` and `notes` are unchanged (pinned by "the default down of every authored service"), so the
+upgrade restarts nothing; afterwards each restart salmon makes of a failed unit also clears its start-limit count, so
+salmon's own supervision policy, not systemd's start limit, bounds how often salmon restarts a crash-looping unit
+(systemd still stops its own `Restart=` loop at the limit; that a `StartLimitAction=` is then not reached through
+salmon's restarts is inferred, not run). Run: `Test/SystemdSpec.hs` user test "a unit systemd gave up on (start-limit-hit)..." against systemd 259
+in user scope (the unit as `systemdService` renders it, its `Restart=on-failure` driving it into a limit of 2 starts in
+10 minutes set by a drop-in; a plain `systemctl start` is refused after the cause is fixed; `run up` brings it up; a
+further `run up` skips it; down), which failed before the change and passes after, and a Layer 0 argv case. Not run:
+system scope. Not changed, with the same refusal: `restartService`, `restartServiceWatching`, the quadlet container's
+restart, `Systemd.Job`, and `TunnelEdge`'s restart.
+
 `Nodes/Systemd/Job.hs` is jobs under systemd, which `systemdService` cannot declare: its check wants `ActiveState=active`
 and its `up` restarts, so an idle oneshot unit reads as broken and is run at every pass. Three nodes, separate on
 purpose. `jobService` *installs* a `Type=oneshot` unit (no `[Install]`) and starts nothing: the check is

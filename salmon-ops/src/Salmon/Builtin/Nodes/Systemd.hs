@@ -214,18 +214,22 @@ authoredService ::
 authoredService unitFile checking r systemctl t cfg =
     withCommand (DaemonReload cfg.config_scope) $ \reload ->
         withCommand (Enable cfg.config_scope cfg.config_target) $ \enable ->
-            withCommand (Up cfg.config_scope cfg.config_target) $ \up ->
-                withCommand (Stop cfg.config_scope cfg.config_target) $ \stop ->
-                    withCommand (Disable cfg.config_scope cfg.config_target) $ \disable ->
-                        op "systemd-service" (deps [unitFile, run t cfg]) $ \actions ->
-                            actions
-                                { help = "installs a systemd-unit and up it"
-                                , notes = [disablingNote cfg]
-                                , ref = mkRef "systemd-unit" cfg.config_target
-                                , check = checking
-                                , up = reload >> enable >> up
-                                , down = downDisablingUsing disable stop cfg
-                                }
+            withCommand (ResetFailed cfg.config_scope cfg.config_target) $ \resetFailed ->
+                withCommand (Up cfg.config_scope cfg.config_target) $ \up ->
+                    withCommand (Stop cfg.config_scope cfg.config_target) $ \stop ->
+                        withCommand (Disable cfg.config_scope cfg.config_target) $ \disable ->
+                            op "systemd-service" (deps [unitFile, run t cfg]) $ \actions ->
+                                actions
+                                    { help = "installs a systemd-unit and up it"
+                                    , notes = [disablingNote cfg]
+                                    , ref = mkRef "systemd-unit" cfg.config_target
+                                    , check = checking
+                                    , -- reset-failed before restart: a unit that crashed
+                                      -- into its start limit refuses restart too
+                                      -- (projectz feature 39d86f48, see 'ResetFailed')
+                                      up = reload >> enable >> resetFailed >> up
+                                    , down = downDisablingUsing disable stop cfg
+                                    }
   where
     r' cmd = contramap (CallSystemCtl cmd) r
     withCommand cmd f =
@@ -823,6 +827,15 @@ data SystemCtlCall
       -- @Type=oneshot@ unit's command went. A unit already starting or
       -- queued is left as it is.
       StartUnitNoBlock Scope UnitTarget
+    | -- | @reset-failed@: forgets the unit's failed state and its start-limit
+      -- count. A unit that crashed often enough for systemd to stop
+      -- restarting it (the start limit: @StartLimitBurst=@ starts within
+      -- @StartLimitIntervalSec=@) has 'Up' refused as well ("Start request
+      -- repeated too quickly"), whatever was fixed since, until the interval
+      -- passes; the authored service's @up@ runs this just before 'Up'.
+      -- Exits 0 for a loaded unit in any state, non-zero for one systemd has
+      -- not loaded.
+      ResetFailed Scope UnitTarget
     | -- | @disable --now@: stops the unit and removes what 'Enable' linked
       Disable Scope UnitTarget
     | -- | @mask --now@: stops the unit and points it at @\/dev\/null@
@@ -839,6 +852,7 @@ callSystemctl = Command go
     go (Stop sc u) = proc "systemctl" (scopeArgs sc <> ["stop", Text.unpack u])
     go (StartUnit sc u) = proc "systemctl" (scopeArgs sc <> ["start", Text.unpack u])
     go (StartUnitNoBlock sc u) = proc "systemctl" (scopeArgs sc <> ["start", "--no-block", Text.unpack u])
+    go (ResetFailed sc u) = proc "systemctl" (scopeArgs sc <> ["reset-failed", Text.unpack u])
     go (Disable sc u) = proc "systemctl" (scopeArgs sc <> ["disable", "--now", Text.unpack u])
     go (Mask sc u) = proc "systemctl" (scopeArgs sc <> ["mask", "--now", Text.unpack u])
     go (Unmask sc u) = proc "systemctl" (scopeArgs sc <> ["unmask", Text.unpack u])
