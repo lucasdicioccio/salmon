@@ -327,18 +327,20 @@ instance FromJSON PlannedBouncer
 instance ToJSON PlannedBouncer
 
 {- | What one bouncer machine evaluates: PgBouncer routing every
-application's database through one HAProxy box's leader listener.
+application's database through every HAProxy box's leader listener, tried in
+order (@host=a,b load_balance_hosts=disable@).
 -}
 data BouncerSetup
     = BouncerSetup
     { bset_name :: Text
     , bset_scope :: Text
-    , bset_haproxy :: Text
-    -- ^ the HAProxy box's name.
-    , bset_haproxy_host :: Text
-    -- ^ the address it is reached at from here.
+    , bset_haproxies :: [Text]
+    -- ^ every HAProxy box's name, in the order PgBouncer tries them.
+    , bset_haproxy_hosts :: [Text]
+    -- ^ the addresses they are reached at from here, in the same order.
     , bset_haproxy_port :: Int
-    -- ^ its leader listener.
+    -- ^ their leader listener's port (one for every box: PgBouncer's host
+    -- list takes one port).
     , bset_listen_port :: Int
     -- ^ PgBouncer's, on every address.
     , bset_databases :: [Text]

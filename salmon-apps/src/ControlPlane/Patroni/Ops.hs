@@ -6,7 +6,9 @@ On the commanding machine ('patroniPlanOp'):
 * each member: this program called on it with a 'PatroniMemberTarget';
 * each HAProxy box: this program called on it with a 'PatroniHaproxyTarget';
 * each bouncer machine: this program called on it with a
-  'PatroniBouncerTarget', after its own HAProxy box's call;
+  'PatroniBouncerTarget', after the call of the HAProxy box it tries first
+  (it lists every box, but waits for that one only, so a box that is down
+  holds back only the bouncers that prefer it);
 * each application instance ("SreBox.AppInstance".'App.setupAppInstanceAfter':
   the binary pushed, then this program called with an 'AppTarget'), after
   every member's call (so that the member leading at the time made the role
@@ -22,8 +24,11 @@ member is not in recovery when the node runs.
 On a HAProxy box ('haproxyTargetOp'): HAProxy ('Haproxy.setup'), one
 listener on every address, to whichever member answers @GET \/primary@.
 
-On a bouncer machine ('bouncerTargetOp'): PgBouncer ('PgBouncer.setup')
-routing every application's database through its HAProxy box.
+On a bouncer machine ('bouncerTargetOp'): PgBouncer ('PgBouncer.setupUnit',
+the unit 'PgBouncer.setup' writes) routing every application's database
+through every HAProxy box in order, started only once the installed
+PgBouncer is 'PgBouncer.loadBalanceHostsMinVersion' or later
+('PgBouncer.versionAtLeast').
 
 Nothing here names a leader, in a @ref@, a @help@, a @note@ or a file.
 -}
@@ -54,6 +59,7 @@ import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..), trackedGraph)
@@ -123,13 +129,13 @@ patroniPlanOp self plan =
 
     bouncerNode :: PlannedBouncer -> Op
     bouncerNode b =
-        op "control-plane-patroni-bouncer" (deps (trackedGraph call : [n | (name, n) <- haproxyNodes, name == b.pbo_setup.bset_haproxy])) $ \actions ->
+        op "control-plane-patroni-bouncer" (deps (trackedGraph call : [n | (name, n) <- haproxyNodes, name `elem` take 1 b.pbo_setup.bset_haproxies])) $ \actions ->
             actions
                 { ref = mkRef "control-plane-patroni-bouncer" (plan.ppl_name, b.pbo_name)
                 , help = Text.unwords ["bouncer", b.pbo_name, "of", plan.ppl_cluster.cs_scope, "on", b.pbo_ssh_user <> "@" <> b.pbo_ssh_host]
                 , notes =
                     [ "PgBouncer on port " <> Text.pack (show b.pbo_setup.bset_listen_port) <> ", reached by the applications at " <> b.pbo_for_apps
-                    , "through the HAProxy box " <> b.pbo_setup.bset_haproxy <> " at " <> b.pbo_setup.bset_haproxy_host <> ":" <> Text.pack (show b.pbo_setup.bset_haproxy_port)
+                    , "through the HAProxy boxes " <> Text.intercalate ", " b.pbo_setup.bset_haproxies <> ", tried in that order, at " <> Text.intercalate "," b.pbo_setup.bset_haproxy_hosts <> " port " <> Text.pack (show b.pbo_setup.bset_haproxy_port)
                     , "routes " <> Text.intercalate ", " b.pbo_setup.bset_databases
                     ]
                 }
@@ -317,14 +323,18 @@ runScript script = do
 -------------------------------------------------------------------------------
 -- On a bouncer machine
 
--- | PgBouncer. A directive whose databases cannot be routed to the leader refuses.
+{- | PgBouncer, with the unit 'PgBouncer.setup' writes, after a check that the
+installed PgBouncer knows @load_balance_hosts@ (1.24.0: Debian trixie's
+1.24.1 does, bookworm's 1.18 does not). A directive whose databases cannot be
+routed to the leader refuses.
+-}
 bouncerTargetOp :: BouncerSetup -> Op
 bouncerTargetOp s = case bouncerConfigOf s of
     Right cfg ->
-        op "patroni-control-plane-bouncer" (deps [PgBouncer.setup reportPrint Debian.systemctl Debian.pgbouncer cfg]) $ \actions ->
+        op "patroni-control-plane-bouncer" (deps [bouncer cfg]) $ \actions ->
             actions
                 { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
-                , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through the HAProxy box " <> s.bset_haproxy <> ", to whichever member leads"
+                , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through the HAProxy boxes " <> Text.intercalate ", " s.bset_haproxies <> " in that order, to whichever member leads"
                 }
     Left refusal ->
         op "patroni-control-plane-bouncer" nodeps $ \actions ->
@@ -334,6 +344,16 @@ bouncerTargetOp s = case bouncerConfigOf s of
                 , notes = [refusal]
                 , up = throwIO (userError (Text.unpack refusal))
                 }
+
+  where
+    bouncer cfg =
+        PgBouncer.setupUnit
+            [PgBouncer.versionAtLeast Debian.pgbouncer PgBouncer.loadBalanceHostsMinVersion]
+            (PgBouncer.systemdConfigWith Systemd.noHardening cfg)
+            reportPrint
+            Debian.systemctl
+            Debian.pgbouncer
+            cfg
 
 -------------------------------------------------------------------------------
 -- On a HAProxy box

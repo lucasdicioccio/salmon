@@ -95,10 +95,10 @@ genTests =
         let hs = (planOf seed0).ppl_haproxies
         assertEqual "" ["haproxy-a", "haproxy-b"] (map (.pha_name) hs)
         assertEqual "" ["haproxy-a.db", "10.0.0.7"] (map (.pha_for_bouncers) hs)
-        assertEqual "" [5000, 5001] (map (.pha_setup.hset_listen_port) hs)
-        assertEqual "" 1 (length (nub [(h.pha_setup){hset_name = "", hset_listen_port = 0} | h <- hs]))
+        assertEqual "" [5000, 5000] (map (.pha_setup.hset_listen_port) hs)
+        assertEqual "" 1 (length (nub [(h.pha_setup){hset_name = ""} | h <- hs]))
         assertEqual "" ["pg1", "pg2", "pg3"] (map (.ms_name) (firstOf hs).pha_setup.hset_members)
-    , testCase "every bouncer routes every database to its HAProxy box's listener, users' passwords from files" $ do
+    , testCase "every bouncer routes every database to every HAProxy box's listener, in its own order, users' passwords from files" $ do
         let bs = (planOf seed0).ppl_bouncers
         assertEqual "" ["bouncer-a", "bouncer-b"] (map (.pbo_name) bs)
         assertEqual "" ["bouncer-a.apps", "10.0.0.5"] (map (.pbo_for_apps) bs)
@@ -108,8 +108,13 @@ genTests =
                 assertEqual "" [BouncerUser "internal_tool" "/etc/salmon/pg-bouncer/internal_tool", BouncerUser "reports" "/etc/salmon/pg-bouncer/reports"] b.pbo_setup.bset_users
             )
             bs
-        -- bouncer-b pins haproxy-b; bouncer-a is the hash's choice, pinned here so that a change to the hash is seen
-        assertEqual "" [(expectedBox, boxHost expectedBox, boxPort expectedBox), ("haproxy-b", "10.0.0.7", 5001)] [(b.pbo_setup.bset_haproxy, b.pbo_setup.bset_haproxy_host, b.pbo_setup.bset_haproxy_port) | b <- bs]
+        -- bouncer-b pins haproxy-b (first, then the other); bouncer-a's order is the hash's, pinned here so that a change to the hash is seen
+        assertEqual
+            ""
+            [ (expectedBoxes, map boxHost expectedBoxes, 5000)
+            , (["haproxy-b", "haproxy-a"], ["10.0.0.7", "haproxy-a.db"], 5000)
+            ]
+            [(b.pbo_setup.bset_haproxies, b.pbo_setup.bset_haproxy_hosts, b.pbo_setup.bset_haproxy_port) | b <- bs]
         assertEqual "" [6432, 6433] (map (.pbo_setup.bset_listen_port) bs)
         assertEqual "" [(200, 20), (300, 20)] [(b.pbo_setup.bset_max_client_conn, b.pbo_setup.bset_default_pool_size) | b <- bs]
     , testCase "instances: APP.LABEL, pinned or chosen by label hash, connected to their bouncer as the apps see it" $ do
@@ -151,11 +156,12 @@ genTests =
 expectedBox :: Text
 expectedBox = fromMaybe "" (labelHashBouncer ["haproxy-a", "haproxy-b"] "bouncer-a")
 
+-- | bouncer-a's order: the hash's choice, then the other box.
+expectedBoxes :: [Text]
+expectedBoxes = expectedBox : filter (/= expectedBox) ["haproxy-a", "haproxy-b"]
+
 boxHost :: Text -> Text
 boxHost b = if b == "haproxy-a" then "haproxy-a.db" else "10.0.0.7"
-
-boxPort :: Text -> Int
-boxPort b = if b == "haproxy-a" then 5000 else 5001
 
 -- | What 'labelHashBouncer' chooses for the example's unpinned instances (b0 is pinned to bouncer-b).
 expectedBouncers :: [Text]
@@ -205,17 +211,17 @@ renderTests =
     , testCase "moving a bouncer to another box changes no box's file" $ do
         let render seed = [Haproxy.renderConfig (haproxyConfigOf h.pha_setup) | h <- (planOf seed).ppl_haproxies]
         assertEqual "" (render seed0) (render seed0{cp_bouncers = [bouncerA{pb_haproxy = Just "haproxy-b"}, bouncerB{pb_haproxy = Just "haproxy-a"}]})
-    , testCase "pgbouncer.ini: every database through its HAProxy box's leader listener, scram, transaction pooling" $ do
+    , testCase "pgbouncer.ini: every database through every HAProxy box's leader listener, in order, scram, transaction pooling" $ do
         let b = (firstOf (planOf seed0).ppl_bouncers).pbo_setup
-        case bouncerConfigOf b{bset_haproxy = "haproxy-a", bset_haproxy_host = "haproxy-a.db", bset_haproxy_port = 5000} of
+        case bouncerConfigOf b{bset_haproxies = ["haproxy-a", "haproxy-b"], bset_haproxy_hosts = ["haproxy-a.db", "10.0.0.7"], bset_haproxy_port = 5000} of
             Left e -> assertFailure (Text.unpack e)
             Right cfg ->
                 assertEqual
                     ""
                     ( Text.unlines
                         [ "[databases]"
-                        , "internal_tool = host=haproxy-a.db port=5000 dbname=internal_tool"
-                        , "reporting = host=haproxy-a.db port=5000 dbname=reporting"
+                        , "internal_tool = host=haproxy-a.db,10.0.0.7 port=5000 dbname=internal_tool load_balance_hosts=disable"
+                        , "reporting = host=haproxy-a.db,10.0.0.7 port=5000 dbname=reporting load_balance_hosts=disable"
                         , ""
                         , "[pgbouncer]"
                         , "listen_addr = *"
@@ -250,6 +256,9 @@ refusalTests =
     , refuses "two HAProxy boxes of one name" "two HAProxy boxes named \"haproxy-a\"" seed0{cp_haproxy_boxes = [haproxyA, haproxyB{hb_name = "haproxy-a"}], cp_bouncers = [bouncerA, bouncerB{pb_haproxy = Nothing}]}
     , refuses "a pin to no HAProxy box" "bouncer \"bouncer-b\": pins the HAProxy box \"haproxy-z\", which is not one" seed0{cp_bouncers = [bouncerA, bouncerB{pb_haproxy = Just "haproxy-z"}]}
     , refuses "a HAProxy box with a bad address" "HAProxy box \"haproxy-a\": the address \"a b\" is not a host" seed0{cp_haproxy_boxes = [haproxyA{hb_for_members = Just "a b"}, haproxyB]}
+    , refuses "HAProxy boxes on different ports" "the HAProxy boxes listen on different ports (\"haproxy-a\" on 5000, \"haproxy-b\" on 5001)" seed0{cp_haproxy_boxes = [haproxyA, haproxyB{hb_listen_port = Just 5001}]}
+    , refuses "two HAProxy boxes reached at one address" "two HAProxy boxes are reached by the bouncers at \"haproxy-a.db\"" seed0{cp_haproxy_boxes = [haproxyA, haproxyB{hb_for_bouncers = Just "haproxy-a.db"}]}
+    , refuses "a HAProxy box reached at an IPv6 address (PgBouncer's host list cannot say it)" "has a comma, a space or a colon" seed0{cp_haproxy_boxes = [haproxyA, haproxyB{hb_for_bouncers = Just "fd00::7"}]}
     , refuses "a bouncer on its machine's HAProxy port" "the HAProxy box \"haproxy-a\" and the bouncer \"bouncer-a\" both listen on port 5000 of \"10.0.0.4\"" seed0{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.4"}, haproxyB], cp_bouncers = [bouncerA{pb_listen_port = Just 5000}, bouncerB]}
     , refuses "dedicated: an instance on a HAProxy box" "tier dedicated: reports.x runs on \"10.0.0.7\", a machine of the database's" $
         seed0{cp_profile = Just (HardwareProfile Dedicated Nothing Nothing Nothing Nothing), cp_apps = [tool, reports{app_instances = [InstanceSeed "x" "admin" "10.0.0.7" Nothing Nothing]}]}
@@ -264,6 +273,8 @@ refusalTests =
     , refuses "the applications' own checks still apply" "application \"reports\": has no instance" seed0{cp_apps = [tool, reports{app_instances = []}]}
     , testCase "a bouncer on a HAProxy box's machine, on another port, is accepted" $
         assertEqual "" [] (patroniProblems seed0{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.4"}, haproxyB]})
+    , testCase "a HAProxy box on a member's machine, and a bouncer on another box's, is accepted (co-location is no conflict)" $
+        assertEqual "" [] (patroniProblems seed0{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.1", hb_for_members = Nothing, hb_for_bouncers = Nothing}, haproxyB{hb_ssh_host = "10.0.0.5"}]})
     , testCase "every refusal is reported, not the first" $
         assertBool "" (length (patroniProblems seed0{cp_hba_method = "trust", cp_bouncers = []}) >= 2)
     ]
@@ -307,9 +318,9 @@ graphTests =
         mapM_
             (\r -> assertEqual (show r) [] [d | d <- reachable dag0 r, d `elem` deploymentRefs])
             ([memberRef m | m <- ["pg1", "pg2", "pg3"]] <> [haproxyRef h | h <- ["haproxy-a", "haproxy-b"]])
-    , testCase "each bouncer waits for its own HAProxy box only" $
+    , testCase "each bouncer waits for the HAProxy box it tries first only" $
         mapM_
-            (\b -> assertEqual (show b.pbo_name) [haproxyRef b.pbo_setup.bset_haproxy] [d | d <- reachable dag0 (bouncerRef b.pbo_name), d `elem` deploymentRefs])
+            (\b -> assertEqual (show b.pbo_name) (map haproxyRef (take 1 b.pbo_setup.bset_haproxies)) [d | d <- reachable dag0 (bouncerRef b.pbo_name), d `elem` deploymentRefs])
             (planOf seed0).ppl_bouncers
     , testCase "on a member: the applications after Patroni, Patroni after its packages" $ do
         let setup = (firstOf (planOf seed0).ppl_members).pm_setup
@@ -336,6 +347,14 @@ graphTests =
         assertBool (show units) (length units > 2)
         assertBool "pgbouncer" (any (\e -> "pgbouncer" `Text.isInfixOf` Text.toLower e.help) (allExts dag))
         assertBool "no haproxy" (not (any (\e -> "haproxy.cfg" `Text.isInfixOf` Text.toLower e.help) (allExts dag)))
+    , testCase "on a bouncer: the PgBouncer version is checked (1.24.0 or later) before the service starts" $ do
+        let b = firstOf (planOf seed0).ppl_bouncers
+            dag = foldOf (bouncerTargetOp b.pbo_setup)
+            version = mkRef "pgbouncer-version-at-least" ("1.24.0" :: Text)
+            setups = [r | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], shorthand a == "pgbouncer-setup"]
+        assertBool (show (Dag.dagOrder dag)) (version `elem` Dag.dagOrder dag)
+        assertEqual "one setup node" 1 (length setups)
+        assertBool "the setup (and so the service) after the version check" (all (\r -> reaches dag r version) setups)
     , testCase "on a HAProxy box: HAProxy, and no PgBouncer" $ do
         let h = firstOf (planOf seed0).ppl_haproxies
             dag = foldOf (haproxyTargetOp h.pha_setup)
@@ -347,7 +366,7 @@ graphTests =
         assertBool "no pgbouncer" (not (any (\e -> "pgbouncer" `Text.isInfixOf` Text.toLower e.help) (allExts dag)))
     , testCase "a hand-written bouncer directive with no HAProxy box resolved is a refusing node" $ do
         let b = firstOf (planOf seed0).ppl_bouncers
-            dag = foldOf (bouncerTargetOp b.pbo_setup{bset_haproxy_host = ""})
+            dag = foldOf (bouncerTargetOp b.pbo_setup{bset_haproxy_hosts = []})
         assertEqual "" [mkRef "patroni-control-plane-bouncer" ("prod-db" :: Text, "bouncer-a" :: Text)] (Dag.dagOrder dag)
     , testCase "nothing public names a leader: no member is called primary or leader in any help or note" $
         mapM_
@@ -521,7 +540,7 @@ propertyTests =
         forAll genSeed $ \seed ->
             let plan = planOf seed
                 boxes = map (.hb_name) seed.cp_haproxy_boxes
-                byName = Map.fromList [(b.pbo_name, b.pbo_setup.bset_haproxy) | b <- plan.ppl_bouncers]
+                byName = Map.fromList [(b.pbo_name, firstOf b.pbo_setup.bset_haproxies) | b <- plan.ppl_bouncers]
                 pinsKept = and [Map.lookup b.pb_name byName == Just p | b <- seed.cp_bouncers, Just p <- [b.pb_haproxy]]
                 everyOnABox = all (`elem` boxes) (Map.elems byName)
                 gone = firstOf boxes
@@ -531,6 +550,18 @@ propertyTests =
                 after = [(b.pb_name, haproxyOfBouncer seed{cp_bouncers = unpinned, cp_haproxy_boxes = rest} b) | b <- unpinned]
                 stable = null rest || all (\(n, h) -> Map.lookup n before == Just (Just gone) || Map.lookup n before == Just h) after
              in counterexample (show (byName, before, after)) (pinsKept && everyOnABox && stable)
+    , testProperty "every bouncer lists every HAProxy box once, its first the box above; removing a box keeps the others' order" $
+        forAll genSeed $ \seed ->
+            let plan = planOf seed
+                boxes = map (.hb_name) seed.cp_haproxy_boxes
+                listsAll = and [sort b.pbo_setup.bset_haproxies == sort boxes && length b.pbo_setup.bset_haproxy_hosts == length boxes | b <- plan.ppl_bouncers]
+                firstIsTheBox = and [Just (firstOf (haproxiesOfBouncer seed b)) == haproxyOfBouncer seed b | b <- seed.cp_bouncers]
+                rest = drop 1 seed.cp_haproxy_boxes
+                unpinned = [b{pb_haproxy = Nothing} | b <- seed.cp_bouncers]
+                orderKept =
+                    null rest
+                        || and [filter (/= firstOf boxes) (haproxiesOfBouncer seed b) == haproxiesOfBouncer seed{cp_haproxy_boxes = rest} b | b <- unpinned]
+             in counterexample (show [(b.pbo_name, b.pbo_setup.bset_haproxies) | b <- plan.ppl_bouncers]) (listsAll && firstIsTheBox && orderKept)
     , testProperty "adding or removing other instances moves no instance" $
         forAll genSeed $ \seed ->
             forAll (traverse (\a -> (\is -> a{app_instances = is}) <$> sublistOf a.app_instances) seed.cp_apps) $ \fewer ->
@@ -680,7 +711,7 @@ haproxyA :: HaproxyBoxSeed
 haproxyA = HaproxyBoxSeed "haproxy-a" "root" "10.0.0.6" (Just "10.0.0.60") (Just "haproxy-a.db") Nothing
 
 haproxyB :: HaproxyBoxSeed
-haproxyB = HaproxyBoxSeed "haproxy-b" "root" "10.0.0.7" Nothing Nothing (Just 5001)
+haproxyB = HaproxyBoxSeed "haproxy-b" "root" "10.0.0.7" Nothing Nothing (Just 5000)
 
 bouncerA :: BouncerSeed
 bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" Nothing (Just "bouncer-a.apps") Nothing Nothing Nothing
