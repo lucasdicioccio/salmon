@@ -4982,6 +4982,42 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `10.99.0.1` stays open) and the log `journalctl -u patroni`. It skips loudly here (no `patroni-N`
   rootfs). **Not run**: HAProxy in front, a template with a real build, a failback, and a partition that
   also cuts the client off.
+  **T7, a member added: etcd's join phase and a replica from the archive** (feature `d6b96940`),
+  `Test/PatroniJoinSpec.hs`: one scenario (`t7`) against a `Lab`, as T1/T3. **Layer 2, run** (2026-12-19,
+  100s; rootless podman, an image built from Debian trixie with `postgresql pgbackrest patroni etcd-server
+  etcd-client openssl`, one `--init` container standing for four machines `a`..`d`, each an etcd member and a
+  Patroni member on its own ports). This is the **first run of `Etcd`'s rendered configuration**
+  (`renderConfigFor`, TLS with client certificates on both sides, one test CA and one certificate made with
+  openssl in the container) and of its seed and join decisions against a real etcd: `a`..`c` are seeded
+  (`seedDecision` asked first, `Right` each time) and checked with `interpretMembers`; Patroni (with
+  `pat_etcd_tls` and `patroniArchive`) initialises `a`, the stanza and a full backup are taken, `b`, `c`
+  come up. Then `d`: `seedDecision` **refuses** it (the cluster answers and does not list it),
+  `joinDecision` says `AddVia a`, `etcdctl member add` (the builtin's argv) is run, a second `joinDecision`
+  says `AlreadyListed`, `d` starts on `renderConfigFor Join` (`existing`) and checks `Success` with four
+  members; every endpoint's `endpoint status` reports **one cluster id**, `d`'s data directory now holds
+  `member/` (a rerun's guard is satisfied). `d`'s Patroni reaches the DCS **only through `d`'s own etcd**
+  (so a bootstrapped-alone etcd would have shown it an empty DCS) and comes up a replica: its log says
+  "replica has been created using pgbackrest" and not "initialized a new cluster", its system identifier
+  is `a`'s, it has the rows from before and after the backup and then streams. Throughout the addition no
+  etcd, Patroni or postmaster of `a`..`c` changed pid/start time. Here the repository is genuinely one
+  directory every member reads. **What is the test's own:** `etcdctl` is not on the host, so the guards'
+  and `checkMember`'s IO is mirrored (`askVia`, `checkVia`: the builtin's argv run on the machine, its pure
+  decisions on the answers); the nodes `etcdMember`/`etcdJoinMember`/`seedGuard`/`joinGuard` are not run
+  by `upTree`, nor is any unit (no systemd: etcd runs `unitConfig`'s ExecStart words under `nohup`).
+  **Finding, pinned not fixed (Layer 0 and Layer 2):** declaring the newcomer changes every running
+  member's `etcd.yml` (`initial-cluster`, which etcd ignores once bootstrapped), and `etcdMember` watches
+  that file, so redeclaring the running members restarts their etcd; leaving their declaration alone makes
+  their `checkMember` fail (`unexpected in the cluster: <newcomer's peer URL>`). The same holds for
+  Patroni's `pat_etcd_hosts`. A decision for the owner (see the PR). **Layer 3, written, never run**: the
+  same scenario on the three-VM harness, guests 1-2 the running cluster (etcd seeded from two, Patroni on
+  both) and guest 3 the newcomer (so a *third* member, not a fourth); certificates made on the host for the
+  three addresses, etcd under `systemd-run` with its data in `/dev/shm`, the repository copied guest 1 ->
+  3 after the backup. Skipped here: no `patroni-N` rootfs. Layer 0: the join as the builtin's sequence
+  of decisions over generated clusters and answer patterns (`joinSequence`, properties), the newcomer's
+  config differing from a seed config only in `initial-cluster-state`, its ExecStart, the `endpoint
+  status` parser. `PatroniArchiveVmsSpec` now exports `pipeBetween` and `writeOn`.
+  Running it alone: the spec sits in `heavy` (a `-p` pulls in every heavy test before it); it was run with
+  its two groups lifted out of `heavy` locally.
   **Jobs that run on exactly one member** (spec "Nodes that must run on exactly one member").
   `Patroni.pat_tags :: MemberTags` renders a top-level `tags:` section *appended* after everything
   else, and none at all for `noTags`, so an untagged member's `patroni.yml` is byte-identical to

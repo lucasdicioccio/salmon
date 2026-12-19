@@ -316,6 +316,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PatroniFailoverSpec
                     , Test.PatroniQuorumSpec
                     , Test.PatroniPartitionSpec
+                    , Test.PatroniJoinSpec
                     , Test.PatroniHarnessSpec
                     , Test.PatroniVms
                     , Test.PostgresPairSpec
