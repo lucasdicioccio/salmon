@@ -10030,9 +10030,9 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
 - **Sizes**: profile pool sizes on bouncers that leave them unset (then the pair's defaults 200/20); profile
   settings go to the *bootstrap* parameters under `cluster_bootstrap_parameters`. After bootstrap Patroni reads
   them from etcd: changing them needs `Patroni/ClusterConfig.clusterConfig`, **not wired**.
-- `loadDeclarationWith` picks the shape; `cp_patroni` with `cp_pair`, `cp_terraform` or `--terraform-outputs` is
-  refused (Terraform addresses not read for this shape yet). A pair declaration still gives the same directive
-  bytes (the PR 373 fixture, still compared).
+- `loadDeclarationWith` picks the shape; `cp_patroni` with `cp_pair` is refused. `cp_terraform` and
+  `--terraform-outputs` are read for this shape since feature `64583417` (see "`cp_terraform` for a Patroni
+  declaration" below). A pair declaration still gives the same directive bytes (the PR 373 fixture, still compared).
 
 **Run:** Layer 0, `Test.ControlPlanePatroniSpec` in `salmon-apps-test` (`-p ControlPlane`, with the pair's and
 Terraform's, also at `--quickcheck-tests 1000`): the derivation, the rendered `patroni.yml`, `haproxy.cfg` (and
@@ -10054,7 +10054,8 @@ not attempted (the member and bouncer targets need systemd, sudo and ssh self-ca
 harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Follow-ups,
 filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as existing, plain HTTP, no TLS
 (feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
-(feature `a0bacc4c`); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`); a
+(feature `a0bacc4c`); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`, done:
+see "`cp_terraform` for a Patroni declaration" below); a
 `/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`).
 
 **Run, for "every bouncer lists every box" (feature `5d8b7788`):** Layer 0: `-p ControlPlane` in
@@ -10230,6 +10231,43 @@ packages, the smoke rootfs's refs, a reason per package, no collisions, the dire
 tree`/`run dag` unprivileged. **`run up` has not been run**: no root on the machine it was written on. Not
 verified: that debootstrap of Debian `stable` from Ubuntu 26.04 with that keyring succeeds, that the grants then
 satisfy `hasVmPrivileges`, and that the Layer 3 specs pass afterwards.
+
+#### `cp_terraform` for a Patroni declaration (`ControlPlane.Terraform`'s `PatroniShape`, feature `64583417`)
+
+Follow-up of the Patroni variant (below; it used to refuse `cp_terraform`). A Patroni declaration takes the same
+`cp_terraform` object, read the same way (override, else read, on the JSON before decoding; same refusals; same
+`--terraform-outputs`; relative paths from the declaration's directory): `loadSeedWith` and the new
+`loadPatroniWith` are one `loadWith` parameterised by `Terraform.Shape` and the anchoring of binaries.
+
+- **Bindings for its own machines**, by their own names: `{"cluster_member": CM_NAME}` (`cm_ssh_host`,
+  `cm_address`), `{"haproxy_box": HB_NAME}` (`hb_ssh_host`, `hb_for_members`, `hb_for_bouncers`), `{"bouncer":
+  PB_NAME}` on `cp_bouncers` (`pb_ssh_host`, `pb_for_apps`), and `app`/`instance` and `lb_box` as in the pair's
+  (both shapes share `cp_apps` and `cp_lb`). Two new `Machine` constructors (`ClusterMemberMachine`,
+  `HaproxyBoxMachine`); `"bouncer"` is shared, its fields depend on the shape (`boundFieldsIn`).
+- **A machine of the other shape is refused**, by `bindingProblemsIn` before anything is read: `"member": "A"` in a
+  Patroni declaration, `"cluster_member"`/`"haproxy_box"` in a pair's ("names no machine of ..."), and a pair
+  bouncer's field on a Patroni bouncer (and the other way round) as "cannot be bound (only ...)".
+- **Nothing the pair renders changed**: `boundFields`, `bindingProblems`, `fillAddresses`, `fillFromOutputs` are the
+  `PairShape` instances of the new `...In` functions, with the same texts; the pair's tests are untouched. The
+  Patroni seed gained `cp_terraform :: Maybe TerraformAddresses` (its `ToJSON` now has a `cp_terraform` key,
+  `null`); `genPatroni` does not read it, the seed's JSON is not in the directive, so a Patroni declaration's
+  directive is the hand-typed one's.
+
+**Run:** Layer 0, `-p ControlPlane` in `salmon-apps-test` (204 cases, also at `--quickcheck-tests 1000`): 18 new
+cases in `Test.ControlPlaneTerraformSpec` ("a Patroni declaration"): the example's members, boxes, bouncers, an
+instance and a box left to a fixture outputs document (renamed, list elements) give the hand-typed seed and plan;
+a written address wins without reading; optional fields filled; the binding shapes parse and round-trip; refusals
+(a pair member in a Patroni declaration and Patroni machines in a pair's, a pair bouncer field, undeclared member,
+box and bouncer, a field a box does not have, a sensitive output without its value); `loadDeclaration` through
+temporary files (relative captured file, `--terraform-outputs`, a short file naming each binding, no
+`cp_terraform`); properties over `Test.ControlPlanePatroniSpec.genSeed` (left-out addresses give the hand-typed seed
+and plan; filling idempotent; every address written reads nothing). The Patroni spec's old "cp_terraform is refused"
+case became "cp_pair is refused" and "`--terraform-outputs` without `cp_terraform` is refused". By hand: `config` of
+`test/fixtures/control-plane-patroni-declaration.json` and of a copy whose members', boxes' and bouncers'
+`*_ssh_host` were left to a captured outputs file printed the same bytes; a short outputs file was refused naming
+every binding; the pair's fixture still configures. **Not run:** no `terraform` binary, no output document from a
+real root, no live `live_workdir` read for this shape (its code path is the pair's, shared), nothing on a machine
+or in a cloud.
 
 ### Guest fixtures and glibc (bug `4c42a9dc`): option 1 chosen, see `GuestFixtures` below
 

@@ -4,7 +4,7 @@ fan-out as data, the rendered files, the folded graphs, and the members'
 applications script run by @sh@ against a stand-in @runuser@. Nothing here
 reaches a machine, an etcd, a Patroni, a HAProxy or a PgBouncer.
 -}
-module Test.ControlPlanePatroniSpec (tests) where
+module Test.ControlPlanePatroniSpec (tests, genSeed, planOf, seed0) where
 
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
@@ -494,16 +494,24 @@ declarationTests =
         case loaded of
             Right (PairDeclaration _) -> pure ()
             other -> assertFailure (show other)
-    , testCase "cp_patroni with cp_pair, cp_terraform or --terraform-outputs is refused, each named" $
+    , testCase "cp_patroni with cp_pair is refused" $
         withSystemTempDirectory "cp-patroni-decl" $ \dir -> do
             let file = dir </> "deployment.json"
                 withKeys = case Aeson.toJSON seed0 of
-                    Aeson.Object o -> Aeson.Object (o <> objectOf [("cp_pair", Aeson.object []), ("cp_terraform", Aeson.object [])])
+                    Aeson.Object o -> Aeson.Object (objectOf [("cp_pair", Aeson.object [])] <> o)
                     v -> v
             LByteString.writeFile file (Aeson.encode withKeys)
+            loaded <- loadDeclaration file
+            case loaded of
+                Left why -> assertBool why ("has no cp_pair" `isInfixOf` why)
+                Right d -> assertFailure (show d)
+    , testCase "--terraform-outputs without a cp_terraform is refused" $
+        withSystemTempDirectory "cp-patroni-decl" $ \dir -> do
+            let file = dir </> "deployment.json"
+            LByteString.writeFile file (Aeson.encode seed0)
             loaded <- loadDeclarationWith (Just "outputs.json") file
             case loaded of
-                Left why -> mapM_ (\n -> assertBool why (n `isInfixOf` why)) ["cp_pair", "cp_terraform is not read", "--terraform-outputs"]
+                Left why -> assertBool why ("--terraform-outputs was given, but the declaration has no cp_terraform" `isInfixOf` why)
                 Right d -> assertFailure (show d)
     , testCase "the example declaration in the module notes' shape decodes" $ do
         loaded <- loadDeclaration "test/fixtures/control-plane-patroni-declaration.json"
@@ -734,6 +742,7 @@ seed0 =
         , cp_lb = LbSeed [LbBox "lb1" "203.0.113.2" "admin" "10.0.2.1", LbBox "lb2" "203.0.113.1" "admin" "10.0.2.2"] 80 "/etc/nginx/conf.d"
         , cp_dns = Just (DnsSeed "my-project" "example-zone" "example.com." 300)
         , cp_profile = Nothing
+        , cp_terraform = Nothing
         }
 
 tool :: AppSeed

@@ -46,18 +46,38 @@ a bouncer's @bouncer_ssh_host@ and its @ba_for_members@ \/ @ba_for_apps@
 is none), an instance's @inst_ssh_host@ and @inst_lb_host@, and a box's
 @box_address@ and @box_ssh_host@.
 
+__A Patroni declaration__ ("ControlPlane.Patroni.Seed", 'PatroniShape') binds
+the same way, its own machines by their own names:
+
+> {"cluster_member": "pg1", "field": "cm_ssh_host", "output": "pg_ips", "index": 0}
+> {"haproxy_box": "haproxy-a", "field": "hb_for_bouncers", "output": "haproxy_a_ip"}
+> {"bouncer": "bouncer-a", "field": "pb_ssh_host", "output": "bouncer_a_ip"}
+
+A member's @cm_ssh_host@ and @cm_address@, a HAProxy box's @hb_ssh_host@,
+@hb_for_members@ and @hb_for_bouncers@, a bouncer's (of @cp_bouncers@, by
+@pb_name@) @pb_ssh_host@ and @pb_for_apps@, and the instances and load
+balancer boxes as in the pair's. A binding naming a machine of the other
+shape (@"member": "A"@ in a Patroni declaration, @"cluster_member"@ or
+@"haproxy_box"@ in a pair's) is refused, as is a pair bouncer's field on a
+Patroni bouncer and the other way round.
+
 This module is pure: reading the file is "ControlPlane"'s @loadSeed@.
 -}
 module ControlPlane.Terraform (
     TerraformAddresses (..),
     AddressBinding (..),
     Machine (..),
+    Shape (..),
     boundFields,
+    boundFieldsIn,
     describeBinding,
     bindingProblems,
+    bindingProblemsIn,
     fillAddresses,
+    fillAddressesIn,
     outputAddress,
     fillFromOutputs,
+    fillFromOutputsIn,
 ) where
 
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), (.:), (.:?), (.=))
@@ -95,6 +115,18 @@ data Machine
       InstanceMachine Text Text
     | -- | a box of @cp_lb.lb_boxes@, by @box_label@
       BoxMachine Text
+    | -- | a Patroni member of @cp_patroni.cluster_members@, by @cm_name@
+      ClusterMemberMachine Text
+    | -- | a HAProxy box of @cp_haproxy_boxes@, by @hb_name@
+      HaproxyBoxMachine Text
+    deriving (Eq, Show)
+
+{- | Which declaration the bindings fill: a pair's ("ControlPlane.Seed") or a
+Patroni one's ("ControlPlane.Patroni.Seed"). A @"bouncer"@ binding names a
+bouncer of either (@cp_pair.pair_bouncers@ or @cp_bouncers@), with that
+shape's fields.
+-}
+data Shape = PairShape | PatroniShape
     deriving (Eq, Show)
 
 -- | One address field of one machine, and the output that holds it.
@@ -117,12 +149,16 @@ instance FromJSON AddressBinding where
         app <- o .:? "app"
         inst <- o .:? "instance"
         box <- o .:? "lb_box"
-        machine <- case (member, bouncer, app, inst, box) of
-            (Just s, Nothing, Nothing, Nothing, Nothing) -> pure (MemberMachine s)
-            (Nothing, Just b, Nothing, Nothing, Nothing) -> pure (BouncerMachine b)
-            (Nothing, Nothing, Just a, Just i, Nothing) -> pure (InstanceMachine a i)
-            (Nothing, Nothing, Nothing, Nothing, Just l) -> pure (BoxMachine l)
-            _ -> fail "an address binding names exactly one machine: \"member\", \"bouncer\", \"app\" with \"instance\", or \"lb_box\""
+        clusterMember <- o .:? "cluster_member"
+        haproxy <- o .:? "haproxy_box"
+        machine <- case (member, bouncer, app, inst, box, clusterMember, haproxy) of
+            (Just s, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing) -> pure (MemberMachine s)
+            (Nothing, Just b, Nothing, Nothing, Nothing, Nothing, Nothing) -> pure (BouncerMachine b)
+            (Nothing, Nothing, Just a, Just i, Nothing, Nothing, Nothing) -> pure (InstanceMachine a i)
+            (Nothing, Nothing, Nothing, Nothing, Just l, Nothing, Nothing) -> pure (BoxMachine l)
+            (Nothing, Nothing, Nothing, Nothing, Nothing, Just m, Nothing) -> pure (ClusterMemberMachine m)
+            (Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Just h) -> pure (HaproxyBoxMachine h)
+            _ -> fail "an address binding names exactly one machine: \"member\", \"bouncer\", \"app\" with \"instance\", \"lb_box\", \"cluster_member\" or \"haproxy_box\""
         AddressBinding machine <$> o .: "field" <*> o .: "output" <*> o .:? "index"
 
 instance ToJSON AddressBinding where
@@ -137,14 +173,26 @@ instance ToJSON AddressBinding where
             BouncerMachine n -> ["bouncer" .= n]
             InstanceMachine a i -> ["app" .= a, "instance" .= i]
             BoxMachine l -> ["lb_box" .= l]
+            ClusterMemberMachine n -> ["cluster_member" .= n]
+            HaproxyBoxMachine n -> ["haproxy_box" .= n]
 
--- | The fields a binding may fill, per kind of machine.
+-- | The fields a binding may fill in a pair's declaration, per kind of machine.
 boundFields :: Machine -> [Text]
-boundFields m = case m of
-    MemberMachine _ -> ["member_host", "member_ssh_host"]
-    BouncerMachine _ -> ["bouncer_ssh_host", "ba_for_members", "ba_for_apps"]
-    InstanceMachine _ _ -> ["inst_ssh_host", "inst_lb_host"]
-    BoxMachine _ -> ["box_address", "box_ssh_host"]
+boundFields = boundFieldsIn PairShape
+
+-- | The fields a binding may fill, per shape and kind of machine: none for a machine the shape does not have.
+boundFieldsIn :: Shape -> Machine -> [Text]
+boundFieldsIn shape m = case (shape, m) of
+    (PairShape, MemberMachine _) -> ["member_host", "member_ssh_host"]
+    (PairShape, BouncerMachine _) -> ["bouncer_ssh_host", "ba_for_members", "ba_for_apps"]
+    (PatroniShape, BouncerMachine _) -> ["pb_ssh_host", "pb_for_apps"]
+    (_, InstanceMachine _ _) -> ["inst_ssh_host", "inst_lb_host"]
+    (_, BoxMachine _) -> ["box_address", "box_ssh_host"]
+    (PatroniShape, ClusterMemberMachine _) -> ["cm_ssh_host", "cm_address"]
+    (PatroniShape, HaproxyBoxMachine _) -> ["hb_ssh_host", "hb_for_members", "hb_for_bouncers"]
+    (PatroniShape, MemberMachine _) -> []
+    (PairShape, ClusterMemberMachine _) -> []
+    (PairShape, HaproxyBoxMachine _) -> []
 
 -- | How refusals name a binding's target, e.g. @member A's member_host@.
 describeBinding :: AddressBinding -> Text
@@ -156,27 +204,46 @@ describeBinding b = machine <> "'s " <> b.ab_field
         BouncerMachine n -> "bouncer " <> quoted n
         InstanceMachine a i -> "instance " <> quoted (a <> "." <> i)
         BoxMachine l -> "load balancer " <> quoted l
+        ClusterMemberMachine n -> "member " <> quoted n
+        HaproxyBoxMachine n -> "HAProxy box " <> quoted n
 
--- | What is wrong with the bindings themselves, whatever the declaration.
+-- | What is wrong with the bindings themselves, whatever the pair's declaration.
 bindingProblems :: [AddressBinding] -> [Text]
-bindingProblems bs =
+bindingProblems = bindingProblemsIn PairShape
+
+-- | What is wrong with the bindings themselves, whatever the declaration of that shape.
+bindingProblemsIn :: Shape -> [AddressBinding] -> [Text]
+bindingProblemsIn shape bs =
     concat
-        [ [ "terraform address: " <> describeBinding b <> " cannot be bound (only " <> Text.intercalate ", " (boundFields b.ab_machine) <> ")"
+        [ [ "terraform address: " <> describeBinding b <> " names no machine of " <> shapeName <> " (" <> otherwise' <> ")"
           | b <- bs
-          , b.ab_field `notElem` boundFields b.ab_machine
+          , null (boundFieldsIn shape b.ab_machine)
+          ]
+        , [ "terraform address: " <> describeBinding b <> " cannot be bound (only " <> Text.intercalate ", " (boundFieldsIn shape b.ab_machine) <> ")"
+          | b <- bs
+          , not (null (boundFieldsIn shape b.ab_machine))
+          , b.ab_field `notElem` boundFieldsIn shape b.ab_machine
           ]
         , ["terraform address: " <> describeBinding b <> " has a negative index" | b <- bs, maybe False (< 0) b.ab_index]
         , ["terraform address: " <> describeBinding b <> " is bound twice" | b <- repeated [b{ab_output = "", ab_index = Nothing} | b <- bs]]
         ]
+  where
+    (shapeName, otherwise') = case shape of
+        PairShape -> ("a pair's declaration", "\"cluster_member\" and \"haproxy_box\" are a Patroni declaration's; a pair's members are \"member\": \"A\" or \"B\"")
+        PatroniShape -> ("a Patroni declaration", "its members are bound with \"cluster_member\" and their cm_name, not \"member\"")
+
+-- | 'fillAddressesIn' a pair's declaration.
+fillAddresses :: (AddressBinding -> Either Text Text) -> [AddressBinding] -> Value -> Either [Text] Value
+fillAddresses = fillAddressesIn PairShape
 
 {- | Fill each binding's field into the declaration's JSON where the
 declaration leaves it out (absent or @null@), with the value the lookup
 gives. The lookup is only asked for a field that is filled. Every refusal is
 collected; on any, nothing is returned.
 -}
-fillAddresses :: (AddressBinding -> Either Text Text) -> [AddressBinding] -> Value -> Either [Text] Value
-fillAddresses lookupAddress bs decl =
-    case bindingProblems bs of
+fillAddressesIn :: Shape -> (AddressBinding -> Either Text Text) -> [AddressBinding] -> Value -> Either [Text] Value
+fillAddressesIn shape lookupAddress bs decl =
+    case bindingProblemsIn shape bs of
         [] -> case foldl step (decl, []) bs of
             (v, []) -> Right v
             (_, errs) -> Left (reverse errs)
@@ -187,7 +254,18 @@ fillAddresses lookupAddress bs decl =
         Left e -> (v, ("terraform address: " <> describeBinding b <> ": " <> e) : errs)
 
     fillOne :: AddressBinding -> Value -> Either Text Value
-    fillOne b = case b.ab_machine of
+    fillOne b = case (shape, b.ab_machine) of
+        (PatroniShape, BouncerMachine n) ->
+            inKey "cp_bouncers" (inElement "pb_name" n "in cp_bouncers" (setIfAbsent b))
+        (_, ClusterMemberMachine n) ->
+            inKey "cp_patroni" (inKey "cluster_members" (inElement "cm_name" n "in cp_patroni.cluster_members" (setIfAbsent b)))
+        (_, HaproxyBoxMachine n) ->
+            inKey "cp_haproxy_boxes" (inElement "hb_name" n "in cp_haproxy_boxes" (setIfAbsent b))
+        (_, m) -> fillPair b m
+
+    -- the pair's machines, and the instances and boxes both shapes share
+    fillPair :: AddressBinding -> Machine -> Value -> Either Text Value
+    fillPair b m = case m of
         MemberMachine side ->
             inKey "cp_pair" (inKey (case side of Pair.A -> "pair_a"; Pair.B -> "pair_b") (setIfAbsent b))
         BouncerMachine n
@@ -201,6 +279,9 @@ fillAddresses lookupAddress bs decl =
             inKey "cp_apps" (inElement "app_name" a "in cp_apps" (inKey "app_instances" (inElement "inst_label" i ("in " <> quoted a <> "'s app_instances") (setIfAbsent b))))
         BoxMachine l ->
             inKey "cp_lb" (inKey "lb_boxes" (inElement "box_label" l "in cp_lb.lb_boxes" (setIfAbsent b)))
+        -- refused by 'bindingProblemsIn' before any filling
+        ClusterMemberMachine _ -> const (Left "not a machine of this declaration")
+        HaproxyBoxMachine _ -> const (Left "not a machine of this declaration")
 
     setIfAbsent :: AddressBinding -> Value -> Either Text Value
     setIfAbsent b = withObject' $ \o ->
@@ -268,7 +349,11 @@ outputAddress outs b = do
 
 -- | 'fillAddresses' from parsed outputs.
 fillFromOutputs :: Outputs -> TerraformAddresses -> Value -> Either [Text] Value
-fillFromOutputs outs tf = fillAddresses (outputAddress outs) tf.tf_addresses
+fillFromOutputs = fillFromOutputsIn PairShape
+
+-- | 'fillAddressesIn' from parsed outputs.
+fillFromOutputsIn :: Shape -> Outputs -> TerraformAddresses -> Value -> Either [Text] Value
+fillFromOutputsIn shape outs tf = fillAddressesIn shape (outputAddress outs) tf.tf_addresses
 
 repeated :: (Eq a) => [a] -> [a]
 repeated xs = nub (xs \\ nub xs)

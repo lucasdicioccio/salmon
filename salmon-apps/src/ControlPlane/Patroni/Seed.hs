@@ -37,6 +37,7 @@ import Data.Text (Text)
 import GHC.Generics (Generic)
 
 import ControlPlane.Seed (AppSeed, DnsSeed, HardwareProfile, LbSeed)
+import ControlPlane.Terraform (TerraformAddresses)
 
 -- | One deployment: a Patroni cluster, its bouncers, the applications, the load balancers.
 data PatroniControlPlaneSeed
@@ -68,6 +69,11 @@ data PatroniControlPlaneSeed
     , cp_lb :: LbSeed
     , cp_dns :: Maybe DnsSeed
     , cp_profile :: Maybe HardwareProfile
+    , cp_terraform :: Maybe TerraformAddresses
+    -- ^ machine addresses the declaration leaves out, read from Terraform's
+    -- outputs when the declaration is loaded, as for the pair's (see
+    -- "ControlPlane.Terraform", its @PatroniShape@). The derivation
+    -- does not look at it.
     }
     deriving (Eq, Show, Generic)
 

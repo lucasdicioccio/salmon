@@ -1,5 +1,6 @@
 {- | Layer 0 coverage of a @salmon-control-plane@ declaration's addresses read
-from Terraform ("ControlPlane.Terraform", "ControlPlane"'s @loadSeedWith@).
+from Terraform ("ControlPlane.Terraform", "ControlPlane"'s @loadSeedWith@ and,
+for a Patroni declaration, @loadPatroniWith@ \/ @loadDeclarationWith@).
 The outputs documents are fixtures written here in the shape
 @terraform output -json@ prints; no @terraform@ is run.
 -}
@@ -20,8 +21,10 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
-import ControlPlane (loadSeed, loadSeedWith)
+import ControlPlane (Declaration (..), loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith)
 import ControlPlane.Gen (gen)
+import ControlPlane.Patroni.Gen (genPatroni)
+import qualified ControlPlane.Patroni.Seed as PSeed
 import ControlPlane.Seed
 import ControlPlane.Terraform
 import qualified Salmon.Builtin.Nodes.Self as Self
@@ -29,6 +32,7 @@ import qualified SreBox.PostgresPair as Pair
 import SreBox.TerraformState (Outputs, OutputsHandle (..), TerraformSource (..), capturedOutputs, parseOutputs, renaming)
 
 import Test.ControlPlaneSpec (genSeed, planOf, seed0)
+import qualified Test.ControlPlanePatroniSpec as PSpec
 
 tests :: TestTree
 tests =
@@ -38,6 +42,7 @@ tests =
         , testGroup "refusals" refusalTests
         , testGroup "loading a declaration" loadTests
         , testGroup "properties" propertyTests
+        , testGroup "a Patroni declaration" patroniTests
         ]
 
 -------------------------------------------------------------------------------
@@ -255,8 +260,12 @@ document holding their values (some renamed by the handle, some as an
 element of a list), and the paths of the ones to leave out.
 -}
 genBound :: ControlPlaneSeed -> Gen (TerraformAddresses, Outputs, [[Text]])
-genBound seed = do
-    chosen <- sublistOf (addressesOf seed)
+genBound = genBoundFrom . addressesOf
+
+-- | 'genBound' over a list of addresses (machine, field, JSON path, value), whatever the shape.
+genBoundFrom :: [(Machine, Text, [Text], Text)] -> Gen (TerraformAddresses, Outputs, [[Text]])
+genBoundFrom addresses = do
+    chosen <- sublistOf addresses
     picks <- traverse pick (zip [0 :: Int ..] chosen)
     let bindings = [b | (b, _, _, _) <- picks]
         renames = [r | (_, Just r, _, _) <- picks]
@@ -318,6 +327,228 @@ addressesOf seed =
     members = [(Pair.A, "pair_a", seed.cp_pair.pair_a), (Pair.B, "pair_b", seed.cp_pair.pair_b)]
     idx :: Int -> Text
     idx = Text.pack . show
+
+-------------------------------------------------------------------------------
+-- The Patroni shape
+
+patroniTests :: [TestTree]
+patroniTests =
+    [ testCase "left-out members', HAProxy boxes' and bouncers' addresses are read; the plan is the hand-typed one's" $
+        case fillFromOutputsIn PatroniShape outsP tfP (strippedP seedPT) >>= decodePatroni of
+            Left errs -> assertFailure (show errs)
+            Right s -> do
+                assertEqual "" seedPT s
+                assertEqual "" (genPatroni self0 PSpec.seed0) (genPatroni self0 s)
+    , testCase "a written address wins, and its output is not looked at" $
+        assertEqual "" (Right (Aeson.toJSON seedPT)) (fillAddressesIn PatroniShape (const (Left "asked")) tfP.tf_addresses (Aeson.toJSON seedPT))
+    , testCase "an optional field left unset is filled (cm_address, hb_for_bouncers, pb_for_apps)" $ do
+        let bs =
+                [ AddressBinding (ClusterMemberMachine "pg1") "cm_address" "a" Nothing
+                , AddressBinding (HaproxyBoxMachine "haproxy-b") "hb_for_bouncers" "b" Nothing
+                , AddressBinding (BouncerMachine "bouncer-b") "pb_for_apps" "c" Nothing
+                ]
+            outs = outputsOf [("a", False, String "10.9.0.1"), ("b", False, String "10.9.0.2"), ("c", False, String "10.9.0.3")]
+        case fillAddressesIn PatroniShape (outputAddress outs) bs (Aeson.toJSON PSpec.seed0) >>= decodePatroni of
+            Left errs -> assertFailure (show errs)
+            Right s -> do
+                assertEqual "" [Just "10.9.0.1", Nothing, Just "pg3.db"] (map (.cm_address) s.cp_patroni.cluster_members)
+                assertEqual "" [Just "haproxy-a.db", Just "10.9.0.2"] (map (.hb_for_bouncers) s.cp_haproxy_boxes)
+                assertEqual "" [Just "bouncer-a.apps", Just "10.9.0.3"] (map (.pb_for_apps) s.cp_bouncers)
+    , testCase "the Patroni binding shapes parse and read back" $ do
+        let bs =
+                [ AddressBinding (ClusterMemberMachine "pg1") "cm_ssh_host" "pg_ips" (Just 0)
+                , AddressBinding (HaproxyBoxMachine "haproxy-a") "hb_for_bouncers" "haproxy_a_ip" Nothing
+                , AddressBinding (BouncerMachine "bouncer-a") "pb_ssh_host" "bouncer_a_ip" Nothing
+                ]
+        assertEqual
+            ""
+            (Right bs)
+            ( Aeson.eitherDecode
+                "[{\"cluster_member\": \"pg1\", \"field\": \"cm_ssh_host\", \"output\": \"pg_ips\", \"index\": 0},\
+                \ {\"haproxy_box\": \"haproxy-a\", \"field\": \"hb_for_bouncers\", \"output\": \"haproxy_a_ip\"},\
+                \ {\"bouncer\": \"bouncer-a\", \"field\": \"pb_ssh_host\", \"output\": \"bouncer_a_ip\"}]" ::
+                Either String [AddressBinding]
+            )
+        assertEqual "" (Just bs) (Aeson.decode (Aeson.encode bs))
+        assertEqual "" (Just seedPT) (Aeson.decode (Aeson.encode seedPT))
+        assertBool "two" (isLeft (Aeson.eitherDecode "{\"cluster_member\": \"pg1\", \"haproxy_box\": \"h\", \"field\": \"cm_ssh_host\", \"output\": \"x\"}" :: Either String AddressBinding))
+    , refusesP "a pair's member in a Patroni declaration" ["member A's member_host names no machine of a Patroni declaration", "\"cluster_member\""] $
+        AddressBinding (MemberMachine Pair.A) "member_host" "lb_ip" Nothing
+    , refusesP "a pair bouncer's field on a Patroni bouncer" ["bouncer \"bouncer-a\"'s bouncer_ssh_host cannot be bound (only pb_ssh_host, pb_for_apps)"] $
+        AddressBinding (BouncerMachine "bouncer-a") "bouncer_ssh_host" "lb_ip" Nothing
+    , refusesP "a member that is not declared" ["member \"pg9\"'s cm_ssh_host", "no cm_name \"pg9\" in cp_patroni.cluster_members"] $
+        AddressBinding (ClusterMemberMachine "pg9") "cm_ssh_host" "lb_ip" Nothing
+    , refusesP "a HAProxy box that is not declared" ["no hb_name \"haproxy-z\" in cp_haproxy_boxes"] $
+        AddressBinding (HaproxyBoxMachine "haproxy-z") "hb_ssh_host" "lb_ip" Nothing
+    , refusesP "a bouncer that is not declared" ["no pb_name \"bouncer-z\" in cp_bouncers"] $
+        AddressBinding (BouncerMachine "bouncer-z") "pb_ssh_host" "lb_ip" Nothing
+    , refusesP "a field a HAProxy box does not have" ["HAProxy box \"haproxy-a\"'s hb_listen_port cannot be bound (only hb_ssh_host, hb_for_members, hb_for_bouncers)"] $
+        AddressBinding (HaproxyBoxMachine "haproxy-a") "hb_listen_port" "lb_ip" Nothing
+    , refusesP "a sensitive output, without its value" ["member \"pg1\"'s cm_ssh_host", "\"secret_ip\" is sensitive"] $
+        AddressBinding (ClusterMemberMachine "pg1") "cm_ssh_host" "secret_ip" Nothing
+    , testCase "a Patroni member or HAProxy box in a pair's declaration is refused" $
+        case fillFromOutputs fixtureOutputs (TerraformAddresses handle0 [AddressBinding (ClusterMemberMachine "pg1") "cm_ssh_host" "lb_ip" Nothing, AddressBinding (HaproxyBoxMachine "haproxy-a") "hb_ssh_host" "lb_ip" Nothing]) (Aeson.toJSON seed0) of
+            Left errs -> do
+                assertEqual (show errs) 2 (length errs)
+                assertBool (show errs) (all ("names no machine of a pair's declaration" `Text.isInfixOf`) errs)
+            Right _ -> assertFailure "filled"
+    , testCase "loadDeclaration: a relative captured file, read from the declaration's directory" $
+        withSystemTempDirectory "salmon-cp-tf-patroni" $ \dir -> do
+            LByteString.writeFile (dir </> "d.json") (Aeson.encode (strippedP seedPT))
+            LByteString.writeFile (dir </> "tf-outputs.json") (outputsDocument docP)
+            r <- loadDeclaration (dir </> "d.json")
+            case r of
+                Right (PatroniDeclaration s) -> do
+                    assertEqual "" seedPT{PSeed.cp_terraform = Just tfP{tf_outputs = handleP{handleSource = CapturedOutputs (dir </> "tf-outputs.json")}}} s
+                    assertEqual "" (genPatroni self0 PSpec.seed0) (genPatroni self0 s)
+                other -> assertFailure (show other)
+    , testCase "loadDeclaration: --terraform-outputs reads another file in place of the declared one" $
+        withSystemTempDirectory "salmon-cp-tf-patroni" $ \dir -> do
+            LByteString.writeFile (dir </> "d.json") (Aeson.encode (strippedP seedPT))
+            LByteString.writeFile (dir </> "other.json") (outputsDocument docP)
+            r <- loadDeclarationWith (Just (dir </> "other.json")) (dir </> "d.json")
+            case r of
+                Right (PatroniDeclaration s) -> assertEqual "" (genPatroni self0 PSpec.seed0) (genPatroni self0 s)
+                other -> assertFailure (show other)
+    , testCase "loadDeclaration: a short outputs file is refused naming each binding" $
+        withSystemTempDirectory "salmon-cp-tf-patroni" $ \dir -> do
+            LByteString.writeFile (dir </> "d.json") (Aeson.encode (strippedP seedPT))
+            LByteString.writeFile (dir </> "tf-outputs.json") (outputsDocument (filter (\(n, _, _) -> n /= "pg_ips" && n /= "haproxy_b_ip") docP))
+            r <- loadDeclaration (dir </> "d.json")
+            case r of
+                Left why -> mapM_ (\n -> assertBool why (n `Text.isInfixOf` Text.pack why)) ["member \"pg1\"'s cm_ssh_host", "member \"pg3\"'s cm_ssh_host", "HAProxy box \"haproxy-b\"'s hb_ssh_host"]
+                Right d -> assertFailure (show d)
+    , testCase "a Patroni declaration without cp_terraform loads as before" $
+        withSystemTempDirectory "salmon-cp-tf-patroni" $ \dir -> do
+            LByteString.writeFile (dir </> "d.json") (Aeson.encode (dropKey "cp_terraform" (Aeson.toJSON PSpec.seed0)))
+            r <- loadDeclaration (dir </> "d.json")
+            case r of
+                Right (PatroniDeclaration s) -> assertEqual "" PSpec.seed0 s
+                other -> assertFailure (show other)
+    , testProperty "left-out addresses read from Terraform give the hand-typed Patroni seed and plan" $
+        forAll PSpec.genSeed $ \seed ->
+            forAll (genBoundFrom (addressesOfP seed)) $ \(tf, outs, leftOut) ->
+                let seedT' = seed{PSeed.cp_terraform = Just tf}
+                    decl = strip leftOut (Aeson.toJSON seedT')
+                 in counterexample (show leftOut) $
+                        (fillFromOutputsIn PatroniShape outs tf decl >>= decodePatroni) === Right seedT'
+                            .&&. (genPatroni self0 seedT' === genPatroni self0 seed)
+    , testProperty "Patroni: filling is idempotent, and with every address written reads nothing" $
+        forAll PSpec.genSeed $ \seed ->
+            forAll (genBoundFrom (addressesOfP seed)) $ \(tf, outs, leftOut) ->
+                let full = Aeson.toJSON seed{PSeed.cp_terraform = Just tf}
+                    decl = strip leftOut full
+                 in (fillFromOutputsIn PatroniShape outs tf decl >>= fillFromOutputsIn PatroniShape outs tf) === fillFromOutputsIn PatroniShape outs tf decl
+                        .&&. fillAddressesIn PatroniShape (const (Left "asked")) tf.tf_addresses full === Right full
+    ]
+  where
+    declP = strippedP seedPT
+    refusesP name needles b =
+        testCase name $
+            case fillFromOutputsIn PatroniShape fixtureOutputs (TerraformAddresses handle0 [b]) declP of
+                Right _ -> assertFailure "filled"
+                Left errs -> assertBool (show errs) (all (\n -> any (n `Text.isInfixOf`) errs) needles)
+
+-- | Every bindable address a Patroni seed writes: the machine, the field, its JSON path and its value.
+addressesOfP :: PSeed.PatroniControlPlaneSeed -> [(Machine, Text, [Text], Text)]
+addressesOfP seed =
+    concat
+        [ concat
+            [ [(ClusterMemberMachine m.cm_name, "cm_ssh_host", ["cp_patroni", "cluster_members", idx i, "cm_ssh_host"], m.cm_ssh_host)]
+                <> [(ClusterMemberMachine m.cm_name, "cm_address", ["cp_patroni", "cluster_members", idx i, "cm_address"], a) | Just a <- [m.cm_address]]
+            | (i, m) <- zip [0 ..] seed.cp_patroni.cluster_members
+            ]
+        , concat
+            [ [(HaproxyBoxMachine h.hb_name, "hb_ssh_host", ["cp_haproxy_boxes", idx i, "hb_ssh_host"], h.hb_ssh_host)]
+                <> [(HaproxyBoxMachine h.hb_name, "hb_for_members", ["cp_haproxy_boxes", idx i, "hb_for_members"], a) | Just a <- [h.hb_for_members]]
+                <> [(HaproxyBoxMachine h.hb_name, "hb_for_bouncers", ["cp_haproxy_boxes", idx i, "hb_for_bouncers"], a) | Just a <- [h.hb_for_bouncers]]
+            | (i, h) <- zip [0 ..] seed.cp_haproxy_boxes
+            ]
+        , concat
+            [ [(BouncerMachine b.pb_name, "pb_ssh_host", ["cp_bouncers", idx i, "pb_ssh_host"], b.pb_ssh_host)]
+                <> [(BouncerMachine b.pb_name, "pb_for_apps", ["cp_bouncers", idx i, "pb_for_apps"], a) | Just a <- [b.pb_for_apps]]
+            | (i, b) <- zip [0 ..] seed.cp_bouncers
+            ]
+        , concat
+            [ [(InstanceMachine app.app_name inst.inst_label, "inst_ssh_host", ["cp_apps", idx i, "app_instances", idx j, "inst_ssh_host"], inst.inst_ssh_host)]
+                <> [(InstanceMachine app.app_name inst.inst_label, "inst_lb_host", ["cp_apps", idx i, "app_instances", idx j, "inst_lb_host"], h) | Just h <- [inst.inst_lb_host]]
+            | (i, app) <- zip [0 ..] seed.cp_apps
+            , (j, inst) <- zip [0 ..] app.app_instances
+            ]
+        , [ (BoxMachine box.box_label, f, ["cp_lb", "lb_boxes", idx i, f], v)
+          | (i, box) <- zip [0 ..] seed.cp_lb.lb_boxes
+          , (f, v) <- [("box_address", box.box_address), ("box_ssh_host", box.box_ssh_host)]
+          ]
+        ]
+  where
+    idx :: Int -> Text
+    idx = Text.pack . show
+
+handleP :: OutputsHandle
+handleP = renaming [("haproxy_a_ip", "haproxy_ips")] (capturedOutputs "tf-outputs.json")
+
+-- | The Patroni example's addresses, as a Terraform root might print them.
+docP :: [(Text, Bool, Value)]
+docP =
+    [ ("pg_ips", False, Aeson.toJSON ["10.0.0.1", "10.0.0.2", "10.0.0.3" :: Text])
+    , ("pg3_dns", False, String "pg3.db")
+    , ("haproxy_ips", False, Aeson.toJSON ["10.0.0.6", "10.0.0.7" :: Text])
+    , ("haproxy_a_members", False, String "10.0.0.60")
+    , ("haproxy_b_ip", False, String "10.0.0.7")
+    , ("bouncer_a_ip", False, String "10.0.0.4")
+    , ("bouncer_b_ip", False, String "10.0.0.5")
+    , ("tool_a0_ip", False, String "10.0.1.10")
+    , ("lb1_public_ip", False, String "203.0.113.2")
+    , ("db_password", True, String "not-an-address")
+    ]
+
+-- | The Patroni example's members, HAProxy boxes and bouncers bound (and an instance and a box), under 'docP''s names.
+tfP :: TerraformAddresses
+tfP =
+    TerraformAddresses
+        handleP
+        [ AddressBinding (ClusterMemberMachine "pg1") "cm_ssh_host" "pg_ips" (Just 0)
+        , AddressBinding (ClusterMemberMachine "pg2") "cm_ssh_host" "pg_ips" (Just 1)
+        , AddressBinding (ClusterMemberMachine "pg3") "cm_ssh_host" "pg_ips" (Just 2)
+        , AddressBinding (ClusterMemberMachine "pg3") "cm_address" "pg3_dns" Nothing
+        , AddressBinding (HaproxyBoxMachine "haproxy-a") "hb_ssh_host" "haproxy_a_ip" (Just 0)
+        , AddressBinding (HaproxyBoxMachine "haproxy-a") "hb_for_members" "haproxy_a_members" Nothing
+        , AddressBinding (HaproxyBoxMachine "haproxy-b") "hb_ssh_host" "haproxy_b_ip" Nothing
+        , AddressBinding (BouncerMachine "bouncer-a") "pb_ssh_host" "bouncer_a_ip" Nothing
+        , AddressBinding (BouncerMachine "bouncer-b") "pb_ssh_host" "bouncer_b_ip" Nothing
+        , AddressBinding (InstanceMachine "internal-tool" "a0") "inst_ssh_host" "tool_a0_ip" Nothing
+        , AddressBinding (BoxMachine "lb1") "box_address" "lb1_public_ip" Nothing
+        ]
+
+-- | The Patroni example, with 'tfP' declared.
+seedPT :: PSeed.PatroniControlPlaneSeed
+seedPT = PSpec.seed0{PSeed.cp_terraform = Just tfP}
+
+-- | A Patroni seed's JSON with every address 'tfP' binds left out.
+strippedP :: PSeed.PatroniControlPlaneSeed -> Value
+strippedP s =
+    strip
+        [ ["cp_patroni", "cluster_members", "0", "cm_ssh_host"]
+        , ["cp_patroni", "cluster_members", "1", "cm_ssh_host"]
+        , ["cp_patroni", "cluster_members", "2", "cm_ssh_host"]
+        , ["cp_patroni", "cluster_members", "2", "cm_address"]
+        , ["cp_haproxy_boxes", "0", "hb_ssh_host"]
+        , ["cp_haproxy_boxes", "0", "hb_for_members"]
+        , ["cp_haproxy_boxes", "1", "hb_ssh_host"]
+        , ["cp_bouncers", "0", "pb_ssh_host"]
+        , ["cp_bouncers", "1", "pb_ssh_host"]
+        , ["cp_apps", "0", "app_instances", "0", "inst_ssh_host"]
+        , ["cp_lb", "lb_boxes", "0", "box_address"]
+        ]
+        (Aeson.toJSON s)
+
+outsP :: Outputs
+outsP = outputsWith handleP docP
+
+decodePatroni :: Value -> Either [Text] PSeed.PatroniControlPlaneSeed
+decodePatroni v = case Aeson.fromJSON v of
+    Aeson.Success s -> Right s
+    Aeson.Error e -> Left [Text.pack e]
 
 -------------------------------------------------------------------------------
 -- Fixtures
