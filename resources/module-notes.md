@@ -9795,16 +9795,38 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   `pg_hba` lines name it), `hb_for_bouncers` (what bouncers connect to), `hb_listen_port` (5000). Each box is a
   self-call (`haproxyTargetOp`) running `Haproxy.setup`, one listener on `*` asking `/primary` of every member;
   every box renders the same `haproxy.cfg` but for its name and port. Each bouncer machine (`bouncerTargetOp`) now
-  runs only `PgBouncer.setup`, every database to its box's listener through `PgBouncer.leaderUpstream`. A failover
-  changes no file. `pb_for_members` is gone (members no longer see bouncers); the `pg_hba` lines are per role and
+  runs only PgBouncer, every database to every box's listener (see "every bouncer lists every box" below). A
+  failover changes no file. `pb_for_members` is gone (members no longer see bouncers); the `pg_hba` lines are per role and
   **HAProxy box** (TCP passthrough: the member sees the box). A box and a bouncer may share a machine on distinct
   ports (same port refused).
-- **A bouncer's box: one, by hash of its name** (`haproxyOfBouncer`: the rendezvous hash over box names keyed by
-  the bouncer's name, the same `labelHashBouncer`), unless it pins one (`pb_haproxy`). Chosen as the conservative
-  form: `UpstreamDb`/`leaderUpstream` carry one host, and PgBouncer's multi-host `host=a,b` would be a new
-  rendering and a version dependency. Cost: a box that is down takes its bouncers' traffic with it until the
-  declaration pins them elsewhere or drops the box (removing a box moves only its bouncers, property-tested).
-  Owner question on PR 388: list every box in PgBouncer's `host=` instead.
+- **Every bouncer lists every box** (feature `5d8b7788`, the owner's answer after PR 388; it replaced "one box per
+  bouncer, by hash", which let a box that is down stop its bouncers' traffic). Each database renders
+  `host=A,B port=P dbname=D load_balance_hosts=disable` (`PgBouncer.leaderUpstreamInOrder`, a new
+  `UpstreamDbInOrder` constructor; `UpstreamDb` renders as before, the pair's bytes pinned in
+  `Test.PostgresMultiHostSpec`). `disable` and not PgBouncer's default round robin: under round robin a box that is
+  down fails its share of new server connections ("all hosts must be available at all times", PgBouncer's
+  documentation); under `disable` PgBouncer keeps to one host until a server connection to it fails, then takes
+  the next and keeps to that one (it does not go back by itself). The order is the bouncer's own
+  (`haproxiesOfBouncer`): `pb_haproxy` first if set (**now a preference, not a pin**), then the boxes by
+  decreasing rendezvous hash of the bouncer's name and the box's, so bouncers spread over the boxes while all
+  answer, and removing a box keeps the others' order (property). The deployment's bouncer call still waits for
+  the box it tries first only, so a box that is down at deploy time holds back only the bouncers that prefer it.
+  - **One port for every box** (new refusal): PgBouncer's `port=` is one number for the whole host list.
+    Observed on PgBouncer 1.24.1: `port=6000,5432` is read as `6000` for every host, silently, and `host=a:5000`
+    is taken as a host name (`DNS lookup failed`). Two boxes reached by the bouncers at one address are refused
+    too, and so is a box address with a comma, a space or a colon (IPv6 cannot be said in the list). Co-location
+    is not refused: a box may share a machine with a member, a bouncer or anything else, on distinct ports (a box
+    and a bouncer on one port of one machine is still refused).
+  - **PgBouncer 1.24.0 or later** (`PgBouncer.loadBalanceHostsMinVersion`; `load_balance_hosts` is 1.24.0's,
+    2025-01-10; multi-host `host=` itself is 1.17.0's, round robin only). Enforced on the bouncer machine by
+    `PgBouncer.versionAtLeast` (`/usr/sbin/pgbouncer --version`, after the install, as an extra of
+    `PgBouncer.setupUnit`, so the unit, the same one `PgBouncer.setup` writes, is not started on an ini the binary
+    would not load). Debian trixie's 1.24.1 passes; bookworm's 1.18 and Ubuntu 24.04's 1.22 are refused (use
+    PGDG's apt repository there; not wired).
+  - **Reconnection time**: the ini sets no `server_login_retry`, so PgBouncer waits its default 15 s after a
+    failed server connection before the next attempt (on the next host). Measured below. PgBouncer's
+    documentation recommends lowering it with several hosts; `BouncerConfig` has no field for it (a new field
+    would be a follow-up, and a render change for every bouncer).
 - **HAProxy's `maxconn`** (global and per member) is what *every* bouncer may open (sum of `default_pool_size` times
   the roles over the bouncers, 100 minimum), so one box left alone never queues what PgBouncer may open, and moving
   a bouncer between boxes changes no box's file (tested).
@@ -9825,7 +9847,8 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   moves none; removing a bouncer moves only its instances (properties). The pair variant still round-robins:
   switching it is feature `a1b1c35f` (held by the owner), and would change existing declarations' connection strings.
 - **Order**: each instance's remote call after every member's call (whichever led made the role) and after its own
-  bouncer's call, not the others'; each bouncer's call after its own HAProxy box's. Members and boxes wait for nothing.
+  bouncer's call, not the others'; each bouncer's call after the HAProxy box it tries first. Members and boxes wait
+  for nothing.
 - **Secrets**: Patroni's credentials fragment (`cluster_secrets_file`, inside the config dir, refused otherwise),
   the role `.pgpass` files on members and app machines, and on each bouncer a raw password file per role
   (`cp_bouncer_password_dir/ROLE`, `AuthUserPasswordFile`, read verbatim, so a trailing newline is part of it):
@@ -9860,6 +9883,21 @@ filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as
 (feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
 (feature `a0bacc4c`); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`); a
 `/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`).
+
+**Run, for "every bouncer lists every box" (feature `5d8b7788`):** Layer 0: `-p ControlPlane` in
+`salmon-apps-test` (185 cases, also at `--quickcheck-tests 1000`: each bouncer's order and hosts, the new refusals,
+co-location accepted, the version node before `pgbouncer-setup`, the order property), and the PgBouncer/MultiHost
+Layer 0 cases in `salmon-ops-recipes` (`leaderUpstreamInOrder`'s rendering and refusals, `parsePgBouncerVersion`,
+the pair's `pgbouncer.ini` still byte for byte). Layer 2: `Test.PgBouncerScramSpec`'s `UpstreamDbInOrder` case
+(podman, Debian trixie, PgBouncer 1.24.1, Postgres 17): two perl TCP forwarders standing in for HAProxy boxes on
+`127.0.0.2:5000` and `127.0.0.3:5000`; queries go through the first, and after its process group is killed (its
+live connections with it) through the second, and stay there; the first query after the kill took 15.2 s
+(`server_login_retry`'s default). By hand: `config --file` of the fixture declaration (bouncer-a tries haproxy-b
+then haproxy-a, bouncer-b the other way round, both on 5000) and `run tree` of its directive (each bouncer after its
+first box only); before the change, on 1.24.1, `port=6000,5432` and `host=a:5000` were tried as above. **Not run:**
+a real HAProxy in front (the forwarders do not check `/primary`), a box that is up but routes nowhere (HAProxy
+accepting then closing; expected to count as a failed connection and move on, not observed), a bouncer target on
+a machine (the version node and the unit are Layer 0 only), and PgBouncer older than 1.24 refusing the key.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

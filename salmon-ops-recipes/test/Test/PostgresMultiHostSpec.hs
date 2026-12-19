@@ -255,6 +255,28 @@ bouncerTests =
         forAll (elements [Haproxy.Primary, Haproxy.Replica, Haproxy.ReplicaWithin 1024, Haproxy.ReadOnly]) $ \role -> forAll (chooseInt (1, 65535)) $ \port ->
             let l = Haproxy.Listener "l" "*" port role
              in either (const False) (\u -> u.upstream_port == port) (PgBouncer.leaderUpstream "h" l "db") === (role == Haproxy.Primary)
+    , testCase "through several routers: every host in order on the listener's port, load_balance_hosts=disable" $ do
+        let [primary, replicas] = (Haproxy.patroniRouter []).haproxy_listeners
+            inOrder hs = PgBouncer.leaderUpstreamInOrder hs primary "app"
+        case inOrder ["haproxy-b.internal", "10.0.0.7"] of
+            Left e -> fail (Text.unpack e)
+            Right up -> do
+                let ini = PgBouncer.renderIni bouncerCfg{PgBouncer.bouncer_databases = [PgBouncer.BouncerDatabase "app" up]}
+                assertBool (Text.unpack ini) ("app = host=haproxy-b.internal,10.0.0.7 port=5000 dbname=app load_balance_hosts=disable\n" `Text.isInfixOf` ini)
+        assertEqual "replicas" (Left "listener replicas does not route to the leader (it asks /replica)") (fmap show (PgBouncer.leaderUpstreamInOrder ["h"] replicas "app"))
+        assertEqual "none" (Left "no host to reach the listener at") (fmap show (inOrder []))
+        assertEqual "empty" (Left "a listener's host is empty") (fmap show (inOrder ["a", ""]))
+        assertEqual "twice" (Left "the listener's host a is listed twice") (fmap show (inOrder ["a", "b", "a"]))
+        mapM_
+            (\h -> assertBool (show h) (either (const True) (const False) (inOrder ["a", h])))
+            ["b,c", "b c", "b:5001", "fd00::1"]
+    , testCase "pgbouncer --version is parsed; 1.24.0 is the first with load_balance_hosts" $ do
+        assertEqual "1.24.1" (Just (1, 24, 1)) (PgBouncer.parsePgBouncerVersion "PgBouncer 1.24.1\nlibevent 2.1.13-stable\n")
+        assertEqual "1.18.0" (Just (1, 18, 0)) (PgBouncer.parsePgBouncerVersion "PgBouncer 1.18.0\n")
+        assertEqual "junk" Nothing (PgBouncer.parsePgBouncerVersion "pgbouncer: command not found\n")
+        assertEqual "two parts" Nothing (PgBouncer.parsePgBouncerVersion "PgBouncer 1.24\n")
+        assertEqual "min" (1, 24, 0) PgBouncer.loadBalanceHostsMinVersion
+        assertBool "1.23.1 is too old" ((1, 23, 1) < PgBouncer.loadBalanceHostsMinVersion)
     ]
 
 bouncerCfg :: PgBouncer.BouncerConfig

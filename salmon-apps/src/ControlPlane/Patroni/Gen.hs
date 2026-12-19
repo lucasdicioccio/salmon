@@ -12,13 +12,17 @@ What differs from the pair's derivation, and why:
   388), each with one listener on every address sending to whichever member
   answers @GET \/primary@ ('Haproxy.Primary'); every box renders the same
   file. Each bouncer machine runs PgBouncer, routing every application's
-  database to one box's listener ('PgBouncer.leaderUpstream'). A failover
-  changes no file anywhere.
-* __A bouncer's HAProxy box is chosen by its name__ ('labelHashBouncer' over
-  the boxes' names, keyed by the bouncer's), unless the bouncer pins one
-  ('pb_haproxy'). One box per bouncer: PgBouncer is given one host, not a
-  list, so a box that is down takes its bouncers' traffic down with it until
-  the declaration moves them (pin another box, or remove the box).
+  database to every box's listener, tried in order
+  ('PgBouncer.leaderUpstreamInOrder': @host=a,b load_balance_hosts=disable@,
+  so PgBouncer 1.24 or later). A failover changes no file anywhere.
+* __Every bouncer lists every HAProxy box__ (the owner's answer on PR 388),
+  so a box that is down stops no bouncer's traffic: PgBouncer's next server
+  connection goes to the next box. The order is the bouncer's own
+  ('haproxiesOfBouncer'): its pin ('pb_haproxy') first, else the box with the
+  highest hash of its name and the box's ('labelHashBouncer'), then the
+  others by that hash, so bouncers spread over the boxes while all answer,
+  and removing a box keeps the others' order. Every box listens on one port
+  (PgBouncer's host list takes one port for all; refused otherwise).
 * __Roles and databases are made on a member, where it is not in recovery__
   (the same rule as the pair's applications node: catalog rows travel through
   the WAL). Every member runs the node; only the one leading at that moment
@@ -57,13 +61,14 @@ module ControlPlane.Patroni.Gen (
     bouncerConfigOf,
     leaderListener,
     haproxyOfBouncer,
+    haproxiesOfBouncer,
     defaultLeaderPort,
     defaultBouncerPort,
 ) where
 
 import Data.Bits (xor)
 import Data.Char (isAsciiLower, isDigit)
-import Data.List (maximumBy, nub)
+import Data.List (maximumBy, nub, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..), comparing)
@@ -234,14 +239,28 @@ plannedHaproxies cp =
   where
     cluster = clusterSpecOf cp
 
-{- | The HAProxy box a bouncer routes through: its pin, else the one with the
+{- | The HAProxy box a bouncer tries first: its pin, else the one with the
 highest 'rendezvousScore' of the bouncer's name and the box's. Removing a box
 moves only the bouncers that were on it.
 -}
 haproxyOfBouncer :: PatroniControlPlaneSeed -> BouncerSeed -> Maybe Text
-haproxyOfBouncer cp b = maybe (labelHashBouncer (map (.hb_name) cp.cp_haproxy_boxes) b.pb_name) Just b.pb_haproxy
+haproxyOfBouncer cp b = case haproxiesOfBouncer cp b of
+    (h : _) -> Just h
+    [] -> Nothing
 
--- | Every bouncer machine, routing every application's database through its HAProxy box.
+{- | Every HAProxy box, in the order a bouncer's PgBouncer tries them: its
+pin ('pb_haproxy') first, then the boxes by decreasing 'rendezvousScore' of
+the bouncer's name and the box's (ties to the smaller name), so the first is
+'labelHashBouncer''s choice when nothing is pinned. Removing a box keeps the
+others' order; a pin only moves its box to the front. A pin to no box is
+listed as is (and refused by 'patroniProblems').
+-}
+haproxiesOfBouncer :: PatroniControlPlaneSeed -> BouncerSeed -> [Text]
+haproxiesOfBouncer cp b = maybe ranked (\p -> p : filter (/= p) ranked) b.pb_haproxy
+  where
+    ranked = sortOn (\h -> (Down (rendezvousScore b.pb_name h), h)) (nub (map (.hb_name) cp.cp_haproxy_boxes))
+
+-- | Every bouncer machine, routing every application's database through every HAProxy box, in its order.
 plannedBouncers :: PatroniControlPlaneSeed -> [PlannedBouncer]
 plannedBouncers cp =
     [ PlannedBouncer
@@ -253,9 +272,11 @@ plannedBouncers cp =
             BouncerSetup
                 { bset_name = b.pb_name
                 , bset_scope = cp.cp_patroni.cluster_scope
-                , bset_haproxy = fromMaybe "" box
-                , bset_haproxy_host = maybe "" (.pha_for_bouncers) resolved
-                , bset_haproxy_port = maybe 0 (.pha_setup.hset_listen_port) resolved
+                , bset_haproxies = map (.pha_name) resolved
+                , bset_haproxy_hosts = map (.pha_for_bouncers) resolved
+                , bset_haproxy_port = case resolved of
+                    (h : _) -> h.pha_setup.hset_listen_port
+                    [] -> 0
                 , bset_listen_port = fromMaybe defaultBouncerPort b.pb_listen_port
                 , bset_databases = nub (map databaseOf cp.cp_apps)
                 , bset_users = [BouncerUser (roleOf app) (cp.cp_bouncer_password_dir </> Text.unpack (roleOf app)) | app <- cp.cp_apps]
@@ -264,10 +285,7 @@ plannedBouncers cp =
                 }
         }
     | b <- cp.cp_bouncers
-    , let box = haproxyOfBouncer cp b
-          resolved = case [h | h <- haproxies, Just h.pha_name == box] of
-            (h : _) -> Just h
-            [] -> Nothing
+    , let resolved = [h | n <- haproxiesOfBouncer cp b, h <- take 1 [h | h <- haproxies, h.pha_name == n]]
     ]
   where
     haproxies = plannedHaproxies cp
@@ -389,14 +407,15 @@ haproxyConfigOf s =
   where
     members = [Haproxy.Member m.ms_name m.ms_address s.hset_pg_port s.hset_rest_port | m <- s.hset_members]
 
-{- | PgBouncer on a bouncer machine: every database through its HAProxy box's
-leader listener, every role's password from its file ('PgBouncer.ScramAuth',
-so it answers an @md5@ or a @scram-sha-256@ upstream), transaction pooling as
-the pair's bouncers.
+{- | PgBouncer on a bouncer machine: every database through every HAProxy
+box's leader listener, in the bouncer's order
+('PgBouncer.leaderUpstreamInOrder'), every role's password from its file
+('PgBouncer.ScramAuth', so it answers an @md5@ or a @scram-sha-256@
+upstream), transaction pooling as the pair's bouncers.
 -}
 bouncerConfigOf :: BouncerSetup -> Either Text PgBouncer.BouncerConfig
 bouncerConfigOf s = do
-    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstream s.bset_haproxy_host (leaderListener s.bset_haproxy_port) d) s.bset_databases
+    dbs <- traverse (\d -> PgBouncer.BouncerDatabase d <$> PgBouncer.leaderUpstreamInOrder s.bset_haproxy_hosts (leaderListener s.bset_haproxy_port) d) s.bset_databases
     pure
         PgBouncer.BouncerConfig
             { PgBouncer.bouncer_config_dir = "/etc/pgbouncer"
@@ -431,6 +450,14 @@ patroniProblems cp =
           ]
         , concatMap haproxyProblems cp.cp_haproxy_boxes
         , ["two HAProxy boxes named " <> quoted n | n <- repeated (map (.hb_name) cp.cp_haproxy_boxes)]
+        , [ "the HAProxy boxes listen on different ports ("
+            <> Text.intercalate ", " [quoted h.pha_name <> " on " <> showT h.pha_setup.hset_listen_port | h <- plannedHaproxies cp]
+            <> "): every bouncer lists every box in one PgBouncer host list, which takes one port for all"
+          | length (nub [h.pha_setup.hset_listen_port | h <- plannedHaproxies cp]) > 1
+          ]
+        , [ "two HAProxy boxes are reached by the bouncers at " <> quoted a
+          | a <- repeated [h.pha_for_bouncers | h <- plannedHaproxies cp]
+          ]
         , concatMap bouncerProblems cp.cp_bouncers
         , ["two bouncers named " <> quoted n | n <- repeated (map (.pb_name) cp.cp_bouncers)]
         , [ "the HAProxy box " <> quoted h.hb_name <> " and the bouncer " <> quoted b.pb_name <> " both listen on port " <> showT p <> " of " <> quoted b.pb_ssh_host
@@ -466,7 +493,7 @@ patroniProblems cp =
         , tierProblemsOn (databaseMachines cp) cp.cp_profile cp.cp_apps
         , -- what the builtins refuse, on what was derived
           concat [Haproxy.validate (haproxyConfigOf h.pha_setup) | h <- plannedHaproxies cp, not (null h.pha_setup.hset_members)]
-        , ["bouncer " <> b.pbo_name <> ": " <> e | b <- plannedBouncers cp, not (Text.null b.pbo_setup.bset_haproxy_host), Left e <- [bouncerConfigOf b.pbo_setup]]
+        , ["bouncer " <> b.pbo_name <> ": " <> e | b <- plannedBouncers cp, not (null b.pbo_setup.bset_haproxy_hosts), Left e <- [bouncerConfigOf b.pbo_setup]]
         ]
   where
     c = cp.cp_patroni

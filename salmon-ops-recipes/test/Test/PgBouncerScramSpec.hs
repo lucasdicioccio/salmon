@@ -40,6 +40,18 @@ stored as md5 are not given out, so neither gets in; @alice@ cannot run the
 function herself. Then @auth_dbname@: the function only in @app@, a client
 on a second database, @app2@, is looked up in @app@ and gets in. A schema
 salmon did not make is refused.
+
+A third case (feature 5d8b7788), in its own container: 'PgBouncer.UpstreamDbInOrder'
+('PgBouncer.leaderUpstreamInOrder', the Patroni control plane's bouncers),
+through two HAProxy stand-ins: TCP forwarders (perl, in the image already)
+on @127.0.0.2:5000@ and @127.0.0.3:5000@ to Postgres, each connecting from
+its own address so that @inet_client_addr()@ says which one a query went
+through. The installed PgBouncer is at least 'PgBouncer.loadBalanceHostsMinVersion';
+queries go through the first; with the first killed (its live connections
+with it), the next query goes through the second, and so does the one after
+(@load_balance_hosts=disable@ keeps to it). The ini is salmon's
+'PgBouncer.renderIni', so @server_login_retry@ is PgBouncer's default (15 s):
+the time the first query after the kill took is printed.
 -}
 module Test.PgBouncerScramSpec (tests) where
 
@@ -49,6 +61,7 @@ import Control.Monad (unless, void)
 import Data.List (isInfixOf)
 import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Text as Text
+import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import System.CPUTime (getCPUTime)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -57,6 +70,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.PgBouncer.AuthQuery as AuthQuery
 
@@ -70,6 +84,9 @@ tests =
             requireExecutable "podman" $
                 requireExecutable "openssl" $
                     withImage $ \img -> withContainer img run
+        , testCase "UpstreamDbInOrder: with the first of two routers killed, queries go through the second (feature 5d8b7788)" $
+            requireExecutable "podman" $
+                withImage $ \img -> withContainer img inOrderRun
         , testCase "AuthQueryAuth: a role in no auth file logs in with SCRAM and queries through pgbouncer; superusers and md5 roles are not looked up (feature f39c7280)" $
             requireExecutable "podman" $
                 withImage $ \img -> withContainer img authQueryRun
@@ -247,6 +264,103 @@ trim = Text.unpack . Text.strip . Text.pack
 
 fst3 :: (a, b, c) -> a
 fst3 (a, _, _) = a
+
+-------------------------------------------------------------------------------
+-- feature 5d8b7788: several routers, tried in order
+
+inOrderRun :: String -> IO ()
+inOrderRun c = do
+    version <- out_ c ["pgbouncer", "--version"]
+    case PgBouncer.parsePgBouncerVersion (Text.pack version) of
+        Just v -> assertBool ("PgBouncer " <> show v <> " predates load_balance_hosts") (v >= PgBouncer.loadBalanceHostsMinVersion)
+        Nothing -> assertFailure ("pgbouncer --version: " <> version)
+    sh_ c "pg_ctlcluster $(ls /etc/postgresql) main start"
+    waitFor "postgres to accept connections" 60 $ (== ExitSuccess) . fst3 <$> exec c ["pg_isready", "-q", "-h", "127.0.0.1"]
+    -- the routers connect from 127.0.0.2 and 127.0.0.3, which the package's hba does not name
+    sh_ c "echo 'host all all 127.0.0.0/8 scram-sha-256' >> $(ls /etc/postgresql/*/main/pg_hba.conf) && pg_ctlcluster $(ls /etc/postgresql) main reload"
+    (code, out, err) <-
+        readProcessWithExitCode
+            "podman"
+            ["exec", "-i", "-e", "PW=" <> password, c, "su", "postgres", "-s", "/bin/sh", "-c", "psql -v ON_ERROR_STOP=1 -q -v pw=\"$PW\""]
+            "CREATE ROLE router LOGIN PASSWORD :'pw';\nCREATE DATABASE app OWNER router;\n"
+    unless (code == ExitSuccess) $ assertFailure ("creating the role: " <> out <> err)
+    put c "/tmp/router.pl" routerScript
+    pidA <- startRouter c "127.0.0.2"
+    _ <- startRouter c "127.0.0.3"
+    up <- either (assertFailure . Text.unpack) pure (PgBouncer.leaderUpstreamInOrder ["127.0.0.2", "127.0.0.3"] (Haproxy.Listener "leader" "*" 5000 Haproxy.Primary) "app")
+    let bcfg = cfg{PgBouncer.bouncer_databases = [PgBouncer.BouncerDatabase "app" up], PgBouncer.bouncer_auth = PgBouncer.ScramAuth}
+    assertBool "the rendered ini" ("app = host=127.0.0.2,127.0.0.3 port=5000 dbname=app load_balance_hosts=disable" `Text.isInfixOf` PgBouncer.renderIni bcfg)
+    list <- PgBouncer.renderCleartextUserlist bcfg.bouncer_users
+    startBouncer c bcfg list
+    let through = do
+            (qcode, qout, qerr) <- psqlWaiting c "SELECT host(inet_client_addr())"
+            assertEqual ("a query through the bouncer: " <> qerr) ExitSuccess qcode
+            pure (trim qout)
+    first <- through
+    assertEqual "the first router while it answers" "127.0.0.2" first
+    sh_ c ("kill -TERM -" <> pidA)
+    t0 <- getCurrentTime
+    second <- through
+    t1 <- getCurrentTime
+    assertEqual "the second router once the first is gone" "127.0.0.3" second
+    putStrLn ("  (the first query after the kill took " <> show (diffUTCTime t1 t0) <> ")")
+    third <- through
+    assertEqual "and it stays there" "127.0.0.3" third
+    stopBouncer c
+
+{- | A TCP forwarder standing in for a HAProxy box: listens on @ADDR:5000@,
+connects to Postgres from @ADDR@, one forked child per connection, all in
+the process group the first one leads (killing the group kills the live
+connections too, as a machine that goes down). Writes its pid once it
+listens.
+-}
+startRouter :: String -> String -> IO String
+startRouter c addr = do
+    let pidfile = "/tmp/router-" <> addr <> ".pid"
+    (code, out, err) <- readProcessWithExitCode "podman" ["exec", "-d", c, "perl", "/tmp/router.pl", addr <> ":5000", addr, "127.0.0.1:5432", pidfile] ""
+    unless (code == ExitSuccess) $ assertFailure ("starting the router " <> addr <> ": " <> out <> err)
+    waitFor ("the router " <> addr <> " to listen") 15 $ (== ExitSuccess) . fst3 <$> exec c ["test", "-s", pidfile]
+    trim <$> out_ c ["cat", pidfile]
+
+routerScript :: String
+routerScript =
+    unlines
+        [ "use strict; use IO::Socket::INET; use IO::Select;"
+        , "my ($listen, $src, $to, $pidfile) = @ARGV;"
+        , "setpgrp(0, 0);"
+        , "$SIG{CHLD} = 'IGNORE';"
+        , "my $l = IO::Socket::INET->new(LocalAddr => $listen, Listen => 64, ReuseAddr => 1) or die \"listen $listen: $!\";"
+        , "open(my $fh, '>', \"$pidfile.tmp\") or die; print $fh \"$$\\n\"; close $fh; rename(\"$pidfile.tmp\", $pidfile) or die;"
+        , "while (1) {"
+        , "  my $c = $l->accept or next;"
+        , "  my $pid = fork;"
+        , "  if (!defined $pid) { close $c; next }"
+        , "  if ($pid == 0) {"
+        , "    close $l;"
+        , "    my $u = IO::Socket::INET->new(PeerAddr => $to, LocalAddr => $src) or exit 1;"
+        , "    my $s = IO::Select->new($c, $u);"
+        , "    while (my @r = $s->can_read) {"
+        , "      for my $h (@r) {"
+        , "        my $n = sysread($h, my $buf, 65536);"
+        , "        exit 0 unless $n;"
+        , "        my $o = $h == $c ? $u : $c;"
+        , "        my $off = 0;"
+        , "        while ($off < $n) { my $w = syswrite($o, $buf, $n - $off, $off); exit 0 unless defined $w; $off += $w }"
+        , "      }"
+        , "    }"
+        , "    exit 0;"
+        , "  }"
+        , "  close $c;"
+        , "}"
+        ]
+
+-- | 'psql', with a minute for the bouncer to find a server (its retry is 15 s).
+psqlWaiting :: String -> String -> IO (ExitCode, String, String)
+psqlWaiting c query =
+    readProcessWithExitCode
+        "podman"
+        ["exec", "-e", "PGPASSWORD=" <> password, "-e", "PGCONNECT_TIMEOUT=60", c, "psql", "-h", "127.0.0.1", "-p", "6432", "-U", "router", "-Atc", query, "app"]
+        ""
 
 -------------------------------------------------------------------------------
 -- feature f39c7280: auth_query

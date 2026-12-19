@@ -11,35 +11,54 @@ may not even be managed by salmon on this machine, e.g. a remote replica).
 module Salmon.Builtin.Nodes.PgBouncer where
 
 import Salmon.Builtin.Extension
+import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
 
 import Control.Exception (throwIO)
+import Data.Char (isDigit)
 import qualified Data.ByteString as ByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
 import System.FilePath (takeDirectory, (</>))
-import System.Process (readProcess)
+import System.Process (proc, readProcess)
 
 -------------------------------------------------------------------------------
 
 type DbAlias = Text
 
--- | The upstream Postgres database a client-facing alias is pooled against.
+{- | The upstream Postgres database a client-facing alias is pooled against.
+
+'UpstreamDb' is one host. 'UpstreamDbInOrder' is several hosts tried in
+order, every one on the same port: it renders @host=a,b port=P dbname=D
+load_balance_hosts=disable@, so PgBouncer keeps using the first host until a
+server connection to it fails, then moves to the next (and stays there until
+that one fails). Built by 'leaderUpstreamInOrder'; it needs PgBouncer
+'loadBalanceHostsMinVersion' or later (see there), and 'UpstreamDb' renders
+exactly what it did before the constructor existed.
+-}
 data UpstreamDb
     = UpstreamDb
-    { upstream_host :: Text
-    , upstream_port :: Int
-    , upstream_dbname :: Text
-    }
+        { upstream_host :: Text
+        , upstream_port :: Int
+        , upstream_dbname :: Text
+        }
+    | UpstreamDbInOrder
+        { upstream_hosts :: [Text]
+        -- ^ non-empty, tried in this order, all on 'upstream_port'.
+        , upstream_port :: Int
+        , upstream_dbname :: Text
+        }
     deriving (Show)
 
 {- | The upstream of a database that must reach whichever member of a Patroni
@@ -48,8 +67,10 @@ cluster leads: the HAProxy listener that asks each member @GET \/primary@
 @*@, which is no address to connect to).
 
 PgBouncer cannot route by itself: it takes a multi-host @host=a,b,c@ but
-round-robins over it with no role check, and refuses libpq's
-@target_session_attrs@, so a list of members would send writes to replicas.
+round-robins over it with no role check (or, with @load_balance_hosts=disable@,
+keeps to one until it fails), and refuses libpq's @target_session_attrs@, so
+a list of members would send writes to replicas. A list of routers is
+another matter: see 'leaderUpstreamInOrder'.
 The routed endpoint is the same text before and after a failover, so the ini
 does not change and the bouncer is not restarted; HAProxy's
 @on-marked-down shutdown-sessions@ closes the server connections to a demoted
@@ -64,6 +85,87 @@ leaderUpstream host listener dbname
         Left ("listener " <> listener.listener_name <> " does not route to the leader (it asks " <> Haproxy.checkPath listener.listener_role <> ")")
     | Text.null host = Left "the listener's host is empty"
     | otherwise = Right (UpstreamDb host listener.listener_port dbname)
+
+{- | 'leaderUpstream' through several routers (HAProxy boxes) that all
+listen on the listener's port, tried in the given order
+('UpstreamDbInOrder'): when the first is down, PgBouncer's next server
+connection goes to the second, and so on.
+
+This is not the member list 'leaderUpstream' warns about: every host here is
+a router to the same leader, so trying them in turn never sends writes to a
+replica. It is ordered (@load_balance_hosts=disable@) rather than PgBouncer's
+default round robin, under which a host that is down fails its share of new
+server connections (PgBouncer's documentation: "all hosts must be available
+at all times"), and so that a bouncer keeps to one router while it answers.
+
+One port for every host: PgBouncer 1.24 parses @port=5000,5001@ as @5000@
+and @host=a:5000@ as a host name (observed, 1.24.1), so a list of routers on
+different ports cannot be said; 'Left' when a host is empty, repeated, or
+holds a comma, a space or a colon, and when the listener does not route to
+the leader. One host renders as the same @host=@ list of one, with
+@load_balance_hosts=disable@ (harmless, but not 'leaderUpstream''s bytes).
+-}
+leaderUpstreamInOrder :: [Text] -> Haproxy.Listener -> Text -> Either Text UpstreamDb
+leaderUpstreamInOrder hosts listener dbname
+    | listener.listener_role /= Haproxy.Primary =
+        Left ("listener " <> listener.listener_name <> " does not route to the leader (it asks " <> Haproxy.checkPath listener.listener_role <> ")")
+    | null hosts = Left "no host to reach the listener at"
+    | any Text.null hosts = Left "a listener's host is empty"
+    | (h : _) <- [h | h <- hosts, Text.any (`elem` (", \t:" :: String)) h] =
+        Left ("the listener's host " <> h <> " has a comma, a space or a colon (PgBouncer's host list takes bare names or IPv4 addresses)")
+    | (h : _) <- repeatedHosts hosts = Left ("the listener's host " <> h <> " is listed twice")
+    | otherwise = Right (UpstreamDbInOrder hosts listener.listener_port dbname)
+  where
+    repeatedHosts xs = [x | (i, x) <- zip [0 :: Int ..] xs, x `elem` take i xs]
+
+{- | The first PgBouncer release with @load_balance_hosts@ (1.24.0, 2025-01-10:
+"Add @load_balance_hosts@ parameter, to support /not/ load balancing between
+hosts"), which 'UpstreamDbInOrder' renders. An older PgBouncer does not know
+the key. Multi-host @host=@ itself is older (1.17.0) but round robin only.
+-}
+loadBalanceHostsMinVersion :: (Int, Int, Int)
+loadBalanceHostsMinVersion = (1, 24, 0)
+
+{- | The version on the first line of @pgbouncer --version@
+(@PgBouncer 1.24.1@); 'Nothing' for anything else.
+-}
+parsePgBouncerVersion :: Text -> Maybe (Int, Int, Int)
+parsePgBouncerVersion out = case Text.words (Text.takeWhile (/= '\n') out) of
+    ("PgBouncer" : v : _) -> case Text.splitOn "." v of
+        [a, b, c] -> (,,) <$> num a <*> num b <*> num c
+        _ -> Nothing
+    _ -> Nothing
+  where
+    num t
+        | not (Text.null t) && Text.all isDigit t && Text.length t <= 6 = Just (read (Text.unpack t))
+        | otherwise = Nothing
+
+{- | A node that fails unless the installed PgBouncer (@\/usr\/sbin\/pgbouncer
+--version@, after its install) is at least the given version. Its @check@
+is the same question, so a satisfied node is skipped and an unsatisfied one
+runs @up@, which throws with both versions (an install cannot be fixed from
+here). Meant as an extra of 'setupUnit', so the service is not (re)started
+on a file the binary would not load.
+-}
+versionAtLeast :: Track' (Binary "pgbouncer") -> (Int, Int, Int) -> Op
+versionAtLeast pgbouncerBin wanted =
+    op "pgbouncer-version-at-least" (deps [justInstall pgbouncerBin]) $ \actions ->
+        actions
+            { ref = mkRef "pgbouncer-version-at-least" (showVersion wanted)
+            , help = "PgBouncer is " <> showVersion wanted <> " or later"
+            , up = verdict >>= either (throwIO . userError . Text.unpack) pure
+            , check = either Failure (const Success) <$> verdict
+            }
+  where
+    verdict :: IO (Either Text ())
+    verdict = do
+        out <- Text.decodeUtf8Lenient <$> Binary.execDetached (proc "/usr/sbin/pgbouncer" ["--version"])
+        pure $ case parsePgBouncerVersion out of
+            Nothing -> Left ("pgbouncer --version did not say a version: " <> Text.strip (Text.takeWhile (/= '\n') out))
+            Just v
+                | v >= wanted -> Right ()
+                | otherwise -> Left ("PgBouncer " <> showVersion v <> " is installed; " <> showVersion wanted <> " or later is needed")
+    showVersion (a, b, c) = Text.intercalate "." (map (Text.pack . show) [a, b, c])
 
 data BouncerDatabase
     = BouncerDatabase
@@ -410,16 +512,11 @@ renderIni cfg =
         _ -> []
 
     renderDb :: BouncerDatabase -> Text
-    renderDb db =
-        mconcat
-            [ db.bouncer_db_alias
-            , " = host="
-            , db.bouncer_db_upstream.upstream_host
-            , " port="
-            , Text.pack (show db.bouncer_db_upstream.upstream_port)
-            , " dbname="
-            , db.bouncer_db_upstream.upstream_dbname
-            ]
+    renderDb db = case db.bouncer_db_upstream of
+        UpstreamDb host p dbname ->
+            mconcat [db.bouncer_db_alias, " = host=", host, " port=", Text.pack (show p), " dbname=", dbname]
+        UpstreamDbInOrder hosts p dbname ->
+            mconcat [db.bouncer_db_alias, " = host=", Text.intercalate "," hosts, " port=", Text.pack (show p), " dbname=", dbname, " load_balance_hosts=disable"]
 
 {- | @"user" "md5<hex(md5(password<>username))>"@ per entry, one per line —
 pgbouncer's own md5 @auth_file@ format (matching Postgres's md5 auth scheme).

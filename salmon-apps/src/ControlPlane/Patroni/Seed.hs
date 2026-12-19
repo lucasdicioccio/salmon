@@ -17,8 +17,9 @@ members and the application machines, and each role's password as a plain
 file on each bouncer ('cp_bouncer_password_dir').
 
 The path of a connection: application → its bouncer ('cp_bouncers', chosen
-by label hash) → that bouncer's HAProxy box ('cp_haproxy_boxes', chosen by
-hash of the bouncer's name) → whichever member answers @GET \/primary@.
+by label hash) → a HAProxy box ('cp_haproxy_boxes': every bouncer lists every
+box, tried in an order chosen by hash of the bouncer's name, so a box that is
+down is skipped) → whichever member answers @GET \/primary@.
 HAProxy runs on its own boxes, not on the bouncers (the owner's answer on PR
 388).
 -}
@@ -145,14 +146,15 @@ data HaproxyBoxSeed
     , hb_for_bouncers :: Maybe Text
     -- ^ the address bouncers connect to. Absent: 'hb_ssh_host'.
     , hb_listen_port :: Maybe Int
-    -- ^ the leader listener's, on every address. Absent: 5000.
+    -- ^ the leader listener's, on every address. Absent: 5000. The same on
+    -- every box (PgBouncer's host list takes one port for all its hosts).
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON HaproxyBoxSeed
 instance ToJSON HaproxyBoxSeed
 
--- | A bouncer machine: PgBouncer, routing every database through one HAProxy box.
+-- | A bouncer machine: PgBouncer, routing every database through every HAProxy box, in order.
 data BouncerSeed
     = BouncerSeed
     { pb_name :: Text
@@ -160,9 +162,10 @@ data BouncerSeed
     -- ^ a login with passwordless sudo.
     , pb_ssh_host :: Text
     , pb_haproxy :: Maybe Text
-    -- ^ the HAProxy box (by 'hb_name') this bouncer routes through. Absent:
-    -- the one with the highest hash of this bouncer's name and the box's
-    -- (the same rendezvous hashing as instances to bouncers).
+    -- ^ the HAProxy box (by 'hb_name') this bouncer tries first; the others
+    -- follow, by hash. Absent: every box by decreasing hash of this
+    -- bouncer's name and the box's (the same rendezvous hashing as instances
+    -- to bouncers). A preference, not a pin: the bouncer lists every box.
     , pb_for_apps :: Maybe Text
     -- ^ the address application machines connect to. Absent: 'pb_ssh_host'.
     , pb_listen_port :: Maybe Int
