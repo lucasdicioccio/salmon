@@ -256,6 +256,14 @@ tests =
                     mine = [a | a <- acts, a.shorthand == "patroni-new-cluster-defaults"]
                 assertEqual "nodes" 1 (length mine)
                 assertEqual "ref" [mkRef "patroni-new-cluster-defaults" (Patroni.newClusterDefaultsFile c)] [a.extension.ref | a <- mine]
+            , testCase "opted out (pat_failsafe_at_bootstrap False): no fragment node, every other node and patroni.yml as with it on" $ do
+                let on = sandboxMember "a" 5432 8008 "17"
+                    off = on{Patroni.pat_failsafe_at_bootstrap = False}
+                    nodesOf c = [(a.shorthand, a.extension.ref, a.extension.help, a.extension.notes) | a <- graphNodes (Patroni.patroniMember silent ignoreTrack ignoreTrack c)]
+                    isFragment (s, _, _, _) = s == "patroni-new-cluster-defaults"
+                assertEqual "no fragment node" [] (filter isFragment (nodesOf off))
+                assertEqual "the rest unchanged" (filter (not . isFragment) (nodesOf on)) (nodesOf off)
+                assertEqual "patroni.yml unchanged" (Patroni.renderPatroni on) (Patroni.renderPatroni off)
             , testCase "written only where no cluster is: the verdict" $ do
                 assertEqual "fragment there" Success (Patroni.newClusterDefaultsVerdict True False)
                 assertEqual "fragment there, cluster too" Success (Patroni.newClusterDefaultsVerdict True True)
@@ -513,6 +521,7 @@ sandboxMember name port rest version =
         , Patroni.pat_ready_timeout_seconds = 60
         , Patroni.pat_archive = Nothing
         , Patroni.pat_tags = Patroni.noTags
+        , Patroni.pat_failsafe_at_bootstrap = True
         }
 
 etcdClientPort, etcdPeerPort :: Int -> Int

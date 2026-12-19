@@ -60,7 +60,48 @@ tests =
         , testGroup "declarations" declarationTests
         , testGroup "read traffic (cp_replicas)" replicaTests
         , testGroup "properties" propertyTests
+        , testGroup "failsafe_mode at a new cluster's bootstrap (cluster_failsafe_at_bootstrap)" failsafeTests
         ]
+
+-------------------------------------------------------------------------------
+
+failsafeTests :: [TestTree]
+failsafeTests =
+    [ testCase "absent: no directive names it, and every member lays the bootstrap fragment" $ do
+        let plan = planOf seed0
+        assertBool "no key in the deployment's directive" (not ("failsafe" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (PatroniControlPlane plan))))
+        mapM_
+            ( \m -> do
+                assertBool "no key in the member's directive" (not ("failsafe" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode m.pm_setup)))
+                assertBool "on" (patroniConfigOf plan.ppl_cluster m.pm_member).pat_failsafe_at_bootstrap
+                assertEqual "one fragment node" 1 (fragmentNodes m)
+            )
+            plan.ppl_members
+    , testCase "false: the directive carries it, and no member lays the fragment" $ do
+        let plan = planOf (optedOut (Just False))
+        assertEqual "" (Just False) plan.ppl_cluster.cs_failsafe_at_bootstrap
+        assertEqual "" (Just plan) (Aeson.decode (Aeson.encode plan))
+        mapM_
+            ( \m -> do
+                assertBool "off" (not (patroniConfigOf plan.ppl_cluster m.pm_member).pat_failsafe_at_bootstrap)
+                assertEqual "no fragment node" 0 (fragmentNodes m)
+            )
+            plan.ppl_members
+    , testCase "true: the same members as absent" $ do
+        let plan = planOf (optedOut (Just True))
+        mapM_ (\m -> assertEqual "one fragment node" 1 (fragmentNodes m)) plan.ppl_members
+    , testCase "the seed field decodes, and reads as Nothing when left out" $ do
+        assertEqual "" (Just (optedOut (Just False))) (Aeson.decode (Aeson.encode (optedOut (Just False))))
+        case Aeson.toJSON seed0 of
+            Aeson.Object o -> case KeyMap.lookup "cp_patroni" o of
+                Just (Aeson.Object c) -> assertEqual "" (Just seed0) (Aeson.decode (Aeson.encode (Aeson.Object (KeyMap.insert "cp_patroni" (Aeson.Object (KeyMap.delete "cluster_failsafe_at_bootstrap" c)) o))))
+                _ -> assertFailure "cp_patroni is not an object"
+            _ -> assertFailure "the seed is not an object"
+    ]
+  where
+    optedOut v = seed0{cp_patroni = seed0.cp_patroni{cluster_failsafe_at_bootstrap = v}}
+    fragmentNodes :: PlannedMember -> Int
+    fragmentNodes m = length [() | a <- Map.elems (Dag.dagNodes (foldOf (memberTargetOp m.pm_setup))), a.shorthand == "patroni-new-cluster-defaults"]
 
 -------------------------------------------------------------------------------
 
@@ -893,6 +934,7 @@ cluster0 =
         , cluster_bootstrap_parameters = Nothing
         , cluster_packages = Nothing
         , cluster_members = members0
+        , cluster_failsafe_at_bootstrap = Nothing
         }
 
 haproxyA :: HaproxyBoxSeed

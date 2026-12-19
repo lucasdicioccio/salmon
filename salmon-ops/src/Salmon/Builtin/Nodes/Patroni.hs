@@ -60,7 +60,10 @@ whose data directory is absent or empty ('dataDirInUse'), so a member that
 already has data never gets the file, the unit does not watch it, and
 nothing on an existing member changes or restarts. A new member joining an
 existing cluster does get it and never reads it (it clones, it does not
-initialise). A cluster changes the setting afterwards through the cluster
+initialise). A cluster wiped entirely (every data directory and the DCS)
+counts as new, and gets it again. A declaration that wants a new cluster to
+start with it off sets 'pat_failsafe_at_bootstrap' to 'False': the node is
+then left out of the graph. A cluster changes the setting afterwards through the cluster
 config node ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"'s @failsafeMode@),
 a DCS key that Patroni applies without restarting anything. Both behaviours
 are observed on a real Patroni in @Test\/PatroniQuorumSpec.hs@.
@@ -149,6 +152,12 @@ data PatroniConfig
     -- ^ a continuous archive to build replicas from and to archive WAL into; 'Nothing' is base backups from the leader only
     , pat_tags :: MemberTags
     -- ^ this member's Patroni @tags@; 'noTags' renders no @tags@ section at all
+    , pat_failsafe_at_bootstrap :: Bool
+    -- ^ 'True' (the default): a member with no cluster yet gets
+    -- 'newClusterDefaults', so a new cluster starts with @failsafe_mode@ on.
+    -- 'False': the node is not in the graph at all, and a new cluster starts
+    -- on Patroni's own default (off). Changes nothing on a member that
+    -- already holds data, either way.
     }
     deriving (Show)
 
@@ -565,7 +574,7 @@ patroniMember r systemctl patroniBin c =
     prereqs =
         op
             "patroni-setup"
-            (deps [justInstall patroniBin, configFile, secrets, mask, pgConfSeed c, newClusterDefaults c])
+            (deps ([justInstall patroniBin, configFile, secrets, mask, pgConfSeed c] <> [newClusterDefaults c | c.pat_failsafe_at_bootstrap]))
             id
 
     configFile = FS.filecontentsInSharedDir (FS.FileContents (patroniFile c) (renderPatroni c))

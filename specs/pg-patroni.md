@@ -378,7 +378,11 @@ appears in a directive" is a rule rather than a guideline.
   directory, carries `bootstrap.dcs.failsafe_mode: true`. Patroni reads `bootstrap.dcs` only
   when it initialises a cluster, and the builtin writes the fragment only on a member whose
   data directory is absent or empty (`Patroni.newClusterDefaults`), so an existing member's
-  files, unit and DCS are untouched. Either way a cluster changes it afterwards with
+  files, unit and DCS are untouched. A cluster wiped entirely (every data directory and the
+  DCS) counts as new, and gets it again. A declaration opts a new cluster out with
+  `PatroniConfig.pat_failsafe_at_bootstrap = False` (the control plane's optional
+  `cluster_failsafe_at_bootstrap: false`): the fragment's node is then left out of the graph.
+  Either way a cluster changes it afterwards with
   `ClusterConfig.failsafeMode`. Both modes were observed at Layer 2 in
   `Test/PatroniQuorumSpec.hs`.*
 - **REST API authentication:** Patroni's unsafe endpoints (`/switchover`,

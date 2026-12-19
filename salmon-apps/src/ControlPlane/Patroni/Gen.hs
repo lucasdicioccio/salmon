@@ -180,6 +180,7 @@ clusterSpecOf cp =
                 , Map.fromList Patroni.defaultBootstrapParameters
                 ]
         , cs_packages = fromMaybe ["postgresql-" <> c.cluster_pg_version, "python3-etcd"] c.cluster_packages
+        , cs_failsafe_at_bootstrap = c.cluster_failsafe_at_bootstrap
         , cs_members =
             [ MemberSpec
                 { ms_name = m.cm_name
@@ -418,6 +419,7 @@ patroniConfigOf c m =
         , Patroni.pat_ready_timeout_seconds = 120
         , Patroni.pat_archive = Nothing
         , Patroni.pat_tags = Patroni.noTags
+        , Patroni.pat_failsafe_at_bootstrap = fromMaybe True c.cs_failsafe_at_bootstrap
         }
 
 hostPort :: Text -> Int -> Text

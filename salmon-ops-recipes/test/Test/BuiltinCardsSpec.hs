@@ -266,6 +266,7 @@ patroniCfg =
         , Patroni.pat_ready_timeout_seconds = 60
         , Patroni.pat_archive = Nothing
         , Patroni.pat_tags = Patroni.noTags
+        , Patroni.pat_failsafe_at_bootstrap = True
         }
 
 unitCfg :: Systemd.Config
