@@ -4114,6 +4114,25 @@ master branch has `registerFd_` undo the registration when `modifyFdOnce` throws
 the trigger. Its `closeFdWith` still puts the locks back only around `close(2)`. Until the
 project's GHC has that change, any code that waits on a socket another thread may already have
 closed can set this off. The product's listeners were not audited for it.
+*Checked again 2026-12-19 (feature `32c8e978`, against gitlab.haskell.org):* GHC master now
+has both halves (`registerFd_` undoes a failed registration; `closeFdWith` puts the tables back
+whatever `closeFd_` or `close` throws, and `closeFd_` ignores the backend's ENOENT/EBADF);
+the `ghc-9.14` branch has only the first; `ghc-9.10` and `ghc-9.12` have neither. So nothing
+needs filing upstream. *Why a lost lock looks like a keep-alive bug:* warp reads a connection's
+first request with `receiveNoWait` (its bytes are there when the connection is accepted) and
+answers through `withWritable`'s ready-now path, so a fresh connection never touches the IO
+manager; only the read of a later request that has not arrived yet registers a wait, and that
+`registerFd` blocks on the lost lock (`BlockedOnMVar`, the fd absent from epoll, the bytes in
+Recv-Q: every symptom `e771bfed` recorded). A standalone program (warp 3.4.22, network 3.2.16,
+GHC 9.10.3, no salmon; a Python `http.client` keep-alive client on the unix socket) loses the
+lock covering fd 14 as `QemuShutdownSpec` did and parks the next accept on fd 46: that
+connection's first request answers and its second, 200 ms later, never does, while the
+connections on fds 47 and 48 answer three requests each; the same program without the poison
+answers everything. The product's serve listeners were read (not exhaustively) for the
+trigger, a thread starting a wait on a socket another thread may already have closed: `Serve.Http`
+cancels warp (`withAsync`, which waits for it) before `withUnixListener` closes the socket, and
+`Serve.Socket` kills its readers before closing their handles; neither starts a wait after a
+close.
 
 **Executable stand-ins are written by a child (`Test.Harness.writeExecutable`).** A spec that
 writes a script and then execs it (or has the code under test exec it through `PATH`) failed
@@ -5383,8 +5402,17 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   (about 1 run in 18 of the non-heavy suite, 3-4 copies at once; never with the Serve groups
   alone). The cause turned out not to be keep-alive: `QemuShutdownSpec` had poisoned a GHC
   IO-manager lock earlier in the same process (see "The suite hang's cause" under the test
-  notes, feature c71d641a). Card `32c8e978` still asks whether a real keep-alive client (TUI,
-  web UI, `rs/`) has its own stall. The same change marks the
+  notes, feature c71d641a). Keep-alive itself has no stall of its own (feature `32c8e978`):
+  `keepAliveReused` sends 25 requests (sync `POST /command`, `/status`, `/dag`) on one
+  connection with 30 ms pauses, so warp is already waiting on the socket when each but the first
+  arrives, and counts the connections the manager makes (one); `clientReusesConnection` does the
+  same through `Salmon.Client.Http.newUnixClient` (the TUI's client, which pools); and
+  `ServeTlsSpec`'s `keepAliveOverTls` does it over the TCP listener, counting TLS connections.
+  `rs/salmon-serve-client` sends `Connection: close` on every request, so it never reuses a
+  connection. The web UI's browser keep-alive was not run. *Run (2026-12-19):* the three cases
+  pass; `-p /Salmon.Actions.Serve/` 10 of 10 (122 tests); the non-heavy suite once (4003 tests,
+  all pass). The cases cannot be made to fail in-process (that would poison the suite's own IO
+  manager); the standalone program above is the negative. The same change marks the
   client sockets close-on-exec, and `Socket.closeOnExec` marks the serve listeners
   (`withUnixListener`, its stale-path probe, and `withTcpListener`): `network`'s `socket` does
   not set `SOCK_CLOEXEC` (its `accept` does), so every child a node spawned held the listener

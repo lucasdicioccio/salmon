@@ -19,7 +19,7 @@ validation the binary exits on, and the token file's own refusals.
 -}
 module Test.ServeTlsSpec (tests) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Control.Exception (SomeException, try)
@@ -152,6 +152,8 @@ tests =
             "over the wire"
             [ testCase "with the token over TLS, /status answers; without or wrong, 401; plain TCP is refused; /events streams; the unix socket needs none" $
                 requireExecutable "openssl" overTheWire
+            , testCase "over TLS, one keep-alive connection reused with pauses between requests answers every request" $
+                requireExecutable "openssl" keepAliveOverTls
             , testCase "a browser: / redirects to /auth, the token posted there is a session cookie, and the cookie is as good as the token" $
                 requireExecutable "openssl" signingIn
             , testCase "Salmon.Client.Http over TLS: pinned certificate and token read, command and stream; wrong token, unpinned certificate and plain http are refused" $
@@ -295,12 +297,15 @@ answering with any other certificate fails the handshake); the request
 names 'serverName', which resolves to the loopback the server bound.
 -}
 trustingManager :: FilePath -> IO HTTP.Manager
-trustingManager certFile = do
+trustingManager certFile = HTTP.newManager =<< trustingSettings certFile
+
+trustingSettings :: FilePath -> IO HTTP.ManagerSettings
+trustingSettings certFile = do
     mstore <- X509.readCertificateStore certFile
     store <- maybe (assertFailure ("no certificate read from " <> certFile)) pure mstore
     let base = TLS.defaultParamsClient (Text.unpack serverName) ""
         params = base{TLS.clientShared = base.clientShared{TLS.sharedCAStore = store}}
-    HTTP.newManager (HTTPS.mkManagerSettings (Connection.TLSSettings params) Nothing)
+    pure (HTTPS.mkManagerSettings (Connection.TLSSettings params) Nothing)
 
 unixSocketManager :: FilePath -> IO HTTP.Manager
 unixSocketManager path =
@@ -727,3 +732,42 @@ is refused too. What it must never be is an answer from a route.
 -}
 plainRefused :: ByteString.ByteString -> Bool
 plainRefused got = ByteString.null got || "HTTP/1.1 426" `ByteString.isPrefixOf` got
+
+-------------------------------------------------------------------------------
+-- keep-alive over TLS (feature 32c8e978)
+
+{- | 'Test.ServeHttpSpec.keepAliveReused' on the TCP listener: requests with
+the token on one TLS connection, pausing between them so warp is waiting
+on the socket before each one but the first arrives, each answered within
+the bound, and one connection made for them all (counted where the
+manager makes its TLS connections).
+-}
+keepAliveOverTls :: IO ()
+keepAliveOverTls =
+    withRunning $ \running -> do
+        opened <- newIORef (0 :: Int)
+        settings <- trustingSettings (runningCert running)
+        manager <-
+            HTTP.newManager
+                settings
+                    { HTTP.managerTlsConnection = do
+                        connect <- HTTP.managerTlsConnection settings
+                        pure $ \addr host port -> do
+                            atomicModifyIORef' opened (\n -> (n + 1, ()))
+                            connect addr host port
+                    }
+        let pause = threadDelay 30000
+            command line = do
+                req <- tlsRequest running (bearer token) "/command"
+                exchange manager req{HTTP.method = "POST", HTTP.requestHeaders = HTTP.requestHeaders req ++ [(HTTP.hContentType, "text/plain")], HTTP.requestBody = HTTP.RequestBodyLBS line}
+        (sc, _) <- command "supervise off"
+        assertEqual "supervise off" 200 sc
+        forM_ [1 .. 8 :: Int] $ \i -> do
+            pause
+            (uc, _) <- command (LChar8.pack ("up t" <> show i))
+            assertEqual ("up t" <> show i) 200 uc
+            pause
+            (rc, _) <- exchange manager =<< tlsRequest running (bearer token) "/status"
+            assertEqual "status" 200 rc
+        n <- readIORef opened
+        assertEqual "TLS connections made for 17 requests" 1 n
