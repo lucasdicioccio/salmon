@@ -21,7 +21,7 @@ the embedded set is the ordinary @404@.
 -}
 module Test.ServeHttpSpec (tests) where
 
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (try)
 import Control.Monad (forM, forM_)
@@ -51,6 +51,8 @@ import System.IO.Temp (withSystemTempFile)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import qualified Salmon.Client.Http as Client
 
 import qualified Salmon.Actions.Help as Help
 import qualified Test.ServeApi as Api
@@ -89,6 +91,8 @@ tests =
         , testCase "a node's card template is on /dag, only on that node, and a new one is not a conflict" cardTemplateOnDag
         , testCase "a chain of diamonds: /dag, /status, status, a --select and a status-sink write all answer" diamondChainAnswers
         , testCase "--http-read-only: every POST /command is 403, reads and stdin still work; read-write by default" readOnlyRefusesCommands
+        , testCase "one keep-alive connection, reused with pauses between requests, answers every request" keepAliveReused
+        , testCase "Salmon.Client.Http on the unix socket (the TUI's client, which pools) answers command after command" clientReusesConnection
         ]
 
 -------------------------------------------------------------------------------
@@ -185,6 +189,8 @@ data Running = Running
     , runningDowns :: IORef (Map String Int)
     , runningSlow :: Slow
     , runningManager :: HTTP.Manager
+    , runningPath :: FilePath
+    -- ^ the HTTP server's unix socket
     }
 
 seedHelp :: Text
@@ -234,7 +240,7 @@ withRunningAccess access mode act =
             timeout (10 * 1000000) (Http.awaitLoop server)
                 >>= maybe (assertFailure "the loop did not start within 10s") pure
             manager <- unixManager path
-            let running = Running stdinW worldVar seen upsRef downsRef slow manager
+            let running = Running stdinW worldVar seen upsRef downsRef slow manager path
             r <- act running
             _ <- try (hClose stdinW) :: IO (Either IOError ())
             _ <- awaitWorld running
@@ -265,9 +271,11 @@ when its response is done instead of pooling it, so no request is ever
 sent on a reused keep-alive connection. With pooling, the first request on
 a reused connection was now and then never read by the server (warp 3.4.22,
 network 3.2.16, GHC 9.10.3: the bytes sat in the server's receive queue and
-the test failed "no answer within 10s", feature @e771bfed@); why is
-@32c8e978@'s question, not this spec's. The spec's claims are about the
-routes, not about connection reuse.
+the test failed "no answer within 10s", feature @e771bfed@). That was not
+keep-alive's doing: another spec had lost one of GHC's IO-manager locks
+(feature @c71d641a@), and a reused connection is where a lost lock shows
+first (feature @32c8e978@, 'keepAliveReused'). The spec's claims are about
+the routes; reuse is 'keepAliveReused''s.
 
 Each socket is close-on-exec: the suite spawns children from other groups
 while this one runs, and nothing passes @close_fds@.
@@ -924,3 +932,80 @@ openApiServed =
             -- the status line only: /events never ends
             status <- HTTP.withResponse req (runningManager running) (pure . HTTP.statusCode . HTTP.responseStatus)
             assertBool (Text.unpack method <> " " <> route <> " is documented but answers 404") (status /= 404)
+
+-------------------------------------------------------------------------------
+-- keep-alive (feature 32c8e978)
+
+{- | Requests on one keep-alive connection, pausing between them, each
+answered within the bound; and one connection opened for all of them.
+
+The pause is the point. Warp reads a connection's next request as soon as
+it has answered the last one; with nothing there yet it waits on the
+socket through GHC's IO manager, which a request arriving with its
+connection never needs (its bytes are already there when the connection
+is accepted). That wait is where a lost IO-manager lock (feature
+@c71d641a@, GHC 9.10.3) stopped the server reading: the first request on
+a connection answered, the next on it never did. Here a 30 ms pause gives
+warp time to start that wait before every request but the first.
+
+The connections are counted where the manager makes them, so a client that
+quietly reconnected would fail here rather than pass without reusing.
+-}
+keepAliveReused :: IO ()
+keepAliveReused =
+    withRunning $ \running0 -> do
+        opened <- newIORef (0 :: Int)
+        manager <- pooledUnixManager (runningPath running0) opened
+        let running = running0{runningManager = manager}
+            pause = threadDelay 30000
+        _ <- sync running "supervise off"
+        forM_ [1 .. 8 :: Int] $ \i -> do
+            kinds <- sync running ("up k" <> show i)
+            assertBool ("sync up k" <> show i <> " answered with reports") (not (null kinds))
+            pause
+            (sc, _) <- get running "/status"
+            assertEqual "status" 200 sc
+            pause
+            (dc, _) <- get running "/dag"
+            assertEqual "dag" 200 dc
+            pause
+        n <- readIORef opened
+        assertEqual "connections opened for 25 requests" 1 n
+        ups <- readIORef (runningUps running)
+        assertEqual "every declaration reached the loop" ["k" <> show i | i <- [1 .. 8 :: Int]] (sort (Map.keys ups))
+
+{- | 'Salmon.Client.Http' over the unix socket, as the TUI uses it: one
+client for the session, so its pooled connection is reused, with pauses
+like an operator's between commands and reads.
+-}
+clientReusesConnection :: IO ()
+clientReusesConnection =
+    withRunning $ \running -> do
+        client <- Client.newUnixClient (runningPath running)
+        let bounded what act =
+                timeout (10 * 1000000) act >>= maybe (assertFailure ("no answer within 10s to " <> what)) pure
+        _ <- bounded "supervise off" (Client.command client "supervise off")
+        forM_ [1 .. 5 :: Int] $ \i -> do
+            reports <- bounded "up" (Client.command client (Text.pack ("up c" <> show i)))
+            assertBool "the command answered with reports" (not (null reports))
+            threadDelay 30000
+            _ <- bounded "/status" (Client.status client)
+            threadDelay 30000
+        ups <- readIORef (runningUps running)
+        assertEqual "every declaration reached the loop" ["c" <> show i | i <- [1 .. 5 :: Int]] (sort (Map.keys ups))
+
+{- | A manager over the unix socket that keeps its connections for reuse,
+as 'Salmon.Client.Http.newUnixClient' does, and counts every connection it
+opens. Close-on-exec, as 'unixManager'.
+-}
+pooledUnixManager :: FilePath -> IORef Int -> IO HTTP.Manager
+pooledUnixManager path opened =
+    HTTP.newManager
+        HTTP.defaultManagerSettings
+            { HTTP.managerRawConnection = pure $ \_ _ _ -> do
+                atomicModifyIORef' opened (\n -> (n + 1, ()))
+                sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
+                Socket.withFdSocket sock Socket.setCloseOnExecIfNeeded
+                Socket.connect sock (Socket.SockAddrUnix path)
+                makeConnection (SocketBS.recv sock 4096) (SocketBS.sendAll sock) (Socket.close sock)
+            }
