@@ -10375,3 +10375,44 @@ fixture-start case started the new default target with `--help`; Layer 0 (`Debia
 53 cases with the rewrite specs) and `salmon-apps-test` (the seven default targets) passed; `cabal build all` green.
 No qemu process was left. Not run: a default (all seven) guest-fixture build, the Debian-flavour build, the guarded
 `down` against a real mirror, a virtual name or under `run serve`.
+
+### `Test.CronTaskVmSpec` and `SreBox.CronFires`: a `crontask` entry fires under a real cron daemon (Layer 3, feature `ecc9bd66`)
+
+The first test of `Nodes/CronTask.hs` beyond its rendering: the entry salmon writes is read and fired by the guest's
+own cron daemon. It boots the **smoke** guest (Debian 13, which has Debian's `cron` installed and `cron.service`
+enabled) and runs `SreBox.CronFires` there through `salmon-crontask-fixture`, a static musl binary copied into `/tmp`.
+
+- **The pass** (`SreBox.CronFires`): `shared-directory STATE` <- `file-contents STATE/job.sh` <- `crontask
+  /etc/cron.d/salmon-NAME` (plain `Cron.crontask`, `everyMinute`, the spec's user, `/bin/sh STATE/job.sh`). The job
+  appends `EPOCH USER` (`date +%s`, `id -un`) to `STATE/fires`; the `%` stays in the script, off the cron line.
+  `down` removes the entry and the script; `STATE` and `fires` stay.
+- **The shared tree is not written**: an `overlay` on `/etc/cron.d` with its upper layer in `/run` (as
+  `InterruptedUpVmSpec` does for `/etc/systemd/system`), state in `/run`. Checked after the runs: the tree's
+  `/etc/cron.d` still holds only `e2scrub_all`. cron is **not** restarted: it notices the overlay and the new file
+  by itself (Debian's cron polls the directory's mtime each minute).
+- **The case**: `cron` active; `run up` exits 0 and the file is byte-for-byte `renderCronFile Nothing task`; the job
+  fires within 150 s, and again within 100 s more, each line's user the declared one, the two 50-70 s apart; `run
+  down` exits 0, the file is gone, and after a 5 s settle no line is added over the next 125 s (two minute
+  boundaries).
+- **Opt-in and skips**: in the qemu tier after `InterruptedUpVmSpec`; `SALMON_TEST_VMS=1`, the smoke prerequisites,
+  `/usr/sbin/cron` in the rootfs, and the fixture. **Not a default target**: built with `salmon-guest-fixtures
+  config build --static --target salmon-crontask-fixture | salmon-guest-fixtures run up` (the skip says so), so the
+  default guest-fixtures directive renders as before.
+- **Layer 0** (`CronTask fires (Layer 0 ...)`): graph shape, the cron file and the script pinned, `help`/`notes`;
+  QuickCheck: the spec's JSON round-trips, one cron line of five `*`, the user, `/bin/sh`, the script; no `%` on it;
+  two names share no node and do not conflict; `cronDReadsName` (the test's model of which `cron.d` file names
+  Debian's cron reads: letters, digits, `-`, `_`).
+- **Found, not fixed (owner's call)**: (1) the ungated `renderCronFile` does not escape `%` in `command`/`commandArgs`
+  (only the gate's URL is escaped), so an argument with `%` (a `date +%F` in a backup path) is cut at the `%` by
+  cron and the rest fed to stdin; escaping it would change what existing declarations render. (2) A `Cron.name` with
+  a `.` (or any character but letters, digits, `-`, `_`) gives a file Debian's cron silently ignores; nothing
+  refuses it. (3) A `gatedCrontask` cannot fire on the smoke guest: no `curl` there (and no network to install it),
+  and the gate runs `curl`; a gated entry would exit 127 every tick.
+
+**Run (2026-12-19, qemu with KVM, the smoke guest, the fixture from the Alpine musl container):** the case passed
+(about 265 s, boot and teardown included), with `PATH` lacking `podman` so the Layer 2 specs ahead of it skipped
+(`/usr/sbin` must stay on `PATH`: `hasVmPrivileges` runs `getcap`). **Negative control**: the same run with the
+cron line's user set to a user the guest does not have failed at "the job never fired within 150 s", with cron's own "bad username; while reading /etc/cron.d/salmon-salmon-cron-fires" in the message. Layer 0
+passed; `cabal build all` green; no qemu process left. **Not run / not covered**: a gated entry firing (above);
+`hourlyAt`/`dailyAt`/`weeklyAt` schedules under real time (only `everyMinute`); a non-root user that exists; `run
+serve`; a Debian-flavour (glibc) build of the fixture.
