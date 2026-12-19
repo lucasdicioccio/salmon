@@ -6437,7 +6437,10 @@ systemd cannot read fails to start; `jobService` does not read how the last run 
 `Quadlet.quadletJob` over `Quadlet.containerJob` (`containerExec` renders `Exec=`, `containerLifetime = RunToCompletion`
 renders `Type=oneshot`, for which podman 4.9's generator runs the container in the foreground): same install-only
 shape, and a `timerUnit` or `runJob` names its `serviceTarget`. `Test/SystemdJobSpec.hs` is Layer 0 plus
-`systemd-analyze verify` on the rendered units and the quadlet generator's dry-run on the container job; its
+`systemd-analyze verify` on the rendered units and the quadlet generator's dry-run on the container job (its
+`ExecStart` is compared as words after systemd's unquoting, `execWords` in the spec: podman 5.7.0 writes a space inside a
+quoted word as `\x20` where earlier versions wrote the space, and the two give systemd the same argv, seen by running
+both lines under user systemd 259; nothing salmon renders changed); its
 `userTests` run the nodes against this user's systemd in user scope (install without running, skip, re-arm, re-install,
 run, failing run, down twice). Not run: system scope, a timer actually firing, a container job actually running, and
 `serve` tending any of it.
