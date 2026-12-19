@@ -329,6 +329,19 @@ the leader's processes killed) and are written, not run, for the three VMs
 its `up` would find is checked. HAProxy is not in it. See
 `resources/module-notes.md`.*
 
+*T2 and T6 run at Layer 2 too (`Test/PatroniPartitionSpec.hs`): etcd and two
+members in three rootless podman containers on their own network. The
+partition is `nft` inside the leader's container, so the host can still reach
+it. A client loop writes through each member's own port, and the routed
+admin (`MultiHost.leader`) creates a database, a template and a clone before
+and after the failover; each member's statement log is read per round. The
+old leader refused writes 18-20s after the cut, and the new one accepted
+its first write 33-43s after the cut (two runs). The old leader's `/patroni` kept saying
+`primary` for about 70s: Patroni demotes `offline` (a fast shutdown) when the
+DCS is unreachable, and that shutdown waits on the walsender to the
+unreachable replica. The VM version is written and has not been run. HAProxy
+is not in it.*
+
 T3 is the test the whole design rests on, and the reason "the primary never
 appears in a directive" is a rule rather than a guideline.
 

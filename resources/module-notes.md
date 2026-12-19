@@ -4611,6 +4611,47 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   **Not run:** etcd over TLS, `restapi.authentication` (the leader's `POST /failsafe` to a member that
   requires auth), three or more Patroni members, a network partition instead of a stopped process, and
   HAProxy in front.
+  **T2 and T6** (feature `cfe4e11c`), `Test/PatroniPartitionSpec.hs`: one scenario (`t6ThenT2ThenT6`)
+  on T1's `Lab` plus a `Cut` (partition and heal a member, its Postgres over TCP, its server log). T1/T3's
+  module now exports `Lab`, `observe`, the awaits, `sandboxMember` and `withVmLab` (the VM lab pulled out of
+  its `vmScenario`, unchanged), and `Test.PostgresVms` exports `partitionCommands`. Layer 0: `dualWrites`
+  takes the client loop's attempts (member, sent, answered, accepted) and reports every pair of members
+  whose accepted-write spans overlap, judged on the client's clock (touching spans are reported). It treats
+  each member's accepted writes as one period of leadership, so a run with a failback would need cutting.
+  `t2Problems`: one leader, not the cut one, and the cut one says it does not lead. `ddlProblems`: per round,
+  an admin (`t6_`) statement logged on a non-leader, a read-only refusal anywhere, an expected statement the
+  leader never logged, or a statement on an earlier round's name. All have properties: sequential leaders
+  give no report whatever the order; one stray accepted write is reported naming both members; refused
+  writes never count; a moved admin line names its member. **Layer 2, run twice, passed** (rootless
+  podman, heavy group; it pulls in nothing of its own): three containers from a cached
+  `localhost/salmon-test-patroni-lab:1` image (Debian trixie, Patroni 4.0.7, PostgreSQL 17) on their own
+  podman network, etcd in one and members `a`/`b` in the others, each published on host ports.
+  The **partition is `nft` inside the leader's container** (`--cap-add NET_ADMIN`, which rootless podman
+  grants within the container's own network namespace; no root needed). It drops input from the etcd and
+  other-member addresses. The host's published-port traffic reaches the container from another address
+  (pasta), so the client loop and the routed admin still get through. Containers run with **`--init`**:
+  Patroni starts the postmaster detached, PID 1 inherits it, and a `sleep` as PID 1 leaves it a zombie.
+  Patroni's demotion then waits on that zombie forever and `/patroni` never stops saying `primary`. The
+  first runs failed this way. The controller declares `log_statement=ddl` (and T1's `work_mem`). T6
+  round 1 goes through `Remote.routedAdmin (MultiHost.leader [a, b])` from the host's psql: a
+  `remoteDatabase`, a `remoteTemplate` (empty build) and a `remoteCloneDatabase` of it. The statements
+  are logged on the leader only and replicate to the other member. Then T2: writers every 200ms to each
+  member's own port, the cut, a new leader awaited (≤ 75s, see the comment), the cut member awaited to say
+  it does not lead (≤ 120s more, still cut), then the verdicts. In the two runs the old leader's last
+  accepted write was answered 18.5s/20.1s after the cut, and its writes were refused from then on. The new
+  leader's first accepted write was sent 42.9s/32.9s after it, with no dual write. **The old leader's
+  `/patroni` said `primary` until about 71s after the cut**, though its Postgres was already refusing
+  writes: on DCS loss Patroni 4 demotes `offline`, a synchronous *fast* shutdown, and the shutdown waits
+  for the walsender to the replica it can no longer reach (`wal_sender_timeout`, 60s). Anything that
+  reads `/patroni` or `/primary` (HAProxy's check) during a partition sees the old leader as primary for
+  that long, though it accepts nothing. After the heal, the old leader rejoins as a replica (pg_rewind)
+  with every row the new leader took. Round 2 runs rounds 1 and 2 through the same routed admin on the
+  new leader: round 2's statements are on it only, round 1's names get no statement (their checks say
+  `Success`), and no member logged a read-only refusal. **Layer 3, written, never run**:
+  `withVmLab`, the cut being `PostgresVms.partitionFrom` (the other two guests' addresses, so the host's
+  `10.99.0.1` stays open) and the log `journalctl -u patroni`. It skips loudly here (no `patroni-N`
+  rootfs). **Not run**: HAProxy in front, a template with a real build, a failback, and a partition that
+  also cuts the client off.
   **Jobs that run on exactly one member** (spec "Nodes that must run on exactly one member").
   `Patroni.pat_tags :: MemberTags` renders a top-level `tags:` section *appended* after everything
   else, and none at all for `noTags`, so an untagged member's `patroni.yml` is byte-identical to
@@ -8157,7 +8198,8 @@ the pins above). Layer 2 in the same module: two `postgres:16-alpine` containers
 set `default_transaction_read_only=on` by `ALTER SYSTEM` (which `read-write` refuses as it refuses a
 standby); a routed `remoteDatabase` is missing, then created on the writable one only; after the two
 swap roles by `ALTER SYSTEM` and a reload, a second database lands on the other, the declaration
-unchanged. **Not run:** a real Patroni failover through it (Layer 3, the T2/T6 scenarios), a
+unchanged. A real Patroni failover through it runs at Layer 2 in `Test.PatroniPartitionSpec` (T6,
+see the Patroni notes). **Not run:** the same on the three VMs, a
 bouncer behind HAProxy, a server in recovery (rather than read-only by default), `prefer-standby`
 or the other targets against a server, the URL form with any client.
 
