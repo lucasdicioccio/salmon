@@ -48,6 +48,7 @@ module SreBox.PostgresBackup (
     -- * The recipe
     postgresBackup,
     scheduledBackup,
+    scheduledBackupTask,
     backupScript,
     recentBackup,
     namedBackup,
@@ -294,20 +295,24 @@ postgresBackup r bash cfg =
 -- | The script and the crontab entry, without taking a backup now.
 scheduledBackup :: PgBackupConfig -> Op
 scheduledBackup cfg =
-    Cron.crontask (Track $ const scriptOp) task
+    Cron.crontask (Track $ const scriptOp) (scheduledBackupTask cfg)
   where
-    task :: Cron.CronTask
-    task =
-        Cron.CronTask
-            { Cron.name = "pg-backup-" <> cfg.pgb_database
-            , Cron.user = cfg.pgb_osUser
-            , Cron.schedule = cfg.pgb_schedule
-            , Cron.command = "/bin/bash"
-            , Cron.commandArgs = [Text.pack cfg.pgb_scriptPath]
-            }
-
     scriptOp :: Op
     scriptOp = backupScript cfg
+
+{- | The cron entry 'scheduledBackup' declares: @\/etc\/cron.d\/salmon-pg-backup-DATABASE@.
+'Cron.crontask' refuses a database name Debian's cron would not read
+('Cron.cronTaskNameProblem'); @salmon-pg-backup config@ asks the same first.
+-}
+scheduledBackupTask :: PgBackupConfig -> Cron.CronTask
+scheduledBackupTask cfg =
+    Cron.CronTask
+        { Cron.name = "pg-backup-" <> cfg.pgb_database
+        , Cron.user = cfg.pgb_osUser
+        , Cron.schedule = cfg.pgb_schedule
+        , Cron.command = "/bin/bash"
+        , Cron.commandArgs = [Text.pack cfg.pgb_scriptPath]
+        }
 
 -- | The generated script, and the directory it writes into.
 backupScript :: PgBackupConfig -> Op

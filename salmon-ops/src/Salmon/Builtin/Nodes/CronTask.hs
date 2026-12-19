@@ -2,8 +2,10 @@
 
 module Salmon.Builtin.Nodes.CronTask where
 
+import Control.Exception (Exception (..), throw)
 import Data.Aeson (FromJSON, ToJSON)
 import qualified Data.ByteString as ByteString
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import GHC.Generics (Generic)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -65,9 +67,15 @@ data CronTask
 platformCronPath :: FilePath
 platformCronPath = "/etc/cron.d"
 
+{- | The entry @\/etc\/cron.d\/salmon-NAME@.
+
+Refused when the graph is built (pure, before any IO: 'InvalidCronTaskName' is
+thrown when the node is evaluated, so @run tree@ and @run dag@ fail too) if
+Debian's cron would silently ignore the file: see 'cronTaskNameProblem'.
+-}
 crontask :: Track' CronTask -> CronTask -> Op
 crontask t task =
-    op "crontask" (deps [run t task]) $ \actions ->
+    refuseInvalidName task `seq` op "crontask" (deps [run t task]) $ \actions ->
         actions
             { help = "setup " <> Text.pack task.command <> " at " <> Text.pack path
             , ref = mkRef "crontask" path
@@ -98,7 +106,7 @@ removing a gate is a change of representative.
 -}
 gatedCrontask :: Track' CronTask -> Gate -> CronTask -> Op
 gatedCrontask t gate task =
-    op "crontask" (deps [run t task]) $ \actions ->
+    refuseInvalidName task `seq` op "crontask" (deps [run t task]) $ \actions ->
         actions
             { help = "setup " <> Text.pack task.command <> " at " <> Text.pack path
             , notes = ["runs only when " <> gate.gateUrl <> " answers 2xx"]
@@ -108,6 +116,53 @@ gatedCrontask t gate task =
             }
   where
     path = cronPath task
+
+{- | Why Debian's cron would not read the entry for this 'name', if it would not.
+
+Debian's cron(8) (package @cron@ 3.0pl1, section on @\/etc\/cron.d@): files
+in that directory "must conform to the same naming convention as used by
+run-parts(8): they must consist solely of upper- and lower-case letters,
+digits, underscores, and hyphens. This means that they cannot contain any
+dots." A file that does not is skipped without a word (it is how
+@.dpkg-old@ files are kept from running). The letters are ASCII ones
+(run-parts' @^[a-zA-Z0-9_-]+$@). The file is @salmon-NAME@, and the prefix
+passes, so the rule is the name's. An empty name is refused too: cron would
+read @salmon-@, but it names no task (and its @ref@ would be every empty
+name's). Debian's @cron -l@ (LSB names, off by default) is not modelled.
+-}
+cronTaskNameProblem :: Text -> Maybe Text
+cronTaskNameProblem n
+    | Text.null n = Just "the name is empty"
+    | otherwise = case Text.find (not . cronNameChar) n of
+        Nothing -> Nothing
+        Just c -> Just ("it contains " <> Text.pack (show c) <> ", and only ASCII letters, digits, '_' and '-' are allowed")
+
+-- | A character Debian's cron accepts in an @\/etc\/cron.d@ file name.
+cronNameChar :: Char -> Bool
+cronNameChar c = isAsciiUpper c || isAsciiLower c || isDigit c || c == '_' || c == '-'
+
+-- | A 'name' 'crontask' and 'gatedCrontask' refuse ('cronTaskNameProblem').
+data InvalidCronTaskName = InvalidCronTaskName
+    { invalidCronTaskName :: Text
+    , invalidCronTaskWhy :: Text
+    }
+    deriving (Eq)
+
+instance Show InvalidCronTaskName where
+    show e =
+        "crontask: refusing the name "
+            <> show e.invalidCronTaskName
+            <> " ("
+            <> Text.unpack e.invalidCronTaskWhy
+            <> "): Debian's cron silently ignores a file in /etc/cron.d whose name is not made solely of letters, digits, underscores and hyphens (cron(8), the run-parts(8) naming convention)"
+
+instance Exception InvalidCronTaskName where
+    displayException = show
+
+refuseInvalidName :: CronTask -> ()
+refuseInvalidName task = case cronTaskNameProblem task.name of
+    Nothing -> ()
+    Just why -> throw (InvalidCronTaskName task.name why)
 
 cronPath :: CronTask -> FilePath
 cronPath task = platformCronPath </> Text.unpack (mconcat ["salmon-", task.name])

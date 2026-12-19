@@ -327,6 +327,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InterruptedUpVmSpec
                     , Test.DebianPackageVmSpec
                     , Test.CronTaskVmSpec
+                    , Test.CronTaskNameSpec
                     , Test.QemuResolveKernelSpec
                     , Test.QemuShutdownSpec
                     , Test.QemuSmokeSpec
