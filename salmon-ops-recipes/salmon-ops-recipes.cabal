@@ -254,6 +254,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PatroniPreferredLeaderSpec
                     , Test.PatroniRollingMaintenanceSpec
                     , Test.PgPairDemoSpec
+                    , Test.PgPairUnplannedFailoverSpec
                     , Test.PatroniArchiveVmsSpec
                     , Test.PatroniFailoverSpec
                     , Test.PatroniHarnessSpec

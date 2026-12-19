@@ -95,6 +95,7 @@ import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
 import qualified Test.PatroniFailoverSpec as PatroniFailoverSpec
 import qualified Test.PatroniHarnessSpec as PatroniHarnessSpec
 import qualified Test.PgPairDemoSpec as PgPairDemoSpec
+import qualified Test.PgPairUnplannedFailoverSpec as PgPairUnplannedFailoverSpec
 import qualified Test.PostgresPairSpec as PostgresPairSpec
 import qualified Test.AppInstanceSpec as AppInstanceSpec
 import qualified Test.PostgresPairPrereqsSpec as PostgresPairPrereqsSpec
@@ -226,6 +227,8 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , PgBackRestSpec.sandboxTests
                 , PatroniClusterConfigSpec.sandboxTests
                 , PatroniFailoverSpec.sandboxTests
+                , -- shims ssh on PATH (unknown logins go to the real one)
+                  PgPairUnplannedFailoverSpec.sandboxTests
                 , PgTextSearchSpec.sandboxTests
                 , PgVectorDemoSpec.sandboxTests
                 , PeerDBSpec.sandboxTests
@@ -343,6 +346,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PatroniRollingMaintenanceSpec.tests
             , PatroniArchiveVmsSpec.tests
             , PatroniFailoverSpec.tests
+            , PgPairUnplannedFailoverSpec.tests
             , PgBackRestSpec.tests
             , PostgresPairSpec.tests
             , PostgresPairPrereqsSpec.tests
