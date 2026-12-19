@@ -1,8 +1,8 @@
 =base:build-info.json
 {"layout":"documentation"
 ,"publicationStatus":"Public"
-,"group":"Getting started"
-,"order":20
+,"group":"Start here"
+,"order":90
 }
 
 =base:preamble.json

@@ -10450,3 +10450,35 @@ no `podman` on `PATH`; Layer 3 not opted in), `cabal build all`, the experimenta
 project file, and `salmon-pg-backup config --database app.db --action schedule` (refused, exit 1) and `run tree` /
 `run dag` on a directive edited to `app.db` (refused, exit 1). **Not run**: the Layer 3 case again (the fixture's
 name is valid and its render unchanged).
+
+## The website: groups, generated reference pages, maturity matrix (feature `6b5d26dd`)
+
+`website/` (Kitchen-Sink sources, produced into the tracked `docs/`) is organised into sidebar groups by
+`build-info.json`'s `group`/`order`: Start here, Articles, How-tos, Reference, Builtin node cards, Log,
+Developer notes, Design specs (`website/README.md` has the order ranges; a guide under `resources/` gets its
+group from `guide_place` in `sync-repo-docs.sh`, Articles by default). Hand-written hubs: `docs.cmark`
+(Documentation), `howtos.cmark` (one task per line, linking into sections of the guides by heading id, so a
+renamed heading breaks a link there), `builtins.cmark` (the Reference index; it used to be the README's
+tables, mirrored, and keeps the URL), `log.cmark`; log articles are `log-*.cmark` (topic `log`, so they have
+a feed).
+
+`website/scripts/reference.py` generates `reference-builtins`, `reference-recipes`, `reference-binaries`
+and `maturity` (all gitignored, run by `sync-repo-docs.sh`). Modules are every `.hs` under
+`Salmon/Builtin/Nodes/` and `SreBox/` of the three packages, summarised by the first paragraph of the module
+Haddock header (else the README table line); binaries are every cabal `executable` stanza, described by
+`resources/salmon-apps.md`'s `### name` section, else the README table, else the main module's header or that
+of the module whose `main` it calls; "released" is read off `release.yml`'s `cabal build` line.
+**The matrix is a static scan, not a test result**: each `testCase`/`testProperty` of every spec a suite's
+`Main` imports is followed through top-level definitions of the test sources (not `Test.Harness`'s, whose
+names are the markers) to the harness markers it reaches (qemu: `withVm`...; podman/user systemd:
+`withContainer`, a `"podman"` literal, `systemctl ... --user`...; scratch IO: `runUp`, `withTempDir`...), and
+credited to every inventory module whose imported names or qualifier it mentions. A case reaching both
+Layer 2 and 3 markers counts at both. Over-attribution is expected for plumbing (`Systemd`, `Podman`,
+`Binary` collect marks from recipes' tests). The notes are read only to lower a mark: a "Layer N ... written,
+never run" within 40 lines after a spec module is named, or a spec named in parentheses before "is written and has never run",
+marks that spec at that layer; a cell whose every spec is so marked is drawn hollow. Gcp.* rows carry a fixed
+pointer to the GCP log article. `salmon-docs-sync`'s `inputRoots` now include the module, test and cabal
+paths the script reads, so a code change makes the site stale (a rebuild per code change when tended).
+**Run**: `build-site.sh` into a scratch directory and an internal link and anchor check of the output.
+`docs/` was not regenerated in the PR. Not done: a machine-readable record of heavy test runs, which would
+let the matrix say "ran on" instead of "exists".

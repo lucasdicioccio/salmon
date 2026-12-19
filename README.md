@@ -334,11 +334,14 @@ triggered by pushing a `vX.Y.Z` tag.
 The site in [`website/`](website) is a [Kitchen-Sink](https://kitchensink-tech.github.io/)
 project, the same shape as tramaj's: `website/src/` is the source, `docs/`
 is what GitHub Pages serves (the guides themselves live in `resources/`),
-and the guides, specs and the tables above are mirrored into the site by a
-script rather than copied by hand. To regenerate it, or preview it while
-editing:
+and the guides and specs are mirrored into the site by a script rather than
+copied by hand. The site's reference pages (every builtin, recipe and binary)
+and its maturity matrix (which test layers reach each module) are generated
+from the source tree and the test suites by `website/scripts/reference.py`,
+so the tables above may lag them, not the other way round. To regenerate
+it, or preview it while editing:
 
 ```sh
-./website/scripts/build-site.sh          # resources/, specs/ and the README's tables -> website/src, then -> docs/
+./website/scripts/build-site.sh          # resources/, specs/, the source tree -> website/src, then -> docs/
 kitchen-sink serve --srcDir website/src --outDir website/www --servMode DEV --httpPort 7655
 ```

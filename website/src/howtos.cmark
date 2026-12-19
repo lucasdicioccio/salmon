@@ -1,0 +1,85 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"How-tos"
+,"order":200
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-19T12:00:00Z"
+,"title": "How-tos"
+}
+
+=base:topic.json
+{"topics":["how-to"]
+,"keywords":["how-to", "tasks", "cookbook"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+Task-oriented entry points: each item is one thing to do, linked to the section that does it.
+
+=base:main-content.cmark
+
+# How-tos
+
+One task per line, each pointing at the section that does it. Most of these
+sections live inside a longer guide; the guide around them explains why.
+
+## Get going
+
+- [Build everything and run the tests](/getting-started.html#build)
+- [Run a salmon binary: `config`, then `run up`, `down`, `tree`](/getting-started.html#using-a-salmon-binary)
+- [Write your own salmon binary over a recipe](/getting-started.html#write-your-own-binary)
+- [Wire a node into a command line (seed, directive, ops)](/docs-howto-ops.html#9-wiring-a-node-into-a-cli-binary-seed--spec--ops)
+
+## Write nodes
+
+- [Fill in an `Extension`: `help`, `ref`, `up`, `check`, `down`](/docs-howto-ops.html#2-the-extension-record--what-you-fill-in)
+- [Make `up` safe to run twice](/docs-howto-ops.html#4-idempotency-making-up-safe-to-run-twice)
+- [Make a failure fail: what `up` must throw](/docs-howto-ops.html#5-failure-how-updown-report-errors)
+- [Pass a value from one node to another (`Track`)](/docs-howto-ops.html#6-composing-with-tracktracked--when-a-node-needs-a-value-from-elsewhere)
+- [Write a new builtin from a template](/docs-howto-ops.html#8-writing-a-new-builtin-node--a-worked-template)
+- [Test it at the right layer](/docs-howto-ops.html#choosing-a-layer-a-quick-decision-guide)
+
+## Run and supervise
+
+- [Try `run serve` in five minutes](/docs-serve-supervision.html#3-try-it-yourself-five-minutes)
+- [Give a node a `check` so `serve` can notice drift](/docs-serve-supervision.html#5-decorating-nodes-check)
+- [Set a restart policy (`Supervision`)](/docs-serve-supervision.html#6-decorating-nodes-supervision)
+- [Let salmon own a long-running process (`managed`)](/docs-serve-supervision.html#7-decorating-nodes-owning-a-process-managed)
+- [Act on some nodes only (`--select`, `--exclude`)](/docs-serve-supervision.html#9-addressing-nodes-precisely---select--exclude)
+- [Expose the HTTP API and web UI on a socket](/docs-serve-supervision.html#14-http-on-a-socket---http)
+- [Reach it over the network with TLS and a token](/docs-serve-supervision.html#reaching-it-over-the-network---http-tcp)
+- [Have hosts pull their declaration (`--follow`)](/docs-serve-supervision.html#12-pull-mode---follow), and [sign it](/docs-serve-supervision.html#signed-documents---follow-key)
+
+## Postgres
+
+- [Turn up a Postgres pair with a declared primary](/docs-postgres-pair.html#using-it)
+- [Move the primary (switchover)](/docs-postgres-pair.html#what-a-switchover-actually-does)
+- [Watch a client keep writing across a switchover, on three qemu guests](/docs-postgres-pair.html#watching-it-happen)
+
+## Networks and clouds
+
+- [Expose a service behind NAT through a public edge (the tunnel)](/docs-tunnel-first-try.html)
+- [Exercise the GCP builtins against a throwaway project](/docs-gcp-toy-validation.html)
+- [Do a dry run first, with no GCP call](/docs-gcp-toy-validation.html#step-1--dry-run-no-gcp-calls)
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

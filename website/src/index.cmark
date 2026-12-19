@@ -88,25 +88,31 @@ just spawned), and the actions the input language offers on it:
 
 ## Explore
 
-- [**Getting started**](/getting-started.html) — build it, run the tests,
-  and the seed → directive → ops protocol every salmon binary speaks.
-- [**The model**](/docs-salmon-core.html) — `Graph`, `OpGraph`, `Track`,
-  `Eval`: why "create a file" and "turn a server up" are one type.
-- [**Writing ops**](/docs-howto-ops.html) — the cookbook for declaring and
-  testing nodes, and the [patterns](/docs-salmon-ops-patterns.html) that
-  recur across recipes.
-- [**`run serve`**](/docs-serve-supervision.html) — convergence,
-  supervision, the HTTP API, the web UI, pull mode and the status sink.
-- [**A Postgres pair**](/docs-postgres-pair.html) — a primary that is a
-  declaration, not a discovery: switchover, refused failovers, rejoins.
-- [**How it compares**](/docs-comparison.html) — next to Ansible/Terraform
-  and Patroni/repmgr, and when to choose one of those instead.
-- [**The binaries**](/docs-salmon-apps.html) — every `salmon-apps`
-  binary: what it is for, how to run it, and what of it has been run.
-- [**Builtins, recipes and binaries**](/builtins.html) — every node module,
-  recipe and shipped binary, one line each.
-- [**Guides**](/docs.html) and [**Specs**](/specs.html) — the documentation
-  and the design sketches, each spec headed by what of it has shipped.
+**Start here.** [Getting started](/getting-started.html) builds it and runs a
+graph; [The salmon model](/docs-salmon-core.html) explains why every node is
+the same shape. [All documentation](/docs.html) has the map.
+
+**Articles.** [`run serve`](/docs-serve-supervision.html): convergence,
+supervision, the HTTP API and web UI, pull mode.
+[A Postgres pair](/docs-postgres-pair.html): a primary that is a declaration,
+not a discovery. [How it compares](/docs-comparison.html) with Ansible,
+Terraform, Patroni and repmgr.
+
+**How-tos.** [One task per line](/howtos.html), from writing a node to
+signing a declaration that hosts pull; the cookbook is
+[How to write and test salmon ops](/docs-howto-ops.html).
+
+**Reference**, generated from the source tree so it cannot drift:
+[builtin nodes](/reference-builtins.html), [recipes](/reference-recipes.html),
+[binaries](/reference-binaries.html), and the
+[maturity matrix](/maturity.html): which test layers (pure, podman, qemu)
+reach each builtin and recipe.
+
+**Log.** [How we test recipes](/log-how-we-test.html),
+[Google Cloud coverage](/log-gcp-coverage.html),
+[fleet mode](/log-fleet-mode.html) and
+[the tunnel's modes](/log-tunnel-modes.html): how far each part has been
+taken, and what has actually been run.
 
 <script src="js/topicgraph.js"></script>
 
