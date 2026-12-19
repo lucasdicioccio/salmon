@@ -31,8 +31,8 @@ instance of such an application gets a second, read-only connection string.
 Monitoring is opt-in too ('cp_monitoring', absent by default): Prometheus'
 node_exporter on every machine of the database tier, HAProxy's own exporter
 on every box, and one file of scrape targets (Patroni's @\/metrics@ on every
-member, the boxes' exporters, the machines' node_exporters) on a collector
-machine that already runs a collector.
+member, the boxes' exporters, the machines' node_exporters) written on the
+commanding machine, for a collector the operator points at it.
 -}
 module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
@@ -342,13 +342,11 @@ whatever else reaches them can read them.
 -}
 data MonitoringSeed
     = MonitoringSeed
-    { mon_collector_ssh_user :: Text
-    -- ^ a login with passwordless sudo on the collector's machine.
-    , mon_collector_ssh_host :: Text
-    , mon_targets_file :: FilePath
-    -- ^ the scrape-target file, on the collector's machine, in a directory
-    -- its @file_sd_configs@ reads (e.g.
-    -- @\/etc\/prometheus\/file_sd\/prod-db.json@). Absolute.
+    { mon_targets_file :: FilePath
+    -- ^ the scrape-target file, written on the commanding machine (the one
+    -- running @run up@), as the user running it. Absolute. A collector reads
+    -- it through @file_sd_configs@: run where Prometheus runs, or have the
+    -- file copied to it; nothing here ships it.
     , mon_agent_listen :: Maybe Text
     -- ^ the address every node_exporter binds. Absent: @0.0.0.0@ (every
     -- IPv4 address, as Debian's package does).

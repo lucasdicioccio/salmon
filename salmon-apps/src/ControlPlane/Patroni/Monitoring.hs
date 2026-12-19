@@ -17,11 +17,13 @@ database tier, plus HAProxy's own exporter and Patroni's own @\/metrics@.
   salmon writes ('watchedUnits'). PgBouncer exports nothing without a stats
   login (a credential), so a bouncer is watched through its unit and its
   machine only.
-* __The collector__: one @file_sd_configs@ file on a machine that already
-  runs a collector ('collectorTargetOp', a self-call like every other
-  machine's), listing all of the above with labels saying which deployment,
-  cluster, member, box or machine a target is. Nothing waits for it, and it
-  waits for nothing: the file is worth having while a member is down.
+* __The collector__: one @file_sd_configs@ file, written on the commanding
+  machine by the deployment's own node ('targetsFileOp': no ssh, no sudo),
+  listing all of the above with labels saying which deployment, cluster,
+  member, box or machine a target is. Getting it to the collector is the
+  operator's (Prometheus run there, or the file copied). Nothing waits for
+  it, and it waits for nothing: the file is worth having while a member is
+  down.
 
 No alert rules, no dashboards, no collector: those wait on the choice of a
 monitoring stack (the spec's open question).
@@ -44,7 +46,7 @@ module ControlPlane.Patroni.Monitoring (
     scrapeTargetsOf,
     withAgent,
     agentNote,
-    collectorTargetOp,
+    targetsFileOp,
     collectorNote,
 ) where
 
@@ -61,7 +63,7 @@ import qualified Salmon.Builtin.Nodes.Monitoring as Monitoring
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter (reportPrint)
 
-import ControlPlane.Gen (accountName, hostName, plainPath, port, quoted, showT)
+import ControlPlane.Gen (plainPath, port, quoted, showT)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Spec
 
@@ -102,18 +104,13 @@ haproxyMetricsPortOf mon = fromMaybe defaultHaproxyMetricsPort mon.mon_haproxy_p
 (HAProxy) and per machine (node_exporter; a machine is an ssh host, reached
 at the first address the declaration gives it), in declaration order.
 -}
-collectorOf :: Text -> ClusterSpec -> [PlannedHaproxy] -> [PlannedBouncer] -> MonitoringSeed -> PlannedCollector
+collectorOf :: Text -> ClusterSpec -> [PlannedHaproxy] -> [PlannedBouncer] -> MonitoringSeed -> CollectorSetup
 collectorOf name cluster haproxies bouncers mon =
-    PlannedCollector
-        { pco_ssh_user = mon.mon_collector_ssh_user
-        , pco_ssh_host = mon.mon_collector_ssh_host
-        , pco_setup =
-            CollectorSetup
-                { cset_name = name
-                , cset_scope = cluster.cs_scope
-                , cset_file = mon.mon_targets_file
-                , cset_groups = patroni <> haproxy <> nodes
-                }
+    CollectorSetup
+        { cset_name = name
+        , cset_scope = cluster.cs_scope
+        , cset_file = mon.mon_targets_file
+        , cset_groups = patroni <> haproxy <> nodes
         }
   where
     labelled job extra = Map.union (Map.fromList ([("job", job), ("cp_deployment", name), ("cp_cluster", cluster.cs_scope)] <> extra)) (fromMaybe Map.empty mon.mon_labels)
@@ -148,9 +145,7 @@ it derives (the ports already taken on the tier's machines).
 monitoringProblems :: Text -> ClusterSpec -> [PlannedHaproxy] -> [PlannedBouncer] -> Maybe Int -> MonitoringSeed -> [Text]
 monitoringProblems name cluster haproxies bouncers replicaPort mon =
     concat
-        [ [who <> "the collector's ssh user " <> quoted mon.mon_collector_ssh_user <> " is not a user name" | not (accountName mon.mon_collector_ssh_user)]
-        , [who <> "the collector's ssh host " <> quoted mon.mon_collector_ssh_host <> " is not a host" | not (hostName mon.mon_collector_ssh_host)]
-        , [ who <> "the targets file " <> quoted (Text.pack mon.mon_targets_file) <> " is not an absolute path"
+        [ [ who <> "the targets file " <> quoted (Text.pack mon.mon_targets_file) <> " is not an absolute path"
           | not (plainPath mon.mon_targets_file)
           ]
         , [ who <> "the targets file " <> quoted (Text.pack mon.mon_targets_file) <> " does not end in .json, .yml or .yaml, the files file_sd_configs reads"
@@ -169,7 +164,7 @@ monitoringProblems name cluster haproxies bouncers replicaPort mon =
         , [who <> "the label " <> quoted l <> " is set by the deployment itself" | l <- userLabels, l `elem` reservedLabels]
         , [who <> "the label " <> quoted l <> " starts with __, which Prometheus keeps for itself" | l <- userLabels, "__" `Text.isPrefixOf` l]
         , map (who <>) (Monitoring.validateAgent (agentConfigOf (agentSpecOf mon)))
-        , map (who <>) (Monitoring.validateTargets (scrapeTargetsOf (collectorOf name cluster haproxies bouncers mon).pco_setup))
+        , map (who <>) (Monitoring.validateTargets (scrapeTargetsOf (collectorOf name cluster haproxies bouncers mon)))
         ]
   where
     who = "cp_monitoring: "
@@ -228,13 +223,16 @@ agentNote :: AgentSpec -> Text
 agentNote a =
     "node_exporter on " <> Monitoring.hostPort a.ag_listen_addr a.ag_port <> ", reporting the units " <> Text.intercalate ", " a.ag_units
 
--- | The collector's machine: the scrape-target file, nothing else.
-collectorTargetOp :: CollectorSetup -> Op
-collectorTargetOp s =
-    op "patroni-control-plane-collector" (deps [Monitoring.scrapeTargets (scrapeTargetsOf s)]) $ \actions ->
+{- | The scrape-target file, on the machine evaluating the deployment (the
+commanding one), as the user running it: no ssh, no sudo. @down@ removes the
+file, never its directory.
+-}
+targetsFileOp :: CollectorSetup -> Op
+targetsFileOp s =
+    op "control-plane-patroni-scrape-targets" (deps [Monitoring.scrapeTargets (scrapeTargetsOf s)]) $ \actions ->
         actions
-            { ref = mkRef "patroni-control-plane-collector" (s.cset_scope, s.cset_file)
-            , help = "scrape targets of " <> s.cset_scope <> " for a collector reading " <> Text.pack s.cset_file
+            { ref = mkRef "control-plane-patroni-scrape-targets" (s.cset_name, s.cset_file)
+            , help = "scrape targets of " <> s.cset_scope <> ", in " <> Text.pack s.cset_file <> " on the commanding machine"
             , notes = [collectorNote s]
             }
 

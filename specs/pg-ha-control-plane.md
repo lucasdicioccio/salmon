@@ -304,8 +304,10 @@ Two independently-shippable pieces, not one:
 7. Monitoring (§5), stub scope.
    (Done for the Patroni variant, Layer 0 plus a podman hand-run: `cp_monitoring`, see "`cp_monitoring`" in
    `resources/module-notes.md`: node_exporter on every machine of the database tier, HAProxy's own exporter on
-   every box, Patroni's `/metrics` on every member, one `file_sd_configs` file on a collector machine. No alert
-   rules, dashboards or collector: the stack question below is still open.)
+   every box, Patroni's `/metrics` on every member, one `file_sd_configs` file written on the commanding machine
+   (owner's answer on PR 429: not shipped to the collector; the operator points Prometheus at it, or a later card
+   ships it). No alert rules, dashboards or collector: the stack question below is still open; alert rules,
+   PgBouncer's own metrics, TLS/auth for the exporters and node_exporter's hardening are separate cards.)
 
 ## Future work
 

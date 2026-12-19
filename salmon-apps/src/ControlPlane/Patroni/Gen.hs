@@ -144,7 +144,7 @@ genPatroni self cp = case patroniProblems cp of
                 , ppl_dns = planDns cp.cp_lb cp.cp_apps cp.cp_dns
                 , ppl_self = self
                 , ppl_cluster_config = plannedClusterConfig cp
-                , ppl_collector = collectorOf cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) <$> cp.cp_monitoring
+                , ppl_scrape_targets = collectorOf cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) <$> cp.cp_monitoring
                 }
     ps -> Left ps
   where

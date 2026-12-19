@@ -9,18 +9,24 @@ module Test.ControlPlanePatroniMonitoringSpec (tests) where
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
+import Data.Functor.Identity (runIdentity)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.IO as Text
+import System.Directory (doesDirectoryExist, doesFileExist)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.QuickCheck (Gen, counterexample, elements, forAll, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
-import Salmon.Builtin.Extension (Extension, Op, dynamics, evalDeps, help, notes, ref)
+import qualified Salmon.Actions.UpDown as UpDown
+import Salmon.Builtin.Extension (Extension, Op, check, down, dynamics, evalDeps, help, notes, ref, up)
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Monitoring as Monitoring
 import qualified Salmon.Builtin.Nodes.Self as Self
@@ -28,6 +34,7 @@ import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Reporter (silent)
 
 import ControlPlane (Declaration (..), loadDeclaration)
 import ControlPlane.Ops (program)
@@ -52,9 +59,7 @@ tests =
 mon0 :: MonitoringSeed
 mon0 =
     MonitoringSeed
-        { mon_collector_ssh_user = "admin"
-        , mon_collector_ssh_host = "10.0.3.1"
-        , mon_targets_file = "/etc/prometheus/file_sd/prod-db.json"
+        { mon_targets_file = "/etc/prometheus/file_sd/prod-db.json"
         , mon_agent_listen = Nothing
         , mon_agent_port = Nothing
         , mon_haproxy_port = Nothing
@@ -65,7 +70,7 @@ seedM :: PatroniControlPlaneSeed
 seedM = seed0{cp_monitoring = Just mon0}
 
 newKeys :: [ByteString.ByteString]
-newKeys = ["\"ppl_collector\"", "\"mset_agent\"", "\"hset_metrics_port\"", "\"hset_agent\"", "\"bset_agent\"", "\"PatroniCollectorTarget\"", "\"cp_monitoring\""]
+newKeys = ["\"ppl_scrape_targets\"", "\"mset_agent\"", "\"hset_metrics_port\"", "\"hset_agent\"", "\"bset_agent\"", "\"cp_monitoring\""]
 
 -- | Every directive a plan sends: the deployment's and each machine's.
 directives :: PatroniPlan -> [Spec]
@@ -74,7 +79,6 @@ directives plan =
         : [PatroniMemberTarget pm.pm_setup | pm <- plan.ppl_members]
             <> [PatroniHaproxyTarget h.pha_setup | h <- plan.ppl_haproxies]
             <> [PatroniBouncerTarget b.pbo_setup | b <- plan.ppl_bouncers]
-            <> [PatroniCollectorTarget c.pco_setup | Just c <- [plan.ppl_collector]]
 
 encoded :: Spec -> ByteString.ByteString
 encoded = LByteString.toStrict . Aeson.encode
@@ -83,7 +87,7 @@ encoded = LByteString.toStrict . Aeson.encode
 strip :: PatroniPlan -> PatroniPlan
 strip plan =
     plan
-        { ppl_collector = Nothing
+        { ppl_scrape_targets = Nothing
         , ppl_members = [pm{pm_setup = pm.pm_setup{mset_agent = Nothing}} | pm <- plan.ppl_members]
         , ppl_haproxies = [h{pha_setup = h.pha_setup{hset_metrics_port = Nothing, hset_agent = Nothing}} | h <- plan.ppl_haproxies]
         , ppl_bouncers = [b{pbo_setup = b.pbo_setup{bset_agent = Nothing}} | b <- plan.ppl_bouncers]
@@ -105,9 +109,9 @@ absentTests =
             other -> assertFailure (show other)
     , testCase "no directive carries a monitoring key" $
         mapM_ (\d -> assertBool (show (encoded d)) (not (any (`ByteString.isInfixOf` encoded d) newKeys))) (directives (planOf seed0))
-    , testCase "no box renders an exporter, no target graph runs node_exporter, no collector" $ do
+    , testCase "no box renders an exporter, no target graph runs node_exporter, no targets file" $ do
         let plan = planOf seed0
-        assertEqual "" Nothing plan.ppl_collector
+        assertEqual "" Nothing plan.ppl_scrape_targets
         mapM_ (\h -> assertBool "" (not ("prometheus" `Text.isInfixOf` Haproxy.renderConfig (haproxyConfigOf h.pha_setup)))) plan.ppl_haproxies
         let targets =
                 [memberTargetOp pm.pm_setup | pm <- plan.ppl_members]
@@ -223,9 +227,9 @@ presentTests =
                 assertBool "the exporter does not wait for the target" (not (any (\r -> reaches dag r own) exporter))
             )
             cases
-    , testCase "the deployment: the collector's call waits for nothing and nothing but the deployment waits for it" $ do
+    , testCase "the deployment: the targets file waits for nothing and nothing but the deployment waits for it" $ do
         let dag = foldOf (patroniPlanOp program (planOf seedM))
-            collector = mkRef "control-plane-patroni-collector" ("prod" :: Text, "/etc/prometheus/file_sd/prod-db.json" :: FilePath)
+            collector = targetsRef
             deployment = mkRef "control-plane-patroni" ("prod" :: Text)
             deploymentRefs =
                 [mkRef "control-plane-patroni-member" ("prod" :: Text, m) | m <- ["pg1", "pg2", "pg3" :: Text]]
@@ -237,12 +241,25 @@ presentTests =
         assertEqual "" [] [r | r <- reachable dag collector, r `elem` deploymentRefs]
         assertEqual "" [] [r | r <- deploymentRefs, reaches dag r collector]
         assertBool "" (any ("monitoring: 3 members' Patroni /metrics, 2 HAProxy boxes' exporters, 7 machines' node_exporters" `Text.isPrefixOf`) (concat [e.notes | e <- allExts dag]))
-    , testCase "on the collector: the scrape-target file, nothing else" $ do
-        let dag = foldOf (collectorTargetOp (collectorSetup seedM))
+    , testCase "the targets file: on the commanding machine, nothing else (no ssh, no sudo, no self-call)" $ do
+        let dag = foldOf (targetsFileOp (collectorSetup seedM))
             files = [e | e <- allExts dag, "prod-db.json" `Text.isInfixOf` e.help]
         assertEqual "" 0 (length (Dag.dagConflicts dag))
         assertBool (show (map (.help) (allExts dag))) (not (null files))
         assertEqual "" [] [e.help | e <- allExts dag, mentionsExporter e]
+        assertEqual "" [] [e.help | e <- allExts dag, any (\w -> any (w `Text.isInfixOf`) (e.help : e.notes)) ["ssh", "sudo", "upload", "@"]]
+    , testCase "the targets file: run up writes it where declared, run down removes the file and keeps the directory" $
+        withSystemTempDirectory "cp-monitoring" $ \dir -> do
+            let file = dir </> "file_sd" </> "prod-db.json"
+                c = (collectorSetup seedM){cset_file = file}
+            ok <- UpDown.upTree silent (pure . runIdentity) (targetsFileOp c)
+            assertBool "up" ok
+            written <- Text.readFile file
+            assertEqual "" (Monitoring.renderTargets (scrapeTargetsOf c).scrape_groups) written
+            wentDown <- UpDown.downTree silent (pure . runIdentity) (targetsFileOp c)
+            assertBool "down" wentDown
+            doesFileExist file >>= assertBool "the file is gone" . not
+            doesDirectoryExist (dir </> "file_sd") >>= assertBool "the directory stays"
     , testCase "ports and the listen address as declared" $ do
         let seed = seed0{cp_monitoring = Just mon0{mon_agent_port = Just 9200, mon_haproxy_port = Just 9201, mon_agent_listen = Just "::"}}
             plan = planOf seed
@@ -252,7 +269,7 @@ presentTests =
         assertBool "" (all (\h -> "    bind *:9201\n" `Text.isInfixOf` Haproxy.renderConfig (haproxyConfigOf h.pha_setup)) plan.ppl_haproxies)
     , testCase "the directives round-trip through JSON" $
         mapM_ (\d -> assertEqual "" (Just (encoded d)) (encoded <$> Aeson.decodeStrict (encoded d))) (directives (planOf seedM))
-    , testCase "monitoring keeps the deployment's named nodes, changes only the seven machines' calls (their directives), adds the collector's" $ do
+    , testCase "monitoring keeps the deployment's named nodes, changes only the seven machines' calls (their directives), adds the targets file" $ do
         let refsOf s = Set.fromList (Dag.dagOrder (foldOf (patroniPlanOp program (planOf s))))
             added = Set.toList (refsOf seedM `Set.difference` refsOf seed0)
             removed = Set.toList (refsOf seed0 `Set.difference` refsOf seedM)
@@ -264,11 +281,12 @@ presentTests =
                         <> [mkRef "app-instance" n | n <- ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x" :: Text]]
         mapM_ (\r -> assertBool (show r) (r `Set.member` refsOf seed0 && r `Set.member` refsOf seedM)) named
         assertEqual (show removed) 7 (length removed)
-        assertBool (show added) (mkRef "control-plane-patroni-collector" ("prod" :: Text, "/etc/prometheus/file_sd/prod-db.json" :: FilePath) `elem` added)
+        assertBool (show added) (targetsRef `elem` added)
     ]
   where
     monitored :: Text -> Ref
     monitored machine = mkRef "patroni-control-plane-monitored" ("prod-db" :: Text, machine)
+    targetsRef = mkRef "control-plane-patroni-scrape-targets" ("prod" :: Text, "/etc/prometheus/file_sd/prod-db.json" :: FilePath)
 
 -------------------------------------------------------------------------------
 
@@ -285,7 +303,6 @@ refusalTests =
     , refuses "a label the deployment sets" "the label \"job\" is set by the deployment itself" mon0{mon_labels = Just (Map.fromList [("job", "x")])}
     , refuses "a reserved label" "starts with __" mon0{mon_labels = Just (Map.fromList [("__address__", "x")])}
     , refuses "a label that is not a label name" "label name \"bad-name\" is not a label name" mon0{mon_labels = Just (Map.fromList [("bad-name", "x")])}
-    , refuses "a collector host that is not a host" "the collector's ssh host \"not a host\" is not a host" mon0{mon_collector_ssh_host = "not a host"}
     , refuses "a listen address that is not a host" "listen address \"0.0.0.0 \" is not a host" mon0{mon_agent_listen = Just "0.0.0.0 "}
     , testCase "refused: an exporter on the replica listener's port" $ do
         let seed = seedM{cp_replicas = Just (ReplicasSeed (Just 9100) Nothing [] Nothing Nothing)}
@@ -316,7 +333,7 @@ propertyTests =
         forAll genMonitored $ \(seed, mon) ->
             let with = seed{cp_monitoring = Just mon}
                 plan = planOf with
-                groups = maybe [] (.pco_setup.cset_groups) plan.ppl_collector
+                groups = maybe [] (.cset_groups) plan.ppl_scrape_targets
                 job j = [g | g <- groups, Map.lookup "job" g.sg_labels == Just j]
                 machines = nub ([m.ms_ssh_host | m <- plan.ppl_cluster.cs_members] <> [h.pha_ssh_host | h <- plan.ppl_haproxies] <> [b.pbo_ssh_host | b <- plan.ppl_bouncers])
              in counterexample (show groups) $
@@ -344,13 +361,13 @@ genMonitored = do
     listen <- elements [Nothing, Just "::", Just "0.0.0.0"]
     labels <- elements [Nothing, Just Map.empty, Just (Map.fromList [("env", "prod"), ("team", "db \"core\"")])]
     file <- elements ["/etc/prometheus/file_sd/db.json", "/etc/prometheus/targets/db.yml"]
-    pure (seed', MonitoringSeed "admin" "10.9.9.9" file listen agentPort haproxyPort labels)
+    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels)
 
 -------------------------------------------------------------------------------
 
 collectorSetup :: PatroniControlPlaneSeed -> CollectorSetup
-collectorSetup seed = case (planOf seed).ppl_collector of
-    Just c -> c.pco_setup
+collectorSetup seed = case (planOf seed).ppl_scrape_targets of
+    Just c -> c
     Nothing -> error "no collector"
 
 collectorGroups :: PatroniControlPlaneSeed -> [ScrapeGroup]
