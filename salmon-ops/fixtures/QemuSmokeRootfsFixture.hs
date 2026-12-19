@@ -30,8 +30,8 @@ salmon-qemu-smoke-rootfs-fixture) "$USER" TREE@ (see
 
 The same tree, at its own path, is what the Layer 3 specs that write into
 their guest's root boot instead of the shared smoke one:
-@interrupted-up@ ("Test.InterruptedUpVmSpec") and @crontask@
-("Test.CronTaskVmSpec"), each under @SALMON_TEST_VMS_ROOT\/NAME\/root@ and
+@interrupted-up@ ("Test.InterruptedUpVmSpec"), @crontask@
+("Test.CronTaskVmSpec") and @hard-reset@ ("Test.HardResetVmSpec"), each under @SALMON_TEST_VMS_ROOT\/NAME\/root@ and
 built by this binary given that path.
 
 Idempotent, and that cuts both ways: both Debootstrap nodes have a 'check'
