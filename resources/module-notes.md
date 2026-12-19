@@ -203,6 +203,34 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   finding the kept secrets, accounts and subnet; and a foreign service of the same name being refused.
   Not done: building/pushing the image (`SreBox.Gcp.CloudRunDeploy`), Certificate Manager certificates and their DNS
   records, alerts, ownership marks on secrets and accounts (which is what would let `down` remove them).
+  `Test.GcpLive` / `Test.GcpLiveSpec` (in `salmon-apps-test`, feature `509aaac7`) are **Layer 4**: tier 0 of
+  `salmon-gcp-toy` (`--existing-project`) and a `salmon-cloudrun` turnup (one service from Google's public `hello`
+  image, a created account, a secret bound as a variable, no balancer) in a disposable project the owner provides,
+  opt-in with `SALMON_TEST_GCP_PROJECT` and `SALMON_TEST_GCP_KEY_FILE` (both, else a `SKIPPED` line; one alone or an
+  unusable value is a skip saying which). Setup guide: `resources/gcp-real-tests.md` (APIs, least roles, key,
+  budget, after-run check). Load-bearing: the binaries run as **children** with an environment of their own
+  (`childEnvironment`): a fresh `CLOUDSDK_CONFIG`, every inherited `CLOUDSDK_*`/`GOOGLE_*`/`BOTO_*` dropped, the key's
+  path in `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` (a hidden gcloud property, read in SDK 596's
+  `core/credentials/store.py`) and `GOOGLE_APPLICATION_CREDENTIALS` only, never in argv; the key is never opened
+  (type, mode `0600`/`0400` and "not under a `cabal.project`" are checked first). gcloud appends "using the credentials
+  in PATH" to API errors under that property (`api_lib/util/exceptions.py`), so every log, the summary and the failure
+  go through `redact`. Each name carries a run stamp (`slt-XXXXXX` for the toy, `slc-XXXXXX` for the turnup): that and
+  the `salmon-turnup` label are the ownership marks the sweep reads (`belonging`); the harness deletes only this run's
+  (`cleanupArgs`), never an earlier run's (warned) or anything else. Steps: pre-flight (`services list --enabled`,
+  refuses naming missing APIs), up, listing, idle second up (only `toyCheckless`/`cloudrunCheckless` may re-apply),
+  down, listing; the turnup's down must keep its account and secret; then a decoy service of the same name without
+  the label (deployed by the harness) must survive a `run down` and make `run up` fail; then clean-up (the kept two and
+  the decoy are expected, anything else is a problem) and a final sweep. Every step runs after a failure; the test
+  fails at the end with every problem. `build-tool-depends` puts both binaries on `cabal test`'s PATH.
+  **Run: Layer 0 only** (`Test.GcpLiveSpec`, 28 cases: opt-in and skip, names, child environment, argv `--quiet` and
+  key-free, redaction, key mode/location refusals, `liveRun` refusing an absent and a group-readable key before any
+  child, the toy's own parser/configure and both folded graphs, the guide's API list equal to what the graphs enable
+  plus Service Usage, `--json` pass lines encoded by `Salmon.Reporter.Tagged` from real `Act`s, listings, ownership,
+  clean-up scope). The live case was run only on its skip path. **Not run: anything against GCP** (no gcloud call to
+  any project, no credential read). Unverified until the first run: the roles (derived from the calls, not checked),
+  the listing JSON shapes (written from the APIs' resource docs, not captured), whether `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`
+  covers `gcloud storage` and `artifacts` as it does the rest, the check-less allowlists, the decoy deploy needing no
+  `run.services.setIamPolicy`, cost and duration.
 
 `SreBox.WireGuardMesh` (in `salmon-ops-recipes`) is a WireGuard mesh declared once (`MeshSeed`: peers with declared
 addresses, inline public keys, optional endpoints, groups; policies; routers) and unfolded by the pure `genHost`/`genAll`

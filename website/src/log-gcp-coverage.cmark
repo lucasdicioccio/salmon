@@ -228,7 +228,9 @@ and what was not.
 Running the toy by hand closed the first gaps, and it is slow to repeat.
 The plan is opt-in tests that run against a real GCP project you
 provide, kept out of the default `cabal test`, like the qemu tests. **They
-are planned, not built.** Until they exist, read the GCP modules as careful,
+are now wired, and have never run**: the
+[setup guide](/docs-gcp-real-tests.html) is what the project's owner follows
+first. Until a run is recorded, read the GCP modules as careful,
 documented guesses about Google's behavior, checked against Google in only a
 few places. Each module's notes say which places those are.
 
