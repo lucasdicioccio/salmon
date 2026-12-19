@@ -133,7 +133,13 @@ sameNode = do
     c <- converted config
     let byHand = defaultService (c.converted_service.service_spawn)
     assertEqual "ref" (mkRef "salmon-init" ("salmon-postgrest-main" :: Text)) (serviceRef c.converted_service)
-    assertEqual "notes" (serviceNotes byHand) (serviceNotes c.converted_service)
+    assertEqual "ref, as by hand" (serviceRef byHand) (serviceRef c.converted_service)
+    assertEqual "shorthand left unset" Nothing c.converted_service.service_shorthand
+    assertEqual
+        "notes: by hand, then the differences"
+        (serviceNotes byHand <> differenceNotes c.converted_differences)
+        (serviceNotes c.converted_service)
+    assertEqual "extra notes are the differences" (differenceNotes c.converted_differences) c.converted_service.service_notes
     assertEqual
         "notes, pinned"
         [ "argv: /opt/rundir/postgrest/bin/postgrest /etc/postgrest/main.conf \"two words\" \"a\\\"quote\\\""
@@ -141,8 +147,23 @@ sameNode = do
         , "user: postgrest"
         , "group: web"
         , "umask: 0o7"
+        , "differs from systemd: no unit file is written"
+        , "differs from systemd: Description= is not used: help names the slot"
+        , "differs from systemd: After=network-online.target is not used: order is the graph's edges"
+        , "differs from systemd: Restart=on-failure: PID 1 never restarts; the node's supervision policy does (its default, on-failure, restarts on a non-zero exit or a signal, not on exit 0), with PID 1's backoff instead of RestartSec= and the start limit"
+        , "differs from systemd: KillMode=process: a stop signals the slot's process group, not only the main process"
+        , "differs from systemd: the service environment is PID 1's: systemd's PATH, HOME, USER, LOGNAME, SHELL, LANG, INVOCATION_ID and JOURNAL_STREAM are not set"
+        , "differs from systemd: stdout and stderr go to /run/salmon-init/log/<slot>, not the journal"
+        , "differs from systemd: WantedBy=multi-user.target is not used: the node is started because it is declared"
         ]
         (serviceNotes c.converted_service)
+    again <- converted config
+    assertEqual "the same declaration, the same notes" (serviceNotes c.converted_service) (serviceNotes again.converted_service)
+    case fromService "other" service of
+        Left rs -> assertFailure (show (toList rs))
+        Right c' -> assertEqual "fromService's notes: its differences" (differenceNotes (differences service)) c'.converted_service.service_notes
+    -- no argument's content in the difference lines
+    assertBool "no argument in the extra notes" (not (any ("two words" `Text.isInfixOf`) c.converted_service.service_notes))
 
 slots :: IO ()
 slots = do

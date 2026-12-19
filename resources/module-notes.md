@@ -923,6 +923,9 @@ A sibling of `Daemon.daemon` whose `managed` action holds a subscription to a PI
 process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Service` = a protocol
 `Spawn` (its slot is the `Ref`: `mkRef "salmon-init" slot`) + `Daemon.Stop`.
 
+- **Extra notes** (feature `a3aa876d`): `service_notes :: [Text]`, `[]` in `defaultService`, are appended
+  to `serviceNotes` after the spawn's lines; `[]` renders what it did before the field (the existing pins pass
+  unchanged). Public and part of the representative. `FromSystemd` puts its differences there.
 - **Shorthand** (owner's answer, PR #424): `service_shorthand :: Maybe Text`, `Nothing` in
   `defaultService`, is the node's shorthand; `Nothing` is `salmon-init-service` (`serviceShorthand`).
   `run tree` names dependencies by shorthand and the ref is hashed, so a role with several services
@@ -1016,6 +1019,14 @@ without `.service`, `slotOfUnit`), `fromService :: Slot -> Systemd.Service -> ..
 a slot the caller names). `Converted` = the `SalmonInit.Service` to give `SalmonInit.service` + `[Difference]`.
 `Systemd.hs` is untouched, so every existing declaration renders as before; nothing calls the converter yet.
 
+- **Differences are in the notes** (owner's answer): `SalmonInit.Service` has `service_notes :: [Text]`, lines appended
+  to `serviceNotes` (`defaultService` sets `[]`, which renders exactly as before the field). The converter sets it to
+  `differenceNotes` = one `differs from systemd: <describeDifference>` line per `Difference`, in their fixed order:
+  deterministic, names directives and unit targets only, never an argument. So a converted node's representative is
+  **not** a hand-written spawn's: switching a running node between the two restarts the service once. The list is
+  still returned in `converted_differences`. `service_shorthand` is left `Nothing` (no field of a `Config` names a
+  node).
+
 - **Mapped**: `System` scope (PID 1 is root); `Type=simple`; `User=`/`Group=` -> `spawn_user`/`spawn_group`;
   `UMask=` (octal text) -> `spawn_umask`; `ExecStart=` -> `spawn_argv` (path, then args); `WorkingDirectory=` ->
   `spawn_cwd`; systemd's stop for a unit that sets none of it -> `Daemon.Stop SIGTERM` with **90 s** grace
@@ -1038,11 +1049,14 @@ a slot the caller names). `Converted` = the `SalmonInit.Service` to give `Salmon
 - **Not seen**: `systemdServiceWatching`'s watched files are an argument of that node, not of the `Config`; a converted
   service restarts on a changed representative only.
 - **What was run**: `Test.SalmonInitFromSystemdSpec`, Layer 0 (10 cases, the properties also at 2000 tests): a
-  Postgrest-shaped unit mapped field by field, its differences, `checkRequest` accepting it; notes and `Ref` equal to a
-  hand-built `defaultService` of the same spawn (pinned); slot names; each refusal alone and all at once; each
+  Postgrest-shaped unit mapped field by field, its differences, `checkRequest` accepting it; `Ref` equal to a
+  hand-built `defaultService` of the same spawn, notes = its notes then the difference lines (pinned, the same on a
+  second conversion, no argument in them; `fromService`'s too); slot names; each refusal alone and all at once; each
   sandboxing directive by name; refusal text keeps an argument out; QuickCheck: a declaration with no refused field
   converts into a request `checkRequest` accepts with the declared argv/umask/cwd/accounts, a `$`/`%` anywhere in an
-  argument is refused at its position, `UMask=` read as octal. `Test.SalmonInitServiceSpec` re-run unchanged.
+  argument is refused at its position, `UMask=` read as octal. `Test.SalmonInitServiceSpec` re-run unchanged (its
+  pinned notes for `defaultService` pass as before), after the rebase onto the service shorthand (#424): 61 cases
+  under `/SalmonInit/` at 2000 QuickCheck tests.
 - **What was not run**: a converted service under the real `salmon-init` (pretend or PID 1), and against systemd: the
   claims about systemd's environment, `DefaultTimeoutStopSec=`, `$`/`%` substitution inside quotes and empty-word
   dropping are from `systemd.exec(5)`/`systemd.service(5)`, not observed here.

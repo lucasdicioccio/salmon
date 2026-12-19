@@ -22,7 +22,7 @@ case FromSystemd.fromConfig config of
 Every field is either __mapped__ (the process PID 1 starts is the one
 systemd would start, as far as the field goes), __reported__ (it has no
 equivalent under salmon-init, and what happens instead is one 'Difference'
-in 'converted_differences', for the caller to read, log or refuse), or
+in 'converted_differences' and one line of the node's @notes@), or
 __refused__ (a 'Refusal': the conversion would start a different process,
 or run it with less confinement, than the unit file does). Nothing is
 dropped without one or the other.
@@ -44,7 +44,8 @@ __Mapped__:
   @TimeoutStopSec=@, @SendSIGKILL=@: 'Daemon.Stop' with @SIGTERM@ and
   'stopGrace' (90 s), then @SIGKILL@.
 
-__Reported__ (a 'Difference' each, in 'converted_differences'):
+__Reported__ (a 'Difference' each, in 'converted_differences', and as
+@differs from systemd: ...@ lines in the service's 'service_notes'):
 
 * 'NoUnitFile': 'Systemd.config_unit_dir' is not used.
 * 'DescriptionUnused': @Description=@; @help@ names the slot.
@@ -89,6 +90,17 @@ __Refused__ (a 'Refusal' each; all are listed, not only the first):
   'Systemd.noHardening', one refusal per directive. PID 1 makes no
   namespace, so the service would run with less confinement than declared.
 
+= Notes, shorthand, and switching
+
+The converted service's @notes@ are a hand-written spawn's (argv, cwd,
+account, umask) followed by one line per 'Difference' ('differenceNotes'):
+deterministic, the same for the same declaration, and naming directives and
+units only. So the node's representative differs from that of a
+'SalmonInit.defaultService' of the same spawn: switching a running node
+between a converted and a hand-written declaration restarts its service once.
+'service_shorthand' is left 'Nothing' (the default @salmon-init-service@):
+nothing in a 'Systemd.Config' names a node; a caller may set one.
+
 The files 'Systemd.systemdServiceWatching' watches are an argument of that
 node, not of the declaration: they are not seen here, and a
 'SalmonInit.service' restarts on a changed representative only. 'service_envKey'
@@ -118,6 +130,7 @@ module Salmon.Builtin.Nodes.SalmonInit.FromSystemd (
     Difference (..),
     describeDifference,
     differences,
+    differenceNotes,
 ) where
 
 import Data.Char (isDigit, isOctDigit)
@@ -244,7 +257,7 @@ Every refusal is listed, not only the first.
 fromConfig :: Systemd.Config -> Either (NonEmpty Refusal) Converted
 fromConfig c =
     case (nonEmpty refusals, slotOfUnit c.config_target) of
-        (Nothing, Right slot) -> Right (withUnit (convert slot c.config_service))
+        (Nothing, Right slot) -> Right (withNotes (withUnit (convert slot c.config_service)))
         (Just rs, _) -> Left rs
         (Nothing, Left r) -> Left (pure r) -- counted in 'refusals' already
   where
@@ -266,7 +279,18 @@ fromConfig c =
 -}
 fromService :: Slot -> Systemd.Service -> Either (NonEmpty Refusal) Converted
 fromService slot s =
-    maybe (Right (convert slot s)) Left (nonEmpty (serviceRefusals s))
+    maybe (Right (withNotes (convert slot s))) Left (nonEmpty (serviceRefusals s))
+
+{- | The differences as the service's 'service_notes', one line each, in
+their order: @differs from systemd: @ then 'describeDifference'.
+-}
+withNotes :: Converted -> Converted
+withNotes c =
+    c{converted_service = c.converted_service{service_notes = differenceNotes c.converted_differences}}
+
+-- | The 'service_notes' of a conversion with these differences.
+differenceNotes :: [Difference] -> [Text]
+differenceNotes = map (("differs from systemd: " <>) . describeDifference)
 
 -- | The conversion of a service 'serviceRefusals' found nothing wrong with.
 convert :: Slot -> Systemd.Service -> Converted
@@ -287,6 +311,7 @@ convert slot s =
                 , service_stop = Daemon.Stop sigTERM stopGrace
                 , service_envKey = Nothing
                 , service_shorthand = Nothing
+                , service_notes = []
                 }
         , converted_differences = differences s
         }
