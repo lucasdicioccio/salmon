@@ -30,6 +30,8 @@ import Test.Tasty.QuickCheck (testProperty)
 import Salmon.Builtin.Extension (Extension, Op, dynamics, evalDeps, help, notes, ref)
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Patroni as Patroni
+import qualified Salmon.Builtin.Nodes.Patroni.ClusterConfig as ClusterConfig
+import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as Rolling
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -41,7 +43,7 @@ import ControlPlane (Declaration (..), loadDeclaration, loadDeclarationWith)
 import ControlPlane.Gen (databaseOf, roleOf)
 import ControlPlane.Ops (program)
 import ControlPlane.Patroni.Gen
-import ControlPlane.Patroni.Ops (applicationsScript, bouncerTargetOp, haproxyTargetOp, instanceConfig, memberTargetOp, patroniPlanOp)
+import ControlPlane.Patroni.Ops (applicationsScript, bouncerTargetOp, clusterConfigOf, haproxyTargetOp, instanceConfig, memberTargetOp, patroniPlanOp)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), DnsSeed (..), HardwareProfile (..), InstanceSeed (..), LbBox (..), LbSeed (..), Tier (..))
 import ControlPlane.Spec
@@ -59,6 +61,7 @@ tests =
         , testGroup "the members' applications script (sh, a stand-in runuser)" scriptTests
         , testGroup "declarations" declarationTests
         , testGroup "read traffic (cp_replicas)" replicaTests
+        , testGroup "profile settings after bootstrap (cluster_live_settings)" liveSettingsTests
         , testGroup "properties" propertyTests
         ]
 
@@ -235,6 +238,130 @@ replicaTests =
                 Right _ -> assertFailure "genPatroni accepted it"
 
 -- | The example, its reports application asking for a read-only connection string, replicas at most 1 MiB behind.
+-------------------------------------------------------------------------------
+-- Profile settings after bootstrap
+
+liveSettingsTests :: [TestTree]
+liveSettingsTests =
+    [ testCase "absent: the fixture declaration configures to the bytes it did before (no profile, and a profile with settings)" $ do
+        loaded <- loadDeclaration "test/fixtures/control-plane-patroni-declaration.json"
+        bare <- LByteString.readFile "test/fixtures/control-plane-patroni-directive-before-live-settings.json"
+        profiled <- LByteString.readFile "test/fixtures/control-plane-patroni-profiled-directive-before-live-settings.json"
+        case loaded of
+            Right (PatroniDeclaration cp) -> do
+                assertEqual "no profile" bare (Aeson.encode (PatroniControlPlane (planOf cp)))
+                assertEqual "a profile with settings" profiled (Aeson.encode (PatroniControlPlane (planOf cp{cp_profile = Just profileS})))
+            other -> assertFailure (show other)
+    , testCase "absent: no plan, no key in the directive, no cluster-config node" $ do
+        let plan = planOf seed0{cp_profile = Just profileS}
+            encoded = LByteString.toStrict (Aeson.encode (PatroniControlPlane plan))
+        assertEqual "" Nothing plan.ppl_cluster_config
+        assertBool "no key" (not (any (`ByteString.isInfixOf` encoded) ["ppl_cluster_config", "pcc_"]))
+        assertBool "ppl_dns still shows" ("\"ppl_dns\":" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (PatroniControlPlane (planOf seed0{cp_dns = Nothing}))))
+        assertEqual "" [] [e.ref | e <- allExts (foldOf (patroniPlanOp program plan)), "Patroni scope" `Text.isPrefixOf` e.help]
+    , testCase "present: each profile setting at the value the cluster bootstraps with (a declared bootstrap parameter wins)" $ do
+        let plan = planOf seedL
+        assertEqual
+            ""
+            (Just (PlannedClusterConfig (Map.fromList [("shared_buffers", "512MB"), ("work_mem", "16MB")]) (Just "/etc/salmon/patroni-rest.cred") 120))
+            plan.ppl_cluster_config
+        assertEqual "the bootstrap is as without it" (planOf seedL{cp_patroni = clusterL{cluster_live_settings = Nothing}}).ppl_cluster plan.ppl_cluster
+        assertEqual
+            "a declared settle time"
+            (Just 30)
+            ((.pcc_settle_seconds) <$> (planOf seedL{cp_patroni = clusterL{cluster_live_settings = Just (LiveSettingsSeed Nothing (Just 30))}}).ppl_cluster_config)
+    , testCase "present: the builtin's declaration names every member at its REST address and no leader" $
+        case (planOf seedL).ppl_cluster_config of
+            Nothing -> assertFailure "no cluster config"
+            Just pcc -> do
+                let cc = clusterConfigOf (planOf seedL).ppl_cluster pcc
+                assertEqual "" [ClusterConfig.parameter "shared_buffers" "512MB", ClusterConfig.parameter "work_mem" "16MB"] cc.cc_settings
+                assertEqual
+                    ""
+                    (Rolling.RollingMaintenance "prod-db" [("pg1", "10.0.0.1:8008"), ("pg2", "10.0.0.2:8008"), ("pg3", "pg3.db:8008")] Nothing (Just "/etc/salmon/patroni-rest.cred") 120)
+                    cc.cc_restarts
+    , testCase "present: the patch waits for every member's call; nothing else waits for it; the deployment holds it; no conflict" $ do
+        let dag = foldOf (patroniPlanOp program (planOf seedL))
+            patch = mkRef "patroni-cluster-config-patch" ("prod-db" :: Text, ["postgresql.parameters.shared_buffers", "postgresql.parameters.work_mem" :: Text])
+            top = mkRef "patroni-cluster-config" ("prod-db" :: Text, ["postgresql.parameters.shared_buffers", "postgresql.parameters.work_mem" :: Text])
+            deployment = mkRef "control-plane-patroni" ("prod" :: Text)
+            others = [memberRef m | m <- ["pg1", "pg2", "pg3"]] <> [haproxyRef h | h <- ["haproxy-a", "haproxy-b"]] <> [bouncerRef b | b <- ["bouncer-a", "bouncer-b"]]
+        assertBool "no conflict" (null (Dag.dagConflicts dag))
+        mapM_ (\m -> assertBool (show m) (reaches dag patch (memberRef m))) ["pg1", "pg2", "pg3"]
+        mapM_ (\r -> assertBool (show r) (not (reaches dag r patch))) others
+        assertBool "the top after the patch" (reaches dag top patch)
+        assertBool "the deployment after the top" (reaches dag deployment top)
+        assertBool "the patch is not before the bouncers" (not (any (reaches dag patch) [bouncerRef b | b <- ["bouncer-a", "bouncer-b"]]))
+    , testCase "present: every other node renders as without it; the deployment gains one note" $ do
+        let without = allExts (foldOf (patroniPlanOp program (planOf seedL{cp_patroni = clusterL{cluster_live_settings = Nothing}})))
+            with = allExts (foldOf (patroniPlanOp program (planOf seedL)))
+            textOf :: Extension -> (Ref, Text, [Text])
+            textOf e = (e.ref, e.help, e.notes)
+            deployment = mkRef "control-plane-patroni" ("prod" :: Text)
+            new = [textOf e | e <- with, e.ref `notElem` map (.ref) without]
+        assertEqual "" [textOf e | e <- without, e.ref /= deployment] [textOf e | e <- with, e.ref /= deployment, e.ref `elem` map (.ref) without]
+        assertEqual
+            "the new nodes"
+            ( sort
+                [ mkRef "patroni-cluster-config" ("prod-db" :: Text, keysL)
+                , mkRef "patroni-cluster-config-patch" ("prod-db" :: Text, keysL)
+                , mkRef "patroni-rolling-leader" ("prod-db" :: Text)
+                , mkRef "patroni-rolling-replicas" ("prod-db" :: Text)
+                ]
+            )
+            (sort [r | (r, _, _) <- new])
+        case ([e.notes | e <- without, e.ref == deployment], [e.notes | e <- with, e.ref == deployment]) of
+            ([a], [b]) -> assertEqual "" (a <> ["the profile's settings shared_buffers, work_mem kept in the running cluster's configuration"]) b
+            other -> assertFailure (show other)
+        assertBool "no credential path in public text" (not (any (\(_, h, ns) -> any ("patroni-rest.cred" `Text.isInfixOf`) (h : ns)) new))
+    , testCase "present: members, boxes and bouncers get the same directives" $ do
+        let a = planOf seedL{cp_patroni = clusterL{cluster_live_settings = Nothing}}
+            b = planOf seedL
+        assertEqual "" a.ppl_members b.ppl_members
+        assertEqual "" a.ppl_haproxies b.ppl_haproxies
+        assertEqual "" a.ppl_bouncers b.ppl_bouncers
+        assertEqual "" a.ppl_instances b.ppl_instances
+    , testCase "the plan round-trips through JSON, with and without" $ do
+        let roundTrip plan = Aeson.eitherDecode (Aeson.encode (PatroniControlPlane plan)) >>= maybe (Left "not a Patroni plan") Right . planIn
+        assertEqual "with" (Right (planOf seedL)) (roundTrip (planOf seedL))
+        assertEqual "without" (Right (planOf seed0)) (roundTrip (planOf seed0))
+        assertEqual "no credential" (Right (planOf seedL{cp_patroni = clusterL{cluster_live_settings = Just (LiveSettingsSeed Nothing Nothing)}})) (roundTrip (planOf seedL{cp_patroni = clusterL{cluster_live_settings = Just (LiveSettingsSeed Nothing Nothing)}}))
+    , testCase "refusals" $ do
+        let refused seed needle = assertBool (show (patroniProblems seed)) (any (needle `Text.isInfixOf`) (patroniProblems seed))
+            live = Just (LiveSettingsSeed Nothing Nothing)
+        refused seedL{cp_profile = Nothing} "the profile has no profile_pg_settings to apply"
+        refused seedL{cp_profile = Just profileS{profile_pg_settings = Nothing}} "the profile has no profile_pg_settings to apply"
+        refused seedL{cp_profile = Just profileS{profile_pg_settings = Just Map.empty}} "the profile has no profile_pg_settings to apply"
+        refused seedL{cp_patroni = clusterL{cluster_live_settings = Just (LiveSettingsSeed (Just "patroni-rest.cred") Nothing)}} "is not an absolute path"
+        refused seedL{cp_patroni = clusterL{cluster_live_settings = Just (LiveSettingsSeed Nothing (Just 0))}} "live_settle_seconds 0 is not positive"
+        assertEqual "accepted" [] (patroniProblems seedL{cp_patroni = clusterL{cluster_live_settings = live}})
+    , testProperty "generated seeds with a profile and the opt-in fold without conflict, the patch after every member" $
+        forAll genSeed $ \seed ->
+            let s = seed{cp_profile = Just profileS, cp_patroni = seed.cp_patroni{cluster_live_settings = Just (LiveSettingsSeed Nothing Nothing)}}
+                dag = foldOf (patroniPlanOp program (planOf s))
+                patch = mkRef "patroni-cluster-config-patch" (seed.cp_patroni.cluster_scope, ["postgresql.parameters.shared_buffers", "postgresql.parameters.work_mem" :: Text])
+             in counterexample (show (patroniProblems s)) $
+                    null (patroniProblems s)
+                        && null (Dag.dagConflicts dag)
+                        && all (\m -> reaches dag patch (memberRef m.cm_name)) s.cp_patroni.cluster_members
+    ]
+  where
+    keysL = ["postgresql.parameters.shared_buffers", "postgresql.parameters.work_mem" :: Text]
+
+-- | A profile with two settings, one of which the cluster below also declares for bootstrap.
+profileS :: HardwareProfile
+profileS = HardwareProfile Shared (Just (Map.fromList [("shared_buffers", "512MB"), ("work_mem", "8MB")])) Nothing Nothing Nothing
+
+clusterL :: ClusterSeed
+clusterL =
+    cluster0
+        { cluster_bootstrap_parameters = Just (Map.fromList [("work_mem", "16MB"), ("max_wal_senders", "12")])
+        , cluster_live_settings = Just (LiveSettingsSeed (Just "/etc/salmon/patroni-rest.cred") Nothing)
+        }
+
+seedL :: PatroniControlPlaneSeed
+seedL = seed0{cp_profile = Just profileS, cp_patroni = clusterL}
+
 seedR :: PatroniControlPlaneSeed
 seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing)}
 
@@ -893,6 +1020,7 @@ cluster0 =
         , cluster_bootstrap_parameters = Nothing
         , cluster_packages = Nothing
         , cluster_members = members0
+        , cluster_live_settings = Nothing
         }
 
 haproxyA :: HaproxyBoxSeed

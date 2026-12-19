@@ -32,6 +32,7 @@ module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
     ClusterSeed (..),
     ClusterMemberSeed (..),
+    LiveSettingsSeed (..),
     BouncerSeed (..),
     HaproxyBoxSeed (..),
     ReplicasSeed (..),
@@ -125,6 +126,11 @@ data ClusterSeed
     -- ^ Debian packages each member needs besides @patroni@. Absent:
     -- @postgresql-VERSION@ and @python3-etcd@.
     , cluster_members :: [ClusterMemberSeed]
+    , cluster_live_settings :: Maybe LiveSettingsSeed
+    -- ^ apply the profile's server settings ('ControlPlane.Seed.profile_pg_settings')
+    -- to the running cluster as well, not only at bootstrap. Absent:
+    -- nothing of it is rendered (the settings reach the bootstrap
+    -- parameters only, as before).
     }
     deriving (Eq, Show, Generic)
 
@@ -146,6 +152,37 @@ data ClusterMemberSeed
 
 instance FromJSON ClusterMemberSeed
 instance ToJSON ClusterMemberSeed
+
+{- | The profile's server settings, applied after bootstrap. Patroni reads
+@bootstrap.dcs@ once, when the cluster is first made; afterwards its
+parameters live in the DCS and only a @PATCH \/config@ changes them. With
+this, the deployment holds a cluster-config node
+("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), run from the commanding
+machine against the members' REST APIs, after every member's call: each
+profile setting is patched to the value the cluster would bootstrap with (a
+'cluster_bootstrap_parameters' value wins over the profile's, as at
+bootstrap), then the members left with @pending_restart@ are restarted,
+replicas first, the leader by a switchover behind the maintenance window.
+
+Only the profile's keys are owned: a key the profile does not name is left
+to whoever set it. A decrease of @max_connections@ (and the other settings a
+standby must not run below) is refused with nothing sent.
+-}
+data LiveSettingsSeed
+    = LiveSettingsSeed
+    { live_rest_credentials_file :: Maybe FilePath
+    -- ^ on the /commanding/ machine, a pre-provisioned @user:password@ file
+    -- for the members' @restapi.authentication@ (the same credentials as
+    -- the 'cluster_secrets_file' fragment carries). Read when the node runs,
+    -- never shown. Absent: no credential is sent.
+    , live_settle_seconds :: Maybe Int
+    -- ^ how long, after each restart or switchover, the cluster is given to
+    -- settle. Absent: 120.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON LiveSettingsSeed
+instance ToJSON LiveSettingsSeed
 
 {- | A HAProxy box: one listener sending to whichever member answers
 @GET \/primary@ (every member is checked; none is named).

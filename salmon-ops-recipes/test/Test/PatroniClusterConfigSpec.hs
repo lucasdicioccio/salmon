@@ -47,6 +47,7 @@ import qualified Salmon.Builtin.Nodes.Podman as Podman
 import Salmon.Op.Actions (Act (..), Actions (..))
 import Salmon.Op.Graph (Graph (..))
 import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Op.Window as Window
 
 import Test.Harness (freeTcpPort, podmanExec_, requireExecutable, runUp, withContainerPorts)
@@ -257,6 +258,17 @@ nodeText =
         assertEqual "help" (ext old).help (ext new).help
         assertEqual "replicas notes" (fmap (.notes) (fmap ext (preds old))) (fmap (.notes) (fmap ext (preds new)))
         assertEqual "replicas are leaves" [0] (fmap (length . preds) (preds new))
+    , testCase "clusterConfigAfter [] is clusterConfig, node for node; with nodes, they go before the patch only" $ do
+        let chain o = ext o : concatMap chain (preds o)
+            old = chain (clusterConfig sample)
+            new = chain (clusterConfigAfter [] sample)
+            before = op "before" nodeps $ \a -> a{ref = mkRef "before" ("x" :: Text)}
+            after = clusterConfigAfter [before] sample
+        assertEqual "refs" (fmap (.ref) old) (fmap (.ref) new)
+        assertEqual "help" (fmap (.help) old) (fmap (.help) new)
+        assertEqual "notes" (fmap (.notes) old) (fmap (.notes) new)
+        assertEqual "the nodes" (fmap (.ref) (old <> [ext before])) (fmap (.ref) (chain after))
+        assertEqual "patch notes" (ext (configPatch sample)).notes (ext (configPatchAfter [before] sample)).notes
     ]
 
 -------------------------------------------------------------------------------

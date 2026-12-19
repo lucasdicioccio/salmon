@@ -35,6 +35,7 @@ module ControlPlane.Spec (
 
     -- * The Patroni variant
     PatroniPlan (..),
+    PlannedClusterConfig (..),
     ClusterSpec (..),
     MemberSpec (..),
     ClusterApplication (..),
@@ -52,7 +53,8 @@ module ControlPlane.Spec (
     PatroniInstance (..),
 ) where
 
-import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
+import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -206,11 +208,45 @@ data PatroniPlan
     , ppl_lbs :: [PlannedLb]
     , ppl_dns :: Maybe PlannedDns
     , ppl_self :: Self.SelfPath
+    , ppl_cluster_config :: Maybe PlannedClusterConfig
+    -- ^ the profile's settings applied to the running cluster. Absent from
+    -- the JSON when 'Nothing' (and only this field: 'ppl_dns' still shows
+    -- as @null@), so a plan without it is the same directive as before.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON PatroniPlan
-instance ToJSON PatroniPlan
+
+{- | The generic encoding, less a 'Nothing' 'ppl_cluster_config'. The
+default 'toEncoding' goes through this 'toJSON' (keys in order), as before
+the field existed.
+-}
+instance ToJSON PatroniPlan where
+    toJSON p = case (genericToJSON defaultOptions p, p.ppl_cluster_config) of
+        (Object o, Nothing) -> Object (KeyMap.delete "ppl_cluster_config" o)
+        (v, _) -> v
+
+{- | The cluster-config node of a deployment
+("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), run from the commanding
+machine against every member's REST API ('ppl_cluster''s members and REST
+port), after every member's call.
+-}
+data PlannedClusterConfig
+    = PlannedClusterConfig
+    { pcc_parameters :: Map Text Text
+    -- ^ @postgresql.parameters@ keys owned, each with the value the cluster
+    -- bootstraps with.
+    , pcc_rest_credentials_file :: Maybe FilePath
+    -- ^ on the commanding machine; absent from the JSON when 'Nothing'.
+    , pcc_settle_seconds :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedClusterConfig where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON PlannedClusterConfig where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 -- | The cluster, as every member renders it (the member's own name aside).
 data ClusterSpec

@@ -43,7 +43,9 @@ What differs from the pair's derivation, and why:
   /bootstrap/ parameters, under the ones the cluster declares. After the
   cluster exists, Patroni reads its parameters from etcd, not from this file:
   changing them is the cluster-config node's job
-  ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), not wired here.
+  ("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), planned only when the
+  cluster asks for it ('cluster_live_settings', 'plannedClusterConfig'):
+  each profile setting at the value the cluster bootstraps with.
 -}
 module ControlPlane.Patroni.Gen (
     genPatroni,
@@ -53,10 +55,13 @@ module ControlPlane.Patroni.Gen (
     plannedHaproxies,
     plannedBouncers,
     plannedInstances,
+    plannedClusterConfig,
+    defaultSettleSeconds,
     labelHashBouncer,
     rendezvousScore,
     databaseMachines,
     patroniConfigOf,
+    hostPort,
     haproxyConfigOf,
     bouncerConfigOf,
     leaderListener,
@@ -136,6 +141,7 @@ genPatroni self cp = case patroniProblems cp of
                 , ppl_lbs = planLbs cp.cp_lb cp.cp_apps
                 , ppl_dns = planDns cp.cp_lb cp.cp_apps cp.cp_dns
                 , ppl_self = self
+                , ppl_cluster_config = plannedClusterConfig cp
                 }
     ps -> Left ps
   where
@@ -155,6 +161,10 @@ defaultReplicaPort = 5001
 -- | PgBouncer's, when a bouncer declares none.
 defaultBouncerPort :: Int
 defaultBouncerPort = 6432
+
+-- | How long the cluster is given to settle after a restart, when 'cluster_live_settings' says nothing.
+defaultSettleSeconds :: Int
+defaultSettleSeconds = 120
 
 -------------------------------------------------------------------------------
 -- Derivations
@@ -192,6 +202,27 @@ clusterSpecOf cp =
         }
   where
     c = cp.cp_patroni
+
+{- | The cluster-config node's keys, when the cluster asks for the profile's
+settings after bootstrap: each key of the profile's 'profile_pg_settings',
+with the value the cluster bootstraps with ('cs_bootstrap_parameters', so a
+declared bootstrap parameter wins over the profile's, as it does there).
+Nothing when the cluster does not ask; nothing either when the profile has
+no settings ('patroniProblems' refuses that).
+-}
+plannedClusterConfig :: PatroniControlPlaneSeed -> Maybe PlannedClusterConfig
+plannedClusterConfig cp = do
+    live <- cp.cp_patroni.cluster_live_settings
+    settings <- cp.cp_profile >>= (.profile_pg_settings)
+    if Map.null settings
+        then Nothing
+        else
+            Just
+                PlannedClusterConfig
+                    { pcc_parameters = Map.restrictKeys (clusterSpecOf cp).cs_bootstrap_parameters (Map.keysSet settings)
+                    , pcc_rest_credentials_file = live.live_rest_credentials_file
+                    , pcc_settle_seconds = fromMaybe defaultSettleSeconds live.live_settle_seconds
+                    }
 
 {- | One @pg_hba.conf@ line per application role and HAProxy box (as the
 members see it: the connection the member accepts is the box's): the pair's
@@ -581,10 +612,24 @@ patroniProblems cp =
             , ["the bootstrap parameter " <> quoted k <> " is Patroni's own" | k <- Map.keys cluster.cs_bootstrap_parameters, k `elem` patroniOwned]
             , ["the bootstrap parameter " <> quoted k <> "'s value has a line break" | (k, v) <- Map.toList cluster.cs_bootstrap_parameters, Text.any (`elem` ("\n\r" :: String)) v]
             , ["a package name " <> quoted p <> " is not a Debian package name" | p <- cluster.cs_packages, not (packageName p)]
+            , foldMap liveProblems c.cluster_live_settings
             , ["the cluster has no member" | null c.cluster_members]
             , concatMap memberProblems c.cluster_members
             , ["two members named " <> quoted n | n <- repeated (map (.cm_name) c.cluster_members)]
             , ["two members at " <> quoted a | a <- repeated (map (.ms_address) cluster.cs_members)]
+            ]
+
+    liveProblems :: LiveSettingsSeed -> [Text]
+    liveProblems live =
+        concat
+            [ [ "cluster_live_settings is declared, but the profile has no profile_pg_settings to apply"
+              | maybe True Map.null (cp.cp_profile >>= (.profile_pg_settings))
+              ]
+            , [ "live_rest_credentials_file " <> quoted (Text.pack f) <> " is not an absolute path"
+              | Just f <- [live.live_rest_credentials_file]
+              , not (plainPath f)
+              ]
+            , ["live_settle_seconds " <> showT n <> " is not positive" | Just n <- [live.live_settle_seconds], n <= 0]
             ]
 
     memberProblems :: ClusterMemberSeed -> [Text]
