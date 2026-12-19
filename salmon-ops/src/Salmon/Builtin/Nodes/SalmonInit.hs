@@ -91,6 +91,16 @@ name the node by it too. The shorthand is part of the representative: setting
 one on a running declaration is a change (a restart under @run serve@).
 Leaving it 'Nothing' renders exactly what a service rendered before the field
 existed.
+
+= Extra notes
+
+'service_notes' are lines appended to the node's @notes@ ('serviceNotes'),
+after the ones that describe the spawn. "Salmon.Builtin.Nodes.SalmonInit.FromSystemd" puts there
+what a converted declaration runs differently from its unit. They are public
+and part of the representative, so a caller adds only deterministic text
+with no secret in it; changing them is a change (a restart under
+@run serve@). @[]@ renders exactly what a service rendered before the field
+existed.
 -}
 module Salmon.Builtin.Nodes.SalmonInit (
     -- * The node
@@ -188,13 +198,17 @@ data Service = Service
     , service_shorthand :: !(Maybe Text)
     -- ^ the node's shorthand; 'Nothing' is @salmon-init-service@
     -- ('serviceShorthand'). Not part of the 'Ref'.
+    , service_notes :: ![Text]
+    -- ^ lines appended to the node's @notes@ ('serviceNotes'), last;
+    -- @[]@ renders what a service rendered before the field existed. Public
+    -- text, and part of the representative (see the module header).
     }
 
 {- | 'Daemon.defaultStop': @SIGTERM@, five seconds, @SIGKILL@; no 'EnvKey';
-the default shorthand.
+the default shorthand; no extra notes.
 -}
 defaultService :: Spawn -> Service
-defaultService s = Service s Daemon.defaultStop Nothing Nothing
+defaultService s = Service s Daemon.defaultStop Nothing Nothing []
 
 -- | 'service_shorthand', else @salmon-init-service@.
 serviceShorthand :: Service -> Text
@@ -239,7 +253,7 @@ slotOf s = s.service_spawn.spawn_slot
 
 {- | What the node shows: everything that makes the command, the names of
 its environment variables, and, under an 'EnvKey', a keyed fingerprint of
-their values. See the module header.
+their values, then 'service_notes'. See the module header.
 -}
 serviceNotes :: Service -> [Text]
 serviceNotes s =
@@ -253,6 +267,7 @@ serviceNotes s =
         , case (sp.spawn_env, s.service_envKey) of
             (Just env, Just k) -> ["env-values: " <> envFingerprint k env]
             _ -> []
+        , s.service_notes
         ]
   where
     sp = s.service_spawn
