@@ -10,6 +10,10 @@ salmon-apps), because the guests cannot reach the network past boot:
 
 > sudo $(cabal list-bin salmon-patroni-rootfs) config prereqs | sudo $(cabal list-bin salmon-patroni-rootfs) run up
 
+or without root, one tree at a time under @salmon-qemu-rootless-rootfs@
+(@--guest N --owner $USER@, see @PatroniRootfs@), with
+@SALMON_TEST_VMS_ROOT@ pointing at where they were built.
+
 As in "Test.PostgresVms", a rootfs is a host directory that outlives its VM,
 so a scenario that killed a leader leaves the next one a cluster with a
 history. 'withPatroniVms' therefore /normalizes/ each guest on the way in
@@ -69,7 +73,7 @@ requirePatroniVmPrereqs act = do
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
             | ((r, _) : _) <- filter (not . snd) present ->
-                skip ("no VM rootfs at " <> r <> " (build them with salmon-patroni-rootfs, see Test.PatroniVms)")
+                skip ("no VM rootfs at " <> r <> " (build them with salmon-patroni-rootfs, with sudo or under salmon-qemu-rootless-rootfs, see Test.PatroniVms)")
             | otherwise -> act
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
