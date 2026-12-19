@@ -1254,7 +1254,14 @@ graph).
   holding `base` <- `middle` <- {`a`, `b`} over a file node, fed `Serve.Shutdown`: `a` and `b` stopping together,
   `middle` only after both finished, `base` last, the file still there, `quit` still refused, the loop ended; and
   `superviseRoleWith` returning when its stand-down producer fires); the `Serve`, `Upkeep`, role supervisor,
-  `SalmonInit` and every `Layer 0` group (854 cases). VM: see the PolicyBoot entry's addition below.
+  `SalmonInit` and every `Layer 0` group (854 cases). **VM** (2026-12-19, qemu with KVM, the rootless smoke tree's
+  Debian 6.12 kernel, the musl `salmon-init` and both role fixtures built static from this tree):
+  `Test.InitReattachVmSpec -p '/supervision by policy/'`, all five boots passed. `PolicyBoot`'s power-off now also
+  asserts (`standDownOrder`) on the console: PID 1's "asking the supervisor", the role's "asked to stand down", then
+  `top: SIGTERM` (top was running again, the `stopTending` escalation), `middle: SIGTERM`, `base: SIGTERM`, then
+  "stood down", then "sending SIGTERM to every process", and no deadline line. `RoleBoot`'s `ctl poweroff` went
+  through the same stand-down (`sleeper: SIGTERM`, `let go`, then everyone). `Reattach` (a supervisor that is not a
+  role: it dies on the `SIGTERM`) and the two cases with no running supervisor powered off as before.
 - **What was not run**: a real `reboot(2)`/`kill(-1)` outside the VM (by design); an unmount (there is none); a
   stand-down that outruns its deadline under a real PID 1; `SIGINT` (ctrl-alt-del) and `halt` in the VM.
 
