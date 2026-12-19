@@ -15,11 +15,11 @@ Four 'SalmonInit.service' slots:
 * @crasher@: @\/bin\/busybox false@ on 'OnFailure' with 'supGiveUpAfter' from
   the seed, standing on nothing, so its giving up blocks no one.
 
-Each node's shorthand is @svc-SLOT@ rather than the builtin's
-@salmon-init-service@ (the node is otherwise exactly 'SalmonInit.service'):
-@run tree@ names a node's dependencies by shorthand, so with four nodes of the
-same shorthand it would not say which depends on which, and @serve@'s
-@gave up@ line names the node by it too.
+Each node's shorthand is @svc-SLOT@ ('service_shorthand') rather than the
+builtin's default @salmon-init-service@: @run tree@ names a node's
+dependencies by shorthand, so with four nodes of the same shorthand it would
+not say which depends on which, and @serve@'s @gave up@ line names the node by
+it too.
 
 "Test.InitReattachVmSpec"'s @PolicyBoot@ case boots it as the supervisor slot
 under a real @salmon-init@. The binary is @salmon-supervision-role-fixture@
@@ -51,10 +51,10 @@ import GHC.Generics (Generic)
 import Options.Generic (ParseRecord)
 
 import Salmon.Builtin.Extension (Extension (..), Op, Track', amendNode, deps)
-import Salmon.Builtin.Nodes.SalmonInit (Client, Report, defaultService, service)
+import Salmon.Builtin.Nodes.SalmonInit (Client, Report, Service (..), defaultService, service)
 import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as P
 import Salmon.Builtin.RoleSupervisor (Role, defaultRole, roleMain)
-import Salmon.Op.Actions (Act (..), Actions (..))
+import Salmon.Op.Actions (Actions (..))
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Supervision (Restart (..), Supervision (..), defaultSupervision, supervised)
@@ -142,7 +142,8 @@ program r c = Track $ \spec ->
     let byName = Map.fromList [(s.slotName, s) | s <- spec.specSlots]
         opFor :: SlotSpec -> Op
         opFor s =
-            let base = named s (amendNode (withPolicy s) (service r c (defaultService (P.spawn s.slotName s.slotArgv))))
+            let svc = (defaultService (P.spawn s.slotName s.slotArgv)){service_shorthand = Just (slotShorthand s.slotName)}
+                base = amendNode (withPolicy s) (service r c svc)
              in case s.slotAfter >>= (`Map.lookup` byName) of
                     Just dep -> inject base (opFor dep)
                     Nothing -> base
@@ -150,10 +151,6 @@ program r c = Track $ \spec ->
   where
     withPolicy :: SlotSpec -> Extension -> Extension
     withPolicy s e = e{dynamics = supervised (slotSupervision s) : e.dynamics}
-    named :: SlotSpec -> Op -> Op
-    named s o = case o.node of
-        Actions (Act _ e) -> o{node = Actions (Act (slotShorthand s.slotName) e)}
-        Actionless -> o
 
 -- | Every line the node's reporter prints starts with it.
 reportPrefix :: Text

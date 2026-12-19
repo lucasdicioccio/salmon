@@ -784,6 +784,9 @@ for something whose failure mode is "the VM does not boot".
    (even `status`) lets go of non-holding machines, and the next tending
    starts the `Never` node again and gives the crasher a fresh tally (see
    `resources/module-notes.md`); not asserted, an owner decision.
+   `SalmonInit.service` takes an optional shorthand (`service_shorthand`)
+   so that `run tree` tells several services apart; `Up` does not wait for
+   PID 1's `Spawned`/`Started` (owner: ordering in practice is enough).
 5. **Reconfiguration**: `--follow` a registry (0d) from inside the VM, and
    supervisor binary replacement without dropping services — which is 1b's
    re-attach, tested by killing the supervisor and checking `status` from
