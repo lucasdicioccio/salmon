@@ -51,6 +51,8 @@ Clicking a node opens its panel: help, paths, dependencies and dependants, the l
 
 **Log.** [How we test recipes](/log-how-we-test.html ), [Google Cloud coverage](/log-gcp-coverage.html ), [fleet mode](/log-fleet-mode.html ) and [the tunnel's modes](/log-tunnel-modes.html ): how far each part has been taken, and what has actually been run.
 
+**Sponsors.** [Koli SAS and Buckette](/sponsors.html ).
+
 ```html
 <script src="js/topicgraph.js"></script>
 ```

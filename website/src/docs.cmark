@@ -98,6 +98,11 @@ ending with what has actually been run. [All log articles](/log.html).
 - [`CLAUDE.md`](https://github.com/lucasdicioccio/salmon/blob/master/CLAUDE.md):
   the architecture and the conventions for node authors, in one page.
 
+## About
+
+- [**About**](/about.html): who writes salmon, and the sibling sites.
+- [**Sponsors**](/sponsors.html): Koli SAS and Buckette.
+
 =base:main-css.tramaj-json
 { "format": "css"
 , "contents":

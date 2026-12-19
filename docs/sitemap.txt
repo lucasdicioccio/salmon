@@ -76,6 +76,7 @@ https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-alter-system.html
 https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html
 https://lucasdicioccio.github.io/salmon/reference-builtins.html
+https://lucasdicioccio.github.io/salmon/sponsors.html
 https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html
 https://lucasdicioccio.github.io/salmon/specs-generic-server.html
 https://lucasdicioccio.github.io/salmon/specs-pg-patroni.html

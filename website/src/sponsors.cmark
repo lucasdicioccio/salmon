@@ -1,0 +1,50 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Start here"
+,"order":95
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-19T12:00:00Z"
+,"title": "Sponsors"
+}
+
+=base:topic.json
+{"topics":["how-to"]
+,"keywords":["sponsors", "koli", "buckette"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+The companies that sponsor salmon.
+
+=base:main-content.cmark
+
+# Sponsors
+
+Salmon's development is sponsored by:
+
+- [**Koli SAS**](https://www.getkoli.co/)
+- [**Buckette**](https://www.buckette.co/), which uses salmon in its
+  control plane on Google Cloud (see
+  [Google Cloud in salmon](/log-gcp-coverage.html)).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

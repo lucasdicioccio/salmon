@@ -7,8 +7,9 @@ the &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt; disagr
 what each catches, and how the &lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; is read off
 the suite.
 &lt;/li&gt;
-&lt;li&gt;&lt;a href="/salmon/log-gcp-coverage.html"&gt;&lt;strong&gt;Google Cloud coverage&lt;/strong&gt;&lt;/a&gt;: what the GCP builtins
-and recipes can build, and how little of it has met a real project.
+&lt;li&gt;&lt;a href="/salmon/log-gcp-coverage.html"&gt;&lt;strong&gt;Google Cloud coverage&lt;/strong&gt;&lt;/a&gt;: in production in
+Buckette’s control plane; what the GCP builtins and recipes can build, and
+what the automated tests cover.
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/log-fleet-mode.html"&gt;&lt;strong&gt;Fleet mode&lt;/strong&gt;&lt;/a&gt;: many hosts pulling their
 declarations from a registry, signed, with status flowing back.
@@ -139,7 +140,7 @@ passed, skipped, on which date) would let the matrix say “ran” instead of
 developer’s machine, when someone runs them; there is no CI for them.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Real cloud projects.&lt;/strong&gt; Cloud builtins stop at Layer 1 against stand-ins.
-Opt-in tests against a real, disposable project are planned, not built; see
+Opt-in tests against a real, disposable project are proposed, not merged; see
 &lt;a href="/salmon/log-gcp-coverage.html"&gt;GCP coverage&lt;/a&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
@@ -363,21 +364,15 @@ and not built.
 and &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Fleet.hs"&gt;&lt;code&gt;salmon-apps/src/Fleet.hs&lt;/code&gt;&lt;/a&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-fleet-mode.html" rel="alternate"/><summary type="text">How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html</id><title type="text">Google Cloud in salmon: what exists, and how little of it has met a real project</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="google-cloud-in-salmon-what-exists-and-how-little-of-it-has-met-a-real-project"&gt;Google Cloud in salmon: what exists, and how little of it has met a real project&lt;/h2&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-fleet-mode.html" rel="alternate"/><summary type="text">How salmon runs many hosts without a control plane: each host follows a signed document it is labelled for, converges on it, and writes its status where a controller folds it.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html</id><title type="text">Google Cloud in salmon: in production at Buckette, and what the tests cover</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="google-cloud-in-salmon-in-production-at-buckette-and-what-the-tests-cover"&gt;Google Cloud in salmon: in production at Buckette, and what the tests cover&lt;/h2&gt;
+&lt;p&gt;Salmon is in production use on Google Cloud, in the control plane of
+&lt;a href="https://www.buckette.co/"&gt;Buckette&lt;/a&gt;. There it runs multi-step workflows
+such as deleting tenants, provisioning buckettes and preparing images for
+self-hosting, across multiple GCS setups, and it provisions and runs
+ephemeral infrastructure for tests.&lt;/p&gt;
 &lt;p&gt;Salmon has seventeen Google Cloud builtin modules, six recipes and two
 binaries. This post lists them by what you can build, explains how a GCP
-node behaves, and says how much of it has actually run against Google. The
-answer to that last question comes first, because it should shape how you
-read the rest: &lt;strong&gt;most of the GCP coverage is Layer 0 today.&lt;/strong&gt;&lt;/p&gt;
-&lt;p&gt;Layer 0 means in-process tests. They check the rendered &lt;code&gt;gcloud&lt;/code&gt; argument
-lists and the pure functions that turn &lt;code&gt;gcloud&lt;/code&gt; output into a verdict. Some
-of them also run the generated shell scripts against a stand-in &lt;code&gt;gcloud&lt;/code&gt;,
-which is a shell function and not a recording. The JSON those tests feed in
-is mostly written from the APIs’ documented resource shapes; it was not
-captured from a real project. Such tests show that the code does what its
-author meant, not that Google agrees. The
-&lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; gives the same picture for the whole
-project.&lt;/p&gt;
+node behaves, and ends with what salmon’s own automated test suite covers.&lt;/p&gt;
 &lt;h3 id="how-a-gcp-node-works"&gt;How a GCP node works&lt;/h3&gt;
 &lt;p&gt;Every GCP node is an ordinary salmon &lt;code&gt;Op&lt;/code&gt; with an &lt;code&gt;up&lt;/code&gt;, a &lt;code&gt;check&lt;/code&gt; and a
 &lt;code&gt;down&lt;/code&gt;, and they act through the &lt;code&gt;gcloud&lt;/code&gt; CLI found on &lt;code&gt;PATH&lt;/code&gt; (the load
@@ -522,8 +517,21 @@ bucket IAM bindings, lifecycle rules, website settings, and &lt;code&gt;bucketCo
 which publishes a local directory with &lt;code&gt;gcloud storage rsync&lt;/code&gt; and checks
 with a dry run. &lt;code&gt;SreBox.Gcp.PlakarGcsBackup&lt;/code&gt; puts a Plakar backup store in
 a bucket.&lt;/p&gt;
-&lt;h3 id="what-has-run-against-google-or-been-seen-live"&gt;What has run against Google, or been seen live&lt;/h3&gt;
-&lt;p&gt;The notes record exactly these:&lt;/p&gt;
+&lt;h3 id="what-the-test-suite-covers"&gt;What the test suite covers&lt;/h3&gt;
+&lt;p&gt;Separately from that production use, salmon’s own automated tests reach
+the GCP modules mostly at one level: &lt;strong&gt;most of the GCP test coverage is
+Layer 0 today.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;Layer 0 means in-process tests. They check the rendered &lt;code&gt;gcloud&lt;/code&gt; argument
+lists and the pure functions that turn &lt;code&gt;gcloud&lt;/code&gt; output into a verdict. Some
+of them also run the generated shell scripts against a stand-in &lt;code&gt;gcloud&lt;/code&gt;,
+which is a shell function and not a recording. The JSON those tests feed in
+is mostly written from the APIs’ documented resource shapes; it was not
+captured from a real project. Such tests show that the code does what its
+author meant, not that Google agrees. The
+&lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; gives the same picture for the whole
+project.&lt;/p&gt;
+&lt;h4 id="runs-against-google-recorded-in-the-repository"&gt;Runs against Google recorded in the repository&lt;/h4&gt;
+&lt;p&gt;The module notes record these:&lt;/p&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;&lt;code&gt;salmon-gcp-toy&lt;/code&gt; tiers 0 and 1.&lt;/strong&gt; Tier 0 covers the project, billing,
 APIs, a bucket, a service account, two IAM bindings and an Artifact
@@ -545,9 +553,10 @@ routes unless the declaration opts in with a constructor whose name says
 why.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;h3 id="what-has-not"&gt;What has not&lt;/h3&gt;
-&lt;p&gt;Everything else is Layer 0 or less. In particular, none of the following has
-met a real project:&lt;/p&gt;
+&lt;h4 id="not-covered-beyond-layer-0"&gt;Not covered beyond Layer 0&lt;/h4&gt;
+&lt;p&gt;Everything else is tested at Layer 0 or less in the repository. In
+particular, the repository records no run of the following against a real
+project:&lt;/p&gt;
 &lt;ul&gt;
 &lt;li&gt;the rest of the toy: the one-pass tier 2 hand-off, the second VM reached
 over internal addresses, the secret delivery to the VM, tier 3’s
@@ -572,14 +581,14 @@ notification channels, uptime checks, dashboards, log metrics and budgets;
 the exact commands and output shapes that are assumed and not yet recorded.
 The &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt; say for each module what was run
 and what was not.&lt;/p&gt;
-&lt;h3 id="what-comes-next"&gt;What comes next&lt;/h3&gt;
+&lt;h4 id="what-comes-next"&gt;What comes next&lt;/h4&gt;
 &lt;p&gt;Running the toy by hand closed the first gaps, and it is slow to repeat.
-The plan is opt-in tests that run against a real GCP project you
-provide, kept out of the default &lt;code&gt;cabal test&lt;/code&gt;, like the qemu tests. &lt;strong&gt;They
-are planned, not built.&lt;/strong&gt; Until they exist, read the GCP modules as careful,
-documented guesses about Google’s behavior, checked against Google in only a
-few places. Each module’s notes say which places those are.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html" rel="alternate"/><summary type="text">An inventory of the Google Cloud nodes, recipes and binaries in salmon, grouped by what they let you build, with a plain account of which parts have run against a real project and which are tested in-process only.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html</id><title type="text">The self-hosted tunnel and its four ways to join</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="the-self-hosted-tunnel-and-its-four-ways-to-join"&gt;The self-hosted tunnel and its four ways to join&lt;/h2&gt;
+Opt-in tests that run against a real GCP project you provide, kept out of
+the default &lt;code&gt;cabal test&lt;/code&gt; like the qemu tests, are proposed in
+&lt;a href="https://github.com/lucasdicioccio/salmon/pull/417"&gt;pull request 417&lt;/a&gt;.
+&lt;strong&gt;It is not merged.&lt;/strong&gt; Until such tests exist, the automated suite checks
+Google’s behavior in only a few places; each module’s notes say which.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html" rel="alternate"/><summary type="text">Salmon runs in production on Google Cloud in Buckette's control plane. This post inventories the GCP nodes, recipes and binaries by what they let you build, and says what salmon's own automated test suite covers: mostly in-process tests.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html</id><title type="text">The self-hosted tunnel and its four ways to join</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="the-self-hosted-tunnel-and-its-four-ways-to-join"&gt;The self-hosted tunnel and its four ways to join&lt;/h2&gt;
 &lt;p&gt;The self-hosted tunnel is salmon’s answer to a common problem: a service runs on a machine with
 no public address (a home server, a laptop, a container behind NAT) and should be reachable at
 &lt;code&gt;https://blog.tun.example.com/&lt;/code&gt;. The design is in the &lt;a href="/salmon/specs-self-hosted-tunnel.html"&gt;tunnel spec&lt;/a&gt;;

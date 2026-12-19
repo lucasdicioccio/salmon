@@ -8,12 +8,12 @@
 =base:preamble.json
 {"author": "Lucas DiCioccio"
 ,"date": "2026-12-19T12:00:00Z"
-,"title": "Google Cloud in salmon: what exists, and how little of it has met a real project"
+,"title": "Google Cloud in salmon: in production at Buckette, and what the tests cover"
 }
 
 =base:topic.json
 {"topics":["log"]
-,"keywords":["gcp", "google cloud", "gcloud", "cloud run", "compute engine", "load balancer", "cloud dns", "maturity", "testing"]
+,"keywords":["gcp", "google cloud", "gcloud", "cloud run", "compute engine", "load balancer", "cloud dns", "maturity", "testing", "buckette"]
 }
 
 =base:social.json
@@ -24,27 +24,21 @@
 }
 
 =base:summary.cmark
-An inventory of the Google Cloud nodes, recipes and binaries in salmon, grouped by what they let you build, with a plain account of which parts have run against a real project and which are tested in-process only.
+Salmon runs in production on Google Cloud in Buckette's control plane. This post inventories the GCP nodes, recipes and binaries by what they let you build, and says what salmon's own automated test suite covers: mostly in-process tests.
 
 =base:main-content.cmark
 
-# Google Cloud in salmon: what exists, and how little of it has met a real project
+# Google Cloud in salmon: in production at Buckette, and what the tests cover
+
+Salmon is in production use on Google Cloud, in the control plane of
+[Buckette](https://www.buckette.co/). There it runs multi-step workflows
+such as deleting tenants, provisioning buckettes and preparing images for
+self-hosting, across multiple GCS setups, and it provisions and runs
+ephemeral infrastructure for tests.
 
 Salmon has seventeen Google Cloud builtin modules, six recipes and two
 binaries. This post lists them by what you can build, explains how a GCP
-node behaves, and says how much of it has actually run against Google. The
-answer to that last question comes first, because it should shape how you
-read the rest: **most of the GCP coverage is Layer 0 today.**
-
-Layer 0 means in-process tests. They check the rendered `gcloud` argument
-lists and the pure functions that turn `gcloud` output into a verdict. Some
-of them also run the generated shell scripts against a stand-in `gcloud`,
-which is a shell function and not a recording. The JSON those tests feed in
-is mostly written from the APIs' documented resource shapes; it was not
-captured from a real project. Such tests show that the code does what its
-author meant, not that Google agrees. The
-[maturity matrix](/maturity.html) gives the same picture for the whole
-project.
+node behaves, and ends with what salmon's own automated test suite covers.
 
 ## How a GCP node works
 
@@ -179,9 +173,25 @@ which publishes a local directory with `gcloud storage rsync` and checks
 with a dry run. `SreBox.Gcp.PlakarGcsBackup` puts a Plakar backup store in
 a bucket.
 
-## What has run against Google, or been seen live
+## What the test suite covers
 
-The notes record exactly these:
+Separately from that production use, salmon's own automated tests reach
+the GCP modules mostly at one level: **most of the GCP test coverage is
+Layer 0 today.**
+
+Layer 0 means in-process tests. They check the rendered `gcloud` argument
+lists and the pure functions that turn `gcloud` output into a verdict. Some
+of them also run the generated shell scripts against a stand-in `gcloud`,
+which is a shell function and not a recording. The JSON those tests feed in
+is mostly written from the APIs' documented resource shapes; it was not
+captured from a real project. Such tests show that the code does what its
+author meant, not that Google agrees. The
+[maturity matrix](/maturity.html) gives the same picture for the whole
+project.
+
+### Runs against Google recorded in the repository
+
+The module notes record these:
 
 - **`salmon-gcp-toy` tiers 0 and 1.** Tier 0 covers the project, billing,
   APIs, a bucket, a service account, two IAM bindings and an Artifact
@@ -200,10 +210,11 @@ The notes record exactly these:
   routes unless the declaration opts in with a constructor whose name says
   why.
 
-## What has not
+### Not covered beyond Layer 0
 
-Everything else is Layer 0 or less. In particular, none of the following has
-met a real project:
+Everything else is tested at Layer 0 or less in the repository. In
+particular, the repository records no run of the following against a real
+project:
 
 - the rest of the toy: the one-pass tier 2 hand-off, the second VM reached
   over internal addresses, the secret delivery to the VM, tier 3's
@@ -223,14 +234,14 @@ the exact commands and output shapes that are assumed and not yet recorded.
 The [module notes](/docs-module-notes.html) say for each module what was run
 and what was not.
 
-## What comes next
+### What comes next
 
 Running the toy by hand closed the first gaps, and it is slow to repeat.
-The plan is opt-in tests that run against a real GCP project you
-provide, kept out of the default `cabal test`, like the qemu tests. **They
-are planned, not built.** Until they exist, read the GCP modules as careful,
-documented guesses about Google's behavior, checked against Google in only a
-few places. Each module's notes say which places those are.
+Opt-in tests that run against a real GCP project you provide, kept out of
+the default `cabal test` like the qemu tests, are proposed in
+[pull request 417](https://github.com/lucasdicioccio/salmon/pull/417).
+**It is not merged.** Until such tests exist, the automated suite checks
+Google's behavior in only a few places; each module's notes say which.
 
 =base:main-css.tramaj-json
 { "format": "css"

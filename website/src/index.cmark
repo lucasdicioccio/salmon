@@ -114,6 +114,8 @@ reach each builtin and recipe.
 [the tunnel's modes](/log-tunnel-modes.html): how far each part has been
 taken, and what has actually been run.
 
+**Sponsors.** [Koli SAS and Buckette](/sponsors.html).
+
 <script src="js/topicgraph.js"></script>
 
 =base:main-css.tramaj-json
