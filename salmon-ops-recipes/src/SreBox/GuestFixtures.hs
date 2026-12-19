@@ -260,6 +260,7 @@ defaultTargets =
     , "salmon-migrator"
     , "salmon-init-supervisor-fixture"
     , "salmon-interrupted-up-fixture"
+    , "salmon-debian-packages-fixture"
     ]
 
 -- | The Debian flavour.

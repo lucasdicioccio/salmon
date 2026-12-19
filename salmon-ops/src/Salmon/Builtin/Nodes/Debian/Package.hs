@@ -12,6 +12,7 @@ import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Reporter
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
+import Control.Exception (Exception, throwIO)
 import Data.Dynamic (fromDynamic, toDyn)
 import Data.Foldable (toList)
 import qualified Data.List as List
@@ -29,6 +30,7 @@ import System.IO.Unsafe (unsafePerformIO)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess, env, proc)
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text (lenientDecode)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 
@@ -42,6 +44,8 @@ data AptCommand
     = AptInstall !(NEList.NonEmpty Package)
     | -- | the index refresh, on behalf of these packages
       AptUpdate !(NEList.NonEmpty Package)
+    | -- | the @apt-get -s remove@ asked before any removal (see 'removePackages')
+      AptRemoveSimulated !(NEList.NonEmpty Package)
     | AptRemove !(NEList.NonEmpty Package)
     deriving (Show)
 
@@ -75,14 +79,14 @@ debWith r pkg =
         baseEnv <- getEnvironment
         Binary.untrackedExec (aptInstallCommand baseEnv) pkgs "" (contramap (RunAptGet (AptInstall pkgs)) r)
     downAction :: IO ()
-    downAction =
-        Binary.untrackedExec aptUninstallCommand pkgs "" (contramap (RunAptGet (AptRemove pkgs)) r)
+    downAction = removePackages r pkgs
 
 {- | Every Debian package node's @down@ made a no-op, over the whole graph
 (an 'fmap' reaches the dependencies too, which is the point here).
 
 'deb' and 'debs' remove what they install: @run down@ runs
-@apt-get remove -q PKG@ for every package a declaration brought in, and the
+@apt-get remove@ for every package a declaration brought in, refusing when
+apt would take anything else with them ('removePackages'), and the
 builtins keep doing so (escalation @202e9103@, option B). A recipe whose
 packages are the machine's rather than its own (@systemd@ through
 'Salmon.Builtin.Nodes.Debian.OS.systemctl', @wireguard@, @iproute2@,
@@ -138,8 +142,7 @@ debsWith r pkgs =
         baseEnv <- getEnvironment
         Binary.untrackedExec (aptInstallCommand baseEnv) dedupedPkgs "" (contramap (RunAptGet (AptInstall dedupedPkgs)) r)
     downAction :: IO ()
-    downAction =
-        Binary.untrackedExec aptUninstallCommand dedupedPkgs "" (contramap (RunAptGet (AptRemove dedupedPkgs)) r)
+    downAction = removePackages r dedupedPkgs
 
 -------------------------------------------------------------------------------
 
@@ -569,12 +572,163 @@ aptUpdateCommand :: [(String, String)] -> Binary.Command "apt-get" ()
 aptUpdateCommand baseEnv =
     Binary.Command $ \() -> (proc "apt-get" ["update", "-q"]){env = Just (("DEBIAN_FRONTEND", "noninteractive") : baseEnv)}
 
-aptUninstallCommand :: Binary.Command "apt-get" (NEList.NonEmpty Package)
-aptUninstallCommand = Binary.Command aptUninstallProcess
+aptUninstallCommand :: [(String, String)] -> Binary.Command "apt-get" (NEList.NonEmpty Package)
+aptUninstallCommand baseEnv = Binary.Command $ \pkgs -> aptUninstallProcess pkgs baseEnv
 
-aptUninstallProcess :: NEList.NonEmpty Package -> CreateProcess
-aptUninstallProcess pkgs =
-    proc "apt-get" args
+{- | @apt-get remove -y -q PKG...@. Only ever run after
+'aptSimulateRemoveProcess' said these packages and nothing else would go:
+see 'removePackages'.
+-}
+aptUninstallProcess :: NEList.NonEmpty Package -> [(String, String)] -> CreateProcess
+aptUninstallProcess pkgs baseEnv =
+    (proc "apt-get" args){env = Just (("DEBIAN_FRONTEND", "noninteractive") : baseEnv)}
   where
     args :: [String]
-    args = ["remove", "-q"] <> [Text.unpack pkg.pkgName | pkg <- toList pkgs]
+    args = ["remove", "-y", "-q"] <> [Text.unpack pkg.pkgName | pkg <- toList pkgs]
+
+aptSimulateRemoveCommand :: [(String, String)] -> Binary.Command "apt-get" (NEList.NonEmpty Package)
+aptSimulateRemoveCommand baseEnv = Binary.Command $ \pkgs -> aptSimulateRemoveProcess pkgs baseEnv
+
+{- | @apt-get -s remove -q PKG...@ with @LC_ALL=C@ (the summary line is a
+translated string). Needs no root and changes nothing.
+-}
+aptSimulateRemoveProcess :: NEList.NonEmpty Package -> [(String, String)] -> CreateProcess
+aptSimulateRemoveProcess pkgs baseEnv =
+    (proc "apt-get" args){env = Just (("LC_ALL", "C") : ("DEBIAN_FRONTEND", "noninteractive") : filter ((`notElem` ["LC_ALL", "DEBIAN_FRONTEND"]) . fst) baseEnv)}
+  where
+    args :: [String]
+    args = ["-s", "remove", "-q"] <> [Text.unpack pkg.pkgName | pkg <- toList pkgs]
+
+{- | The @down@ of 'deb', 'debs' and 'batchPackages'' removal batch (bug
+@15bfcaba@, the owner's answer to escalation @adaf4623@, 2026-12-19).
+
+@apt-get remove@ removes the packages named /and every installed package
+depending on them/, and asks before doing so; with stdin detached it used to
+abort at that prompt, so @run down@ never removed anything. Now:
+
+1. @apt-get -s remove -q PKG...@ (a simulation: no root, no change) says
+   what a removal would take;
+2. if that is anything other than the declared packages
+   ('interpretRemovalSimulation'), the @down@ __fails__ with a
+   'RemovalRefused' naming the undeclared ones, and nothing is removed: a
+   package another one (declared or not, ours or the machine's) stands on is
+   not ours to take away with it;
+3. if nothing would be removed (none of them is installed), nothing runs;
+4. otherwise @apt-get remove -y -q PKG...@.
+
+Stdin stays detached for both commands, as for every child. What is not
+closed: the window between the simulation and the removal. A package
+installed in between that depends on one of these would go with it; apt has
+no flag making @remove@ refuse to remove more than it was named.
+-}
+removePackages :: Reporter Report -> NEList.NonEmpty Package -> IO ()
+removePackages r pkgs = do
+    baseEnv <- getEnvironment
+    out <- Binary.untrackedExecOutput (aptSimulateRemoveCommand baseEnv) pkgs "" (contramap (RunAptGet (AptRemoveSimulated pkgs)) r)
+    case interpretRemovalSimulation names (Text.decodeUtf8With Text.lenientDecode out) of
+        Left refused -> throwIO refused
+        Right [] -> pure ()
+        Right _ -> Binary.untrackedExec (aptUninstallCommand baseEnv) pkgs "" (contramap (RunAptGet (AptRemove pkgs)) r)
+  where
+    names = pkgName <$> toList pkgs
+
+-- | Why a package node's @down@ removed nothing: see 'removePackages'. Its 'Show' is the node's failure text.
+data RemovalRefused
+    = -- | the packages declared, and those apt would also remove
+      WouldAlsoRemove ![Text] ![Text]
+    | -- | the simulation's output could not be read as a removal plan
+      UnreadableSimulation ![Text] !Text
+    deriving (Eq)
+
+instance Show RemovalRefused where
+    show (WouldAlsoRemove declared extra) =
+        Text.unpack $
+            "refusing to remove "
+                <> Text.intercalate ", " declared
+                <> ": apt-get would also remove packages not declared here: "
+                <> Text.intercalate ", " extra
+                <> " (apt-get -s remove); nothing was removed"
+    show (UnreadableSimulation declared why) =
+        Text.unpack $
+            "refusing to remove "
+                <> Text.intercalate ", " declared
+                <> ": could not read apt-get -s remove's plan ("
+                <> why
+                <> "); nothing was removed"
+
+instance Exception RemovalRefused
+
+{- | What an @LC_ALL=C apt-get -s remove@ of the declared names would remove,
+or why that is refused; split out for testability.
+
+The removals are its @Remv NAME [VERSION]@ (and @Purg@) lines, architecture
+suffix dropped. A name apt resolved to another (@Note, selecting
+'openssh-client' instead of 'ssh-client'@, a virtual name with one installed
+provider) counts as declared, since that is what the declaration means to
+apt. The summary line (@N upgraded, N newly installed, N to remove and N not
+upgraded.@) must be there and its count must match the lines read: anything
+else is a format this does not understand, and is refused rather than
+guessed at.
+-}
+interpretRemovalSimulation :: [Text] -> Text -> Either RemovalRefused [Text]
+interpretRemovalSimulation declared out =
+    case summaryCount of
+        Nothing -> Left (UnreadableSimulation declared "no summary line")
+        Just n
+            | n /= length removed ->
+                Left (UnreadableSimulation declared ("it says " <> Text.pack (show n) <> " to remove and lists " <> Text.pack (show (length removed))))
+        _ -> case filter (`Set.notMember` allowed) removed of
+            [] -> Right removed
+            extra -> Left (WouldAlsoRemove declared extra)
+  where
+    ls :: [Text]
+    ls = Text.strip <$> Text.lines out
+
+    removed :: [Text]
+    removed =
+        Set.toList . Set.fromList $
+            [ stripArch (Text.takeWhile (/= ' ') rest)
+            | l <- ls
+            , Just rest <- [Text.stripPrefix "Remv " l, Text.stripPrefix "Purg " l]
+            ]
+
+    declaredSet :: Set Text
+    declaredSet = Set.fromList (stripArch <$> declared)
+
+    allowed :: Set Text
+    allowed = declaredSet <> Set.fromList [stripArch new | (new, old) <- selections, Set.member (stripArch old) declaredSet]
+
+    selections :: [(Text, Text)]
+    selections = [sel | l <- ls, Just sel <- [selecting l]]
+
+    -- "Note, selecting 'NEW' instead of 'OLD'"
+    selecting :: Text -> Maybe (Text, Text)
+    selecting l = do
+        rest <- Text.stripPrefix "Note, selecting '" l
+        let (new, r1) = Text.breakOn "'" rest
+        r2 <- Text.stripPrefix "' instead of '" r1
+        let (old, r3) = Text.breakOn "'" r2
+        if Text.isPrefixOf "'" r3 then Just (new, old) else Nothing
+
+    -- "0 upgraded, 0 newly installed, 2 to remove and 0 not upgraded."
+    summaryCount :: Maybe Int
+    summaryCount =
+        case [w | l <- ls, Text.isInfixOf " newly installed, " l, Just w <- [countBefore " to remove" l]] of
+            (n : _) -> Just n
+            [] -> Nothing
+
+    countBefore :: Text -> Text -> Maybe Int
+    countBefore marker l =
+        case Text.breakOn marker l of
+            (before, after)
+                | not (Text.null after)
+                , [(n, "")] <- reads (Text.unpack (lastWord before)) ->
+                    Just n
+            _ -> Nothing
+
+    lastWord :: Text -> Text
+    lastWord = last . ("" :) . Text.words
+
+    -- dpkg and apt print "name:arch" for a package of another architecture
+    stripArch :: Text -> Text
+    stripArch = Text.strip . Text.takeWhile (/= ':')

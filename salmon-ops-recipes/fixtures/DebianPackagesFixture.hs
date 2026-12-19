@@ -17,9 +17,9 @@ registered, as for a binary built with plain @execCommandOrSeed@:
 The Layer 3 guests have no salmon on them, so the spec copies this binary over.
 Build it for a guest with
 
-> salmon-guest-fixtures config build --static --target salmon-debian-packages-fixture | salmon-guest-fixtures run up
+> salmon-guest-fixtures config build --static | salmon-guest-fixtures run up
 
-(it is not one of 'SreBox.GuestFixtures.defaultTargets').
+(it is one of 'SreBox.GuestFixtures.defaultTargets').
 -}
 module Main (main) where
 

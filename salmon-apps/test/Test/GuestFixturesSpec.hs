@@ -86,8 +86,8 @@ mounts = do
 targets :: IO ()
 targets = do
     assertEqual
-        "the six binaries a spec copies into a guest"
-        ["salmon-postgres-replication-fixture", "salmon-wireguard-mesh-fixture", "salmon-pg-backup", "salmon-migrator", "salmon-init-supervisor-fixture", "salmon-interrupted-up-fixture"]
+        "the seven binaries a spec copies into a guest"
+        ["salmon-postgres-replication-fixture", "salmon-wireguard-mesh-fixture", "salmon-pg-backup", "salmon-migrator", "salmon-init-supervisor-fixture", "salmon-interrupted-up-fixture", "salmon-debian-packages-fixture"]
         GF.defaultTargets
     let script = GF.buildScript ["a", "b"]
     assertBool "built together" (has "cabal build --builddir=/cabal/builddir 'a' 'b'" script)
