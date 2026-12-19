@@ -141,6 +141,11 @@ data HaproxyConfig
     -- silent for long stretches, so this is minutes, not seconds
     , haproxy_stats :: Maybe (Text, Int)
     -- ^ bind address and port of the read-only status page, if wanted
+    , haproxy_prometheus :: Maybe (Text, Int)
+    -- ^ bind address and port of HAProxy's own Prometheus exporter
+    -- (@GET \/metrics@, plain HTTP, no authentication), if wanted. Needs a
+    -- HAProxy built with it (@USE_PROMEX@; Debian's is). Absent renders
+    -- nothing, so a configuration without it is the file it was.
     , haproxy_user :: Text
     -- ^ who the process runs as. The Debian package creates @haproxy@; a
     -- listener on a port below 1024 needs somebody who may bind it.
@@ -168,6 +173,7 @@ patroniRouter members =
         , haproxy_connect_timeout_seconds = 4
         , haproxy_idle_timeout_seconds = 1800
         , haproxy_stats = Nothing
+        , haproxy_prometheus = Nothing
         , haproxy_user = "haproxy"
         , haproxy_group = "haproxy"
         }
@@ -186,6 +192,7 @@ validate cfg =
         , ["member name " <> quoted n <> " is not a valid server name" | n <- memberNames, not (validName n)]
         , ["listener name " <> quoted n <> " is declared more than once" | n <- duplicates listenerNames]
         , ["listener name \"stats\" is taken by the status page" | Just _ <- [cfg.haproxy_stats], "stats" `elem` listenerNames]
+        , ["listener name \"prometheus\" is taken by the metrics exporter" | Just _ <- [cfg.haproxy_prometheus], "prometheus" `elem` listenerNames]
         , ["member name " <> quoted n <> " is declared more than once" | n <- duplicates memberNames]
         , ["port " <> tshow p <> " is bound more than once" | p <- duplicates boundPorts]
         , ["port " <> tshow p <> " is not a port" | p <- boundPorts <> memberPorts, p < 1 || p > 65535]
@@ -199,9 +206,9 @@ validate cfg =
     k = cfg.haproxy_checks
     listenerNames = fmap (.listener_name) cfg.haproxy_listeners
     memberNames = fmap (.member_name) cfg.haproxy_members
-    boundPorts = fmap (.listener_port) cfg.haproxy_listeners <> maybe [] (\(_, p) -> [p]) cfg.haproxy_stats
+    boundPorts = fmap (.listener_port) cfg.haproxy_listeners <> maybe [] (\(_, p) -> [p]) cfg.haproxy_stats <> maybe [] (\(_, p) -> [p]) cfg.haproxy_prometheus
     memberPorts = concat [[m.member_pg_port, m.member_rest_port] | m <- cfg.haproxy_members]
-    bindAddrs = fmap (.listener_bind_addr) cfg.haproxy_listeners <> maybe [] (\(a, _) -> [a]) cfg.haproxy_stats
+    bindAddrs = fmap (.listener_bind_addr) cfg.haproxy_listeners <> maybe [] (\(a, _) -> [a]) cfg.haproxy_stats <> maybe [] (\(a, _) -> [a]) cfg.haproxy_prometheus
     quoted t = "\"" <> t <> "\""
     duplicates :: (Ord a) => [a] -> [a]
     duplicates xs = [x | (x : _ : _) <- group (sort xs)]
@@ -236,6 +243,7 @@ renderConfig cfg =
                 , "    timeout check " <> tshow k.checks_timeout_seconds <> "s"
                 ]
             , maybe [] renderStats cfg.haproxy_stats
+            , maybe [] renderPrometheus cfg.haproxy_prometheus
             , concatMap renderListener cfg.haproxy_listeners
             ]
   where
@@ -249,6 +257,19 @@ renderConfig cfg =
         , "    bind " <> addr <> ":" <> tshow port
         , "    stats enable"
         , "    stats uri /"
+        ]
+
+    -- HAProxy's own exporter (a "service", answering the request itself):
+    -- per-frontend, per-backend and per-server counters, among them each
+    -- member's check state behind each listener
+    renderPrometheus :: (Text, Int) -> [Text]
+    renderPrometheus (addr, port) =
+        [ ""
+        , "frontend prometheus"
+        , "    mode http"
+        , "    bind " <> addr <> ":" <> tshow port
+        , "    http-request use-service prometheus-exporter if { path /metrics }"
+        , "    no log"
         ]
 
     renderListener :: Listener -> [Text]
