@@ -56,6 +56,7 @@ library
                    , SreBox.RoleSupervisorFixture
                    , SreBox.InterruptedUp
                    , SreBox.DebianPackageSmoke
+                   , SreBox.CronFires
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
@@ -179,6 +180,21 @@ executable salmon-debian-packages-fixture
     build-depends:    base >=4.16.3.0 && <4.22
                     , optparse-applicative ^>=0.19.0.0
                     , optparse-generic ^>=1.5.3
+                    , salmon-ops ^>=0.5.0.0
+                    , salmon-ops-recipes
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+-- The guest half of Test.CronTaskVmSpec (Layer 3): a cron.d entry the guest's
+-- cron daemon fires. Copied onto the smoke guest, built static by
+-- salmon-guest-fixtures --target. See fixtures/CronTaskFixture.hs.
+executable salmon-crontask-fixture
+    main-is:          CronTaskFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , aeson >=2.2.5.1 && <2.4
+                    , bytestring ^>=0.12.2.0
+                    , mtl ^>=2.3.1
                     , salmon-ops ^>=0.5.0.0
                     , salmon-ops-recipes
     ghc-options:      -threaded
@@ -310,6 +326,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InitImageSpec
                     , Test.InterruptedUpVmSpec
                     , Test.DebianPackageVmSpec
+                    , Test.CronTaskVmSpec
                     , Test.QemuResolveKernelSpec
                     , Test.QemuShutdownSpec
                     , Test.QemuSmokeSpec
