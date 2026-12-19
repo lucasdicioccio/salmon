@@ -1137,6 +1137,51 @@ not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no
   them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them);
   TCG (only KVM was used).
 
+### `Test.InitReattachVmSpec`: PolicyBoot, supervision by declared policy (feature `94991615`, milestone 4 / Testing 3)
+
+`specs/salmon-as-init.md` milestone 4 ("nothing to build"): a killed service comes back by its `Supervision`, a
+crash-looper parks after `supGiveUpAfter`, and the boot order is what `run tree` printed. A fifth boot of the same
+rootless guest, `PolicyBoot`.
+
+- **`SreBox.SupervisionRoleFixture`** + executable `salmon-supervision-role-fixture` (`fixtures/`; **not** a
+  `GuestFixtures.defaultTargets` entry, so the default directive renders as before; build it with
+  `salmon-guest-fixtures config build --static --target salmon-supervision-role-fixture`). A role (`roleMain`), seed
+  `--giveUpAfter N --seconds S` (both positive, else a bad seed), four `SalmonInit.service` slots under an
+  `Actionless` root: `base`, `middle` (on `base`), `top` (on `middle`, `supRestart = Never`), each `busybox sleep S`;
+  and `crasher` (`busybox false`, `supGiveUpAfter = Just N`), on nothing. Policies are `defaultSupervision` amended,
+  through `amendNode`. Each node's shorthand is `svc-SLOT`, not the builtin's `salmon-init-service`: `run tree`'s
+  `  <- NAME` lines name a dependency by its **shorthand** (`Help.dagLines`), so with four nodes all called
+  `salmon-init-service` the printed tree does not say which depends on which (refs are hashed; see the decision below).
+- **The case**: before booting, the test runs the same static binary on the host, `config SEED | run tree`, and
+  parses it (`parseRunTree`). In the guest: every slot's first `Spawned`/`Started` pid; sorted by pid (PID 1's own
+  order in a fresh guest) it must agree with every printed edge and start exactly the printed nodes (`orderAgrees`).
+  Then `serve: svc-crasher gave up after 3 consecutive failures` and exactly three crasher starts; `middle`
+  `kill -9`: its `Exited ... (Signaled 9)`, a new pid, PID 1's child, and `top` still the same process (OneForOne);
+  `top` `kill -9`: its exit, and no new start of `top` within 6 s, the crasher still at three; `ctl status` names both.
+- **Found, not asserted (owner decision pending)**: any serve **command** (`ctl status` included) runs `stopTending`;
+  a machine holding a process is kept, but one that is not (an exited `Never` node, a given-up node) is `let go`, and
+  the next `startTending` tends it afresh from a `Converged` node whose check says `Failure`. Seen in every run: after
+  one `ctl status`, `top` (Never) was spawned again and the crasher looped and gave up a second time (three more
+  starts, PID 1 now deferring them on its own backoff). So under a role supervisor a `Never` or a give-up holds only
+  until somebody types anything. The case prints a `NOTE (not asserted, ...)` line with the pids rather than failing.
+- **Order caveat**: Upkeep marks a managed node `Up` as soon as its action's thread starts, before PID 1 has
+  answered the spawn; a dependant's own spawn goes after its check (a `query` round trip on the same connection),
+  so in practice the dependency's request is first, but nothing orders the two requests. Three runs agreed.
+- **Layer 0** (in the same group): the fixture's dag (refs `salmon-init:SLOT`, shorthands, `Reattach`, `managed`,
+  each policy as declared, the chain's dependencies); `Help.dagLines` of it parsed; `configure` refusing a zero or
+  negative limit or duration; the boot document and placements; QuickCheck: node lines (`Spawned`/`Started`/
+  `Attached`/`Exited` with any slot, pid and status, after console noise) parse back, other reports and the other
+  fixture's prefix do not; `orderAgrees` accepts any start order a random acyclic tree allows and refuses one with a
+  node dropped, one started twice, or an edge's ends swapped.
+- **What was run** (2026-12-19, qemu with KVM, the rootless smoke tree's Debian 6.12 kernel, Ubuntu's static busybox
+  1.37.0, a musl `salmon-init` built from this tree, the fixture built static in the Alpine container to a scratch
+  `SALMON_GUEST_FIXTURES_DIR`): `-p '/services survive/'`, all 27 cases, PolicyBoot ~22 s, three runs (one with
+  RoleBoot skipped for want of its fixture, two with all five boots). `withGuest` now dumps the serial transcript
+  (`SALMON_INIT_VM_TRANSCRIPT=1`) when a case fails, too.
+- **What was not run**: `force`/`recheck` of the parked crasher (the documented way out of a give-up); `RestForOne`;
+  a watchdog; `supStableAfter` resetting a tally; the supervisor itself killed while a node is parked (milestone 5);
+  TCG.
+
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 
 The recipe of `specs/self-hosted-tunnel.md` 7.4: a service declared as a `Quadlet.Container`
