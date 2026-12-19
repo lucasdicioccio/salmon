@@ -11299,3 +11299,56 @@ paths the script reads, so a code change makes the site stale (a rebuild per cod
 **Run**: `build-site.sh` into a scratch directory and an internal link and anchor check of the output.
 `docs/` was not regenerated in the PR. Not done: a machine-readable record of heavy test runs, which would
 let the matrix say "ran on" instead of "exists".
+
+### `Test.HardResetVmSpec`: a hard reset, and a system-scope unit back by `WantedBy=` (feature `76900bdc`)
+
+A `system_reset` of a guest booted from **its own tree**, `hard-reset` (`vmRootfs "hard-reset"`, the smoke tree's
+recipe at its own path, booted by no other spec; it booted the shared smoke tree before the rebase onto `a5f2ab25`),
+through qemu's monitor (`Qemu.reset`, used against a real guest for the first
+time), and `SreBox.InterruptedUp`'s system-scope unit (`WantedBy=multi-user.target`) coming back at boot with no
+salmon pass. No new fixture (it runs `salmon-interrupted-up-fixture`, a default target), no root. Build the tree with
+`salmon-qemu-smoke-rootfs-fixture "$USER" $R/hard-reset/root`, as root or under `salmon-qemu-rootless-rootfs build`.
+
+- **What a reset keeps here.** The root is a 9p `passthrough` export, qemu has `cap_dac_override,cap_chown,cap_fowner`,
+  so the guest's root writes the tree as root. The mount is `9p rw,relatime,access=client,trans=virtio`: no
+  `cache=`, so `cache=none`, and a write has reached the qemu process (which a reset leaves alone) when it returns.
+  `/run` and `/tmp` are tmpfs and are lost. So **this test writes its tree**: an overlay with its upper layer in
+  `/run` would be gone after a reset, and the unit and its link have to be there when PID 1 reads its unit
+  directories. Unit file and `enable` link go into the tree's `/etc/systemd/system`, the state directory into
+  `/var/lib/salmon-hard-reset`.
+- **Keeping the tree clean**: `scrubPaths` (the link, the unit file, the state directory) are removed in the guest
+  (`disable --now`, `rm -rf`, `daemon-reload`) before the first pass when the host sees any of them (said on
+  stderr), and in a `finally` while the guest answers; then the host lists what is still there. Before each reset,
+  `journalctl --relinquish-var` moves the journal to `/run`, so no half-written journal file stays in the tree. If
+  qemu dies mid-test, the unit stays (the host cannot remove root's files) and starts a harmless `sleep` on later
+  boots of this tree until this test runs again; the skip path names what is left.
+- **The case** (one qemu, three guest boots): `run up` (one start in `STATE/starts`); `system_reset` with no `sync`;
+  wait for another `boot_id` and `systemctl is-system-running --wait`; a marker in `/run` is gone; the unit is
+  active, `is-enabled` says `enabled`, `starts` is 2. The next `run up` exits 0 with the same `MainPID` and still two
+  starts (skipped by its check). **Control**: `systemctl disable` (the unit keeps running), reset: the unit is
+  inactive and `starts` still 2, so the link is what brought it back; `run up` re-enables and starts it (3). `run
+  down` exits 0 and the host sees no unit file, link, script or marker; the scrub then takes the state directory.
+- `Test.Harness.VmAccess` gained `vmMonitorSocket` (the path `withVmAt` already gave qemu); nothing else in the harness
+  changed. In the qemu tier after `InterruptedUpVmSpec`, behind `SALMON_TEST_VMS=1`, the `hard-reset` tree (the skip
+  names the command that builds it) and the fixture. Two runs at once on this tree are not locked out, as for the
+  `interrupted-up` and `crontask` trees above.
+- **Layer 0**: the spec's paths (none on a tmpfs), the unit's `[Install]` is `WantedBy=multi-user.target`, and
+  `scrubScript` run twice against a stand-in root (only the test's paths go, a sibling unit and link stay);
+  QuickCheck: `scrubPaths` is the link, the unit and the state directory, never a shared directory.
+
+**Run (2026-12-19, before the move to its own tree; qemu 10.2.1, KVM, the smoke guest Debian 13.8 / systemd 257, the fixture from the Alpine musl
+container, `PATH` without `podman`):** the case passed (74 s, boot and teardown included), Layer 0 passed. Afterwards the
+tree held none of `scrubPaths`, no new `*.journal~`, and no qemu process was left. **Negative control**: with the
+control's `systemctl disable` replaced by `true`, the case failed with "a disabled unit came back after the reset",
+and the `finally` scrub left the tree clean after that failure too. **Not run / not covered**: a reset in the middle
+of a `run up` (the `kill -9` spec covers the driver dying, not the machine); a unit file half-written at the reset
+(salmon writes beside and renames, and `cache=none` makes it moot here; a guest on a block device with a page
+cache is the case where it matters, not tested); user-scope units (lingering) and quadlets after a reset; `run
+serve` re-adopting after a reset; TCG; qemu dying mid-test (the leftover path is reasoned about, not exercised).
+
+**Run after the rebase (2026-12-20, its own tree, no root, qemu 10.2.1 with KVM):** the `hard-reset` tree built with
+`salmon-qemu-rootless-rootfs build TREE -- salmon-qemu-smoke-rootfs-fixture "$USER" TREE` (ownership boot `done
+files=14978 unmapped=0`, root owned by `0`), under a scratch `SALMON_TEST_VMS_ROOT` holding only that tree, the
+fixture the static (musl) build of the same day. With `PATH` lacking `podman`: the case passed (91 s); every other
+heavy case before it skipped (no podman, no tree). Afterwards the tree held none of `scrubPaths` and no qemu process
+was left. Layer 0 (4 cases) passed. The negative control was not re-run after the move.
