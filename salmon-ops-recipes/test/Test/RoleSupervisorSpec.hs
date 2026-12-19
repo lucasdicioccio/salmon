@@ -14,8 +14,8 @@ Layer 1: 'superviseRole' in-process, over a unix socket in a temp
 directory, with a small role whose node writes a file: the boot document is
 configured and converged once, @status@ answers on the socket, @quit@ is
 refused and the loop keeps serving, @up@ from a client converges, and an
-unreadable or missing boot document still serves (an empty world, or the
-compiled-in seeds). No PID 1 is involved: the VM boot under a real
+missing or broken boot document falls back to the compiled-in seeds (and a
+broken one says so on the console). No PID 1 is involved: the VM boot under a real
 @salmon-init@ is "Test.InitReattachVmSpec"'s @RoleBoot@ case.
 -}
 module Test.RoleSupervisorSpec (tests) where
@@ -67,13 +67,14 @@ tests =
             , testCase "the role's serve flags go through `run serve`'s parser" serveFlags
             , testCase "defaults: /etc/salmon-init.json, /run/<role>/serve.sock, PID 1's socket" defaults
             , testCase "reading the boot document: missing, broken, good" readingBoot
+            , testCase "the boot console line: a broken document names the fallback, never its content" bootMessages
             , testCase "failure lines: refused commands and a failed pass" failureLines
             , testProperty "no report off the serve stream is a failure" propNotServeNeverFails
             ]
         , testGroup
             "Layer 1 (in-process supervisor, unix socket)"
             [ testCase "boots from the document, answers status, refuses quit, takes up" supervises
-            , testCase "a broken boot document: reported, an empty world served" brokenBoot
+            , testCase "a broken boot document: reported, the compiled-in seeds declared" brokenBoot
             , testCase "no boot document: the compiled-in seeds" staticSeeds
             ]
         ]
@@ -138,7 +139,8 @@ bootLinesCase = do
         [Serve.Batch [(Serve.Origin "boot", Serve.Declare Serve.Add ["--x", "1"]), (Serve.Origin "boot", Serve.DeclareInline Serve.Add "boot" v)]]
         (bootLines (BootDocument doc))
     assertEqual "an empty document declares nothing" [] (bootLines (BootDocument (Follow.Document "d0" [] Nothing)))
-    assertEqual "unreadable" [] (bootLines (BootUnreadable "x"))
+    assertEqual "broken, nothing compiled in" [] (bootLines (BootBroken "x" []))
+    assertEqual "broken: the static seeds" [Serve.Batch [(bootOrigin, Serve.Declare Serve.Add ["s"])]] (bootLines (BootBroken "x" [Follow.SeedWords ["s"]]))
     assertEqual "following" [] (bootLines BootFollowing)
     assertEqual "static" [Serve.Batch [(bootOrigin, Serve.Declare Serve.Add ["s"])]] (bootLines (BootStatic [Follow.SeedWords ["s"]]))
 
@@ -199,14 +201,30 @@ readingBoot = withSocketDir $ \tmp -> do
     readBoot r >>= assertEqual "missing: the static seeds" (BootStatic [Follow.SeedWords ["s"]])
     writeFile (tmp </> "boot.json") "{not json"
     readBoot r >>= \case
-        BootUnreadable _ -> pure ()
+        BootBroken _ es -> assertEqual "broken: the static seeds" [Follow.SeedWords ["s"]] es
         other -> assertFailure ("broken: " <> show other)
     writeFile (tmp </> "boot.json") "{\"salmon\": 2, \"id\": \"x\", \"seeds\": []}"
     readBoot r >>= \case
-        BootUnreadable e -> assertBool (Text.unpack e) ("salmon=2" `Text.isInfixOf` e)
+        BootBroken e es -> do
+            assertBool (Text.unpack e) ("salmon=2" `Text.isInfixOf` e)
+            assertEqual "wrong version: the static seeds" [Follow.SeedWords ["s"]] es
         other -> assertFailure ("wrong version: " <> show other)
     LByteString.writeFile (tmp </> "boot.json") (encode (Follow.Document "d1" [Follow.SeedWords ["--x"]] Nothing))
     readBoot r >>= assertEqual "good" (BootDocument (Follow.Document "d1" [Follow.SeedWords ["--x"]] Nothing))
+
+bootMessages :: Assertion
+bootMessages = withSocketDir $ \tmp -> do
+    let r = role0{roleBootDocument = tmp </> "boot.json", roleStaticSeeds = [Follow.SeedWords ["--token", "s3cret-in-static"]]}
+    -- a seed in the broken document that looks like a secret
+    writeFile r.roleBootDocument "{\"salmon\": 1, \"id\": \"x\", \"seeds\": [{\"seed\": [\"--token\", \"s3cret-in-doc\"]}"
+    boot <- readBoot r
+    let m = bootMessage r boot
+    assertBool ("names the document: " <> Text.unpack m) (Text.pack r.roleBootDocument `Text.isInfixOf` m)
+    assertBool ("says it is broken: " <> Text.unpack m) ("is broken" `Text.isInfixOf` m)
+    assertBool ("says the compiled-in seeds are used: " <> Text.unpack m) ("booting from 1 compiled-in seed(s) instead" `Text.isInfixOf` m)
+    assertBool ("no seed content: " <> Text.unpack m) (not ("s3cret" `Text.isInfixOf` m))
+    let m0 = bootMessage r{roleStaticSeeds = []} (BootBroken "e" [])
+    assertBool ("nothing compiled in: an empty world: " <> Text.unpack m0) ("is broken" `Text.isInfixOf` m0 && "empty world" `Text.isInfixOf` m0)
 
 failureLines :: Assertion
 failureLines = do
@@ -303,8 +321,9 @@ brokenBoot = withSocketDir $ \tmp -> do
     withSupervisor r $ do
         (ok, ls) <- ask r ["status"]
         assertBool ("status answers: " <> show ls) ok
-        assertBool ("nothing declared: " <> show ls) (not (any (isInfixOf "file-contents") ls))
-        doesFileExist (tmp </> "static") >>= assertBool "a broken document does not fall back to the static seeds" . not
+        waitFor "the static seed's file" (doesFileExist (tmp </> "static"))
+        (okH, lsH) <- ask r ["history"]
+        assertBool ("history shows the boot declaration: " <> show lsH) (okH && any (isInfixOf "boot") lsH)
 
 staticSeeds :: Assertion
 staticSeeds = withSocketDir $ \tmp -> do

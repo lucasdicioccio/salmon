@@ -116,8 +116,8 @@ data Role = Role
     , roleBootDocument :: !FilePath
     -- ^ the pull-mode document the supervisor boots from ('defaultBootDocument')
     , roleStaticSeeds :: ![Follow.Entry]
-    -- ^ the seeds compiled into the role, declared when there is no boot
-    -- document at all (not when there is a broken one)
+    -- ^ the seeds compiled into the role, declared when there is no usable
+    -- boot document (missing, unreadable or unparsable)
     , roleListen :: !FilePath
     -- ^ the supervisor's serve-language socket, @\/run\/\<name\>\/serve.sock@
     , roleServeArgs :: ![String]
@@ -309,8 +309,9 @@ data Boot
       BootDocument !Follow.Document
     | -- | no boot document: the role's compiled-in seeds
       BootStatic ![Follow.Entry]
-    | -- | a boot document that cannot be read or parsed: nothing is declared
-      BootUnreadable !Text
+    | -- | a boot document that cannot be read or parsed (why), and the
+      -- role's compiled-in seeds, declared in its place
+      BootBroken !Text ![Follow.Entry]
     | -- | @--follow@: the follower declares the seeds, the document is not read
       BootFollowing
     deriving (Show, Eq)
@@ -324,8 +325,10 @@ readBoot role = do
         else do
             bytes <- try @IOException (ByteString.readFile role.roleBootDocument)
             pure $ case bytes of
-                Left e -> BootUnreadable (Text.pack (show e))
-                Right bs -> either (BootUnreadable . Text.pack) BootDocument (eitherDecodeStrict bs)
+                Left e -> broken (Text.pack (show e))
+                Right bs -> either (broken . Text.pack) BootDocument (eitherDecodeStrict bs)
+  where
+    broken why = BootBroken why role.roleStaticSeeds
 
 -- | The 'Serve.Origin' boot declarations are made under.
 bootOrigin :: Serve.Origin
@@ -342,7 +345,7 @@ bootLines :: Boot -> [Serve.Line]
 bootLines = \case
     BootDocument doc -> batch doc.docSeeds
     BootStatic entries -> batch entries
-    BootUnreadable _ -> []
+    BootBroken _ entries -> batch entries
     BootFollowing -> []
   where
     batch [] = []
@@ -354,7 +357,8 @@ bootMessage role = \case
     BootDocument doc -> "booting from " <> path <> " (id " <> doc.docId <> ", " <> tshow (length doc.docSeeds) <> " seed(s))"
     BootStatic [] -> "no " <> path <> " and no compiled-in seed: serving an empty world"
     BootStatic es -> "no " <> path <> ": booting from " <> tshow (length es) <> " compiled-in seed(s)"
-    BootUnreadable err -> "cannot use " <> path <> ": " <> err <> "; serving an empty world (fix it, then restart the supervisor)"
+    BootBroken err [] -> "boot document " <> path <> " is broken (" <> err <> "); no compiled-in seed either: serving an empty world (fix it, then restart the supervisor)"
+    BootBroken err es -> "boot document " <> path <> " is broken (" <> err <> "); booting from " <> tshow (length es) <> " compiled-in seed(s) instead (fix it, then restart the supervisor)"
     BootFollowing -> "following a registry: seeds come from it (or its cache), not from " <> path
   where
     path = Text.pack role.roleBootDocument
