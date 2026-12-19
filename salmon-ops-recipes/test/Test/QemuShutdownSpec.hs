@@ -114,12 +114,29 @@ commands fake = filter (not . null) <$> readMVar (received fake)
 -- | What the fake monitor received, and whether it exits on @system_powerdown@.
 data Fake = Fake {received :: MVar [String]}
 
+{- | A fake monitor on a unix socket. One that exits on @system_powerdown@
+goes away by removing its socket path (a 'listening' probe then fails to
+connect); the listener itself is closed only here, after the accept loop
+has been killed.
+
+Closing it from the connection thread instead, while the accept loop may
+have read its fd number and not yet waited on it, let that loop wait on a
+closed fd: GHC 9.10's IO manager then fails with @modifyFdOnce: invalid
+argument (Bad file descriptor)@ /and keeps the failed registration/ in its
+callback table. Closing the next fd given that number then throws on the
+epoll delete inside 'closeFdWith', before @close(2)@ and before the
+callback-table lock is put back. That lock covers every fd with the same
+number mod 32, so from then on any wait on or close of such an fd, in
+whichever later test, blocks for good: the ops-recipes suite hang
+(see "The suite hang's cause" in @resources/module-notes.md@).
+-}
 withFake :: Bool -> (FilePath -> Fake -> IO a) -> IO a
 withFake exitsOnPowerdown act =
     withSocketDir $ \dir -> do
         let path = dir </> "mon.sock"
         got <- newMVar []
         listener <- socket AF_UNIX Stream defaultProtocol
+        withFdSocket listener setCloseOnExecIfNeeded
         bind listener (SockAddrUnix path)
         listen listener 5
         gone <- newEmptyMVar
@@ -130,7 +147,6 @@ withFake exitsOnPowerdown act =
                 modifyMVar_ got (pure . (line :))
                 if exitsOnPowerdown && line == "system_powerdown"
                     then do
-                        close listener
                         void (try @SomeException (removeFile path))
                         void (tryPutMVar gone ())
                     else pure ()
