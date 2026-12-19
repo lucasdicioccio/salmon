@@ -15,6 +15,13 @@ On the commanding machine ('patroniPlanOp'):
   and database) and after its bouncer's;
 * the load-balancer boxes and the DNS fan-out, exactly as in the pair
   variant ("ControlPlane.Front".'lbNode', 'dnsNodes').
+* when the plan has one ('ppl_cluster_config'), the declared settings in
+  the running cluster's DCS configuration
+  ("Salmon.Builtin.Nodes.Patroni.ClusterConfig".'ClusterConfig.clusterConfigAfter',
+  'clusterConfigOf'), after every member's call: a @PATCH \/config@ to
+  whichever member answers, then the members left with @pending_restart@
+  restarted, replicas first, the leader by a switchover behind the
+  maintenance window.
 
 On a member ('memberTargetOp'): the packages, Patroni
 ("Salmon.Builtin.Nodes.Patroni".'Patroni.patroniMember'), then the
@@ -39,10 +46,12 @@ module ControlPlane.Patroni.Ops (
     haproxyTargetOp,
     applicationsScript,
     instanceConfig,
+    clusterConfigOf,
 ) where
 
 import Control.Exception (throwIO)
 import Data.List (sort)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -55,6 +64,8 @@ import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Patroni as Patroni
+import qualified Salmon.Builtin.Nodes.Patroni.ClusterConfig as ClusterConfig
+import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as Rolling
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Self as Self
@@ -69,7 +80,7 @@ import qualified SreBox.AppInstance as App
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
-import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, patroniConfigOf, replicaConnectionOf)
+import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf)
 import ControlPlane.Spec
 
 {- | The deployment. The first argument is the program the machines run
@@ -78,7 +89,7 @@ the graph.
 -}
 patroniPlanOp :: Track' Spec -> PatroniPlan -> Op
 patroniPlanOp self plan =
-    op "control-plane-patroni" (deps (members <> haproxies <> bouncers <> apps <> lbs <> dns)) $ \actions ->
+    op "control-plane-patroni" (deps (members <> haproxies <> bouncers <> apps <> lbs <> dns <> settings)) $ \actions ->
         actions
             { ref = mkRef "control-plane-patroni" plan.ppl_name
             , help = "the deployment " <> plan.ppl_name <> ", on the Patroni cluster " <> plan.ppl_cluster.cs_scope
@@ -94,8 +105,13 @@ patroniPlanOp self plan =
                        | let n = length [() | i <- plan.ppl_instances, Just _ <- [i.pin_replica_connstring_flag]]
                        , n > 0
                        ]
+                    <> [ "the settings " <> Text.intercalate ", " (Map.keys pcc.pcc_parameters) <> " kept in the running cluster's configuration"
+                       | Just pcc <- [plan.ppl_cluster_config]
+                       ]
             }
   where
+    settings = [ClusterConfig.clusterConfigAfter members (clusterConfigOf plan.ppl_cluster pcc) | Just pcc <- [plan.ppl_cluster_config]]
+
     members = map memberNode plan.ppl_members
     haproxyNodes = [(h.pha_name, haproxyNode h) | h <- plan.ppl_haproxies]
     haproxies = map snd haproxyNodes
@@ -213,6 +229,26 @@ instanceConfig i
                 , App.app_cfg_connstringFlag = i.pin_connstring_flag
                 , App.app_cfg_replica = replicaConnectionOf i
                 }
+
+{- | The builtin's declaration for a plan's cluster-config node: the
+parameters it owns, every member by its name at its REST address (as the
+HAProxy boxes ask them), and the restarts' settings. No member is named
+leader: the patch goes to whichever answers first, and the restarts read who
+leads on every turn.
+-}
+clusterConfigOf :: ClusterSpec -> PlannedClusterConfig -> ClusterConfig.ClusterConfig
+clusterConfigOf c pcc =
+    ClusterConfig.ClusterConfig
+        { ClusterConfig.cc_settings = [ClusterConfig.parameter k v | (k, v) <- Map.toList pcc.pcc_parameters]
+        , ClusterConfig.cc_restarts =
+            Rolling.RollingMaintenance
+                { Rolling.rm_scope = c.cs_scope
+                , Rolling.rm_members = [(m.ms_name, hostPort m.ms_address c.cs_rest_port) | m <- c.cs_members]
+                , Rolling.rm_server_version = Nothing
+                , Rolling.rm_credentials_file = pcc.pcc_rest_credentials_file
+                , Rolling.rm_settle_seconds = pcc.pcc_settle_seconds
+                }
+        }
 
 -------------------------------------------------------------------------------
 -- On a member
