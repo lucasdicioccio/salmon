@@ -22,8 +22,8 @@ On the commanding machine ('patroniPlanOp'):
   whichever member answers, then the members left with @pending_restart@
   restarted, replicas first, the leader by a switchover behind the
   maintenance window;
-* with monitoring only, the collector's machine: this program called on it
-  with a 'PatroniCollectorTarget' (the scrape-target file), waiting for
+* with monitoring only, the scrape-target file, written on the commanding
+  machine ("ControlPlane.Patroni.Monitoring".'targetsFileOp'), waiting for
   nothing.
 
 On a member ('memberTargetOp'): the packages, Patroni
@@ -50,7 +50,6 @@ module ControlPlane.Patroni.Ops (
     memberTargetOp,
     bouncerTargetOp,
     haproxyTargetOp,
-    collectorTargetOp,
     applicationsScript,
     instanceConfig,
     clusterConfigOf,
@@ -88,7 +87,7 @@ import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
 import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf)
-import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, collectorTargetOp, withAgent)
+import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, targetsFileOp, withAgent)
 import ControlPlane.Spec
 
 {- | The deployment. The first argument is the program the machines run
@@ -116,7 +115,7 @@ patroniPlanOp self plan =
                     <> [ "the settings " <> Text.intercalate ", " (Map.keys pcc.pcc_parameters) <> " kept in the running cluster's configuration"
                        | Just pcc <- [plan.ppl_cluster_config]
                        ]
-                    <> ["monitoring: " <> collectorNote c.pco_setup <> ", listed for the collector on " <> c.pco_ssh_host | Just c <- [plan.ppl_collector]]
+                    <> ["monitoring: " <> collectorNote c <> ", listed in " <> Text.pack c.cset_file <> " on the commanding machine" | Just c <- [plan.ppl_scrape_targets]]
             }
   where
     settings = [ClusterConfig.clusterConfigAfter members (clusterConfigOf plan.ppl_cluster pcc) | Just pcc <- [plan.ppl_cluster_config]]
@@ -208,18 +207,7 @@ patroniPlanOp self plan =
 
     dns = dnsNodes plan.ppl_dns lbs
 
-    collector = [collectorNode c | Just c <- [plan.ppl_collector]]
-
-    collectorNode :: PlannedCollector -> Op
-    collectorNode c =
-        op "control-plane-patroni-collector" (deps [trackedGraph call]) $ \actions ->
-            actions
-                { ref = mkRef "control-plane-patroni-collector" (plan.ppl_name, c.pco_setup.cset_file)
-                , help = Text.unwords ["scrape targets of", plan.ppl_cluster.cs_scope, "on", c.pco_ssh_user <> "@" <> c.pco_ssh_host]
-                , notes = [collectorNote c.pco_setup <> ", in " <> Text.pack c.pco_setup.cset_file]
-                }
-      where
-        call = selfCall c.pco_ssh_user c.pco_ssh_host (PatroniCollectorTarget c.pco_setup)
+    collector = [targetsFileOp c | Just c <- [plan.ppl_scrape_targets]]
 
     selfCall user host directive =
         Self.uploadAndCallSelfAsSudo

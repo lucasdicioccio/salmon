@@ -10714,10 +10714,13 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   (a failing exporter install holds back no role, no unit). **PgBouncer exports nothing** without a stats login (a
   credential, so a pre-provisioned file and a new user in `pgbouncer.ini`): a bouncer is watched through its unit
   and its machine only.
-- **The collector**: `mon_collector_ssh_user`/`mon_collector_ssh_host`, a machine that already runs a collector,
-  gets a self-call (`PatroniCollectorTarget CollectorSetup`, a new appended `Spec` constructor) writing
-  `mon_targets_file` with `Monitoring.scrapeTargets` (`.json`/`.yml`/`.yaml`, absolute; `down` removes the file,
-  never the directory). One group per member (`job=patroni`, `cp_member`), per box (`job=haproxy`,
+- **The targets file**: written **on the commanding machine** (owner's answer on PR 429, replacing a first
+  version's `PatroniCollectorTarget` self-call to a collector machine over ssh and sudo): the deployment's own
+  dependency `control-plane-patroni-scrape-targets` (`targetsFileOp`, ref = deployment name + path) evaluates
+  `Monitoring.scrapeTargets` at `mon_targets_file` (`.json`/`.yml`/`.yaml`, absolute; refused otherwise) as the
+  user running `run up`: no ssh, no sudo, no new `Spec` constructor. `down` removes the file, never the directory.
+  **How it reaches Prometheus is the operator's**: run `run up` where Prometheus runs and point its
+  `file_sd_configs` at the path, or copy the file there; shipping it to a collector is a later card if wanted. One group per member (`job=patroni`, `cp_member`), per box (`job=haproxy`,
   `cp_haproxy_box`, at `hb_for_bouncers`) and per machine (`job=node`, `cp_machine` = its ssh host, `cp_parts`
   e.g. `haproxy:haproxy-a,bouncer:bouncer-a`, at the first address the declaration gives it), all with
   `cp_deployment`, `cp_cluster` and `mon_labels` (which may not name those, nor start with `__`). The `job` label
@@ -10725,42 +10728,47 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   and nothing but the deployment's node waits for it: the list is most useful while a member is down.
 - **Rendering unchanged when absent**: `MemberSetup` switches to `omitNothing` (it had no `Maybe` field, so its
   bytes are the same); `mset_agent`, `hset_metrics_port`, `hset_agent`, `bset_agent` are omitted when `Nothing`;
-  `PatroniPlan` keeps its generic encoding (`ppl_dns` still says `null`) and drops `ppl_collector` when
-  `Nothing` (a hand-written `toJSON`; the directive's bytes go through `toJSON`, keys sorted). Pinned by
+  `PatroniPlan` keeps its generic encoding (`ppl_dns` still says `null`) and drops `ppl_scrape_targets` (and
+  `ppl_cluster_config`, from #426) when `Nothing` (a hand-written `toJSON`; the directive's bytes go through `toJSON`, keys sorted). Pinned by
   `test/fixtures/control-plane-patroni-directive-before-monitoring.json`, captured from master's binary. New
   notes (the deployment's `monitoring: ...`, each machine call's `node_exporter on ...`, the box's exporter port)
   appear only when set. With monitoring, the seven machine self-calls' directives change (they carry the agent),
   so their upload/call nodes are new representatives: turning monitoring on re-runs each machine's call once.
 - Refused: an exporter port that is not one, on a port the tier already uses (Postgres, Patroni's REST API, a
   box's leader or replica listener, a bouncer), or both exporters on one port; a relative targets file or one
-  `file_sd_configs` does not read; a reserved or invalid label; a bad collector login or host; whatever
+  `file_sd_configs` does not read; a reserved or invalid label; whatever
   `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
 - **Not here** (the spec's §5 stub scope; owner's decisions): alert rules and their thresholds (lag in bytes or
   seconds, no leader, `/primary` passing on zero or two members per box), dashboards, the collector itself,
   PgBouncer's own metrics (needs a stats credential), TLS or auth on any exporter, hardening of node_exporter's
   unit (`noHardening`, as the builtin).
 
-**Run:** Layer 0, `-p ControlPlane` in `salmon-apps-test`, 272 cases (35 new in
-`Test.ControlPlanePatroniMonitoringSpec`), also at `--quickcheck-tests 1000`, all passed: the byte fixture; no
-monitoring key in any directive without it, no exporter in any box's file or target graph; the exporter's block
-the only difference in a box's file; every group's labels and targets for the fixture; the rendered file parsed
-back; a shared box/bouncer machine as one node target; the agent's `ExecStart=`; the graphs (exporter beside each
-target, neither reaching the other; the collector's call waiting for nothing; no named deployment ref changed);
-14 refusals; properties (absent: no key; present: stripping the new fields gives the plan without monitoring,
-generated deployments fold without conflict and list every member, box and machine once, JSON round trips).
-`salmon-ops-recipes-test -p '/Nodes.Haproxy/ || /Nodes.Monitoring/ || /Builtin.Cards/'`: 90 passed (two new
-`Haproxy` cases: the block only when asked for, the port and name refusals). By hand, same build directory:
-master's and this branch's `salmon-control-plane config --file` of the pair's fixture, the Patroni fixture and the
-Patroni fixture with `cp_replicas` gave identical bytes, and `run tree`/`run dag` of each identical text. `run up`
-of a `PatroniCollectorTarget` directive (from `config` of a declaration with `cp_monitoring`, file under a
-temporary directory) wrote the targets file. Under rootless podman (Debian trixie, no network, all on 127.0.0.1;
-Patroni 4.0.7 with one member and etcd, PostgreSQL 17, HAProxy 3.0.11, node_exporter 1.9.0, Prometheus 2.53.3):
-HAProxy started on the `haproxy.cfg` rendered from the declaration (`haproxyConfigOf`), node_exporter on
-`agentArgs` of the derived agent, Prometheus with `file_sd_configs` on the file `run up` wrote: all five targets
-`up` with the file's labels; `patroni_primary{cp_member="pg1"}` 1 and the `patroni_xlog_*` series present;
-`haproxy_backend_active_servers{proxy="leader"}` 1 on the box. The systemd collector parsed the unit filter and
-failed for want of systemd in the container (`/run/systemd/private`). **Not run:** any target on a machine (the
-agent's unit under systemd, the systemd collector's unit states, the box's `haproxy.cfg` under its unit), a
+**Run** (after the owner's answers, rebased on master `14bd126`): Layer 0, `-p ControlPlane` in `salmon-apps-test`
+at `--quickcheck-tests 1000`: 287 cases, all passed (35 in `Test.ControlPlanePatroniMonitoringSpec`): the byte
+fixture; no monitoring key in any directive without it, no exporter in any box's file or target graph; the
+exporter's block the only difference in a box's file; every group's labels and targets for the fixture; the
+rendered file parsed back; a shared box/bouncer machine as one node target; the agent's `ExecStart=`; the graphs
+(exporter beside each target, neither reaching the other; the targets file waiting for nothing and nothing but the
+deployment waiting for it; no ssh, sudo or upload under it; no named deployment ref changed); `run up` of
+`targetsFileOp` in-process writing the rendered file under a temporary directory and `run down` removing it and
+keeping the directory; 13 refusals; properties (absent: no key; present: stripping the new fields gives the plan
+without monitoring, generated deployments fold without conflict and list every member, box and machine once, JSON
+round trips). `salmon-ops-recipes-test -p '/Nodes.Haproxy/ || /Nodes.Monitoring/ || /Builtin.Cards/'`: 90 passed
+(two new `Haproxy` cases); on one of three runs the node-driven `Builtin.Cards` tramaj case failed and passed alone
+and on both reruns (untouched by this change). By hand, master's binary (`14bd126`) and this branch's copied in turn
+to one path: `config --file` of the pair fixture, the Patroni fixture, the Patroni fixture with `cp_replicas`, and
+with `cluster_bootstrap_parameters` plus `cluster_live_settings`, then `run tree`/`run dag` of each: byte-identical.
+With `cp_monitoring` (targets file under a scratch directory), `run up --plan` excluding the member, box, bouncer,
+app and LB subtrees wrote the 12-group file on the commanding machine, every ssh/rsync node skipped; `config`
+refused a relative and a `.txt` targets file. Under rootless podman, before the answers (unchanged since: same
+renderer, same file), Debian trixie, no network, all on 127.0.0.1, Patroni 4.0.7 with one member and etcd,
+PostgreSQL 17, HAProxy 3.0.11, node_exporter 1.9.0, Prometheus 2.53.3: HAProxy started on the `haproxy.cfg`
+rendered from the declaration, node_exporter on `agentArgs` of the derived agent, Prometheus with `file_sd_configs`
+on the file `run up` wrote: all five targets `up` with the file's labels; `patroni_primary{cp_member="pg1"}` 1 and
+the `patroni_xlog_*` series present; `haproxy_backend_active_servers{proxy="leader"}` 1 on the box. The systemd
+collector parsed the unit filter and failed for want of systemd in the container. That lab was **not** rerun after
+the change. **Not run:** any target on a machine (the agent's unit under systemd, the systemd collector's unit
+states, the box's `haproxy.cfg` under its unit), the file reaching a remote Prometheus (the operator's), a
 replica's lag (one member only), several boxes or members behind one collector, PgBouncer at all, Layer 3.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)

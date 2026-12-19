@@ -17,8 +17,6 @@ encoding of the others as it was:
 * 'PatroniMemberTarget': one Patroni member, evaluated on its machine.
 * 'PatroniBouncerTarget': one bouncer machine (PgBouncer).
 * 'PatroniHaproxyTarget': one HAProxy box, routing to whichever member leads.
-* 'PatroniCollectorTarget': the scrape-target file on a collector's machine
-  (only with monitoring, @cp_monitoring@).
 
 Everything in here is public: names, hosts, ports and /paths/ of
 pre-provisioned secrets, never a secret.
@@ -54,7 +52,6 @@ module ControlPlane.Spec (
     BouncerUser (..),
     PatroniInstance (..),
     AgentSpec (..),
-    PlannedCollector (..),
     CollectorSetup (..),
     ScrapeGroup (..),
     ScrapeTarget (..),
@@ -83,7 +80,6 @@ data Spec
     | PatroniMemberTarget MemberSetup
     | PatroniBouncerTarget BouncerSetup
     | PatroniHaproxyTarget HaproxySetup
-    | PatroniCollectorTarget CollectorSetup
     deriving (Generic)
 
 instance FromJSON Spec
@@ -220,24 +216,25 @@ data PatroniPlan
     -- ^ the declared settings applied to the running cluster. Absent from
     -- the JSON when 'Nothing' (and only this field: 'ppl_dns' still shows
     -- as @null@), so a plan without it is the same directive as before.
-    , ppl_collector :: Maybe PlannedCollector
-    -- ^ the scrape-target file's machine, with monitoring only. Absent from
-    -- the JSON when 'Nothing' (unlike 'ppl_dns', which says @null@), so a
-    -- plan without monitoring is the same directive as before.
+    , ppl_scrape_targets :: Maybe CollectorSetup
+    -- ^ the scrape-target file, written on the commanding machine, with
+    -- monitoring only. Absent from the JSON when 'Nothing' (unlike
+    -- 'ppl_dns', which says @null@), so a plan without monitoring is the
+    -- same directive as before.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON PatroniPlan
 
 {- | The generic encoding, less a 'Nothing' 'ppl_cluster_config' or
-'ppl_collector'. The default 'toEncoding' goes through this 'toJSON' (keys in
+'ppl_scrape_targets'. The default 'toEncoding' goes through this 'toJSON' (keys in
 order), as before the fields existed.
 -}
 instance ToJSON PatroniPlan where
     toJSON p = case genericToJSON defaultOptions p of
         Object o ->
             Object
-                ( maybe (KeyMap.delete "ppl_collector") (const id) p.ppl_collector
+                ( maybe (KeyMap.delete "ppl_scrape_targets") (const id) p.ppl_scrape_targets
                     . maybe (KeyMap.delete "ppl_cluster_config") (const id) p.ppl_cluster_config
                     $ o
                 )
@@ -556,20 +553,10 @@ data AgentSpec
 instance FromJSON AgentSpec
 instance ToJSON AgentSpec
 
--- | The collector's machine, reached as every other target.
-data PlannedCollector
-    = PlannedCollector
-    { pco_ssh_user :: Text
-    , pco_ssh_host :: Text
-    , pco_setup :: CollectorSetup
-    }
-    deriving (Eq, Show, Generic)
-
-instance FromJSON PlannedCollector
-instance ToJSON PlannedCollector
-
-{- | What the collector's machine evaluates: one scrape-target file
-("Salmon.Builtin.Nodes.Monitoring".'Monitoring.scrapeTargets').
+{- | What a collector reads: one scrape-target file
+("Salmon.Builtin.Nodes.Monitoring".'Monitoring.scrapeTargets'), written by
+the deployment's node on the commanding machine. Getting it to the collector
+(pointing Prometheus at it, or copying it) is the operator's.
 -}
 data CollectorSetup
     = CollectorSetup
