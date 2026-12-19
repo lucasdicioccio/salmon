@@ -27,6 +27,12 @@ Reads may take a second path ('cp_replicas', absent by default): every box
 also listens for whichever members answer @GET \/replica@, every bouncer
 routes a second alias of each asking application's database there, and each
 instance of such an application gets a second, read-only connection string.
+
+Monitoring is opt-in too ('cp_monitoring', absent by default): Prometheus'
+node_exporter on every machine of the database tier, HAProxy's own exporter
+on every box, and one file of scrape targets (Patroni's @\/metrics@ on every
+member, the boxes' exporters, the machines' node_exporters) on a collector
+machine that already runs a collector.
 -}
 module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
@@ -37,6 +43,7 @@ module ControlPlane.Patroni.Seed (
     HaproxyBoxSeed (..),
     ReplicasSeed (..),
     ReplicaAppSeed (..),
+    MonitoringSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -85,6 +92,10 @@ data PatroniControlPlaneSeed
     , cp_replicas :: Maybe ReplicasSeed
     -- ^ a replica listener for read traffic. Absent: nothing of it is
     -- rendered anywhere (every file, @ref@, @help@ and @note@ as before).
+    , cp_monitoring :: Maybe MonitoringSeed
+    -- ^ metrics agents and a scrape-target list. Absent: nothing of it is
+    -- rendered anywhere (every file, @ref@, @help@, @note@ and directive as
+    -- before).
     }
     deriving (Eq, Show, Generic)
 
@@ -303,3 +314,53 @@ data ReplicaAppSeed
 
 instance FromJSON ReplicaAppSeed
 instance ToJSON ReplicaAppSeed
+
+{- | Health and lag metrics for the database tier, for a collector that
+already runs (Prometheus, or anything reading @file_sd_configs@). Nothing
+here installs the collector, nor writes alert rules or dashboards.
+
+* __Every member__: Patroni's own @GET \/metrics@ on its REST API (the
+  'ClusterSeed.cluster_rest_port' the HAProxy boxes already ask), which says
+  for each member whether Postgres runs, whether it holds the leader lock
+  (@patroni_primary@) or replicates (@patroni_replica@,
+  @patroni_postgres_streaming@), and its WAL positions
+  (@patroni_xlog_location@ on the leader, @patroni_xlog_received_location@
+  and @patroni_xlog_replayed_location@ on a replica), from which lag is a
+  difference. No member is named as anything: every member is a target.
+* __Every HAProxy box__: HAProxy's own exporter, on 'mon_haproxy_port',
+  which says how many members pass each listener's check.
+* __Every machine__ (members, boxes, bouncers): Prometheus' node_exporter,
+  with its systemd collector reporting @patroni.service@,
+  @haproxy.service@ and @pgbouncer.service@. PgBouncer itself exports
+  nothing without a stats login, so a bouncer is watched through its unit
+  and its machine only.
+
+Plain HTTP, no authentication, at the addresses the declaration already
+uses (a member's 'cm_address', a box's 'hb_for_bouncers', a bouncer's
+'pb_for_apps', each else its ssh host): the collector must reach them, and
+whatever else reaches them can read them.
+-}
+data MonitoringSeed
+    = MonitoringSeed
+    { mon_collector_ssh_user :: Text
+    -- ^ a login with passwordless sudo on the collector's machine.
+    , mon_collector_ssh_host :: Text
+    , mon_targets_file :: FilePath
+    -- ^ the scrape-target file, on the collector's machine, in a directory
+    -- its @file_sd_configs@ reads (e.g.
+    -- @\/etc\/prometheus\/file_sd\/prod-db.json@). Absolute.
+    , mon_agent_listen :: Maybe Text
+    -- ^ the address every node_exporter binds. Absent: @0.0.0.0@ (every
+    -- IPv4 address, as Debian's package does).
+    , mon_agent_port :: Maybe Int
+    -- ^ absent: 9100.
+    , mon_haproxy_port :: Maybe Int
+    -- ^ HAProxy's exporter, on every address of every box. Absent: 8404.
+    , mon_labels :: Maybe (Map Text Text)
+    -- ^ added to every target (e.g. @env@). The labels this sets itself
+    -- (@job@, @cp_*@) cannot be overridden.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON MonitoringSeed
+instance ToJSON MonitoringSeed

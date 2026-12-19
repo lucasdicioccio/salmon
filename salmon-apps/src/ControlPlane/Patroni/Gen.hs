@@ -120,6 +120,7 @@ import ControlPlane.Gen (
     showT,
     tierProblemsOn,
  )
+import ControlPlane.Patroni.Monitoring (agentSpecOf, collectorOf, haproxyMetricsPortOf, monitoringProblems)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
 import ControlPlane.Spec
@@ -133,7 +134,7 @@ genPatroni self cp = case patroniProblems cp of
                 { ppl_name = cp.cp_name
                 , ppl_cluster = cluster
                 , ppl_members =
-                    [ PlannedMember m (MemberSetup cluster m.ms_name (clusterApplications cp))
+                    [ PlannedMember m (MemberSetup cluster m.ms_name (clusterApplications cp) (agentSpecOf <$> cp.cp_monitoring))
                     | m <- cluster.cs_members
                     ]
                 , ppl_haproxies = plannedHaproxies cp
@@ -143,6 +144,7 @@ genPatroni self cp = case patroniProblems cp of
                 , ppl_dns = planDns cp.cp_lb cp.cp_apps cp.cp_dns
                 , ppl_self = self
                 , ppl_cluster_config = plannedClusterConfig cp
+                , ppl_collector = collectorOf cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) <$> cp.cp_monitoring
                 }
     ps -> Left ps
   where
@@ -289,6 +291,8 @@ plannedHaproxies cp =
                 , hset_listen_port = fromMaybe defaultLeaderPort h.hb_listen_port
                 , hset_maxconn = max 100 (sum [poolSizeOf cp b * (length cp.cp_apps + length (replicaApps cp)) | b <- cp.cp_bouncers])
                 , hset_replicas = haproxyReplicas <$> cp.cp_replicas
+                , hset_metrics_port = haproxyMetricsPortOf <$> cp.cp_monitoring
+                , hset_agent = agentSpecOf <$> cp.cp_monitoring
                 }
         }
     | h <- cp.cp_haproxy_boxes
@@ -354,6 +358,7 @@ plannedBouncers cp =
                 , bset_replicas =
                     (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))) r.rep_alias_suffix)
                         <$> cp.cp_replicas
+                , bset_agent = agentSpecOf <$> cp.cp_monitoring
                 }
         }
     | b <- cp.cp_bouncers
@@ -492,6 +497,7 @@ haproxyConfigOf s =
     (Haproxy.patroniRouter members)
         { Haproxy.haproxy_listeners = leaderListener s.hset_listen_port : maybe [] (pure . replicaListener) s.hset_replicas
         , Haproxy.haproxy_maxconn = s.hset_maxconn
+        , Haproxy.haproxy_prometheus = (,) "*" <$> s.hset_metrics_port
         }
   where
     members = [Haproxy.Member m.ms_name m.ms_address s.hset_pg_port s.hset_rest_port | m <- s.hset_members]
@@ -573,6 +579,7 @@ patroniProblems cp =
           , p == fromMaybe defaultReplicaPort r.rep_port
           ]
         , foldMap replicasProblems cp.cp_replicas
+        , foldMap (monitoringProblems cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) (fromMaybe defaultReplicaPort . (.rep_port) <$> cp.cp_replicas)) cp.cp_monitoring
         , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
         , [ field <> " " <> quoted (Text.pack d) <> " is not an absolute path"
           | (field, d) <- [("cp_member_passfile_dir", cp.cp_member_passfile_dir), ("cp_app_passfile_dir", cp.cp_app_passfile_dir), ("cp_bouncer_password_dir", cp.cp_bouncer_password_dir)]

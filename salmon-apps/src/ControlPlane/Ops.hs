@@ -61,6 +61,7 @@ program = packagesKeptTrack $ Track $ \spec -> case spec of
     PatroniMemberTarget setup -> Patroni.memberTargetOp setup
     PatroniBouncerTarget setup -> Patroni.bouncerTargetOp setup
     PatroniHaproxyTarget setup -> Patroni.haproxyTargetOp setup
+    PatroniCollectorTarget setup -> Patroni.collectorTargetOp setup
 
 {- | The deployment. The first argument is the program the machines run
 (this binary's 'program'), given so that a test can fold the graph.
