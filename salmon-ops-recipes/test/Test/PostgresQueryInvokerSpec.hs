@@ -209,7 +209,10 @@ defaultTests =
         let same a b = assertEqual "" (Map.map (\x -> (x.extension.help, x.extension.notes)) (nodesOf a)) (Map.map (\x -> (x.extension.help, x.extension.notes)) (nodesOf b))
         same (Postgres.extension silent ignoreTrack 5432 ignoreTrack (ext "d")) (Postgres.extensionAs silent dflt 5432 ignoreTrack (ext "d"))
         same (Postgres.preloadLibrary ignoreTrack 5432 "l") (Postgres.preloadLibraryAs dflt 5432 "l")
+        same (Logical.logicalWalLevel silent ignoreTrack 5432) (Logical.logicalWalLevelAs silent dflt 5432)
+        same (Logical.replicationRole silent ignoreTrack 5432 "r") (Logical.replicationRoleAs silent dflt 5432 "r")
         same (Logical.publication silent ignoreTrack 5432 pub) (Logical.publicationAs silent dflt 5432 pub)
+        same (Logical.logicalSlot silent ignoreTrack 5432 "appdb" "s") (Logical.logicalSlotAs silent dflt 5432 "appdb" "s")
         same (templateOf ignoreTrack) (templateAsOf dflt)
     ]
   where

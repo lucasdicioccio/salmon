@@ -13,17 +13,21 @@ services as upstream's compose file runs them at @stable-v0.37.12@ (catalog,
 Temporal, the object store, @flow-api@ and both workers; not the UI nor the
 pgwire server), a PostgreSQL 17 source and a ClickHouse 25.8 target, all on
 one podman network, started by plain @podman run@ here. The nodes run
-against them: the Postgres ones as the @postgres@ OS user through a @sudo@
-shim into the source container.
+against them: the Postgres ones as the @postgres@ OS user through a
+@runuser@ shim into the source container.
+
+Layer 2 ('logicalSandboxTests', not opt-in: one @postgres:16-alpine@): the
+@As@ variants of the wal_level and slot nodes through another invoker
+('Postgres.postgresAdminVia' 'ViaSudo'), with only a @sudo@ shim on @PATH@.
 -}
-module Test.PeerDBSpec (tests, sandboxTests) where
+module Test.PeerDBSpec (tests, sandboxTests, logicalSandboxTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket_, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LChar8
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Environment (lookupEnv)
@@ -37,6 +41,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.RunAs (Mechanism (..))
 import qualified Salmon.Builtin.Nodes.ClickHouse as ClickHouse
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.PeerDB as PeerDB
@@ -231,6 +236,78 @@ sandboxTests =
         "Salmon.Builtin.Nodes.PeerDB (Layer 2, PeerDB stable-v0.37.12, PostgreSQL 17 and ClickHouse 25.8 under podman)"
         [ testCase "prerequisites, peers and a mirror converge, rows stream, a second pass applies nothing" sandbox
         ]
+
+{- | 'Logical.logicalWalLevelAs' and 'Logical.logicalSlotAs' through
+@sudo -n -u postgres --@ against a real PostgreSQL 16 (its default
+@wal_level@, @replica@), with a @sudo@ shim and no @runuser@ one: a node
+that ran through the default invoker would reach the host's @runuser@, which
+refuses a non-root caller. Each check reads 'Failure' first, @up@ applies,
+the check reads 'Success'; the shim's log shows every call went through
+@sudo -n -u postgres --@. The restart in between is @podman restart@.
+-}
+logicalSandboxTests :: TestTree
+logicalSandboxTests =
+    testGroup
+        "Salmon.Builtin.Nodes.Postgres.Logical (Layer 2, PostgreSQL 16 under podman)"
+        [ testCase "logicalWalLevelAs and logicalSlotAs through sudo converge on a real cluster" logicalAs
+        ]
+
+logicalAs :: IO ()
+logicalAs = requireExecutable "podman" $ withTempDir $ \dir -> do
+    Podman.ContainerName stem <- freshContainerName
+    let src = Text.unpack stem
+        viaSudo = Postgres.postgresAdminVia ViaSudo ignoreTrack
+        walLevel = Logical.logicalWalLevelAs silent viaSudo 5432
+        slot = Logical.logicalSlotAs silent viaSudo 5432 "postgres" "as_slot" `inject` walLevel
+        callLog = dir </> "sudo.log"
+    bracket_
+        (podman ["run", "-d", "--name", src, "-e", "POSTGRES_PASSWORD=unused-admin", "docker.io/library/postgres:16-alpine"])
+        (void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "2", src] ""))
+        $ do
+            waitUntil "the cluster" 60 (execOk src ["pg_isready", "-U", "postgres"])
+            -- pg_isready answers during the image's init run, which restarts the server
+            waitUntil "the cluster after its init" 60 ((== "1") <$> psqlOut src "SELECT 1")
+            withSudoOnlyShim callLog src $ do
+                assertEqual "wal_level starts at replica" (Failure "wal_level is replica, logical decoding needs logical") =<< (nodeOf walLevel).check
+                okWal <- runUp walLevel
+                assertBool "wal_level written through sudo" okWal
+                assertEqual "the wal_level check, through sudo, reads the files" Success =<< (nodeOf walLevel).check
+            podman ["restart", src]
+            waitUntil "the cluster after its restart" 60 ((== "1") <$> psqlOut src "SELECT 1")
+            psqlOut src "SHOW wal_level" >>= assertEqual "running wal_level" "logical"
+            withSudoOnlyShim callLog src $ do
+                assertEqual "no slot yet" (Failure "replication slot as_slot does not exist") =<< (nodeOf slot).check
+                okSlot <- runUp slot
+                assertBool "the slot (and wal_level again) through sudo" okSlot
+                assertEqual "the slot check, through sudo" Success =<< (nodeOf slot).check
+            psqlOut src "SELECT slot_type || '|' || plugin || '|' || database FROM pg_replication_slots WHERE slot_name = 'as_slot'"
+                >>= assertEqual "the slot PostgreSQL holds" "logical|pgoutput|postgres"
+            calls <- lines <$> readFile callLog
+            assertBool "the shim was called" (not (null calls))
+            assertEqual "every call was sudo -n -u postgres -- psql" [] (filter (not . ("-n -u postgres -- psql " `isPrefixOf`)) calls)
+
+{- | A @sudo@ that takes @-n@, @-u USER@ and @--@ and runs the rest as
+@podman exec -i -u USER CONTAINER@, logging its arguments; no @runuser@.
+-}
+withSudoOnlyShim :: FilePath -> String -> IO a -> IO a
+withSudoOnlyShim callLog cid act =
+    withTempDir $ \dir -> do
+        writeExecutable (dir </> "sudo") $
+            unlines
+                [ "#!/bin/bash"
+                , "echo \"$*\" >> " <> show callLog
+                , "u=root"
+                , "while [ $# -gt 0 ]; do"
+                , "  case \"$1\" in"
+                , "    -n) shift ;;"
+                , "    -u) u=\"$2\"; shift 2 ;;"
+                , "    --) shift; break ;;"
+                , "    *) break ;;"
+                , "  esac"
+                , "done"
+                , "exec podman exec -i -u \"$u\" " <> cid <> " \"$@\""
+                ]
+        withPrependedPath dir act
 
 peerdbTag :: String
 peerdbTag = "stable-v0.37.12"
@@ -512,9 +589,9 @@ psqlOut cid sql = do
     pure (concat (lines out))
 
 {- | @sudo -u USER CMD ...@ and @runuser -u USER -- CMD ...@ as @podman exec
--i -u USER CONTAINER CMD ...@: the Postgres admin nodes run @runuser -u
-postgres -- psql@ and their checks @sudo -u postgres psql@, and the official
-image has no @sudo@.
+-i -u USER CONTAINER CMD ...@: the Postgres nodes and their checks run
+@runuser -u postgres -- psql@ through the default invoker, and the official
+image has neither.
 -}
 withSudoShim :: String -> IO a -> IO a
 withSudoShim cid act =

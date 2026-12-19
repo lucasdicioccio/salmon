@@ -7743,6 +7743,13 @@ one database; a slot of that name of another kind is refused). Load-bearing: `lo
 `alterSystemSet`'s for `wal_level` on that port, and `logicalSlot`'s is the physical `replicationSlot`'s (the slot
 name, no port, as that node had it): the same effect sites, so a declaration that also uses
 `primaryReplicationSetup` (which writes `replica`) gets a `Conflicting` rather than two nodes fighting each pass.
+Every node runs `psql` through an `Invoker` (`postgresAdmin`, `runuser -u postgres --`, for the plain names), and each
+has an `As` variant taking another one (`logicalWalLevelAs`, `replicationRoleAs`, `publicationAs`, `logicalSlotAs`),
+whose check asks through the same invoker and whose `Ref` carries its identity (`postgresAdminRef`): the wal level
+and the slot then share a site with `alterSystemSetAs`/`replicationSlotAs` **through that same invoker only**, a
+declaration through `runuser` and one through `sudo` being two sites (feature `3b1da0cf`; the owner's card
+`5cb55368` asked for these variants after #385, and found them landed with #406). The plain names render exactly
+as `xAs ... (postgresAdmin psql)` (ref, help, notes: pinned in `Test/PostgresQueryInvokerSpec.hs`).
 **Nothing in the module has a `down`**: a publication or slot dropped under a mirror breaks it, and PostgreSQL
 will not start below `logical` while a logical slot exists. An unread slot keeps WAL: cap it with
 `max_slot_wal_keep_size` (`defaultReplicationTuning` does). `Nodes/PeerDB.hs` speaks PeerDB's flow API (the
@@ -7764,7 +7771,7 @@ object store, `flow-api`, workers: upstream's compose file is seven services, no
 (`Test/PeerDBSpec.hs`: the SQL, the bodies, the readings on answers copied from `stable-v0.37.12`), and Layer 2
 opt-in with `SALMON_TEST_PEERDB=1` (`sandboxTests`): upstream's services at `stable-v0.37.12` started by
 `podman run` on one network (not the UI, not the pgwire `peerdb-server`), a `postgres:17-alpine` source (its
-`psql` reached through a `sudo` shim; the restart is `podman restart`, not `pg_ctlcluster`) and
+`psql` reached through `runuser`/`sudo` shims; the restart is `podman restart`, not `pg_ctlcluster`) and
 `clickhouse-server:25.8` (run on the author's host, 76s with images cached). It runs: `logicalWalLevel` from
 `replica` (check `Failure`, `up`, check `Success`, restart, running value `logical`); then one graph of the CDC
 role (`Postgres.userPassFile` + `replicationRole`), the publication, a declared slot, the ClickHouse database,
@@ -7777,7 +7784,12 @@ both publications in place. Peers name hosts by container address (podman's reso
 container once). Not run: `restartClusterIfPending` after `logicalWalLevel` (no `pg_ctlcluster` in the image), a
 rotated peer password, a peer with TLS, a mirror that PeerDB itself fails while running. The role's `SELECT` on the
 table and `CREATE` on the database (PeerDB's `_peerdb_internal` schema) are granted by hand there: no node declares
-them yet.
+them yet. Layer 2, not opt-in, `PeerDBSpec.logicalSandboxTests` (first in the heavy group, a few seconds on a cached
+`postgres:16-alpine`): `logicalWalLevelAs` then `logicalSlotAs` through `postgresAdminVia ViaSudo`, with only a
+`sudo` shim on `PATH` (logging its argv) and no `runuser` one; each check `Failure`, `up`, check `Success`, a
+`podman restart` between them, the slot `logical|pgoutput|postgres` in `pg_replication_slots`, and every shim call
+`sudo -n -u postgres -- psql ...`. Not run there: `replicationRoleAs`/`publicationAs` through another invoker
+(Layer 0 only), a real `sudo` with a sudoers rule (the shim stands for it).
 
 `Nodes/ClickHouse/Migrations.hs` applies ClickHouse schema migrations: a directory's `.sql` files, ordered by file
 name, each applied once and recorded in a ledger table `salmon_migrations` (`name`, `checksum`, `applied_at`;

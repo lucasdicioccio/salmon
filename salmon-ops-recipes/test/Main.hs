@@ -221,7 +221,10 @@ main = JWTSigningSpec.unlessSigningChild $ do
         testGroup
             "salmon-ops-recipes"
             $ [ heavy $
-                [ -- first, so a -p on it pulls in nothing before it; a
+                [ -- first, so a -p on it pulls in nothing before it: one
+                  -- cached postgres:16-alpine, a few seconds; shims sudo on PATH
+                  PeerDBSpec.logicalSandboxTests
+                , -- second, so a -p on it pulls in only the light one above; a
                   -- container of its own, no PATH shim
                   PgBouncerSandboxSpec.tests
                 , PgBouncerScramSpec.tests
