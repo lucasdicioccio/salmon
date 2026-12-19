@@ -387,6 +387,7 @@ test-suite salmon-ops-recipes-test
                     , Test.RunAsSpec
                     , Test.SalmonInitProtocolSpec
                     , Test.SalmonInitServiceSpec
+                    , Test.SalmonInitFromSystemdSpec
                     , Test.InvokerSpec
                     , Test.InvokerBuildToolsSpec
                     , Test.OwnedOutputSpec
