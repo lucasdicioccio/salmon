@@ -663,3 +663,165 @@ proptest! {
         prop_assert!(*spawns.last().unwrap() + MS(life_ms) + ceiling >= S(120) - MS(1_100));
     }
 }
+
+// ---- milestone 6: ordered shutdown, the supervisor stands down first ----
+
+/// A supervisor that runs until signalled, and exits `stands_down_in` after
+/// a `SIGTERM` to its own pid (`None`: it ignores it).
+fn standing(f: &mut Fake, stands_down_in: Option<Duration>) {
+    f.programs.push((
+        SUP.into(),
+        ConsoleSpec {
+            ignores_term: stands_down_in.is_none(),
+            stands_down_in,
+            ..ConsoleSpec::default()
+        },
+    ));
+}
+
+fn sup_conf(extra: &str) -> String {
+    format!("[slot.supervisor]\ncommand = {SUP}\n{extra}")
+}
+
+fn first_at(f: &Fake, want: Call) -> Option<Duration> {
+    f.calls.iter().find(|(_, c)| *c == want).map(|(t, _)| *t)
+}
+
+fn run_configured(f: &mut Fake, limit: usize) -> (Init, Option<RebootCmd>) {
+    let mut i = configured();
+    i.boot(f);
+    for _ in 0..limit {
+        if let Control::Rebooted(cmd) = i.tick(f) {
+            return (i, Some(cmd));
+        }
+    }
+    (i, None)
+}
+
+#[test]
+fn the_supervisor_is_asked_alone_first_and_everyone_else_waits_for_it() {
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf(""))
+        .at(S(10), libc::SIGUSR2);
+    standing(&mut f, Some(S(4)));
+    let (i, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::PowerOff));
+    let sup = f.spawn_pids[f.spawned.iter().position(|(_, p)| p == SUP).unwrap()];
+    // only its own pid, never its group: its children are its business
+    assert_eq!(f.pid_signals, vec![(S(10), sup, libc::SIGTERM)]);
+    assert!(f.group_signals.is_empty());
+    // nobody else hears of the shutdown until it has stood down
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(14)));
+    assert!(first_at(&f, Call::Sync).unwrap() >= S(14));
+    assert_eq!(f.spawns_of(SUP).len(), 1, "not restarted while standing down");
+    assert!(f.logs.iter().any(|l| l
+        == &format!("SIGUSR2: power off: asking the supervisor (pid {sup}) to stand its services down; at most 30s")));
+    assert!(f.logs.iter().any(|l| l == &format!("the supervisor (pid {sup}) stood down")));
+    assert!(!f.logs.iter().any(|l| l.contains("shutdown deadline")));
+    assert!(matches!(i.phase, Phase::Terminating { .. } | Phase::Killing { .. }));
+}
+
+#[test]
+fn a_supervisor_that_does_not_stand_down_is_cut_off_at_the_deadline() {
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf("shutdown_deadline = 3s\n"))
+        .at(S(10), libc::SIGTERM);
+    standing(&mut f, None);
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::Restart));
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(13)));
+    // it ignores SIGTERM: SIGKILL after the grace period, as for anyone
+    assert_eq!(
+        first_at(&f, Call::KillEveryone(libc::SIGKILL)),
+        Some(S(13) + TERM_GRACE)
+    );
+    assert!(f.logs.iter().any(|l| l.starts_with("!!! shutdown deadline: the supervisor")));
+}
+
+#[test]
+fn a_zero_deadline_or_no_running_supervisor_is_the_old_shutdown() {
+    // zero: no stand-down at all
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf("shutdown_deadline = 0s\n"))
+        .at(S(10), libc::SIGUSR2);
+    standing(&mut f, Some(S(4)));
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::PowerOff));
+    assert!(f.pid_signals.is_empty());
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(10)));
+
+    // a supervisor waiting out its backoff has no process to ask
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf("initial_delay = 1h\n"))
+        .at(S(10), libc::SIGUSR2);
+    f.programs.push((SUP.into(), crashing()));
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::PowerOff));
+    assert!(f.pid_signals.is_empty());
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(10)));
+
+    // no supervisor configured
+    let mut f = Fake::new().at(S(10), libc::SIGUSR2);
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::PowerOff));
+    assert!(f.pid_signals.is_empty());
+}
+
+#[test]
+fn the_cmdline_deadline_wins_over_the_file() {
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf("shutdown_deadline = 1h\n"))
+        .file(CMDLINE, "salmon_init.slot.supervisor.shutdown_deadline=2s")
+        .at(S(10), libc::SIGUSR2);
+    standing(&mut f, None);
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::PowerOff));
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(12)));
+}
+
+#[test]
+fn a_second_signal_while_standing_down_changes_nothing() {
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf(""))
+        .at(S(10), libc::SIGUSR1)
+        .at(S(11), libc::SIGUSR2);
+    standing(&mut f, Some(S(4)));
+    let (_, done) = run_configured(&mut f, 1_000);
+    assert_eq!(done, Some(RebootCmd::Halt));
+    assert_eq!(f.pid_signals.len(), 1, "asked once");
+    assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(14)));
+    assert!(f.logs.iter().any(|l| l == "SIGUSR2: already shutting down to halt"));
+}
+
+proptest! {
+    /// Whatever the deadline and however long the supervisor takes (or if
+    /// it never goes), everyone else is signalled exactly when the first of
+    /// the two comes, the supervisor is asked exactly once and never
+    /// restarted, and the shutdown ends in one `sync` then one `reboot(2)`.
+    #[test]
+    fn the_stand_down_ends_at_the_first_of_its_exit_and_the_deadline(
+        deadline_ms in 0u64..60_000,
+        takes_ms in proptest::option::of(0u64..60_000),
+        at in 1u64..20_000,
+        (sig, cmd) in shutdown_signal(),
+    ) {
+        let mut f = Fake::new()
+            .file(CONF, &sup_conf(&format!("shutdown_deadline = {deadline_ms}ms\n")))
+            .at(MS(at), sig);
+        standing(&mut f, takes_ms.map(MS));
+        let (_, done) = run_configured(&mut f, 100_000);
+        prop_assert_eq!(done, Some(cmd));
+        let expected = if deadline_ms == 0 {
+            MS(at)
+        } else {
+            MS(at) + MS(takes_ms.unwrap_or(u64::MAX).min(deadline_ms))
+        };
+        prop_assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(expected));
+        prop_assert_eq!(f.pid_signals.len(), usize::from(deadline_ms > 0));
+        prop_assert_eq!(f.spawns_of(SUP).len(), 1);
+        let calls = f.calls();
+        let n = calls.len();
+        prop_assert_eq!(&calls[n - 2..], &[Call::Sync, Call::Reboot(cmd)][..]);
+        prop_assert_eq!(calls.iter().filter(|c| **c == Call::Sync).count(), 1);
+    }
+}

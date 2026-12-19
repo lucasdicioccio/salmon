@@ -20,7 +20,9 @@ argv alone ('personality'):
     not read, and @quit@ is refused ('Serve.QuitRefused'). With @--follow@ in
     those flags the boot document is not read: the follower, and its
     @--follow-cache@ when the registry cannot be reached, is where the seeds
-    come from.
+    come from. Its first @SIGTERM@ (@salmon-init@ shutting down) makes it
+    stand down: every service it holds let go, dependants first, then exit
+    ('standDownProducer').
   * __the client__: argv0 named @\<role\>ctl@ (a symlink), or a first
     argument @ctl@. @reboot@, @poweroff@ and @halt@ go to PID 1's control
     socket, so they work while the supervisor is wedged or restarting;
@@ -52,6 +54,10 @@ module Salmon.Builtin.RoleSupervisor (
 
     -- * The supervisor
     superviseRole,
+    superviseRoleWith,
+    standDownOrigin,
+    standDownProducer,
+    installStandDown,
     serveCommand,
     Boot (..),
     readBoot,
@@ -71,8 +77,10 @@ module Salmon.Builtin.RoleSupervisor (
     reportFailed,
 ) where
 
+import Control.Concurrent.MVar (newEmptyMVar, takeMVar, tryPutMVar)
+import Control.Concurrent.STM (atomically, writeTChan)
 import Control.Exception (IOException, SomeException, bracket, try)
-import Control.Monad (unless, when)
+import Control.Monad (unless, void, when)
 import Data.Aeson (Value (..), eitherDecode, eitherDecodeStrict)
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
@@ -91,6 +99,7 @@ import System.Environment (getArgs, getProgName, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (BufferMode (LineBuffering), hFlush, hPutStr, hPutStrLn, hSetBuffering, stderr, stdout)
+import System.Posix.Signals (Handler (CatchOnce), installHandler, sigTERM)
 
 import Data.Aeson (FromJSON, ToJSON)
 import qualified Salmon.Actions.Follow as Follow
@@ -235,7 +244,8 @@ roleMainWith role serveR r rewrites configure mkProgram = do
                 Left e -> "PID 1's channel did not answer: " <> Text.pack (show e)
                 Right (P.AnswerSlots slots) -> "PID 1's channel answers, " <> tshow (length slots) <> " slot(s)"
                 Right a -> "PID 1's channel answers: " <> tshow a
-            superviseRole role serveR r rewrites configure (mkProgram client)
+            asked <- installStandDown
+            superviseRoleWith [standDownProducer role asked] role serveR r rewrites configure (mkProgram client)
 
 -------------------------------------------------------------------------------
 -- the supervisor
@@ -254,7 +264,23 @@ superviseRole ::
     Configure IO seed directive ->
     Track' directive ->
     IO ()
-superviseRole role serveR r rewrites configure program = do
+superviseRole = superviseRoleWith []
+
+{- | 'superviseRole' with more producers beside the sockets: as the
+supervisor, 'roleMainWith' passes 'standDownProducer', which ends the loop
+when @salmon-init@ asks for a shutdown. Returns once the loop has ended.
+-}
+superviseRoleWith ::
+    (ToJSON directive, FromJSON directive, ParseRecord seed) =>
+    [Serve.Producer] ->
+    Role ->
+    Reporter Serve.Report ->
+    Reporter (UpDown.Report Extension) ->
+    [Rewrite Extension] ->
+    Configure IO seed directive ->
+    Track' directive ->
+    IO ()
+superviseRoleWith producers role serveR r rewrites configure program = do
     hSetBuffering stdout LineBuffering
     -- the console is not this process's to read, and no child may inherit it
     CLI.stdinOnDevNull
@@ -274,6 +300,7 @@ superviseRole role serveR r rewrites configure program = do
             { CLI.hookFirstLines = bootLines boot
             , CLI.hookEnding = Just Serve.QuitRefused
             , CLI.hookReadStdin = False
+            , CLI.hookProducers = producers
             }
         serveR
         r
@@ -285,6 +312,41 @@ superviseRole role serveR r rewrites configure program = do
     following = \case
         CLI.RunServe _ _ _ _ (Just _) _ _ _ _ _ _ _ _ _ _ _ _ -> True
         _ -> False
+
+{- | The origin a stand-down is handled under (what @history@ and a
+socket client's attribution say).
+-}
+standDownOrigin :: Serve.Origin
+standDownOrigin = Serve.Origin "salmon-init"
+
+{- | The ordered shutdown's supervisor half (@specs\/salmon-as-init.md@,
+milestone 6). @salmon-init@, asked to shut down, sends the supervisor
+@SIGTERM@ (its process alone) and waits for it to exit, up to its
+@shutdown_deadline@, before it signals everyone else. This producer waits
+for that (the action given: 'installStandDown''s), says so on the console,
+and pushes 'Serve.Shutdown': the loop finishes the command in hand, lets
+go of every service it holds, dependants first, and ends, and the
+supervisor exits. Nothing else is torn down: the files, databases and
+other one-shot effects stay for the next boot. The deadline is PID 1's
+alone; a stand-down that outruns it is cut short by everyone's @SIGTERM@.
+-}
+standDownProducer :: Role -> IO () -> Serve.Producer
+standDownProducer role waitForIt = Serve.Producer $ \inbox -> do
+    waitForIt
+    say role "asked to stand down: letting go of every service, dependants first"
+    atomically (writeTChan inbox (Serve.Shutdown standDownOrigin))
+
+{- | Catch the first @SIGTERM@ (a second one is the default: the process
+ends at once, which is what @salmon-init@'s own @SIGTERM@ to everyone,
+after its deadline, should do). The action returned blocks until it came.
+Only the supervisor personality installs it; a test running
+'superviseRole' in-process keeps its own @SIGTERM@.
+-}
+installStandDown :: IO (IO ())
+installStandDown = do
+    asked <- newEmptyMVar
+    _ <- installHandler sigTERM (CatchOnce (void (tryPutMVar asked ()))) Nothing
+    pure (takeMVar asked)
 
 {- | @run serve --listen SOCKET@ and the role's own flags, parsed by the
 very parser @run serve@ uses (so every default is the command line's).

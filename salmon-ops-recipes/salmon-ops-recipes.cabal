@@ -335,6 +335,7 @@ test-suite salmon-ops-recipes-test
                     , Test.InitBootVmSpec
                     , Test.InitReattachVmSpec
                     , Test.RoleSupervisorSpec
+                    , Test.OrderedShutdownSpec
                     , Test.InitImageSpec
                     , Test.InterruptedUpVmSpec
                     , Test.DebianPackageVmSpec

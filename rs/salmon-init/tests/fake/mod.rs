@@ -36,6 +36,8 @@ pub struct Child {
     pub ignores_kill: bool,
     pub console: bool,
     pub program: String,
+    /// On `SIGTERM` from [`Sys::signal_pid`], exits this long after.
+    pub stands_down_in: Option<Duration>,
 }
 
 impl Child {
@@ -54,6 +56,9 @@ pub struct ConsoleSpec {
     pub spawn_fails: bool,
     /// How the process ends when it ends by itself.
     pub status: Option<ExitStatus>,
+    /// On `SIGTERM` from [`Sys::signal_pid`] (the supervisor asked to stand
+    /// down): exit this long after, rather than at once.
+    pub stands_down_in: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -95,6 +100,8 @@ pub struct Fake {
     pub deaf: Vec<Conn>,
     /// (pid, signal) of every `signal_group`.
     pub group_signals: Vec<(i32, i32)>,
+    /// (when, pid, signal) of every `signal_pid`.
+    pub pid_signals: Vec<(Duration, i32, i32)>,
     pub next_conn: Conn,
     /// The pid of each entry of `commands` (-1 for a failed spawn).
     pub spawn_pids: Vec<i32>,
@@ -181,6 +188,7 @@ impl Fake {
             ignores_kill: false,
             console: false,
             program: String::new(),
+            stands_down_in: None,
         });
         pid
     }
@@ -346,6 +354,7 @@ impl Sys for Fake {
             ignores_kill: spec.ignores_kill,
             console: true,
             program: program.clone(),
+            stands_down_in: spec.stands_down_in,
         });
         let channel = if cmd.channel {
             let c = self.next_conn;
@@ -402,6 +411,30 @@ impl Sys for Fake {
         if dies && c.exits_at.is_none_or(|t| t > now) {
             c.exits_at = Some(now);
             c.status = ExitStatus::Signaled(sig);
+        }
+        Ok(())
+    }
+    fn signal_pid(&mut self, pid: i32, sig: i32) -> Result<(), Errno> {
+        assert!(pid > 1, "signal_pid({pid}) would be a group or everyone");
+        let now = self.clock;
+        self.pid_signals.push((now, pid, sig));
+        let Some(c) = self.children.iter_mut().find(|c| c.pid == pid) else {
+            return Err(Errno(libc::ESRCH));
+        };
+        let dies_at = match sig {
+            libc::SIGTERM if !c.ignores_term => Some(now + c.stands_down_in.unwrap_or_default()),
+            libc::SIGKILL if !c.ignores_kill => Some(now),
+            _ => None,
+        };
+        if let Some(at) = dies_at {
+            if c.exits_at.is_none_or(|t| t > at) {
+                c.exits_at = Some(at);
+                c.status = if at == now {
+                    ExitStatus::Signaled(sig)
+                } else {
+                    ExitStatus::Exited(0)
+                };
+            }
         }
         Ok(())
     }

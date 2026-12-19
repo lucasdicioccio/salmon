@@ -116,6 +116,7 @@ import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
 import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
+import qualified Test.OrderedShutdownSpec as OrderedShutdownSpec
 import qualified Test.InterruptedUpVmSpec as InterruptedUpVmSpec
 import qualified Test.DebianPackageVmSpec as DebianPackageVmSpec
 import qualified Test.CronTaskVmSpec as CronTaskVmSpec
@@ -399,6 +400,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , -- the same, with a tree it builds itself (no root, no bridge)
               InitReattachVmSpec.tests
             , RoleSupervisorSpec.tests
+            , OrderedShutdownSpec.tests
             , QemuResolveKernelSpec.tests
             , RootlessTreeSpec.tests
             , QemuSmokeSpec.harnessTests

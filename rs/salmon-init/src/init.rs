@@ -5,8 +5,13 @@
 //! `/etc/salmon-init.conf` names one) if its backoff is over,
 //! wait for a signal (never longer than [`MAX_WAIT`], so a coalesced
 //! `SIGCHLD` cannot strand a zombie), act on it, reap until `waitpid` has
-//! nothing more, then move a shutdown along. Shutdown is `SIGTERM`+`SIGCONT`
-//! to everyone, up to [`TERM_GRACE`] for them to go, `SIGKILL`, up to
+//! nothing more, then move a shutdown along. Shutdown is ordered first: when
+//! a supervisor is running it alone gets `SIGTERM` (its process, not its
+//! group) and up to the config's `shutdown_deadline` (the shutdown's global
+//! deadline, [`crate::config::SHUTDOWN_DEADLINE`] by default) to stand its
+//! services down in reverse dependency order, over the protocol, and exit.
+//! Then, whether it did or the deadline passed, `SIGTERM`+`SIGCONT` to
+//! everyone, up to [`TERM_GRACE`] for them to go, `SIGKILL`, up to
 //! [`KILL_GRACE`], then `sync` and `reboot(2)`. If `reboot(2)` fails PID 1
 //! says so and keeps reaping forever: it never exits.
 //!
@@ -48,6 +53,13 @@ pub const KILL_GRACE: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Running,
+    /// The supervisor (`pid`) was asked to stand its services down; nothing
+    /// else has been signalled yet. Ends when it exits or at `deadline`.
+    Draining {
+        cmd: RebootCmd,
+        pid: i32,
+        deadline: Duration,
+    },
     Terminating {
         cmd: RebootCmd,
         deadline: Duration,
@@ -242,7 +254,9 @@ impl Init {
                     }
                 }
             }
-            Phase::Terminating { deadline, .. } | Phase::Killing { deadline, .. } => {
+            Phase::Draining { deadline, .. }
+            | Phase::Terminating { deadline, .. }
+            | Phase::Killing { deadline, .. } => {
                 at = at.min(deadline);
             }
             Phase::Parked => {}
@@ -442,19 +456,44 @@ impl Init {
     }
 
     /// Start shutting down to `cmd` (`why` is the signal or the request).
+    /// With a supervisor running and a deadline above zero, it is asked to
+    /// stand down first ([`Phase::Draining`]); otherwise, or if it cannot
+    /// be signalled, every process is sent `SIGTERM` at once.
     pub fn shutdown<S: Sys>(&mut self, sys: &mut S, cmd: RebootCmd, why: &str) {
         match self.phase {
             Phase::Running => {
-                sys.log(&format!(
-                    "{why}: {}: sending SIGTERM to every process",
-                    cmd.describe()
-                ));
-                sys.kill_everyone(libc::SIGTERM);
-                sys.kill_everyone(libc::SIGCONT);
-                let deadline = sys.now().saturating_add(TERM_GRACE);
-                self.phase = Phase::Terminating { cmd, deadline };
+                let deadline = self.config.shutdown_deadline();
+                let supervisor = self.supervisor().and_then(|s| s.pid);
+                match supervisor {
+                    Some(pid) if !deadline.is_zero() => {
+                        match sys.signal_pid(pid, libc::SIGTERM) {
+                            Ok(()) => {
+                                sys.log(&format!(
+                                    "{why}: {}: asking the supervisor (pid {pid}) to stand its services down; at most {}",
+                                    cmd.describe(),
+                                    config::show_duration(deadline)
+                                ));
+                                self.phase = Phase::Draining {
+                                    cmd,
+                                    pid,
+                                    deadline: sys.now().saturating_add(deadline),
+                                };
+                            }
+                            Err(e) => {
+                                sys.log(&format!(
+                                    "{why}: {}: cannot signal the supervisor (pid {pid}): {e}",
+                                    cmd.describe()
+                                ));
+                                self.terminate(sys, cmd, why);
+                            }
+                        }
+                    }
+                    _ => self.terminate(sys, cmd, why),
+                }
             }
-            Phase::Terminating { cmd: current, .. } | Phase::Killing { cmd: current, .. } => {
+            Phase::Draining { cmd: current, .. }
+            | Phase::Terminating { cmd: current, .. }
+            | Phase::Killing { cmd: current, .. } => {
                 sys.log(&format!(
                     "{why}: already shutting down to {}",
                     current.describe()
@@ -464,6 +503,18 @@ impl Init {
                 sys.log(&format!("{why}: reboot(2) already failed; parked"));
             }
         }
+    }
+
+    /// `SIGTERM` + `SIGCONT` to every process, then [`Phase::Terminating`].
+    fn terminate<S: Sys>(&mut self, sys: &mut S, cmd: RebootCmd, why: &str) {
+        sys.log(&format!(
+            "{why}: {}: sending SIGTERM to every process",
+            cmd.describe()
+        ));
+        sys.kill_everyone(libc::SIGTERM);
+        sys.kill_everyone(libc::SIGCONT);
+        let deadline = sys.now().saturating_add(TERM_GRACE);
+        self.phase = Phase::Terminating { cmd, deadline };
     }
 
     pub fn reap_all<S: Sys>(&mut self, sys: &mut S) {
@@ -530,6 +581,19 @@ impl Init {
         let now = sys.now();
         match self.phase {
             Phase::Running | Phase::Parked => Control::Continue,
+            Phase::Draining { cmd, pid, deadline } => {
+                let gone = self.supervisor().is_none_or(|s| s.pid != Some(pid));
+                if gone {
+                    sys.log(&format!("the supervisor (pid {pid}) stood down"));
+                    self.terminate(sys, cmd, "shutdown");
+                } else if now >= deadline {
+                    sys.log(&format!(
+                        "!!! shutdown deadline: the supervisor (pid {pid}) did not stand down in time"
+                    ));
+                    self.terminate(sys, cmd, "shutdown");
+                }
+                Control::Continue
+            }
             Phase::Terminating { cmd, deadline } => {
                 if self.no_children {
                     self.finish(sys, cmd)

@@ -124,6 +124,13 @@ fn empty_set() -> libc::sigset_t {
 /// nothing is right.
 extern "C" fn nothing(_: libc::c_int) {}
 
+/// This process is PID 1. Checked again right before `reboot(2)` and
+/// `kill(-1)`, whatever mode the host was made in.
+fn is_pid1() -> bool {
+    // SAFETY: getpid cannot fail.
+    unsafe { libc::getpid() == 1 }
+}
+
 impl Host {
     pub fn new(pretend: bool) -> Host {
         let host = Host {
@@ -334,6 +341,13 @@ impl Sys for Host {
         if self.pretend {
             self.log(&format!("would reboot(2): {}", cmd.describe()));
             return Ok(());
+        }
+        if !is_pid1() {
+            // defence in depth: `mode::decide` already refuses to run
+            // outside PID 1 without `--pretend`, but a `Host::new(false)`
+            // made anywhere else (a test, a library caller) must still not
+            // reboot the machine it runs on
+            return Err(Errno(libc::EPERM));
         }
         let raw = match cmd {
             RebootCmd::DisableCad => libc::RB_DISABLE_CAD,
@@ -665,6 +679,12 @@ impl Sys for Host {
             }
             return;
         }
+        if !is_pid1() {
+            // as in `reboot`: kill(-1) outside PID 1 would signal every
+            // process this user may signal
+            self.log("refusing kill(-1): not PID 1 and not --pretend");
+            return;
+        }
         // SAFETY: kill(-1) as PID 1 signals every process but itself.
         unsafe { libc::kill(-1, sig) };
     }
@@ -675,6 +695,19 @@ impl Sys for Host {
         }
         // SAFETY: plain kill(2) of a process group.
         if unsafe { libc::kill(-pid, sig) } == 0 {
+            Ok(())
+        } else {
+            Err(errno())
+        }
+    }
+
+    fn signal_pid(&mut self, pid: i32, sig: i32) -> Result<(), Errno> {
+        // 0, -1 and negative pids are groups or everyone; 1 is ourselves
+        if pid <= 1 {
+            return Err(Errno(libc::EINVAL));
+        }
+        // SAFETY: plain kill(2) of one process.
+        if unsafe { libc::kill(pid, sig) } == 0 {
             Ok(())
         } else {
             Err(errno())
