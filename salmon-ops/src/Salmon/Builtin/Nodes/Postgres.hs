@@ -293,18 +293,19 @@ database r server psql = databaseAs r server (postgresAdmin psql)
 -- | 'database' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 databaseAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> Database -> Op
 databaseAs r server psql port db =
-    withInvoker psql (psqlAdminRun port) (CreateDB db.getDatabase) $ \up ->
-        op "pg-database" (deps [run server localServer]) $ \actions ->
-            actions
-                { -- keyed by port as well as name, for the reason given at
-                  -- 'alterSystemSet': two clusters on one box each hold their
-                  -- own "appdb". 'cloneDatabase' and the templates key the
-                  -- same site through the default invoker, so a clone and a
-                  -- 'database' of one name on one port are a collision.
-                  ref = postgresAdminRef psql "pg-db" (port, db.getDatabase)
-                , up = up r'
-                , help = Text.unwords ["create db", db.getDatabase]
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (CreateDB db.getDatabase) $ \up ->
+            op "pg-database" (deps [run server localServer]) $ \actions ->
+                actions
+                    { -- keyed by port as well as name, for the reason given at
+                      -- 'alterSystemSet': two clusters on one box each hold their
+                      -- own "appdb". 'cloneDatabase' and the templates key the
+                      -- same site through the default invoker, so a clone and a
+                      -- 'database' of one name on one port are a collision.
+                      ref = postgresAdminRef psql "pg-db" (port, db.getDatabase)
+                    , up = up r'
+                    , help = Text.unwords ["create db", db.getDatabase]
+                    }
   where
     r' = contramap (PGCreateDatabase db) r
 
@@ -336,14 +337,15 @@ user r server psql = userAs r server (postgresAdmin psql)
 -- | 'user' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 userAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> User -> Password -> Op
 userAs r server psql port user pwd =
-    withInvokerStdinAtUp psql (psqlAdminRun port) createUser $ \up ->
-        op "pg-user" (deps [run server localServer]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-user" user.userRole
-                , help = Text.unwords ["create user", user.userRole]
-                , check = checkUserPasswordAs psql port user.userRole (pure pwd)
-                , up = psqlAdminStdin createUser >>= \stdin -> up stdin r'
-                }
+    keepDefaultNotes psql $
+        withInvokerStdinAtUp psql (psqlAdminRun port) createUser $ \up ->
+            op "pg-user" (deps [run server localServer]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-user" user.userRole
+                    , help = Text.unwords ["create user", user.userRole]
+                    , check = checkUserPasswordAs psql port user.userRole (pure pwd)
+                    , up = psqlAdminStdin createUser >>= \stdin -> up stdin r'
+                    }
   where
     r' = contramap (PGCreateUser user) r
     createUser = CreateUser user.userRole pwd
@@ -361,17 +363,18 @@ userPassFile r server psql = userPassFileAs r server (postgresAdmin psql)
 -- | 'userPassFile' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 userPassFileAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> File "passfile" -> User -> Op
 userPassFileAs r server psql port genpass user =
-    withFile genpass $ \passfile ->
-        withIdentity $
-            op "pg-user" (deps [runningServer, justInstall psql.invoker_binary]) $ \actions ->
-                Binary.cwdPolicyNote psql.invoker_cwd . Binary.envPolicyNote psql.invoker_env . runsAsNote runAs $
-                    actions
-                        { ref = postgresAdminRef psql "pg-user" user.userRole
-                        , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
-                        , check = checkUserPasswordAs psql port user.userRole (readPassword passfile)
-                        , up = do
-                            up =<< fmap Password (Text.readFile passfile)
-                        }
+    keepDefaultNotes psql $
+        withFile genpass $ \passfile ->
+            withIdentity $
+                op "pg-user" (deps [runningServer, justInstall psql.invoker_binary]) $ \actions ->
+                    Binary.cwdPolicyNote psql.invoker_cwd . Binary.envPolicyNote psql.invoker_env . runsAsNote runAs $
+                        actions
+                            { ref = postgresAdminRef psql "pg-user" user.userRole
+                            , help = Text.unwords ["set user password for", user.userRole, "from file at", Text.pack passfile]
+                            , check = checkUserPasswordAs psql port user.userRole (readPassword passfile)
+                            , up = do
+                                up =<< fmap Password (Text.readFile passfile)
+                            }
   where
     r' = contramap (PGSetUserPass user) r
     runningServer = run server localServer
@@ -541,13 +544,14 @@ group r server psql = groupAs r server (postgresAdmin psql)
 -- | 'group' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 groupAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> Group -> Op
 groupAs r server psql port group =
-    withInvoker psql (psqlAdminRun port) (CreateGroup group.groupRole) $ \up ->
-        op "pg-group" (deps [run server localServer]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-group" group.groupRole
-                , up = up r'
-                , help = Text.unwords ["creates group", group.groupRole]
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (CreateGroup group.groupRole) $ \up ->
+            op "pg-group" (deps [run server localServer]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-group" group.groupRole
+                    , up = up r'
+                    , help = Text.unwords ["creates group", group.groupRole]
+                    }
   where
     r' = contramap (PGCreateGroup group) r
 
@@ -585,13 +589,14 @@ grant r psql = grantAs r (postgresAdmin psql)
 -- | 'grant' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 grantAs :: Reporter Report -> Invoker "psql" -> Port -> Track' Role -> AccessRight -> Op
 grantAs r psql port role acl =
-    withInvoker psql (psqlAdminRun port) (Grant acl) $ \up ->
-        op "pg-grant" (deps [dbrole]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-grant" (roleName acl.access_role)
-                , up = if null acl.access_rights then pure () else up r'
-                , help = Text.unwords ["grant", roleName acl.access_role]
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (Grant acl) $ \up ->
+            op "pg-grant" (deps [dbrole]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-grant" (roleName acl.access_role)
+                    , up = if null acl.access_rights then pure () else up r'
+                    , help = Text.unwords ["grant", roleName acl.access_role]
+                    }
   where
     r' = contramap (PGGrant acl) r
     dbrole = run role acl.access_role
@@ -620,13 +625,14 @@ databaseOnwershipAs ::
     Role ->
     Op
 databaseOnwershipAs r server psql port mkdb db role u =
-    withInvoker psql (psqlAdminRun port) (DatabaseOwnership db.getDatabase (roleName u)) $ \up ->
-        op "pg-member" (deps [run mkdb db, dbuser]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-ownership" (db.getDatabase, roleName u)
-                , up = up r'
-                , help = Text.unwords ["grant", db.getDatabase, "ownership to", roleName u]
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (DatabaseOwnership db.getDatabase (roleName u)) $ \up ->
+            op "pg-member" (deps [run mkdb db, dbuser]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-ownership" (db.getDatabase, roleName u)
+                    , up = up r'
+                    , help = Text.unwords ["grant", db.getDatabase, "ownership to", roleName u]
+                    }
   where
     r' = contramap (PGDatabaseOwnership db u) r
     dbuser = run role u
@@ -639,13 +645,14 @@ groupMember r server psql = groupMemberAs r server (postgresAdmin psql)
 -}
 groupMemberAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> Group -> Track' Role -> Role -> Op
 groupMemberAs r server psql port g role u =
-    withInvoker psql (psqlAdminRun port) (GroupMembership g.groupRole (roleName u)) $ \up ->
-        op "pg-member" (deps [dbgroup, dbuser]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-member" (g.groupRole, roleName u)
-                , up = up r'
-                , help = Text.unwords ["add", roleName u, "to", g.groupRole]
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (GroupMembership g.groupRole (roleName u)) $ \up ->
+            op "pg-member" (deps [dbgroup, dbuser]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-member" (g.groupRole, roleName u)
+                    , up = up r'
+                    , help = Text.unwords ["add", roleName u, "to", g.groupRole]
+                    }
   where
     r' = contramap (PGGroupMembership g u) r
     dbgroup = groupAs r server psql port g
@@ -692,15 +699,16 @@ adminScriptAs ::
     File "psql-script" ->
     Op
 adminScriptAs r psql port mkdb dbname file =
-    withFile file $ \path ->
-        let accessiblePath = adminScriptCopyPath path
-         in withInvoker psql (psqlAdminRun port) (AdminScript dbname accessiblePath) $ \up ->
-                op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopyWith (adminScriptOwnershipFor psql.invoker_runAs) path accessiblePath `inject` enclosingdir]) $ \actions ->
-                    actions
-                        { ref = postgresAdminRef psql "pg-admin-script" path
-                        , up = up (r2 accessiblePath)
-                        , help = Text.unwords ["runs pg script", Text.pack path]
-                        }
+    keepDefaultNotes psql $
+        withFile file $ \path ->
+            let accessiblePath = adminScriptCopyPath path
+             in withInvoker psql (psqlAdminRun port) (AdminScript dbname accessiblePath) $ \up ->
+                    op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopyWith (adminScriptOwnershipFor psql.invoker_runAs) path accessiblePath `inject` enclosingdir]) $ \actions ->
+                        actions
+                            { ref = postgresAdminRef psql "pg-admin-script" path
+                            , up = up (r2 accessiblePath)
+                            , help = Text.unwords ["runs pg script", Text.pack path]
+                            }
   where
     enclosingdir :: Op
     enclosingdir = FS.dir (FS.Directory adminScriptDir)
@@ -798,7 +806,12 @@ The nodes that share an admin node's effect site on purpose
 'cloneDatabaseAs' and "SreBox.PostgresTemplate".@templateAs@ through
 'cloneSiteRefAs') key it with this too, through their own invoker (feature
 @3b1da0cf@; through 'postgresAdminRunAs' before it), so they collide with
-the admin nodes declared through the same invoker.
+the admin nodes declared through the same invoker. So do the nodes that ran
+@sudo -u postgres@ before they took an 'Invoker' (@pg-extension@,
+@pg-preload-library@, @pg-role-replication@, @pg-publication@,
+@pgbouncer-auth-query-function@): they had the bare @'mkRef' kind key@, and
+are re-keyed with the identity (owner's decision, 2026-12-19, applying
+@063ed470@'s rule to them).
 -}
 postgresAdminRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
 postgresAdminRef inv kind key = mkRef kind (key, inv.invoker_runAs)
@@ -811,34 +824,17 @@ working-directory policies matter there: a check adds nothing to the graph.
 postgresQueries :: Invoker "psql"
 postgresQueries = postgresAdmin ignoreTrack
 
-{- | The 'Ref' of a node that ran @sudo -u postgres@ before it took an
-'Invoker' (feature @3b1da0cf@: the extension, publication, replication
-role, preload, pgbouncer lookup-function nodes): its old bare
-@'mkRef' kind key@ for the default identity ('postgresAdminRunAs'), so no
-existing declaration gets a new 'Ref', and @(key, runAs)@ for any other
-identity, so one declaration under two identities is two effect sites.
-This is the rule 'postgresAdminRef' had before feature @063ed470@; those
-nodes were keyed without an identity, and the owner asked that existing
-declarations keep rendering the same. Nodes that share an admin node's site
-('Salmon.Builtin.Nodes.Postgres.Logical.logicalWalLevel', a clone, a
-template) keep 'postgresAdminRef'.
--}
-postgresNodeRef :: (Hashable key) => Invoker x -> Text -> key -> Ref
-postgresNodeRef inv kind key
-    | inv.invoker_runAs == postgresAdminRunAs = mkRef kind key
-    | otherwise = mkRef kind (key, inv.invoker_runAs)
-
 {- | The note 'withInvoker' adds for the default identity, @runs as postgres
-via runuser@, taken off again: the nodes converted by feature @3b1da0cf@
-(which ran @sudo -u postgres@ and said nothing about it) keep the @notes@
-they had under the default invoker, so their existing declarations render
-as before (the owner's ask on that card). Any other identity keeps the
-note, as for every 'withInvoker' node, and so do an environment or
-working-directory policy's notes. Apply it to the outermost 'Op' of the
-node (after every nested 'withInvoker', each of which adds the note).
-
-The twelve admin nodes ('database', 'user', ...) are not converted this
-way: they carry the note since PR 376.
+via runuser@, taken off again. Every Postgres node taking an @Invoker
+"psql"@ does this, so the default identity adds no note anywhere (owner's
+decision, 2026-12-19): the nodes converted by feature @3b1da0cf@ (which ran
+@sudo -u postgres@ and said nothing about it) keep the @notes@ they had, and
+the twelve admin nodes ('database', 'user', ...), which carried the note
+since PR 376, drop it (a changed representative, so each re-runs once under
+@serve@). Any other identity keeps the note, as for every 'withInvoker'
+node, and so do an environment or working-directory policy's notes. Apply
+it to the outermost 'Op' of the node (after every nested 'withInvoker',
+each of which adds the note).
 -}
 keepDefaultNotes :: Invoker x -> Op -> Op
 keepDefaultNotes inv
@@ -1447,13 +1443,14 @@ replicationUser r server psql = replicationUserAs r server (postgresAdmin psql)
 -- | 'replicationUser' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 replicationUserAs :: Reporter Report -> Track' Server -> Invoker "psql" -> Port -> User -> Password -> Op
 replicationUserAs r server psql port u pwd =
-    withInvokerStdinAtUp psql (psqlAdminRun port) createUser $ \up ->
-        op "pg-replication-user" (deps [run server localServer]) $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-replication-user" u.userRole
-                , help = Text.unwords ["create replication user", u.userRole]
-                , up = psqlAdminStdin createUser >>= \stdin -> up stdin r'
-                }
+    keepDefaultNotes psql $
+        withInvokerStdinAtUp psql (psqlAdminRun port) createUser $ \up ->
+            op "pg-replication-user" (deps [run server localServer]) $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-replication-user" u.userRole
+                    , help = Text.unwords ["create replication user", u.userRole]
+                    , up = psqlAdminStdin createUser >>= \stdin -> up stdin r'
+                    }
   where
     r' = contramap (PGCreateReplicationUser u) r
     createUser = CreateReplicationUser u.userRole pwd
@@ -1464,17 +1461,18 @@ alterSystemSet r psql = alterSystemSetAs r (postgresAdmin psql)
 -- | 'alterSystemSet' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 alterSystemSetAs :: Reporter Report -> Invoker "psql" -> Port -> Text -> Text -> Op
 alterSystemSetAs r psql port param val =
-    withInvoker psql (psqlAdminRun port) (AlterSystemSet param val) $ \up ->
-        op "pg-alter-system" nodeps $ \actions ->
-            actions
-                { -- keyed by port as well as parameter: a box running two
-                  -- clusters has two genuinely different settings of the same
-                  -- name, and keying on the name alone deduped them into one
-                  -- node, silently dropping whichever was declared second.
-                  ref = postgresAdminRef psql "pg-alter-system" (port, param)
-                , help = Text.unwords ["ALTER SYSTEM SET", param, "=", val]
-                , up = up r'
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (AlterSystemSet param val) $ \up ->
+            op "pg-alter-system" nodeps $ \actions ->
+                actions
+                    { -- keyed by port as well as parameter: a box running two
+                      -- clusters has two genuinely different settings of the same
+                      -- name, and keying on the name alone deduped them into one
+                      -- node, silently dropping whichever was declared second.
+                      ref = postgresAdminRef psql "pg-alter-system" (port, param)
+                    , help = Text.unwords ["ALTER SYSTEM SET", param, "=", val]
+                    , up = up r'
+                    }
   where
     r' = contramap (PGAlterSystem param val) r
 
@@ -1484,14 +1482,15 @@ reloadConf r psql = reloadConfAs r (postgresAdmin psql)
 -- | 'reloadConf' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 reloadConfAs :: Reporter Report -> Invoker "psql" -> Port -> Op
 reloadConfAs r psql port =
-    withInvoker psql (psqlAdminRun port) ReloadConf $ \up ->
-        op "pg-reload-conf" nodeps $ \actions ->
-            actions
-                { -- same reasoning as 'alterSystemSet': one reload per
-                  -- cluster, not one reload for the whole machine.
-                  ref = postgresAdminRef psql "pg-reload-conf" port
-                , up = up r'
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) ReloadConf $ \up ->
+            op "pg-reload-conf" nodeps $ \actions ->
+                actions
+                    { -- same reasoning as 'alterSystemSet': one reload per
+                      -- cluster, not one reload for the whole machine.
+                      ref = postgresAdminRef psql "pg-reload-conf" port
+                    , up = up r'
+                    }
   where
     r' = contramap PGReloadConf r
 
@@ -1502,13 +1501,14 @@ replicationSlot r psql = replicationSlotAs r (postgresAdmin psql)
 -- | 'replicationSlot' with its @psql@ run by this 'Invoker' (see 'postgresAdmin').
 replicationSlotAs :: Reporter Report -> Invoker "psql" -> Port -> ReplicationSlotName -> Op
 replicationSlotAs r psql port slot =
-    withInvoker psql (psqlAdminRun port) (EnsurePhysicalReplicationSlot slot) $ \up ->
-        op "pg-replication-slot" nodeps $ \actions ->
-            actions
-                { ref = postgresAdminRef psql "pg-replication-slot" slot
-                , help = Text.unwords ["ensure replication slot", slot]
-                , up = up r'
-                }
+    keepDefaultNotes psql $
+        withInvoker psql (psqlAdminRun port) (EnsurePhysicalReplicationSlot slot) $ \up ->
+            op "pg-replication-slot" nodeps $ \actions ->
+                actions
+                    { ref = postgresAdminRef psql "pg-replication-slot" slot
+                    , help = Text.unwords ["ensure replication slot", slot]
+                    , up = up r'
+                    }
   where
     r' = contramap (PGReplicationSlot slot) r
 
@@ -2008,11 +2008,13 @@ psqlQueryRun port db = Command go
 postgres --@), unaligned and tuples-only. It was @psqlQuery_Sudo@, with
 @sudo -u postgres@ in front, until feature @3b1da0cf@.
 
-@Left@ when it could not be asked at all (cluster down, no @psql@, the
-wrapper refusing to switch), which the checks above read as 'Unknown'
-rather than as the effect being absent. A wrapper that is not installed is
-thrown ('Binary.WrapperFailed'), as a missing @sudo@ used to be (an
-'IOException').
+@Left@ when it could not be asked at all (cluster down, no @psql@), which
+the checks above read as 'Unknown' rather than as the effect being absent.
+A wrapper that is not installed, or that refuses to switch
+('Binary.wrapperRefused'), is thrown ('Binary.WrapperFailed', holding only
+the wrapper's first line of standard error), so the check fails rather than
+reading as 'Unknown' (owner's decision, 2026-12-19): under @serve@ an
+'Unknown' restarts nothing and would hide a broken identity switch.
 -}
 psqlQuery :: Port -> Text -> IO (Either Text Text)
 psqlQuery = psqlQueryAs postgresQueries
@@ -2029,9 +2031,12 @@ psqlQueryAs inv port = psqlQueryInAs inv port "postgres"
 psqlQueryInAs :: Invoker "psql" -> Port -> DatabaseName -> Text -> IO (Either Text Text)
 psqlQueryInAs inv port db sql = do
     (code, out, err) <- untrackedInvokerOutput inv (psqlQueryRun port db) sql ""
-    pure $ case code of
-        ExitSuccess -> Right (Text.decodeUtf8With TextError.lenientDecode out)
-        ExitFailure _ -> Left (Text.decodeUtf8With TextError.lenientDecode err)
+    case code of
+        ExitSuccess -> pure $ Right (Text.decodeUtf8With TextError.lenientDecode out)
+        ExitFailure n
+            | Binary.wrapperRefused inv.invoker_runAs n err ->
+                throwIO (Binary.WrapperFailed inv.invoker_runAs (Binary.WrapperRefused n) (ByteString.takeWhile (/= 10) err))
+            | otherwise -> pure $ Left (Text.decodeUtf8With TextError.lenientDecode err)
 
 -------------------------------------------------------------------------------
 
@@ -2110,9 +2115,10 @@ extension :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' Databas
 extension r psql = extensionAs r (postgresAdmin psql)
 
 {- | 'extension' with its @psql@ (the batches and the check) run by this
-'Invoker' (see 'postgresAdmin'). Under the default invoker it renders as
-'extension' always did; under another identity its 'Ref' carries the
-identity ('postgresNodeRef') and it has the runs-as note.
+'Invoker' (see 'postgresAdmin'). Its 'Ref' carries the identity
+('postgresAdminRef', the owner's decision of 2026-12-19: the bare key it had
+before re-keyed); the runs-as note only for another identity
+('keepDefaultNotes').
 -}
 extensionAs :: Reporter Report -> Invoker "psql" -> Port -> Track' DatabaseName -> PgExtension -> Op
 extensionAs r psql port mkdb e =
@@ -2121,7 +2127,7 @@ extensionAs r psql port mkdb e =
         withInvokerStdin psql (psqlBatchIn port e.extDatabase) PsqlBatch (Text.encodeUtf8 (dropExtensionSql e)) $ \dropIt ->
             op "pg-extension" (deps [run mkdb e.extDatabase]) $ \actions ->
                 actions
-                    { ref = postgresNodeRef psql "pg-extension" (port, e.extDatabase, e.extName)
+                    { ref = postgresAdminRef psql "pg-extension" (port, e.extDatabase, e.extName)
                     , help = Text.unwords ["extension", e.extName, "in", e.extDatabase]
                     , notes =
                         ["upgrades the extension when the package is newer" | e.extUpgrade]
@@ -2246,16 +2252,16 @@ preloadLibrary :: Track' (Binary "psql") -> Port -> Text -> Op
 preloadLibrary psql = preloadLibraryAs (postgresAdmin psql)
 
 {- | 'preloadLibrary' with its queries and batches run by this 'Invoker'
-(see 'postgresAdmin'). Under the default invoker it renders as
-'preloadLibrary' always did; under another identity its 'Ref' carries the
-identity ('postgresNodeRef') and it has the runs-as note ('invokedNode').
+(see 'postgresAdmin'). Its 'Ref' carries the identity ('postgresAdminRef',
+the owner's decision of 2026-12-19); the runs-as note only for another
+identity ('invokedNode').
 -}
 preloadLibraryAs :: Invoker "psql" -> Port -> Text -> Op
 preloadLibraryAs psql port lib =
     invokedNode psql $
     op "pg-preload-library" (deps [justInstall psql.invoker_binary]) $ \actions ->
         actions
-            { ref = postgresNodeRef psql "pg-preload-library" (port, lib)
+            { ref = postgresAdminRef psql "pg-preload-library" (port, lib)
             , help = Text.unwords ["preload", lib, "in the cluster on port", Text.pack (show port)]
             , notes = ["takes effect at the next restart of the cluster", "keeps the other entries of shared_preload_libraries"]
             , check = either (const Unknown) verdict <$> current

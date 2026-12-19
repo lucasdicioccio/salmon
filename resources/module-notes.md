@@ -3316,7 +3316,9 @@ of the old renderer by QuickCheck).
   **What does change** from master: each admin node's `notes` gain `runs as postgres via runuser` (`withInvoker`'s
   `runsAsNote`; `guardWrapper` is now exported by `Binary.hs`). Under `serve` that is a changed representative of each
   admin node: each idempotent command re-runs once under the new argv; no unit file changes. A refused or missing
-  wrapper is `WrapperFailed`, not `CommandFailed`.
+  wrapper is `WrapperFailed`, not `CommandFailed`. **Superseded for the default identity** (owner, 2026-12-19,
+  feature `3b1da0cf`): the twelve admin nodes drop that note again through `keepDefaultNotes` (see below); another
+  identity keeps its note.
 - **Every admin node's `Ref` names its identity** (feature `063ed470`, owner's decision on PR 376's follow-up: one rule,
   no exception for the default). `postgresAdminRef inv kind key = mkRef kind (key, inv.invoker_runAs)`, so the twelve
   nodes through `postgresAdmin` (every caller of the plain names: `SreBox.PostgresInit`, `SreBox.PostgresMigrations`'
@@ -3438,8 +3440,10 @@ take an `Invoker "psql"`, and the plain `psqlQuery`/`psqlQueryIn`/`psqlBatchOrTh
 postgresAdmin ignoreTrack` (runuser; a check adds nothing to the graph, so its invoker's binary is never tracked).
 Queries go through the new `Binary.untrackedInvokerOutput` (invoked command, env policy at spawn, `guardInvoker`,
 stdin a pipe, exit code and both outputs handed back, nothing reported): a non-zero exit, a refusing wrapper
-included, is still `Left` (so `Unknown`), as a refusing `sudo` was; a missing wrapper is `WrapperFailed`.
-`psqlBatchOrThrowAs` throws `WrapperFailed` for a refusing wrapper (`wrapperRefused`), else `PostgresError` as before.
+is `Left` (so `Unknown`), but a wrapper that refuses (`wrapperRefused`) or is missing is thrown as `WrapperFailed`,
+so a check through a broken identity switch fails rather than reading `Unknown` (owner, 2026-12-19; before that a
+refusal was `Left`, as a refusing `sudo` was). `psqlBatchOrThrowAs` throws `WrapperFailed` for a refusing wrapper too,
+else `PostgresError` as before.
 
 - **Nodes, each with an `As` variant** (the plain name is `xAs ... (postgresAdmin psql)`; no call site changed):
   `cloneDatabaseAs`, `extensionAs`, `preloadLibraryAs` (in `Postgres`), `logicalWalLevelAs`, `replicationRoleAs`,
@@ -3449,24 +3453,34 @@ included, is still `Left` (so `Unknown`), as a refusing `sudo` was; a missing wr
   (`checkNoPendingRestart[As]`, `checkTemplate[As]`, `checkClone[As]`, `Logical.checkPublication[As]`,
   `AuthQuery.checkLookupFunction[As]`). Recipes (`PgTextSearch`, the experimental `PgTurret`,
   `restartClusterIfPending`) use the defaults; no `As` variant there.
-- **Default rendering unchanged (pinned, `Test/PostgresQueryInvokerSpec.hs`)**: `ref`, `help` and `notes` of every
-  converted node through the plain names are what they were. Two deliberate departures from the admin nodes' rules:
-  (1) `postgresNodeRef` keeps the bare `mkRef kind key` for `postgresAdminRunAs` and keys `(key, runAs)` only for
-  another identity (the rule `postgresAdminRef` had before `063ed470`), for the nodes that were keyed without an
-  identity (`pg-extension`, `pg-preload-library`, `pg-role-replication`, `pg-publication`,
-  `pgbouncer-auth-query-function`); the site-sharing ones (wal level, logical slot, clone, template) keep
-  `postgresAdminRef`/`cloneSiteRefAs` through their invoker, which is their old `Ref` for the default. (2)
-  `keepDefaultNotes` takes `withInvoker`'s `runs as postgres via runuser` note off again for the default identity
-  (any other identity keeps it, as do env/cwd policy notes); `invokedNode` adds the notes and the identity's
-  provisioning to `preloadLibraryAs`, which runs its batches in `IO`. So under `serve` none of these nodes is a
-  changed representative; the twelve admin nodes keep their note (PR 376). What does change: argv (`sudo -u
+- **Rendering (pinned, `Test/PostgresQueryInvokerSpec.hs` and `Test/PostgresAdminInvokerSpec.hs`)**, the owner's
+  answers of 2026-12-19 on PR 406: (1) **identity in every `Ref`**: all these nodes key `postgresAdminRef`
+  (`(key, runAs)`), the default identity included, as `063ed470` did for the admin nodes. That re-keyed the five that
+  had a bare `mkRef kind key`: `pg-extension (port, db, name)`, `pg-preload-library (port, lib)`,
+  `pg-role-replication (port, role)`, `pg-publication (port, db, name)` and
+  `pgbouncer-auth-query-function (port, db, schema, function)` each became `(that key, postgresAdminRunAs)`. `serve`
+  keeps no node across a restart, so upgrading the binary just finds the new `Ref`s (each `up` is idempotent); the
+  old node's `down` is not run. The hazard is a ledger that still holds the old `Ref` while the new one is up, which
+  only a process that knew both binaries could have: then retiring the old node runs its `down` under the new one,
+  and three of the five undo the effect (`pg-extension`: `DROP EXTENSION`, no CASCADE, so it fails while anything
+  depends on it; `pg-preload-library`: removes the library from `shared_preload_libraries`;
+  `pgbouncer-auth-query-function`: drops the marked function). The role and publication `down`s do nothing. The
+  site-sharing ones (wal level, logical slot, clone, template) kept their `Ref`. (2) **no
+  runs-as note for the default identity on any Postgres node**: `keepDefaultNotes` takes `withInvoker`'s
+  `runs as postgres via runuser` off again for `postgresAdminRunAs`, on the converted nodes (whose notes are
+  unchanged) and on the twelve admin nodes (`pg-db`, `pg-user` (both `user` and `userPassFile`), `pg-group`,
+  `pg-grant`, `pg-ownership`, `pg-member`, `pg-admin-script`, `pg-replication-user`, `pg-alter-system`,
+  `pg-reload-conf`, `pg-replication-slot`), whose notes lose it, so each is a changed representative and re-runs its
+  idempotent command once. Another identity keeps its note, as do env/cwd policy notes. `invokedNode` adds the notes
+  and the identity's provisioning to `preloadLibraryAs`, which runs its batches in `IO`. Also changed: argv (`sudo -u
   postgres psql` → `runuser -u postgres -- psql`, so these need salmon to be root, like the admin nodes, or the `As`
   variants with `postgresAdminVia ViaSudo`), a refused/missing wrapper is `WrapperFailed`, and the graph gains the
   default invoker's `ignoreTrack` identity predecessor (an `Actionless` `realNoop`, as the admin nodes got).
 - **Run**: Layer 0/1 `Test/PostgresQueryInvokerSpec.hs` (argv QuickCheck vs the old renderers; every default node's
   ref/help/notes pinned and no runs-as note; plain = `As` with `postgresAdmin`; every `As` node under sudo keyed with
   the identity and noted; `untrackedInvokerOutput` on real `sh` children; the real `runuser` refusing a non-root
-  caller: query `Left`, batch `WrapperFailed`). `runuser` was added to `Test.PgTextSearchSpec`'s Layer 2 shims. See
+  caller: a query, a batch, `checkUserPassword` and `pg-role-replication`'s check all throw `WrapperFailed`; a query
+  failing otherwise is still `Left`). `runuser` was added to `Test.PgTextSearchSpec`'s Layer 2 shims. See
   the PR for which Layer 2 suites ran.
 
 **Step 6: `Cabal`, `Git`, `Npm`, `Spago` take an `Invoker`** (feature `3352f3d8`). Every smart constructor that took

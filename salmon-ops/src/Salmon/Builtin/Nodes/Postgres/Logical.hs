@@ -40,7 +40,6 @@ import Salmon.Builtin.Nodes.Postgres (
     keepDefaultNotes,
     postgresAdmin,
     postgresAdminRef,
-    postgresNodeRef,
     postgresQueries,
     psqlBatchIn,
     psqlBatchRun,
@@ -133,8 +132,8 @@ replicationRole :: Reporter Report -> Track' (Binary "psql") -> Port -> RoleName
 replicationRole r psql = replicationRoleAs r (postgresAdmin psql)
 
 {- | 'replicationRole' with its @psql@ run by this 'Invoker'; renders as
-'replicationRole' for the default one ('postgresNodeRef' keys another
-identity's node apart).
+'replicationRole' for the default one, but for its 'Ref', which carries the
+identity ('postgresAdminRef', owner's decision of 2026-12-19).
 -}
 replicationRoleAs :: Reporter Report -> Invoker "psql" -> Port -> RoleName -> Op
 replicationRoleAs r psql port name =
@@ -142,7 +141,7 @@ replicationRoleAs r psql port name =
     withInvokerStdin psql (psqlBatchRun port) PsqlBatch (Text.encodeUtf8 (replicationRoleSql name)) $ \apply ->
         op "pg-role-replication" nodeps $ \actions ->
             actions
-                { ref = postgresNodeRef psql "pg-role-replication" (port, name)
+                { ref = postgresAdminRef psql "pg-role-replication" (port, name)
                 , help = "give role " <> name <> " the REPLICATION attribute"
                 , notes = ["port " <> Text.pack (show port)]
                 , check = either (const Unknown) (interpretReplicationRole name) <$> psqlQueryAs psql port (replicationRoleCheckSql name)
@@ -214,8 +213,8 @@ publication :: Reporter Report -> Track' (Binary "psql") -> Port -> Publication 
 publication r psql = publicationAs r (postgresAdmin psql)
 
 {- | 'publication' with its @psql@ run by this 'Invoker'; renders as
-'publication' for the default one ('postgresNodeRef' keys another
-identity's node apart).
+'publication' for the default one, but for its 'Ref', which carries the
+identity ('postgresAdminRef', owner's decision of 2026-12-19).
 -}
 publicationAs :: Reporter Report -> Invoker "psql" -> Port -> Publication -> Op
 publicationAs r psql port pub =
@@ -223,7 +222,7 @@ publicationAs r psql port pub =
     withInvokerStdin psql (psqlBatchIn port pub.pubDatabase) PsqlBatch (Text.encodeUtf8 (publicationSql pub)) $ \apply ->
         op "pg-publication" nodeps $ \actions ->
             actions
-                { ref = postgresNodeRef psql "pg-publication" (port, pub.pubDatabase, pub.pubName)
+                { ref = postgresAdminRef psql "pg-publication" (port, pub.pubDatabase, pub.pubName)
                 , help = "publication " <> pub.pubName <> " in " <> pub.pubDatabase
                 , notes = ["port " <> Text.pack (show port), "tables: " <> Text.intercalate ", " (fmap renderQualified (sort pub.pubTables))]
                 , check = checkPublicationAs psql port pub

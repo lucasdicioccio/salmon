@@ -49,7 +49,7 @@ import Salmon.Builtin.Nodes.Postgres (
     dollarQuote,
     keepDefaultNotes,
     postgresAdmin,
-    postgresNodeRef,
+    postgresAdminRef,
     postgresQueries,
     psqlBatchIn,
     psqlQueryInAs,
@@ -102,9 +102,9 @@ lookupFunction :: Reporter Report -> Track' (Binary "psql") -> Port -> Track' Da
 lookupFunction r psql = lookupFunctionAs r (postgresAdmin psql)
 
 {- | 'lookupFunction' with its @psql@ (the batches and the check) run by
-this 'Invoker' (see 'Postgres.postgresAdmin'). Renders as 'lookupFunction'
-for the default one; another identity's node has its own 'Ref'
-('Postgres.postgresNodeRef') and the runs-as note.
+this 'Invoker' (see 'Postgres.postgresAdmin'). Its 'Ref' carries the
+identity ('Postgres.postgresAdminRef', owner's decision of 2026-12-19); the
+runs-as note only for another identity.
 -}
 lookupFunctionAs :: Reporter Report -> Invoker "psql" -> Port -> Track' DatabaseName -> Track' User -> DatabaseName -> AuthQuery -> Op
 lookupFunctionAs r psql port mkdb mkrole db aq =
@@ -113,7 +113,7 @@ lookupFunctionAs r psql port mkdb mkrole db aq =
         withInvokerStdin psql (psqlBatchIn port db) PsqlBatch (Text.encodeUtf8 (dropLookupFunctionSql aq)) $ \dropIt ->
             op "pgbouncer-auth-query-function" (deps [run mkdb db, run mkrole (User aq.auth_query_user)]) $ \actions ->
                 actions
-                    { ref = postgresNodeRef psql "pgbouncer-auth-query-function" (port, db, aq.auth_query_schema, aq.auth_query_function)
+                    { ref = postgresAdminRef psql "pgbouncer-auth-query-function" (port, db, aq.auth_query_schema, aq.auth_query_function)
                     , help = "pgbouncer auth_query function " <> qualifiedName aq <> " in " <> db
                     , notes =
                         [ "port " <> Text.pack (show port)

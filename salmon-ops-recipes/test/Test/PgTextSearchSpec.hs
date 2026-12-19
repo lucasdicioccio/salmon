@@ -328,9 +328,9 @@ tests =
             , testCase "the last library taken out is a reset: = '' is written as '\"\"', and a server does not start on that" $ do
                 assertEqual "" "ALTER SYSTEM RESET shared_preload_libraries;\nSELECT pg_reload_conf();\n" (Postgres.alterPreloadSql (Postgres.removeLibrary "pg_textsearch" ["pg_textsearch"]))
                 assertEqual "what the old statement left in the files reads as no library" [] (Postgres.parseLibraryList "\"\"")
-            , testCase "the node is the one pg_turret declared before it moved: same ref, help and notes" $ do
+            , testCase "the node is the one pg_turret declared before it moved: same help and notes, the identity in its ref (owner, 2026-12-19)" $ do
                 let act = only (Postgres.preloadLibrary ignoreTrack 5432 "pg_turret")
-                assertEqual "ref" (mkRef "pg-preload-library" (5432 :: Int, "pg_turret" :: Text)) act.extension.ref
+                assertEqual "ref" (mkRef "pg-preload-library" ((5432 :: Int, "pg_turret" :: Text), Postgres.postgresAdminRunAs)) act.extension.ref
                 assertEqual "help" "preload pg_turret in the cluster on port 5432" act.extension.help
                 assertEqual "notes" ["takes effect at the next restart of the cluster", "keeps the other entries of shared_preload_libraries"] act.extension.notes
             ]
@@ -437,13 +437,13 @@ rootRef, gateRef, filesRef, preloadRef, restartRef, loadedRef, settingsRef :: Re
 rootRef = mkRef "pg-textsearch" (5432 :: Int)
 gateRef = mkRef "pg-textsearch-version-gate" (5432 :: Int)
 filesRef = mkRef "pg-textsearch-files" ("/usr/lib/postgresql/17/bin/pg_config" :: FilePath)
-preloadRef = mkRef "pg-preload-library" (5432 :: Int, "pg_textsearch" :: Text)
+preloadRef = mkRef "pg-preload-library" ((5432 :: Int, "pg_textsearch" :: Text), Postgres.postgresAdminRunAs)
 restartRef = mkRef "pg-cluster-ctl" ("main" :: Text, "restart" :: Text)
 loadedRef = mkRef "pg-textsearch-loaded" (5432 :: Int)
 settingsRef = mkRef "pg-textsearch-settings" (5432 :: Int)
 
 extRef :: Text -> Ref
-extRef db = mkRef "pg-extension" (5432 :: Int, db, "pg_textsearch" :: Text)
+extRef db = mkRef "pg-extension" ((5432 :: Int, db, "pg_textsearch" :: Text), Postgres.postgresAdminRunAs)
 
 -------------------------------------------------------------------------------
 -- generators

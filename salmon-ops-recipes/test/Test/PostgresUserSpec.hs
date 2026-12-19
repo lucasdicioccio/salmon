@@ -207,24 +207,24 @@ actAt kind key o =
         Map.lookup (Postgres.postgresAdminRef (Postgres.postgresAdmin ignoreTrack) kind key) (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))
 
 {- | What the node renders is what it rendered before it had a check: a
-changed representative is a restart of what stands on it. The one note is
-the identity its psql runs under (feature f5e260b9: @runuser@, where it was
-a @sudo@ in argv that no note showed).
+changed representative is a restart of what stands on it. No note: the
+default identity adds none (owner, 2026-12-19; from feature f5e260b9 until
+then the one note was @runs as postgres via runuser@).
 -}
 declaration :: [TestTree]
 declaration =
-    [ testCase "user: same ref and help, only the runs-as note" $ do
+    [ testCase "user: same ref and help, no note for the default identity" $ do
         let act = pgUserAct (Postgres.user silent ignoreTrack ignoreTrack 5432 (Postgres.User "app") (pw "pencil"))
         assertEqual "help" "create user app" act.extension.help
-        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
-    , testCase "userPassFile: same ref and help, only the runs-as note, nothing of the password" $ do
+        assertEqual "notes" [] act.extension.notes
+    , testCase "userPassFile: same ref and help, no note for the default identity, nothing of the password" $ do
         let act = pgUserAct (Postgres.userPassFile silent ignoreTrack ignoreTrack 5432 (PreExisting "/run/secrets/app.pass") (Postgres.User "app"))
         assertEqual "help" "set user password for app from file at /run/secrets/app.pass" act.extension.help
-        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
-    , testCase "replicationUser: same ref and help, only the runs-as note" $ do
+        assertEqual "notes" [] act.extension.notes
+    , testCase "replicationUser: same ref and help, no note for the default identity" $ do
         let act = actAt "pg-replication-user" "repl" (Postgres.replicationUser silent ignoreTrack ignoreTrack 5432 (Postgres.User "repl") (pw "pencil"))
         assertEqual "help" "create replication user repl" act.extension.help
-        assertEqual "notes" ["runs as postgres via runuser"] act.extension.notes
+        assertEqual "notes" [] act.extension.notes
     , testProperty "user: nothing public holds the password" $
         forAll genMarkedPassword $ \p ->
             let act = pgUserAct (Postgres.user silent ignoreTrack ignoreTrack 5432 (Postgres.User "app") (pw p))

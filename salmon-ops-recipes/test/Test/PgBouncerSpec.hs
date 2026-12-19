@@ -32,6 +32,7 @@ import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.PgBouncer.AuthQuery as AuthQuery
+import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -451,7 +452,7 @@ authQueryTests =
         , testCase "the lookup function node: its ref, help and notes, after the database and the role; nothing from the password file" $ do
             let n = AuthQuery.lookupFunction silent ignoreTrack 5432 (installs "db") (installs "role") "app" aq
                 ns = Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps n))
-                fnRef = mkRef "pgbouncer-auth-query-function" (5432 :: Int, "app" :: Text, "pgbouncer" :: Text, "salmon_user_lookup" :: Text)
+                fnRef = mkRef "pgbouncer-auth-query-function" ((5432 :: Int, "app" :: Text, "pgbouncer" :: Text, "salmon_user_lookup" :: Text), Postgres.postgresAdminRunAs)
             case Map.lookup fnRef ns of
                 Nothing -> assertFailure (show (Map.keys ns))
                 Just a -> do

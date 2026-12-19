@@ -7,12 +7,15 @@ used to start with @sudo -u postgres@.
 
 Layer 0: argv as rendered (against a copy of the @sudo@ renderers this
 replaced), and every converted node's @ref@, @help@ and @notes@: under the
-default invoker they are what the node had before (the owner's ask on the
-card: existing declarations keep rendering the same); under another one the
-'Ref' carries the identity and the notes gain it. Layer 1: the process path
+default invoker the @help@ and @notes@ are what the node had before, and the
+'Ref' carries the identity (owner's decisions of 2026-12-19: no runs-as note
+for the default identity on any Postgres node; identity in every 'Ref', which
+re-keyed @pg-extension@, @pg-preload-library@, @pg-role-replication@,
+@pg-publication@ and @pgbouncer-auth-query-function@); under another one the
+notes gain the identity too. Layer 1: the process path
 ('Binary.untrackedInvokerOutput') on real @sh@ children through 'asSelf', and
-the real @runuser@ refusing a non-root caller (skipped as root or without
-it). The Layer 2 tests in "Test.PostgresUserSpec", "Test.PostgresTemplateSpec",
+the real @runuser@ refusing a non-root caller, which a query, a batch and a
+node's check all throw as 'WrapperFailed' (skipped as root or without it). The Layer 2 tests in "Test.PostgresUserSpec", "Test.PostgresTemplateSpec",
 "Test.PgTextSearchSpec" and others run the nodes against a containerised
 PostgreSQL through a @runuser@ shim.
 -}
@@ -149,7 +152,7 @@ pubNotes = ["port 5432", "tables: public.a, public.b"]
 tpl :: PGTemplate.Template
 tpl = PGTemplate.Template "tpl" "fp1"
 
--- | The nodes as declared through the plain names, each at its old 'Ref' with its old help and notes.
+-- | The nodes as declared through the plain names, each with its old help and notes, at a 'Ref' carrying the default identity.
 defaultTests :: [TestTree]
 defaultTests =
     [ testProperty "cloneDatabase (both retentions)" $ forAll genPort $ \port -> forAll genName $ \n ->
@@ -159,10 +162,10 @@ defaultTests =
                 .&&. (renderedAt at (Postgres.retainedClone silent ignoreTrack port ignoreTrack c) === Just ("clone " <> n <> " from template tpl", Postgres.cloneNotes Postgres.Retain))
                 .&&. (Postgres.cloneSiteRef ignoreTrack port n === at)
     , testProperty "extension" $ forAll genPort $ \port -> forAll genName $ \db ->
-        renderedAt (mkRef "pg-extension" (port, db, "vector" :: Text)) (Postgres.extension silent ignoreTrack port ignoreTrack (ext db))
+        renderedAt (mkRef "pg-extension" ((port, db, "vector" :: Text), viaRunuser)) (Postgres.extension silent ignoreTrack port ignoreTrack (ext db))
             === Just ("extension vector in " <> db, extNotes)
     , testProperty "preloadLibrary" $ forAll genPort $ \port -> forAll genName $ \lib ->
-        renderedAt (mkRef "pg-preload-library" (port, lib)) (Postgres.preloadLibrary ignoreTrack port lib)
+        renderedAt (mkRef "pg-preload-library" ((port, lib), viaRunuser)) (Postgres.preloadLibrary ignoreTrack port lib)
             === Just
                 ( "preload " <> lib <> " in the cluster on port " <> Text.pack (show port)
                 , ["takes effect at the next restart of the cluster", "keeps the other entries of shared_preload_libraries"]
@@ -171,10 +174,10 @@ defaultTests =
         renderedAt (mkRef "pg-alter-system" ((port, "wal_level" :: Text), viaRunuser)) (Logical.logicalWalLevel silent ignoreTrack port)
             === Just ("ALTER SYSTEM SET wal_level = logical", ["port " <> Text.pack (show port), "takes effect at the next restart of the cluster", "down leaves wal_level as it is"])
     , testProperty "replicationRole" $ forAll genPort $ \port -> forAll genName $ \n ->
-        renderedAt (mkRef "pg-role-replication" (port, n)) (Logical.replicationRole silent ignoreTrack port n)
+        renderedAt (mkRef "pg-role-replication" ((port, n), viaRunuser)) (Logical.replicationRole silent ignoreTrack port n)
             === Just ("give role " <> n <> " the REPLICATION attribute", ["port " <> Text.pack (show port)])
     , testCase "publication" $
-        assertEqual "" (Just ("publication pub in appdb", pubNotes)) (renderedAt (mkRef "pg-publication" (5432 :: Int, "appdb" :: Text, "pub" :: Text)) (Logical.publication silent ignoreTrack 5432 pub))
+        assertEqual "" (Just ("publication pub in appdb", pubNotes)) (renderedAt (mkRef "pg-publication" ((5432 :: Int, "appdb" :: Text, "pub" :: Text), viaRunuser)) (Logical.publication silent ignoreTrack 5432 pub))
     , testProperty "logicalSlot" $ forAll genName $ \slot ->
         renderedAt (mkRef "pg-replication-slot" (slot, viaRunuser)) (Logical.logicalSlot silent ignoreTrack 5432 "appdb" slot)
             === Just ("logical replication slot " <> slot <> " in appdb", ["port 5432", "plugin pgoutput", "down leaves the slot: an unread slot keeps WAL"])
@@ -182,7 +185,7 @@ defaultTests =
         assertEqual
             ""
             (Just ("pgbouncer auth_query function pgbouncer.lookup in appdb", aqNotes))
-            (renderedAt (mkRef "pgbouncer-auth-query-function" (5432 :: Int, "appdb" :: Text, "pgbouncer" :: Text, "lookup" :: Text)) (AuthQuery.lookupFunction silent ignoreTrack 5432 ignoreTrack ignoreTrack "appdb" aq))
+            (renderedAt (mkRef "pgbouncer-auth-query-function" ((5432 :: Int, "appdb" :: Text, "pgbouncer" :: Text, "lookup" :: Text), viaRunuser)) (AuthQuery.lookupFunction silent ignoreTrack 5432 ignoreTrack ignoreTrack "appdb" aq))
     , testCase "template" $
         assertEqual
             ""
@@ -299,25 +302,40 @@ processTests =
     , testCase "asSelf: a query's success is Right of its output" $ do
         got <- untrackedInvokerOutput (asSelf ignoreTrack) (shCommand "printf 't|x'") () ""
         assertEqual "" (ExitSuccess, "t|x", "") got
-    , testCase "the real runuser refusing a non-root caller: a query is Left, a batch throws WrapperFailed" $ do
+    , testCase "the real runuser refusing a non-root caller: a query, a batch and a check throw WrapperFailed" $ do
         uid <- getEffectiveUserID
         found <- findExecutable "runuser"
         case found of
             Just _ | uid /= 0 -> do
                 -- runuser refuses before it looks for psql: nothing is run
-                q <- Postgres.psqlQueryAs Postgres.postgresQueries 1 "SELECT 1"
-                case q of
-                    Left err -> assertBool (Text.unpack err) ("runuser" `Text.isInfixOf` err)
-                    Right out -> assertFailure ("unexpected success: " <> Text.unpack out)
-                b <- try (Postgres.psqlBatchOrThrowAs Postgres.postgresQueries 1 "SELECT 1;")
-                case b of
-                    Left (e :: WrapperFailed) -> do
-                        assertEqual "" viaRunuser e.wrapperFailed_runAs
-                        case e.wrapperFailed_failure of
-                            WrapperRefused _ -> pure ()
-                            other -> assertFailure (show other)
-                        assertBool (show e) (not ("SELECT" `Text.isInfixOf` Text.pack (show e)))
-                        assertBool "first line only" (not (ByteString.elem 10 e.wrapperFailed_stderr))
-                    Right () -> assertFailure "the batch ran"
+                let refused :: String -> Either WrapperFailed a -> IO ()
+                    refused what got = case got of
+                        Left e -> do
+                            assertEqual what viaRunuser e.wrapperFailed_runAs
+                            case e.wrapperFailed_failure of
+                                WrapperRefused _ -> pure ()
+                                other -> assertFailure (what <> ": " <> show other)
+                            assertBool (what <> ": " <> show e) (not ("SELECT" `Text.isInfixOf` Text.pack (show e)))
+                            assertBool (what <> ": first line only") (not (ByteString.elem 10 e.wrapperFailed_stderr))
+                        Right _ -> assertFailure (what <> ": not thrown")
+                refused "query" =<< try (Postgres.psqlQueryAs Postgres.postgresQueries 1 "SELECT 1")
+                refused "batch" =<< try (Postgres.psqlBatchOrThrowAs Postgres.postgresQueries 1 "SELECT 1;")
+                -- a check fails rather than reading as Unknown (owner's decision, 2026-12-19)
+                refused "pg-user's check" =<< try (Postgres.checkUserPassword 1 "r" (pure (Postgres.Password "p")))
+                refused "pg-role-replication's check" =<< try (checkOf (Logical.replicationRole silent ignoreTrack 1 "r"))
             _ -> pure () -- as root, or without runuser: nothing to observe here
+    , testCase "a query failing for another reason than the wrapper is still Left (nothing listens on port 1)" $ do
+        found <- findExecutable "psql"
+        case found of
+            Just _ -> do
+                got <- Postgres.psqlQueryAs (asSelf ignoreTrack) 1 "SELECT 1"
+                case got of
+                    Left _ -> pure ()
+                    Right out -> assertFailure ("unexpected success: " <> Text.unpack out)
+            Nothing -> pure () -- without psql the spawn itself fails
     ]
+  where
+    checkOf o = case [a.extension.check | a <- Map.elems (nodesOf o), a.extension.help == "give role r the REPLICATION attribute"] of
+        [c] -> c
+        _ -> fail "no single replication-role node"
+
