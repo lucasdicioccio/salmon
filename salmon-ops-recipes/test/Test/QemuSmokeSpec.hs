@@ -13,7 +13,7 @@ matching this whole VM tier's documented privilege assumption — see
 built by ops, not by hand: @salmon-qemu-smoke-rootfs-fixture@
 (@salmon-ops\/fixtures\/QemuSmokeRootfsFixture.hs@) is
 'Salmon.Builtin.Nodes.Debian.Debootstrap.rootTree' with
-'Salmon.Builtin.Nodes.Debian.Debootstrap.vmEssentials', then
+'Salmon.Builtin.Nodes.Debian.Debootstrap.smokeGuestPackages', then
 'Salmon.Builtin.Nodes.Debian.Debootstrap.ensureVm9pBoot', then @etc\/ssh@
 handed to the user who runs the tests. It is the one step that needs root:
 

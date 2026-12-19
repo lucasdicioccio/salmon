@@ -9,8 +9,9 @@ a chroot so that its initrd could mount a 9p root (see
 nodes, the shape of @salmon-toy-qemu-pg-ha prereqs@ and of
 @salmon-patroni-rootfs@:
 
-  * 'Debootstrap.rootTree' with 'Debootstrap.vmEssentials' (a kernel and
-    sshd, nothing else: the smoke test only asks that the guest answers ssh);
+  * 'Debootstrap.rootTree' with 'Debootstrap.smokeGuestPackages' (a kernel
+    and sshd, 'Debootstrap.vmEssentials', which is all the smoke test asks,
+    plus @openssl@ for "Test.CertClockVmSpec");
   * 'Debootstrap.ensureVm9pBoot', the node the hand-applied fix became;
   * the @etc\/ssh@ subtree handed to the unprivileged user who runs the
     tests, since "Test.Harness".'Test.Harness.ensureVmSshAccess' writes a
@@ -62,7 +63,7 @@ smokeRootfs :: User.Owner -> FilePath -> Op
 smokeRootfs owner rootfs =
     handOver `inject` bootable
   where
-    tree = Debootstrap.RootTree Debootstrap.Stable rootfs Debootstrap.vmEssentials
+    tree = Debootstrap.RootTree Debootstrap.Stable rootfs Debootstrap.smokeGuestPackages
     bootable =
         Debootstrap.ensureVm9pBoot reportPrint bashTrack tree
             `inject` Debootstrap.rootTree reportPrint debootstrapTrack tree

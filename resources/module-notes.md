@@ -10045,7 +10045,8 @@ sudo $t run up < dev-host.json
   Then the two grants of `salmon-qemu-host-setup-fixture` (`cap_net_admin` on `/usr/sbin/capsh`,
   `cap_dac_override,cap_chown,cap_fowner` on `/usr/bin/qemu-system-x86_64`, each after the package bringing its
   binary; fixed paths because qemu does not exist yet when `config` runs), and the smoke rootfs with exactly
-  `salmon-qemu-smoke-rootfs-fixture`'s three nodes (same refs), unless `--without-rootfs`.
+  `salmon-qemu-smoke-rootfs-fixture`'s three nodes (same refs, same `Debootstrap.smokeGuestPackages`), unless
+  `--without-rootfs`.
 - **Left out on purpose:** `plakar` (no Debian/Ubuntu package; an upstream apt repository would mean a new
   signing key, the owner's call); `qemu-utils`, `ovmf`, `cloud-image-utils`, `genisoimage` (nothing uses them:
   guests boot `-kernel`/`-initrd` over 9p, no disk image, no UEFI, no cloud-init); `kvm` group membership (on
@@ -10343,10 +10344,10 @@ the local clock). So each machine renews by its own clock. This test moves a gue
   certificates only, never a key), and `dueAt`/`expectedRenewals`, the check's model. Nothing existing renders
   differently: the module is new and uses the builtins as they are.
 - **`salmon-cert-clock-fixture up DIR`** (`salmon-ops-recipes/fixtures/CertClockFixture.hs`): `upTree` of that graph.
-  It is not in `GuestFixtures.defaultTargets`; build it with
+  It is not in `GuestFixtures.defaultTargets` (owner's answer); build it with
   `salmon-guest-fixtures config build --static --target salmon-cert-clock-fixture | salmon-guest-fixtures run up`.
 - **`Test.CertClockVmSpec.vmTests`** (qemu tier, right after `QemuSmokeSpec`; opt-in `SALMON_TEST_VMS=1`) boots the
-  **smoke** guest with `withVm`. Everything goes under the guest's `/tmp` (tmpfs), never into the 9p tree. Before it
+  **smoke** guest (`vmRootfs "smoke"`, as `QemuSmokeSpec` does) with `withVm`. Everything goes under the guest's `/tmp` (tmpfs), never into the 9p tree. Before it
   moves the clock it stops the guest's timers (`systemctl stop '*.timer'`) and runs `journalctl --relinquish-var`, so
   no timer fires on the jump and no journal entry from the future lands in the shared tree. It resets the guest's
   clock to the host's in a `finally`, before the guest is shut down. It sets the guest's clock with `date -u -s @N`,
@@ -10359,12 +10360,20 @@ the local clock). So each machine renews by its own clock. This test moves a gue
   - the host's own `checkCertNotExpiringSoon`, run on a copy of every certificate the guest replaced, says
     `Success` (the host would not have renewed it);
   - the leaf verifies against the CA by the guest's clock.
-- **The guest has `libssl3` but no `openssl` command and no `openssl.cnf`** (`openssl req` refuses to run without
-  one). The test uses the guest's own if the tree has one. Otherwise it uses `$SALMON_CERT_CLOCK_OPENSSL` (and
-  `$SALMON_CERT_CLOCK_OPENSSL_CONF`), or copies `/usr/bin/openssl` and `/etc/ssl/openssl.cnf` out of the Debian
-  guest-fixtures builder image (`GuestFixtures.builderTag`, trixie: the guest's release) with
-  `podman run --rm --network none`. `OPENSSL_CONF` then points at the copied file. If none of these is available, it
-  skips loudly, as it does without the opt-in, privileges, qemu, the rootfs or the fixture.
+- **`openssl` is the guest's own, from the smoke tree** (owner's answers on PR #391 and PR #418, feature
+  `17aeea90`). `Debootstrap.smokeGuestPackages` = `vmEssentials` plus Debian's `openssl` (the command and
+  `/etc/ssl/openssl.cnf`; `libssl3` alone has neither, and `openssl req` refuses to run without the configuration)
+  is what `salmon-qemu-smoke-rootfs-fixture` and `salmon-dev-host`'s smoke rootfs debootstrap. A first version of
+  #418 gave the test its own `cert-clock` tree (a `rootfs` mode on `salmon-cert-clock-fixture`); the owner chose the
+  smoke tree instead, so that mode and `SreBox.CertClock.guestRootfs` are gone. Until #391 the test copied
+  `/usr/bin/openssl` and `/etc/ssl/openssl.cnf` out of the Debian guest-fixtures builder image with `podman`, or
+  took `$SALMON_CERT_CLOCK_OPENSSL` and `$SALMON_CERT_CLOCK_OPENSSL_CONF` and set `OPENSSL_CONF`: **all three are
+  gone**, not kept as an override. **An existing smoke tree does not get `openssl`**: the `debootstrap` node skips a
+  tree whose `etc/issue` exists, and no node installs packages into a tree afterwards. On such a tree the test
+  skips loudly (no `usr/bin/openssl` or no `etc/ssl/openssl.cnf`), naming the rebuild: move the tree aside and run
+  the smoke fixture again. Every other spec booting the smoke guest is unaffected by the extra package (they only
+  need ssh). Nothing rendered changes: the `debootstrap` node's `ref`/`help` do not include the package list.
+  The qemu tier's order is unchanged.
 - **Found, pinned, not changed: a certificate from the future is kept.** After the clock goes back (the last pass),
   nothing is re-issued, although the leaf no longer verifies (`certificate is not yet valid`): `-checkend` reads
   `notAfter` only. A machine whose clock was ahead and is then corrected keeps serving certificates that its peers
@@ -10376,7 +10385,8 @@ the local clock). So each machine renews by its own clock. This test moves a gue
   openssl's space-padded day, `setClockArgv` pinned. QuickCheck: the date and facts round-trips, `factsArgv` names
   no key, a fresh certificate is not due and is due from a day before its end on, due is monotone in the clock,
   `notBefore` plays no part, and a missing certificate is always due. The scenario is also simulated through the
-  model. Layer 1 runs the graph on the host twice: nothing is re-issued and the leaf verifies.
+  model. `Debootstrap.smokeGuestPackages` is pinned (`vmEssentials` plus `openssl`). Layer 1 runs the graph on the host twice: nothing is re-issued and the leaf
+  verifies.
 
 **Run (2026-12-18, qemu 10.2.1, KVM, the smoke guest = Debian 13.8, no root):** Layer 0/1 (14 cases). The Layer 3 case
 passed twice, about 60 s each, with the fixture built static in the Alpine musl container. `openssl` 3.5.10 and its
@@ -10389,6 +10399,29 @@ the builder image (the same `podman run ... cp` was run by hand and produced the
 TCG; a guest whose own `openssl` is installed; the ACME node (`checkCertNotExpiringWithin` with its 14-day window:
 same mechanism, not exercised here); `run serve` noticing a certificate coming due as the clock moves (each pass
 here is a fresh `run up`).
+
+**Run (2026-12-19, feature `17aeea90`, first version of #418, superseded: its own `cert-clock` tree, no root):** the `cert-clock` tree built with
+`salmon-qemu-rootless-rootfs build ... -- salmon-cert-clock-fixture rootfs` under a scratch `SALMON_TEST_VMS_ROOT`
+(ownership boot `done files=14978 unmapped=0`; `usr/bin/openssl` and `etc/ssl/openssl.cnf` owned by `0`). The
+Layer 3 case passed once (66 s) on it with `PATH` lacking `podman`: `OpenSSL 3.5.9` from the guest's tree, the six
+passes renewing `[CA,Leaf,Self]`, `[]`, `[Self]`, `[Leaf,Self]`, `[CA,Leaf,Self]`, `[]`. The skip for a tree without
+`openssl` was seen (a tree holding only `etc/issue`). Layer 0/1 (15 cases). No qemu process left, no file in the tree
+dated in the future. The guest binary was the static musl `salmon-cert-clock-fixture` built 2026-12-18 (its `up` is
+unchanged). **Not run:** the root build of the tree; rebuilding the static fixture from this commit.
+
+**Run (2026-12-19, feature `17aeea90`, the smoke tree with `openssl`, no root, qemu with KVM):** a fresh smoke tree
+built with `salmon-qemu-rootless-rootfs build ... -- salmon-qemu-smoke-rootfs-fixture "$USER" TREE` under a scratch
+`SALMON_TEST_VMS_ROOT` (ownership boot `done files=14978 unmapped=0`; `usr/bin/openssl` and `etc/ssl/openssl.cnf`
+there, owned by `0`). On it, with `PATH` lacking `podman`: the Layer 3 case passed (64 s), `OpenSSL 3.5.9` from the
+guest's tree, the six passes renewing `[CA,Leaf,Self]`, `[]`, `[Self]`, `[Leaf,Self]`, `[CA,Leaf,Self]`, `[]`; the
+smoke spec's "boots the smoke rootfs and answers SSH" passed on the same tree (twice, once with `podman` on `PATH`,
+when "every container-built guest fixture starts" also passed with the six cached musl fixtures). The skip on a smoke
+tree without `openssl` was seen (a tree holding only `etc/issue`). Layer 0/1 of `SreBox.CertClock` (15 cases) and
+`Test.DevHostSpec` (7 cases) passed; `cabal build all` passed. No qemu process left; no file in the tree dated in
+the future. The guest binary was the static musl `salmon-cert-clock-fixture` built 2026-12-18 (`CertClockFixture.hs`
+is as on master). **Not run:** building the smoke tree as root or through `salmon-dev-host`; the other Layer 3 specs
+that boot the smoke guest (`InterruptedUpVmSpec`, `DebianPackageVmSpec`, `CronTaskVmSpec`, `NetfilterVmsSpec`) on the
+new tree.
 ### `Test.InterruptedUpVmSpec`: `kill -9` mid-up, then the next `run up` converges (feature `bc0341d3`)
 
 Failure injection on a real guest, with no root and no new rootfs: it boots the **smoke** guest (the one rootfs this
