@@ -49,7 +49,7 @@ import System.Posix.Signals (sigKILL, signalProcess)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, terminateProcess, waitForProcess)
 import System.Exit (ExitCode (..))
 import System.Timeout (timeout)
-import Test.QuickCheck (Gen, Property, chooseInt, counterexample, elements, forAll, listOf, listOf1, (===), (=/=), (.&&.))
+import Test.QuickCheck (Gen, Property, chooseInt, counterexample, elements, forAll, ioProperty, listOf, listOf1, (===), (=/=), (.&&.))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
@@ -62,7 +62,8 @@ import Salmon.Builtin.Nodes.SalmonInit
 import Salmon.Builtin.Nodes.SalmonInit.Protocol (Answer (..), Event (..), Message (..), Reply (..), Request (..), Slot, SlotReport (..), Spawn (..))
 import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as P
 import Salmon.Builtin.Nodes.User (Group (..), User (..))
-import Salmon.Op.Actions (Act (..))
+import Salmon.Op.Actions (Act (..), Actions (..))
+import qualified Salmon.Op.OpGraph as OpGraph
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Reattach (Reattach (..), isReattachDynamic, reattaches)
 import Salmon.Op.Status (Direction (..))
@@ -85,6 +86,7 @@ tests =
             , testProperty "the fingerprint depends on the key" envFingerprintKeyed
             , testCase "a Daemon does not carry the re-attach marker" daemonUnmarked
             , testProperty "the ref is the slot's alone" refIsSlot
+            , testProperty "a shorthand changes the shorthand only; none is salmon-init-service" shorthandOnly
             , testProperty "notes name environment variables but never show their values" envValuesHidden
             , testProperty "notes follow the command: a changed argv is a changed node" notesFollowArgv
             , testProperty "exit statuses read as a Daemon's exit codes" exitCodes
@@ -169,6 +171,7 @@ shape = do
         ]
         e.notes
     assertEqual "ref" (serviceRef sample) e.ref
+    assertEqual "shorthand: the default, unchanged" "salmon-init-service" (shorthandOf (node c sample))
     assertEqual "a bare spawn notes only its argv" ["argv: /bin/true"] (serviceNotes (svc (P.spawn "t" ["/bin/true"])))
 
 oneShot :: IO ()
@@ -273,6 +276,33 @@ refIsSlot :: Property
 refIsSlot =
     forAll genSlot $ \slot -> forAll (genSpawn slot) $ \a -> forAll (genSpawn slot) $ \b ->
         serviceRef (svc a) === serviceRef (svc b)
+
+shorthandOf :: Op -> Text
+shorthandOf o = case OpGraph.node o of
+    Actions (Act sh _) -> sh
+    Actionless -> error "an Actionless node"
+
+{- | A 'service_shorthand' renames the node and nothing else: the same 'Ref',
+@help@ and @notes@ as with none; with none the shorthand is the builtin's.
+-}
+shorthandOnly :: Property
+shorthandOnly =
+    forAll genSlot $ \slot -> forAll (genSpawn slot) $ \sp -> forAll genSlot $ \name -> ioProperty $ do
+        c <- offline
+        let plain = svc sp
+            named = plain{service_shorthand = Just ("svc-" <> name)}
+            pe = extOf (node c plain)
+            ne = extOf (node c named)
+        pure $
+            counterexample (show (slot, name)) $
+                (shorthandOf (node c plain) === "salmon-init-service")
+                    .&&. (serviceShorthand plain === "salmon-init-service")
+                    .&&. (shorthandOf (node c named) === "svc-" <> name)
+                    .&&. (ne.ref === pe.ref)
+                    .&&. (ne.help === pe.help)
+                    .&&. (ne.notes === pe.notes)
+                    .&&. (serviceNotes named === serviceNotes plain)
+                    .&&. (serviceRef named === serviceRef plain)
 
 envValuesHidden :: Property
 envValuesHidden =

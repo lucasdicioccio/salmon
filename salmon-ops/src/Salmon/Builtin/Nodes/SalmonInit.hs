@@ -80,12 +80,24 @@ nothing without the key. A service with an environment and no key is
 refused by its @managed@ action ('EnvWithoutKey') rather than run with values
 no change of which would ever restart it. A service without an environment
 needs no key and renders exactly as it did before the key existed.
+
+= Its shorthand
+
+The node's shorthand is @salmon-init-service@ unless 'service_shorthand'
+names another ('serviceShorthand'). @run tree@ names a node's dependencies by
+shorthand and the ref is a hash, so a role with several services sets one per
+service for its tree to say which stands on which; @serve@'s report lines
+name the node by it too. The shorthand is part of the representative: setting
+one on a running declaration is a change (a restart under @run serve@).
+Leaving it 'Nothing' renders exactly what a service rendered before the field
+existed.
 -}
 module Salmon.Builtin.Nodes.SalmonInit (
     -- * The node
     Service (..),
     defaultService,
     service,
+    serviceShorthand,
     serviceRef,
     serviceNotes,
     EnvKey,
@@ -137,7 +149,7 @@ import Data.Dynamic (toDyn)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -173,11 +185,20 @@ data Service = Service
     , service_envKey :: !(Maybe EnvKey)
     -- ^ the key of the environment's fingerprint; needed only when
     -- 'spawn_env' is set (see the module header).
+    , service_shorthand :: !(Maybe Text)
+    -- ^ the node's shorthand; 'Nothing' is @salmon-init-service@
+    -- ('serviceShorthand'). Not part of the 'Ref'.
     }
 
--- | 'Daemon.defaultStop': @SIGTERM@, five seconds, @SIGKILL@; no 'EnvKey'.
+{- | 'Daemon.defaultStop': @SIGTERM@, five seconds, @SIGKILL@; no 'EnvKey';
+the default shorthand.
+-}
 defaultService :: Spawn -> Service
-defaultService s = Service s Daemon.defaultStop Nothing
+defaultService s = Service s Daemon.defaultStop Nothing Nothing
+
+-- | 'service_shorthand', else @salmon-init-service@.
+serviceShorthand :: Service -> Text
+serviceShorthand s = fromMaybe "salmon-init-service" s.service_shorthand
 
 {- | The key of the environment's fingerprint. Its 'Show' shows nothing of
 it, and nothing derived from it but the HMAC is ever public.
@@ -252,7 +273,7 @@ envFingerprint (EnvKey k) env =
 
 service :: Reporter Report -> Client -> Service -> Op
 service r client s =
-    op "salmon-init-service" nodeps $ \actions ->
+    op (serviceShorthand s) nodeps $ \actions ->
         actions
             { help = "keeps " <> slotOf s <> " running under salmon-init"
             , notes = serviceNotes s

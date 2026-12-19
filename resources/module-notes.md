@@ -894,6 +894,16 @@ A sibling of `Daemon.daemon` whose `managed` action holds a subscription to a PI
 process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Service` = a protocol
 `Spawn` (its slot is the `Ref`: `mkRef "salmon-init" slot`) + `Daemon.Stop`.
 
+- **Shorthand** (owner's answer, PR #424): `service_shorthand :: Maybe Text`, `Nothing` in
+  `defaultService`, is the node's shorthand; `Nothing` is `salmon-init-service` (`serviceShorthand`).
+  `run tree` names dependencies by shorthand and the ref is hashed, so a role with several services
+  sets one per service to tell them apart. It changes the shorthand only (not `ref`, `help`,
+  `notes`), but the shorthand is part of the representative, so setting it on a running
+  declaration is a change. Unset renders what it did before the field: pinned in `shape`, a
+  QuickCheck property (any spawn and name: same `ref`/`help`/`notes`, default shorthand when unset),
+  and `run tree`/`run dag` of `salmon-role-supervisor-fixture` (unset) and
+  `salmon-supervision-role-fixture` (set) byte-identical before and after the change (2026-12-19).
+
 - **`check` = `query`**: running `Success`, deferred `Unknown`, idle `Failure`; unreachable or an
   error answer is `Unknown` (ran, could not tell).
 - **`managed` = `spawn`, then block on the slot's `exited`** (subscription registered locally before
@@ -1149,9 +1159,10 @@ rootless guest, `PolicyBoot`.
   `--giveUpAfter N --seconds S` (both positive, else a bad seed), four `SalmonInit.service` slots under an
   `Actionless` root: `base`, `middle` (on `base`), `top` (on `middle`, `supRestart = Never`), each `busybox sleep S`;
   and `crasher` (`busybox false`, `supGiveUpAfter = Just N`), on nothing. Policies are `defaultSupervision` amended,
-  through `amendNode`. Each node's shorthand is `svc-SLOT`, not the builtin's `salmon-init-service`: `run tree`'s
-  `  <- NAME` lines name a dependency by its **shorthand** (`Help.dagLines`), so with four nodes all called
-  `salmon-init-service` the printed tree does not say which depends on which (refs are hashed; see the decision below).
+  through `amendNode`. Each node's shorthand is `svc-SLOT` (`service_shorthand`, see the `SalmonInit.service` entry),
+  not the builtin's `salmon-init-service`: `run tree`'s `  <- NAME` lines name a dependency by its **shorthand**
+  (`Help.dagLines`), so with four nodes all called `salmon-init-service` the printed tree would not say which depends
+  on which (refs are hashed). The first version renamed the `Act` by hand; the owner chose the field (PR #424).
 - **The case**: before booting, the test runs the same static binary on the host, `config SEED | run tree`, and
   parses it (`parseRunTree`). In the guest: every slot's first `Spawned`/`Started` pid; sorted by pid (PID 1's own
   order in a fresh guest) it must agree with every printed edge and start exactly the printed nodes (`orderAgrees`).
@@ -1166,7 +1177,9 @@ rootless guest, `PolicyBoot`.
   until somebody types anything. The case prints a `NOTE (not asserted, ...)` line with the pids rather than failing.
 - **Order caveat**: Upkeep marks a managed node `Up` as soon as its action's thread starts, before PID 1 has
   answered the spawn; a dependant's own spawn goes after its check (a `query` round trip on the same connection),
-  so in practice the dependency's request is first, but nothing orders the two requests. Three runs agreed.
+  so in practice the dependency's request is first, but nothing orders the two requests. Four runs agreed. Owner's
+  answer (PR #424): `Up` does **not** wait for `Spawned`/`Started`; ordering in practice is enough. No code change.
+- The `stopTending` finding above stays a printed `NOTE`, not an assertion, until its escalation is decided.
 - **Layer 0** (in the same group): the fixture's dag (refs `salmon-init:SLOT`, shorthands, `Reattach`, `managed`,
   each policy as declared, the chain's dependencies); `Help.dagLines` of it parsed; `configure` refusing a zero or
   negative limit or duration; the boot document and placements; QuickCheck: node lines (`Spawned`/`Started`/
@@ -1177,7 +1190,10 @@ rootless guest, `PolicyBoot`.
   1.37.0, a musl `salmon-init` built from this tree, the fixture built static in the Alpine container to a scratch
   `SALMON_GUEST_FIXTURES_DIR`): `-p '/services survive/'`, all 27 cases, PolicyBoot ~22 s, three runs (one with
   RoleBoot skipped for want of its fixture, two with all five boots). `withGuest` now dumps the serial transcript
-  (`SALMON_INIT_VM_TRANSCRIPT=1`) when a case fails, too.
+  (`SALMON_INIT_VM_TRANSCRIPT=1`) when a case fails, too. After the shorthand field and the rebase onto master: the
+  fixture rebuilt static from that tree, `-p '/supervision by policy/'`: all 5 boots but RoleBoot (skipped, its
+  fixture not built) passed, the host-side `run tree` printing `svc-base`, `svc-middle <- svc-base`,
+  `svc-top <- svc-middle`, `svc-crasher`, and the NOTE seen again.
 - **What was not run**: `force`/`recheck` of the parked crasher (the documented way out of a give-up); `RestForOne`;
   a watchdog; `supStableAfter` resetting a tally; the supervisor itself killed while a node is parked (milestone 5);
   TCG.
