@@ -4537,6 +4537,29 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   the tap back and `waitForSsh` (now exported). Skipped here: the three `patroni-N` rootfses do not
   exist (built as root by `salmon-patroni-rootfs`), so `requirePatroniVmPrereqs` skips loudly. Not done:
   HAProxy in front ("writes through HAProxy resume"): writes are checked on the new leader directly.
+  **T5, etcd quorum lost, and the `failsafe_mode` default** (feature `4b5c5d65`),
+  `Test/PatroniQuorumSpec.hs`. **The default is off, Patroni's own**: `renderPatroni` writes no
+  `failsafe_mode` (Layer 0 property over varied configs, plus the exact key list of `bootstrap.dcs`), so
+  renders are unchanged. Opting in is `ClusterConfig.failsafeMode True`, a DCS key that Patroni applies
+  without a restart. `failsafeMode False` is not the same as declaring nothing: it writes the key and owns it.
+  The scenario (`t5`) is written against a `QuorumLab` and judges **writes**, tried through each member's
+  own Postgres and timed from the loss (`WriteSample`; `readOnlyProblems`, `keptWritingProblems`, with unit
+  cases and properties). It does not judge `/patroni`'s role, which lags behind (the T2 finding).
+  **Layer 2, run** (rootless podman, Debian trixie's Patroni 4, heavy group): one `--init` container,
+  three etcd members on 127.0.0.1 (ports 2379/2479/2579) and two Patroni members. With `/config`
+  asserted free of `failsafe_mode`, two etcd members are stopped. No member takes a write after 60s
+  (ttl + loop_wait + retry_timeout + 10); the leader's last write came at 16.3s and at 18.0s in the two runs of
+  2026-12-19. Quorum comes back and the cluster settles. Then `clusterConfig [failsafeMode True]` is run
+  up (check `Success`), the DCS's `/failsafe` key lists both members, and the same loss is repeated. The
+  leader takes every write for 90s (51 writes in each run) and the replica takes none. Then the replica's Patroni is
+  `SIGSTOP`ped (its Postgres keeps running): the leader stops taking writes (last at 8.8s in both runs), and nobody
+  takes any after 60s. Quorum comes back and the cluster settles again. The run takes about 5 minutes.
+  **Layer 3, written, never run**: an etcd member on each guest (`/dev/shm`, transient
+  `salmon-t5-etcd` unit), members on guests 1 and 3 as `patroni.service`. Quorum loss is stopping the
+  units on guests 2 and 3. It is skipped here by `requirePatroniVmPrereqs` (no rootfses).
+  **Not run:** etcd over TLS, `restapi.authentication` (the leader's `POST /failsafe` to a member that
+  requires auth), three or more Patroni members, a network partition instead of a stopped process, and
+  HAProxy in front.
   **Jobs that run on exactly one member** (spec "Nodes that must run on exactly one member").
   `Patroni.pat_tags :: MemberTags` renders a top-level `tags:` section *appended* after everything
   else, and none at all for `noTags`, so an untagged member's `patroni.yml` is byte-identical to
