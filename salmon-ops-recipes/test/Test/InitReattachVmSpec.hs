@@ -45,6 +45,10 @@ real @salmon-init@ as PID 1 in a qemu guest, driven over its serial console:
   neither the crasher nor @top@ may be started by it.
 
 Each case ends with @kill -USR2 1@ and the power-off seen on the monitor.
+@PolicyBoot@'s power-off also checks the ordered shutdown (milestone 6,
+'standDownOrder'): PID 1 asks the supervisor alone to stand down, the
+services are signalled dependants first (@top@, @middle@, @base@), and only
+once the supervisor has exited is every process signalled.
 
 = No root anywhere
 
