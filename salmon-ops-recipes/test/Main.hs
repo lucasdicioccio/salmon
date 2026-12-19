@@ -31,6 +31,7 @@ import qualified Test.GraphFixtureSpec as GraphFixtureSpec
 import qualified Test.GraphScaleSpec as GraphScaleSpec
 import qualified Test.ListedPathsSpec as ListedPathsSpec
 import qualified Test.DebianPackageSpec as DebianPackageSpec
+import qualified Test.PackagesKeptLintSpec as PackagesKeptLintSpec
 import qualified Test.ClipCppSpec as ClipCppSpec
 import qualified Test.LlamaServerSpec as LlamaServerSpec
 import qualified Test.KitchenSinkRefreshSpec as KitchenSinkRefreshSpec
@@ -301,6 +302,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , ListedPathsSpec.tests
             , AptRepositorySpec.tests
             , DebianPackageSpec.tests
+            , PackagesKeptLintSpec.tests
             , ClipCppSpec.tests
             , LlamaServerSpec.tests
             , KitchenSinkRefreshSpec.tests

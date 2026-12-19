@@ -41,6 +41,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Deferred as Deferred
@@ -374,7 +375,7 @@ handOff ::
     VmProvisionConfig directive ->
     [Op] ->
     Op
-handOff r cfg sshNeeds = foldl inject (trackedGraph call) (uploaded : sshReady : beforeCall)
+handOff r cfg sshNeeds = packagesKept $ foldl inject (trackedGraph call) (uploaded : sshReady : beforeCall)
   where
     rSshAccess = contramap RunSshAccess r
     rSelf = contramap RunSelf r

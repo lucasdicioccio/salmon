@@ -13,6 +13,7 @@ import Options.Generic (ParseRecord (..))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension (Track')
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
@@ -56,7 +57,7 @@ instance FromJSON Spec
 instance ToJSON Spec
 
 program :: Track' Spec
-program = Track $ \spec -> Initialize.initialize reportPrint spec.authorizedKey
+program = packagesKeptTrack $ Track $ \spec -> Initialize.initialize reportPrint spec.authorizedKey
 
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> do

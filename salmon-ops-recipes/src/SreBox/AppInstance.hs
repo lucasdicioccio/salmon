@@ -92,6 +92,7 @@ import System.Posix.Files (fileMode, getFileStatus, intersectFileModes, accessMo
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept, packagesKeptTracked)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
@@ -483,7 +484,7 @@ type BinaryUpload = Rsync.Remote -> Tracked' FilePath
 login's home, where 'SreBox.CabalBuilding.cabalBinUpload' sends its own.
 -}
 uploadBinary :: Reporter Report -> FilePath -> BinaryUpload
-uploadBinary r local remote =
+uploadBinary r local remote = packagesKeptTracked $
     Tracked (Track (const upload)) ("tmp" </> takeFileName local)
   where
     upload = Rsync.sendFile (contramap UploadBinary r) Debian.rsync (FS.PreExisting local) remote "tmp/"
@@ -522,7 +523,7 @@ setupAppInstanceAfter ::
     BinaryUpload ->
     AppInstanceConfig ->
     Op
-setupAppInstanceAfter after r mkRemote simulate selfpath toSpec mkBinary cfg =
+setupAppInstanceAfter after r mkRemote simulate selfpath toSpec mkBinary cfg = packagesKept $
     op "app-instance" (deps [pushed]) $ \actions ->
         actions
             { ref = mkRef "app-instance" cfg.app_cfg_name
@@ -583,7 +584,7 @@ appInstanceOnPair ::
     Pair ->
     AppInstance ->
     Op
-appInstanceOnPair r mkRemote simulate selfpath toSpec mkBinary after pair app =
+appInstanceOnPair r mkRemote simulate selfpath toSpec mkBinary after pair app = packagesKept $
     case configOnPair pair app of
         Right cfg -> setupAppInstanceAfter after r mkRemote simulate selfpath toSpec mkBinary cfg
         Left problems ->
@@ -604,9 +605,15 @@ The unit watches both files through a keyed digest
 binary or a rotated password restarts the instance, and the world-readable
 unit file says nothing a guess at the password could be checked against.
 The binary is read whole at every check to compute that digest.
+
+Its packages (@systemd@, through 'Debian.systemctl') are kept on @run down@
+('packagesKept').
 -}
 systemdAppInstance :: Reporter Report -> FilePaths -> AppInstanceSetup -> Op
-systemdAppInstance r paths setup
+systemdAppInstance r paths setup = packagesKept (systemdAppInstanceUnit r paths setup)
+
+systemdAppInstanceUnit :: Reporter Report -> FilePaths -> AppInstanceSetup -> Op
+systemdAppInstanceUnit r paths setup
     | problems@(_ : _) <- setupProblems setup =
         op "systemd-service" nodeps $ \actions ->
             actions

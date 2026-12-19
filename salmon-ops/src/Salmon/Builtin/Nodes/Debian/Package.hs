@@ -7,7 +7,9 @@ import Salmon.Op.Ref
 import Salmon.Op.Actions (Act (..))
 -- only `addEdge` is needed here; `Rewritten` carries the `Dag` itself.
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.KeptOnDown (KeptOnDown (..), isKeptOnDown)
 import Salmon.Op.Rewrite (Phase (..), Rewrite, Rewritten)
+import Salmon.Op.Track (Track (..), Tracked (..))
 import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Reporter
 
@@ -90,25 +92,49 @@ apt would take anything else with them ('removePackages'), and the
 builtins keep doing so (escalation @202e9103@, option B). A recipe whose
 packages are the machine's rather than its own (@systemd@ through
 'Salmon.Builtin.Nodes.Debian.OS.systemctl', @wireguard@, @iproute2@,
-@nftables@, ...) wraps its graph in this so a @run down@ keeps them.
+@nftables@, @rsync@ and @ssh-client@ through "Salmon.Builtin.Nodes.Self",
+...) wraps its graph in this so a @run down@ keeps them. Since the owner's
+answer on PR 405 (2026-12-19) every recipe and binary in the tree that
+declares packages does, except those that say otherwise with
+'packagesRemovedOnDown'; @Test.PackagesKeptLintSpec@ fails on a module that
+does neither.
 
-Only @down@ changes: no node's @ref@, @help@, @notes@ or @dynamics@ does, so
-wrapping an existing declaration changes no representative and restarts
-nothing (pinned in @Test.DebianPackageSpec@). Moved here from
-@SreBox.TunnelEdge@, which re-exports it.
+Each 'deb' node it reaches gets a @down@ that runs nothing and a
+'KeptOnDown' marker on @dynamics@. The marker is left out of
+'Salmon.Op.Dag.Representative', so no node's @ref@, @help@, @notes@ or
+rendered @dynamics@ changes: wrapping an existing declaration changes no
+representative and restarts nothing (pinned in @Test.DebianPackageSpec@).
+'batchPackages' reads the marker and leaves kept nodes out of its removal
+batch, so a binary registering it (@salmon-migrator@) keeps them too.
+Wrapping twice is wrapping once.
 
-Two limits. It sees a 'deb' node ('isPackageNode': a 'Package' on
-@dynamics@), not a 'debs' set, which carries none. And a binary that
-registers 'batchPackages' gets no help from it: on the way down the rewrite
-replaces the wrapped nodes with one @apt-get remove@ batch built from the
-same 'Package's.
+One limit: it sees a 'deb' node ('isPackageNode': a 'Package' on
+@dynamics@), not a 'debs' set, which carries none and keeps its @down@.
+Nothing outside this module builds a 'debs'.
 -}
 packagesKept :: Op -> Op
 packagesKept = fmap (fmap keep)
   where
     keep ext
-        | isPackageNode ext = ext{down = pure ()}
+        | isPackageNode ext = ext{down = pure (), dynamics = [toDyn KeptOnDown | not (isKeptOnDown ext)] <> ext.dynamics}
         | otherwise = ext
+
+-- | 'packagesKept' over everything a 'Salmon.Op.Track.Track' declares.
+packagesKeptTrack :: Track' a -> Track' a
+packagesKeptTrack t = Track (packagesKept . run t)
+
+-- | 'packagesKept' over a 'Salmon.Op.Track.Tracked''s graph.
+packagesKeptTracked :: Tracked' a -> Tracked' a
+packagesKeptTracked t = t{track = packagesKeptTrack t.track}
+
+{- | The explicit opt-in for the other choice: this graph's Debian packages
+are its own, and @run down@ removes them (guarded by 'removePackages').
+Changes nothing; it is there so the choice is written down where the graph
+is declared, which is what @Test.PackagesKeptLintSpec@ looks for. Used by the
+Debian package smoke recipe and its fixture, whose point is the removal.
+-}
+packagesRemovedOnDown :: Op -> Op
+packagesRemovedOnDown = id
 
 -- | A 'deb' node: one that carries its 'Package' on @dynamics@.
 isPackageNode :: Extension -> Bool
@@ -411,7 +437,14 @@ batchPackages r phase computed =
     -- conservative: still-wanted wins. Only a package no live declaration
     -- asks for goes to the removal batch.
     wanted, unwanted :: [(Ref, [Package])]
-    (wanted, unwanted) = List.partition (\(aref, _) -> Set.member aref phase.phaseDesired) declared
+    -- A node 'packagesKept' marked is never removed: left out of the
+    -- removal batch, it stays as declared, its @down@ running nothing.
+    (wanted, unwanted) =
+        fmap (filter (\(aref, _) -> not (Set.member aref keptRefs))) $
+            List.partition (\(aref, _) -> Set.member aref phase.phaseDesired) declared
+
+    keptRefs :: Set Ref
+    keptRefs = Set.fromList [aref | (aref, _ :: [KeptOnDown]) <- Rewrite.collectDynamic computed]
 
     installRef = batchRef "install" wanted
     removeRef = batchRef "remove" unwanted

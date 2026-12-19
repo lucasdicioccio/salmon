@@ -4,6 +4,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.User as User
@@ -17,7 +18,7 @@ import Salmon.Reporter
 -- step, on the commanding machine) -- this recipe only ever sees key material
 -- it's handed, matching every other recipe's key-exchange-agnostic stance.
 initialize :: Reporter User.Report -> Maybe Text -> Op
-initialize r authorizedKey =
+initialize r authorizedKey = packagesKept $
     op "initialize" (deps [sudoerfile, tmpdir, passwordlessUser, homeOwnership]) id
   where
     sudoerfile :: Op

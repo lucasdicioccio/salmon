@@ -63,6 +63,7 @@ import System.FilePath ((</>))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.CronTask as Cron
 import qualified Salmon.Builtin.Nodes.Debian.OS as OS
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -295,7 +296,7 @@ backupConfig seed frozen =
 -- Program
 
 program :: Track' Spec
-program = Track $ \spec -> case spec.role of
+program = packagesKeptTrack $ Track $ \spec -> case spec.role of
     OnTarget -> onTarget spec
     Controller -> case spec.remote of
         Nothing -> onTarget spec

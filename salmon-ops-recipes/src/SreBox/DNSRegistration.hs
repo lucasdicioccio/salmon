@@ -9,6 +9,7 @@ import GHC.Generics (Generic)
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.CronTask as CronTask
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
@@ -56,7 +57,7 @@ setupRegistration ::
     RegisteredMachineConfig ->
     (RegisteredMachineSetup -> directive) ->
     Op
-setupRegistration r mkRemote simulate selfpath selfRemote dns cfg toSpec =
+setupRegistration r mkRemote simulate selfpath selfRemote dns cfg toSpec = packagesKept $
     -- The uploads are injected onto the remote call rather than listed beside
     -- it: the call reads both files, and nodes listed side by side are
     -- unordered.
@@ -109,7 +110,7 @@ instance FromJSON RegisteredMachineSetup
 instance ToJSON RegisteredMachineSetup
 
 registerMachine :: RegisteredMachineSetup -> Op
-registerMachine setup =
+registerMachine setup = packagesKept $
     op "enrolled-machine" (deps [autoregister, movetoken, movepem, Binary.justInstall Debian.curl]) id
   where
     tokenPath = setup.registration_token_path

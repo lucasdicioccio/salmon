@@ -11,6 +11,7 @@ import System.FilePath ((</>))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
@@ -76,7 +77,7 @@ setupKS ::
     KitchenSinkBlogConfig ->
     (KitchenSinkBlogSetup -> directive) ->
     Op
-setupKS r mkRemote mkCert simulate selfRemote selfpath cfg toSpec =
+setupKS r mkRemote mkCert simulate selfRemote selfpath cfg toSpec = packagesKept $
     using (Git.repodir cloneSite cfg.ks_cfg_repo "") $ \blogSrcDir ->
         using (cabalBinUpload (contramap Upload r) (kitchenSink (contramap Build r) optBuildsBindir) rsyncRemote) $ \remotepath ->
             let
@@ -128,7 +129,7 @@ setupKS r mkRemote mkCert simulate selfRemote selfpath cfg toSpec =
     remoteKey = "tmp/ks.key"
 
 systemdKitchenSinkBlog :: Reporter Report -> KitchenSinkBlogSetup -> Op
-systemdKitchenSinkBlog r arg =
+systemdKitchenSinkBlog r arg = packagesKept $
     Systemd.systemdService (contramap SetupSystemd r) Debian.systemctl trackConfig config
   where
     trackConfig :: Track' Systemd.Config

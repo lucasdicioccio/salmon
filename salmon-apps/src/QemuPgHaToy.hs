@@ -138,6 +138,7 @@ import System.Process (CreateProcess (env), proc, readCreateProcessWithExitCode,
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Daemon as Daemon
 import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
@@ -360,7 +361,7 @@ unprivilegedUser = do
             pure (Text.pack me)
 
 program :: Track' Spec
-program = Track $ \spec -> case spec of
+program = packagesKeptTrack $ Track $ \spec -> case spec of
     Prereqs root owner -> prereqs root owner
     Up root pair user unitDir runtimeDir boots -> demo (Host root user unitDir runtimeDir boots) pair
     RunClient pair secs -> clientOp pair secs

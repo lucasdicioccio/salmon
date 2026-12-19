@@ -14,6 +14,7 @@ import System.FilePath
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Migrations as Migrations
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Continuation as Continuation
@@ -93,7 +94,7 @@ setupPostgrest ::
     FilePaths ->
     PostgrestConfig ->
     Op
-setupPostgrest r mkRemote simulate selfRemote selfpath toSpec makeJwt jwtFilePath paths cfg =
+setupPostgrest r mkRemote simulate selfRemote selfpath toSpec makeJwt jwtFilePath paths cfg = packagesKept $
     using uploadbuiltfile $ \remotepath ->
         let
             setup =
@@ -196,7 +197,7 @@ renderConfig cfg secretFilePath connstringFilePath =
     kv_int k v = Text.unwords [k, "=", Text.pack $ show v]
 
 systemdPostgrest :: Reporter Report -> FilePaths -> PostgrestSetup -> Op
-systemdPostgrest r paths setup =
+systemdPostgrest r paths setup = packagesKept $
     Systemd.systemdService (contramap SetupSystemd r) Debian.systemctl trackConfig config
   where
     trackConfig :: Track' Systemd.Config
@@ -298,7 +299,7 @@ postgrestMigratedApi ::
     FilePaths ->
     PostgrestMigratedApiConfig ->
     Op
-postgrestMigratedApi r simulate toSpec0 toSpec1 toSpec2 selfpath remoteSelf mkJwt jwtPath paths cfg =
+postgrestMigratedApi r simulate toSpec0 toSpec1 toSpec2 selfpath remoteSelf mkJwt jwtPath paths cfg = packagesKept $
     op "postgrest-api" (deps [prest `inject` migrateDBWithUser `inject` initDB]) $ \actions ->
         actions
             { ref = mkRef "prest-api" cfg.pma_serviceName

@@ -37,6 +37,7 @@ import System.Posix.User (getEffectiveUserName)
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
 import Salmon.Builtin.Nodes.Debian.Package (Package (..))
@@ -109,7 +110,7 @@ unprivilegedUser = do
                 else pure (Text.pack me)
 
 program :: Track' Spec
-program = Track $ \(Prereqs root owner) ->
+program = packagesKeptTrack $ Track $ \(Prereqs root owner) ->
     op "patroni-prereqs" (deps (map (rootfsFor root owner) guests)) $ \actions ->
         actions
             { help = "root filesystems for the Patroni harness's guests"

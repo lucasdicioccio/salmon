@@ -27,6 +27,7 @@ import qualified Salmon.Actions.Dot as Dot
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept, packagesKeptTrack)
 import Salmon.Builtin.Helpers (collapse)
 import Salmon.Builtin.Migrations
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -206,7 +207,7 @@ remoteMigrateOpaqueSetupAfter ::
     (Either PrepareRemoteMigrationSetup MigrationSetup -> directive) ->
     RemoteMigrateConfig TrackedIO ->
     Op
-remoteMigrateOpaqueSetupAfter prerequisites uniquename r simulate selfRemote selfpath toSpec cfg =
+remoteMigrateOpaqueSetupAfter prerequisites uniquename r simulate selfRemote selfpath toSpec cfg = packagesKept $
     op "migrate-remotely" (deps [Prelude.foldl inject opaquemigration prerequisites `inject` uploadsecrets]) $ \actions ->
         actions
             { help = Text.unwords ["remotely apply the (opaque) migration", uniquename]
@@ -390,14 +391,14 @@ applyAdminScriptMigration r psql mkdb setup =
     style = MigrateAdminScript mkdb (setup.setup_database.getDatabase)
 
 pgPassword :: Reporter Report -> Track' FilePath
-pgPassword r = Track $ \path ->
+pgPassword r = packagesKeptTrack $ Track $ \path ->
     Secrets.sharedSecretFile
         (contramap CreatePassword r)
         Debian.openssl
         (Secrets.Secret Secrets.Hex 48 path)
 
 pgConnstringFile :: Reporter Report -> ConnString FilePath -> Track' FilePath
-pgConnstringFile r conn =
+pgConnstringFile r conn = packagesKeptTrack $
     Track $ \cstringpath ->
         op "pg-connstring" (deps [run (pgPassword r) passFile]) $ \actions ->
             actions

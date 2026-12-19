@@ -46,6 +46,7 @@ import qualified ControlPlane.Patroni.Gen as PatroniGen
 import ControlPlane.Patroni.Seed (PatroniControlPlaneSeed)
 import qualified ControlPlane.Patroni.Seed as PatroniSeed
 import qualified ControlPlane.Terraform as Terraform
+-- the graph: its Debian packages are kept on run down (packagesKeptTrack there)
 import ControlPlane.Ops (program)
 import ControlPlane.Seed
 import ControlPlane.Spec

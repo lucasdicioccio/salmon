@@ -32,6 +32,7 @@ module ControlPlane.Ops (
 import qualified Data.Text as Text
 
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import Salmon.Builtin.Nodes.Binary (justInstall)
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Nginx as Nginx
@@ -52,7 +53,7 @@ import ControlPlane.Spec
 
 -- | Each shape of the directive, on the machine that evaluates it.
 program :: Track' Spec
-program = Track $ \spec -> case spec of
+program = packagesKeptTrack $ Track $ \spec -> case spec of
     ControlPlane plan -> planOp program plan
     AppTarget setup -> App.systemdAppInstance reportPrint App.defaultFilePaths setup
     LbTarget setup -> lbTargetOp setup

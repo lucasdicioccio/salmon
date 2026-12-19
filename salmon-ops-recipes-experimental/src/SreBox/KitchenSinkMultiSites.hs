@@ -17,6 +17,7 @@ import System.FilePath (takeDirectory, (</>))
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
@@ -210,7 +211,7 @@ setupKS ::
     KitchenSinkConfig ->
     (KitchenSinkSetup -> directive) ->
     Op
-setupKS r mkRemote mkCerts cloneKitchenSink simulate selfRemote selfpath cfg toSpec =
+setupKS r mkRemote mkCerts cloneKitchenSink simulate selfRemote selfpath cfg toSpec = packagesKept $
     using (cabalBinUpload (contramap Build r) cloneKitchenSink rsyncRemote) $ \remotepath ->
         let
             setup = KitchenSinkSetup remotepath uploadRoot fallback services cfg.ks_cfg_variables
@@ -247,7 +248,7 @@ stanzaUploadCerts ::
     Rsync.Remote ->
     StanzaConfig ->
     Op
-stanzaUploadCerts r mkCerts rsyncRemote cfg =
+stanzaUploadCerts r mkCerts rsyncRemote cfg = packagesKept $
     op "uploads-ks-stanza-certs" (deps [uploadCert, uploadKey]) setRef `inject` mkRemoteDir
   where
     setup = configToSetup cfg
@@ -268,7 +269,7 @@ stanzaUploadSources ::
     Rsync.Remote ->
     GitSiteStanzaConfig ->
     Op
-stanzaUploadSources r rsyncRemote cfg =
+stanzaUploadSources r rsyncRemote cfg = packagesKept $
     using (Git.repodir cloneSite cfg.stanza_cfg_repo "") $ \repoDir ->
         op "uploads-ks-stanza-src" (deps [uploadSources repoDir]) setRef `inject` mkRemoteDir
   where
@@ -313,7 +314,7 @@ siteTrashDir :: StanzaSetup -> FilePath
 siteTrashDir = stanzaPath "old"
 
 systemdKitchenSink :: Reporter Report -> KitchenSinkSetup -> Op
-systemdKitchenSink r setup =
+systemdKitchenSink r setup = packagesKept $
     -- kitchen-sink loads every stanza's cert and key once, at start: watch
     -- them so a renewed ACME cert restarts the service instead of the old one
     -- being served until it expires. Keyed, because the keys must not have a

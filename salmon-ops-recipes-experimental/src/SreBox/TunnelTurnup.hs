@@ -223,6 +223,7 @@ import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Deferred as Deferred
@@ -356,7 +357,7 @@ instance FromJSON Directive where
             _ -> fail "salmon-tunnel directive: exactly one of turnup, kit_issue, kit_rotate, edge, spoke, host_push, host_follow, kit_join"
 
 program :: Track' Directive
-program = Track $ \case
+program = packagesKeptTrack $ Track $ \case
     DirTurnup t self -> turnupOp self t
     DirKitIssue t p -> kitIssueOp t p
     DirKitRotate t p prev stamp -> kitRotateOp t p prev stamp

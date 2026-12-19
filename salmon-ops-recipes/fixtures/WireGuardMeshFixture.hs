@@ -51,7 +51,7 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
-import Salmon.Builtin.Nodes.Debian.Package (Package (..))
+import Salmon.Builtin.Nodes.Debian.Package (Package (..), packagesKept)
 import qualified Salmon.Builtin.Nodes.User as User
 import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.OpGraph (inject)
@@ -72,7 +72,7 @@ guestPackages =
            ]
 
 guestRootfs :: User.Owner -> FilePath -> Op
-guestRootfs owner rootfs =
+guestRootfs owner rootfs = packagesKept $
     handOver `inject` bootable
   where
     tree = Debootstrap.RootTree Debootstrap.Stable rootfs guestPackages

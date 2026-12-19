@@ -44,7 +44,7 @@ main = do
 
 program :: Track' Spec
 program =
-    go 0
+    Debian.packagesKeptTrack (go 0)
   where
     go n = Track $ \spec ->
         op "program" (deps $ specOp (n + 1) spec) $ \actions ->
