@@ -36,6 +36,7 @@ module Test.PostgresVms (
     partitionFrom,
     partitionFromEverythingFor,
     healPartition,
+    partitionCommands,
     controllerAddr,
 ) where
 

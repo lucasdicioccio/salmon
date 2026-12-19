@@ -45,6 +45,18 @@ module Test.PatroniFailoverSpec (
     leaders,
     isLeaderRole,
     isReplicaRole,
+
+    -- * Shared with "Test.PatroniPartitionSpec" (T2, T6)
+    Lab (..),
+    LabMember (..),
+    observe,
+    awaitObservation,
+    awaitQuery,
+    awaitHealthy,
+    reached,
+    sandboxMember,
+    secretsFragment,
+    withVmLab,
 ) where
 
 import Control.Concurrent (threadDelay)
@@ -647,7 +659,16 @@ etcdDataDir :: FilePath
 etcdDataDir = "/dev/shm/salmon-t1-etcd"
 
 vmScenario :: IO ()
-vmScenario = requirePatroniVmPrereqs $
+vmScenario = withVmLab $ \lab _ -> t1ThenT3 lab
+
+{- | The three guests as a 'Lab': etcd alone on guest 2, members @n1@ and
+@n3@ on guests 1 and 3 as an enabled @patroni.service@, both healthy before
+the action runs, and Patroni disabled again afterwards. The action is also
+handed each member's guest and its address on the bridge. Skips loudly
+('requirePatroniVmPrereqs') where the guests cannot boot.
+-}
+withVmLab :: (Lab -> (Text -> (VmAccess, Text)) -> IO ()) -> IO ()
+withVmLab act = requirePatroniVmPrereqs $
     withPatroniVms $ \vms -> case vms of
         [vm1, vm2, vm3] -> do
             let [addr1, addr2, addr3] = patroniAddrs
@@ -659,6 +680,7 @@ vmScenario = requirePatroniVmPrereqs $
             let m1 = LabMember (vmMember version "n1" addr1 addr2) (addr1 <> ":8008")
                 m3 = LabMember (vmMember version "n3" addr3 addr2) (addr3 <> ":8008")
                 vmOf n = if n == "n1" then vm1 else vm3
+                addrOf n = if n == "n1" then addr1 else addr3
                 lab =
                     Lab
                         { lab_members = [m1, m3]
@@ -717,7 +739,7 @@ vmScenario = requirePatroniVmPrereqs $
             awaitHealthy lab m1
             layOn vm3 m3
             awaitHealthy lab m3
-            t1ThenT3 lab
+            act lab (\n -> (vmOf n, addrOf n))
             -- the reset guest is the next scenario's, normalized on the way in ('resetGuest')
             forM_ [(vm1, m1), (vm3, m3)] $ \(vm, m) ->
                 void (sshToVm vm ["bash", "-c", quoteForRemoteShell ("systemctl disable --now patroni; systemctl unmask " <> Text.unpack (Patroni.debianClusterUnit m.lm_config))])
