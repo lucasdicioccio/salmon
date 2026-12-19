@@ -4179,9 +4179,46 @@ the guest's serial console) before the VM is taken down. *Run (2026-12-18):* `-p
 via withVm/'` with `TMPDIR` the 57-byte directory, `SALMON_TEST_VMS=1`, no podman on `PATH`:
 before, the smoke case fails as above; after, 3 runs with both cases of the group passing (the
 smoke boot and the guest-fixture case). Not run: the journal print (no failing boot after the fix),
-the other VM specs (`PostgresVms`, `PatroniVms`). **Still open:** each run writes its
-CA and sshd drop-in into the shared smoke tree, and every single-VM test uses the fixed
-`testVmAddr`, so two concurrent VM runs on one host still interfere.
+the other VM specs (`PostgresVms`, `PatroniVms`). Each run wrote its
+CA into the shared tree and every run used the same addresses; that is closed below (`2ce1db2d`).
+**Two VM runs at once on one host (feature `2ce1db2d`).** Two runs (two worktrees, two sessions)
+could boot a guest trusting the other run's CA (each boot rewrote the tree's `etc/ssh/ca.pub`,
+which sshd reads at every login), or two guests on one address. Now:
+- *The CA travels on the kernel command line*, not in the tree: `withVmAt` adds
+  `systemd.set_credential_binary=salmon-test-ssh-ca:<base64 of the CA's public key>`, the guest's
+  PID 1 (systemd 257 in Debian 13; 254+ needed) writes it to `/run/credentials/@system/` (the
+  guest's own tmpfs), and the tree's `99-salmon-test.conf` names that file in
+  `TrustedUserCAKeys`. That drop-in is the same bytes for every boot and is written only when it
+  differs, by a rename (`ensureVmSshDropIn`): no rootfs rebuild, the `etc/ssh` hand-over the
+  smoke builder already does is enough. A tree last booted by the old harness has the old drop-in;
+  the first new boot replaces it and the `ca.pub` left behind is read by nothing. An old harness
+  booting the same tree *at the same time* as a new one would still break the new one's login.
+  A public key, so the command line (readable in the guest and in the host's `ps`) is no leak.
+- *Each run leases an address block*: `testVmAddrAt offset` is offset 2..14 of one of 16 blocks
+  of 16 in `10.99.0.0/24`; block 0 is the old addresses (`testVmAddr` = .2 ... `testVmAddr8` = .9,
+  Patroni .11-.13), block 1 starts at .16. The lease is an `fcntl` write lock on
+  `/tmp/salmon-test-vm-addrs/block-N`, taken on first use and held until the process exits
+  (crash included; close-on-exec, and `fcntl` locks are not inherited). Fixed `/tmp`, not
+  `shortTempBase`: two runs with different `TMPDIR`s must see each other, the bridge being one per
+  host. It is a process-wide CAF (`unsafePerformIO`) so the addresses stay plain `Text` constants
+  and no spec changed shape; without `SALMON_TEST_VMS=1` it is block 0 and nothing is locked.
+  Literal addresses in `WireGuardMeshVmsSpec` (the expected endpoints) and `PgPairDemoSpec` (the
+  bouncer's hba line) now use the constants. A guest a killed run left up (its user unit outlives
+  the process) still answers on its address for the next run of that block, as before.
+- *Tap names and MACs*: a tap was `vmtap` + digits of `getCPUTime` and a MAC three bytes of it,
+  likely to clash across two processes. The tap is now `vmtap` + block (2) + pid mod 10^5 + a
+  counter (3); the MAC is `52:54:00` + the address's last three octets, unique among live guests.
+- *The bridge*: `ensureTestBridge`'s check-then-add runs under an `fcntl` lock
+  (`/tmp/salmon-test-vm-addrs/bridge`) and an in-process `MVar`, so two first runs do not both add it.
+- Layer 0 in `QemuSmokeSpec.harnessTests` (block 0 is the old addresses, blocks disjoint and never
+  .0/.1/.255, MACs one per address, the kernel argument one word decoding to the key, the drop-in).
+*Run (2026-12-19):* `SALMON_TEST_VMS=1`, KVM, no podman on `PATH`, the root-built smoke tree:
+`-p '/real VM boot via withVm/'` once, then **two processes at once**: both passed, one on block 0
+(.2/.3) and one on block 1 (.18/.19), their smoke boots overlapping (40.8 s each), four guests on
+one tree in all; then `-p '/Netfilter.rule (Layer 3/'` twice at once (block 0 and block 1, two guests per run on
+the one tree, with the tier's smoke-tree specs before it in each: `CertClockVmSpec`,
+`InterruptedUpVmSpec`, `DebianPackageVmSpec`, `CronTaskVmSpec`): 50 of 50 each, both passing. **Not run:** the Postgres/Patroni/WireGuard/PgPair VM specs (no
+trees here), rootless trees, a run as root, an old and a new harness on one tree at once, a 17th run.
 **A large file under a short path (feature `45ccb1f5`).** The 4 `Test.TunnelEdgeSpec` cases a
 long `TMPDIR` failed on in part 12's run (`81e25968`) were these, fixed above; confirmed
 (2026-12-15): with `TMPDIR` an 88-byte path, the 72 `SreBox.TunnelEdge` cases pass. The one left
@@ -8799,9 +8836,9 @@ they are kept like shared directories. `ref`, `help`, `notes` and the `add` argv
 changes behaviour for an existing caller.
 `Test.NetfilterVmsSpec.vmTests` boots **two guests from the one smoke tree at once**
 (`Test.Harness.withVmsSharingRootAt`, at `testVmAddr7`/`testVmAddr8` = 10.99.0.8/.9): one CA
-and client key for both, because each `withVmAt` rewrites the tree's `etc/ssh/ca.pub` and sshd
-reads it at every login, so two nested `withVmAt`s on one tree lock the harness out of the first
-guest. `withVmAt` is now `bootVmAt` behind its own CA, unchanged in behaviour. The two-rule graph
+and client key for both, because each `withVmAt` rewrote the tree's `etc/ssh/ca.pub` and sshd
+reads it at every login, so two nested `withVmAt`s on one tree locked the harness out of the first
+guest (no longer so since `2ce1db2d`: the CA is on each guest's kernel command line). `withVmAt` is now `bootVmAt` behind its own CA, unchanged in behaviour. The two-rule graph
 (drop TCP 2222 and ICMP echo from B) runs **on the host**, with `nft` on `PATH` a shim that runs
 `nft` on A over ssh (the smoke guest has no salmon), so the node's own `up`/`check`/`down` argv
 reach A's kernel. A second sshd on A at 2222 (pid file under `/run`) is the listener. Claimed:

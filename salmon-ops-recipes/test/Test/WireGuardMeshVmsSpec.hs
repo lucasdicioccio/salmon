@@ -204,8 +204,8 @@ tests =
             assertEqual "refusals" [] (map renderError (validate s))
             let hl = hostOf s "left"
                 hr = hostOf s "right"
-            assertEqual "left's links" [("right", Just "10.99.0.7:51820", ["10.66.0.2/32"])] (linkSummary hl)
-            assertEqual "right's links" [("left", Just "10.99.0.6:51820", ["10.66.0.1/32"])] (linkSummary hr)
+            assertEqual "left's links" [("right", Just (testVmAddr6 <> ":51820"), ["10.66.0.2/32"])] (linkSummary hl)
+            assertEqual "right's links" [("left", Just (testVmAddr5 <> ":51820"), ["10.66.0.1/32"])] (linkSummary hr)
             assertEqual "left's address" "10.66.0.1/24" hl.host_addr
             assertEqual "no routes beyond the mesh" [] (hl.host_routes <> hr.host_routes)
             assertEqual "no keepalive: both sides have an endpoint" [Nothing, Nothing] (map link_keepalive (hl.host_peers <> hr.host_peers))

@@ -36,9 +36,12 @@ build is never tried: it is the one expected not to load. With no container buil
 at 'testVmAddr2', after the first case ('sequentialTestGroup'): one 9p tree,
 never two guests on it at once.
 -}
-module Test.QemuSmokeSpec (tests) where
+module Test.QemuSmokeSpec (tests, harnessTests) where
 
 import Control.Monad (filterM, forM_)
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Char8 as ByteString
+import Data.List (nub)
 import Data.Char (toLower)
 import Data.List (isInfixOf)
 import qualified Data.Text as Text
@@ -48,8 +51,8 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Harness
-import Test.Tasty (DependencyType (AllFinish), TestTree, sequentialTestGroup)
-import Test.Tasty.HUnit (assertBool, testCase)
+import Test.Tasty (DependencyType (AllFinish), TestTree, sequentialTestGroup, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 tests :: TestTree
 tests =
@@ -58,6 +61,40 @@ tests =
         AllFinish
         [ testCase "boots the smoke rootfs and answers SSH" bootsAndAnswersSsh
         , testCase "every container-built guest fixture starts on the Debian guest" guestFixturesStart
+        ]
+
+{- | Layer 0: what lets two runs boot guests at once (feature @2ce1db2d@).
+Each run's addresses are a block of the bridge's @\/24@, block 0 being the
+addresses every run used before; a guest's MAC follows its address; the CA
+travels on the kernel command line, and the tree's drop-in is constant.
+-}
+harnessTests :: TestTree
+harnessTests =
+    testGroup
+        "Qemu harness (Layer 0: address blocks, MACs, the CA on the command line)"
+        [ testCase "block 0 is the addresses every run used before" $ do
+            assertEqual "testVmAddr..testVmAddr8" (map (("10.99.0." <>) . Text.pack . show) [2 .. 9 :: Int]) (map (vmAddrIn 0) [2 .. 9])
+            assertEqual "the Patroni guests" ["10.99.0.11", "10.99.0.12", "10.99.0.13"] (map (vmAddrIn 0) [11, 12, 13])
+        , testCase "blocks do not overlap and never reach the bridge, network or broadcast address" $ do
+            let every = [vmAddrIn b o | b <- [0 .. vmAddrBlocks - 1], o <- [2 .. 14]]
+            assertEqual "distinct" (length every) (length (nub every))
+            forM_ every $ \a -> do
+                assertBool (Text.unpack a) ("10.99.0." `Text.isPrefixOf` a)
+                assertBool (Text.unpack a) (a `notElem` ["10.99.0.0", "10.99.0.1", "10.99.0.255"])
+        , testCase "a guest's MAC is its address's, in qemu's OUI" $ do
+            assertEqual "block 0" "52:54:00:63:00:02" (macForAddr "10.99.0.2")
+            assertEqual "last block" "52:54:00:63:00:fe" (macForAddr "10.99.0.254")
+            let every = [vmAddrIn b o | b <- [0 .. vmAddrBlocks - 1], o <- [2 .. 14]]
+            assertEqual "one MAC per address" (length every) (length (nub (map macForAddr every)))
+        , testCase "the CA is one kernel argument, a systemd credential the drop-in names" $ do
+            let pub = ByteString.pack "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample salmon@test\n"
+                arg = vmSshCaKernelArg pub
+                prefix = "systemd.set_credential_binary=" <> vmSshCaCredential <> ":"
+            assertBool (Text.unpack arg) (prefix `Text.isPrefixOf` arg)
+            assertEqual "one word" [arg] (Text.words arg)
+            assertEqual "decodes to the key" (Right pub) (Base64.decode (ByteString.pack (Text.unpack (Text.drop (Text.length prefix) arg))))
+            assertBool "drop-in" (("TrustedUserCAKeys /run/credentials/@system/" <> Text.unpack vmSshCaCredential) `elem` lines (ByteString.unpack vmSshDropIn))
+            assertBool "no password" ("PasswordAuthentication no" `elem` lines (ByteString.unpack vmSshDropIn))
         ]
 
 smokeRootfs :: FilePath

@@ -48,10 +48,11 @@ patroniRootfs =
 'patroniRootfs'. Their own, not 'testVmAddr'..'testVmAddr3': the serialized
 group keeps one suite's guests apart, but the host is shared, and a guest
 another run left on @10.99.0.2@ would answer for this one (failing its ssh,
-whose CA is per boot) rather than collide visibly.
+whose CA is per boot) rather than collide visibly. Offsets 11 to 13 of this
+run's address block ('testVmAddrAt'): @10.99.0.11@ to @.13@ in block 0.
 -}
 patroniAddrs :: [Text]
-patroniAddrs = ["10.99.0.11", "10.99.0.12", "10.99.0.13"]
+patroniAddrs = map testVmAddrAt [11, 12, 13]
 
 {- | Skips loudly rather than failing when the machine cannot run these:
 qemu, the bridge privileges, and the three rootfses.

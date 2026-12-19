@@ -133,8 +133,8 @@ clientKeepsWriting = requirePgVmPrereqs $ requireBouncerRootfs $ do
                 psqlOrDie a "DO $$ BEGIN CREATE ROLE app LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
                 psqlOrDie a ("ALTER ROLE app LOGIN PASSWORD '" <> appPassword <> "';")
                 sshOrDie a ["bash", "-c", quoteForRemoteShell ("sudo -u postgres psql -d app -c " <> quoteForRemoteShell "CREATE TABLE IF NOT EXISTS canary (n int primary key); GRANT ALL ON canary TO app;")]
-                appendHba a "host all app 10.99.0.4/32 md5"
-                appendHba b "host all app 10.99.0.4/32 md5"
+                appendHba a ("host all app " <> Text.unpack testVmAddr3 <> "/32 md5")
+                appendHba b ("host all app " <> Text.unpack testVmAddr3 <> "/32 md5")
 
                 -- one command stands the whole thing up
                 runPgPair binary (a, b, bouncer) ["--primary", "A", "--seed", "B"]
