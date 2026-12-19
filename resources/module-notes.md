@@ -944,6 +944,7 @@ process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Ser
   lock), and `overControlSocket`'s acceptor is a `withAsync`, gone before its listener closes.
   *Run:* `-p /SalmonInit/` 20 times (50 tests each, all pass, no `EBADF`/`modifyFdOnce` line),
   with the new `closeIsReaders` pinning the order (test thread: shutdown; reader: shutdown, close).
+  The non-heavy suite (`-p '!/containers and VMs/'`) once: 4047 tests, all pass, no `modifyFdOnce`.
   *Not run:* the race itself (it cannot be lost in-process without poisoning the suite), and the
   fd-3 channel and the real `salmon-init`, as before.
 - **Public text**: notes hold argv, cwd, user, group, umask and the environment's *names*; never its
