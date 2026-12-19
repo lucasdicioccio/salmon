@@ -767,7 +767,9 @@ for something whose failure mode is "the VM does not boot".
    *Entry point done (feature `faad9a41`):* `Salmon.Builtin.RoleSupervisor`
    (`roleMain`): no argument under salmon-init is the supervisor (the boot
    document `/etc/salmon-init.json` as a pull-mode document, one batch, then
-   `run serve --listen /run/<role>/serve.sock` with `quit` refused);
+   `run serve --listen /run/<role>/serve.sock` with `quit` refused; a
+   missing or broken document falls back to the role's compiled-in seeds,
+   and a broken one is said so on the console — owner, 2026-12-19);
    `<role>ctl` / `<role> ctl` is the client (`reboot`/`poweroff`/`halt` to
    PID 1's socket); anything else is the ordinary CLI. See
    `resources/module-notes.md` for what was run.

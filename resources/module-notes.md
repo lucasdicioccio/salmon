@@ -968,9 +968,12 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
   `boot`): every declaration, then one convergence pass. Then it is `run serve --listen roleListen` (default
   `/run/<role>/serve.sock`, its directory created) plus `roleServeArgs`, parsed by `run serve`'s own parser
   (`serveCommand`; `--once` and unparseable flags refused, exit 2 so PID 1 restarts it on its backoff).
-  - A missing document: `roleStaticSeeds` (the compiled-in seeds; none by default, an empty world). A document that
-    cannot be read or parsed: reported on the console, **nothing declared** (not the static seeds), still serving;
-    fixing it means restarting the supervisor. A seed whose `Configure` fails is the loop's own `bad-seed`, the loop
+  - A missing document, or one that cannot be read or parsed (`BootBroken why seeds`): `roleStaticSeeds` (the
+    compiled-in seeds; none by default, an empty world). A broken one is said on the console (`bootMessage`: the
+    path, "is broken" with the read/aeson error, "booting from N compiled-in seed(s) instead"; never seed content,
+    pinned by a test with a secret-looking seed in both places), still serving; fixing it means restarting the
+    supervisor. **Owner's answer on #396 (2026-12-19)**: broken falls back exactly like missing; until then a
+    broken document declared nothing. The fallback is visible only on the console line, not as a serve report. A seed whose `Configure` fails is the loop's own `bad-seed`, the loop
     goes on. With `--follow` in `roleServeArgs` the document is not read: the follower (and its `--follow-cache`) is
     the source, which is how "or the cached follow document" is read.
   - **`quit` is refused**: a new `Serve.Ending`, `QuitRefused` (`UntilQuit` but `quit`/`exit` answer a `BadCommand`
@@ -997,7 +1000,8 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
   refused, defaults, `readBoot` missing/broken/wrong version/good, `reportFailed` + property) and Layer 1
   (`superviseRole` in-process on a temp socket with a file-writing role: the document's seed converged once, `status`
   answers, `quit` refused and the loop still serves, `up` and a failing seed from a client, `history` shows the boot
-  declaration; a broken document serves an empty world; no document uses the static seeds).
+  declaration; a broken document converges the static seeds and is named on the console line; no document uses the
+  static seeds).
   `Test.InitReattachVmSpec` gains a fourth boot, `RoleBoot` (Layer 3, opt-in): the role fixture as the supervisor
   slot (no argument) with `/etc/salmon-init.json` placed beside it. It waits for the channel line and `booting from
   /etc/salmon-init.json (id vm-boot-1, 1 seed(s))`, the node's `Spawned "sleeper" N`; checks the `sleep` is PID 1's
@@ -1013,6 +1017,9 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
   boot of a cabal-built role supervisor under salmon-init as PID 1. The existing serve groups (`Salmon.Actions.Serve*`,
   `serve --json-log`, http-server flag, OpenAPI, status sink, report JSON, pass phase: 300 cases) pass unchanged;
   `cabal build all` passes.
+  After the owner's broken-document change (same day, rebased on master): `cabal build all`; `-p '/role supervisor:
+  entry point/'`, 16 cases (13 Layer 0 + 3 Layer 1) pass. The `RoleBoot` VM boot was **not** re-run (it uses a good
+  document, which the change does not touch).
 - **What was not run**: `--follow` from inside a guest (only the flag parsing is tested), `--http` in the guest, a
   supervisor restart by PID 1 while the role's socket is held (the stale socket is replaced by `Socket`'s own rule,
   untested here), `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
