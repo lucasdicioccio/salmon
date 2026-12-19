@@ -32,6 +32,7 @@ module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
     ClusterSeed (..),
     ClusterMemberSeed (..),
+    LiveSettingsSeed (..),
     BouncerSeed (..),
     HaproxyBoxSeed (..),
     ReplicasSeed (..),
@@ -131,6 +132,12 @@ data ClusterSeed
     -- cluster starts on Patroni's default (off). Either way nothing changes
     -- on a member that already holds data: afterwards the setting is the
     -- cluster config's (@failsafeMode@).
+    , cluster_live_settings :: Maybe LiveSettingsSeed
+    -- ^ apply the declared server settings (the profile's
+    -- 'ControlPlane.Seed.profile_pg_settings' and 'cluster_bootstrap_parameters')
+    -- to the running cluster as well, not only at bootstrap. Absent:
+    -- nothing of it is rendered (the settings reach the bootstrap
+    -- parameters only, as before).
     }
     deriving (Eq, Show, Generic)
 
@@ -152,6 +159,45 @@ data ClusterMemberSeed
 
 instance FromJSON ClusterMemberSeed
 instance ToJSON ClusterMemberSeed
+
+{- | The declared server settings, applied after bootstrap. Patroni reads
+@bootstrap.dcs@ once, when the cluster is first made; afterwards its
+parameters live in the DCS and only a @PATCH \/config@ changes them. With
+this, the deployment holds a cluster-config node
+("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), run from the commanding
+machine against the members' REST APIs, after every member's call: each key
+of the profile's 'ControlPlane.Seed.profile_pg_settings' and of
+'cluster_bootstrap_parameters' is patched to the value the cluster would
+bootstrap with (a 'cluster_bootstrap_parameters' value wins over the
+profile's, as at bootstrap), then the members left with @pending_restart@
+are restarted, replicas first, the leader by a switchover behind the
+maintenance window.
+
+Only the declared keys are owned: a key neither names (salmon's own
+@wal_log_hints@ default included) is left to whoever set it. No key is
+refused for needing a restart: a parameter Postgres reads only at start
+(@shared_buffers@, @wal_level@, ...) is patched like any other, the members
+report @pending_restart@ and the rolling restarts apply it. The keys Patroni
+holds itself (@port@, @listen_addresses@, ...) are refused at graph build, as
+they are at bootstrap. A decrease of @max_connections@ (and the other
+settings a standby must not run below) is refused with nothing sent; the
+operator restarts the leader in place by hand.
+-}
+data LiveSettingsSeed
+    = LiveSettingsSeed
+    { live_rest_credentials_file :: Maybe FilePath
+    -- ^ on the /commanding/ machine, a pre-provisioned @user:password@ file
+    -- for the members' @restapi.authentication@ (the same credentials as
+    -- the 'cluster_secrets_file' fragment carries). Read when the node runs,
+    -- never shown. Absent: no credential is sent.
+    , live_settle_seconds :: Maybe Int
+    -- ^ how long, after each restart or switchover, the cluster is given to
+    -- settle. Absent: 120.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON LiveSettingsSeed
+instance ToJSON LiveSettingsSeed
 
 {- | A HAProxy box: one listener sending to whichever member answers
 @GET \/primary@ (every member is checked; none is named).

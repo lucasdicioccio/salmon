@@ -62,7 +62,9 @@ module Salmon.Builtin.Nodes.Patroni.ClusterConfig (
     absent,
     failsafeMode,
     clusterConfig,
+    clusterConfigAfter,
     configPatch,
+    configPatchAfter,
 
     -- * Pure parts
     settingKey,
@@ -346,8 +348,15 @@ instance Exception ConfigNotApplied
 top node that is satisfied once the keys are in place and nothing is pending.
 -}
 clusterConfig :: ClusterConfig -> Op
-clusterConfig cc =
-    op "patroni-cluster-config" (deps [rollingMaintenanceAfter [configPatch cc] cc.cc_restarts]) $ \actions ->
+clusterConfig = clusterConfigAfter []
+
+{- | 'clusterConfig' with the patch (so every node of it) after the given
+nodes: what a deployment uses so that the members exist before their
+configuration is read. With @[]@ it is 'clusterConfig', node for node.
+-}
+clusterConfigAfter :: [Op] -> ClusterConfig -> Op
+clusterConfigAfter before cc =
+    op "patroni-cluster-config" (deps [rollingMaintenanceAfter [configPatchAfter before cc] cc.cc_restarts]) $ \actions ->
         Window.disruptive
             actions
                 { help = "Patroni scope " <> scope cc <> ": the declared DCS keys in place, and no member left with pending_restart"
@@ -379,8 +388,12 @@ clusterConfig cc =
 
 -- | The patch alone: @GET \/config@ to check, one @PATCH \/config@ to apply.
 configPatch :: ClusterConfig -> Op
-configPatch cc =
-    op "patroni-cluster-config-patch" nodeps $ \actions ->
+configPatch = configPatchAfter []
+
+-- | 'configPatch' after the given nodes.
+configPatchAfter :: [Op] -> ClusterConfig -> Op
+configPatchAfter before cc =
+    op "patroni-cluster-config-patch" (deps before) $ \actions ->
         actions
             { help = "Patroni scope " <> scope cc <> ": PATCH /config with the declared keys"
             , notes =
