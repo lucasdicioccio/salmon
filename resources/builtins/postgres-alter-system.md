@@ -12,6 +12,8 @@ Defined in [`Salmon.Builtin.Nodes.Postgres`](../../salmon-ops/src/Salmon/Builtin
 
 The node's `ref` is `pg-alter-system`, keyed by the port and the setting name and the identity its `psql` runs as (`postgres` via `runuser` by default, see `postgresAdminRef`), so the same declaration under another invoker is another effect site. Two declarations with the same `ref` are the same effect site. If they differ, the last one wins and the other is reported `Conflicting`.
 
+`Logical.logicalWalLevel` (`Salmon.Builtin.Nodes.Postgres.Logical`) writes `wal_level = logical` on the same site as this node for `wal_level`, on purpose: declared next to one (as `primaryReplicationSetup` makes, with `replica`), the two are `Conflicting`. Its `logicalWalLevelAs` takes an `Invoker`, as `alterSystemSetAs` does, and keys through it, so the two collide only when they run as the same identity.
+
 ## check
 
 No check: `run up` applies it every time (it is idempotent). Under `serve` it parks and nothing watches it.
