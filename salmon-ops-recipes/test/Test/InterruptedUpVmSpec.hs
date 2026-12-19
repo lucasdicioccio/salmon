@@ -4,7 +4,7 @@
 The pass is "SreBox.InterruptedUp" (a systemd service that takes a while to
 become ready, a @wait-until@ on it, a marker file after that), run on a qemu
 guest by @salmon-interrupted-up-fixture@, a static binary copied in. Two
-interruptions, each on its own boot of the smoke guest:
+interruptions, each on its own boot of the guest:
 
 * __The driver is killed.__ @kill -9@ the @run up@ process while it waits for
   the service. The next @run up@ must succeed, write the marker, and leave
@@ -18,14 +18,20 @@ interruptions, each on its own boot of the smoke guest:
   changes nothing. The interval keeps systemd under its default start limit
   (5 starts in 10 s), so this is not the start-limit case.
 
-No root and no new rootfs: the guest is the smoke one ("Test.QemuSmokeSpec"
-and its prerequisites, opt-in with @SALMON_TEST_VMS=1@). Its root is a 9p
-export of a shared, root-owned tree, so before anything is declared the
-guest mounts an overlay on @\/etc\/systemd\/system@ with its upper layer in
-@\/run@: the unit file and the @enable@ link land in guest memory and are
-gone at power-off. The fixture goes into the guest's @\/tmp@ (a tmpfs), as
-the smoke spec's fixtures do. Without the fixture built the cases skip
-loudly, naming the command that builds it.
+No root needed, and its own tree: the guest boots @interrupted-up@
+('ownRootfs', @SALMON_TEST_VMS_ROOT\/interrupted-up\/root@), a tree built
+the way the smoke one is (@salmon-qemu-smoke-rootfs-fixture "$USER" TREE@,
+or rootless under @salmon-qemu-rootless-rootfs build@; see
+"Test.QemuSmokeSpec"), and booted by no other spec. Its root is a writable
+9p export, so the unit file and the @enable@ link land in that tree for
+real, and @run down@ takes them out of it: after each case the host checks
+that nothing named after the unit is left under the tree's
+@etc\/systemd\/system@. A case that fails before its @run down@ leaves
+them behind, so each boot first removes, in the guest, whatever an earlier
+run left under the unit's name ('clearLeftovers', said on stderr when it
+finds any). The passes' state is under @\/run@ and the fixture in @\/tmp@
+(both tmpfs). Opt-in with @SALMON_TEST_VMS=1@; without the tree or the
+fixture the cases skip loudly, naming the command that builds it.
 
 Layer 0 here: the graph's shape and what it renders, the spec's JSON, and
 the shell the host sends the guest (the background launch and the kill loop),
@@ -39,14 +45,14 @@ module Test.InterruptedUpVmSpec (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as Aeson
 import Data.Char (isSpace)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import System.Directory (doesFileExist, findExecutable)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, listDirectory, pathIsSymbolicLink)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -86,7 +92,7 @@ tests =
 vmTests :: TestTree
 vmTests =
     sequentialTestGroup
-        "InterruptedUp (Layer 3, kill -9 mid-up on the smoke guest)"
+        "InterruptedUp (Layer 3, kill -9 mid-up on its own guest)"
         AllFinish
         [ testCase "kill -9 the run up driver mid-pass: the next pass converges, the service untouched" killTheDriver
         , testCase "kill -9 the service mid-pass: the pass fails, the next one converges" killTheService
@@ -310,10 +316,11 @@ trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
 fixtureName :: String
 fixtureName = "salmon-interrupted-up-fixture"
 
-smokeRootfs :: FilePath
-smokeRootfs = vmRootfs "smoke"
+-- | This spec's own tree, booted by no other spec (see the module header).
+ownRootfs :: FilePath
+ownRootfs = vmRootfs "interrupted-up"
 
--- | Where the guest keeps the overlay and the passes' files.
+-- | Where the guest keeps the passes' files (a tmpfs).
 guestWork :: FilePath
 guestWork = "/run/salmon-interrupted-up"
 
@@ -326,7 +333,7 @@ requireGuest act = do
     optedIn <- vmTierOptedIn
     privileged <- hasVmPrivileges
     hasQemu <- (/= Nothing) <$> findExecutable "qemu-system-x86_64"
-    hasRootfs <- doesFileExist (smokeRootfs <> "/etc/issue")
+    hasRootfs <- doesFileExist (ownRootfs <> "/etc/issue")
     fixture <- GuestFixtures.lookupGuestBinary fixtureName
     root <- GuestFixtures.defaultOutputRoot
     case fixture of
@@ -334,7 +341,7 @@ requireGuest act = do
             | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
-            | not hasRootfs -> skip ("no VM rootfs at " <> smokeRootfs <> " (build it with salmon-qemu-smoke-rootfs-fixture, see Test.QemuSmokeSpec)")
+            | not hasRootfs -> skip ("no VM rootfs at " <> ownRootfs <> " (build it with salmon-qemu-smoke-rootfs-fixture \"$USER\" " <> ownRootfs <> ", as root or under salmon-qemu-rootless-rootfs build; see Test.QemuSmokeSpec)")
         Nothing ->
             skip
                 ( "no container-built "
@@ -359,26 +366,60 @@ guestOk access what s = do
         assertFailure (what <> ": " <> show code <> "\nstdout: " <> out <> "\nstderr: " <> err)
     pure out
 
-{- | Boots the smoke guest, overlays @\/etc\/systemd\/system@ (see the module
-header), copies the fixture and the spec in, and runs the action.
+{- | Boots the guest's own tree, clears what an earlier run left there
+('clearLeftovers'), copies the fixture and the spec in, runs the action,
+and then checks on the host that the tree holds nothing named after the
+unit any more.
 -}
 withPreparedGuest :: FilePath -> IU.Spec -> (VmAccess -> FilePath -> IO ()) -> IO ()
-withPreparedGuest fixture s act = withTempDir $ \tmp ->
-    withVm smokeRootfs $ \access -> do
-        let upper = guestWork </> "overlay/upper"
-            work = guestWork </> "overlay/work"
-        _ <-
-            guestOk access "overlaying /etc/systemd/system" $
-                unwords
-                    [ "set -e; mkdir -p " <> q upper <> " " <> q work <> " " <> q (guestWork </> "w") <> ";"
-                    , "mount -t overlay overlay -o lowerdir=/etc/systemd/system,upperdir=" <> upper <> ",workdir=" <> work <> " /etc/systemd/system"
-                    ]
-        let local = tmp </> "spec.json"
-            guestSpec = guestWork </> "spec.json"
-        Aeson.encodeFile local s
-        scpToVm access fixture guestBin
-        scpToVm access local guestSpec
-        act access guestSpec
+withPreparedGuest fixture s act = do
+    withTempDir $ \tmp ->
+        withVm ownRootfs $ \access -> do
+            clearLeftovers access s
+            _ <- guestOk access "the work directory" ("mkdir -p " <> q (guestWork </> "w"))
+            let local = tmp </> "spec.json"
+                guestSpec = guestWork </> "spec.json"
+            Aeson.encodeFile local s
+            scpToVm access fixture guestBin
+            scpToVm access local guestSpec
+            act access guestSpec
+    left <- unitFilesInTree s
+    assertEqual ("left in " <> ownRootfs <> " after run down") [] left
+
+{- | Disables the unit and removes every file or link named after it under
+@\/etc\/systemd\/system@, in the guest: what a run that failed before its
+@run down@ left in the tree. Not salmon's @down@ (that is what the cases test).
+-}
+clearLeftovers :: VmAccess -> IU.Spec -> IO ()
+clearLeftovers access s = do
+    let unit = q (Text.unpack (IU.unitName s))
+    out <-
+        guestOk access "clearing an earlier run's unit" $
+            unwords
+                [ "systemctl disable --now " <> unit <> " >/dev/null 2>&1 || true;"
+                , "find " <> q s.specUnitDir <> " -name " <> unit <> " -print -delete;"
+                , "systemctl daemon-reload; systemctl reset-failed " <> unit <> " >/dev/null 2>&1 || true"
+                ]
+    unless (all isSpace out) $
+        hPutStrLn stderr ("NOTE: removed what an earlier run left in " <> ownRootfs <> ":\n" <> out)
+
+-- | The host's view: every path under the tree's unit directory named after the unit.
+unitFilesInTree :: IU.Spec -> IO [FilePath]
+unitFilesInTree s = findNamed (ownRootfs </> dropWhile (== '/') s.specUnitDir) (Text.unpack (IU.unitName s))
+
+findNamed :: FilePath -> String -> IO [FilePath]
+findNamed dir name = do
+    isDir <- doesDirectoryExist dir
+    if not isDir
+        then pure []
+        else do
+            entries <- listDirectory dir
+            fmap concat . forM entries $ \e -> do
+                let p = dir </> e
+                link <- pathIsSymbolicLink p
+                sub <- if link then pure False else doesDirectoryExist p
+                below <- if sub then findNamed p name else pure []
+                pure ([p | e == name] <> below)
 
 -- | Runs a pass in the foreground on the guest; its exit code and output.
 passOnGuest :: VmAccess -> String -> FilePath -> IO (ExitCode, String)

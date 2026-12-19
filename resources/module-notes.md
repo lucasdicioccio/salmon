@@ -11002,8 +11002,9 @@ that boot the smoke guest (`InterruptedUpVmSpec`, `DebianPackageVmSpec`, `CronTa
 new tree.
 ### `Test.InterruptedUpVmSpec`: `kill -9` mid-up, then the next `run up` converges (feature `bc0341d3`)
 
-Failure injection on a real guest, with no root and no new rootfs: it boots the **smoke** guest (the one rootfs this
-host has) and runs `SreBox.InterruptedUp` there through `salmon-interrupted-up-fixture`, a static musl binary copied
+Failure injection on a real guest, with no root. It boots **its own tree**, `interrupted-up` (`vmRootfs
+"interrupted-up"`, since feature `a5f2ab25`; it booted the shared smoke tree before, see below) and runs
+`SreBox.InterruptedUp` there through `salmon-interrupted-up-fixture`, a static musl binary copied
 into the guest's `/tmp`. Independent of PR 389 (no shared helper; the overlap is only the idea of a rootless guest).
 
 - **The pass** (`SreBox.InterruptedUp`): `shared-directory STATE` <- `file-contents STATE/service.sh` <-
@@ -11012,9 +11013,15 @@ into the guest's `/tmp`. Independent of PR 389 (no shared helper; the overlap is
   `STATE/starts` at each start, removes `ready`, sleeps, creates `ready`, then `exec sleep infinity`. So the pass
   sits in the `wait-until` node after the service node has returned: the window the test interrupts. `down` takes
   the unit (disable --now), its file, the script and the marker; `STATE` is a `sharedDir` and stays.
-- **The shared tree is not written.** The smoke root is a writable 9p export of a root-owned tree shared by every
-  smoke boot, so the guest first mounts an `overlay` on `/etc/systemd/system` with its upper layer in `/run`: the
-  unit file and the `enable` link live in guest memory. Checked after the runs: nothing `salmon-iu*` in the tree.
+- **Its own tree, written for real** (feature `a5f2ab25`, the owner's answer on PR #390). Until then the spec booted
+  the shared smoke tree and mounted an `overlay` on `/etc/systemd/system` (upper layer in `/run`) so nothing landed in
+  it; that overlay is gone. The tree is the smoke tree's recipe at another path: `salmon-qemu-smoke-rootfs-fixture
+  "$USER" $R/interrupted-up/root`, as root or under `salmon-qemu-rootless-rootfs build`, and no other spec boots it.
+  The unit file and the `enable` link now land in the tree and `run down` takes them out: after each case the host
+  walks the tree's `etc/systemd/system` and fails if anything is named after the unit. A case that fails before its
+  `run down` leaves them there (and a unit enabled at the next boot), so each boot first runs `clearLeftovers` in the
+  guest: `systemctl disable --now`, `find ... -name UNIT -delete`, `daemon-reload`, `reset-failed`, plain shell and
+  not salmon's `down` (which is what the cases test), with a `NOTE:` on stderr naming what it removed.
 - **Case 1, the driver is killed**: `kill -9` the `run up` process while the service is active and not ready
   (start delay 20 s, deadline 90 s). The pass's status is 137 and the marker absent; the next `run up` exits 0,
   writes the marker, and leaves the service alone (same `MainPID`, one line in `starts`: the service node was
@@ -11024,8 +11031,8 @@ into the guest's `/tmp`. Independent of PR 389 (no shared helper; the overlap is
   6 s, deadline 15 s), so it never becomes ready: the pass fails at its deadline (non-zero, not 137), no marker.
   systemd restarts the unit each time (`Restart=on-failure`), at most four starts in any 10 s, under the default
   `StartLimitBurst=5`. The next `run up` exits 0 and writes the marker, a third changes nothing, `run down` as above.
-- **Opt-in and skips**: in the qemu tier after `QemuSmokeSpec` (one 9p tree, never two guests on it), behind
-  `SALMON_TEST_VMS=1`, the smoke prerequisites, and the fixture (`GuestFixtures.lookupGuestBinary`); without it the
+- **Opt-in and skips**: in the qemu tier after `QemuSmokeSpec`, behind `SALMON_TEST_VMS=1`, the VM privileges, the
+  `interrupted-up` tree (the skip names the command that builds it), and the fixture (`GuestFixtures.lookupGuestBinary`); without it the
   skip names `salmon-guest-fixtures config build --static | salmon-guest-fixtures run up`.
 - **A default target** (the owner's answer on PR #390): `salmon-interrupted-up-fixture` is one of
   `GuestFixtures.defaultTargets`, after `salmon-init-supervisor-fixture`, so a plain build makes it and
@@ -11051,8 +11058,34 @@ write the shared tree); `kill -9` while `systemctl restart` itself blocks (a `Ty
 `Systemd.Service` has no `ExecStartPre`/`Type=notify` to make it slow without changing what existing declarations
 render); the start-limit case (`start-limit-hit`, whose recovery by the next pass is not tested and may need a
 `reset-failed`: card `39d86f48`, test it and `reset-failed` in `up` if it fails); `run serve` instead of `run up`;
-TCG; a Debian-flavour (glibc) build of the fixture. The shared smoke guest with its in-guest overlay is kept until
-rootless rootfses exist (card `3cd0511d`); moving failure-injection specs to their own rootfs is card `a5f2ab25`.
+TCG; a Debian-flavour (glibc) build of the fixture. That run was on the shared smoke tree with the overlay; the
+move to its own tree is recorded below (feature `a5f2ab25`).
+
+**Run (2026-12-19, feature `a5f2ab25`, its own tree, no root, qemu 10.2.1 with KVM):** the `interrupted-up` and
+`crontask` trees built side by side under a scratch `SALMON_TEST_VMS_ROOT` holding only those two, with
+`salmon-qemu-rootless-rootfs build TREE -- salmon-qemu-smoke-rootfs-fixture "$USER" TREE` (ownership boot `done
+files=14978 unmapped=0` each, roots owned by `0`). The two fixtures rebuilt static (musl) from this commit with
+`salmon-guest-fixtures run up`. Then, with `PATH` lacking `podman` (and `/usr/bin`): both InterruptedUp cases passed
+(72 s, 69 s) and the CronTask case passed (266 s); every smoke-tree spec in the tier skipped, naming the missing
+`smoke` tree, so neither spec booted it. Afterwards nothing `salmon-iu*` under the tree's `etc/systemd/system` and only
+`e2scrub_all` in the `crontask` tree's `etc/cron.d`; no qemu process left. **Leftovers**: a run of the driver case
+interrupted (`SIGINT`) once the unit file had landed left `salmon-iu-driver.service` and its
+`multi-user.target.wants` link in the tree; the next run printed `NOTE: removed what an earlier run left` and both
+cases passed (70 s, 67 s), the tree clean again. Layer 0 of both specs (20 cases) passed. **Not run**: the trees
+built as root; the CronTask leftover path (only the InterruptedUp one was provoked); two runs at once on these trees
+(see below); `DebianPackageVmSpec`, which still overlays the smoke tree.
+- **Two runs at once** (PR #412's finding, owner decision pending on lock vs overlay vs docs): with the overlay
+  gone, these two specs now write their tree, so two concurrent runs booting the same `interrupted-up` (or
+  `crontask`) tree write the same unit (entry) file, and one run's `clearLeftovers` can remove the other's. Before,
+  the writes stayed in guest memory. Nothing here locks the tree; whatever is decided for stateful trees applies to
+  these two as well.
+- **Scope of `a5f2ab25`.** Moved: `InterruptedUpVmSpec` and `CronTaskVmSpec`, the two that overlaid one directory of
+  the smoke tree. Not moved: `CertClockVmSpec` (it writes only the guest's `/tmp`, no overlay, and the owner chose the
+  smoke tree for it on PR #418, after the answer on #390 that started this card); `DebianPackageVmSpec` (its overlay
+  is of the whole root with a `chroot`, and doubles as the "clean machine" each case starts from; on its own tree each
+  case would have to purge the synthetic packages and restore apt's sources first: an owner decision);
+  `NetfilterVmsSpec` (writes nothing). `salmon-dev-host` still builds only the smoke tree, so on a host set up with it
+  the two moved specs skip until their trees are built.
 
 ### `Test.DebianPackageVmSpec`: a Debian package graph converges on a clean guest (feature `48d02cd9`)
 
@@ -11120,23 +11153,26 @@ No qemu process was left. Not run: a default (all seven) guest-fixture build, th
 ### `Test.CronTaskVmSpec` and `SreBox.CronFires`: a `crontask` entry fires under a real cron daemon (Layer 3, feature `ecc9bd66`)
 
 The first test of `Nodes/CronTask.hs` beyond its rendering: the entry salmon writes is read and fired by the guest's
-own cron daemon. It boots the **smoke** guest (Debian 13, which has Debian's `cron` installed and `cron.service`
-enabled) and runs `SreBox.CronFires` there through `salmon-crontask-fixture`, a static musl binary copied into `/tmp`.
+own cron daemon. It boots **its own tree**, `crontask` (`vmRootfs "crontask"`, since feature `a5f2ab25`; the smoke
+tree's recipe at another path, Debian 13 with Debian's `cron` installed and `cron.service` enabled) and runs `SreBox.CronFires` there through `salmon-crontask-fixture`, a static musl binary copied into `/tmp`.
 
 - **The pass** (`SreBox.CronFires`): `shared-directory STATE` <- `file-contents STATE/job.sh` <- `crontask
   /etc/cron.d/salmon-NAME` (plain `Cron.crontask`, `everyMinute`, the spec's user, `/bin/sh STATE/job.sh`). The job
   appends `EPOCH USER` (`date +%s`, `id -un`) to `STATE/fires`; the `%` stays in the script, off the cron line.
   `down` removes the entry and the script; `STATE` and `fires` stay.
-- **The shared tree is not written**: an `overlay` on `/etc/cron.d` with its upper layer in `/run` (as
-  `InterruptedUpVmSpec` does for `/etc/systemd/system`), state in `/run`. Checked after the runs: the tree's
-  `/etc/cron.d` still holds only `e2scrub_all`. cron is **not** restarted: it notices the overlay and the new file
-  by itself (Debian's cron polls the directory's mtime each minute).
+- **Its own tree, written for real** (feature `a5f2ab25`). Until then it booted the shared smoke tree with an
+  `overlay` on `/etc/cron.d` (upper layer in `/run`); that overlay is gone. The entry now lands in the `crontask`
+  tree's `/etc/cron.d` and `run down` removes it; after the case the host checks the tree has no
+  `etc/cron.d/salmon-salmon-cron-fires`. A run that failed before its `run down` leaves the entry, so the boot first
+  removes it in the guest (`clearLeftovers`, plain `rm`, a `NOTE:` when there was one). State is in `/run`. cron is
+  **not** restarted: it notices the new file by itself (Debian's cron polls the directory's mtime each minute). Run on its own tree: the `a5f2ab25` run
+  recorded under `Test.InterruptedUpVmSpec` (passed, 266 s; the earlier runs below were on the smoke tree).
 - **The case**: `cron` active; `run up` exits 0 and the file is byte-for-byte `renderCronFile Nothing task`; the job
   fires within 150 s, and again within 100 s more, each line's user the declared one, the two 50-70 s apart; `run
   down` exits 0, the file is gone, and after a 5 s settle no line is added over the next 125 s (two minute
   boundaries).
-- **Opt-in and skips**: in the qemu tier after `InterruptedUpVmSpec`; `SALMON_TEST_VMS=1`, the smoke prerequisites,
-  `/usr/sbin/cron` in the rootfs, and the fixture. **Not a default target**: built with `salmon-guest-fixtures
+- **Opt-in and skips**: in the qemu tier after `InterruptedUpVmSpec`; `SALMON_TEST_VMS=1`, the VM privileges, the
+  `crontask` tree (the skip names the command that builds it), `/usr/sbin/cron` in it, and the fixture. **Not a default target**: built with `salmon-guest-fixtures
   config build --static --target salmon-crontask-fixture | salmon-guest-fixtures run up` (the skip says so), so the
   default guest-fixtures directive renders as before.
 - **Layer 0** (`CronTask fires (Layer 0 ...)`): graph shape, the cron file and the script pinned, `help`/`notes`;
