@@ -55,6 +55,7 @@ library
                    , SreBox.InitSupervisorFixture
                    , SreBox.RoleSupervisorFixture
                    , SreBox.InterruptedUp
+                   , SreBox.DebianPackageSmoke
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
                     , base16-bytestring ^>=1.0.2.0
@@ -164,6 +165,20 @@ executable salmon-interrupted-up-fixture
                     , aeson >=2.2.5.1 && <2.4
                     , bytestring ^>=0.12.2.0
                     , mtl ^>=2.3.1
+                    , salmon-ops ^>=0.5.0.0
+                    , salmon-ops-recipes
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+-- The guest half of Test.DebianPackageVmSpec (Layer 3): a Debian package
+-- graph converging from a local repository on the smoke guest. Built static
+-- by salmon-guest-fixtures --target. See fixtures/DebianPackagesFixture.hs.
+executable salmon-debian-packages-fixture
+    main-is:          DebianPackagesFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , optparse-applicative ^>=0.19.0.0
+                    , optparse-generic ^>=1.5.3
                     , salmon-ops ^>=0.5.0.0
                     , salmon-ops-recipes
     ghc-options:      -threaded
@@ -292,6 +307,7 @@ test-suite salmon-ops-recipes-test
                     , Test.RoleSupervisorSpec
                     , Test.InitImageSpec
                     , Test.InterruptedUpVmSpec
+                    , Test.DebianPackageVmSpec
                     , Test.QemuResolveKernelSpec
                     , Test.QemuShutdownSpec
                     , Test.QemuSmokeSpec

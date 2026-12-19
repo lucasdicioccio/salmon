@@ -115,6 +115,7 @@ import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
 import qualified Test.InterruptedUpVmSpec as InterruptedUpVmSpec
+import qualified Test.DebianPackageVmSpec as DebianPackageVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
@@ -246,6 +247,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         [ QemuSmokeSpec.tests
                         , CertClockVmSpec.vmTests
                         , InterruptedUpVmSpec.vmTests
+                        , DebianPackageVmSpec.vmTests
                         , PostgresReplicationSpec.tests
                         , PostgresSwitchoverSpec.tests
                         , PgBackupSpec.tests
@@ -372,6 +374,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , InitImageSpec.tests
             , CertClockVmSpec.tests
             , InterruptedUpVmSpec.tests
+            , DebianPackageVmSpec.tests
             , -- a qemu guest, but no bridge, no address and no unit: outside
               -- 'heavy', so a -p on it does not pull in every container spec
               -- before it (and it skips loudly without qemu)
