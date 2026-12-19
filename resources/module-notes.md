@@ -8508,6 +8508,37 @@ instead of the filesystem. Worth remembering as a template for any other node wh
 tool has no idempotent "set" verb at all (nothing to `replace`, no `IF NOT EXISTS`): check output,
 skip via `check`, rather than trying to force the command itself to be idempotent.
 
+**`Netfilter.rule` has a `down`, and a Layer 3 test against real traffic (feature `c7e1d0be`).**
+Until then the rule's `down` was the default no-op, so `run down` left every rule in place.
+`down` (`deleteNftRule`) lists the chain with `nft -a list chain` and deletes, by handle
+(`nft delete rule ... handle N`, the new `DeleteRule` command), every rule whose listed text is
+*exactly* the rule's words (`ruleHandles`, pure; a block-opening line such as the chain's own is
+skipped). Exact where `check`'s `skipIfNftRuleExists` is a substring match, so a `down` never
+deletes a different rule whose text contains this one; a rule `nft` prints back in other words
+(`counter` grows its counts) is seen by neither. A chain that cannot be listed has nothing to
+remove and `down` succeeds. `nft-table`/`nft-chain` still have no `down`: shared by many rules,
+they are kept like shared directories. `ref`, `help`, `notes` and the `add` argv are unchanged
+(pinned in the spec); no recipe in the tree declares `Netfilter.rule` yet, so no `run down`
+changes behaviour for an existing caller.
+`Test.NetfilterVmsSpec.vmTests` boots **two guests from the one smoke tree at once**
+(`Test.Harness.withVmsSharingRootAt`, at `testVmAddr7`/`testVmAddr8` = 10.99.0.8/.9): one CA
+and client key for both, because each `withVmAt` rewrites the tree's `etc/ssh/ca.pub` and sshd
+reads it at every login, so two nested `withVmAt`s on one tree lock the harness out of the first
+guest. `withVmAt` is now `bootVmAt` behind its own CA, unchanged in behaviour. The two-rule graph
+(drop TCP 2222 and ICMP echo from B) runs **on the host**, with `nft` on `PATH` a shim that runs
+`nft` on A over ssh (the smoke guest has no salmon), so the node's own `up`/`check`/`down` argv
+reach A's kernel. A second sshd on A at 2222 (pid file under `/run`) is the listener. Claimed:
+before `up` B reaches 22, 2222 and pings, the check says absent; after `up` B's connect to 2222
+times out (dropped, not refused) and its ping goes unanswered while B still reaches 22 and the
+host still reaches 2222 and pings; a second `up` lists each rule once; after `down` the check
+says absent, neither rule is listed, B reaches 2222 and pings again. Nothing of it is written to
+the shared tree (kernel state, `/run`); the table and the second sshd are removed in a `finally`.
+Note that `-p` on it pulls in the whole qemu tier before it (tasty runs a selected test's
+`sequentialTestGroup` predecessors). *Run (2026-12-19):* `-p '/Netfilter.rule (Layer 3/'`,
+`SALMON_TEST_VMS=1`, KVM, no podman on `PATH`: passes (about 90 s for the case), twice; Layer 0
+10 cases, QuickCheck at 5000. **Not run:** the graph from a salmon *on* the guest (the shim is the
+transport), the two guests on distinct trees, concurrent runs (card `2ce1db2d`).
+
 **`check`, not `prelim`.** `Extension` used to carry both a `prelim :: IO Requirement`
 (implemented by 22 nodes, consulted by `upTree`) and a never-implemented `check :: IO ()` with a
 never-called `Actions/Check.hs` behind it, plus an equally dead `notify`. Those are merged: there

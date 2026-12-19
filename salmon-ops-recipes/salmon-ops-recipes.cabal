@@ -188,6 +188,7 @@ test-suite salmon-ops-recipes-test
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
                     , Test.WireGuardMeshVmsSpec
+                    , Test.NetfilterVmsSpec
                     , Test.NetbirdSpec
                     , Test.PortMappingSpec
                     , Test.RsyncSpec

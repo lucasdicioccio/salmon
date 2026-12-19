@@ -11,7 +11,8 @@ import Salmon.Reporter
 
 import System.IO (IOMode (ReadMode, WriteMode), withFile)
 
-import Control.Monad (void)
+import Control.Monad (forM_, void)
+import Data.Char (isDigit)
 import Data.Dynamic (toDyn)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -119,6 +120,8 @@ data NftCommand
     = AddTable Table
     | AddChain Chain
     | AddRule Chain Rule
+    | -- | by the handle @nft -a list chain@ shows; see 'ruleHandles'
+      DeleteRule Chain Int
     deriving (Show)
 
 table :: Reporter Report -> Track' (Binary "nft") -> Table -> Op
@@ -158,6 +161,7 @@ rule r nft c nftrule =
                 , ref = mkRef "nft-rule" (c.chainTable.tableName, c.chainName, textual nftrule)
                 , check = skipIfNftRuleExists c nftrule
                 , up = add r'
+                , down = deleteNftRule r c nftrule
                 , dynamics = [toDyn cmd]
                 }
   where
@@ -198,6 +202,64 @@ skipIfNftRuleExists c (RawRule terms) = do
   where
     wanted :: Text
     wanted = Text.unwords terms
+
+{- | Removes every rule of the chain whose listed text is exactly this rule's
+rendered text, by handle: @nft delete rule@ takes a handle and nothing else.
+A chain that cannot be listed (no such table or chain) holds no such rule,
+so there is nothing to remove and this succeeds. The table and the chain
+stay: like a directory shared by many nodes, they are created and never
+removed (another rule may be standing in them).
+
+The match is exact where 'skipIfNftRuleExists' looks for a substring: a
+@down@ deletes only what is certainly this rule (two rules whose texts
+overlap, @tcp dport 80 drop@ and @... tcp dport 80 drop@ with a saddr, stay
+apart), at the cost that a rule nft lists in other words than it was written
+in (@counter@ grows its counts) is seen by neither.
+-}
+deleteNftRule :: Reporter Report -> Chain -> Rule -> IO ()
+deleteNftRule r c nftrule = do
+    (code, out, _err) <-
+        readCreateProcessWithExitCode
+            ( proc
+                "nft"
+                [ "-a"
+                , "list"
+                , "chain"
+                , Text.unpack (netFamily c.chainTable.tableFamily)
+                , Text.unpack c.chainTable.tableName
+                , Text.unpack c.chainName
+                ]
+            )
+            ""
+    case code of
+        ExitSuccess ->
+            forM_ (ruleHandles nftrule (Text.decodeUtf8With Text.lenientDecode out)) $ \h -> do
+                let cmd = DeleteRule c h
+                Binary.untrackedExec nftcommand cmd "" (contramap (RunNftCommand cmd) r)
+        _ -> pure ()
+
+{- | The handles of the rules in an @nft -a list chain@ listing whose text is
+exactly the rule's rendered text (the words joined by single spaces, as
+@nft@ prints them back), in listing order. Lines look like
+@ip saddr 10.0.0.1 drop # handle 7@. The chain's own line
+(@chain input { # handle 1@) is skipped, as is any line opening a block:
+no rule's last word is @{@.
+-}
+ruleHandles :: Rule -> Text -> [Int]
+ruleHandles (RawRule terms) listing =
+    [ h
+    | line <- Text.lines listing
+    , let (body, rest) = Text.breakOn handleMarker (Text.strip line)
+    , take 1 (reverse (Text.words body)) /= ["{"]
+    , Text.unwords (Text.words body) == wanted
+    , Just digits <- [Text.stripPrefix handleMarker rest]
+    , not (Text.null digits)
+    , Text.all isDigit digits
+    , h <- [read (Text.unpack digits)]
+    ]
+  where
+    wanted = Text.unwords (concatMap Text.words terms)
+    handleMarker = " # handle "
 
 baseChainSpecTerms :: BaseChainSpec -> [Text]
 baseChainSpecTerms spec =
@@ -249,5 +311,16 @@ nftcommand = Command $ \cmd -> case cmd of
                     ]
                 , fmap Text.unpack terms
                 ]
+    (DeleteRule chain handle) ->
+        proc
+            "nft"
+            [ "delete"
+            , "rule"
+            , Text.unpack $ netFamily chain.chainTable.tableFamily
+            , Text.unpack chain.chainTable.tableName
+            , Text.unpack chain.chainName
+            , "handle"
+            , show handle
+            ]
 
 -- todo: ruleset turning chains into single-run
