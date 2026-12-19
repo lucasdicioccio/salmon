@@ -434,6 +434,18 @@ t=$(cabal list-bin salmon-patroni-rootfs)
 sudo $t config prereqs | sudo $t run up
 ```
 
+Without root, one tree at a time as root of a user namespace
+(`salmon-qemu-rootless-rootfs`, see the module notes' "Rootless rootfses"):
+`--guest N` builds only `patroni-N`, and `--owner` names who owns `/etc/ssh`
+(a namespace's root has no `SUDO_USER`).
+
+```sh
+R=$HOME/salmon-test-vms; r=$(cabal list-bin salmon-qemu-rootless-rootfs)
+for n in 1 2 3; do mkdir -p $R/patroni-$n
+  $r build $R/patroni-$n/root -- sh -c "$t config prereqs --root $R --guest $n --owner $USER | $t run up"; done
+SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=$R cabal test salmon-ops-recipes ...
+```
+
 **Run:** it has no test of its own; what it builds is what the Layer 3
 Patroni harness (`Test/PatroniVms.hs`) boots. Code:
 [`PatroniRootfs.hs`](../salmon-apps/src/PatroniRootfs.hs).

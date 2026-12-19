@@ -60,6 +60,7 @@ module Test.PatroniFailoverSpec (
 ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (forConcurrently)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM, forM_, unless, void)
 import Data.Aeson (Value (..), decodeStrict, eitherDecodeStrict, encode, object, (.=))
@@ -78,9 +79,10 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
+import System.Timeout (timeout)
 import Test.QuickCheck (Gen, chooseInt, elements, forAll, listOf1, shuffle, suchThat, (===))
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (HUnitFailure, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -368,7 +370,8 @@ reached :: LabMember -> Patroni.PatroniConfig
 reached m = m.lm_config{Patroni.pat_rest_connect_address = m.lm_rest}
 
 httpGet :: Text -> Text -> IO (Maybe (Int, C8.ByteString))
-httpGet hostPort path = do
+httpGet hostPort path = fmap (fromMaybe Nothing) . timeout 6000000 $ do
+    -- the overall bound covers the connect too: a guest whose tap is off the bridge never answers the SYN
     r <- try $ do
         mgr <- newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 5000000}
         req <- parseRequest (Text.unpack ("http://" <> hostPort <> path))
@@ -378,33 +381,44 @@ httpGet hostPort path = do
 
 observe :: Lab -> IO Observation
 observe lab = do
-    ms <- forM lab.lab_members $ \m -> do
+    -- the members concurrently, so a machine that does not answer delays the observation by one timeout, not one per probe
+    ms <- forConcurrently lab.lab_members $ \m -> do
         let c = m.lm_config
             n = c.pat_name
         st <- httpGet m.lm_rest "/patroni"
         let role = st >>= \(_, b) -> either (const Nothing) Patroni.ps_role (Patroni.parseStatus b)
         started <- lab.lab_psql n "SELECT pg_postmaster_start_time()::text"
-        pid <- nonEmpty <$> lab.lab_shell n ("pgrep -o -f '[/]usr/bin/patroni " <> c.pat_config_dir <> "$' || true")
-        cfg <- nonEmpty <$> lab.lab_shell n ("f=" <> Patroni.patroniFile c <> "; [ -e $f ] && echo $(sha256sum < $f | cut -c1-16) $(stat -c %Y $f) || true")
+        pid <- shell n ("pgrep -o -f '[/]usr/bin/patroni " <> c.pat_config_dir <> "$' || true")
+        cfg <- shell n ("f=" <> Patroni.patroniFile c <> "; [ -e $f ] && echo $(sha256sum < $f | cut -c1-16) $(stat -c %Y $f) || true")
         pure (MemberObservation n role (Text.pack <$> started) pid cfg)
     dcs <- firstJust [httpGet m.lm_rest "/config" | m <- lab.lab_members]
     pure (Observation ms (dcs >>= \(code, b) -> if code == 200 then decodeStrict b else Nothing))
   where
+    -- a machine that does not answer (a killed guest, its tap off the bridge) is observed as nothing,
+    -- as its Postgres and REST API are; any other observation of it then differs ('t3Changes')
+    shell n script = either (\(_ :: HUnitFailure) -> Nothing) nonEmpty <$> try (lab.lab_shell n script)
     nonEmpty s = case takeWhile (/= '\n') s of
         "" -> Nothing
         l -> Just (Text.pack l)
     firstJust [] = pure Nothing
     firstJust (a : as) = a >>= maybe (firstJust as) (pure . Just)
 
--- | Polls until the predicate holds of an observation; fails with the last one and the lab's logs.
+{- | Polls until the predicate holds of an observation; fails with the last one and the lab's logs.
+
+The time returned is when that observation /started/: the members are probed
+concurrently, so what a member that answers says is read at once, while the
+observation itself lasts as long as the slowest probe (a probe of a machine
+that does not answer runs to its timeout, several seconds on a VM).
+-}
 awaitObservation :: Lab -> String -> Int -> (Observation -> Bool) -> IO (Observation, UTCTime)
 awaitObservation lab what seconds ok = do
     deadline <- addUTCTime (fromIntegral seconds) <$> getCurrentTime
     let go = do
+            started <- getCurrentTime
             o <- observe lab
             now <- getCurrentTime
             if ok o
-                then pure (o, now)
+                then pure (o, started)
                 else
                     if now > deadline
                         then do
@@ -470,9 +484,9 @@ t1ThenT3 lab = do
     void $ lab.lab_psql old "CREATE TABLE IF NOT EXISTS canary (v text); INSERT INTO canary VALUES ('before')"
     forM_ survivors $ \n -> awaitQuery lab n "SELECT string_agg(v, ',') FROM canary" "before"
 
-    -- T1: kill the leader's machine
-    killedAt <- getCurrentTime
+    -- T1: kill the leader's machine; the clock starts once it is cut off (on a VM, its tap off the bridge)
     lab.lab_kill old
+    killedAt <- getCurrentTime
     (promoted, promotedAt) <- awaitObservation lab "a new leader" 50 $ \o ->
         case leaders o of
             [l] -> l /= old
@@ -672,8 +686,11 @@ withVmLab act = requirePatroniVmPrereqs $
     withPatroniVms $ \vms -> case vms of
         [vm1, vm2, vm3] -> do
             let [addr1, addr2, addr3] = patroniAddrs
+                -- bounded: a killed guest (tap off the bridge) must read as not answering within seconds, not
+                -- after the kernel's SYN retries (about two minutes, longer than the failover's bound)
+                ssh vm args = sshToVm vm (["-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=3"] <> args)
                 run vm script = do
-                    (code, out, err) <- sshToVm vm ["bash", "-c", quoteForRemoteShell script]
+                    (code, out, err) <- ssh vm ["bash", "-c", quoteForRemoteShell script]
                     unless (code == ExitSuccess) $ assertFailure (script <> " failed:\n" <> out <> "\n" <> err)
                     pure out
             version <- Text.pack . takeWhile (/= '\n') <$> run vm1 "ls /usr/lib/postgresql | sort -n | tail -n1"
@@ -686,7 +703,7 @@ withVmLab act = requirePatroniVmPrereqs $
                         { lab_members = [m1, m3]
                         , lab_shell = run . vmOf
                         , lab_psql = \n q -> do
-                            (code, out, _) <- sshToVm (vmOf n) ["bash", "-c", quoteForRemoteShell ("runuser -u postgres -- psql -X -p 5432 -tAc " <> quoteForRemoteShell q)]
+                            (code, out, _) <- ssh (vmOf n) ["bash", "-c", quoteForRemoteShell ("runuser -u postgres -- psql -X -p 5432 -tAc " <> quoteForRemoteShell q)]
                             pure (if code == ExitSuccess then Just (takeWhile (/= '\n') out) else Nothing)
                         , lab_kill = \n -> do
                             let vm = vmOf n
@@ -700,7 +717,7 @@ withVmLab act = requirePatroniVmPrereqs $
                             waitForSsh vm
                         , lab_logs = do
                             outs <- forM [vm1, vm3] $ \vm -> do
-                                (_, out, _) <- sshToVm vm ["bash", "-c", quoteForRemoteShell "journalctl -u patroni --no-pager | tail -n 40"]
+                                (_, out, _) <- ssh vm ["bash", "-c", quoteForRemoteShell "journalctl -u patroni --no-pager | tail -n 40"]
                                 pure out
                             pure (unlines outs)
                         }

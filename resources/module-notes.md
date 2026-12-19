@@ -4585,9 +4585,32 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   (without the secrets-watch line `systemdServiceWatching` adds) with Debian's cluster unit masked; the
   kill is `sysrq b` two seconds out with the guest's tap taken off the bridge before it lands (a rebooted
   guest that reached etcd before its lease expired would take the lease back), the revival is putting
-  the tap back and `waitForSsh` (now exported). Skipped here: the three `patroni-N` rootfses do not
-  exist (built as root by `salmon-patroni-rootfs`), so `requirePatroniVmPrereqs` skips loudly. Not done:
+  the tap back and `waitForSsh` (now exported). Not done:
   HAProxy in front ("writes through HAProxy resume"): writes are checked on the new leader directly.
+  **Layer 3, first boots (feature `29470af5`, 2026-12-19, qemu 10.2.1 with KVM, no root).** The three
+  `patroni-N` trees were built rootless: `salmon-patroni-rootfs` gained `--guest N` (build only that tree)
+  and `--owner USER` (who gets `/etc/ssh`; root of a user namespace has no `SUDO_USER`), so each tree is
+  `salmon-qemu-rootless-rootfs build R/patroni-N/root -- sh -c "B config prereqs --root R --guest N --owner
+  $USER | B run up"` (the three in parallel: about 6 minutes, `done files=24787 unmapped=0` each). Without
+  `--guest`/`--owner` the directive and graph are what they were. What the first boots showed, all in the
+  test, none in the recipe: (1) `observe` ran `lab_shell` on the killed member, whose non-zero exit fails
+  the test (`No route to host`): an unreachable machine is now observed as nothing (its `pgrep`/`patroni.yml`
+  probes `Nothing`, as its Postgres and REST already were), which `t3Changes` still reports as a change;
+  (2) with the tap off the bridge a probe of the dead guest hung on the kernel's SYN retries (one observation
+  took about 150 s): the VM lab's ssh now has `ConnectTimeout=3` and `ServerAliveInterval=2`, `httpGet` an
+  overall 6 s bound (the connect included), and `observe` probes the members concurrently; (3) the failover
+  was timed from before `lab_kill`'s ssh to the *end* of the observation that saw it, so up to ~15 s of a
+  dead guest's probe timeouts counted as failover time (51.6 s against the 50 s bound): the clock now starts
+  once `lab_kill` returns (the tap is off) and `awaitObservation` returns the time its observation *started*
+  (the answering member's role is read at once). `PatroniPartitionSpec` shares `observe`/`awaitObservation`
+  and so its printed times moved the same way; it was not run at Layer 3. **Run:** `-p '/three guests/ &&
+  /rejoins as a replica/'`, `SALMON_TEST_VMS=1`, `SALMON_TEST_VMS_ROOT` = the scratch trees, no `podman` on
+  `PATH` (so the Layer 2 members skip, and the Patroni harness case and T7, earlier in the group, ran too and
+  passed: 157 s and 204 s). T1/T3 **passed**: n3 led 34.3 s after n1's machine was cut off, the old leader
+  rejoined as a replica, and the T3 pass changed nothing; 306 s for the case, boot included, 668 s for the
+  three. Layer 2 T1/T3 (podman) rerun after these changes: passed, b led 27.3 s after the kill; the Layer 0
+  verdict cases passed. No qemu, tap or unit was left. **Not run** at Layer 3: T2/T6 (`PatroniPartitionSpec`), T5
+  (`PatroniQuorumSpec`), T4; a second T1/T3 run.
   **T5, etcd quorum lost, and the `failsafe_mode` default** (feature `4b5c5d65`),
   `Test/PatroniQuorumSpec.hs`. **The default is off, Patroni's own**: `renderPatroni` writes no
   `failsafe_mode` (Layer 0 property over varied configs, plus the exact key list of `bootstrap.dcs`), so
@@ -10317,6 +10340,8 @@ Every other Layer 3 spec in the same run skipped loudly, naming a path under `SA
 trees, whose recipes are `sudo` shell steps rather than one builder command), any spec other than the WireGuard
 mesh on a rootless tree, the reclaim without qemu's grant, and the root path of the changed `ensureVm9pBoot`
 script (no root here; the plain bind it tries first is the old command).
+*Later (feature `29470af5`):* the three Patroni trees were built this way with `salmon-patroni-rootfs --guest N
+--owner $USER` and booted by the Patroni harness, T7 and T1/T3 specs (see "T1 and T3" above).
 
 ## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
 
