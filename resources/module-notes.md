@@ -7577,6 +7577,15 @@ clients reconnect. A changed member list *is* a config change and so a restart (
 collects what HAProxy would refuse (duplicate names/ports, names or hosts that split into words, empty lists) and
 `configFiles` throws them rather than write the file. `patroniRouter` is the usual 5000/5001 pair. No `check` beyond
 the unit's, no TLS, no recipe or binary wiring it to `patroniMember` yet; see `Test/HaproxySpec.hs` (Layer 0 only).
+**A stale primary passes `/primary` for about 50s** (owner's answer on PR 397; the module header says the same).
+Measured in `Test.PatroniPartitionSpec`'s Layer 2 T2 (two runs, no HAProxy in it): the leader cut from etcd and the
+other member stopped accepting writes 18-20s after the cut, but its REST API said `primary` until about 71s after
+it, because Patroni's DCS-loss demotion is a fast shutdown that waits on the walsender to the unreachable replica
+(`wal_sender_timeout`, 60s). For routing: during that window a `Primary` listener can still send connections to the
+old leader, and reads and writes there fail or are refused (no dual write, but an outage for those clients that
+`interval * fall` does not shorten). The new leader was promoted within the window in both runs, so both members may
+pass the check at once and the listener (no `balance` line for `Primary`) spreads over the two; that last part is
+inferred from the timings, not observed. Nothing is rendered differently for it.
 
 `Nodes/Monitoring.hs` is `specs/pg-ha-control-plane.md` §5 at its stub scope (feature 4229c8d5): a metrics agent per
 machine and a scrape-target list, **no collector, alert rules or dashboards** (the stack is still an open question
