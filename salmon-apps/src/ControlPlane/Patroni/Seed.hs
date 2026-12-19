@@ -200,7 +200,7 @@ instance ToJSON BouncerSeed
 named @replicas@, on 'rep_port', sending to whichever members answer
 @GET \/replica@ (or @\/replica?lag=N@), spread by least connections; none is
 named, as for the leader's. Every bouncer routes, for each application in
-'rep_apps', a second alias of its database, @DATABASE_replica@, through every
+'rep_apps', a second alias of its database, @DATABASE_replica@ ('rep_alias_suffix'), through every
 box's replica listener in the bouncer's own order; each instance of those
 applications gets a second connection string, to that alias on its own
 bouncer.
@@ -220,6 +220,17 @@ data ReplicasSeed
     -- @noloadbalance@ (@\/replica@).
     , rep_apps :: [ReplicaAppSeed]
     -- ^ the applications that get a read-only connection string.
+    , rep_alias_suffix :: Maybe Text
+    -- ^ what the bouncer alias of an asking application's database ends
+    -- with. Absent: @_replica@ (@DATABASE_replica@). The alias must be a
+    -- plain identifier of at most 63 characters and no application's
+    -- database.
+    , rep_connstring_file :: Maybe FilePath
+    -- ^ the name of the read-only connection string's file, in the
+    -- instance's run directory next to the first. Absent:
+    -- @replica-connstring@. A plain file name (letters, digits, @.@, @_@,
+    -- @-@), not the first connection string's file nor anything else the
+    -- instance keeps there.
     }
     deriving (Eq, Show, Generic)
 

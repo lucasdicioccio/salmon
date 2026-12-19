@@ -143,7 +143,7 @@ patroniPlanOp self plan =
                     , "through the HAProxy boxes " <> Text.intercalate ", " b.pbo_setup.bset_haproxies <> ", tried in that order, at " <> Text.intercalate "," b.pbo_setup.bset_haproxy_hosts <> " port " <> Text.pack (show b.pbo_setup.bset_haproxy_port)
                     , "routes " <> Text.intercalate ", " b.pbo_setup.bset_databases
                     ]
-                        <> [ "routes " <> Text.intercalate ", " (map replicaAlias r.brep_databases) <> " through the same boxes' replica listener, port " <> Text.pack (show r.brep_port)
+                        <> [ "routes " <> Text.intercalate ", " (map (replicaAlias r.brep_alias_suffix) r.brep_databases) <> " through the same boxes' replica listener, port " <> Text.pack (show r.brep_port)
                            | Just r <- [b.pbo_setup.bset_replicas]
                            , not (null r.brep_databases)
                            ]

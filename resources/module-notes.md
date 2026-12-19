@@ -10142,10 +10142,20 @@ below), so nothing restarts. With it:
   (`replicaConnstringPath`, `.../replica-connstring`, `0600`, same check), handed to the program after the first
   with its own flag, and watched by the unit. Its flag may not be empty nor the first's. New optional
   `PatroniInstance.pin_replica_connstring_flag`.
+- **Names** (owner's answer on PR 423: configurable, defaults unchanged): `rep_alias_suffix` (absent: `_replica`,
+  `ControlPlane.Spec.defaultReplicaAliasSuffix`; the alias is the database followed by it) and
+  `rep_connstring_file` (absent: `replica-connstring`, `SreBox.AppInstance.defaultReplicaConnstringFile`), one of
+  each for the whole `cp_replicas`. They travel only when declared: `BouncerReplicas.brep_alias_suffix`,
+  `PatroniInstance.pin_replica_alias_suffix`/`pin_replica_connstring_file` (set only on an asking application's
+  instances) and `ReplicaConnection.replica_connstring_file`, all `Maybe` with `omitNothingFields`, so a
+  declaration that leaves them out renders the bytes it rendered before they existed. Declaring the defaults
+  explicitly renders the same `pgbouncer.ini` and units but not the same directive bytes (the keys appear).
+  `replicaConnstringPath` now takes the `ReplicaConnection`.
 - **Each box's `maxconn`** counts one more pool per bouncer per asking application (only when there is one).
-- **No fallback to the leader** (owner decision to confirm): with no replica passing the check (one member, all
+- **No fallback to the leader** (owner: a separate card): with no replica passing the check (one member, all
   replicas down or too far behind) the alias's server connections fail; `Haproxy.ReadOnly` (`/read-only`, the
-  leader included) exists but is not offered. Replica lag is the reader's problem beyond the bound.
+  leader included) exists but is not offered. Replica lag is the reader's problem beyond the bound. Members'
+  `max_connections` against both listeners is not checked (also a separate card).
 - **Rendering unchanged when absent**: every new field is `Maybe`, and the four directive records that carry one
   (`AppInstanceSetup`, `HaproxySetup`, `BouncerSetup`, `PatroniInstance`) encode with `omitNothingFields` (and
   decode with the field omitted), so the directives are the same bytes; new notes, and the box target's note,
@@ -10153,7 +10163,12 @@ below), so nothing restarts. With it:
   the seed's JSON is not a directive.
 - Refusals: an application listed twice or that is not one, an empty or line-broken flag or the application's own,
   an alias that is another application's database or longer than 63, a port that is not one, a box's replica port
-  equal to its leader port (`Haproxy.validate`), and a bouncer on a box's machine on the replica port.
+  equal to its leader port (`Haproxy.validate`), and a bouncer on a box's machine on the replica port. For the
+  names: an empty suffix, an alias that is not a plain identifier (lower-case letters, digits, `_`; the database
+  already is one, so this is the suffix's characters), and a file name that is not a plain one (ASCII letters,
+  digits, `.`, `_`, `-`; not `.`/`..`, not starting with `-`, no `/`) or is one `defaultFilePaths` keeps in the run
+  directory (`connstring`, `bin`) (`replicaConnstringFileProblems`, checked on the seed and again by
+  `setupProblems` on the target's directive).
 
 **Run:** Layer 0: `-p ControlPlane` in `salmon-apps-test` (206 cases, at `--quickcheck-tests 1000`; the new group
 "read traffic (cp_replicas)": listeners, `haproxy.cfg` text, limits, a `pgbouncer.ini` golden with the alias, each
@@ -10177,6 +10192,22 @@ the leader alias kept answering. The rendered `haproxy.cfg` passed `haproxy -c`.
 `/replica` and `/replica?lag=N` answers (the stand-in ignores the query string), a real replica's lag, any target
 on a machine (self-calls, units, the app machine's second file under systemd), several boxes in the host list for
 the alias, and Layer 3.
+
+**Run after the naming fields** (rebased on `cp_terraform` for Patroni): `-p ControlPlane` in `salmon-apps-test`,
+237 cases at `--quickcheck-tests 1000`, all passed (new: the named suffix and file reaching `pgbouncer.ini`, the
+instance's string, its unit and the fold; the defaults declared explicitly rendering the same `pgbouncer.ini` and
+units; decoding with and without the fields; nine refusals). `salmon-ops-recipes-test -p '/AppInstance/ ||
+/PgBouncer/ || /MultiHost/ || /Haproxy/'`: 150 cases passed, Layer 2 included (PgBouncer, Postgres, MultiHost and
+the other matching podman groups); one Layer 3 case skipped (debootstrap needs root). The `AppInstance` group gained
+the named file (path, `ExecStart`, the unit's dependency, the directive key present only when named) and the
+file-name refusals. By hand, same build directory: master (`9ade225`), this branch before the naming fields, and
+after: `config --file` of both fixture declarations and `run tree`/`run dag` of their directives identical across
+all three; a declaration with `cp_replicas` and no names gave identical `config`/`run tree`/`run dag` before and
+after the naming fields; with `rep_alias_suffix: "_ro"` and `rep_connstring_file: "read-connstring"` only the
+bouncer and app-instance directives changed. The podman stand-in above, rerun on the `pgbouncer.ini` rendered from
+the named declaration (alias `internal_tool_ro`; `haproxy.cfg` byte-identical to the earlier run's): the same
+three outcomes (b then a after the swap, about 7 s for the leader alias; the alias failing with no `/replica`).
+**Not run** for the names: the renamed file written on a machine under systemd.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 

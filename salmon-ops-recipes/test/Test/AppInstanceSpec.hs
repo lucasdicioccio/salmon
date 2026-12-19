@@ -311,7 +311,7 @@ replicaTests =
         assertBool
             (Text.unpack unit)
             ("ExecStart=/opt/rundir/app-instance/internaltool.a.0/bin/app --port 8080 --db-uri-file /opt/rundir/app-instance/internaltool.a.0/connstring --read-db-uri-file=/opt/rundir/app-instance/internaltool.a.0/replica-connstring" `Text.isInfixOf` unit)
-        assertEqual "" "/opt/rundir/app-instance/internaltool.a.0/replica-connstring" (App.replicaConnstringPath App.defaultFilePaths "internaltool.a.0")
+        assertEqual "" "/opt/rundir/app-instance/internaltool.a.0/replica-connstring" (App.replicaConnstringPath App.defaultFilePaths "internaltool.a.0" replica0)
     , testCase "present: the target writes both strings before the unit" $ do
         let dag = foldOf (App.systemdAppInstance silent App.defaultFilePaths replicaSetup0)
             setupNode = refOf "app-instance-systemd" "internaltool.a.0"
@@ -349,7 +349,7 @@ replicaTests =
                 passfile = tmp </> "tool.pgpass"
                 r = replica0{App.replica_connection = (App.replica_connection replica0){Postgres.connstring_user_pass = passfile}}
                 setup = setup0{App.app_setup_name = "t", App.app_setup_connection = connection0{Postgres.connstring_user_pass = passfile}, App.app_setup_replica = Just r}
-                target = App.replicaConnstringPath paths "t"
+                target = App.replicaConnstringPath paths "t" r
                 node = App.replicaConnstringFile paths setup r
                 ext = extOf (foldOf node) (mkRef "app-instance-connstring" target)
             ByteString.writeFile passfile "*:*:*:tool_a:p@ss\n"
@@ -363,6 +363,36 @@ replicaTests =
             assertEqual "" 0o600 mode
             after <- ext.check
             assertEqual "" "Success" (show' after)
+    , testCase "named: the file name is where the string is written, what the unit hands over and watches, and in the directive" $ do
+        let named = replica0{App.replica_connstring_file = Just "read-connstring"}
+            setup = setup0{App.app_setup_replica = Just named}
+            unit = Systemd.render_config (App.unitConfig App.defaultFilePaths setup)
+            dag = foldOf (App.systemdAppInstance silent App.defaultFilePaths setup)
+            rcs = mkRef "app-instance-connstring" ("/opt/rundir/app-instance/internaltool.a.0/read-connstring" :: FilePath)
+        assertEqual "" "/opt/rundir/app-instance/internaltool.a.0/read-connstring" (App.replicaConnstringPath App.defaultFilePaths "internaltool.a.0" named)
+        assertBool (Text.unpack unit) ("--read-db-uri-file=/opt/rundir/app-instance/internaltool.a.0/read-connstring" `Text.isInfixOf` unit)
+        assertBool (Text.unpack unit) (not ("replica-connstring" `Text.isInfixOf` unit))
+        assertBool (show (Dag.dependenciesOf dag (refOf "app-instance-systemd" "internaltool.a.0"))) (rcs `elem` Dag.dependenciesOf dag (refOf "app-instance-systemd" "internaltool.a.0"))
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertEqual "" [] (App.setupProblems setup)
+        assertBool "the key when named" ("replica_connstring_file" `ByteString.isInfixOf` ByteString.toStrict (Aeson.encode setup))
+        assertBool "no key when not" (not ("replica_connstring_file" `ByteString.isInfixOf` ByteString.toStrict (Aeson.encode replicaSetup0)))
+        assertEqual "" (Just (Aeson.encode setup)) (Aeson.encode <$> (Aeson.decode (Aeson.encode setup) :: Maybe App.AppInstanceSetup))
+    , testCase "refused: a file name that is not a plain one, or one the instance already keeps" $ do
+        let problems f = App.setupProblems setup0{App.app_setup_replica = Just replica0{App.replica_connstring_file = Just f}}
+        assertEqual "" [] (problems "read-connstring")
+        mapM_
+            (\(f, needle) -> assertBool (f <> ": " <> show (problems f)) (any (needle `Text.isInfixOf`) (problems f)))
+            [ ("connstring", "is the first connection string's file")
+            , ("bin", "is the directory of the instance's binary")
+            , ("", "is not a plain file name")
+            , (".", "is not a plain file name")
+            , ("..", "is not a plain file name")
+            , ("a/b", "is not a plain file name")
+            , ("/etc/x", "is not a plain file name")
+            , ("-x", "is not a plain file name")
+            , ("a b", "is not a plain file name")
+            ]
     , testCase "present: the directive reads back as written" $
         assertEqual "" (Just (Aeson.encode replicaSetup0)) (Aeson.encode <$> (Aeson.decode (Aeson.encode replicaSetup0) :: Maybe App.AppInstanceSetup))
     ]
@@ -375,6 +405,7 @@ replica0 =
     App.ReplicaConnection
         { App.replica_connection = connection0{Postgres.connstring_db = Postgres.Database "app_replica"}
         , App.replica_connstring_flag = "--read-db-uri-file="
+        , App.replica_connstring_file = Nothing
         }
 
 replicaSetup0 :: App.AppInstanceSetup

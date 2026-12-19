@@ -68,6 +68,7 @@ module ControlPlane.Patroni.Gen (
     defaultBouncerPort,
     defaultReplicaPort,
     replicaConnectionOf,
+    instanceSetup,
 ) where
 
 import Data.Bits (xor)
@@ -304,7 +305,7 @@ plannedBouncers cp =
                 , bset_max_client_conn = sized cp b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
                 , bset_default_pool_size = poolSizeOf cp b
                 , bset_replicas =
-                    (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))))
+                    (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))) r.rep_alias_suffix)
                         <$> cp.cp_replicas
                 }
         }
@@ -340,9 +341,12 @@ plannedInstances cp =
         , pin_args = app.app_args
         , pin_connstring_flag = app.app_connstring_flag
         , pin_binary = app.app_binary
-        , pin_replica_connstring_flag = case [ra.ra_connstring_flag | Just r <- [cp.cp_replicas], ra <- r.rep_apps, ra.ra_app == app.app_name] of
-            (f : _) -> Just f
-            [] -> Nothing
+        , pin_replica_connstring_flag = (\(_, ra) -> ra.ra_connstring_flag) <$> asking
+        , -- only an asking application's instance carries the names, and
+          -- only declared ones: an undeclared name is the default, rendered
+          -- as before the fields existed
+          pin_replica_alias_suffix = (\(r, _) -> r.rep_alias_suffix) =<< asking
+        , pin_replica_connstring_file = (\(r, _) -> r.rep_connstring_file) =<< asking
         }
     | app <- cp.cp_apps
     , i <- app.app_instances
@@ -350,6 +354,9 @@ plannedInstances cp =
           bouncer = fromMaybe "" (maybe (labelHashBouncer bouncerNames name) Just i.inst_bouncer)
           resolved = case [b | b <- bouncers, b.pbo_name == bouncer] of
             (b : _) -> Just b
+            [] -> Nothing
+          asking = case [(r, ra) | Just r <- [cp.cp_replicas], ra <- r.rep_apps, ra.ra_app == app.app_name] of
+            (x : _) -> Just x
             [] -> Nothing
     ]
   where
@@ -455,7 +462,7 @@ bouncerConfigOf s = do
         Just r ->
             -- the lag bound is the box's business; any replica role renders the same alias
             traverse
-                (\d -> PgBouncer.BouncerDatabase (replicaAlias d) <$> PgBouncer.replicaUpstreamInOrder s.bset_haproxy_hosts (replicaListener (HaproxyReplicas r.brep_port Nothing)) d)
+                (\d -> PgBouncer.BouncerDatabase (replicaAlias r.brep_alias_suffix d) <$> PgBouncer.replicaUpstreamInOrder s.bset_haproxy_hosts (replicaListener (HaproxyReplicas r.brep_port Nothing)) d)
                 r.brep_databases
     let dbs = leaderDbs <> readDbs
     pure
@@ -609,22 +616,27 @@ patroniProblems cp =
             [ ["cp_replicas: the port " <> showT p <> " is not a port" | Just p <- [r.rep_port], not (port p)]
             , ["cp_replicas: the lag bound " <> showT l <> " is negative" | Just l <- [r.rep_max_lag_bytes], l < 0]
             , ["cp_replicas: the application " <> quoted n <> " is listed twice" | n <- repeated (map (.ra_app) r.rep_apps)]
-            , concatMap replicaAppProblems r.rep_apps
+            , ["cp_replicas: the alias suffix is empty (the alias would be the database itself)" | Just "" <- [r.rep_alias_suffix]]
+            , ["cp_replicas: rep_connstring_file: " <> p | Just f <- [r.rep_connstring_file], p <- App.replicaConnstringFileProblems f]
+            , concatMap (replicaAppProblems r) r.rep_apps
             ]
 
-    replicaAppProblems :: ReplicaAppSeed -> [Text]
-    replicaAppProblems ra =
+    replicaAppProblems :: ReplicasSeed -> ReplicaAppSeed -> [Text]
+    replicaAppProblems r ra =
         concat
             [ [who <> "the flag is empty" | Text.null ra.ra_connstring_flag]
             , [who <> "the flag has a line break" | Text.any (`elem` ("\n\r" :: String)) ra.ra_connstring_flag]
             , case [app | app <- cp.cp_apps, app.app_name == ra.ra_app] of
                 [] -> [who <> "is not an application"]
                 (app : _) ->
-                    let alias = replicaAlias (databaseOf app)
+                    let alias = replicaAlias r.rep_alias_suffix (databaseOf app)
                      in concat
                             [ [who <> "the flag " <> quoted ra.ra_connstring_flag <> " is the application's own connection string's" | ra.ra_connstring_flag == app.app_connstring_flag]
-                            , [who <> "the read-only alias " <> quoted alias <> " is another application's database" | alias `elem` map databaseOf cp.cp_apps]
+                            , [who <> "the read-only alias " <> quoted alias <> " is another application's database" | alias /= databaseOf app, alias `elem` map databaseOf cp.cp_apps]
                             , [who <> "the read-only alias " <> quoted alias <> " is longer than 63 characters" | Text.length alias > 63]
+                            , [ who <> "the read-only alias " <> quoted alias <> " is not a plain identifier (lower-case letters, digits and '_')"
+                              | not (Text.all (\ch -> isAsciiLower ch || isDigit ch || ch == '_') alias)
+                              ]
                             ]
             ]
       where
@@ -737,7 +749,8 @@ replicaConnectionOf i = case i.pin_replica_connstring_flag of
                         { Postgres.connstring_server = Postgres.Server i.pin_bouncer_host i.pin_bouncer_port
                         , Postgres.connstring_user = Postgres.User i.pin_role
                         , Postgres.connstring_user_pass = i.pin_passfile
-                        , Postgres.connstring_db = Postgres.Database (replicaAlias i.pin_database)
+                        , Postgres.connstring_db = Postgres.Database (replicaAlias i.pin_replica_alias_suffix i.pin_database)
                         }
                 , App.replica_connstring_flag = flag
+                , App.replica_connstring_file = i.pin_replica_connstring_file
                 }
