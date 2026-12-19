@@ -15,6 +15,9 @@ Nothing here reaches a machine: no rsync, no ssh, no systemd.
 -}
 module Test.AppInstanceSpec (tests) where
 
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import Data.Either (isLeft, isRight)
 import Data.List (isInfixOf)
@@ -57,6 +60,7 @@ tests =
         , testGroup "what is rendered" renderTests
         , testGroup "the graphs" graphTests
         , testGroup "the connection string, run" connstringTests
+        , testGroup "a read-only connection string" replicaTests
         , testGroup "properties" propertyTests
         ]
 
@@ -294,6 +298,90 @@ connstringTests =
 
 -------------------------------------------------------------------------------
 
+replicaTests :: [TestTree]
+replicaTests =
+    [ testCase "absent: the directive's JSON has no key for it, and reads back without one" $ do
+        case Aeson.toJSON setup0 of
+            Aeson.Object o -> assertEqual "" ["app_setup_args", "app_setup_connection", "app_setup_connstringFlag", "app_setup_localBinPath", "app_setup_name"] (map Key.toText (KeyMap.keys o))
+            other -> assertFailure (show other)
+        assertBool "no key in the encoding" (not ("replica" `ByteString.isInfixOf` ByteString.toStrict (Aeson.encode setup0)))
+        assertEqual "" (Just (Aeson.encode setup0)) (Aeson.encode <$> (Aeson.decode (Aeson.encode setup0) :: Maybe App.AppInstanceSetup))
+    , testCase "present: the unit hands the program the second path after the first, with its own flag" $ do
+        let unit = Systemd.render_config (App.unitConfig App.defaultFilePaths replicaSetup0)
+        assertBool
+            (Text.unpack unit)
+            ("ExecStart=/opt/rundir/app-instance/internaltool.a.0/bin/app --port 8080 --db-uri-file /opt/rundir/app-instance/internaltool.a.0/connstring --read-db-uri-file=/opt/rundir/app-instance/internaltool.a.0/replica-connstring" `Text.isInfixOf` unit)
+        assertEqual "" "/opt/rundir/app-instance/internaltool.a.0/replica-connstring" (App.replicaConnstringPath App.defaultFilePaths "internaltool.a.0")
+    , testCase "present: the target writes both strings before the unit" $ do
+        let dag = foldOf (App.systemdAppInstance silent App.defaultFilePaths replicaSetup0)
+            setupNode = refOf "app-instance-systemd" "internaltool.a.0"
+            cs = mkRef "app-instance-connstring" ("/opt/rundir/app-instance/internaltool.a.0/connstring" :: FilePath)
+            rcs = mkRef "app-instance-connstring" ("/opt/rundir/app-instance/internaltool.a.0/replica-connstring" :: FilePath)
+        assertBool (show (Dag.dependenciesOf dag setupNode)) (all (`elem` Dag.dependenciesOf dag setupNode) [cs, rcs])
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertBool "read-only in its help" ("read-only" `Text.isInfixOf` (extOf dag rcs).help)
+        assertBool "the first's help unchanged" (not ("read-only" `Text.isInfixOf` (extOf dag cs).help))
+    , testCase "present: the push says where it reads, with no password" $ do
+        let cfg = either (error . show) id (App.configOnPair pair instance0)
+            o = App.setupAppInstance silent Ssh.preExistingRemoteMachine (Track (const pairStandIn)) (Self.SelfPath "/bin/salmon") id (App.uploadBinary silent "/build/internaltool") cfg{App.app_cfg_replica = Just replica0}
+            ext = extOf (foldOf o) (refOf "app-instance" "internaltool.a.0")
+        assertBool (show ext.notes) ("reads (--read-db-uri-file=) from postgresql://tool_a@10.0.0.3:6433/app_replica" `elem` ext.notes)
+    , testCase "absent: the push's notes are what they were" $ do
+        let cfg = either (error . show) id (App.configOnPair pair instance0)
+            o = App.setupAppInstance silent Ssh.preExistingRemoteMachine (Track (const pairStandIn)) (Self.SelfPath "/bin/salmon") id (App.uploadBinary silent "/build/internaltool") cfg
+            ext = extOf (foldOf o) (refOf "app-instance" "internaltool.a.0")
+        assertEqual "" 3 (length ext.notes)
+    , testCase "refused: an empty flag, the first's flag, a bad host or database" $ do
+        let problems r = App.setupProblems setup0{App.app_setup_replica = Just r}
+        assertEqual "" [] (problems replica0)
+        assertBool "empty" (any ("flag is empty" `Text.isInfixOf`) (problems replica0{App.replica_connstring_flag = ""}))
+        assertBool "same flag" (any ("is the first connection string's" `Text.isInfixOf`) (problems replica0{App.replica_connstring_flag = "--db-uri-file"}))
+        assertBool "host" (any ("read-only connection: the bouncer host" `Text.isInfixOf`) (problems replica0{App.replica_connection = connection0{Postgres.connstring_server = Postgres.Server "a b" 6433}}))
+        assertBool "database" (any ("read-only connection: the database" `Text.isInfixOf`) (problems replica0{App.replica_connection = connection0{Postgres.connstring_db = Postgres.Database "a b"}}))
+    , testCase "run: the second string is written 0600 from its passfile, to its alias, then satisfied" $
+        withSystemTempDirectory "app-instance" $ \tmp -> do
+            let paths =
+                    App.FilePaths
+                        { App.runDir = \n -> tmp </> "run" </> Text.unpack n
+                        , App.binPath = \n -> tmp </> "run" </> Text.unpack n </> "bin" </> "app"
+                        , App.connstringPath = \n -> tmp </> "run" </> Text.unpack n </> "connstring"
+                        }
+                passfile = tmp </> "tool.pgpass"
+                r = replica0{App.replica_connection = (App.replica_connection replica0){Postgres.connstring_user_pass = passfile}}
+                setup = setup0{App.app_setup_name = "t", App.app_setup_connection = connection0{Postgres.connstring_user_pass = passfile}, App.app_setup_replica = Just r}
+                target = App.replicaConnstringPath paths "t"
+                node = App.replicaConnstringFile paths setup r
+                ext = extOf (foldOf node) (mkRef "app-instance-connstring" target)
+            ByteString.writeFile passfile "*:*:*:tool_a:p@ss\n"
+            before <- ext.check
+            assertBool (show' before) (isFailure' before)
+            ok <- runUp node
+            assertBool "up" ok
+            written <- ByteString.readFile target
+            assertEqual "" "postgresql://tool_a:p%40ss@10.0.0.3:6433/app_replica" written
+            mode <- intersectFileModes accessModes . fileMode <$> getFileStatus target
+            assertEqual "" 0o600 mode
+            after <- ext.check
+            assertEqual "" "Success" (show' after)
+    , testCase "present: the directive reads back as written" $
+        assertEqual "" (Just (Aeson.encode replicaSetup0)) (Aeson.encode <$> (Aeson.decode (Aeson.encode replicaSetup0) :: Maybe App.AppInstanceSetup))
+    ]
+  where
+    isFailure' (Failure _) = True
+    isFailure' _ = False
+
+replica0 :: App.ReplicaConnection
+replica0 =
+    App.ReplicaConnection
+        { App.replica_connection = connection0{Postgres.connstring_db = Postgres.Database "app_replica"}
+        , App.replica_connstring_flag = "--read-db-uri-file="
+        }
+
+replicaSetup0 :: App.AppInstanceSetup
+replicaSetup0 = setup0{App.app_setup_replica = Just replica0}
+
+-------------------------------------------------------------------------------
+
 propertyTests :: [TestTree]
 propertyTests =
     [ testProperty "percent-encoding round-trips, and leaves nothing a URL would read" $
@@ -433,6 +521,7 @@ setup0 =
         , App.app_setup_connection = connection0
         , App.app_setup_args = ["--port", "8080"]
         , App.app_setup_connstringFlag = "--db-uri-file"
+        , App.app_setup_replica = Nothing
         }
 
 pair :: Pair.Pair

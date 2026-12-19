@@ -42,13 +42,16 @@ module ControlPlane.Spec (
     MemberSetup (..),
     PlannedHaproxy (..),
     HaproxySetup (..),
+    HaproxyReplicas (..),
     PlannedBouncer (..),
     BouncerSetup (..),
+    BouncerReplicas (..),
+    replicaAlias,
     BouncerUser (..),
     PatroniInstance (..),
 ) where
 
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
 import GHC.Generics (Generic)
@@ -306,11 +309,36 @@ data HaproxySetup
     , hset_listen_port :: Int
     , hset_maxconn :: Int
     -- ^ global and per member: at least what every bouncer may open.
+    , hset_replicas :: Maybe HaproxyReplicas
+    -- ^ a second listener, to the replicas. Absent from the JSON when
+    -- 'Nothing', so a box without one is the same directive as before.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON HaproxySetup
-instance ToJSON HaproxySetup
+instance FromJSON HaproxySetup where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON HaproxySetup where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
+
+{- | A record's JSON without its 'Nothing' fields, for fields added after
+directives were written: the directive (and so the self-call carrying it)
+stays the same bytes while the field is unused.
+-}
+omitNothing :: Options
+omitNothing = defaultOptions{omitNothingFields = True, allowOmittedFields = True}
+
+-- | A HAProxy box's replica listener (@replicas@, on every address).
+data HaproxyReplicas
+    = HaproxyReplicas
+    { hrep_port :: Int
+    , hrep_max_lag_bytes :: Maybe Int
+    -- ^ @\/replica?lag=N@; absent: @\/replica@.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON HaproxyReplicas
+instance ToJSON HaproxyReplicas
 
 data PlannedBouncer
     = PlannedBouncer
@@ -347,11 +375,35 @@ data BouncerSetup
     , bset_users :: [BouncerUser]
     , bset_max_client_conn :: Int
     , bset_default_pool_size :: Int
+    , bset_replicas :: Maybe BouncerReplicas
+    -- ^ read-only aliases through the boxes' replica listener. Absent from
+    -- the JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON BouncerSetup
-instance ToJSON BouncerSetup
+instance FromJSON BouncerSetup where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON BouncerSetup where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
+
+{- | What a bouncer routes to the replicas: each database here, as
+'replicaAlias', through the same boxes in the same order, on their replica
+listener's port.
+-}
+data BouncerReplicas
+    = BouncerReplicas
+    { brep_port :: Int
+    , brep_databases :: [Text]
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON BouncerReplicas
+instance ToJSON BouncerReplicas
+
+-- | The bouncer alias a database's reads go through: @DATABASE_replica@.
+replicaAlias :: Text -> Text
+replicaAlias d = d <> "_replica"
 
 data BouncerUser
     = BouncerUser
@@ -378,8 +430,15 @@ data PatroniInstance
     , pin_args :: [Text]
     , pin_connstring_flag :: Text
     , pin_binary :: FilePath
+    , pin_replica_connstring_flag :: Maybe Text
+    -- ^ the flag of a second, read-only connection string, to
+    -- 'replicaAlias' of the database on the same bouncer. Absent from the
+    -- JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON PatroniInstance
-instance ToJSON PatroniInstance
+instance FromJSON PatroniInstance where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON PatroniInstance where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing

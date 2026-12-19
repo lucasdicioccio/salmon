@@ -10121,6 +10121,63 @@ a real HAProxy in front (the forwarders do not check `/primary`), a box that is 
 accepting then closing; expected to count as a failed connection and move on, not observed), a bouncer target on
 a machine (the version node and the unit are Layer 0 only), and PgBouncer older than 1.24 refusing the key.
 
+### `cp_replicas`: a replica listener for read traffic (feature `7e985e8a`)
+
+A follow-up card of PR 388. Opt-in: a Patroni declaration without `cp_replicas` renders exactly what it did (checked
+below), so nothing restarts. With it:
+
+- **Every HAProxy box gets a second listener**, `replicas`, on `rep_port` (5001; one port for every box, as the
+  leader's, since PgBouncer's host list takes one port), asking every member `GET /replica`, or `/replica?lag=N`
+  with `rep_max_lag_bytes`, `balance leastconn` (`ControlPlane.Patroni.Gen.replicaListener`). Members are listed,
+  none is named; a failover or switchover changes no file. New optional `HaproxySetup.hset_replicas`.
+- **Every bouncer routes a second alias** per database of an asking application, `DATABASE_replica`
+  (`ControlPlane.Spec.replicaAlias`), `host=BOXES port=REP_PORT dbname=DATABASE load_balance_hosts=disable`, the boxes
+  in the bouncer's own order (`PgBouncer.replicaUpstreamInOrder`, new: the host checks of `leaderUpstreamInOrder`,
+  shared as `routersInOrder`, refusing a `/primary` listener instead of requiring one). New optional
+  `BouncerSetup.bset_replicas`.
+- **The asking applications** are listed in `rep_apps` (`ra_app`, `ra_connstring_flag`), not on `AppSeed`, which
+  the pair's declaration shares. Each of their instances gets a second connection string, same bouncer, role and
+  passfile, database `DATABASE_replica`: `SreBox.AppInstance` gained an optional `ReplicaConnection`
+  (`app_cfg_replica`/`app_setup_replica`), written by `replicaConnstringFile` next to the first
+  (`replicaConnstringPath`, `.../replica-connstring`, `0600`, same check), handed to the program after the first
+  with its own flag, and watched by the unit. Its flag may not be empty nor the first's. New optional
+  `PatroniInstance.pin_replica_connstring_flag`.
+- **Each box's `maxconn`** counts one more pool per bouncer per asking application (only when there is one).
+- **No fallback to the leader** (owner decision to confirm): with no replica passing the check (one member, all
+  replicas down or too far behind) the alias's server connections fail; `Haproxy.ReadOnly` (`/read-only`, the
+  leader included) exists but is not offered. Replica lag is the reader's problem beyond the bound.
+- **Rendering unchanged when absent**: every new field is `Maybe`, and the four directive records that carry one
+  (`AppInstanceSetup`, `HaproxySetup`, `BouncerSetup`, `PatroniInstance`) encode with `omitNothingFields` (and
+  decode with the field omitted), so the directives are the same bytes; new notes, and the box target's note,
+  appear only when set. The seed keeps the generic encoding and shows `"cp_replicas": null`, as `cp_profile` did;
+  the seed's JSON is not a directive.
+- Refusals: an application listed twice or that is not one, an empty or line-broken flag or the application's own,
+  an alias that is another application's database or longer than 63, a port that is not one, a box's replica port
+  equal to its leader port (`Haproxy.validate`), and a bouncer on a box's machine on the replica port.
+
+**Run:** Layer 0: `-p ControlPlane` in `salmon-apps-test` (206 cases, at `--quickcheck-tests 1000`; the new group
+"read traffic (cp_replicas)": listeners, `haproxy.cfg` text, limits, a `pgbouncer.ini` golden with the alias, each
+instance's second string, the folded deployment and box target, JSON round trips, refusals, a property that
+generated seeds with any subset of asking applications unfold and fold without conflict and only those instances
+read, and a property that without it no directive carries any new key); in `salmon-ops-recipes-test`, the
+`AppInstance` group (the directive without the key, the unit's `ExecStart` with both flags, both strings before
+the unit, the push's note, the refusals, and the second string written `0600` from a passfile in a temporary
+directory then `Success`) and `replicaUpstreamInOrder`'s rendering and refusals (`MultiHost`), 43 cases. The
+recipes' `AppInstance`/`PgBouncer`/`MultiHost`/`Haproxy` groups, Layer 2 included, passed before the tests were
+added (138). By hand, master against this branch with the same build directory: `config --file` of
+`test/fixtures/control-plane-declaration.json` and `control-plane-patroni-declaration.json` gave identical bytes,
+and `run tree` and `run dag` of both directives identical text. By hand, a stand-in under rootless podman (Debian
+trixie, HAProxy 3.0.11, PgBouncer 1.24.1, Postgres 17; no Patroni, no etcd): two Postgres servers on 127.0.0.2 and
+127.0.0.3 (not replicating; each says which it is), `busybox httpd` on each `:8008` answering 200 for `/primary` or
+`/replica` by file, HAProxy and PgBouncer on the files rendered from a declaration with `cp_replicas` (two members,
+one box). `internal_tool` reached member a (answering `/primary`) and `internal_tool_replica` member b; after
+swapping the files (a switchover's REST answers) the leader alias reached b after about 7 s and the replica alias
+a; with no member answering `/replica`, the replica alias's query failed ("connection to server was lost") while
+the leader alias kept answering. The rendered `haproxy.cfg` passed `haproxy -c`. **Not run:** Patroni's own
+`/replica` and `/replica?lag=N` answers (the stand-in ignores the query string), a real replica's lag, any target
+on a machine (self-calls, units, the app machine's second file under systemd), several boxes in the host list for
+the alias, and Layer 3.
+
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
 `Test.AcmeMicrodnsSpec` (experimental package's test suite, Layer 2) orders certificates through

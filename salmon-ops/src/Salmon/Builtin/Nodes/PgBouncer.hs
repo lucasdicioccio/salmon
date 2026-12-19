@@ -109,6 +109,27 @@ leaderUpstreamInOrder :: [Text] -> Haproxy.Listener -> Text -> Either Text Upstr
 leaderUpstreamInOrder hosts listener dbname
     | listener.listener_role /= Haproxy.Primary =
         Left ("listener " <> listener.listener_name <> " does not route to the leader (it asks " <> Haproxy.checkPath listener.listener_role <> ")")
+    | otherwise = routersInOrder hosts listener dbname
+
+{- | 'leaderUpstreamInOrder' for reads: the same routers, tried in the same
+order, on a listener that routes to replicas ('Haproxy.Replica',
+'Haproxy.ReplicaWithin' or 'Haproxy.ReadOnly'), where each router spreads
+the connections over whichever members pass its check. 'Left' when the
+listener asks @\/primary@ (that is 'leaderUpstreamInOrder''s), and for the
+same host lists.
+
+Nothing more than a routing: a replica refuses writes, and what reads there
+may be behind the leader (by at most the lag bound, with
+'Haproxy.ReplicaWithin').
+-}
+replicaUpstreamInOrder :: [Text] -> Haproxy.Listener -> Text -> Either Text UpstreamDb
+replicaUpstreamInOrder hosts listener dbname
+    | listener.listener_role == Haproxy.Primary =
+        Left ("listener " <> listener.listener_name <> " routes to the leader (it asks " <> Haproxy.checkPath listener.listener_role <> "), not to replicas")
+    | otherwise = routersInOrder hosts listener dbname
+
+routersInOrder :: [Text] -> Haproxy.Listener -> Text -> Either Text UpstreamDb
+routersInOrder hosts listener dbname
     | null hosts = Left "no host to reach the listener at"
     | any Text.null hosts = Left "a listener's host is empty"
     | (h : _) <- [h | h <- hosts, Text.any (`elem` (", \t:" :: String)) h] =

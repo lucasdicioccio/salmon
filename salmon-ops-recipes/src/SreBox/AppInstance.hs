@@ -38,6 +38,11 @@ Built in the shape of "SreBox.Postgrest", not as a generalization of it:
   second, read-only connection string would point at the same server. The
   instance names the bouncer it uses ('app_bouncer'); spreading instances
   over the pair's bouncers is the fan-out's job (a later step of the plan).
+  A deployment whose bouncers can route reads elsewhere (the Patroni
+  control plane's replica listener) may hand an instance a second,
+  read-only one ('ReplicaConnection', 'app_setup_replica'): written next to
+  the first, from the same kind of passfile, given with its own flag. Absent,
+  nothing renders differently.
 * __Nothing is PostgREST's.__ The program, its arguments and how it is told
   where the connection string is ('app_connstring_flag') are declared.
 -}
@@ -46,6 +51,7 @@ module SreBox.AppInstance (
     AppInstance (..),
     AppInstanceConfig (..),
     AppInstanceSetup (..),
+    ReplicaConnection (..),
     instanceProblems,
     configOnPair,
     setupProblems,
@@ -57,6 +63,7 @@ module SreBox.AppInstance (
     unitConfig,
     startArgs,
     connstringFlagArgs,
+    replicaConnstringPath,
     publicConnstring,
     renderConnstring,
     percentEncode,
@@ -71,13 +78,14 @@ module SreBox.AppInstance (
     appInstanceOnPair,
     systemdAppInstance,
     connstringFile,
+    replicaConnstringFile,
 ) where
 
 import Control.Exception (throwIO)
 import Control.Monad (unless)
 import qualified Data.ByteString as ByteString
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit, ord)
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -163,6 +171,10 @@ data AppInstanceConfig
     , app_cfg_connection :: Postgres.ConnString FilePath
     , app_cfg_args :: [Text]
     , app_cfg_connstringFlag :: Text
+    , app_cfg_replica :: Maybe ReplicaConnection
+    -- ^ a second, read-only connection string ('ReplicaConnection'), if the
+    -- instance asked for one. 'Nothing' renders what an instance rendered
+    -- before the field existed.
     }
 
 {- | The directive the target evaluates. The mirror of
@@ -177,11 +189,39 @@ data AppInstanceSetup
     -- ^ the password is the passfile's path, on the target.
     , app_setup_args :: [Text]
     , app_setup_connstringFlag :: Text
+    , app_setup_replica :: Maybe ReplicaConnection
+    -- ^ absent from the JSON when 'Nothing', so a directive without it is
+    -- the same bytes as before the field existed.
     }
     deriving (Generic)
 
-instance FromJSON AppInstanceSetup
-instance ToJSON AppInstanceSetup
+instance FromJSON AppInstanceSetup where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON AppInstanceSetup where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
+
+omitNothing :: Options
+omitNothing = defaultOptions{omitNothingFields = True, allowOmittedFields = True}
+
+{- | A second connection string, for reads that may be served by a replica:
+written next to the first ('replicaConnstringPath') from the same passfile,
+and handed to the program with its own flag, after the first. Which server
+answers is whatever the connection's host routes to (for the Patroni
+control plane, a bouncer alias through HAProxy's replica listener); nothing
+here names one.
+-}
+data ReplicaConnection
+    = ReplicaConnection
+    { replica_connection :: Postgres.ConnString FilePath
+    -- ^ the password is a passfile's path, on the target, as for the first.
+    , replica_connstring_flag :: Text
+    -- ^ as 'app_connstring_flag', but never empty and never the first's.
+    }
+    deriving (Generic)
+
+instance FromJSON ReplicaConnection
+instance ToJSON ReplicaConnection
 
 {- | Everything wrong with an instance declared against a pair, not the first
 thing. Empty exactly when 'configOnPair' succeeds.
@@ -249,6 +289,7 @@ configOnPair pair app =
                             }
                     , app_cfg_args = app.app_args
                     , app_cfg_connstringFlag = app.app_connstring_flag
+                    , app_cfg_replica = Nothing
                     }
         ([], _) -> Left ["app instance " <> quoted app.app_name <> ": no single bouncer named " <> quoted app.app_bouncer]
         (problems, _) -> Left problems
@@ -268,10 +309,27 @@ setupProblems s =
         , [who <> "the database " <> quoted c.connstring_db.getDatabase <> " is not a plain database name" | not (plainWord c.connstring_db.getDatabase)]
         , [who <> "the passfile " <> quoted (Text.pack c.connstring_user_pass) <> " is not an absolute path" | not (plainPath c.connstring_user_pass)]
         , argProblems who (s.app_setup_connstringFlag : s.app_setup_args)
+        , foldMap replicaProblems s.app_setup_replica
         ]
   where
     c = s.app_setup_connection
     who = "app instance " <> quoted s.app_setup_name <> ": "
+
+    replicaProblems :: ReplicaConnection -> [Text]
+    replicaProblems rc =
+        concat
+            [ [rwho <> "the bouncer host " <> quoted r.connstring_server.serverHost <> " is not a host" | not (hostName r.connstring_server.serverHost)]
+            , [rwho <> "the port " <> Text.pack (show r.connstring_server.serverPort) <> " is not a port" | r.connstring_server.serverPort < 1 || r.connstring_server.serverPort > 65535]
+            , [rwho <> "the role " <> quoted r.connstring_user.userRole <> " is not a plain identifier" | not (identifier r.connstring_user.userRole)]
+            , [rwho <> "the database " <> quoted r.connstring_db.getDatabase <> " is not a plain database name" | not (plainWord r.connstring_db.getDatabase)]
+            , [rwho <> "the passfile " <> quoted (Text.pack r.connstring_user_pass) <> " is not an absolute path" | not (plainPath r.connstring_user_pass)]
+            , [rwho <> "the flag is empty (only the first connection string may be the last argument on its own)" | Text.null rc.replica_connstring_flag]
+            , [rwho <> "the flag " <> quoted rc.replica_connstring_flag <> " is the first connection string's" | rc.replica_connstring_flag == s.app_setup_connstringFlag]
+            , [rwho <> "the flag has a line break" | Text.any (`elem` ("\n\r" :: String)) rc.replica_connstring_flag]
+            ]
+      where
+        r = rc.replica_connection
+        rwho = who <> "read-only connection: "
 
 argProblems :: Text -> [Text] -> [Text]
 argProblems who args =
@@ -355,7 +413,13 @@ connstringFlagArgs flag path
 -- | The program's arguments as the unit writes them, before systemd's quoting.
 startArgs :: FilePaths -> AppInstanceSetup -> [Text]
 startArgs paths s =
-    s.app_setup_args <> connstringFlagArgs s.app_setup_connstringFlag (paths.connstringPath s.app_setup_name)
+    s.app_setup_args
+        <> connstringFlagArgs s.app_setup_connstringFlag (paths.connstringPath s.app_setup_name)
+        <> foldMap (\rc -> connstringFlagArgs rc.replica_connstring_flag (replicaConnstringPath paths s.app_setup_name)) s.app_setup_replica
+
+-- | Where a 'ReplicaConnection' is written: next to the first, @replica-connstring@.
+replicaConnstringPath :: FilePaths -> Text -> FilePath
+replicaConnstringPath paths name = takeDirectory (paths.connstringPath name) </> "replica-connstring"
 
 {- | The unit: the program as root, like "SreBox.Postgrest"'s, in its run
 directory, restarted by systemd when it fails. Arguments go through
@@ -533,6 +597,7 @@ setupAppInstanceAfter after r mkRemote simulate selfpath toSpec mkBinary cfg = p
                 , "password from " <> Text.pack cfg.app_cfg_connection.connstring_user_pass <> ", pre-provisioned on the app machine"
                 , "unit " <> unitTarget cfg.app_cfg_name
                 ]
+                    <> ["reads (" <> rc.replica_connstring_flag <> ") from " <> publicConnstring rc.replica_connection | Just rc <- [cfg.app_cfg_replica]]
             }
   where
     pushed =
@@ -546,6 +611,7 @@ setupAppInstanceAfter after r mkRemote simulate selfpath toSpec mkBinary cfg = p
             , app_setup_connection = cfg.app_cfg_connection
             , app_setup_args = cfg.app_cfg_args
             , app_setup_connstringFlag = cfg.app_cfg_connstringFlag
+            , app_setup_replica = cfg.app_cfg_replica
             }
 
     rsyncRemote :: Rsync.Remote
@@ -626,11 +692,11 @@ systemdAppInstanceUnit r paths setup
         Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest watched (contramap SetupSystemd r) Debian.systemctl trackConfig (unitConfig paths setup)
   where
     name = setup.app_setup_name
-    watched = [paths.binPath name, paths.connstringPath name]
+    watched = [paths.binPath name, paths.connstringPath name] <> [replicaConnstringPath paths name | Just _ <- [setup.app_setup_replica]]
 
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->
-        op "setup-systemd-for-app-instance" (deps [copybin, connstringFile paths setup]) $ \actions ->
+        op "setup-systemd-for-app-instance" (deps ([copybin, connstringFile paths setup] <> [replicaConnstringFile paths setup rc | Just rc <- [setup.app_setup_replica]])) $ \actions ->
             actions
                 { ref = mkRef "app-instance-systemd" name
                 , help = "the files of app instance " <> name
@@ -646,10 +712,22 @@ restart, through the unit's watch); neither says what differs.
 -}
 connstringFile :: FilePaths -> AppInstanceSetup -> Op
 connstringFile paths setup =
+    connstringFileAt "the connection string of app instance" (paths.connstringPath setup.app_setup_name) setup.app_setup_connection setup
+
+{- | The read-only connection string of one instance, at
+'replicaConnstringPath': 'connstringFile''s node for the
+'ReplicaConnection', from its own passfile path.
+-}
+replicaConnstringFile :: FilePaths -> AppInstanceSetup -> ReplicaConnection -> Op
+replicaConnstringFile paths setup rc =
+    connstringFileAt "the read-only connection string of app instance" (replicaConnstringPath paths setup.app_setup_name) rc.replica_connection setup
+
+connstringFileAt :: Text -> FilePath -> Postgres.ConnString FilePath -> AppInstanceSetup -> Op
+connstringFileAt what target conn setup =
     op "app-instance-connstring" (deps [FS.dir (FS.Directory (takeDirectory target))]) $ \actions ->
         actions
             { ref = mkRef "app-instance-connstring" target
-            , help = Text.unwords ["the connection string of app instance", setup.app_setup_name, "at", Text.pack target]
+            , help = Text.unwords [what, setup.app_setup_name, "at", Text.pack target]
             , notes =
                 [ "connects to " <> publicConnstring conn
                 , "password read from " <> Text.pack passfile <> " on this machine when up runs"
@@ -660,8 +738,6 @@ connstringFile paths setup =
             , down = FS.removeFileIfPresent target
             }
   where
-    target = paths.connstringPath setup.app_setup_name
-    conn = setup.app_setup_connection
     passfile = conn.connstring_user_pass
 
     wanted :: IO (Either Text Text)

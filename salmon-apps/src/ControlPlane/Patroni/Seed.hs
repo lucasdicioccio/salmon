@@ -22,6 +22,11 @@ box, tried in an order chosen by hash of the bouncer's name, so a box that is
 down is skipped) → whichever member answers @GET \/primary@.
 HAProxy runs on its own boxes, not on the bouncers (the owner's answer on PR
 388).
+
+Reads may take a second path ('cp_replicas', absent by default): every box
+also listens for whichever members answer @GET \/replica@, every bouncer
+routes a second alias of each asking application's database there, and each
+instance of such an application gets a second, read-only connection string.
 -}
 module ControlPlane.Patroni.Seed (
     PatroniControlPlaneSeed (..),
@@ -29,6 +34,8 @@ module ControlPlane.Patroni.Seed (
     ClusterMemberSeed (..),
     BouncerSeed (..),
     HaproxyBoxSeed (..),
+    ReplicasSeed (..),
+    ReplicaAppSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -74,6 +81,9 @@ data PatroniControlPlaneSeed
     -- outputs when the declaration is loaded, as for the pair's (see
     -- "ControlPlane.Terraform", its @PatroniShape@). The derivation
     -- does not look at it.
+    , cp_replicas :: Maybe ReplicasSeed
+    -- ^ a replica listener for read traffic. Absent: nothing of it is
+    -- rendered anywhere (every file, @ref@, @help@ and @note@ as before).
     }
     deriving (Eq, Show, Generic)
 
@@ -185,3 +195,48 @@ data BouncerSeed
 
 instance FromJSON BouncerSeed
 instance ToJSON BouncerSeed
+
+{- | Read traffic to the replicas. Every HAProxy box gets a second listener,
+named @replicas@, on 'rep_port', sending to whichever members answer
+@GET \/replica@ (or @\/replica?lag=N@), spread by least connections; none is
+named, as for the leader's. Every bouncer routes, for each application in
+'rep_apps', a second alias of its database, @DATABASE_replica@, through every
+box's replica listener in the bouncer's own order; each instance of those
+applications gets a second connection string, to that alias on its own
+bouncer.
+
+No fallback to the leader: with no replica passing the check (a cluster of
+one member, every replica down or too far behind), the alias's server
+connections fail.
+-}
+data ReplicasSeed
+    = ReplicasSeed
+    { rep_port :: Maybe Int
+    -- ^ the replica listener's, on every box. Absent: 5001. One for every
+    -- box (PgBouncer's host list takes one port).
+    , rep_max_lag_bytes :: Maybe Int
+    -- ^ a replica further behind the leader than this (in bytes of WAL) is
+    -- taken out (@\/replica?lag=N@). Absent: any running replica not tagged
+    -- @noloadbalance@ (@\/replica@).
+    , rep_apps :: [ReplicaAppSeed]
+    -- ^ the applications that get a read-only connection string.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ReplicasSeed
+instance ToJSON ReplicasSeed
+
+-- | An application asking for a read-only connection string.
+data ReplicaAppSeed
+    = ReplicaAppSeed
+    { ra_app :: Text
+    -- ^ an 'ControlPlane.Seed.app_name'.
+    , ra_connstring_flag :: Text
+    -- ^ how its program is told where the read-only connection string is,
+    -- as 'ControlPlane.Seed.app_connstring_flag' but never empty and never
+    -- the same flag.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ReplicaAppSeed
+instance ToJSON ReplicaAppSeed
