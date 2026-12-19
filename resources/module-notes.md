@@ -7869,6 +7869,36 @@ down drop; as a `CREATEDB` admin build, clone and drop its own; neither password
 or reports. Not run: a managed server, a routed admin against Patroni, PostgreSQL other than 16, the
 `salmon-migrator config template` surface (still local only), Layer 3.
 
+**`salmon-migrator config template|clone --conninfo STR --admin-password-file PATH`** (projectz feature
+`21fa86ad`): the connection-string form of both commands, new `Spec` constructors `RemoteBuildTemplate`/`RemoteClone`
+over `remoteTemplate`/`remoteCloneDatabase`. What is load-bearing:
+- **Existing seeds print the same bytes.** Without `--conninfo` the parsers and `configure` take the old paths; the
+  four directives (`template`, `migrate`, `clone`, `clone --retain`) are pinned byte for byte in
+  `salmon-apps` `Test.MigratorSpec` from the binary before the change, and their `run tree`/`run dag` output was
+  compared by hand, identical. `migrate` takes no `--conninfo`.
+- **The string is parsed once, at `config`** (`Remote.adminFromConninfo`, keyword/value or `postgresql://` URI):
+  `host`/`user` required, `port` 5432 and `dbname` = user by default (libpq's), the last of a repeated keyword, every
+  other keyword kept as `admin_options` (public: argv). **Refused**: `password`, `sslpassword`, `passfile` (any case,
+  also as URI query parameters), a password in a URI's user part, several hosts/ports (`routedAdmin` is not reachable
+  from this CLI). The error text never quotes the string (a property in the spec feeds random secrets to six shapes).
+  The admin password is a separate pre-provisioned file, read at `up`/`check` as by every `Remote` node.
+- **The remote build mirrors the local one, over libpq**: the superuser migrations as the admin connected to the
+  template database, then the owner role and extra users (`remoteUserPassFile`, passwords generated where the graph
+  runs into the same files as locally), the database given to the owner (`ALTER DATABASE … OWNER TO`, no check: it
+  is inside the nested build, which starts from nothing), then the owner migrations as the owner, **each file** after
+  those (`PGMigrate.MigrateWith`, a new `MigrateStyle`: the migration walk with the caller's node per file). Every
+  connection takes the admin's server and options. Files are read at `up` and sent on stdin with `ON_ERROR_STOP`,
+  which the local admin script does not set: a failing statement fails the remote build.
+- The fingerprint is `fingerprintInputs`, unchanged: the site is not in it (it is in the `Ref`).
+Run: Layer 0 and Layer 2 in `salmon-apps` `Test.MigratorSpec` (`postgres:16-alpine` over TCP, `log_statement=all`,
+as the superuser `postgres`): build, locked and owned by the owner, check holds, a second pass evaluates nothing;
+clone holds the superuser migration's extension, the owner's row, the owner owns the table, the extra user logs in
+with its generated password; a changed migration rebuilds from nothing (new oid), a new clone sees it, an old one does
+not; clones and template go down; no password (admin or generated) in the server log or the reports. Not run: a
+non-superuser admin (the `OWNER TO` needs the admin to be able to `SET ROLE` to the owner on PostgreSQL 16, which a
+`CREATEROLE` admin is not by default), TLS options against a real server, a managed server, the shipped binary's
+`run up` (its `debs` node wants `apt`; the test runs the same graph in-process with the tools not installed), Layer 3.
+
 Roles (`Postgres.user`, `Postgres.userPassFile`, the `pg-user` node). **Its check compares the
 declared password with the verifier in `pg_authid.rolpassword`** (`checkUserPassword`, the pure
 reading in `interpretRoleAuthRow`): the declared password is run through the stored verifier's own
@@ -9160,7 +9190,7 @@ list of `buildPushDeployAfter` may hold the recipe's own repository node (a self
 prerequisite below it on the folded `Dag`, no conflicts) and `Test.GcpToySpec` "tier 1"; all
 seven fail against the previous sources. The `ref`/shorthand/`help`/`notes`/`dynamics` of every
 node of the six fixtures were compared before and after: identical. Not run: any of these recipes
-against Postgres, WireGuard or GCP, and `Migrator` has no graph test (its `Spec` is not exported).
+against Postgres, WireGuard or GCP, and `Migrator` had no graph test then (its `Spec` is exported now, see feature `21fa86ad`).
 Left as found: `KitchenSinkMultiSites` (experimental, not built here) injects `mkRemoteDir` onto
 the effect-less `uploads-ks-stanza-certs`/`-src` nodes, so the rsyncs do not wait for the
 directory; `DNSRegistration.registerMachine` lists its cron task beside the token and key moves, unordered

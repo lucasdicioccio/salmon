@@ -7,6 +7,7 @@ import Data.Text (Text)
 import GHC.Generics (Generic)
 
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import qualified Salmon.Builtin.Nodes.Postgres.Remote as Remote
 import qualified SreBox.PostgresMigrations as PGMigrate
 
 data Spec
@@ -30,6 +31,24 @@ data Spec
       Clone
     { cloneRetention :: Postgres.Retention
     , cloneSpec :: Postgres.Clone
+    }
+    | -- | 'BuildTemplate' at a server reached through a connection string
+      -- (@config template --conninfo@): the same migrations, roles and
+      -- fingerprint, every statement sent through the admin's connection
+      -- ("SreBox.PostgresTemplate".@remoteTemplate@). The 'Remote.Admin'
+      -- holds the path of the admin's password file, never the password.
+      RemoteBuildTemplate
+    { remoteTemplateAdmin :: Remote.Admin
+    , remoteTemplateAsSuperUser :: PGMigrate.MigrationSetup
+    , remoteTemplateAsOwner :: PGMigrate.MigrationSetup
+    , remoteTemplateFingerprint :: Text
+    }
+    | -- | 'Clone' at a server reached through a connection string
+      -- (@config clone --conninfo@): "Salmon.Builtin.Nodes.Postgres.Remote".@remoteCloneDatabase@.
+      RemoteClone
+    { remoteCloneAdmin :: Remote.Admin
+    , remoteCloneRetention :: Postgres.Retention
+    , remoteCloneSpec :: Postgres.Clone
     }
     deriving (Generic)
 instance FromJSON Spec

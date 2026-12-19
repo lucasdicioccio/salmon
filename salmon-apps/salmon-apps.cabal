@@ -27,6 +27,9 @@ library
                     Fleet
                     Tui
                     Migrator
+                    Migrator.Ops
+                    Migrator.Seed
+                    Migrator.Spec
                     ControlPlane
                     ControlPlane.Front
                     ControlPlane.Gen
@@ -56,10 +59,6 @@ library
                     Report.Inbound
                     Report.Nmap
                     Report.Stun
-    other-modules:
-                    Migrator.Ops
-                    Migrator.Seed
-                    Migrator.Spec
 
     build-depends:    base >=4.16.3.0 && <4.22
                     , aeson >=2.2.5.1 && <2.4
@@ -247,6 +246,7 @@ test-suite salmon-apps-test
                     , Test.GuestFixturesSpec
                     , Test.FleetSpec
                     , Test.GcpToySpec
+                    , Test.MigratorSpec
                     , Test.QemuPgHaToySpec
                     , Test.ReportHairpinSpec
                     , Test.ReportInboundSpec
@@ -260,6 +260,8 @@ test-suite salmon-apps-test
                     , containers >=0.6.8 && <0.8
                     , process ^>=1.6.26.1
                     , network ^>=3.2.9.0
+                    , optparse-applicative ^>=0.19.0.0
+                    , optparse-generic ^>=1.5.3
                     , salmon-apps
                     , salmon-core ^>=0.1.0.0
                     , salmon-ops-recipes ^>=0.5.0.0

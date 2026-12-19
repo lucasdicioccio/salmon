@@ -9,6 +9,7 @@ import Options.Generic (ParseRecord (..))
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension (Op, Track', deps, notes, op, ref)
+import qualified Salmon.Builtin.Nodes.Debian.OS as DebianOS
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 
@@ -57,19 +58,22 @@ program =
     specOp _ (Migrate setup1 setup2) = [migrate setup2 `inject` migrateSuperUser setup1]
     specOp _ (BuildTemplate setup1 setup2 fp) = [buildTemplate fp setup1 setup2]
     specOp _ (Clone retention c) = [cloneOp retention c]
+    specOp _ (RemoteBuildTemplate a setup1 setup2 fp) = [remoteBuildTemplate DebianOS.psql DebianOS.openssl a fp setup1 setup2]
+    specOp _ (RemoteClone a retention c) = [remoteCloneOp DebianOS.psql a retention c]
 
 configure :: Configure IO Seed Spec
 configure = Configure go
   where
     go :: Seed -> IO Spec
-    go (Seed mode root1 tip1 root2 tip2 dbname username passfile extrausers) = do
+    go (Seed mode root1 tip1 root2 tip2 dbname username passfile extrausers madmin) = do
         setup1 <- prepare root1 tip1 dbname username extrausers passfile
         setup2 <- prepare root2 tip2 dbname username extrausers passfile
-        case mode of
-            InPlace -> pure $ Migrate setup1 setup2
-            AsTemplate -> BuildTemplate setup1 setup2 <$> fingerprintInputs setup1 setup2
-    go (CloneSeed dbname template owner retain) =
+        case (mode, madmin) of
+            (InPlace, _) -> pure $ Migrate setup1 setup2
+            (AsTemplate, Nothing) -> BuildTemplate setup1 setup2 <$> fingerprintInputs setup1 setup2
+            (AsTemplate, Just a) -> RemoteBuildTemplate a setup1 setup2 <$> fingerprintInputs setup1 setup2
+    go (CloneSeed dbname template owner retain madmin) =
         pure $
-            Clone
+            maybe Clone RemoteClone madmin
                 (if retain then Postgres.Retain else Postgres.Discard)
                 (Postgres.Clone dbname template owner)
