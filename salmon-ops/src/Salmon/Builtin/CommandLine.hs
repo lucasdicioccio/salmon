@@ -6,6 +6,7 @@ module Salmon.Builtin.CommandLine where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar)
+import Control.Concurrent.STM (atomically, writeTChan)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, void, when)
@@ -892,7 +893,41 @@ execCommandOrSeedWithRewrites ::
     Track' directive ->
     Command seed ->
     IO ()
-execCommandOrSeedWithRewrites serveR r rewrites0 genBase traceBase cmd = do
+execCommandOrSeedWithRewrites = execCommandOrSeedHooked defaultServeHooks
+
+{- | What a caller other than a command line may change about @run serve@:
+the role supervisor ("Salmon.Builtin.RoleSupervisor") runs the very same
+loop, listeners and fetcher, but is exec'd by PID 1 with the console on
+standard input and must neither read it nor stop on @quit@.
+'defaultServeHooks' is every version of @run serve@ before the hooks.
+-}
+data ServeHooks = ServeHooks
+    { hookFirstLines :: ![Serve.Line]
+    -- ^ pushed into the inbox after the start-up lines ('startupLines') and
+    -- before any other producer's, a 'Serve.Batch' included
+    , hookEnding :: !(Maybe Serve.Ending)
+    -- ^ in place of what @--once@ says ('Nothing': as it says)
+    , hookReadStdin :: !Bool
+    -- ^ whether standard input is a producer at all
+    }
+
+defaultServeHooks :: ServeHooks
+defaultServeHooks = ServeHooks [] Nothing True
+
+-- | 'execCommandOrSeedWithRewrites' with 'ServeHooks' for @run serve@; the
+-- other commands ignore them.
+execCommandOrSeedHooked ::
+    forall directive seed.
+    (ToJSON directive, FromJSON directive, ParseRecord seed) =>
+    ServeHooks ->
+    Reporter Serve.Report ->
+    Reporter (UpDown.Report Extension) ->
+    [Rewrite Extension] ->
+    Configure IO seed directive ->
+    Track' directive ->
+    Command seed ->
+    IO ()
+execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     case cmd of
         (Run (RunUp Nothing _ fmt wins override phase)) -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
@@ -1092,13 +1127,18 @@ execCommandOrSeedWithRewrites serveR r rewrites0 genBase traceBase cmd = do
                   stdinP = case (listen, binds) of
                       (Nothing, []) -> Serve.stdinProducer stdin
                       _ -> Serve.handleProducer (Serve.Origin "stdin") stdin
+                  stdinPs = [stdinP | hooks.hookReadStdin]
                   producersWith followR more =
                       startupFirst $ case follow of
-                          Nothing -> stdinP : more
-                          Just f -> Follow.follower followR pk modeVar appliedVar f (putMVar gate ()) : Follow.gated gate stdinP : more
-                  startupFirst ps = case startupLines startup of
-                      [] -> ps
-                      ls -> Serve.linesProducer (Serve.Origin "startup") ls (putMVar startupGate ()) : map (Follow.gated startupGate) ps
+                          Nothing -> stdinPs <> more
+                          Just f -> Follow.follower followR pk modeVar appliedVar f (putMVar gate ()) : map (Follow.gated gate) stdinPs <> more
+                  startupFirst ps = case (startupLines startup, hooks.hookFirstLines) of
+                      ([], []) -> ps
+                      (ls, firsts) -> firstLinesProducer ls firsts (putMVar startupGate ()) : map (Follow.gated startupGate) ps
+                  firstLinesProducer ls firsts primed =
+                      Serve.Producer $ \inbox -> do
+                          atomically (mapM_ (writeTChan inbox) (map (Serve.Line (Serve.Origin "startup")) ls <> firsts))
+                          primed
               -- the listener's reporters answer each socket client on its own
               -- connection, the HTTP server's answer each request with its
               -- own reports, and both hand everything on to the loop's own,
@@ -1126,7 +1166,7 @@ execCommandOrSeedWithRewrites serveR r rewrites0 genBase traceBase cmd = do
                         saidR = maybe id (\listener sr -> reportBoth sr (Socket.listenerNodeLogReporter listener)) mlistener (contramap Serve.attributed nodeLogR)
                     void $
                         Serve.serveSayingEnding
-                            (if once then Serve.AfterFirstPass else Serve.UntilQuit)
+                            (fromMaybe (if once then Serve.AfterFirstPass else Serve.UntilQuit) hooks.hookEnding)
                             (if overrideWins then Window.noWindows else Window.windowsAt (rights (map Window.parseWindow wins)))
                             saidR
                             observe

@@ -111,6 +111,7 @@ import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
 import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
+import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
 import qualified Test.InterruptedUpVmSpec as InterruptedUpVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
@@ -371,6 +372,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
               InitBootVmSpec.tests
             , -- the same, with a tree it builds itself (no root, no bridge)
               InitReattachVmSpec.tests
+            , RoleSupervisorSpec.tests
             , QemuResolveKernelSpec.tests
             , QemuShutdownSpec.tests
             , QuerySpec.tests

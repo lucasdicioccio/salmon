@@ -764,6 +764,13 @@ for something whose failure mode is "the VM does not boot".
    document and one converge pass. First real boot of a cabal-built role
    supervisor. Test at Layer 1 against a fake PID 1 speaking the protocol
    over a socketpair, before any VM.
+   *Entry point done (feature `faad9a41`):* `Salmon.Builtin.RoleSupervisor`
+   (`roleMain`): no argument under salmon-init is the supervisor (the boot
+   document `/etc/salmon-init.json` as a pull-mode document, one batch, then
+   `run serve --listen /run/<role>/serve.sock` with `quit` refused);
+   `<role>ctl` / `<role> ctl` is the client (`reboot`/`poweroff`/`halt` to
+   PID 1's socket); anything else is the ordinary CLI. See
+   `resources/module-notes.md` for what was run.
 4. **Supervision proper**: nothing to build — `Upkeep` tends the node from
    milestone 3 with its declared `Supervision`. The test is that killing a
    service under the VM brings it back by policy, and that a crash-looping

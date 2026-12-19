@@ -953,6 +953,71 @@ process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Ser
   boot test), the supervisor's fd-3 channel (`connectChannel`/`connectDefault`/`newSystemClient`), a
   user switch, `down` against the real `salmon-init`, and any recipe or binary using the node (none
   does yet). A converter from `Systemd.Service` to a `Spawn` is a separate follow-up card.
+### `Builtin/RoleSupervisor.hs`: the role supervisor's entry point and `<role>ctl` (feature `faad9a41`, milestone 3)
+
+`specs/salmon-as-init.md`, "The calling convention": one cabal-built role binary, three personalities chosen
+from argv alone (`personality`, pure). `roleMain role reporter configure (\client -> track)` is a role's whole
+`main`; `roleMainWith` adds the serve reporter and rewrites. The program gets the process's one
+`SalmonInit.newSystemClient` (opened on first use), so its `SalmonInit.service` nodes share one connection.
+
+- **Supervisor**: no argument *and* `SALMON_INIT_FD` set (salmon-init sets it for its supervisor slot). No argument
+  without it prints usage and exits 1, so a shell never starts a supervisor by accident. It takes the fd-3 channel
+  at once (one `query`, its answer one console line), puts `/dev/null` on fd 0 (the console is the getty's), reads
+  `roleBootDocument` (default `/etc/salmon-init.json`) **as a pull-mode document** (`{"salmon": 1, "id", "seeds"}`,
+  `Follow.Document`), and pushes its seeds as one `Serve.Batch` under origin `boot` (directives inline under label
+  `boot`): every declaration, then one convergence pass. Then it is `run serve --listen roleListen` (default
+  `/run/<role>/serve.sock`, its directory created) plus `roleServeArgs`, parsed by `run serve`'s own parser
+  (`serveCommand`; `--once` and unparseable flags refused, exit 2 so PID 1 restarts it on its backoff).
+  - A missing document: `roleStaticSeeds` (the compiled-in seeds; none by default, an empty world). A document that
+    cannot be read or parsed: reported on the console, **nothing declared** (not the static seeds), still serving;
+    fixing it means restarting the supervisor. A seed whose `Configure` fails is the loop's own `bad-seed`, the loop
+    goes on. With `--follow` in `roleServeArgs` the document is not read: the follower (and its `--follow-cache`) is
+    the source, which is how "or the cached follow document" is read.
+  - **`quit` is refused**: a new `Serve.Ending`, `QuitRefused` (`UntilQuit` but `quit`/`exit` answer a `BadCommand`
+    `quitRefusedText` and the loop reads on; no new report constructor, so no OpenAPI or golden change). It is also
+    refused from a `load`ed file. Stdin is not a producer at all.
+- **`CommandLine.execCommandOrSeedHooked`**: the old body of `execCommandOrSeedWithRewrites`, which is now it with
+  `defaultServeHooks` (`hookFirstLines = []`, `hookEnding = Nothing`, `hookReadStdin = True`), so every existing
+  binary runs exactly as before. The first lines go into the inbox right after `startupLines` (one producer pushes
+  both, under the same start-up gate); with neither, no start-up producer at all, as before.
+- **Client**: argv0 `<role>ctl` (a symlink) or a first argument `ctl`. `reboot`/`poweroff`/`halt` (alone) are a
+  protocol `OpShutdown` on `roleInitControl` (`/run/salmon-init/control`, root only), so they work with the
+  supervisor wedged. Anything else is one line (`ctlLine`: every word `Serve.quoteArg`ed, so the tokenizer reads the
+  same words back; QuickCheck) on the serve socket, the write side shut, every JSON report line copied to stdout as
+  bytes until the loop hangs up. Exit 1 when unreachable or a line is a `serve` `bad-command`/`bad-seed`/
+  `bad-directive`/`bad-load` or a `converge-stop` with `ok: false` (`reportFailed`); `quit` therefore exits 1.
+  Output is the socket's JSON, not text (owner decision listed on the PR).
+- **Ordinary CLI**: any other argv, through `getRecord` and `execCommandOrSeedWithRewrites` (`config`, `run tree`, ...).
+- **Fixture**: `SreBox.RoleSupervisorFixture` + executable `salmon-role-supervisor-fixture` (seed `--slot NAME
+  --seconds N`, one `SalmonInit.service` node running `/bin/busybox sleep N`; an invalid slot name fails `Configure`).
+  **Not** a `GuestFixtures.defaultTargets` entry, so the default guest-fixtures directive renders as before; build it
+  with `salmon-guest-fixtures config build --static --target salmon-role-supervisor-fixture`.
+- **Tests**: `Test.RoleSupervisorSpec` Layer 0 (personalities + property, ctl targets, `ctlLine` round trip
+  property and parse, boot lines + property, `serveCommand` equal to the CLI's parse, follow/http flags, `--once`
+  refused, defaults, `readBoot` missing/broken/wrong version/good, `reportFailed` + property) and Layer 1
+  (`superviseRole` in-process on a temp socket with a file-writing role: the document's seed converged once, `status`
+  answers, `quit` refused and the loop still serves, `up` and a failing seed from a client, `history` shows the boot
+  declaration; a broken document serves an empty world; no document uses the static seeds).
+  `Test.InitReattachVmSpec` gains a fourth boot, `RoleBoot` (Layer 3, opt-in): the role fixture as the supervisor
+  slot (no argument) with `/etc/salmon-init.json` placed beside it. It waits for the channel line and `booting from
+  /etc/salmon-init.json (id vm-boot-1, 1 seed(s))`, the node's `Spawned "sleeper" N`; checks the `sleep` is PID 1's
+  child and the supervisor too, the socket exists; `ctl status` exits 0 with a `status` report naming the sleeper,
+  `ctl quit` exits 1 with the refusal, a `salmon-role-supervisor-fixturectl` symlink in `/run/bin` answers
+  `status --select sleeper`, the supervisor is still the same pid; then `ctl poweroff` (PID 1's socket) powers the
+  guest off (seen on the monitor). It needs the static role fixture (`$SALMON_ROLE_SUPERVISOR_FIXTURE`, else the
+  musl output directory); the other three boots are unchanged and still use `salmon-init-supervisor-fixture`.
+- **What was run** (2026-12-19, qemu with KVM, the smoke tree's Debian 6.12 kernel, Ubuntu's static busybox, a musl
+  `salmon-init` from this tree): `Test.RoleSupervisorSpec` (19 cases) three times; the role fixture built static by
+  `salmon-guest-fixtures config build --static --target salmon-role-supervisor-fixture` (Alpine, ~55 MB); with
+  `SALMON_TEST_VMS=1`, `-p '/services survive/'` all 20 cases twice, the `RoleBoot` boot ~8 s, so the first real
+  boot of a cabal-built role supervisor under salmon-init as PID 1. The existing serve groups (`Salmon.Actions.Serve*`,
+  `serve --json-log`, http-server flag, OpenAPI, status sink, report JSON, pass phase: 300 cases) pass unchanged;
+  `cabal build all` passes.
+- **What was not run**: `--follow` from inside a guest (only the flag parsing is tested), `--http` in the guest, a
+  supervisor restart by PID 1 while the role's socket is held (the stale socket is replaced by `Socket`'s own rule,
+  untested here), `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
+  only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl
+  client typed) go to the console.
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
