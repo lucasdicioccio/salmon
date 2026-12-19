@@ -227,6 +227,8 @@ main = JWTSigningSpec.unlessSigningChild $ do
                 , -- second, so a -p on it pulls in only the light one above; a
                   -- container of its own, no PATH shim
                   PgBouncerSandboxSpec.tests
+                , -- an Alpine container and an nft shim on PATH: about ten seconds
+                  NetfilterVmsSpec.sandboxTests
                 , PgBouncerScramSpec.tests
                 , DebootstrapSpec.tests
                 , -- these two shim PATH, which is process-global

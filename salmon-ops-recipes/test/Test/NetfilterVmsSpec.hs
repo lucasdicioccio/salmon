@@ -33,16 +33,28 @@ the way out however the case ends. The harness's own CA and sshd drop-in are
 written to the tree as for every smoke boot.
 
 'tests' is the Layer 0 half: the argv of the new @delete@, the listing
-parser 'Netfilter.ruleHandles', and properties of both.
+parser 'Netfilter.ruleHandles', and properties of both; and the one
+normalisation 'Netfilter.skipIfNftRuleExists' and 'Netfilter.deleteNftRule'
+share ('Netfilter.findRuleHandles'), on @nft@ output captured from nftables
+1.1.7 (Alpine 3, in a rootless podman container with @NET_ADMIN@).
+
+'sandboxTests' (Layer 2) runs the node's own @up@, @check@ and @down@ against
+a real @nft@ in such a container (an @nft@ shim on @PATH@, as
+'withShimmedPath' does for other tools): rules @nft@ prints back in other
+words than they were declared in (counters with counts, @meta l4proto@
+folded, quoted interface names, spaced sets) are seen by the check, not added
+twice, and removed by @down@; a rule a declared one is a part of is not taken
+for it.
 -}
 module Test.NetfilterVmsSpec (
     tests,
+    sandboxTests,
     vmTests,
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (finally)
-import Control.Monad (forM_, unless)
+import Control.Exception (bracket, finally)
+import Control.Monad (forM_, unless, void)
 import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -60,6 +72,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension (Extension (..), Op, Track', deps, ignoreTrack, op, opAct)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Netfilter as Netfilter
+import qualified Salmon.Builtin.Nodes.Podman as Podman
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Ref (mkRef)
 import Test.Harness
@@ -135,6 +148,47 @@ tests =
             assertEqual "the chain line" [] (Netfilter.ruleHandles (Netfilter.RawRule ["chain", "input", "{"]) sampleListing)
         , testCase "an empty listing (no such chain) has no handles" $
             assertEqual "none" [] (Netfilter.ruleHandles (dropTcpFrom "10.99.0.9") "")
+        , testCase "counters, quota use and last-used are not part of a rule's text (nft 1.1.7 listing)" $ do
+            assertEqual
+                "counted"
+                [2]
+                (Netfilter.ruleHandles (Netfilter.RawRule ["ip", "daddr", "127.0.0.1", "counter", "quota", "10", "mbytes", "last", "accept"]) countedListing)
+            assertEqual
+                "declared with counts of its own"
+                [2]
+                (Netfilter.ruleHandles (Netfilter.RawRule ["ip daddr 127.0.0.1 counter packets 0 bytes 0 quota 10 mbytes last used never accept"]) countedListing)
+            assertEqual "a plain counter" [3] (Netfilter.ruleHandles (Netfilter.RawRule ["tcp", "dport", "9", "counter", "accept"]) countedListing)
+            assertEqual "no counter is another rule" [] (Netfilter.ruleHandles (Netfilter.RawRule ["tcp", "dport", "9", "accept"]) countedListing)
+        , testCase "normaliseRuleText drops nft's state and nothing else" $ do
+            assertEqual "counter" "tcp dport 9 counter accept" (Netfilter.normaliseRuleText "tcp dport 9 counter packets 12 bytes 3400 accept")
+            assertEqual "quota and last" "quota 10 mbytes last accept" (Netfilter.normaliseRuleText "quota 10 mbytes used 336 kbytes last used 35ms accept")
+            assertEqual "spaces" "iifname \"eth0\" accept" (Netfilter.normaliseRuleText "  iifname   \"eth0\"\taccept ")
+            assertEqual "a named counter stays" "counter name \"c\" accept" (Netfilter.normaliseRuleText "counter name \"c\" accept")
+        , testCase "a rule nft rewrites is found through its echo (nft 1.1.7)" $ do
+            let rewritten = Netfilter.RawRule ["meta", "l4proto", "tcp", "th", "dport", "9", "counter", "accept"]
+            assertEqual "not by its declared words" [] (Netfilter.ruleHandles rewritten countedListing)
+            let echoed = Netfilter.echoedRule scratchChain "salmon-canonical-7-1" canonicalEcho
+            assertEqual "the echo" (Just "tcp dport 9 counter packets 0 bytes 0 accept") echoed
+            assertEqual "by its echo" [3] (Netfilter.matchingHandles (maybe [] pure echoed) (Netfilter.listedRules countedListing))
+            assertEqual
+                "quoting and sets"
+                (Just "iifname \"eth0\" tcp dport { 80, 443 } accept")
+                (Netfilter.echoedRule scratchChain "salmon-canonical-7-2" canonicalEchoSet)
+            assertEqual "another scratch chain's line" Nothing (Netfilter.echoedRule scratchChain "salmon-canonical-7-3" canonicalEcho)
+            assertEqual "a refused transaction prints nothing" Nothing (Netfilter.echoedRule scratchChain "salmon-canonical-7-1" "")
+        , testCase "the canonical re-listing is one nft invocation: create, add, delete" $
+            assertEqual
+                "argv"
+                [ "-e", "create", "chain", "inet", "t", "salmon-canonical-7-1"
+                , ";", "add", "rule", "inet", "t", "salmon-canonical-7-1", "meta", "l4proto", "tcp", "th", "dport", "9", "accept"
+                , ";", "delete", "chain", "inet", "t", "salmon-canonical-7-1"
+                ]
+                (Netfilter.canonicalArgs scratchChain "salmon-canonical-7-1" (Netfilter.RawRule ["meta", "l4proto", "tcp", "th", "dport", "9", "accept"]))
+        , testCase "the handle is the line's last # handle" $
+            assertEqual
+                "comment"
+                [("ip saddr 1.2.3.4 drop comment \"x # handle 3\"", 9)]
+                (Netfilter.listedRules "\t\tip saddr 1.2.3.4 drop comment \"x # handle 3\" # handle 9\n")
         , testProperty "ruleHandles finds exactly the lines of that rule, in order" prop_handlesExact
         , testProperty "a rule with fewer words than a listed one never matches it" prop_noPartialMatch
         , testProperty "delete argv: the chain's coordinates, then the handle" prop_deleteArgv
@@ -160,6 +214,40 @@ sampleListing =
         , "\t\tip saddr 10.99.0.9 icmp type echo-request drop # handle 5"
         , "\t}"
         , "}"
+        ]
+
+-- | @nft -a list chain inet t c@ (nftables 1.1.7) after some loopback traffic.
+countedListing :: Text
+countedListing =
+    Text.unlines
+        [ "table inet t {"
+        , "\tchain c { # handle 1"
+        , "\t\ttype filter hook output priority filter; policy accept;"
+        , "\t\tip daddr 127.0.0.1 counter packets 4 bytes 336 quota 10 mbytes used 336 bytes last used 1ms accept # handle 2"
+        , "\t\ttcp dport 9 counter packets 0 bytes 0 accept # handle 3"
+        , "\t}"
+        , "}"
+        ]
+
+scratchChain :: Netfilter.Chain
+scratchChain = Netfilter.regularChain "c" (Netfilter.Table "t" Netfilter.Inet)
+
+-- | @nft -e@ of 'Netfilter.canonicalArgs' for @meta l4proto tcp th dport 9 counter accept@ (nftables 1.1.7).
+canonicalEcho :: Text
+canonicalEcho =
+    Text.unlines
+        [ "create chain inet t salmon-canonical-7-1"
+        , "add rule inet t salmon-canonical-7-1 tcp dport 9 counter packets 0 bytes 0 accept"
+        , "# new generation 6 by process 2686006 (nft)"
+        ]
+
+-- | The same for @iifname eth0 tcp dport {80,443} accept@.
+canonicalEchoSet :: Text
+canonicalEchoSet =
+    Text.unlines
+        [ "create chain inet t salmon-canonical-7-2"
+        , "add rule inet t salmon-canonical-7-2 iifname \"eth0\" tcp dport { 80, 443 } accept"
+        , "# new generation 8 by process 2676910 (nft)"
         ]
 
 newtype Word' = Word' Text deriving (Show, Eq)
@@ -201,6 +289,110 @@ prop_deleteArgv (Positive h) =
 prop_addArgv :: Words' -> Property
 prop_addArgv (Words' ws) =
     argv (Netfilter.AddRule filterChain (Netfilter.RawRule ws)) === (["nft", "add", "rule", "inet", "salmon_test_filter", "input"] <> map Text.unpack ws)
+
+-------------------------------------------------------------------------------
+-- Layer 2
+
+sandboxTests :: TestTree
+sandboxTests =
+    testGroup
+        "Netfilter.rule (Layer 2, nftables from Alpine 3 under rootless podman, NET_ADMIN in the container's netns)"
+        [ testCase "check and down find rules nft prints back in other words" $
+            requireExecutable "podman" (withNftContainer rewrittenRules)
+        ]
+
+sandboxTable :: Netfilter.Table
+sandboxTable = Netfilter.Table "salmon_test_l2" Netfilter.Inet
+
+sandboxChain :: Netfilter.Chain
+sandboxChain =
+    Netfilter.baseChain
+        "output"
+        sandboxTable
+        (Netfilter.BaseChainSpec Netfilter.FilterChain Netfilter.Output 0 Netfilter.Accept)
+
+-- | Each one listed by nft in other words than it is declared in.
+countedLoopback, foldedL4, quotedSet, shortDrop :: Netfilter.Rule
+-- counts grow with the pings the case sends
+countedLoopback = Netfilter.RawRule ["ip", "daddr", "127.0.0.1", "counter", "accept"]
+-- listed as @tcp dport 2223 counter packets 0 bytes 0 accept@
+foldedL4 = Netfilter.RawRule ["meta", "l4proto", "tcp", "th", "dport", "2223", "counter", "accept"]
+-- listed as @oifname "lo" tcp dport { 80, 443 } accept@
+quotedSet = Netfilter.RawRule ["oifname", "lo", "tcp", "dport", "{80,443}", "accept"]
+-- a part of 'decoyRule', which is not this rule
+shortDrop = Netfilter.RawRule ["tcp", "dport", "2224", "drop"]
+
+-- | Added by hand, not declared: contains 'shortDrop''s words.
+decoyRule :: [String]
+decoyRule = ["ip", "daddr", "10.0.0.1", "tcp", "dport", "2224", "drop"]
+
+sandboxRules :: [Netfilter.Rule]
+sandboxRules = [countedLoopback, foldedL4, quotedSet, shortDrop]
+
+withNftContainer :: (String -> IO ()) -> IO ()
+withNftContainer act = do
+    Podman.ContainerName name <- freshContainerName
+    let cname = Text.unpack name
+    bracket
+        (readProcessWithExitCode "podman" ["run", "-d", "--rm", "--name", cname, "--cap-add", "NET_ADMIN", "docker.io/library/alpine:3", "sleep", "600"] "")
+        (\_ -> void (readProcessWithExitCode "podman" ["rm", "-f", "-t", "0", cname] ""))
+        $ \(code, out, err) -> do
+            unless (code == ExitSuccess) (assertFailure ("podman run: " <> out <> err))
+            (icode, iout, ierr) <- podmanExecCapture cname ["apk", "add", "-q", "nftables"]
+            case icode of
+                ExitSuccess -> act cname
+                _ -> hPutStrLn stderr ("SKIPPED: could not install nftables in the container (apk needs the network): " <> iout <> ierr)
+
+rewrittenRules :: String -> IO ()
+rewrittenRules cname = withShimmedPath cname ["nft"] $ do
+    (r, _) <- capture
+    let g =
+            op "netfilter-sandbox-spec" (deps [Netfilter.rule r nftTrack sandboxChain rule | rule <- sandboxRules]) $ \x ->
+                x{ref = mkRef "netfilter-sandbox-spec" ("l2" :: Text)}
+    checks "before up (no table)" False sandboxRules
+    ok <- runUp g
+    assertBool "up failed" ok
+    listed <- sandboxListing
+    -- the declared words alone do not find the rewritten ones: the echo does
+    forM_ [foldedL4, quotedSet] $ \rule ->
+        assertEqual ("declared words found " <> show rule <> " in\n" <> Text.unpack listed) [] (Netfilter.ruleHandles rule listed)
+    checks "after up" True sandboxRules
+    -- loopback traffic: the counter of 'countedLoopback' moves
+    _ <- podmanExecCapture cname ["ping", "-c", "2", "-W", "1", "127.0.0.1"]
+    counted <- sandboxListing
+    assertBool ("the loopback counter did not move:\n" <> Text.unpack counted) (not ("ip daddr 127.0.0.1 counter packets 0 " `Text.isInfixOf` counted))
+    -- the decoy: a longer rule that contains 'shortDrop''s words
+    podmanExec_ cname (["nft", "add", "rule", "inet", "salmon_test_l2", "output"] <> decoyRule)
+    checks "with counts and the decoy" True sandboxRules
+    ok2 <- runUp g
+    assertBool "second up failed" ok2
+    again <- sandboxListing
+    assertEqual ("rules after a second up (four declared, one decoy):\n" <> Text.unpack again) 5 (length (Netfilter.listedRules again))
+    forM_ sandboxRules $ \rule -> do
+        hs <- Netfilter.findRuleHandles sandboxChain rule
+        assertEqual ("listed once after a second up: " <> show rule <> "\n" <> Text.unpack again) (Just 1) (length <$> hs)
+    noScratch
+    okDown <- runDown g
+    assertBool "down failed" okDown
+    checks "after down" False sandboxRules
+    after <- sandboxListing
+    assertEqual
+        ("only the decoy is left after down:\n" <> Text.unpack after)
+        [Netfilter.normaliseRuleText (Text.pack (unwords decoyRule))]
+        (map fst (Netfilter.listedRules after))
+    noScratch
+  where
+    checks what expectPresent rules =
+        forM_ rules $ \rule -> do
+            res <- Netfilter.skipIfNftRuleExists sandboxChain rule
+            let present = case res of Success -> True; _ -> False
+            assertEqual ("check " <> what <> " for " <> show rule <> ": " <> show res) expectPresent present
+    sandboxListing = do
+        (_, out, _) <- podmanExecCapture cname ["nft", "-a", "list", "chain", "inet", "salmon_test_l2", "output"]
+        pure (Text.pack out)
+    noScratch = do
+        (_, out, _) <- podmanExecCapture cname ["nft", "list", "ruleset"]
+        assertBool ("a scratch chain was left behind:\n" <> out) (not ("salmon-canonical" `Text.isInfixOf` Text.pack out))
 
 -------------------------------------------------------------------------------
 -- Layer 3
