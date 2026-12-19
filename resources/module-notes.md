@@ -921,6 +921,22 @@ process (spec 1b). `service :: Reporter Report -> Client -> Service -> Op`, `Ser
   passes the `Client` to its `Track'` as an argument (the track stays pure). It uses `connectDefault`:
   the fd in `SALMON_INIT_FD` the first time (marked close-on-exec, made non-blocking, the variable
   unset so children do not read it), `/run/salmon-init/control` after.
+- **Only the reader closes the socket** (feature `9648d3ab`, the fd-close audit). `loseConn` (a
+  send that failed, no answer in time, `closeClient`) used to `Socket.close` from the requester's
+  thread while the reader could be between `recv`'s `EAGAIN` and its `threadWaitRead`: a wait
+  registered on a closed fd, which on GHC 9.10.3 loses an IO-manager lock for the process (see
+  the `QemuShutdownSpec` paragraph, feature `c71d641a`). Now `loseConn` only `transportShutdown`s
+  (`shutdown(SHUT_RDWR)`, which ends the reader's `recv` with end of file and fails a blocked
+  send with `EPIPE`); the reader, once its loop ends, shuts down too and then closes under the
+  send lock, so no send is mid-wait either. A `connCloseLock` serializes shutdown and close, so a
+  shutdown never lands on an fd number the close freed. The test fake PID 1 does the same
+  (`closeFake` = `dropAll` = shutdown; each serving thread closes its own socket under its send
+  lock), and `overControlSocket`'s acceptor is a `withAsync`, gone before its listener closes.
+  *Run:* `-p /SalmonInit/` 20 times (50 tests each, all pass, no `EBADF`/`modifyFdOnce` line),
+  with the new `closeIsReaders` pinning the order (test thread: shutdown; reader: shutdown, close).
+  The non-heavy suite (`-p '!/containers and VMs/'`) once: 4047 tests, all pass, no `modifyFdOnce`.
+  *Not run:* the race itself (it cannot be lost in-process without poisoning the suite), and the
+  fd-3 channel and the real `salmon-init`, as before.
 - **Public text**: notes hold argv, cwd, user, group, umask and the environment's *names*; never its
   values (QuickCheck property). **Env values are fingerprinted under a key** (owner's answer, PR
   #381, as Quadlet): with `service_envKey = Just k` and an env, notes end with `env-values:
@@ -4114,6 +4130,41 @@ master branch has `registerFd_` undo the registration when `modifyFdOnce` throws
 the trigger. Its `closeFdWith` still puts the locks back only around `close(2)`. Until the
 project's GHC has that change, any code that waits on a socket another thread may already have
 closed can set this off. The product's listeners were not audited for it.
+
+**The product audit for that shape (feature `9648d3ab`, 2026-12-19).** The trigger is a thread
+*starting* a wait on an fd another thread has closed: `network`'s operations read the fd once
+(`withFdSocket`), try the call, and on `EAGAIN` `threadWaitRead`/`Write` that number, so a
+`Socket.close` from another thread between the two is the hazard. A thread already registered is
+fine (`closeFdWith` wakes it), and so is one killed first (`threadWait` unregisters on the
+exception; `killThread` and `cancel` return only once it is delivered). GHC `Handle`s are safe by
+construction: the read or write holds the handle's lock across its wait and `hClose` takes the same
+lock (on a duplex socket handle the read side first), so no wait starts after a close. Read, site by
+site (`network` 3.2.16, `warp` 3.4.22, `warp-tls` 3.4.19, `http-client` 0.7.19 from the plan):
+- **Unsafe, fixed:** `SalmonInit`'s client, `loseConn` closing under the reader (see its section).
+- `Serve.Socket` listener: the accept thread is a producer `serveProducers` kills before
+  `withUnixListener`'s release closes the socket; clients are `Handle`s. Safe.
+- `Serve.Http` (unix and TLS): warp is a `withAsync` cancelled (and waited for) before the socket is
+  closed; warp 3.4.22's own accept loop waits on the listener and a stop at once and closes the
+  listener after the loop; each connection socket is closed by its own thread; no shutdown handler
+  is installed (`warp-tls`'s `close sock` handler is the pre-3.4.18 path). `/events`' `race` kills
+  the body thread, it closes nothing. Safe.
+- `Client.Http`/the TUI: http-client closes a connection on the thread using it, or as an idle
+  pooled one nobody waits on; `withResponse` is one thread. Safe. Follow's registries,
+  `StatusSink` (a `withAsync` writer): http-client, the same. Safe.
+- `Report.Inbound`'s token listener: `withAsync serve` inside `finally (close s)`. Safe.
+- One-thread sockets (`Qemu.monitorCommand`/`withMonitor`, `RoleSupervisor.ctlServe`,
+  `Readiness`'s TCP probe, `Report`'s STUN and hairpin probes): `bracket socket close` with any
+  `timeout` on the same thread. Safe.
+- Process pipes (`Binary`, `Daemon`, `Detached`), `NodeLog`, `Podman`'s stdin password, owner-only
+  files (`Signature`, `WireGuard`, `Systemd`, `SecretDelivery`, `Filesystem`): `Handle`s, or raw
+  `Fd`s of regular files used and closed on one thread. Safe. `CommandLine.stdinOnDevNull` `dup2`s
+  over fd 0 on the one-shot path after stdin was read to its end. Safe.
+- Test code is not product, but the same shape in a spec poisons the whole suite: the
+  `SalmonInitServiceSpec` fake's `closeFake` closed sockets its serving threads were reading, and
+  is fixed alongside. Other specs were not audited.
+The experimental package was grepped too: http-client on one thread, a key file through
+`openFd`/`fdToHandle`, no threads. Safe. *Not checked:* `rs/`; `kitchen-sink`/`acme-not-a-joke`'s
+internals; GHC's own `process` internals; libraries beyond the call sites named above.
 
 **Executable stand-ins are written by a child (`Test.Harness.writeExecutable`).** A spec that
 writes a script and then execs it (or has the code under test exec it through `PATH`) failed

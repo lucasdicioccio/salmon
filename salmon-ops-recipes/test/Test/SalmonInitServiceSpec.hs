@@ -21,7 +21,7 @@ something the test makes happen. The real PID 1 is tested on its own side
 -}
 module Test.SalmonInitServiceSpec (tests) where
 
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO, myThreadId, threadDelay)
 import Control.Concurrent.Async (async, cancel, wait, waitCatch, withAsync)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
@@ -103,6 +103,7 @@ tests =
             , testCase "a lost connection re-attaches and keeps following" reconnects
             , testCase "a slot that ended while disconnected is LostExit" lostExit
             , testCase "nodes share one connection" sharesConnection
+            , testCase "closing the client shuts the socket down; its reader closes it, on its own thread" closeIsReaders
             , testCase "down stops a running slot" downStops
             , testCase "down on an idle slot only asks" downIdle
             , testCase "down withdraws a deferred start" downWithdraws
@@ -309,6 +310,9 @@ data FSlot = FIdle | FRunning !Int | FDeferred
 data FConn = FConn
     { fcSock :: !Socket.Socket
     , fcLock :: !(MVar ())
+    -- ^ held for every send, and by the serving thread while it closes
+    , fcCloseLock :: !(MVar ())
+    -- ^ held for a shutdown and for the close
     , fcSubs :: !(TVar [Slot])
     }
 
@@ -334,10 +338,14 @@ newFake =
         <*> newTVarIO (const True)
         <*> newTVarIO 0
 
+{- | Hang up on every connection still open; each serving thread closes its
+own socket. Closing here instead, while that thread may be about to wait
+on the socket, is what loses one of GHC 9.10.3's IO-manager locks for the
+rest of the suite (feature @9648d3ab@, as @QemuShutdownSpec@ did in
+@c71d641a@).
+-}
 closeFake :: Fake -> IO ()
-closeFake f = do
-    cs <- readTVarIO f.fConns
-    forM_ cs $ \c -> void (try @SomeException (Socket.close c.fcSock))
+closeFake = dropAll
 
 withFake :: (Fake -> IO a) -> IO a
 withFake = bracket newFake closeFake
@@ -352,14 +360,17 @@ fakeConnect f = do
 
 serveConn :: Fake -> Socket.Socket -> IO ()
 serveConn f sock = do
-    c <- FConn sock <$> newMVar () <*> newTVarIO []
+    c <- FConn sock <$> newMVar () <*> newMVar () <*> newTVarIO []
     atomically $ do
         modifyTVar' f.fConns (c :)
         modifyTVar' f.fConnects (+ 1)
     void $ forkIO $ do
         _ <- try @SomeException (loop c)
         atomically (modifyTVar' f.fConns (filter (\x -> x.fcSock /= sock)))
-        void (try @SomeException (Socket.close sock))
+        -- shut down first so a send blocked on the socket returns, then
+        -- close under the send lock: no send is about to wait on it
+        hangUp c
+        void (try @SomeException (withMVar c.fcLock (\_ -> withMVar c.fcCloseLock (\_ -> Socket.close sock))))
   where
     loop c = do
         bytes <- SocketBS.recv sock 70000
@@ -460,7 +471,11 @@ fakeStart f s = do
 dropAll :: Fake -> IO ()
 dropAll f = do
     cs <- readTVarIO f.fConns
-    forM_ cs $ \c -> void (try @SomeException (Socket.shutdown c.fcSock Socket.ShutdownBoth))
+    forM_ cs hangUp
+
+-- | Shut a connection down; its serving thread then reads end of file and closes it.
+hangUp :: FConn -> IO ()
+hangUp c = void (try @SomeException (withMVar c.fcCloseLock (\_ -> Socket.shutdown c.fcSock Socket.ShutdownBoth)))
 
 awaitSlot :: Fake -> Slot -> (FSlot -> Bool) -> IO ()
 awaitSlot f s p = within 10 $ atomically $ do
@@ -536,17 +551,19 @@ overControlSocket = withFake $ \f -> withSocketDir $ \dir -> do
         Socket.withFdSocket l Socket.setCloseOnExecIfNeeded
         Socket.bind l (Socket.SockAddrUnix path)
         Socket.listen l 4
-        acceptor <- async $ forever $ do
-            (s, _) <- Socket.accept l
-            Socket.withFdSocket s Socket.setCloseOnExecIfNeeded
-            serveConn f s
-        bracket (newClient (connectControl path)) closeClient $ \c ->
-            withAsync (runService silent c (svc webSpawn) (const (pure ()))) $ \a -> do
-                awaitSlot f "web" isRunning
-                fakeExit f "web" (P.Exited 0)
-                code <- within 10 (wait a)
-                assertEqual "exit code" ExitSuccess code
-        cancel acceptor
+        -- withAsync: the acceptor is gone before the listener is closed,
+        -- on the failure path too (see 'closeFake')
+        let acceptor = forever $ do
+                (s, _) <- Socket.accept l
+                Socket.withFdSocket s Socket.setCloseOnExecIfNeeded
+                serveConn f s
+        withAsync acceptor $ \_ ->
+            bracket (newClient (connectControl path)) closeClient $ \c ->
+                withAsync (runService silent c (svc webSpawn) (const (pure ()))) $ \a -> do
+                    awaitSlot f "web" isRunning
+                    fakeExit f "web" (P.Exited 0)
+                    code <- within 10 (wait a)
+                    assertEqual "exit code" ExitSuccess code
 
 attachesRunning :: IO ()
 attachesRunning = withFake $ \f -> withClient f $ \c -> do
@@ -668,6 +685,37 @@ sharesConnection = withFake $ \f -> withClient f $ \c -> do
             assertEqual "each its own exit" (ExitFailure 1, ExitFailure 2) (ca, cb)
     n <- readTVarIO f.fConnects
     assertEqual "one connection" 1 n
+
+{- | 'closeClient' (and every other way a connection is lost) only shuts the
+socket down; the reader, woken by that, is what closes it. A close from the
+thread losing the connection could land while the reader is between
+reading the descriptor and waiting on it, which GHC 9.10.3's IO manager
+does not survive (feature @9648d3ab@). The race itself cannot be shown
+in-process without poisoning the suite's IO manager; this pins the order.
+-}
+closeIsReaders :: IO ()
+closeIsReaders = withFake $ \f -> do
+    me <- myThreadId
+    seen <- newTVarIO []
+    let mark what = do
+            t <- myThreadId
+            atomically (modifyTVar' seen (++ [(what, t == me)]))
+        connect = do
+            t <- fakeConnect f
+            pure
+                t
+                    { transportShutdown = mark "shutdown" >> transportShutdown t
+                    , transportClose = mark "close" >> transportClose t
+                    }
+    c <- newClient connect
+    _ <- within 10 (request c (P.OpQuery Nothing))
+    closeClient c
+    events <- within 10 $ atomically $ do
+        es <- readTVar seen
+        unless (any ((== "close") . fst) es) retry
+        pure es
+    assertEqual "the test thread shuts down; the reader shuts down again and closes" [("shutdown", True), ("shutdown", False), ("close", False)] (events :: [(String, Bool)])
+    within 10 $ atomically $ readTVar f.fConns >>= \cs -> unless (null cs) retry
 
 -- | The node's @down@, as a one-shot @run down@ calls it.
 downOf :: Client -> Service -> IO ()
