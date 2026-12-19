@@ -3946,8 +3946,8 @@ bodies and answers, and acquire/wait/refresh/cancel, a 401 and an unreachable se
 in-process warp fake). **Not run:** against a live bucket, and the qemu tier with or without the
 lease.
 
-**Every non-heavy test has a twenty-minute bound (`Main.bounded`); a mitigation, the hang is not
-found.** One run in three of `-p '!/containers and VMs/' --hide-successes` once hung for more
+**Every non-heavy test has a twenty-minute bound (`Main.bounded`); a mitigation. The hang's cause
+was found later ("The suite hang's cause" below); the bound stays.** One run in three of `-p '!/containers and VMs/' --hide-successes` once hung for more
 than two hours, last output after `Test.ServeEventsSpec` (projectz feature dc82a482); the test
 was not identified. `bounded` sets tasty's `Timeout` to 20 min (the owner's choice over the
 first 10, 2026-12-18) on every tree outside `heavy`
@@ -3964,6 +3964,33 @@ failed, `--timeout 60s` overrode it, a heavy test passed. A standalone check tha
 1.6.26.1's own pipes do not leak into children spawned concurrently: 300 `readCreateProcess`
 alongside a spawn every 2 ms, none slow. *Not run:* the loop under load, which is the likeliest
 condition for the original hang.
+
+**The suite hang's cause: `QemuShutdownSpec` poisoned one of GHC's IO-manager locks (feature
+c71d641a).** `withFake`'s connection thread closed the fake monitor's listener while the accept
+loop could be between reading the listener's fd number and waiting on it. When the accept loop
+lost that race it waited on a closed fd, and GHC 9.10.3's IO manager (`registerFd_`) failed
+with `modifyFdOnce: invalid argument (Bad file descriptor)` (printed by the dying thread) but kept the
+failed registration in its callback table. The next fd given that number then cannot be closed:
+`closeFdWith` takes the callback-table locks under `uninterruptibleMask_`, `closeFd_` asks epoll
+to drop an fd epoll never had, and the `ENOENT` it throws leaves before the locks are put back.
+The fd stays open, and the lock that covers every fd with the same number mod 32 is gone for
+good. From then on any wait on, or close of, such an fd blocks forever: uninterruptibly for a
+close, which tasty's timeout cannot break, and the IO manager's own thread too if an event comes
+in for one. *Evidence:* the 4 `ServeHttpSpec` "no answer within 10s" stalls of `e771bfed`'s
+investigation (232 kept logs) are exactly the 4 runs whose log has that `modifyFdOnce` line
+(7 logs have it). In both stalls with an fd dump, the stuck connection is fd 45, and fd 13
+(45 - 32) is a stray socket. A standalone program on GHC 9.10.3 (wait on a closed fd 13, close
+the next fd 13, then a waiter on fd 45) never wakes, while fd 46 works. Run alone,
+`-p /Qemu.shutdown/` loses the race in 5 of 30 runs on master. *Fix:* the connection thread only
+removes the socket path (a `listening` probe then fails to connect, which is what `shutdown`
+polls for), and `withFake` closes the listener after `killThread` of the accept loop. The
+listener is also close-on-exec now. With the fix, 0 of 30 runs print any EBADF line (master:
+30 of 30, the dying accept loop). #393's one-connection-per-request clients only lowered the odds
+that a poisoned lock lands on a `ServeHttpSpec` fd. *Not fixed:* GHC 9.10.3 itself. GHC's
+master branch has `registerFd_` undo the registration when `modifyFdOnce` throws, which removes
+the trigger. Its `closeFdWith` still puts the locks back only around `close(2)`. Until the
+project's GHC has that change, any code that waits on a socket another thread may already have
+closed can set this off. The product's listeners were not audited for it.
 
 **Executable stand-ins are written by a child (`Test.Harness.writeExecutable`).** A spec that
 writes a script and then execs it (or has the code under test exec it through `PATH`) failed
@@ -5167,8 +5194,10 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   receive queue, warp's connection thread blocked, the fd absent from the IO manager's epoll
   set; warp 3.4.22 / network 3.2.16 / GHC 9.10.3), and the case failed "no answer within 10s"
   (about 1 run in 18 of the non-heavy suite, 3-4 copies at once; never with the Serve groups
-  alone). The cause is not known and is card `32c8e978`'s question; until it is answered, a
-  real keep-alive client (TUI, web UI, `rs/`) may see the same stall. The same change marks the
+  alone). The cause turned out not to be keep-alive: `QemuShutdownSpec` had poisoned a GHC
+  IO-manager lock earlier in the same process (see "The suite hang's cause" under the test
+  notes, feature c71d641a). Card `32c8e978` still asks whether a real keep-alive client (TUI,
+  web UI, `rs/`) has its own stall. The same change marks the
   client sockets close-on-exec, and `Socket.closeOnExec` marks the serve listeners
   (`withUnixListener`, its stale-path probe, and `withTcpListener`): `network`'s `socket` does
   not set `SOCK_CLOEXEC` (its `accept` does), so every child a node spawned held the listener
