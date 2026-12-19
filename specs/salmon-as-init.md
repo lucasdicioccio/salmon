@@ -777,6 +777,13 @@ for something whose failure mode is "the VM does not boot".
    milestone 3 with its declared `Supervision`. The test is that killing a
    service under the VM brings it back by policy, and that a crash-looping
    one parks after `supGiveUpAfter` rather than spinning.
+   *Tested (VM, feature `94991615`):* `Test.InitReattachVmSpec`'s `PolicyBoot`
+   (`SreBox.SupervisionRoleFixture`): the start order agrees with `run tree`
+   run on the host, a killed `OnFailure` service comes back, a `Never` one
+   does not, a `busybox false` gives up after 3. *Found:* a serve command
+   (even `status`) lets go of non-holding machines, and the next tending
+   starts the `Never` node again and gives the crasher a fresh tally (see
+   `resources/module-notes.md`); not asserted, an owner decision.
 5. **Reconfiguration**: `--follow` a registry (0d) from inside the VM, and
    supervisor binary replacement without dropping services — which is 1b's
    re-attach, tested by killing the supervisor and checking `status` from

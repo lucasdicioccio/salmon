@@ -54,6 +54,7 @@ library
                    , SreBox.CertClock
                    , SreBox.InitSupervisorFixture
                    , SreBox.RoleSupervisorFixture
+                   , SreBox.SupervisionRoleFixture
                    , SreBox.InterruptedUp
                    , SreBox.DebianPackageSmoke
                    , SreBox.CronFires
@@ -150,6 +151,17 @@ executable salmon-init-supervisor-fixture
 -- salmon-guest-fixtures --target. See src/SreBox/RoleSupervisorFixture.hs.
 executable salmon-role-supervisor-fixture
     main-is:          RoleSupervisorFixture.hs
+    hs-source-dirs:   fixtures
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-ops-recipes
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+-- The role of Test.InitReattachVmSpec's PolicyBoot case (Layer 3): services
+-- with declared Supervision policies under salmon-init. Built static by
+-- salmon-guest-fixtures --target. See src/SreBox/SupervisionRoleFixture.hs.
+executable salmon-supervision-role-fixture
+    main-is:          SupervisionRoleFixture.hs
     hs-source-dirs:   fixtures
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-ops-recipes
