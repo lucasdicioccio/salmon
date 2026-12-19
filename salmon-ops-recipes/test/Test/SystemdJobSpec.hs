@@ -47,7 +47,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import Data.Time (UTCTime, addUTCTime, defaultTimeLocale, formatTime)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, getModificationTime, getSymbolicLinkTarget, getXdgDirectory, pathIsSymbolicLink, removeFile)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -972,10 +972,18 @@ generatorTests =
         assertBool said ("Type=oneshot" `elem` lines said)
         case start of
             [l] -> do
+                -- compared as the words systemd hands to podman: podman 5.7
+                -- writes a space inside a quoted word as \x20, which systemd
+                -- decodes to the same argv as the literal space older ones wrote
+                let ws = execWords (drop 1 (dropWhile (/= '=') l))
                 -- detached, `systemctl start` would return before the command ran
-                assertBool l (not (" -d " `isInfixOf` l))
-                assertBool l ("docker.io/library/alpine:3 /bin/sh -c \"echo $$HOME 100%%\"" `isInfixOf` l)
+                assertBool l ("-d" `notElem` ws)
+                assertEqual l ["docker.io/library/alpine:3", "/bin/sh", "-c", "echo $$HOME 100%%"] (lastN 4 ws)
             other -> assertFailure ("not exactly one ExecStart: " <> show other)
+    , testCase "an ExecStart line is read into words as systemd unquotes them" $ do
+        assertEqual "" ["/bin/sh", "-c", "echo $$HOME 100%%"] (execWords "/bin/sh -c \"echo $$HOME 100%%\"")
+        assertEqual "" ["/bin/sh", "-c", "echo $$HOME 100%%"] (execWords "/bin/sh  -c \"echo\\x20$$HOME\\x20100%%\"")
+        assertEqual "" ["a b", "c'd", "e\"f", "g\\h", "i j"] (execWords "'a b' \"c'd\" \"e\\\"f\" g\\\\h i\\sj")
     , testCase "podman's generator keeps the stamp's two commands around its own" $ withGenerator $ withTempDir $ \dir -> do
         let c = report{Quadlet.containerUnitDir = dir, Quadlet.containerStamp = Just (dir </> "last run")}
         Text.writeFile (Quadlet.quadletPath c) =<< Quadlet.renderQuadlet c
@@ -999,6 +1007,36 @@ generatorTests =
         if present
             then act
             else hPutStrLn stderr ("SKIPPED: no quadlet generator at " <> generatorPath <> "; the container job was not checked against podman")
+
+{- | The words of a command line as systemd splits and unquotes them (quotes
+and C escapes; specifiers and @$@ are left as written). Enough for what the
+quadlet generator writes, not a full reimplementation.
+-}
+execWords :: String -> [String]
+execWords = go
+  where
+    go s = case dropWhile isSpaceC s of
+        "" -> []
+        s' -> let (w, rest) = word Nothing s' in w : go rest
+    word :: Maybe Char -> String -> (String, String)
+    word _ [] = ([], [])
+    word Nothing (c : cs)
+        | isSpaceC c = ([], cs)
+        | c == '"' || c == '\'' = word (Just c) cs
+    word (Just q) (c : cs) | c == q = word Nothing cs
+    word q ('\\' : cs) = let (c, cs') = unescape cs in prepend c (word q cs')
+    word q (c : cs) = prepend c (word q cs)
+    prepend c (w, rest) = (c : w, rest)
+    unescape ('x' : a : b : cs) | [(n, "")] <- readHex [a, b] = (toEnum n, cs)
+    unescape ('s' : cs) = (' ', cs)
+    unescape ('n' : cs) = ('\n', cs)
+    unescape ('t' : cs) = ('\t', cs)
+    unescape (c : cs) = (c, cs)
+    unescape [] = ('\\', [])
+    isSpaceC c = c == ' ' || c == '\t'
+
+lastN :: Int -> [a] -> [a]
+lastN n xs = drop (length xs - n) xs
 
 report :: Quadlet.Container
 report = Quadlet.containerJob (Podman.ContainerName "report") "docker.io/library/alpine:3" ["/bin/sh", "-c", "echo $HOME 100%"]
