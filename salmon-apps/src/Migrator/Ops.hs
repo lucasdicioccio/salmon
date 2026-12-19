@@ -148,9 +148,11 @@ The nested build mirrors the local one, every statement over libpq:
 
 Every connection takes the admin's server and extra libpq keywords
 (@sslmode@...). Each migration file is read at @up@ and sent on psql's stdin
-with @ON_ERROR_STOP@, so a file whose statement fails fails the build (the
-local admin script does not set it). The tools are parameters so a test can
-run the graph without @apt@.
+without @ON_ERROR_STOP@ ('Remote.psqlRemoteScriptRun'), as the local build
+runs it (@psql -f FILE@): a failing statement is reported on stderr and the
+rest of the file still runs. The statements salmon writes itself (roles,
+ownership, the template's own steps) still stop at their first error. The
+tools are parameters so a test can run the graph without @apt@.
 -}
 remoteBuildTemplate :: Track' (Binary "psql") -> Track' (Binary "openssl") -> Remote.Admin -> Text -> PGMigrate.MigrationSetup -> PGMigrate.MigrationSetup -> Op
 remoteBuildTemplate psql openssl a fp superuser owner =
@@ -186,7 +188,8 @@ ownershipSql :: Postgres.DatabaseName -> Postgres.RoleName -> Text
 ownershipSql db role = "ALTER DATABASE " <> Postgres.quoteIdent db <> " OWNER TO " <> Postgres.quoteIdent role <> ";\n"
 
 {- | A migration graph applied through an admin's connection: each file read
-at @up@ and sent on psql's stdin, after @prereq@ when there is one.
+at @up@ and sent on psql's stdin, after @prereq@ when there is one. Not
+stopped at a file's first error, as the local migrations are not.
 -}
 remoteMigrations :: Track' (Binary "psql") -> Remote.Admin -> Maybe Op -> PGMigrate.MigrationSetup -> Op
 remoteMigrations psql a prereq setup =
@@ -196,7 +199,7 @@ remoteMigrations psql a prereq setup =
     role = (Remote.admin_conn a).connstring_user.userRole
     script :: PGMigrate.MigrationFile -> Op
     script m =
-        withBinaryStdinAtUp psql (Remote.psqlRemoteRun a) (Remote.RemoteTemplateStep db) $ \batch ->
+        withBinaryStdinAtUp psql (Remote.psqlRemoteScriptRun a) (Remote.RemoteTemplateStep db) $ \batch ->
             op "pg-remote-script" (deps (toList prereq)) $ \actions ->
                 actions
                     { ref = mkRef "pg-remote-script" (Remote.adminSite a, role, db, m.path)

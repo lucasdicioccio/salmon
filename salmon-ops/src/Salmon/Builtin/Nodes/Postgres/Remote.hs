@@ -358,6 +358,16 @@ otherwise exits 0 after an error.
 psqlRemoteRun :: Admin -> Command "psql" RemoteStatement
 psqlRemoteRun a = Command (const (psqlRemoteProcess a ["-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=terse"]))
 
+{- | 'psqlRemoteRun' without @ON_ERROR_STOP@, for a caller's migration file:
+psql carries on past a failing statement and exits 0, as the local
+'Salmon.Builtin.Nodes.Postgres.adminScript' and @userScript@ (@psql -f FILE@)
+do, so a file behaves the same whichever way it is applied. A connection or
+authentication failure still exits non-zero. Every statement salmon writes
+itself keeps 'psqlRemoteRun'.
+-}
+psqlRemoteScriptRun :: Admin -> Command "psql" RemoteStatement
+psqlRemoteScriptRun a = Command (const (psqlRemoteProcess a ["-q", "-v", "VERBOSITY=terse"]))
+
 psqlRemoteProcess :: Admin -> [String] -> CreateProcess
 psqlRemoteProcess a extra =
     proc

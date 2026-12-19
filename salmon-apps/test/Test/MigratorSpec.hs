@@ -32,7 +32,8 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Process (readProcessWithExitCode)
+import System.Environment (getEnvironment)
+import System.Process (CmdSpec (..), CreateProcess (..), readCreateProcessWithExitCode, readProcessWithExitCode)
 import Test.QuickCheck (choose, elements, forAll, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -41,6 +42,7 @@ import Test.Tasty.QuickCheck (testProperty)
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Binary (Command (..))
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Postgres.Remote as Remote
 import Salmon.Op.Actions (Act (..))
@@ -227,6 +229,31 @@ graphTests =
         let c = nodeOf "pg-remote-clone" (run program remote)
         assertEqual "help" "clone p from template t at db:5432" c.extension.help
         assertEqual "notes" ["copied once: rebuilding the template does not refresh it", "down keeps the database"] c.extension.notes
+    , testCase "a migration file is sent without ON_ERROR_STOP, as locally; salmon's own statements keep it" $ do
+        let a = either (error . Text.unpack) id (Remote.adminFromConninfo "host=db user=admin sslmode=verify-full" "/run/admin.pass")
+            argv cmd = case cmdspec (prepare cmd (Remote.RemoteTemplateStep "t")) of
+                RawCommand exe args -> exe : args
+                ShellCommand sh -> [sh]
+            own = argv (Remote.psqlRemoteRun a)
+        assertEqual
+            "migration file argv"
+            [ "bash"
+            , "-c"
+            , "IFS= read -r -d '' PGPASSWORD || true; export PGPASSWORD; exec psql \"$@\""
+            , "psql"
+            , "-X"
+            , "-w"
+            , "-q"
+            , "-v"
+            , "VERBOSITY=terse"
+            , "-d"
+            , "sslmode='verify-full' host='db' port='5432' user='admin' dbname='admin'"
+            , "-f"
+            , "-"
+            ]
+            (argv (Remote.psqlRemoteScriptRun a))
+        assertEqual "the only difference" (filter (`notElem` ["-v", "ON_ERROR_STOP=1"]) own) (filter (/= "-v") (argv (Remote.psqlRemoteScriptRun a)))
+        assertBool "salmon's own statements still stop" ("ON_ERROR_STOP=1" `elem` own)
     ]
 
 -------------------------------------------------------------------------------
@@ -235,7 +262,9 @@ graphTests =
 skipped on a second pass, cloned (the superuser migration's extension, the
 owner migration's row, the owner owning table and database, the extra user
 able to log in with its generated password), rebuilt from nothing when a
-migration changes (an older clone untouched), then both taken down. Neither
+migration changes (an older clone untouched), the change holding a failing
+statement that the remote build carries on past exactly as the local build's
+@psql -f@ does (compared on a scratch database), then both taken down. Neither
 the admin password nor a generated one reaches the server log or the reports.
 -}
 remoteLifecycle :: IO ()
@@ -297,7 +326,22 @@ remoteLifecycle = requireExecutable "podman" $ requireExecutable "psql" $ requir
         (code, _, err) <- psqlAs "reader" readerPw "copy_one" "SELECT 1"
         assertEqual ("the extra user logs in with its generated password: " <> err) ExitSuccess code
 
-        appendFile (ownerDir </> "tip.sql") "INSERT INTO notes VALUES (2, 'second');\n"
+        -- a failing statement in a migration file: the rest of the file runs
+        -- and the build goes on, as with the local build's `psql -f FILE`
+        appendFile (ownerDir </> "tip.sql") "INSERT INTO migrator_no_such_table VALUES (1);\nINSERT INTO notes VALUES (2, 'second');\n"
+        _ <- sql "postgres" "CREATE DATABASE local_cmp"
+        env0 <- getEnvironment
+        let localRun path = do
+                -- the local build's own argv ('Postgres.adminScript'), pointed at the container
+                let cp = prepare (Postgres.psqlAdminRun port) (Postgres.AdminScript "local_cmp" path)
+                    env' = [("PGHOST", "127.0.0.1"), ("PGUSER", "postgres"), ("PGPASSWORD", adminPw)] <> [kv | kv@(k, _) <- env0, k `notElem` ["PGHOST", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSERVICE"]]
+                readCreateProcessWithExitCode cp{env = Just env'} ""
+        mapM_ (\f -> localRun f >>= \(c, _, e) -> assertEqual (f <> ": " <> e) ExitSuccess c) [suDir </> "tip.sql", ownerDir </> "base.sql"]
+        (localCode, _, localErr) <- localRun (ownerDir </> "tip.sql")
+        assertEqual "locally, the file with a failing statement exits 0" ExitSuccess localCode
+        assertBool ("locally, the failure is reported: " <> localErr) ("migrator_no_such_table" `Text.isInfixOf` Text.pack localErr)
+        (sql "local_cmp" "SELECT count(*) FROM notes" >>=) $ assertEqual "locally, the statement after it ran" "2"
+        _ <- sql "postgres" "DROP DATABASE local_cmp"
         v2 <- specOf tplArgs
         (nodeOf "pg-remote-template" (graphOf v2)).extension.check >>= \c -> assertBool ("changed inputs: " <> show c) (c /= Success)
         _ <- upC v2
@@ -305,7 +349,7 @@ remoteLifecycle = requireExecutable "podman" $ requireExecutable "psql" $ requir
         assertBool "rebuilt from nothing" (oid1 /= oid2)
         c2 <- specOf (cloneArgs "copy_two")
         _ <- upC c2
-        (sql "copy_two" "SELECT count(*) FROM notes" >>=) $ assertEqual "a new clone sees the change" "2"
+        (sql "copy_two" "SELECT count(*) FROM notes" >>=) $ assertEqual "a new clone sees the change, the statement after the failing one included, as locally" "2"
         (sql "copy_one" "SELECT count(*) FROM notes" >>=) $ assertEqual "an old one does not" "1"
 
         mapM_ (\c -> downC c >>= assertBool "a disposable clone goes down") [c1, c2]

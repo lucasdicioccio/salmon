@@ -7887,14 +7887,23 @@ over `remoteTemplate`/`remoteCloneDatabase`. What is load-bearing:
   runs into the same files as locally), the database given to the owner (`ALTER DATABASE … OWNER TO`, no check: it
   is inside the nested build, which starts from nothing), then the owner migrations as the owner, **each file** after
   those (`PGMigrate.MigrateWith`, a new `MigrateStyle`: the migration walk with the caller's node per file). Every
-  connection takes the admin's server and options. Files are read at `up` and sent on stdin with `ON_ERROR_STOP`,
-  which the local admin script does not set: a failing statement fails the remote build.
+  connection takes the admin's server and options. Files are read at `up` and sent on stdin **without**
+  `ON_ERROR_STOP` (`Remote.psqlRemoteScriptRun`), as the local build's `psql -f FILE` (`adminScript`, `userScript`):
+  a failing statement is reported on stderr, the rest of the file runs, psql exits 0 and the build goes on. Owner's
+  decision (2026-12-19): a file behaves the same whichever way it is applied. A connection or authentication failure
+  still fails the step; every statement salmon writes itself (roles, `OWNER TO`, the template's steps, clones) keeps
+  `ON_ERROR_STOP` (`psqlRemoteRun`). Both argvs are pinned in `Test.MigratorSpec`.
+- **Kept, by the owner's decision**: a password in the connection string is refused (the admin password comes only
+  from `--admin-password-file`), and so are multi-host strings.
 - The fingerprint is `fingerprintInputs`, unchanged: the site is not in it (it is in the `Ref`).
 Run: Layer 0 and Layer 2 in `salmon-apps` `Test.MigratorSpec` (`postgres:16-alpine` over TCP, `log_statement=all`,
 as the superuser `postgres`): build, locked and owned by the owner, check holds, a second pass evaluates nothing;
 clone holds the superuser migration's extension, the owner's row, the owner owns the table, the extra user logs in
 with its generated password; a changed migration rebuilds from nothing (new oid), a new clone sees it, an old one does
-not; clones and template go down; no password (admin or generated) in the server log or the reports. Not run: a
+not; the changed file holds a failing statement before an `INSERT`, and the remote build carries on past it and
+succeeds exactly as the local build's own argv (`psqlAdminRun`'s `AdminScript`, pointed at the container through
+`PGHOST`) does on a scratch database: exit 0, the error on stderr, the `INSERT` applied in both; clones and template
+go down; no password (admin or generated) in the server log or the reports. Not run: a
 non-superuser admin (the `OWNER TO` needs the admin to be able to `SET ROLE` to the owner on PostgreSQL 16, which a
 `CREATEROLE` admin is not by default), TLS options against a real server, a managed server, the shipped binary's
 `run up` (its `debs` node wants `apt`; the test runs the same graph in-process with the tools not installed), Layer 3.
