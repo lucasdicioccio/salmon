@@ -14,6 +14,8 @@ import System.IO (IOMode (ReadMode, WriteMode), withFile)
 import Control.Monad (forM_, void)
 import Data.Char (isDigit)
 import Data.Dynamic (toDyn)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.Unique (hashUnique, newUnique)
 import Data.Text (Text)
@@ -29,6 +31,7 @@ import System.Posix.Process (getProcessID)
 import System.Process (StdStream (UseHandle), waitForProcess)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess (..), proc)
+import System.IO.Unsafe (unsafePerformIO)
 
 -------------------------------------------------------------------------------
 data Report
@@ -176,24 +179,56 @@ rule r nft c nftrule =
 {- | @nft add rule@ is not idempotent on its own — reapplying the same rule
 appends a duplicate each time instead of a no-op (nft rule handles aren't
 content-addressed, so there's no equivalent of @ip route replace@ here).
-Instead, this checks whether the rule is already listed in its chain and, if
-so, reports 'Salmon.Actions.UpDown.Success' — the same "does the effect
-already exist" shape as 'Salmon.Actions.UpDown.skipIfFileExists', just backed
-by a command's output instead of the filesystem. If the chain itself doesn't
-exist yet (e.g. the very first run, before its dependency has created it) a
+Instead, this checks whether a line matching the rule's own rendered text is
+already present in the chain's listing and, if so, reports
+'Salmon.Actions.UpDown.Success' — the same "does the effect already exist"
+shape as 'Salmon.Actions.UpDown.skipIfFileExists', just backed by a command's
+output instead of the filesystem. If the chain itself doesn't exist yet (e.g.
+the very first run, before its dependency has created it) a
 'Salmon.Actions.UpDown.Failure' is naturally correct too: there is nothing to
 find, so nothing to skip.
 
-"Listed" is decided by 'findRuleHandles', the same lookup 'deleteNftRule'
-uses, so a rule the check sees is a rule the @down@ removes, and the other
-way round.
+The match is a substring match ('listedAsSubstring'): the declared words as
+they are, as before; then, when those are not found, through
+'normaliseRuleText' (counts, quota use and last-used dropped); then, only in
+a chain that has rules, @nft@'s own printing of the rule
+('cachedCanonicalRuleText', computed at most once per process for each
+declared text). So a rule whose words are a part of a longer listed rule is
+still taken for present, as it always was; only a rule @nft@ lists in other
+words is newly seen.
 -}
 skipIfNftRuleExists :: Chain -> Rule -> IO CheckResult
 skipIfNftRuleExists c nftrule = do
-    found <- findRuleHandles c nftrule
-    pure $ case found of
-        Just (_ : _) -> Success
-        _ -> Failure ("no such rule in the chain: " <> declaredText nftrule)
+    listing <- readNft (["-a", "list", "chain"] <> chainCoordinates c)
+    case listing of
+        Nothing -> pure absent
+        Just out
+            | listedAsSubstring nftrule [] out -> pure Success
+            | null (listedRules out) -> pure absent
+            | otherwise -> do
+                canonical <- cachedCanonicalRuleText c nftrule
+                pure $ case canonical of
+                    Just t | listedAsSubstring nftrule [t] out -> Success
+                    _ -> absent
+  where
+    absent = Failure ("no such rule in the chain: " <> declaredText nftrule)
+
+{- | 'skipIfNftRuleExists''s match, pure: the rule is listed when
+
+1. its declared words joined by single spaces are a substring of the
+   listing with the @# handle N@ suffixes taken off (what @nft list chain@
+   prints; the match the check always made), or
+2. the declared words, or one of the extra candidates (@nft@'s printing of
+   the rule), through 'normaliseRuleText', are a substring of a listed
+   rule's text through the same normalisation.
+-}
+listedAsSubstring :: Rule -> [Text] -> Text -> Bool
+listedAsSubstring nftrule@(RawRule terms) extra listing =
+    Text.unwords terms `Text.isInfixOf` withoutHandles
+        || or [cand `Text.isInfixOf` t | cand <- candidates, (t, _) <- listedRules listing]
+  where
+    withoutHandles = Text.unlines [fst (splitHandle line) | line <- Text.lines listing]
+    candidates = filter (not . Text.null) (fmap normaliseRuleText (declaredText nftrule : extra))
 
 {- | Removes every rule of the chain 'findRuleHandles' says is this rule, by
 handle: @nft delete rule@ takes a handle and nothing else. A chain that
@@ -210,22 +245,24 @@ deleteNftRule r c nftrule = do
         Binary.untrackedExec nftcommand cmd "" (contramap (RunNftCommand cmd) r)
 
 {- | The handles of the rules in the chain that are this rule, in listing
-order; 'Nothing' when the chain cannot be listed. The one lookup behind both
-'skipIfNftRuleExists' and 'deleteNftRule'.
+order; 'Nothing' when the chain cannot be listed. The lookup behind
+'deleteNftRule'.
 
 A listed rule is this rule when its text, through 'normaliseRuleText',
 equals one of two candidates through the same normalisation:
 
 1. the declared words ('declaredText');
 2. only when (1) matched nothing and the chain has rules: the rule as @nft@
-   itself prints it back ('canonicalRuleText'), which catches what @nft@
+   itself prints it back ('cachedCanonicalRuleText'), which catches what @nft@
    rewrites (@meta l4proto tcp th dport 9@ is listed as @tcp dport 9@,
    @iifname eth0@ as @iifname \"eth0\"@, @{80,443}@ as @{ 80, 443 }@, a
    @limit@ grows its default @burst@).
 
 The comparison is of whole rules, never a substring: a rule whose text is a
 part of a longer listed rule (@tcp dport 80 drop@ inside
-@ip saddr 10.0.0.1 tcp dport 80 drop@) is not that rule.
+@ip saddr 10.0.0.1 tcp dport 80 drop@) is not that rule, so a @down@ never
+deletes another rule. (The check, 'skipIfNftRuleExists', is a substring
+match: such a rule is taken for present there and kept here.)
 -}
 findRuleHandles :: Chain -> Rule -> IO (Maybe [Int])
 findRuleHandles c nftrule = do
@@ -237,7 +274,7 @@ findRuleHandles c nftrule = do
             case matchingHandles [declaredText nftrule] listed of
                 []
                     | not (null listed) -> do
-                        canonical <- canonicalRuleText c nftrule
+                        canonical <- cachedCanonicalRuleText c nftrule
                         pure (Just (matchingHandles (maybeToList canonical) listed))
                 hs -> pure (Just hs)
 
@@ -258,6 +295,32 @@ canonicalRuleText c nftrule = do
     scratch <- scratchChainName
     echoed <- readNft (canonicalArgs c scratch nftrule)
     pure (echoed >>= echoedRule c scratch)
+
+{- | 'canonicalRuleText', at most once per process for each family, table
+and declared text ('declaredText'): the first answer @nft@ gives is kept and
+reused by every later check and @down@ of that rule, so under @serve@ a rule
+declared in other words than @nft@ lists pays for the scratch transaction
+once, not on every check. Only an answer is kept: when @nft@ refuses (which
+commits nothing, so nothing shows in @nft monitor@), the next call asks again,
+since what it refused (a set the rule names not there yet) may be there by
+then.
+-}
+cachedCanonicalRuleText :: Chain -> Rule -> IO (Maybe Text)
+cachedCanonicalRuleText c nftrule = do
+    known <- Map.lookup key <$> readIORef canonicalCache
+    case known of
+        Just t -> pure (Just t)
+        Nothing -> do
+            answer <- canonicalRuleText c nftrule
+            forM_ answer $ \t -> atomicModifyIORef' canonicalCache (\m -> (Map.insert key t m, ()))
+            pure answer
+  where
+    key = (netFamily c.chainTable.tableFamily, c.chainTable.tableName, declaredText nftrule)
+
+-- | The process's 'cachedCanonicalRuleText' answers, by (family, table, declared text).
+canonicalCache :: IORef (Map.Map (Text, Text, Text) Text)
+canonicalCache = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE canonicalCache #-}
 
 -- | A chain name no declaration uses: this process's id and a fresh number.
 scratchChainName :: IO Text
