@@ -4203,15 +4203,27 @@ which sshd reads at every login), or two guests on one address. Now:
   host. It is a process-wide CAF (`unsafePerformIO`) so the addresses stay plain `Text` constants
   and no spec changed shape; without `SALMON_TEST_VMS=1` it is block 0 and nothing is locked.
   Literal addresses in `WireGuardMeshVmsSpec` (the expected endpoints) and `PgPairDemoSpec` (the
-  bouncer's hba line) now use the constants. A guest a killed run left up (its user unit outlives
-  the process) still answers on its address for the next run of that block, as before.
+  bouncer's hba line) now use the constants.
+- *A guest a killed run left up* (its user unit outlives the process) holds its address with no
+  lock. So a lease, once it holds a block's lock, probes the block's 13 addresses at once
+  (`addrAnswers`: a TCP connect to port 22, 500 ms each; accepted **or refused** counts, since a
+  live kernel resets a closed port) and, if any answers, gives the lock back and tries the next
+  block (`firstFreeBlock`), with a stderr NOTE naming the answering addresses. The probe runs
+  under the lock (two runs never both probe and take one block) and only when `salmontest0`
+  exists (without it no guest is up and `10.99.0.0/24` would follow the default route). Not seen:
+  a guest still in its bootloader or early kernel, or one whose firewall drops port 22
+  silently; such a guest's block is taken, as before. A first lease costs up to 0.5 s per block
+  tried when the bridge is up.
 - *Tap names and MACs*: a tap was `vmtap` + digits of `getCPUTime` and a MAC three bytes of it,
   likely to clash across two processes. The tap is now `vmtap` + block (2) + pid mod 10^5 + a
   counter (3); the MAC is `52:54:00` + the address's last three octets, unique among live guests.
 - *The bridge*: `ensureTestBridge`'s check-then-add runs under an `fcntl` lock
   (`/tmp/salmon-test-vm-addrs/bridge`) and an in-process `MVar`, so two first runs do not both add it.
 - Layer 0 in `QemuSmokeSpec.harnessTests` (block 0 is the old addresses, blocks disjoint and never
-  .0/.1/.255, MACs one per address, the kernel argument one word decoding to the key, the drop-in).
+  .0/.1/.255, MACs one per address, the kernel argument one word decoding to the key, the drop-in;
+  `firstFreeBlock` with fake leases/probes skips a held block and an answering one and gives the
+  latter back; `addrAnswers` on loopback: a listening port and a refused one answer, TEST-NET-1
+  `192.0.2.1` does not).
 *Run (2026-12-19):* `SALMON_TEST_VMS=1`, KVM, no podman on `PATH`, the root-built smoke tree:
 `-p '/real VM boot via withVm/'` once, then **two processes at once**: both passed, one on block 0
 (.2/.3) and one on block 1 (.18/.19), their smoke boots overlapping (40.8 s each), four guests on
@@ -4219,6 +4231,26 @@ one tree in all; then `-p '/Netfilter.rule (Layer 3/'` twice at once (block 0 an
 the one tree, with the tier's smoke-tree specs before it in each: `CertClockVmSpec`,
 `InterruptedUpVmSpec`, `DebianPackageVmSpec`, `CronTaskVmSpec`): 50 of 50 each, both passing. **Not run:** the Postgres/Patroni/WireGuard/PgPair VM specs (no
 trees here), rootless trees, a run as root, an old and a new harness on one tree at once, a 17th run.
+*Run after the rebase on master and the address probe (2026-12-19, same host, the rootless trees of
+`3cd0511d` under `SALMON_TEST_VMS_ROOT`, no podman on `PATH`):* the Layer 0 group (7 cases) passes.
+Two `-p '/real VM boot via withVm/'` at once (that time with podman still on `PATH`, so the Layer 2
+specs before it ran too): both smoke boots and fixture cases passed, on blocks 0 and 1; 3 Layer 2
+cases failed in each run on host port clashes between the two runs' containers (fixed ports, not
+this harness). With only `smoke`/`wg-*`/`cert-clock` under the root: `-p '/Netfilter.rule (Layer 3/'`
+twice and the WireGuard selection once, all at once (blocks 0, 1, 2): 52/52, 52/52, 51/51 (the WireGuard
+case skipped: its fixture was not on `PATH` outside `cabal test`). **The probe, for real:** three runs
+on the full root (blocks 0, 1, 2) were stopped mid-Patroni (one `SIGKILL`, two `SIGINT`); none tore down,
+leaving 9 guests up with no lease held. A smoke run then printed, for blocks 0, 1 and 2, `is not
+leased but 10.99.0.11, .12, .13 answer ... skipping the block` (.27-.29, .43-.45), took block 3
+(.50) and passed 26/26. The 9 guests and taps were then removed by hand.
+**Still shared: the tree.** The lease separates addresses, not trees. Specs that write into the 9p
+tree collide when two runs boot the same tree at once: three Patroni runs on one set of
+`patroni-N` trees failed T7 and T1 in all three (`Config is empty`, pgBackRest stanza errors: each
+run rewrote the others' `/etc/patroni`); two WireGuard runs on one `wg-left`/`wg-right` pair: one
+saw the other's peer after its second `up` (`/root/wg-mesh-host.json` on the shared tree), the other
+passed every assertion up to the known `down` failure. The smoke-tree specs (state under `/tmp` or
+`/run` in the guest) passed together. Alone, Patroni harness and T7 passed; T1 (Layer 3, never run
+before) failed after its revival (`ssh ... 10.99.0.11: No route to host`), not looked into.
 **A large file under a short path (feature `45ccb1f5`).** The 4 `Test.TunnelEdgeSpec` cases a
 long `TMPDIR` failed on in part 12's run (`81e25968`) were these, fixed above; confirmed
 (2026-12-15): with `TMPDIR` an 88-byte path, the 72 `SreBox.TunnelEdge` cases pass. The one left

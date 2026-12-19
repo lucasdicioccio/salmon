@@ -62,6 +62,8 @@ module Test.Harness (
     testVmAddrAt,
     vmAddrIn,
     vmAddrBlocks,
+    firstFreeBlock,
+    addrAnswers,
     macForAddr,
     vmSshCaCredential,
     vmSshCaKernelArg,
@@ -91,6 +93,7 @@ module Test.Harness (
 ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Exception (IOException, bracket, bracket_, onException, try)
 import Control.Monad (forM_, unless, void)
@@ -105,6 +108,9 @@ import Data.Maybe (mapMaybe)
 import qualified Data.Text as Text
 import qualified Network.Socket as Socket
 import Numeric (showHex)
+import Foreign.C.Error (eCONNREFUSED, Errno (..))
+import GHC.IO.Exception (IOException (ioe_errno))
+import System.Timeout (timeout)
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Actions.UpDown (downTree, upTree)
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack)
@@ -666,9 +672,14 @@ The lease is an @fcntl@ write lock on @\/tmp\/salmon-test-vm-addrs\/block-N@
 (a crash included), never by a child (@fcntl@ locks are not inherited, and the
 descriptor is close-on-exec). Not under 'shortTempBase': that follows
 @$TMPDIR@, and two runs with different @$TMPDIR@s would not see each other's
-leases, while the bridge is one per host. A guest a killed run left running
-(its user unit outlives the test process) still holds its address: a run that
-leases the same block finds it answering, as before.
+leases, while the bridge is one per host.
+
+A guest a killed run left running (its user unit outlives the test process)
+still holds its address after its lock is gone. So a block is only taken once
+none of its addresses answers ('addrAnswers' on the guests' ssh port, all at
+once, 'vmAddrProbeTimeout' each); a block that answers is released and the next
+one is tried ('firstFreeBlock'). The probe runs only when the bridge exists:
+without it no guest can be up, and @10.99.0.0\/24@ would go to the default route.
 
 Without @SALMON_TEST_VMS=1@ nothing is leased and the block is 0: the Layer 0
 cases that read these addresses take no lock and get the old values.
@@ -705,20 +716,76 @@ leaseVmAddrBlock = do
             -- shared by every user who runs the tier (the bridge is), so as
             -- open as /tmp itself; best effort when someone else made it
             _ <- try (setFileMode vmAddrLeaseDir 0o1777) :: IO (Either IOException ())
-            block <- firstFree [0 .. vmAddrBlocks - 1]
+            bridgeUp <- doesDirectoryExist ("/sys/class/net" </> Text.unpack (LinuxBridge.bridgeName testBridge))
+            let answering k
+                    | not bridgeUp = pure False
+                    | otherwise = do
+                        hits <- mapConcurrently (\o -> addrAnswers vmAddrProbeTimeout (vmAddrIn k o) 22) [2 .. vmAddrBlockSize - 2]
+                        let squatted = [vmAddrIn k o | (o, True) <- zip [2 .. vmAddrBlockSize - 2] hits]
+                        unless (null squatted) $
+                            hPutStrLn stderr ("NOTE: Layer 3 address block " <> show k <> " is not leased but " <> intercalate ", " (map Text.unpack squatted) <> " answer (a guest a killed run left up?): skipping the block")
+                        pure (not (null squatted))
+            block <-
+                firstFreeBlock lease answering [0 .. vmAddrBlocks - 1]
+                    >>= maybe (ioError (userError ("every one of the " <> show vmAddrBlocks <> " Layer 3 address blocks is leased or has a guest answering (" <> vmAddrLeaseDir <> "): too many runs at once, or guests left running"))) pure
             hPutStrLn stderr ("NOTE: the Layer 3 guests of this run (lease " <> vmAddrLeaseDir </> ("block-" <> show block) <> ") are at " <> Text.unpack (vmAddrIn block 2) <> " to " <> Text.unpack (vmAddrIn block (vmAddrBlockSize - 2)))
             pure block
   where
-    firstFree [] = ioError (userError ("every one of the " <> show vmAddrBlocks <> " Layer 3 address blocks is leased (" <> vmAddrLeaseDir <> "): too many runs at once"))
-    firstFree (k : ks) = do
-        leased <- try (lease k) :: IO (Either IOException ())
-        either (const (firstFree ks)) (const (pure k)) leased
-    -- The descriptor is kept open, unreferenced, for the life of the
-    -- process: closing it (or any other descriptor of this file) would
-    -- drop the lock.
+    -- On success the descriptor is kept open, unreferenced, for the life of
+    -- the process: closing it (or any other descriptor of this file) would
+    -- drop the lock. The release action is only for a block skipped because
+    -- its addresses answer.
     lease k = do
-        fd <- openFd (vmAddrLeaseDir </> ("block-" <> show k)) ReadWrite defaultFileFlags{creat = Just 0o666, cloexec = True}
-        setLock fd (WriteLock, AbsoluteSeek, 0, 0) `onException` closeFd fd
+        r <- try $ do
+            fd <- openFd (vmAddrLeaseDir </> ("block-" <> show k)) ReadWrite defaultFileFlags{creat = Just 0o666, cloexec = True}
+            setLock fd (WriteLock, AbsoluteSeek, 0, 0) `onException` closeFd fd
+            pure (closeFd fd)
+        pure (either (const Nothing) Just (r :: Either IOException (IO ())))
+
+{- | The first block that can be leased and none of whose addresses answers.
+@lease k@ is 'Nothing' when another run holds block @k@, else the action that
+gives it back; a leased block whose @answering@ probe is true is given back and
+skipped. The probe runs under the lease, so two runs never probe one block at
+once and then both take it.
+-}
+firstFreeBlock :: (Int -> IO (Maybe (IO ()))) -> (Int -> IO Bool) -> [Int] -> IO (Maybe Int)
+firstFreeBlock _ _ [] = pure Nothing
+firstFreeBlock lease answering (k : ks) = do
+    leased <- lease k
+    case leased of
+        Nothing -> firstFreeBlock lease answering ks
+        Just release -> do
+            busy <- answering k `onException` release
+            if busy
+                then release >> firstFreeBlock lease answering ks
+                else pure (Just k)
+
+{- | Whether something is at this address: a TCP connect to the port is
+accepted, or refused (a live kernel with nothing on the port sends a reset).
+No reply within the timeout (microseconds), or an unreachable host, is
+'False'. A guest still in its bootloader, or one whose firewall drops the
+port, does not answer.
+-}
+addrAnswers :: Int -> Text.Text -> Int -> IO Bool
+addrAnswers micros addr port = do
+    let hints = Socket.defaultHints{Socket.addrSocketType = Socket.Stream, Socket.addrFlags = [Socket.AI_NUMERICHOST, Socket.AI_NUMERICSERV]}
+    infos <- try (Socket.getAddrInfo (Just hints) (Just (Text.unpack addr)) (Just (show port))) :: IO (Either IOException [Socket.AddrInfo])
+    case infos of
+        Right (ai : _) -> do
+            r <-
+                timeout micros $
+                    bracket (Socket.openSocket ai) Socket.close $ \sock ->
+                        try (Socket.connect sock (Socket.addrAddress ai))
+            pure $ case r of
+                Nothing -> False
+                Just (Right ()) -> True
+                Just (Left e) -> fmap Errno (ioe_errno e) == Just eCONNREFUSED
+        _ -> pure False
+
+-- | How long 'addrAnswers' waits for each address of a block, in microseconds.
+-- A guest on the bridge answers (or resets) in well under a millisecond.
+vmAddrProbeTimeout :: Int
+vmAddrProbeTimeout = 500000
 
 {- | Fixed offset 2 of this run's block ('testVmAddrAt'), for single-VM tests.
 -}
