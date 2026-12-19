@@ -490,18 +490,32 @@ exitWithin conn q pid (Micros us) = do
 -- The client
 
 {- | One message out, one in, closing. 'transportRecv' answers 'Nothing' once
-the peer has closed. A record is a whole @SOCK_SEQPACKET@ record (length
-prefix included).
+the peer has closed, or once 'transportShutdown' has run. A record is a
+whole @SOCK_SEQPACKET@ record (length prefix included).
+
+'transportShutdown' ends the connection without freeing the descriptor:
+a 'transportRecv' or 'transportSend' waiting on it returns. Only the
+connection's reader calls 'transportClose', once nothing can be waiting on
+the descriptor or about to (see 'reader'). Closing a socket that another
+thread may be about to wait on is what GHC 9.10.3's IO manager cannot
+take: the wait registers on a closed descriptor, and the next descriptor
+given that number can never be closed (feature @9648d3ab@,
+@resources/module-notes.md@).
 -}
 data Transport = Transport
     { transportSend :: ByteString.ByteString -> IO ()
     , transportRecv :: IO (Maybe ByteString.ByteString)
+    , transportShutdown :: IO ()
     , transportClose :: IO ()
     }
 
 data Conn = Conn
     { connTransport :: !Transport
     , connSendLock :: !(MVar ())
+    -- ^ held for every send, and by the reader while it closes
+    , connCloseLock :: !(MVar ())
+    -- ^ held for a shutdown and for the close, so a shutdown never reaches
+    -- a descriptor number the close has freed and something else reused
     , connPending :: !(TVar (Map RequestId (TMVar Answer)))
     , connSubs :: !(TVar (Map Slot (Map Unique (TQueue Event))))
     , connDead :: !(TVar (Maybe Text))
@@ -594,6 +608,7 @@ socketTransport sock =
             -- refused by 'P.decodeFrame' rather than read as a short one.
             bytes <- SocketBS.recv sock (P.maxFrame + 1)
             pure (if ByteString.null bytes then Nothing else Just bytes)
+        , transportShutdown = Socket.shutdown sock Socket.ShutdownBoth
         , transportClose = Socket.close sock
         }
 
@@ -612,7 +627,7 @@ current c = modifyMVar c.clientConn $ \mc -> do
 
 open :: Transport -> IO Conn
 open t = do
-    conn <- Conn t <$> newMVar () <*> newTVarIO Map.empty <*> newTVarIO Map.empty <*> newTVarIO Nothing
+    conn <- Conn t <$> newMVar () <*> newMVar () <*> newTVarIO Map.empty <*> newTVarIO Map.empty <*> newTVarIO Nothing
     _ <- forkIO (reader conn)
     pure conn
 
@@ -620,13 +635,23 @@ open t = do
 subscribers. Anything PID 1 sends that cannot be routed (an unreadable
 record, a reply with no id) ends the connection, so that nothing waits on
 an answer that will not come.
+
+The reader is the only thread that closes the socket, and it does so last:
+it shuts the socket down first (which wakes a sender blocked on a full
+socket), then closes under the send lock, so no send is between reading
+the descriptor and waiting on it. Every other thread that ends the
+connection ('loseConn') only shuts it down, which wakes this thread's
+receive with end of file.
 -}
 reader :: Conn -> IO ()
 reader conn = do
     outcome <- try @SomeException loop
     let why = either (Text.pack . show) id outcome
     atomically (modifyTVar' conn.connDead (maybe (Just why) Just))
-    void (try @SomeException conn.connTransport.transportClose)
+    shutdownConn conn
+    void . try @SomeException $
+        withMVar conn.connSendLock $ \_ ->
+            withMVar conn.connCloseLock (\_ -> conn.connTransport.transportClose)
   where
     loop :: IO Text
     loop =
@@ -695,11 +720,19 @@ requestOn c conn o = do
         P.OpQuery s -> maybe "" id s
         P.OpShutdown _ -> ""
 
--- | Mark the connection dead and close it: the next use opens another.
+{- | Mark the connection dead and shut it down: the next use opens another.
+The reader, woken by the shutdown, closes it ('reader').
+-}
 loseConn :: Conn -> Text -> IO ()
 loseConn conn why = do
     atomically (modifyTVar' conn.connDead (maybe (Just why) Just))
-    void (try @SomeException conn.connTransport.transportClose)
+    shutdownConn conn
+
+-- | 'transportShutdown', never throwing (a socket already closed is fine).
+shutdownConn :: Conn -> IO ()
+shutdownConn conn =
+    void . try @SomeException $
+        withMVar conn.connCloseLock (\_ -> conn.connTransport.transportShutdown)
 
 -- | A local queue for the slot's events on this connection, for the body.
 withSubscription :: Conn -> Slot -> (TQueue Event -> IO a) -> IO a
