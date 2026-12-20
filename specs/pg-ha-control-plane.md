@@ -306,9 +306,12 @@ Two independently-shippable pieces, not one:
    `resources/module-notes.md`: node_exporter on every machine of the database tier, HAProxy's own exporter on
    every box, Patroni's `/metrics` on every member, one `file_sd_configs` file written on the commanding machine
    (owner's answer on PR 429: not shipped to the collector; the operator points Prometheus at it, or a later card
-   ships it). No alert rules, dashboards or collector: the stack question below is still open; alert rules,
-   TLS/auth for the exporters and node_exporter's hardening are separate cards. PgBouncer's own metrics are
-   opt-in `mon_pgbouncer`, see "`mon_pgbouncer`" in `resources/module-notes.md`.)
+   ships it). No dashboards or collector: the stack question below is still open; TLS/auth for the exporters
+   and node_exporter's hardening are separate cards. PgBouncer's own metrics are opt-in `mon_pgbouncer`, see
+   "`mon_pgbouncer`" in `resources/module-notes.md`. Alert rules: opt-in `mon_alerts` (feature `4a3595b2`, see
+   "`mon_alerts`" in the module notes), one Prometheus rule file written on the commanding machine beside the
+   targets file, loaded by the operator; they report, nothing acts on them. A later card shipping the targets
+   file to the collector ships the rule file too.)
 
 ## Future work
 

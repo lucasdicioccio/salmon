@@ -28,8 +28,10 @@ database tier, plus HAProxy's own exporter and Patroni's own @\/metrics@.
   it, and it waits for nothing: the file is worth having while a member is
   down.
 
-No alert rules, no dashboards, no collector: those wait on the choice of a
-monitoring stack (the spec's open question).
+No dashboards, no collector: those wait on the choice of a monitoring stack
+(the spec's open question). Alert rules over these targets, when asked for
+('mon_alerts'), are "ControlPlane.Patroni.Alerts"'s: a rule file beside the
+targets file.
 
 Without @cp_monitoring@ none of this exists: every new directive field is
 absent from the JSON, and every file, @ref@, @help@ and @note@ is what it

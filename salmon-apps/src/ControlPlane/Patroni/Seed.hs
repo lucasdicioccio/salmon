@@ -45,6 +45,7 @@ module ControlPlane.Patroni.Seed (
     ReplicaAppSeed (..),
     MonitoringSeed (..),
     PgBouncerMetricsSeed (..),
+    AlertsSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -333,7 +334,8 @@ instance ToJSON ReplicaAppSeed
 
 {- | Health and lag metrics for the database tier, for a collector that
 already runs (Prometheus, or anything reading @file_sd_configs@). Nothing
-here installs the collector, nor writes alert rules or dashboards.
+here installs the collector, nor writes dashboards; alert rules are a file
+of their own, only when 'mon_alerts' asks for them.
 
 * __Every member__: Patroni's own @GET \/metrics@ on its REST API (the
   'ClusterSeed.cluster_rest_port' the HAProxy boxes already ask), which says
@@ -379,6 +381,9 @@ data MonitoringSeed
     -- ^ PgBouncer's own metrics on every bouncer. Absent: no bouncer's
     -- file, unit, @ref@, @help@, @note@ or directive changes, and the
     -- targets file lists what it listed.
+    , mon_alerts :: Maybe AlertsSeed
+    -- ^ Prometheus alert rules over these targets, in a file of their own
+    -- ("ControlPlane.Patroni.Alerts"). Absent: no rules, nothing written.
     }
     deriving (Eq, Show, Generic)
 
@@ -415,3 +420,34 @@ data PgBouncerMetricsSeed
 
 instance FromJSON PgBouncerMetricsSeed
 instance ToJSON PgBouncerMetricsSeed
+{- | Alert rules for the monitored tier: one Prometheus rule file, written on
+the commanding machine beside the targets file, loaded by Prometheus'
+@rule_files@ (the operator's, like the targets file). The rules report;
+nothing acts on them, and none names a member as leader or replica.
+-}
+data AlertsSeed
+    = AlertsSeed
+    { alerts_rules_file :: FilePath
+    -- ^ absolute, @.yml@ or @.yaml@, not the targets file.
+    , alerts_lag_bytes :: Maybe Integer
+    -- ^ replay lag, in bytes, beyond which a member is reported. Absent:
+    -- @cp_replicas@' 'rep_max_lag_bytes' when declared (past it, the
+    -- replica listener sends the member no reads); else 1048576, the
+    -- @maximum_lag_on_failover@ salmon's Patroni configuration renders
+    -- (past it, Patroni does not fail over to the member).
+    , alerts_lag_seconds :: Maybe Int
+    -- ^ also report a member with WAL left to replay whose last replayed
+    -- transaction is older than this. Absent: no such rule (Patroni exports
+    -- no clock of the leader's, so this is an upper bound, not a lag).
+    , alerts_lag_for :: Maybe Text
+    -- ^ how long lag lasts before it is reported, a Prometheus duration.
+    -- Absent: @5m@.
+    , alerts_for :: Maybe Text
+    -- ^ how long every other condition lasts before it is reported.
+    -- Absent: @1m@, longer than a leader change takes with the @ttl@ and
+    -- @loop_wait@ salmon renders.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON AlertsSeed
+instance ToJSON AlertsSeed

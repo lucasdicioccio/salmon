@@ -56,6 +56,7 @@ module ControlPlane.Spec (
     CollectorSetup (..),
     ScrapeGroup (..),
     ScrapeTarget (..),
+    AlertRulesSetup (..),
 ) where
 
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
@@ -222,20 +223,24 @@ data PatroniPlan
     -- monitoring only. Absent from the JSON when 'Nothing' (unlike
     -- 'ppl_dns', which says @null@), so a plan without monitoring is the
     -- same directive as before.
+    , ppl_alert_rules :: Maybe AlertRulesSetup
+    -- ^ the alert rule file, written on the commanding machine, with
+    -- monitoring's alerts only. Absent from the JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON PatroniPlan
 
-{- | The generic encoding, less a 'Nothing' 'ppl_cluster_config' or
-'ppl_scrape_targets'. The default 'toEncoding' goes through this 'toJSON' (keys in
+{- | The generic encoding, less a 'Nothing' 'ppl_cluster_config',
+'ppl_scrape_targets' or 'ppl_alert_rules'. The default 'toEncoding' goes through this 'toJSON' (keys in
 order), as before the fields existed.
 -}
 instance ToJSON PatroniPlan where
     toJSON p = case genericToJSON defaultOptions p of
         Object o ->
             Object
-                ( maybe (KeyMap.delete "ppl_scrape_targets") (const id) p.ppl_scrape_targets
+                ( maybe (KeyMap.delete "ppl_alert_rules") (const id) p.ppl_alert_rules
+                    . maybe (KeyMap.delete "ppl_scrape_targets") (const id) p.ppl_scrape_targets
                     . maybe (KeyMap.delete "ppl_cluster_config") (const id) p.ppl_cluster_config
                     $ o
                 )
@@ -627,3 +632,30 @@ data ScrapeTarget
 
 instance FromJSON ScrapeTarget
 instance ToJSON ScrapeTarget
+
+{- | The alert rule file ("ControlPlane.Patroni.Alerts"), written by the
+deployment's node on the commanding machine beside the targets file.
+Loading it into Prometheus (@rule_files@) is the operator's.
+-}
+data AlertRulesSetup
+    = AlertRulesSetup
+    { ars_name :: Text
+    -- ^ the deployment's name, the @cp_deployment@ label every rule selects.
+    , ars_scope :: Text
+    , ars_file :: FilePath
+    , ars_lag_bytes :: Integer
+    , ars_lag_seconds :: Maybe Int
+    -- ^ 'Nothing': no seconds rule.
+    , ars_lag_for :: Text
+    , ars_for :: Text
+    , ars_kept_labels :: [Text]
+    -- ^ the declaration's own target labels ('mon_labels''s names), kept by
+    -- the rules that sum over the cluster, so an alert can still be routed
+    -- on them.
+    , ars_replica_listener :: Bool
+    -- ^ whether the boxes have a replica listener (and a rule about it).
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON AlertRulesSetup
+instance ToJSON AlertRulesSetup
