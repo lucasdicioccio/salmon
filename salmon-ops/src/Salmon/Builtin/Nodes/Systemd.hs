@@ -964,6 +964,11 @@ data SystemCtlCall
     | -- | @mask --now@: stops the unit and points it at @\/dev\/null@
       Mask Scope UnitTarget
     | Unmask Scope UnitTarget
+    | -- | @kill --kill-whom=main --signal=SIG@: the signal to the unit's main
+      -- process only, not to the rest of its control group (a @KillMode=process@
+      -- unit's children, Patroni's Postgres for one, are left alone). Fails when
+      -- the unit has no main process.
+      SignalMain Scope UnitTarget Text
     deriving (Show)
 
 callSystemctl :: Command "systemctl" SystemCtlCall
@@ -979,6 +984,7 @@ callSystemctl = Command go
     go (Disable sc u) = proc "systemctl" (scopeArgs sc <> ["disable", "--now", Text.unpack u])
     go (Mask sc u) = proc "systemctl" (scopeArgs sc <> ["mask", "--now", Text.unpack u])
     go (Unmask sc u) = proc "systemctl" (scopeArgs sc <> ["unmask", Text.unpack u])
+    go (SignalMain sc u sig) = proc "systemctl" (scopeArgs sc <> ["kill", "--kill-whom=main", "--signal=" <> Text.unpack sig, Text.unpack u])
 
 {- | A unit that must never run, masked rather than merely disabled: a
 disabled unit can still be started by anything that @Wants=@ it (Debian's

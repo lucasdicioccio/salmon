@@ -95,11 +95,17 @@ import Network.HTTP.Types.Status (statusCode)
 import Network.HTTP.Types.URI (renderSimpleQuery)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath (takeDirectory, (</>))
+import qualified System.Posix.Files as Posix
 import qualified System.Posix.Types as Posix
+import System.Environment (getEnvironment)
+import System.Exit (ExitCode (..))
+import System.Process (CreateProcess (env), proc, readCreateProcessWithExitCode)
+import Data.Time.Clock.POSIX (POSIXTime)
+import qualified Data.Text.Encoding.Error as TextError
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
+import Salmon.Builtin.Nodes.Binary (Binary, justInstall, withBinary)
 import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -543,8 +549,9 @@ waitReady c = go (max 1 c.pat_ready_timeout_seconds)
 -------------------------------------------------------------------------------
 
 {- | One Patroni member: the binary, the configuration directory, @patroni.yml@,
-the credentials file's ownership, Debian's cluster unit masked, the unit, and
-on top a node whose @check@ is 'checkMember'.
+the credentials file's ownership, Debian's cluster unit masked, the unit, a
+reload of the running Patroni when @patroni.yml@ changed under it
+('configReload'), and on top a node whose @check@ is 'checkMember'.
 
 @down@ stops the service (through the unit node) and leaves Postgres' data
 directory alone: it is the member's memory, and whether to destroy it is not a
@@ -557,7 +564,7 @@ patroniMember ::
     PatroniConfig ->
     Op
 patroniMember r systemctl patroniBin c =
-    op "patroni-member" (deps [service]) $ \actions ->
+    op "patroni-member" (deps [configReload r systemctl c service]) $ \actions ->
         actions
             { help = "a Patroni cluster member, answering on its REST API"
             , notes = ["role is reported, never judged", "etcd v3 only", "Postgres layout: postgresql-common"]
@@ -583,6 +590,156 @@ patroniMember r systemctl patroniBin c =
     secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode))
 
     mask = Systemd.maskedUnit r systemctl Systemd.System (debianClusterUnit c)
+
+{- | Has the running Patroni read the @patroni.yml@ on disk? If not, a reload:
+@SIGHUP@ to Patroni's main process (@systemctl kill --kill-whom=main@), what
+@patronictl reload@ and @POST \/reload@ ask for too, without needing the
+REST API's credentials. Never a restart, of Patroni or of Postgres, and
+never a switchover (projectz feature @bb2a56c9@, the owner's decision on the
+merge of PR 449).
+
+Patroni does not re-read its configuration by itself. On a reload it
+rewrites @pg_hba.conf@ from @postgresql.pg_hba@ and @postgresql.conf@ from
+the local @postgresql.parameters@ and reloads Postgres (a @SIGHUP@ to the
+postmaster, which keeps running). A changed parameter that Postgres takes
+only at start is left __pending__: Patroni reports @pending_restart@ in
+@GET \/patroni@, 'checkMember' does not judge it, and nothing here restarts
+anything; restarting a pending member is the cluster config node's
+("Salmon.Builtin.Nodes.Patroni.ClusterConfig"), or the operator's.
+
+__The check__ ('reloadVerdict') reads, without touching anything: the
+unit's @ActiveState@ and @ExecMainStartTimestamp@ (microseconds, under
+@TZ=UTC@: when Patroni's current process started, which is when it read
+its configuration; an automatic restart by systemd moves it too),
+@patroni.yml@'s ctime and
+content fingerprint, and the fingerprint the last reload recorded
+('reloadMarkerFile'). The file is current for Patroni when it did not change
+after Patroni started (a start reads it), or when its fingerprint is the one
+recorded at the last reload. A unit that is not running is satisfied too:
+there is nothing to reload, and its next start reads the file.
+'Salmon.Builtin.Nodes.Filesystem.filecontents' rewrites @patroni.yml@ only
+when its bytes change, so an unchanged declaration never reloads.
+
+__@up@__ reads the file's fingerprint, signals, then records the fingerprint.
+A file rewritten between the read and the signal is reloaded in its newer
+form and recorded in its older one, so the next pass reloads once more (the
+safe direction). Patroni applies the reload at its next cycle (within
+@loop_wait@); @up@ does not wait for it.
+
+The fingerprint is 'FS.hashBytes' of the file, the same @content-hash@
+the file node shows in its @notes@: @patroni.yml@ carries no credential. It
+is in this node's @notes@ as well, so a re-declaration with another
+@patroni.yml@ makes the node @Stale@ under @run serve@, and its check runs.
+The marker is a dot file beside @patroni.yml@, which Patroni does not load
+(it loads @*.yml@ and @*.yaml@). @down@ does nothing.
+-}
+configReload :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> PatroniConfig -> Op -> Op
+configReload r systemctl c service =
+    withBinary systemctl Systemd.callSystemctl hup $ \signal ->
+        op "patroni-config-reload" (deps [service]) $ \actions ->
+            actions
+                { help = "reloads Patroni (never restarts it) when " <> Text.pack (patroniFile c) <> " changed after Patroni read it"
+                , notes =
+                    [ "SIGHUP to Patroni's main process; Postgres is reloaded by Patroni, not restarted"
+                    , "a parameter that needs a restart is left pending (pending_restart); nothing here restarts"
+                    , "patroni.yml content-hash: " <> FS.hashBytes (Text.encodeUtf8 (renderPatroni c))
+                    ]
+                , ref = mkRef "patroni-config-reload" (patroniFile c)
+                , check = checkReload c
+                , up = reloadAt (patroniFile c) (reloadMarkerFile c) (signal (contramap (Systemd.CallSystemCtl hup) r))
+                , down = pure ()
+                }
+  where
+    hup = Systemd.SignalMain Systemd.System unitName "SIGHUP"
+    unitName = (unitConfig c).config_target
+
+-- | Where 'configReload' records the fingerprint of the @patroni.yml@ it last had Patroni reload.
+reloadMarkerFile :: PatroniConfig -> FilePath
+reloadMarkerFile c = c.pat_config_dir </> ".patroni.yml.reloaded"
+
+-- | What 'configReload''s check reads, before judging it ('reloadVerdict').
+data ReloadObservation
+    = ReloadObservation
+    { ro_active_state :: Maybe Text
+    -- ^ the unit's @ActiveState@
+    , ro_started :: Maybe POSIXTime
+    -- ^ its @ExecMainStartTimestamp@: when Patroni's current process started
+    , ro_config :: Maybe (POSIXTime, Text)
+    -- ^ @patroni.yml@'s ctime and fingerprint; 'Nothing' when it is absent
+    , ro_recorded :: Maybe Text
+    -- ^ the fingerprint the last reload recorded
+    }
+    deriving (Eq, Show)
+
+{- | The verdict, pure. A missing @patroni.yml@ is a 'Failure' (the file node
+writes it first, so something is wrong); a unit that is not running is
+'Success' (nothing loaded, a start reads the file); a transitional state, or
+a running unit whose start cannot be read, is 'Unknown'; a running unit is
+'Success' when the file did not change after its start, or carries the
+fingerprint recorded at the last reload.
+-}
+reloadVerdict :: ReloadObservation -> CheckResult
+reloadVerdict o = case o.ro_config of
+    Nothing -> Failure "patroni.yml is missing"
+    Just (ctime, digest) -> case o.ro_active_state of
+        Just "active" -> case o.ro_started of
+            Nothing -> Unknown
+            Just started
+                | ctime <= started -> Success
+                | o.ro_recorded == Just digest -> Success
+                | otherwise -> Failure ("patroni.yml (content-hash " <> digest <> ") changed after Patroni started and was not reloaded since")
+        Just s | s `elem` ["activating", "deactivating", "reloading"] -> Unknown
+        _ -> Success
+
+-- | One @systemctl show@, then 'observeReloadAt'; judged by 'reloadVerdict'. A @systemctl@ that fails is 'Unknown'.
+checkReload :: PatroniConfig -> IO CheckResult
+checkReload c = do
+    environment <- getEnvironment
+    let utc = ("TZ", "UTC") : ("LC_ALL", "C") : [kv | kv@(k, _) <- environment, k /= "TZ", k /= "LC_ALL"]
+    (code, out, _err) <-
+        readCreateProcessWithExitCode
+            ( (proc "systemctl" ["show", Text.unpack (unitConfig c).config_target, "--timestamp=us+utc", "--property=ActiveState", "--property=ExecMainStartTimestamp"])
+                { env = Just utc
+                }
+            )
+            ""
+    case code of
+        ExitFailure _ -> pure Unknown
+        ExitSuccess -> reloadVerdict <$> observeReloadAt (patroniFile c) (reloadMarkerFile c) (Text.lines (Text.pack out))
+
+{- | What 'configReload''s check reads, given what @systemctl show@ printed
+(@ActiveState@ and @ExecMainStartTimestamp@), the configuration file and the
+marker. Reads only.
+-}
+observeReloadAt :: FilePath -> FilePath -> [Text] -> IO ReloadObservation
+observeReloadAt config marker ls = do
+    current <- either (\(_ :: IOException) -> Nothing) Just <$> try readConfig
+    recorded <- either (\(_ :: IOException) -> Nothing) (Just . Text.strip . Text.decodeUtf8With TextError.lenientDecode) <$> try (ByteString.readFile marker)
+    pure
+        ReloadObservation
+            { ro_active_state = property "ActiveState"
+            , ro_started = Systemd.parseShowTimestamp =<< property "ExecMainStartTimestamp"
+            , ro_config = current
+            , ro_recorded = recorded
+            }
+  where
+    property name = case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
+        (x : _) | not (Text.null x) -> Just x
+        _ -> Nothing
+    readConfig = do
+        st <- Posix.getFileStatus config
+        bytes <- ByteString.readFile config
+        pure (Posix.statusChangeTimeHiRes st, FS.hashBytes bytes)
+
+{- | 'configReload''s @up@, with its paths and its signal given: the
+configuration's fingerprint read, the signal sent (it throws to fail, and
+then nothing is recorded), the fingerprint recorded in the marker.
+-}
+reloadAt :: FilePath -> FilePath -> IO () -> IO ()
+reloadAt config marker signal = do
+    current <- FS.hashBytes <$> ByteString.readFile config
+    signal
+    ByteString.writeFile marker (Text.encodeUtf8 (current <> "\n"))
 
 {- | @failsafe_mode: true@ in @bootstrap.dcs@, for a cluster that does not
 exist yet (the module's header says why). A YAML fragment beside
