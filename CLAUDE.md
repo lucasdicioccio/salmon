@@ -21,7 +21,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `http-server` flag (default on) leaves warp/wai and `Serve.Http` out of an up/down-only binary.
 - `salmon-ops-recipes`: opinionated recipes built from builtins (`SreBox.*`). No heavy deps.
 - `salmon-ops-recipes-experimental`: recipes needing heavy/unstable deps (`kitchen-sink`,
-  `acme-not-a-joke`). **Not** in `cabal.project`; built only via `cabal.perso.project`.
+  `acme-not-a-joke`). **Not** in `cabal.project`; built only via a local `cabal.perso.project` (below).
 - `salmon-apps`: binaries. `salmon-migrator`, `salmon-pgpair`, `salmon-report` (read-only
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
@@ -42,7 +42,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
 cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
-cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental salmon-personal-apps
+cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental   # local file, see below
 (cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
 (cd rs && cargo test -p salmon-gpui)       # the window, headless; needs a recent Rust and GPUI's system libraries
 ```
@@ -51,6 +51,10 @@ cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental s
   `allow-newer` pins for `dhall-json`; do not remove without checking the build resolves.
   The experimental package needs `acme-not-a-joke ^>=0.3` (no `allow-newer` since 0.2), and
   several external bounds are wide ranges so it resolves with `kitchen-sink` (`RELEASING.md`).
+- `cabal.perso.project` is gitignored and not in the tree: create it at the repository root with
+  the one line `packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`.
+  `salmon-personal-apps` (also gitignored) is the author's own package; add it to `packages:`
+  only where it exists. Why nothing else is needed: "without the author's" in `resources/module-notes.md`.
 - Test layers: Layer 0 is pure/in-process (graph shape, rendered scripts, parsers); Layer 2 runs
   real recipes in disposable podman containers or user-scope systemd (skipped loudly when the
   tool is missing); Layer 3 is qemu VMs, opt-in with `SALMON_TEST_VMS=1`. See `salmon-ops-recipes/test/Test/Harness.hs`.

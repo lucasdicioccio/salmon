@@ -415,6 +415,19 @@ harmless. `cabal.perso.project` (untracked,
 gitignored, alongside its `.perso.project.local`) carries an extra `salmon-personal-apps` package
 used only by the author's personal, non-public binaries.
 
+**Building the experimental package without the author's `cabal.perso.project`.** The file is
+never committed (`.gitignore` lists it, `cabal.perso.project.local` and `salmon-personal-apps/`).
+A file at the repository root with only
+`packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental` builds the
+experimental package, its `salmon-tunnel` and its test suite: checked 2026-12-20 (GHC 9.10.3, Hackage
+index of that day), the plan resolved `acme-not-a-joke-0.3.0.0`, `kitchen-sink-0.2.0.0`, `filepath-1.5.4.0`
+with no `allow-newer` and no `constraints`. Older runbooks and notes add `allow-newer:
+acme-not-a-joke:filepath` (needed only by `acme-not-a-joke-0.1`, which the `^>=0.3` bound excludes)
+and `constraints: kitchen-sink ==0.2.0.0` (from when kitchen-sink-0.3.0.0 broke
+`SreBox.KitchenSinkMultiSites`; the `^>=0.2` bound now excludes it too): both are harmless and
+unneeded. With `--project-file`, cabal reads `cabal.perso.project.local`, not the tracked
+`cabal.project.local`. `salmon-personal-apps` cannot be built from this repository.
+
 Every external `build-depends` of the four released packages (every component) is `^>=` the
 version the solver picked on GHC 9.10.3 on 2026-10-31 (`base` keeps its own range), so a new
 major on Hackage is excluded rather than tried. The lower bounds are therefore the versions that
