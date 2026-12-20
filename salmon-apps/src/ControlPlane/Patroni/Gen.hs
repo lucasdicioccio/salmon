@@ -126,6 +126,7 @@ import ControlPlane.Gen (
  )
 import ControlPlane.Patroni.Alerts (alertRulesOf, alertsProblems)
 import ControlPlane.Patroni.Monitoring (agentSpecOf, bouncerStatsOf, collectorOf, exporterConfigOf, haproxyMetricsCrtOf, haproxyMetricsPortOf, haproxyMetricsUserlistOf, monitoringProblems)
+import ControlPlane.Patroni.Etcd (builtinTls, etcdPatroniHosts, etcdPatroniTls, etcdProblems, plannedEtcds)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
 import ControlPlane.Spec
@@ -151,6 +152,7 @@ genPatroni self cp = case patroniProblems cp of
                 , ppl_cluster_config = plannedClusterConfig cp
                 , ppl_scrape_targets = collectorOf cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) <$> cp.cp_monitoring
                 , ppl_alert_rules = cp.cp_monitoring >>= alertRulesOf cp.cp_name cluster (plannedHaproxies cp) ((.rep_max_lag_bytes) =<< cp.cp_replicas)
+                , ppl_etcd = plannedEtcds cluster.cs_scope <$> cp.cp_etcd
                 }
     ps -> Left ps
   where
@@ -184,7 +186,7 @@ clusterSpecOf cp =
     ClusterSpec
         { cs_scope = c.cluster_scope
         , cs_namespace = fromMaybe "/service/" c.cluster_namespace
-        , cs_etcd_hosts = c.cluster_etcd_hosts
+        , cs_etcd_hosts = maybe c.cluster_etcd_hosts etcdPatroniHosts cp.cp_etcd
         , cs_pg_version = c.cluster_pg_version
         , cs_pg_cluster = fromMaybe "main" c.cluster_pg_cluster
         , cs_pg_port = fromMaybe 5432 c.cluster_pg_port
@@ -200,6 +202,7 @@ clusterSpecOf cp =
                 ]
         , cs_packages = fromMaybe ["postgresql-" <> c.cluster_pg_version, "python3-etcd"] c.cluster_packages
         , cs_failsafe_at_bootstrap = c.cluster_failsafe_at_bootstrap
+        , cs_etcd_tls = etcdPatroniTls <$> cp.cp_etcd
         , cs_members =
             [ MemberSpec
                 { ms_name = m.cm_name
@@ -481,6 +484,24 @@ rendezvousScore name bouncer =
   where
     step h w = (h `xor` fromIntegral w) * 1099511628211
 
+{- | Every port the declaration puts on a machine, by ssh host, other than
+etcd's own: what an etcd member sharing the machine must not take.
+-}
+occupiedPorts :: PatroniControlPlaneSeed -> [(Text, Int, Text)]
+occupiedPorts cp =
+    concat
+        [ [(m.cm_ssh_host, cluster.cs_pg_port, "Postgres (member " <> m.cm_name <> ")"), (m.cm_ssh_host, cluster.cs_rest_port, "Patroni's REST API (member " <> m.cm_name <> ")")]
+        | m <- cp.cp_patroni.cluster_members
+        ]
+        <> [(h.hb_ssh_host, fromMaybe defaultLeaderPort h.hb_listen_port, "the HAProxy box " <> h.hb_name) | h <- cp.cp_haproxy_boxes]
+        <> [(h.hb_ssh_host, fromMaybe defaultReplicaPort r.rep_port, "the HAProxy box " <> h.hb_name <> "'s replica listener") | Just r <- [cp.cp_replicas], h <- cp.cp_haproxy_boxes]
+        <> [(h.hb_ssh_host, haproxyMetricsPortOf mon, "the HAProxy box " <> h.hb_name <> "'s exporter") | Just mon <- [cp.cp_monitoring], h <- cp.cp_haproxy_boxes]
+        <> [(b.pb_ssh_host, fromMaybe defaultBouncerPort b.pb_listen_port, "the bouncer " <> b.pb_name) | b <- cp.cp_bouncers]
+        <> [(b.pb_ssh_host, st.bst_port, "the bouncer " <> b.pb_name <> "'s pgbouncer_exporter") | Just mon <- [cp.cp_monitoring], Just st <- [bouncerStatsOf mon], b <- cp.cp_bouncers]
+        <> [(machine, (agentSpecOf mon).ag_port, "node_exporter") | Just mon <- [cp.cp_monitoring], machine <- nub (map (.cm_ssh_host) cp.cp_patroni.cluster_members <> map (.hb_ssh_host) cp.cp_haproxy_boxes <> map (.pb_ssh_host) cp.cp_bouncers)]
+  where
+    cluster = clusterSpecOf cp
+
 -- | The machines of the database tier, by every name the declaration reaches them at.
 databaseMachines :: PatroniControlPlaneSeed -> [Text]
 databaseMachines cp =
@@ -500,7 +521,7 @@ patroniConfigOf c m =
         , Patroni.pat_namespace = c.cs_namespace
         , Patroni.pat_name = m.ms_name
         , Patroni.pat_etcd_hosts = c.cs_etcd_hosts
-        , Patroni.pat_etcd_tls = Nothing
+        , Patroni.pat_etcd_tls = builtinTls <$> c.cs_etcd_tls
         , Patroni.pat_rest_listen = "0.0.0.0:" <> showT c.cs_rest_port
         , Patroni.pat_rest_connect_address = hostPort m.ms_address c.cs_rest_port
         , Patroni.pat_pg_version = c.cs_pg_version
@@ -643,6 +664,7 @@ patroniProblems cp =
           , p == fromMaybe defaultReplicaPort r.rep_port
           ]
         , foldMap replicasProblems cp.cp_replicas
+        , foldMap (etcdProblems (occupiedPorts cp) c) cp.cp_etcd
         , foldMap (monitoringProblems cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) (fromMaybe defaultReplicaPort . (.rep_port) <$> cp.cp_replicas)) cp.cp_monitoring
         , foldMap alertsProblems cp.cp_monitoring
         , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
@@ -683,7 +705,7 @@ patroniProblems cp =
             , [ "the cluster's namespace " <> quoted cluster.cs_namespace <> " is not a /path/ of letters, digits, '.', '_' and '-'"
               | not (namespaceWord cluster.cs_namespace)
               ]
-            , ["the cluster has no etcd host" | null c.cluster_etcd_hosts]
+            , ["the cluster has no etcd host" | null c.cluster_etcd_hosts, Nothing <- [cp.cp_etcd]]
             , ["the etcd host " <> quoted h <> " is not host:port" | h <- c.cluster_etcd_hosts, not (hostPortWord h)]
             , ["the cluster's Postgres version " <> quoted c.cluster_pg_version <> " is not a major version" | Text.null c.cluster_pg_version || not (Text.all isDigit c.cluster_pg_version)]
             , ["the cluster's Postgres cluster name " <> quoted cluster.cs_pg_cluster <> " is not lower-case letters, digits, '-' and '_'" | not (labelWord cluster.cs_pg_cluster)]

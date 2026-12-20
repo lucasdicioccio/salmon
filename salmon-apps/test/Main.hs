@@ -6,6 +6,7 @@ import qualified Test.ClickHouseToySpec as ClickHouseToySpec
 import qualified Test.CloudrunSpec as CloudrunSpec
 import qualified Test.ControlPlanePatroniAlertsSpec as ControlPlanePatroniAlertsSpec
 import qualified Test.ControlPlanePatroniMonitoringSpec as ControlPlanePatroniMonitoringSpec
+import qualified Test.ControlPlanePatroniEtcdSpec as ControlPlanePatroniEtcdSpec
 import qualified Test.ControlPlanePatroniSpec as ControlPlanePatroniSpec
 import qualified Test.ControlPlaneSpec as ControlPlaneSpec
 import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
@@ -31,6 +32,7 @@ main =
             , ControlPlanePatroniSpec.tests
             , ControlPlanePatroniMonitoringSpec.tests
             , ControlPlanePatroniAlertsSpec.tests
+            , ControlPlanePatroniEtcdSpec.tests
             , ControlPlaneTerraformSpec.tests
             , DevHostSpec.tests
             , GuestFixturesSpec.tests

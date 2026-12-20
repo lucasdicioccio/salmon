@@ -26,6 +26,10 @@ On the commanding machine ('patroniPlanOp'):
   machine ("ControlPlane.Patroni.Monitoring".'targetsFileOp'), waiting for
   nothing; with its alerts, the rule file beside it
   ("ControlPlane.Patroni.Alerts".'rulesFileOp'), waiting for nothing either.
+* with @cp_etcd@ only ('ppl_etcd'), each etcd machine: this program called
+  on it with a 'PatroniEtcdTarget', each call after the previous one
+  (founders first), and every member's call after them
+  ("ControlPlane.Patroni.Etcd").
 
 On a member ('memberTargetOp'): the packages, Patroni
 ("Salmon.Builtin.Nodes.Patroni".'Patroni.patroniMember'), then the
@@ -102,7 +106,7 @@ the graph.
 -}
 patroniPlanOp :: Track' Spec -> PatroniPlan -> Op
 patroniPlanOp self plan =
-    op "control-plane-patroni" (deps (members <> haproxies <> bouncers <> apps <> lbs <> dns <> settings <> collector)) $ \actions ->
+    op "control-plane-patroni" (deps (etcds <> members <> haproxies <> bouncers <> apps <> lbs <> dns <> settings <> collector)) $ \actions ->
         actions
             { ref = mkRef "control-plane-patroni" plan.ppl_name
             , help = "the deployment " <> plan.ppl_name <> ", on the Patroni cluster " <> plan.ppl_cluster.cs_scope
@@ -123,11 +127,38 @@ patroniPlanOp self plan =
                        ]
                     <> ["monitoring: " <> collectorNote c <> ", listed in " <> Text.pack c.cset_file <> " on the commanding machine" | Just c <- [plan.ppl_scrape_targets]]
                     <> ["alerts: " <> rulesNote r <> ", in " <> Text.pack r.ars_file <> " on the commanding machine" | Just r <- [plan.ppl_alert_rules]]
+                    <> [ Text.pack (show (length es)) <> " etcd members deployed here, over TLS, their calls one after the other"
+                       | Just es <- [plan.ppl_etcd]
+                       ]
             }
   where
     settings = [ClusterConfig.clusterConfigAfter members (clusterConfigOf plan.ppl_cluster pcc) | Just pcc <- [plan.ppl_cluster_config]]
 
     members = map memberNode plan.ppl_members
+
+    -- each etcd call after the previous one, so that a change restarting every member restarts them in turn
+    etcds = foldl (\done e -> done <> [etcdNode (lastList done) e]) [] (concat plan.ppl_etcd)
+    lastList xs = [last xs | not (null xs)]
+
+    etcdNode :: [Op] -> PlannedEtcd -> Op
+    etcdNode previous e =
+        op "control-plane-patroni-etcd" (deps (trackedGraph call : previous)) $ \actions ->
+            actions
+                { ref = mkRef "control-plane-patroni-etcd" (plan.ppl_name, e.pet_name)
+                , help = Text.unwords ["etcd member", e.pet_name, "of", plan.ppl_cluster.cs_scope, "on", e.pet_ssh_user <> "@" <> e.pet_ssh_host]
+                , notes =
+                    [ "reached at " <> address <> ", client port " <> Text.pack (show e.pet_setup.eset_client_port) <> ", peer port " <> Text.pack (show e.pet_setup.eset_peer_port) <> ", over TLS"
+                    , if joining then "joins the running cluster (member add), then starts with existing" else "founds the cluster (initial-cluster-state new, behind the seed guard)"
+                    ]
+                }
+      where
+        call = selfCall e.pet_ssh_user e.pet_ssh_host (PatroniEtcdTarget e.pet_setup)
+        mine = [m | m <- e.pet_setup.eset_members, m.ems_name == e.pet_name]
+        address = case mine of
+            (m : _) -> m.ems_address
+            [] -> e.pet_ssh_host
+        joining = any (.ems_join) mine
+
     haproxyNodes = [(h.pha_name, haproxyNode h) | h <- plan.ppl_haproxies]
     haproxies = map snd haproxyNodes
     bouncerNodes = [(b.pbo_name, bouncerNode b) | b <- plan.ppl_bouncers]
@@ -135,7 +166,7 @@ patroniPlanOp self plan =
 
     memberNode :: PlannedMember -> Op
     memberNode pm =
-        op "control-plane-patroni-member" (deps [trackedGraph call]) $ \actions ->
+        op "control-plane-patroni-member" (deps (trackedGraph call : etcds)) $ \actions ->
             actions
                 { ref = mkRef "control-plane-patroni-member" (plan.ppl_name, m.ms_name)
                 , help = Text.unwords ["Patroni member", m.ms_name, "of", plan.ppl_cluster.cs_scope, "on", m.ms_ssh_user <> "@" <> m.ms_ssh_host]
@@ -281,7 +312,7 @@ databases. A directive naming a member the cluster does not have refuses.
 memberTargetOp :: MemberSetup -> Op
 memberTargetOp setup = case [m | m <- c.cs_members, m.ms_name == setup.mset_member] of
     [m] ->
-        let member = Patroni.patroniMember reportPrint Debian.systemctl (patroniPackages c) (patroniConfigOf c m)
+        let member = Patroni.patroniMember reportPrint Debian.systemctl (patroniBinary c) (patroniConfigOf c m)
          in withAgent c.cs_scope ("member " <> m.ms_name) setup.mset_agent (applicationsNode setup `inject` member)
     _ ->
         op "patroni-control-plane-member" nodeps $ \actions ->
@@ -313,6 +344,17 @@ patroniPackages c = Track $ \_ ->
             }
   where
     pkgs = sort ("patroni" : c.cs_packages)
+
+{- | 'patroniPackages', then, with an etcd over TLS ('cs_etcd_tls'), the
+client key given to @postgres@ (Patroni's user, made by the packages) with
+mode @0600@: Patroni reads it when it starts, so this comes before the
+unit. Without TLS it is 'patroniPackages', the same node.
+-}
+patroniBinary :: ClusterSpec -> Track' (Binary "patroni")
+patroniBinary c = case c.cs_etcd_tls of
+    Nothing -> patroniPackages c
+    Just t -> Track $ \x ->
+        FS.ownedFile (FS.FileOwnership t.tp_key (Just "postgres") Nothing 0o600) `inject` run (patroniPackages c) x
 
 {- | postgresql-common's drop-in saying that installing a server package
 creates no cluster (@createcluster.conf@'s own @create_main_cluster@, read

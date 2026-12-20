@@ -17,6 +17,7 @@ encoding of the others as it was:
 * 'PatroniMemberTarget': one Patroni member, evaluated on its machine.
 * 'PatroniBouncerTarget': one bouncer machine (PgBouncer).
 * 'PatroniHaproxyTarget': one HAProxy box, routing to whichever member leads.
+* 'PatroniEtcdTarget': one etcd member of the cluster's DCS (@cp_etcd@ only).
 
 Everything in here is public: names, hosts, ports and /paths/ of
 pre-provisioned secrets, never a secret.
@@ -59,6 +60,10 @@ module ControlPlane.Spec (
     ScrapeGroup (..),
     ScrapeTarget (..),
     AlertRulesSetup (..),
+    PlannedEtcd (..),
+    EtcdSetup (..),
+    EtcdMemberSpec (..),
+    TlsPaths (..),
 ) where
 
 import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (..), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON)
@@ -84,6 +89,7 @@ data Spec
     | PatroniMemberTarget MemberSetup
     | PatroniBouncerTarget BouncerSetup
     | PatroniHaproxyTarget HaproxySetup
+    | PatroniEtcdTarget EtcdSetup
     deriving (Generic)
 
 instance FromJSON Spec
@@ -228,6 +234,10 @@ data PatroniPlan
     , ppl_alert_rules :: Maybe AlertRulesSetup
     -- ^ the alert rule file, written on the commanding machine, with
     -- monitoring's alerts only. Absent from the JSON when 'Nothing'.
+    , ppl_etcd :: Maybe [PlannedEtcd]
+    -- ^ the etcd members the deployment deploys (@cp_etcd@ only), in the
+    -- order their calls are chained. Absent from the JSON when 'Nothing',
+    -- so a plan without it is the same directive as before.
     }
     deriving (Eq, Show, Generic)
 
@@ -244,6 +254,7 @@ instance ToJSON PatroniPlan where
                 ( maybe (KeyMap.delete "ppl_alert_rules") (const id) p.ppl_alert_rules
                     . maybe (KeyMap.delete "ppl_scrape_targets") (const id) p.ppl_scrape_targets
                     . maybe (KeyMap.delete "ppl_cluster_config") (const id) p.ppl_cluster_config
+                    . maybe (KeyMap.delete "ppl_etcd") (const id) p.ppl_etcd
                     $ o
                 )
         v -> v
@@ -292,6 +303,9 @@ data ClusterSpec
     -- @pat_failsafe_at_bootstrap@); 'Nothing': on. Absent from the JSON when
     -- 'Nothing', so a cluster that does not set it is the same directive as
     -- before.
+    , cs_etcd_tls :: Maybe TlsPaths
+    -- ^ the member's client certificate for etcd, over TLS (@cp_etcd@
+    -- only). Absent from the JSON when 'Nothing': plain HTTP, as before.
     }
     deriving (Eq, Show, Generic)
 
@@ -722,3 +736,70 @@ data AlertRulesSetup
 
 instance FromJSON AlertRulesSetup
 instance ToJSON AlertRulesSetup
+
+-------------------------------------------------------------------------------
+-- etcd (@cp_etcd@)
+
+-- | Paths of pre-provisioned TLS files, on the machine that reads them.
+data TlsPaths
+    = TlsPaths
+    { tp_ca :: FilePath
+    , tp_cert :: FilePath
+    , tp_key :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON TlsPaths
+instance ToJSON TlsPaths
+
+data PlannedEtcd
+    = PlannedEtcd
+    { pet_name :: Text
+    , pet_ssh_user :: Text
+    , pet_ssh_host :: Text
+    , pet_setup :: EtcdSetup
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PlannedEtcd
+instance ToJSON PlannedEtcd
+
+-- | An etcd member as every member's configuration lists it.
+data EtcdMemberSpec
+    = EtcdMemberSpec
+    { ems_name :: Text
+    , ems_address :: Text
+    , ems_join :: Bool
+    -- ^ added to the running cluster rather than founding it.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON EtcdMemberSpec
+instance ToJSON EtcdMemberSpec
+
+{- | What one etcd machine evaluates ("Salmon.Builtin.Nodes.Etcd"): its
+member, founding the cluster or joining it. Every member of a cluster
+renders the same configuration but for its own name and addresses, and
+@initial-cluster-state@.
+-}
+data EtcdSetup
+    = EtcdSetup
+    { eset_scope :: Text
+    -- ^ the Patroni cluster this etcd serves (names nodes only).
+    , eset_member :: Text
+    -- ^ which of 'eset_members' this machine is.
+    , eset_members :: [EtcdMemberSpec]
+    , eset_client_port :: Int
+    , eset_peer_port :: Int
+    , eset_cluster_token :: Text
+    , eset_data_dir :: FilePath
+    , eset_config_file :: FilePath
+    , eset_user :: Text
+    , eset_peer_tls :: TlsPaths
+    , eset_server_tls :: TlsPaths
+    , eset_ready_timeout_seconds :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON EtcdSetup
+instance ToJSON EtcdSetup
