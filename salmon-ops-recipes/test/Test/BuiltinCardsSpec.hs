@@ -160,6 +160,7 @@ demoInstance =
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
         , Compute.instanceOwner = Nothing
+        , Compute.instanceGpu = Compute.NoGpu
         }
 
 pgCases :: [Case]

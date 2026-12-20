@@ -117,6 +117,7 @@ instance_ =
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
         , Compute.instanceOwner = Nothing
+        , Compute.instanceGpu = Compute.NoGpu
         }
 
 cloudRunService :: CloudRun.CloudRunService

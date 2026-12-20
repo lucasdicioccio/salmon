@@ -7473,6 +7473,13 @@ The IO sequencing in `gceInstance` has no test, as for the machine type. `salmon
 later nodes need the VM up), so the run that would show a machine staying off under `serve` needs a small declaration
 of its own.
 
+`Gcp.Compute.Instance` carries `instanceGpu :: GpuAttachment` (feature `fff760ac`): `NoGpu` renders nothing (every
+existing declaration got `NoGpu`: same argv, `ref`, `help`, `notes`); `AttachedGpu TYPE N` is `--accelerator
+type=TYPE,count=N`, `BundledGpu` (A2/G2/A3 machine types, whose GPUs come with the type) passes no accelerator; both add
+`--maintenance-policy TERMINATE` (gcloud's help says a GPU instance cannot live-migrate; not observed) and a `gpus: ...`
+note. Create time only, like the network interface: an existing instance with other GPUs is neither noticed nor changed.
+`gpuProblems` (plain type, count >= 1) joins the declaration problems. **Layer 0 only**: no GPU instance was ever created.
+
 **A failed describe is not "not found"** (`Gcp.Core.Presence`), for `Compute.subnet`, `firewallRule`, `instanceGroup`
 and `instanceGroupMember`. These used to read *any* non-zero exit of `describe` (`list-instances` for a membership) as
 absent: a describe failing for a reason of its own (a token being renewed, a network error, a 5xx) made `up` create a
@@ -11868,3 +11875,52 @@ files=14978 unmapped=0`, root owned by `0`), under a scratch `SALMON_TEST_VMS_RO
 fixture the static (musl) build of the same day. With `PATH` lacking `podman`: the case passed (91 s); every other
 heavy case before it skipped (no podman, no tree). Afterwards the tree held none of `scrubPaths` and no qemu process
 was left. Layer 0 (4 cases) passed. The negative control was not re-run after the move.
+
+## `SreBox.Gcp.TrainingRun`: a disposable GPU training run (feature `fff760ac`)
+
+**Layer 0 only. No gcloud ran, no GCP API was called, nothing was created or billed; Buckette was not called.**
+A run is one `TrainingSpec` (run id, project, zone, `SmallGpu` = `n1-standard-8` + one `nvidia-tesla-t4`, `LargeGpu` =
+`a2-highgpu-1g`, or a `tsShape` override; VM image family/project with **no default**; a container image and its args;
+an existing staging bucket of the operator's; local dataset, output and state directories; max training time, poll
+interval, the operator's hourly rate in minor units, a per-run cap, an optional budget gate). The graph:
+`admission` + `stage` (`gcloud storage rsync --recursive EXPORT gs://B/salmon-training/RUN/in`) + the rendered
+start-up script (`filecontentsInSharedDir`) -> the instance (`gceInstance`: label `salmon-training=RUN`, GCP-side
+`MaxRunDuration` of max + `runLimitSlack` 1800 s, the GPUs, `DeclaredScopes`, script via `--metadata-from-file`) ->
+`train` (polls `gcloud storage cat .../done` for the container's exit code; asks the gate `continue` between polls) ->
+`copy-out` (`gcloud storage rsync --recursive .../out OUTPUT/RUN`) -> `teardown` (`Compute.ownedDown` delete, then
+instance and disk of the name absent and `instances list --filter=labels.salmon-training=RUN` empty, else it fails) ->
+`finish` (writes `STATE/RUN/finished`, fails unless the exit code was 0). Load-bearing:
+- **The train node records the outcome and succeeds** on completion, timeout and a gate's stop, so copy-out and
+  teardown still run; the run's failure is reported by `finish`, after teardown. Only a failure to write the record
+  blocks the rest.
+- **A failed copy-out blocks teardown** twice: the edge, and `teardown`'s `up` refusing without `STATE/RUN/copied`
+  (its check is a `Failure` until then, so a driver that checks eagerly cannot find "nothing left" before the instance
+  exists and skip it). `run down` is the escape hatch: it deletes the instance, still only with the label.
+- **A finished run is not run again**: every check answers `Success` once `finished` exists (the instance's and the
+  waits' once `outcome` exists). A new run is a new run id. These local records are progress, not a guard: every
+  delete is guarded by the label.
+- The deadline is the train node's first wait (`started-at`, kept), so a second pass does not move it; boot, driver
+  set-up and staging onto the instance count against it. The start-up script uploads `out/STARTED` first (copy-out
+  always has a source once the instance ran), syncs `/out` every 300 s and at the end, writes `done` last, does nothing
+  once `done` exists, records `stagingFailedCode` (199) if it cannot pull the dataset, and runs `gcloud auth
+  configure-docker HOST` for a `*-docker.pkg.dev` image. Container contract: `/data` read-only in, `/out` out.
+- **Budget**: estimate = rate x (max + slack), rounded up (the instance's own time only: no disk, egress or storage).
+  Above `tsBudgetCapMinor` admission refuses before anything is created. The **budget gate is a proposal awaiting the
+  owner** (what Buckette exposes was asked and not answered, so no Buckette API is assumed): an absolute program path,
+  run with a JSON object on stdin (`contract: salmon-budget-gate/0`, `phase` `admit`/`continue`, `run`,
+  `estimate_minor`, `spent_minor`, `currency`, `elapsed_seconds`, `max_duration_seconds`); exit 0 yes, 1 no, anything
+  else / unstartable / past `gateTimeoutSeconds` undetermined. Its own process group (killed whole at the timeout: a
+  `sh` gate's `sleep` otherwise held the wait for its full length), output to `/dev/null` unread. Undetermined at
+  admission refuses; while training it continues (bounded by the deadline and GCP's run limit).
+- Left behind on purpose: the staged dataset and outputs under the run's prefix (nothing proves which objects salmon
+  wrote; a bucket lifecycle rule expires them), the state directory, the output directory (`sharedDir`).
+`Effects` makes every side effect injectable (`gcloudEffects` is the real one), which is what lets
+`Test.GpuTrainingRunSpec` (28 cases) run the **whole graph through `upTree` against fakes**: completed run in order;
+second pass does nothing; timeout and gate stop still copy out and delete, then fail; failed copy-out deletes nothing;
+over-cap and gate refusal/undetermined create nothing; a disk left after the delete fails. Also argv (all `--quiet`),
+the script, refusals, the estimate, `askGate` against stand-in `sh` programs (yes/no/odd exit/missing/slow), the wait
+against a fake clock. **Not run:** any of it against GCP, so unverified: the shapes' availability and quota, the image
+family having driver + docker with `--gpus` + gcloud, `install-nvidia-driver`, `gcloud storage cat`/`rsync` exit codes
+and an empty or absent prefix, the label filter syntax, the boot disk being deleted with the instance (the teardown
+check is what would notice). No binary yet (`config`/`run` CLI); no JSON instances for the spec.
+

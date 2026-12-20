@@ -1051,6 +1051,7 @@ peerInstance spec vm peer =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 {- | Serves one page naming the project, under a transient systemd unit so it
@@ -1113,6 +1114,7 @@ gceInstance spec vm =
         , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
         , Compute.instanceRunLimit = Compute.NoRunLimit
         , Compute.instanceOwner = Nothing
+        , Compute.instanceGpu = Compute.NoGpu
         }
 
 -------------------------------------------------------------------------------
