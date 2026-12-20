@@ -5234,12 +5234,13 @@ clientOptsTests =
     , testCase "rsync carries extra options through --rsh too" $
         assertEqual
             ""
-            ["--copy-links", "--rsh", "ssh -o BatchMode=yes", "/local/bin", "salmon@1.2.3.4:/home/salmon/bin"]
+            ["--copy-links", "--times", "--rsh", "ssh -o BatchMode=yes", "/local/bin", "salmon@1.2.3.4:/home/salmon/bin"]
             (processArgs (prepare Rsync.rsyncRun (Rsync.SendFile "/local/bin" (Rsync.Remote "salmon" "1.2.3.4") "/home/salmon/bin" Ssh.noClientOpts{Ssh.optExtra = [("BatchMode", "yes")]})))
     , testCase "rsync carries the same options through --rsh" $
         assertEqual
             "rsync has no -i of its own"
             [ "--copy-links"
+            , "--times"
             , "--rsh"
             , "ssh -i /w/ssh/toy-client -o IdentitiesOnly=yes -o UserKnownHostsFile=/w/ssh/known_hosts -o StrictHostKeyChecking=accept-new"
             , "/local/bin"
