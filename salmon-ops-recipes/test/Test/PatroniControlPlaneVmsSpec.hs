@@ -1,0 +1,812 @@
+{-# LANGUAGE NumericUnderscores #-}
+
+{- | Patroni serving traffic end to end, turned up by @salmon-control-plane@
+on three qemu guests (feature @27f85646@, Layer 3).
+
+The declaration is a @cp_patroni@ one: three Patroni members (one per guest),
+two HAProxy boxes (guests 1 and 2), one PgBouncer (guest 1), one application
+instance (guest 1) and one nginx load balancer (guest 2). It goes through the
+real binary: @config --file@, then @run up@ from the host, which copies the
+binary to every guest and calls it there under @sudo@, exactly as an operator
+would. The binary is the container-built one ("SreBox.GuestFixtures"): it has
+to run on the host and on the guests.
+
+__The application instance is the client.__ Its program (a shell script
+written here, pushed by the deployment like any application binary) reads the
+connection string the deployment wrote on its machine and, about six times a
+second, opens a connection through PgBouncer, which goes through HAProxy to
+whichever member answers @\/primary@, inserts a sequence number, reads it
+back and asks @inet_server_addr()@. Each attempt is one line of a log under
+@\/run@ on guest 1 ('Attempt'). A write is /acknowledged/ when the insert
+committed and the same session read exactly one row back.
+
+__etcd is provisioned by the test, not by salmon__: one member per guest, a
+transient unit with its data under @\/dev\/shm@ (the 9p roots cannot hold
+bbolt's @mmap@, see "Test.PatroniArchiveVmsSpec"). The control plane takes
+etcd as existing. A member whose guest was killed comes back with no data; it
+is removed and re-added by hand (@etcdctl member remove@/@add@, then started
+with @--initial-cluster-state=existing@). That is the workaround for the open
+etcd-join question (redeclaring a running member restarts its etcd): no
+etcd member is declared to salmon here at all.
+
+The scenario, with the client writing throughout:
+
+1. turn-up: @config@ then @run up@; one leader and two streaming replicas,
+   and the client's acknowledged writes reach the leader;
+2. (a) a planned switchover, through
+   "Salmon.Builtin.Nodes.Patroni.PreferredLeader" run from the host against
+   the members' REST APIs, to a member on guest 2 or 3;
+3. (b) the new leader's guest killed (@sysrq b@ with its tap off the bridge
+   first, as T1), a new leader elected by Patroni; the guest is then brought
+   back, its etcd member re-added, and its Patroni rejoins as a replica;
+4. (c) a second @run up@ of the same directive, which must change nothing:
+   no unit restarted, no file under @\/etc@, @\/opt\/rundir@ or the upload
+   directory written, no Postgres restarted, the leader kept, and no write
+   failed meanwhile.
+
+After each event: the longest time between two acknowledged writes around
+it, the attempts that failed, and every acknowledged write after it routed
+to the leader of the moment. At the end, every acknowledged write is in the
+table exactly once ('ledgerProblems').
+
+Guest 1 (the client, its bouncer and one HAProxy box) is never killed, by
+construction: the switchover's target is never @n1@.
+-}
+module Test.PatroniControlPlaneVmsSpec (
+    tests,
+    vmTests,
+
+    -- * What the client logs, and what is judged from it
+    Attempt (..),
+    acknowledged,
+    parseAttempt,
+    Outage (..),
+    outageIn,
+    ledgerProblems,
+    routingProblems,
+    observationChanges,
+    writerScript,
+) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (SomeException, onException, try)
+import Control.Monad (forM, forM_, unless, void)
+import Data.Aeson (Value (..), eitherDecodeStrict, object, (.=))
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Char8 as C8
+import qualified Data.ByteString.Lazy as LByteString
+import Data.List (sort)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, mapMaybe)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Network.HTTP.Client (defaultManagerSettings, httpLbs, managerResponseTimeout, newManager, parseRequest, responseBody, responseStatus, responseTimeoutMicro)
+import Network.HTTP.Types (statusCode)
+import Numeric (showHex)
+import System.Directory (doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
+import System.Environment (getEnvironment, lookupEnv)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
+import System.Timeout (timeout)
+import Test.QuickCheck (Gen, choose, forAll, listOf1, (===))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
+import Test.Tasty.QuickCheck (testProperty)
+import Text.Read (readMaybe)
+
+import qualified Salmon.Builtin.Nodes.Patroni.PreferredLeader as PreferredLeader
+import qualified SreBox.GuestFixtures as GuestFixtures
+import Test.Harness
+import Test.PatroniVms
+
+-------------------------------------------------------------------------------
+-- Layer 0: the client's log and the verdicts drawn from it
+
+{- | One attempt of the client, on guest 1's clock (milliseconds since the
+epoch). 'at_server' is the address @inet_server_addr()@ answered when the
+write was acknowledged, 'Nothing' when the attempt failed (whatever the
+reason: no connection, a read-only server, a timeout, a missing row).
+-}
+data Attempt = Attempt
+    { at_seq :: Int
+    , at_start :: Integer
+    , at_end :: Integer
+    , at_server :: Maybe Text
+    }
+    deriving (Eq, Show)
+
+acknowledged :: Attempt -> Bool
+acknowledged a = isJust a.at_server
+
+-- | One line of 'writerScript''s log: @SEQ START END ok ADDR@ or @SEQ START END fail RC@.
+parseAttempt :: Text -> Maybe Attempt
+parseAttempt l = case Text.words l of
+    (s : t0 : t1 : "ok" : addr : _) -> Attempt <$> readT s <*> readT t0 <*> readT t1 <*> pure (Just addr)
+    (s : t0 : t1 : "fail" : _) -> Attempt <$> readT s <*> readT t0 <*> readT t1 <*> pure Nothing
+    _ -> Nothing
+  where
+    readT :: (Read a) => Text -> Maybe a
+    readT = readMaybe . Text.unpack
+
+{- | Write availability around an event, on the client's clock.
+
+'out_gap_ms' is the longest time between two consecutive acknowledgements
+among: the last one at or before the window's start, every one inside it,
+and the first one after it (the window's end stands in for that one when
+there is none yet; its start for the first when there is none before). Under
+steady traffic it is the client's own cadence; across an outage it is the
+outage plus one cadence. 'out_failed' counts the attempts that started in the
+window and were not acknowledged.
+-}
+data Outage = Outage
+    { out_gap_ms :: Integer
+    , out_failed :: Int
+    , out_acked :: Int
+    }
+    deriving (Eq, Show)
+
+outageIn :: Integer -> Integer -> [Attempt] -> Outage
+outageIn from to as =
+    Outage
+        { out_gap_ms = if null gaps then 0 else maximum gaps
+        , out_failed = length [a | a <- as, not (acknowledged a), a.at_start >= from, a.at_start <= to]
+        , out_acked = length inside
+        }
+  where
+    ends = sort [a.at_end | a <- as, acknowledged a]
+    before = case [e | e <- ends, e <= from] of
+        [] -> [from]
+        es -> [last es]
+    inside = [e | e <- ends, e > from, e <= to]
+    after = case [e | e <- ends, e > to] of
+        [] -> [to]
+        (e : _) -> [e]
+    points = before <> inside <> after
+    gaps = zipWith (-) (drop 1 points) points
+
+{- | What the table says against what the client was told: an acknowledged
+write that is not there was lost, one there more than once was doubled, and
+one there that the client never sent came from nowhere. A write the client
+was not told about (an attempt that failed after its insert committed) may be
+there once: it is neither lost nor doubled.
+-}
+ledgerProblems :: [Attempt] -> [(Int, Int)] -> [Text]
+ledgerProblems as rows =
+    [ "acknowledged write " <> tshow (at_seq a) <> " is not in the table"
+    | a <- as
+    , acknowledged a
+    , Map.notMember a.at_seq stored
+    ]
+        <> ["write " <> tshow s <> " is in the table " <> tshow n <> " times" | (s, n) <- Map.toList stored, n > 1]
+        <> ["write " <> tshow s <> " is in the table but was never sent" | s <- Map.keys stored, s `notElem` sent]
+  where
+    stored = Map.fromListWith (+) rows
+    sent = map at_seq as
+
+-- | Every acknowledged write whose start lies in the window and that was not served by the given address.
+routingProblems :: Text -> Integer -> Integer -> [Attempt] -> [Text]
+routingProblems leader from to as =
+    [ "write " <> tshow a.at_seq <> " was served by " <> srv <> ", not by the leader " <> leader
+    | a <- as
+    , a.at_start >= from
+    , a.at_start <= to
+    , Just srv <- [a.at_server]
+    , srv /= leader
+    ]
+
+-- | The lines of two observations that are not in both, each said once: @-@ before, @+@ after.
+observationChanges :: [Text] -> [Text] -> [Text]
+observationChanges before after =
+    ["- " <> l | l <- before, l `notElem` after] <> ["+ " <> l | l <- after, l `notElem` before]
+
+tshow :: (Show a) => a -> Text
+tshow = Text.pack . show
+
+{- | The application instance's program: @ledger-writer LOG --db-uri-file
+FILE@ (the deployment hands it the flag and the file). It keeps counting
+from the log's length when systemd restarts it, so a sequence number is never
+reused. Each attempt is one psql session (so one PgBouncer client) bounded
+to five seconds.
+-}
+writerScript :: String
+writerScript =
+    unlines
+        [ "#!/bin/bash"
+        , "# ledger-writer LOG --db-uri-file FILE (Test.PatroniControlPlaneVmsSpec)"
+        , "log=$1"
+        , "uri_file=$3"
+        , "mkdir -p \"$(dirname \"$log\")\""
+        , "# Debian's psql is pg_wrapper, which picks a local cluster and refuses one whose data directory"
+        , "# Patroni runs (its configuration is Patroni's, not postgresql-common's); the client is plain libpq, so it runs the newest psql binary directly"
+        , "psql=$(ls -d /usr/lib/postgresql/*/bin/psql | sort -V | tail -n 1)"
+        , "export LC_ALL=C"
+        , "seq=$(wc -l < \"$log\" 2>/dev/null || echo 0)"
+        , "while :; do"
+        , "  seq=$((seq + 1))"
+        , "  t0=$(date +%s%3N)"
+        , "  out=$(timeout 5 \"$psql\" \"$(cat \"$uri_file\")\" -X -q -t -A -v ON_ERROR_STOP=1 \\"
+        , "    -c 'CREATE TABLE IF NOT EXISTS writes (seq bigint NOT NULL, at timestamptz NOT NULL DEFAULT now())' \\"
+        , "    -c \"INSERT INTO writes (seq) VALUES ($seq)\" \\"
+        , "    -c \"SELECT count(*) FROM writes WHERE seq = $seq\" \\"
+        , "    -c 'SELECT inet_server_addr()' 2>/dev/null)"
+        , "  rc=$?"
+        , "  t1=$(date +%s%3N)"
+        , "  set -- $out"
+        , "  if [ \"$rc\" -eq 0 ] && [ \"${1:-}\" = 1 ] && [ -n \"${2:-}\" ]; then"
+        , "    echo \"$seq $t0 $t1 ok ${2%/*}\" >> \"$log\""
+        , "  else"
+        , "    echo \"$seq $t0 $t1 fail $rc\" >> \"$log\""
+        , "  fi"
+        , "  sleep 0.1"
+        , "done"
+        ]
+
+tests :: TestTree
+tests =
+    testGroup
+        "Patroni control plane end to end: the client's verdicts (Layer 0)"
+        [ testCase "a log line, acknowledged or failed" $ do
+            parseAttempt "12 1000 1040 ok 10.99.0.13" @?= Just (Attempt 12 1000 1040 (Just "10.99.0.13"))
+            parseAttempt "13 1100 6100 fail 124" @?= Just (Attempt 13 1100 6100 Nothing)
+            parseAttempt "garbage" @?= Nothing
+        , testCase "an outage: the gap spans the failures, from the last ack before to the first after" $ do
+            let as = [ok 1 0 10, ok 2 100 110, bad 3 200 5200, bad 4 5300 5400, ok 5 5500 5510, ok 6 5600 5610]
+            outageIn 150 5450 as @?= Outage 5400 2 0
+        , testCase "no failure: the gap is the cadence" $
+            outageIn 50 250 [ok 1 0 10, ok 2 100 110, ok 3 200 210, ok 4 300 310] @?= Outage 100 0 2
+        , testCase "nothing acknowledged after the window yet: its end stands in" $
+            outageIn 100 1000 [ok 1 0 50, bad 2 200 700] @?= Outage 950 1 0
+        , testCase "lost, doubled and never sent" $ do
+            let as = [ok 1 0 1, ok 2 2 3, bad 3 4 5, ok 4 6 7]
+            ledgerProblems as [(1, 1), (2, 1), (3, 1), (4, 1)] @?= []
+            ledgerProblems as [(1, 1), (3, 1), (4, 2), (9, 1)]
+                @?= [ "acknowledged write 2 is not in the table"
+                    , "write 4 is in the table 2 times"
+                    , "write 9 is in the table but was never sent"
+                    ]
+        , testCase "routing: only acknowledged writes in the window count" $
+            routingProblems "a" 10 20 [ok' 1 5 "b", ok' 2 10 "a", ok' 3 15 "b", bad 4 16 17, ok' 5 25 "b"]
+                @?= ["write 3 was served by b, not by the leader a"]
+        , testCase "observations: a changed line is said twice, an unchanged one never" $
+            observationChanges ["x 1", "y 2"] ["x 1", "y 3"] @?= ["- y 2", "+ y 3"]
+        , testProperty "steady acknowledged traffic: no failure, and the gap is at most the largest spacing" $
+            forAll steady $ \spacings ->
+                let ends = scanl1 (+) spacings
+                    as = [Attempt i (e - 1) e (Just "a") | (i, e) <- zip [1 ..] ends]
+                    o = outageIn (head ends) (last ends) as
+                 in (out_failed o, out_gap_ms o <= maximum spacings) === (0, True)
+        , testProperty "every acknowledged write stored once: no ledger problem" $
+            forAll steady $ \spacings ->
+                let as = [Attempt i 0 1 (if even s then Just "a" else Nothing) | (i, s) <- zip [1 ..] spacings]
+                 in ledgerProblems as [(at_seq a, 1) | a <- as, acknowledged a] === []
+        ]
+  where
+    ok s t0 t1 = Attempt s t0 t1 (Just "10.99.0.13")
+    ok' s t0 srv = Attempt s t0 (t0 + 1) (Just srv)
+    bad s t0 t1 = Attempt s t0 t1 Nothing
+    steady :: Gen [Integer]
+    steady = listOf1 (choose (1, 500))
+
+-------------------------------------------------------------------------------
+-- Layer 3
+
+vmTests :: TestTree
+vmTests =
+    testGroup
+        "Patroni control plane end to end (Layer 3, three guests)"
+        [ testCase "salmon-control-plane turns up etcd-backed Patroni, HAProxy and PgBouncer; writes survive a switchover, a killed leader and a second run up" vmScenario
+        ]
+
+-- | Each guest runs a member, etcd, and some of HAProxy, PgBouncer, nginx, the client and a salmon binary at once.
+guestMemoryMb :: Int
+guestMemoryMb = 1536
+
+etcdDataDir :: FilePath
+etcdDataDir = "/dev/shm/salmon-cpe-etcd"
+
+etcdUnit :: String
+etcdUnit = "salmon-cpe-etcd"
+
+-- | Where the client logs, on guest 1 (a tmpfs: a reboot of the guest would lose it, and guest 1 is never killed).
+attemptsLog :: FilePath
+attemptsLog = "/run/ledger-writer/attempts"
+
+appInstanceUnit :: String
+appInstanceUnit = "salmon-app-ledger.a0.service"
+
+connstringFile :: FilePath
+connstringFile = "/opt/rundir/app-instance/ledger.a0/connstring"
+
+memberNames :: [Text]
+memberNames = ["n1", "n2", "n3"]
+
+{- | Skips loudly where the scenario cannot run: the Patroni harness's own
+prerequisites, trees that carry what the control plane needs (rebuild them
+with this branch's @salmon-patroni-rootfs@), and a container-built
+@salmon-control-plane@ (a host build would not load on the guests).
+-}
+requireControlPlanePrereqs :: (FilePath -> IO ()) -> IO ()
+requireControlPlanePrereqs act = requirePatroniVmPrereqs $ do
+    missing <- fmap concat . forM patroniRootfs $ \r ->
+        fmap concat . forM ["usr/sbin/pgbouncer", "usr/bin/rsync", "usr/sbin/nginx"] $ \f -> do
+            there <- doesFileExist (r </> f)
+            pure [r </> f | not there]
+    bin <- GuestFixtures.lookupGuestBinary "salmon-control-plane"
+    case (missing, bin) of
+        (m : _, _) -> skip ("no " <> m <> ": rebuild the patroni-N trees with salmon-patroni-rootfs (it now bakes in pgbouncer, rsync and nginx)")
+        (_, Nothing) -> skip "no container-built salmon-control-plane: salmon-guest-fixtures config build --static --target salmon-control-plane | salmon-guest-fixtures run up"
+        (_, Just b) -> do
+            hPutStrLn stderr ("NOTE: salmon-control-plane: the container build at " <> b)
+            act b
+  where
+    skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
+
+vmScenario :: IO ()
+vmScenario = requireControlPlanePrereqs $ \bin ->
+    withPatroniVmsSized guestMemoryMb $ \vms -> case vms of
+        [vm1, vm2, vm3] -> withSystemTempDirectory "salmon-cpe" $ \dir ->
+            scenario bin dir vm1 vm2 vm3 `onException` (note ("the run's directory: " <> dir) >> holdOnFailure dir)
+        _ -> assertFailure ("expected three guests, got " <> show (length vms))
+
+note :: String -> IO ()
+note = hPutStrLn stderr . ("NOTE: " <>)
+
+scenario :: FilePath -> FilePath -> VmAccess -> VmAccess -> VmAccess -> IO ()
+scenario bin dir vm1 vm2 vm3 = do
+    let vms = [vm1, vm2, vm3]
+        addrs = patroniAddrs
+        guestOf n = vms !! idx n
+        addrOf n = addrs !! idx n
+        idx n = length (takeWhile (/= n) memberNames)
+        memberOfAddr a = lookup a (zip addrs memberNames)
+    -- 0. the guests as this scenario wants them, then etcd
+    forM_ vms normalize
+    forM_ [1, 2, 3] $ \i -> startEtcd vms i "new"
+    awaitUpTo 60 "etcd answers on all three members" $ do
+        (code, _) <- shQuiet vm1 (etcdctl "endpoint health --cluster")
+        pure (code == ExitSuccess)
+    -- 1. the pre-provisioned secrets
+    superPw <- freshPassword
+    replPw <- freshPassword
+    appPw <- freshPassword
+    forM_ vms $ \vm -> do
+        void (sh vm "install -d -o postgres -g postgres -m 0750 /etc/patroni && install -d -m 0700 /etc/salmon/pg-apps")
+        writeOn vm "/etc/patroni/secrets.yml" (secretsYaml superPw replPw)
+        writeOn vm "/etc/salmon/pg-apps/ledger.pgpass" ("*:*:*:ledger:" <> appPw <> "\n")
+        void (sh vm "chown postgres:postgres /etc/patroni/secrets.yml && chmod 0600 /etc/patroni/secrets.yml /etc/salmon/pg-apps/ledger.pgpass")
+    void (sh vm1 "install -d -m 0700 /etc/salmon/pg-bouncer /run/app-secrets")
+    writeOn vm1 "/etc/salmon/pg-bouncer/ledger" appPw
+    writeOn vm1 "/run/app-secrets/ledger.pgpass" ("*:*:*:ledger:" <> appPw <> "\n")
+    void (sh vm1 "chmod 0600 /etc/salmon/pg-bouncer/ledger /run/app-secrets/ledger.pgpass")
+    -- 2. the declaration, the client's program, and ssh as the deployment will use it
+    let writer = dir </> "ledger-writer"
+        declFile = dir </> "declaration.json"
+        directiveFile = dir </> "directive.json"
+    writeFile writer writerScript
+    getPermissions writer >>= setPermissions writer . setOwnerExecutable True
+    LByteString.writeFile declFile (Aeson.encode (declaration addrs writer))
+    wrapperDir <- sshWrapper dir (map (.vmIdentityFile) vms)
+    (cfgCode, directive, cfgErr) <- runBinary bin dir wrapperDir ["config", "--file", declFile] ""
+    unless (cfgCode == ExitSuccess) $ assertFailure ("config failed:\n" <> cfgErr)
+    writeFile directiveFile directive
+    -- 3. the turn-up
+    t0 <- getCurrentTime
+    up1 <- runUp' bin dir wrapperDir directive "up-1"
+    t1 <- getCurrentTime
+    unless up1 $ diagnose vms >>= \d -> assertFailure ("the first run up failed (see " <> dir </> "up-1.log, kept below)\n" <> d)
+    note ("turn-up: run up took " <> show (round (realToFrac (diffUTCTime t1 t0) :: Double) :: Int) <> " s")
+    leader0 <- awaitHealthyCluster addrs 180
+    note ("turn-up: " <> Text.unpack leader0 <> " leads, two replicas streaming")
+    awaitAckedVia vm1 (addrOf leader0) 120
+    -- (a) a planned switchover, to a member that is not on guest 1
+    let target = if leader0 == "n3" then "n2" else "n3"
+    aStart <- guestClock vm1
+    switched <- runUp (PreferredLeader.preferredLeader (PreferredLeader.PreferredLeader "e2e-db" target (addrOf target <> ":8008") Nothing 60))
+    unless switched $ assertFailure ("the switchover to " <> Text.unpack target <> " failed")
+    leaderA <- awaitHealthyCluster addrs 120
+    unless (leaderA == target) $ assertFailure ("after the switchover " <> Text.unpack leaderA <> " leads, not " <> Text.unpack target)
+    awaitAckedVia vm1 (addrOf target) 120
+    aEnd <- guestClock vm1
+    -- (b) the leader's machine killed
+    let victim = guestOf target
+    bStart <- guestClock vm1
+    void (sh victim "echo 1 > /proc/sys/kernel/sysrq; nohup sh -c 'sleep 2; echo b > /proc/sysrq-trigger' >/dev/null 2>&1 &")
+    detachFromBridge victim
+    leaderB <- awaitLeaderAmong [(n, addrOf n) | n <- memberNames, n /= target] 180
+    awaitAckedVia vm1 (addrOf leaderB) 180
+    bEnd <- guestClock vm1
+    note ("failover: " <> Text.unpack leaderB <> " leads after " <> Text.unpack target <> "'s guest was killed")
+    -- the killed guest back: its etcd member re-added by hand, its Patroni rejoining by itself
+    reattachToBridge victim
+    waitForSsh victim
+    rejoinEtcd vms (idx target + 1)
+    leaderB' <- awaitHealthyCluster addrs 420
+    unless (leaderB' == leaderB) $ assertFailure ("the revived member's return moved the leader to " <> Text.unpack leaderB')
+    note ("revival: " <> Text.unpack target <> " is a streaming replica again")
+    -- (c) a second run up changes nothing
+    threadDelay 15_000_000
+    obs0 <- observeAll vms
+    cStart <- guestClock vm1
+    up2 <- runUp' bin dir wrapperDir directive "up-2"
+    cEnd <- guestClock vm1
+    unless up2 $ diagnose vms >>= \d -> assertFailure ("the second run up failed (see " <> dir </> "up-2.log)\n" <> d)
+    threadDelay 10_000_000
+    obs1 <- observeAll vms
+    leaderC <- awaitHealthyCluster addrs 60
+    -- the client stopped, then the verdicts
+    void (sh vm1 ("systemctl stop " <> appInstanceUnit))
+    attempts <- mapMaybe parseAttempt . Text.lines . Text.pack <$> sh vm1 ("cat " <> attemptsLog)
+    rows <- storedRows vm1
+    let oa = outageIn aStart aEnd attempts
+        ob = outageIn bStart bEnd attempts
+        oc = outageIn cStart cEnd attempts
+        acked = filter acknowledged attempts
+        ambiguous = length [a | a <- attempts, not (acknowledged a), a.at_seq `elem` map fst rows]
+        routing =
+            routingProblems (addrOf leader0) 0 (aStart - 1) acked
+                <> routingProblems (addrOf target) (aEnd + 1) (bStart - 1) acked
+                <> routingProblems (addrOf leaderB) (bEnd + 1) (10 ^ (15 :: Int)) acked
+        changes = observationChanges obs0 obs1
+        ledger = ledgerProblems attempts rows
+        servers = Map.toList (Map.fromListWith (+) [(maybe "?" id (at_server a >>= memberOfAddr), 1 :: Int) | a <- acked])
+    note ("attempts: " <> show (length attempts) <> ", acknowledged " <> show (length acked) <> ", failed " <> show (length attempts - length acked) <> " (of which in the table: " <> show ambiguous <> "); served by " <> show servers)
+    note ("(a) switchover " <> Text.unpack leader0 <> " -> " <> Text.unpack target <> ": longest gap between acknowledged writes " <> show (out_gap_ms oa) <> " ms, " <> show (out_failed oa) <> " failed attempts, window " <> show (aEnd - aStart) <> " ms")
+    note ("(b) killed " <> Text.unpack target <> "'s guest, " <> Text.unpack leaderB <> " leads: longest gap " <> show (out_gap_ms ob) <> " ms, " <> show (out_failed ob) <> " failed attempts, window " <> show (bEnd - bStart) <> " ms")
+    note ("(c) second run up: " <> show (cEnd - cStart) <> " ms, longest gap " <> show (out_gap_ms oc) <> " ms, " <> show (out_failed oc) <> " failed attempts, " <> show (length changes) <> " changed observation lines")
+    forM_ (take 40 changes) (note . ("(c) changed: " <>) . Text.unpack)
+    forM_ (take 20 (ledger <> routing)) (note . Text.unpack)
+    assertBool "the second run up moved the leader" (leaderC == leaderB)
+    assertBool ("acknowledged writes lost, doubled or invented:\n" <> Text.unpack (Text.unlines ledger)) (null ledger)
+    assertBool ("writes served by a member that was not leading:\n" <> Text.unpack (Text.unlines (take 20 routing))) (null routing)
+    assertBool "the second run up changed something (see the NOTE lines)" (null changes)
+    assertBool "a write failed during the second run up" (out_failed oc == 0)
+    assertBool "the switchover kept writes out for more than 30 s" (out_gap_ms oa <= 30_000)
+    assertBool "the failover kept writes out for more than 90 s" (out_gap_ms ob <= 90_000)
+    assertBool "no write was acknowledged at all" (length acked > 100)
+
+-------------------------------------------------------------------------------
+-- The declaration
+
+declaration :: [Text] -> FilePath -> Value
+declaration addrs writer =
+    object
+        [ "cp_name" .= ("e2e" :: Text)
+        , "cp_patroni"
+            .= object
+                [ "cluster_scope" .= ("e2e-db" :: Text)
+                , "cluster_etcd_hosts" .= [a <> ":2379" | a <- addrs]
+                , "cluster_pg_version" .= ("17" :: Text)
+                , "cluster_secrets_file" .= ("/etc/patroni/secrets.yml" :: Text)
+                , "cluster_pg_hba"
+                    .= [ "local all postgres peer" :: Text
+                       , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+                       , "host all postgres " <> bridgeNet <> " scram-sha-256"
+                       ]
+                , "cluster_members" .= [object ["cm_name" .= n, "cm_ssh_user" .= ("root" :: Text), "cm_ssh_host" .= a] | (n, a) <- zip memberNames addrs]
+                ]
+        , "cp_haproxy_boxes"
+            .= [object ["hb_name" .= ("haproxy-" <> tshow i), "hb_ssh_user" .= ("root" :: Text), "hb_ssh_host" .= a] | (i, a) <- zip [1 :: Int, 2] addrs]
+        , "cp_bouncers"
+            .= [object ["pb_name" .= ("bouncer-1" :: Text), "pb_ssh_user" .= ("root" :: Text), "pb_ssh_host" .= addr1, "pb_server_login_retry" .= (1 :: Int)]]
+        , "cp_hba_method" .= ("scram-sha-256" :: Text)
+        , "cp_member_passfile_dir" .= ("/etc/salmon/pg-apps" :: Text)
+        , "cp_app_passfile_dir" .= ("/run/app-secrets" :: Text)
+        , "cp_bouncer_password_dir" .= ("/etc/salmon/pg-bouncer" :: Text)
+        , "cp_apps"
+            .= [ object
+                    [ "app_name" .= ("ledger" :: Text)
+                    , "app_binary" .= writer
+                    , "app_args" .= [Text.pack attemptsLog]
+                    , "app_connstring_flag" .= ("--db-uri-file" :: Text)
+                    , "app_http_port" .= (8080 :: Int)
+                    , "app_server_name" .= ("ledger.test" :: Text)
+                    , "app_instances" .= [object ["inst_label" .= ("a0" :: Text), "inst_ssh_user" .= ("root" :: Text), "inst_ssh_host" .= addr1, "inst_bouncer" .= ("bouncer-1" :: Text)]]
+                    ]
+               ]
+        , "cp_lb"
+            .= object
+                [ "lb_boxes" .= [object ["box_label" .= ("lb1" :: Text), "box_address" .= addr2, "box_ssh_user" .= ("root" :: Text), "box_ssh_host" .= addr2]]
+                , "lb_listen_port" .= (80 :: Int)
+                , "lb_sites_dir" .= ("/etc/nginx/conf.d" :: Text)
+                ]
+        ]
+  where
+    addr1 = addrs !! 0
+    addr2 = addrs !! 1
+    bridgeNet = Text.intercalate "." (take 3 (Text.splitOn "." addr1) <> ["0"]) <> "/24"
+
+secretsYaml :: String -> String -> String
+secretsYaml superPw replPw =
+    unlines
+        [ "postgresql:"
+        , "  authentication:"
+        , "    superuser:"
+        , "      username: postgres"
+        , "      password: " <> superPw
+        , "    replication:"
+        , "      username: replicator"
+        , "      password: " <> replPw
+        ]
+
+-- | Sixteen random bytes as hex: no quoting needed in YAML, a passfile or a connection string.
+freshPassword :: IO String
+freshPassword = do
+    bytes <- withBinaryFile "/dev/urandom" ReadMode (`ByteString.hGet` 16)
+    pure (concatMap (\b -> let h = showHex b "" in if length h == 1 then '0' : h else h) (ByteString.unpack bytes))
+
+-------------------------------------------------------------------------------
+-- Running the binary
+
+{- | A directory holding an @ssh@ that is the system's with the harness's
+options: the guests' per-boot keys and no known-hosts file. The deployment's
+self-calls use ambient ssh options ('Ssh.noClientOpts'), as an operator's
+@~\/.ssh\/config@ would supply them; rsync finds @ssh@ on @PATH@ too.
+-}
+sshWrapper :: FilePath -> [FilePath] -> IO FilePath
+sshWrapper dir keys = do
+    let wdir = dir </> "ssh-wrapper"
+        path = wdir </> "ssh"
+    void (readCreateProcessWithExitCode (proc "mkdir" ["-p", wdir]) "")
+    sshPath <- findSsh
+    writeFile path . unlines $
+        [ "#!/bin/sh"
+        , unwords $
+            ["exec", sshPath, "-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ConnectTimeout=5 -o LogLevel=ERROR"]
+                <> concat [["-i", k] | k <- keys]
+                <> ["\"$@\""]
+        ]
+    getPermissions path >>= setPermissions path . setOwnerExecutable True
+    pure wdir
+  where
+    findSsh = do
+        (code, out, _) <- readCreateProcessWithExitCode (proc "sh" ["-c", "command -v ssh"]) ""
+        pure (if code == ExitSuccess then takeWhile (/= '\n') out else "/usr/bin/ssh")
+
+runBinary :: FilePath -> FilePath -> FilePath -> [String] -> String -> IO (ExitCode, String, String)
+runBinary bin dir wrapperDir args input = do
+    env <- getEnvironment
+    let path = wrapperDir <> maybe "" (":" <>) (lookup "PATH" env)
+        env' = ("PATH", path) : filter ((/= "PATH") . fst) env
+    readCreateProcessWithExitCode (proc bin args){cwd = Just dir, env = Just env'} input
+
+-- | @run up@ of the directive, its output kept in @dir/NAME.log@; the tail goes to stderr on failure.
+runUp' :: FilePath -> FilePath -> FilePath -> String -> String -> IO Bool
+runUp' bin dir wrapperDir directive name = do
+    (code, out, err) <- runBinary bin dir wrapperDir ["run", "up"] directive
+    writeFile (dir </> name <> ".log") (out <> "\n--- stderr ---\n" <> err)
+    unless (code == ExitSuccess) $
+        hPutStrLn stderr ("run up (" <> name <> ") exited " <> show code <> "; its last lines:\n" <> unlines (lastN 80 (lines (out <> err))))
+    pure (code == ExitSuccess)
+  where
+    lastN n xs = drop (length xs - n) xs
+
+-------------------------------------------------------------------------------
+-- On the guests
+
+-- | ssh bounded, so that a killed guest reads as not answering within seconds.
+sshB :: VmAccess -> String -> IO (ExitCode, String, String)
+sshB vm script = sshToVm vm ["-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=3", "bash", "-c", quoteForRemoteShell script]
+
+sh :: VmAccess -> String -> IO String
+sh vm script = do
+    (code, out, err) <- sshB vm script
+    unless (code == ExitSuccess) $ assertFailure (script <> " failed:\n" <> out <> "\n" <> err)
+    pure out
+
+shQuiet :: VmAccess -> String -> IO (ExitCode, String)
+shQuiet vm script = (\(c, o, _) -> (c, o)) <$> sshB vm script
+
+writeOn :: VmAccess -> FilePath -> String -> IO ()
+writeOn vm path contents =
+    withSystemTempDirectory "salmon-cpe-file" $ \d -> do
+        let local = d </> "f"
+        writeFile local contents
+        scpToVm vm local path
+
+guestClock :: VmAccess -> IO Integer
+guestClock vm = do
+    out <- sh vm "date +%s%3N"
+    maybe (assertFailure ("not a clock: " <> out) >> pure 0) pure (readMaybe (takeWhile (/= '\n') out))
+
+{- | What a previous run of this scenario (or another Patroni scenario) left on
+a guest, removed: the units the deployment wrote and their files, the
+upload directory, the secrets, the application instance and its log, etcd.
+'resetGuest' has already stopped Patroni, HAProxy and Postgres and removed
+their data.
+-}
+normalize :: VmAccess -> IO ()
+normalize vm =
+    void . sh vm . unwords $
+        [ "systemctl stop " <> appInstanceUnit <> " pgbouncer nginx haproxy patroni " <> etcdUnit <> " 2>/dev/null;"
+        , "systemctl disable " <> appInstanceUnit <> " pgbouncer patroni haproxy 2>/dev/null;"
+        , "systemctl reset-failed 2>/dev/null;"
+        , "rm -f /etc/systemd/system/patroni.service /etc/systemd/system/pgbouncer.service /etc/systemd/system/haproxy.service /etc/systemd/system/salmon-app-*.service;"
+        , "rm -rf /etc/patroni /etc/salmon /opt/rundir/app-instance /root/tmp /run/ledger-writer /run/app-secrets " <> etcdDataDir <> ";"
+        , "rm -f /etc/postgresql-common/createcluster.d/salmon-patroni.conf /etc/nginx/conf.d/*;"
+        , "systemctl daemon-reload;"
+        , "systemctl stop pgbouncer 2>/dev/null; true"
+        ]
+
+etcdctl :: String -> String
+etcdctl args = "ETCDCTL_API=3 etcdctl --endpoints=http://127.0.0.1:2379 --command-timeout=5s " <> args
+
+etcdCluster :: [(Int, Text)] -> String
+etcdCluster members = Text.unpack (Text.intercalate "," ["e" <> tshow i <> "=http://" <> a <> ":2380" | (i, a) <- members])
+
+-- | etcd member @eI@ on guest I, a transient unit, a fresh data directory; @state@ is @new@ or @existing@.
+startEtcd :: [VmAccess] -> Int -> String -> IO ()
+startEtcd vms i state =
+    void . sh (vms !! (i - 1)) . unwords $
+        [ "rm -rf " <> etcdDataDir <> " && install -d -o etcd -g etcd -m 0700 " <> etcdDataDir <> " &&"
+        , "systemd-run --collect --unit=" <> etcdUnit <> " -p User=etcd /usr/bin/etcd --name=e" <> show i
+        , "--data-dir=" <> etcdDataDir
+        , "--listen-peer-urls=http://" <> x <> ":2380 --initial-advertise-peer-urls=http://" <> x <> ":2380"
+        , "--listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://" <> x <> ":2379"
+        , "--initial-cluster=" <> etcdCluster (zip [1 ..] patroniAddrs) <> " --initial-cluster-state=" <> state <> " --initial-cluster-token=salmon-cpe"
+        ]
+  where
+    x = Text.unpack (patroniAddrs !! (i - 1))
+
+{- | etcd member @eI@ came back with no data (its guest was reset): removed and
+re-added from guest 1, then started to join the existing cluster.
+-}
+rejoinEtcd :: [VmAccess] -> Int -> IO ()
+rejoinEtcd vms i = do
+    let x = Text.unpack (patroniAddrs !! (i - 1))
+        vm1 = head vms
+    out <- sh vm1 (etcdctl "member list")
+    let ids = [takeWhile (/= ',') l | l <- lines out, Text.pack (", e" <> show i <> ",") `Text.isInfixOf` Text.pack l]
+    forM_ ids $ \mid -> void (sh vm1 (etcdctl ("member remove " <> mid)))
+    void (sh vm1 (etcdctl ("member add e" <> show i <> " --peer-urls=http://" <> x <> ":2380")))
+    startEtcd vms i "existing"
+    awaitUpTo 60 "etcd's revived member answers" $ do
+        (code, _) <- shQuiet (vms !! (i - 1)) (etcdctl "endpoint health")
+        pure (code == ExitSuccess)
+
+-- | Every row of the table, as (sequence number, how many times).
+storedRows :: VmAccess -> IO [(Int, Int)]
+storedRows vm = do
+    out <- sh vm ("$(ls -d /usr/lib/postgresql/*/bin/psql | sort -V | tail -n 1) \"$(cat " <> connstringFile <> ")\" -X -q -t -A -F ' ' -c 'SELECT seq, count(*) FROM writes GROUP BY seq'")
+    pure [(s, n) | l <- lines out, [a, b] <- [words l], Just s <- [readMaybe a], Just n <- [readMaybe b]]
+
+{- | What a run up that changes nothing leaves as it found: each unit's main
+pid and start time, every file under @\/etc@, the instance's run directory
+and the upload directory with its mtime, Postgres's start time, the leader.
+-}
+observeAll :: [VmAccess] -> IO [Text]
+observeAll vms = do
+    perGuest <- forM (zip memberNames vms) $ \(n, vm) -> do
+        out <-
+            sh vm . unwords $
+                [ "for u in patroni haproxy pgbouncer nginx " <> appInstanceUnit <> "; do"
+                , "echo \"unit $u $(systemctl show -p MainPID -p ExecMainStartTimestampMonotonic --value $u 2>/dev/null | tr '\\n' ' ')\"; done;"
+                , "find /etc /opt/rundir /root/tmp -xdev -type f -printf 'file %p %T@\\n' 2>/dev/null | sort;"
+                , "echo \"postgres $(runuser -u postgres -- psql -p 5432 -XtAc 'SELECT pg_postmaster_start_time()' 2>&1)\""
+                ]
+        pure [n <> " " <> Text.pack l | l <- lines out]
+    leader <- leaderAmong [(n, a) | (n, a) <- zip memberNames patroniAddrs]
+    pure (concat perGuest <> ["leader " <> maybe "none" id leader])
+
+diagnose :: [VmAccess] -> IO String
+diagnose vms = fmap concat . forM (zip memberNames vms) $ \(n, vm) -> do
+    (_, out, err) <- sshB vm "journalctl -u patroni -u pgbouncer -u haproxy --no-pager -n 30 2>&1; systemctl --failed --no-pager 2>&1; free -m"
+    pure ("--- " <> Text.unpack n <> " ---\n" <> out <> err)
+
+-------------------------------------------------------------------------------
+-- Patroni's REST API, from the host
+
+httpGet :: Text -> Text -> IO (Maybe (Int, C8.ByteString))
+httpGet hostPort path = fmap (maybe Nothing id) . timeout 6_000_000 $ do
+    r <- try $ do
+        mgr <- newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 5_000_000}
+        req <- parseRequest (Text.unpack ("http://" <> hostPort <> path))
+        resp <- httpLbs req mgr
+        pure (statusCode (responseStatus resp), LByteString.toStrict (responseBody resp))
+    pure (either (\(_ :: SomeException) -> Nothing) Just r)
+
+-- | The one member answering @GET \/leader@ 200 among these, if exactly one does.
+leaderAmong :: [(Text, Text)] -> IO (Maybe Text)
+leaderAmong members = do
+    answers <- forM members $ \(n, a) -> do
+        r <- httpGet (a <> ":8008") "/leader"
+        pure [n | Just (200, _) <- [r]]
+    pure $ case concat answers of
+        [n] -> Just n
+        _ -> Nothing
+
+awaitLeaderAmong :: [(Text, Text)] -> Int -> IO Text
+awaitLeaderAmong members secs = go secs
+  where
+    go n = do
+        l <- leaderAmong members
+        case l of
+            Just x -> pure x
+            Nothing
+                | n <= 0 -> assertFailure ("no single leader among " <> show (map fst members) <> " within " <> show secs <> " s") >> pure ""
+                | otherwise -> threadDelay 1_000_000 >> go (n - 1)
+
+{- | One leader and every other member a replica that is @streaming@ (or
+@running@ on an older Patroni), as @GET \/cluster@ of any member says, and
+the leader answering @\/leader@ itself. Returns the leader's name.
+-}
+awaitHealthyCluster :: [Text] -> Int -> IO Text
+awaitHealthyCluster addrs secs = go secs
+  where
+    go n = do
+        views <- forM addrs $ \a -> httpGet (a <> ":8008") "/cluster"
+        let healthy = [l | Just (200, b) <- views, Right v <- [eitherDecodeStrict b], Just l <- [healthyLeader v]]
+        case healthy of
+            (l : _) -> pure l
+            []
+                | n <= 0 -> do
+                    hPutStrLn stderr ("last /cluster answers: " <> show [b | Just (_, b) <- views])
+                    assertFailure ("the cluster was not one leader and two streaming replicas within " <> show secs <> " s") >> pure ""
+                | otherwise -> threadDelay 2_000_000 >> go (n - 2)
+    healthyLeader :: Value -> Maybe Text
+    healthyLeader (Object o) | Just (Array ms) <- KeyMap.lookup "members" o = do
+        let parsed = [(str "name" m, str "role" m, str "state" m) | Object m <- foldr (:) [] ms]
+            leaders = [n | (Just n, Just r, Just s) <- parsed, r == "leader", s == "running"]
+            replicas = [n | (Just n, Just r, Just s) <- parsed, r `elem` ["replica", "sync_standby"], s `elem` ["streaming", "running"]]
+        case leaders of
+            [l] | length replicas == length memberNames - 1 -> Just l
+            _ -> Nothing
+    healthyLeader _ = Nothing
+    str k m = case KeyMap.lookup k m of
+        Just (String t) -> Just t
+        _ -> Nothing
+
+-- | Waits until the client's newest attempts include three acknowledged writes served by this address.
+awaitAckedVia :: VmAccess -> Text -> Int -> IO ()
+awaitAckedVia vm1 addr secs = do
+    r <- try $ awaitUpTo secs ("acknowledged writes served by " <> Text.unpack addr) $ do
+        (code, out) <- shQuiet vm1 ("tail -n 5 " <> attemptsLog)
+        let recent = mapMaybe parseAttempt (Text.lines (Text.pack out))
+        pure (code == ExitSuccess && length [() | a <- recent, a.at_server == Just addr] >= 3)
+    case r of
+        Right () -> pure ()
+        Left (e :: SomeException) -> do
+            -- what the client and its path look like, for whoever reads the failure
+            (_, out, err) <-
+                sshB vm1 . unwords $
+                    [ "tail -n 5 " <> attemptsLog <> ";"
+                    , "systemctl status --no-pager " <> appInstanceUnit <> " pgbouncer haproxy 2>&1 | tail -n 40;"
+                    , "journalctl --no-pager -n 20 -u pgbouncer 2>&1;"
+                    , "u=$(cat " <> connstringFile <> " 2>&1); echo \"connstring file: ${u%%:*}...\";"
+                    , "timeout 5 $(ls -d /usr/lib/postgresql/*/bin/psql | sort -V | tail -n 1) \"$u\" -XtAc 'SELECT inet_server_addr()' 2>&1"
+                    ]
+            hPutStrLn stderr ("--- the client on guest 1 ---\n" <> out <> err)
+            ioError (userError (show e))
+
+{- | With @SALMON_TEST_HOLD_ON_FAILURE@ set, a failed scenario keeps its guests
+up for that many seconds, or until a file @release@ appears in the run's
+directory, before tearing them down, for a person to look.
+-}
+holdOnFailure :: FilePath -> IO ()
+holdOnFailure dir = do
+    hold <- lookupEnv "SALMON_TEST_HOLD_ON_FAILURE"
+    case hold >>= readMaybe of
+        Just (secs :: Int) | secs > 0 -> do
+            note ("holding the guests for " <> show secs <> " s, or until " <> (dir </> "release") <> " exists (SALMON_TEST_HOLD_ON_FAILURE)")
+            let wait n = do
+                    released <- doesFileExist (dir </> "release")
+                    unless (released || n <= 0) (threadDelay 1_000_000 >> wait (n - 1))
+            wait secs
+        _ -> pure ()
+
+awaitUpTo :: Int -> String -> IO Bool -> IO ()
+awaitUpTo secs what probe = go secs
+  where
+    go n = do
+        ok <- probe
+        if ok
+            then pure ()
+            else
+                if n <= 0
+                    then assertFailure ("not within " <> show secs <> " s: " <> what)
+                    else threadDelay 1_000_000 >> go (n - 1)
