@@ -1690,7 +1690,7 @@ the new binary. Nothing it renders changes: same refs, help and notes (the windo
 expires within N days", is rendered only for a window other than the default, so changing the window is a changed
 representative: `run serve` re-checks the node, it does not re-order unless the new window makes the certificate
 due), the same directive bytes. `checkCertNotExpiringSoon` (the self-signed and CA-signed openssl nodes) keeps its
-day, and its failure text is unchanged ("expired or expiring within a day"). A window as long as the CA's
+day (and since feature `f193c1c4` also fails a certificate that is not yet valid; the ACME check does not), and its failure text is unchanged ("expired or expiring within a day"). A window as long as the CA's
 certificates makes every pass order a new one: nothing refuses that, since the lifetime is not known before the
 order (Let's Encrypt's 6-day `shortlived` profile under the default would). `SreBox.KitchenSinkEdge`'s ACME is
 kitchen-sink's own renewal, untouched. The Layer 2 test (`Test.TunnelLayer2Spec`, step 10b) depends on a one-day
@@ -11232,8 +11232,9 @@ script (no root here; the plain bind it tries first is the old command).
 
 ## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
 
-The `Certificates` builtins never read a clock themselves: the check is `openssl x509 -checkend 86400` (compares
-`notAfter` with the local clock) and issuance is `openssl x509 -req` / `openssl req -x509` (stamps `notBefore` with
+The `Certificates` builtins renew by the local clock: the check (`checkCertNotExpiringSoon`) is `openssl x509
+-checkend 86400` (compares `notAfter` with the local clock) and, since feature `f193c1c4`, `notBefore` (`openssl x509
+-noout -startdate`) against `getCurrentTime` (the same local clock, read in-process); issuance is `openssl x509 -req` / `openssl req -x509` (stamps `notBefore` with
 the local clock). So each machine renews by its own clock. This test moves a guest's clock and checks exactly that.
 
 - **`SreBox.CertClock`** (salmon-ops-recipes): one graph under a root directory: a CA (`certificateAuthority`, 90
@@ -11256,8 +11257,10 @@ the local clock). So each machine renews by its own clock. This test moves a gue
   checks:
   - the re-issued set equals both the scenario's and `expectedRenewals` at the guest's time;
   - every new `notBefore` lies inside the guest's pass, and more than (offset - 1) days after the host's time;
-  - the host's own `checkCertNotExpiringSoon`, run on a copy of every certificate the guest replaced, says
-    `Success` (the host would not have renewed it);
+  - the host's own expiry check (`checkCertNotExpiringWithin 86400`, the `-checkend` half only), run on a copy of
+    every certificate the guest replaced, says `Success` (the host would not have renewed it for expiry; the full
+    check would fail every certificate the guest issued ahead of the host as not yet valid, so it cannot be used for
+    this since feature `f193c1c4`);
   - the leaf verifies against the CA by the guest's clock.
 - **`openssl` is the guest's own, from the smoke tree** (owner's answers on PR #391 and PR #418, feature
   `17aeea90`). `Debootstrap.smokeGuestPackages` = `vmEssentials` plus Debian's `openssl` (the command and
@@ -11273,19 +11276,42 @@ the local clock). So each machine renews by its own clock. This test moves a gue
   the smoke fixture again. Every other spec booting the smoke guest is unaffected by the extra package (they only
   need ssh). Nothing rendered changes: the `debootstrap` node's `ref`/`help` do not include the package list.
   The qemu tier's order is unchanged.
-- **Found, pinned, not changed: a certificate from the future is kept.** After the clock goes back (the last pass),
-  nothing is re-issued, although the leaf no longer verifies (`certificate is not yet valid`): `-checkend` reads
-  `notAfter` only. A machine whose clock was ahead and is then corrected keeps serving certificates that its peers
-  (and itself) reject until the clock catches up. `dueAt` models this (a QuickCheck property says `notBefore` plays
-  no part) and the Layer 3 pass asserts it. Whether the builtins' check should also fail on `notBefore > now` is an
-  owner question: it would change `run up` for existing callers.
+- **A certificate from the future is re-issued (feature `f193c1c4`, owner's answer to its escalation: "fix it by
+  failing the check").** Found by #391: after the clock went back, nothing was re-issued although the leaf no longer
+  verified (`certificate is not yet valid`), because `-checkend` reads `notAfter` only; a machine whose clock was
+  ahead and is then corrected kept certificates its peers (and itself) reject until the clock catches up. Now
+  `Certificates.checkCertNotExpiringSoon` (the self-signed, CA and CA-signed openssl nodes) first runs `openssl x509
+  -noout -startdate` and fails with `not yet valid: notBefore D is after the clock's D': PATH` when `notBefore` is
+  after the clock (`notYetValidAt`, strict: the same second is valid; openssl stamps `notBefore` with the issuing
+  second, never later, so a freshly issued certificate passes). An unreadable or unparseable start date is left to
+  `-checkend`, which then decides alone, as before. The clock is injected
+  (`checkCertValidNotExpiringWithinAt :: IO UTCTime -> Int -> FilePath -> IO CheckResult`;
+  `checkCertNotExpiringSoon` passes `getCurrentTime`). **What changes for existing callers:** `run up` (and `serve`'s
+  check) now re-issues a certificate whose `notBefore` is in the local future; one more `openssl` process per check.
+  Nothing rendered changes: same refs, help, notes, and argv of `up`; only the check's failure text gains a new case
+  (the expiry failure text is unchanged), and the Keys web-UI card's verdict sentences (presentation only, outside
+  the representative) now say "not yet valid". `resources/builtins/tls-{self-signed,ca-signed,certificate-authority}.md`
+  say so; `docs/` was **not** regenerated. Re-issuing a CA re-issues nothing under it by itself (its leaves keep
+  their own check; they are re-issued when they are themselves not yet valid or due, as in the scenario).
+  **Not changed: the ACME node** (`checkCertNotExpiringWithin` with its window, which does not read `notBefore`): an
+  ACME server stamps `notBefore` with its own clock, so a machine whose clock is *behind* would see every new
+  certificate as not yet valid and order again on every pass (rate limits). Owner question, left open. `dueAt`
+  models the new check and the Layer 3 scenario now expects `[CA,Leaf,Self]` on the pass back at the host's time and
+  a seventh pass (`[]`), with the leaf verifying on every pass.
 - **Layer 0 / 1** (`Test.CertClockVmSpec.tests`): the graph via `foldDag` (refs, the leaf after its CA, no
   conflict), the root node's help/notes pinned, the paths, lifetimes and `checkendArgv`, the date parser on
   openssl's space-padded day, `setClockArgv` pinned. QuickCheck: the date and facts round-trips, `factsArgv` names
-  no key, a fresh certificate is not due and is due from a day before its end on, due is monotone in the clock,
-  `notBefore` plays no part, and a missing certificate is always due. The scenario is also simulated through the
+  no key, a fresh certificate is not due and is due from a day before its end on, due is monotone in the clock from
+  `notBefore` on, a certificate from the future is due, a `notBefore` at or before the clock plays no part, and a
+  missing certificate is always due (the "monotone" and "plays no part" properties were narrowed by feature
+  `f193c1c4`). `startdateArgv`/`parseStartdate`/`notYetValidAt` pinned. The scenario is also simulated through the
   model. `Debootstrap.smokeGuestPackages` is pinned (`vmEssentials` plus `openssl`). Layer 1 runs the graph on the host twice: nothing is re-issued and the leaf
-  verifies.
+  verifies. Since feature `f193c1c4`, two more Layer 1 cases: the builtins' check on a leaf the graph issued, with
+  the clock injected (a second before `notBefore`: `Failure` naming "not yet valid" and the path; at `notBefore`
+  and by the real clock: `Success`); and a self-signed certificate replaced, same key and request, by one dated from
+  tomorrow (`openssl x509 -req -not_before/-not_after`, OpenSSL 3.4+, skipped loudly otherwise): the next pass
+  re-issues it alone, valid by the host's clock, and the pass after re-issues nothing. The host's clock is never
+  touched.
 
 **Run (2026-12-18, qemu 10.2.1, KVM, the smoke guest = Debian 13.8, no root):** Layer 0/1 (14 cases). The Layer 3 case
 passed twice, about 60 s each, with the fixture built static in the Alpine musl container. `openssl` 3.5.10 and its
@@ -11321,6 +11347,17 @@ the future. The guest binary was the static musl `salmon-cert-clock-fixture` bui
 is as on master). **Not run:** building the smoke tree as root or through `salmon-dev-host`; the other Layer 3 specs
 that boot the smoke guest (`InterruptedUpVmSpec`, `DebianPackageVmSpec`, `CronTaskVmSpec`, `NetfilterVmsSpec`) on the
 new tree.
+**Run (2026-12-20, feature `f193c1c4`, the `notBefore` check, no root, OpenSSL 3.5.5 on the host):** `cabal build
+all` passed. `SreBox.CertClock` Layer 0/1 (18 cases, the three Layer 1 ones on the host, the new future-dated one
+included, its `-not_before` path taken, not the skip) plus `BuiltinCardsSpec`'s card cases and `PostgresTls` (30 in
+all) passed, with `PATH` lacking `podman` (otherwise the `-p` pulls in the serialized Layer 2 specs ahead of these;
+a first run with `podman` on `PATH` was cut by the 25-minute timeout). **Negative control**: with `notYetValidAt`
+forced to `False`, 5 of the 18 failed (the future-is-due property, the pinned `notYetValidAt` cases, the scenario
+simulation and both new Layer 1 cases). **Not run:** the Layer 3 case (`SALMON_TEST_VMS` not set; its new seventh
+pass and the `[CA,Leaf,Self]` expectation on the pass back are checked only through the model's simulation; the
+static guest fixture was not rebuilt, and an old one would still keep the certificates); `run serve` noticing a
+certificate becoming not yet valid; the ACME node (unchanged); `docs/` regeneration.
+
 ### `Test.InterruptedUpVmSpec`: `kill -9` mid-up, then the next `run up` converges (feature `bc0341d3`)
 
 Failure injection on a real guest, with no root. It boots **its own tree**, `interrupted-up` (`vmRootfs

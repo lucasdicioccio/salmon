@@ -4,10 +4,11 @@ runs the check: the graph of "Test.CertClockVmSpec" (Layer 3) and of
 that the test compares against.
 
 Every certificate node of "Salmon.Builtin.Nodes.Certificates" decides with
-@openssl x509 -checkend 86400@ ('Certificates.checkCertNotExpiringSoon'),
+'Certificates.checkCertNotExpiringSoon': @openssl x509 -checkend 86400@,
 which compares the certificate's @notAfter@ with /the local clock/, and
-issues with @openssl x509 -req@ / @openssl req -x509@, which stamp
-@notBefore@ with that same clock. Nothing in salmon reads a clock for them.
+its @notBefore@ against that same clock (read in-process); it issues with
+@openssl x509 -req@ / @openssl req -x509@, which stamp @notBefore@ with
+that same clock. No other clock (the commanding machine's) is consulted.
 So on a fleet, a machine whose clock is ahead renews early and one whose
 clock is behind renews late, each by its own clock and not by the
 commanding machine's. The Layer 3 test moves a guest's clock and checks
@@ -25,10 +26,12 @@ others. The keys are generated into those directories and never read by
 anything here: 'factsArgv' names the certificates only.
 
 'dueAt' is the model of the check, as the test uses it: a certificate is
-due when it is missing or its @notAfter@ is within a day of the clock.
-@notBefore@ is not looked at, so a certificate issued while the clock was
-ahead, then read after the clock went back, is kept although it is not yet
-valid ('dueAt' says so, and the Layer 3 test pins it).
+due when it is missing, when its @notBefore@ is after the clock (not yet
+valid), or when its @notAfter@ is within a day of the clock. So a
+certificate issued while the clock was ahead, then read after the clock
+went back, is re-issued (feature @f193c1c4@; until then @notBefore@ was not
+looked at and such a certificate was kept, invalid, until the clock caught
+up).
 -}
 module SreBox.CertClock (
     -- * The graph
@@ -63,7 +66,7 @@ module SreBox.CertClock (
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Time (UTCTime, addUTCTime, defaultTimeLocale, formatTime, parseTimeM)
+import Data.Time (UTCTime, addUTCTime)
 import Data.Time.Clock.POSIX (POSIXTime, utcTimeToPOSIXSeconds)
 import System.FilePath ((</>))
 
@@ -214,27 +217,29 @@ renderCertFacts f =
         , "notAfter=" <> renderOpensslTime f.factNotAfter
         ]
 
--- | openssl's date: @Jan  7 03:04:05 2027 GMT@ (the day padded with a space).
+-- | openssl's date: @Jan  7 03:04:05 2027 GMT@ (the day padded with a space); 'Certificates.renderOpensslTime'.
 renderOpensslTime :: UTCTime -> Text
-renderOpensslTime = Text.pack . formatTime defaultTimeLocale "%b %e %H:%M:%S %Y GMT"
+renderOpensslTime = Certificates.renderOpensslTime
 
--- | Reads 'renderOpensslTime', however the day is padded.
+-- | Reads 'renderOpensslTime', however the day is padded; 'Certificates.parseOpensslTime'.
 parseOpensslTime :: Text -> Maybe UTCTime
-parseOpensslTime t =
-    parseTimeM False defaultTimeLocale "%b %-d %H:%M:%S %Y GMT" (Text.unpack (Text.unwords (Text.words t)))
+parseOpensslTime = Certificates.parseOpensslTime
 
 -------------------------------------------------------------------------------
 
-{- | The check's verdict at clock @now@: 'Nothing' (missing) or a certificate
-whose @notAfter@ is within 'renewalWindowSeconds' of @now@ is due.
-@notBefore@ plays no part.
+{- | The check's verdict at clock @now@: 'Nothing' (missing), a certificate
+whose @notBefore@ is after @now@ (not yet valid,
+'Certificates.notYetValidAt'), or one whose @notAfter@ is within
+'renewalWindowSeconds' of @now@ is due.
 
 @openssl x509 -checkend N@ fails when @notAfter@ is before @now + N@; the
 boundary second itself is not modelled (the test never lands on it).
 -}
 dueAt :: UTCTime -> Maybe CertFacts -> Bool
 dueAt _ Nothing = True
-dueAt now (Just f) = f.factNotAfter <= addUTCTime (fromIntegral renewalWindowSeconds) now
+dueAt now (Just f) =
+    Certificates.notYetValidAt now f.factNotBefore
+        || f.factNotAfter <= addUTCTime (fromIntegral renewalWindowSeconds) now
 
 -- | Which of the certificates one pass at clock @now@ re-issues.
 expectedRenewals :: UTCTime -> [(Which, Maybe CertFacts)] -> [Which]

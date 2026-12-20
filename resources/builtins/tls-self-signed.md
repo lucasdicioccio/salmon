@@ -14,7 +14,7 @@ The node's `ref` is `openssl-selfsign`, keyed by the certificate's path. Two dec
 
 ## check
 
-Whether the certificate is there and valid for more than a day (`openssl x509 -checkend 86400`). Missing, expired or expiring: `up` signs again.
+Whether the certificate is there, already valid (`openssl x509 -startdate`, its `notBefore` against the local clock) and valid for more than a day (`openssl x509 -checkend 86400`). Missing, not yet valid, expired or expiring: `up` signs again.
 
 ## up
 

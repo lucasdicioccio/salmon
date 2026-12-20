@@ -3,7 +3,10 @@
 
 * 'tests': Layer 0 (the graph's shape, what it renders, the reading of
   @openssl x509 -dates@, the check's model, with QuickCheck properties) and
-  Layer 1 (the graph run on the host, by the host's clock, twice).
+  Layer 1 (the graph run on the host, by the host's clock, twice; the
+  builtins' check on a real certificate against an injected clock; a
+  certificate dated in the future, as one issued under a clock that was
+  ahead, re-issued by the next pass).
 * 'vmTests': Layer 3. Boots the smoke guest ('smokeRootfs', as
   "Test.QemuSmokeSpec" does, whose packages include @openssl@:
   'Debootstrap.smokeGuestPackages'), copies @salmon-cert-clock-fixture@
@@ -19,14 +22,18 @@
     written in the scenario (so the model cannot drift silently);
   - a re-issued certificate's @notBefore@ is the guest's clock at the pass,
     not the host's;
-  - the host's own check ('Certificates.checkCertNotExpiringSoon', run here
-    on a copy of the certificate the guest replaced) said "not due": the
-    decision was the guest's;
+  - the host's own expiry check (@-checkend@ with the builtins' day,
+    'Certificates.checkCertNotExpiringWithin', run here on a copy of the
+    certificate the guest replaced) said "not due": the decision was the
+    guest's. (The builtins' full check also fails a certificate whose
+    @notBefore@ is after the host's clock, which every certificate the guest
+    issued ahead of it is, so it would not tell the two apart);
   - the CA-signed leaf verifies against the CA by the guest's clock after
     every rotation;
-  - after the clock goes back, nothing is re-issued although the leaf no
-    longer verifies (not yet valid): @-checkend@ reads @notAfter@ only. This
-    pins what the builtins do today; see the module notes.
+  - after the clock goes back, every certificate issued ahead of it (here
+    all three) is not yet valid and is re-issued, and the leaf verifies
+    again (feature @f193c1c4@; before it they were kept, and the leaf failed
+    verification until the clock caught up).
 
 @openssl@ and its @\/etc\/ssl\/openssl.cnf@ are the guest's own, from its
 tree (nothing is copied from the host or an image). A smoke tree without
@@ -51,7 +58,7 @@ import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import qualified Data.Text as Text
-import Data.Time (NominalDiffTime, UTCTime (..), addUTCTime, diffUTCTime, fromGregorian, getCurrentTime, secondsToDiffTime)
+import Data.Time (NominalDiffTime, UTCTime (..), addUTCTime, defaultTimeLocale, diffUTCTime, formatTime, fromGregorian, getCurrentTime, secondsToDiffTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
@@ -85,6 +92,8 @@ tests =
         "SreBox.CertClock"
         [ testGroup "Layer 0" layer0
         , testCase "Layer 1: issued once by the host's clock, a second pass re-issues nothing" hostPasses
+        , testCase "Layer 1: the builtins' check against an injected clock (not yet valid, then valid)" hostInjectedClock
+        , testCase "Layer 1: a certificate dated in the future is re-issued by the next pass" hostFutureCertificate
         ]
 
 -------------------------------------------------------------------------------
@@ -142,17 +151,29 @@ layer0 =
                         dueFrom = addUTCTime (negate 86400) ends
                      in not (CertClock.dueAt t (Just f))
                             && CertClock.dueAt (addUTCTime (fromInteger later) dueFrom) (Just f)
-    , testProperty "due is monotone in the clock: a clock going back never makes a certificate due" $
+    , testProperty "from notBefore on, due is monotone in the clock: a clock going back to no earlier than notBefore never makes a certificate due" $
         forAll genFacts $ \f ->
-            forAll genTime $ \a ->
+            forAll (chooseInteger (0, 400 * 86400)) $ \since ->
                 forAll (chooseInteger (0, 400 * 86400)) $ \later ->
-                    let b = addUTCTime (fromInteger later) a
+                    let a = addUTCTime (fromInteger since) f.factNotBefore
+                        b = addUTCTime (fromInteger later) a
                      in not (CertClock.dueAt a (Just f)) || CertClock.dueAt b (Just f)
-    , testProperty "notBefore plays no part (a certificate from the future is kept)" $
+    , testProperty "a certificate from the future (notBefore after the clock) is due" $
+        forAll genFacts $ \f ->
+            forAll (chooseInteger (1, 400 * 86400)) $ \ahead ->
+                CertClock.dueAt (addUTCTime (negate (fromInteger ahead)) f.factNotBefore) (Just f)
+    , testProperty "a notBefore at or before the clock plays no part" $
         forAll genFacts $ \f ->
             forAll genTime $ \now ->
                 forAll genTime $ \nb ->
-                    CertClock.dueAt now (Just f) === CertClock.dueAt now (Just f{factNotBefore = nb})
+                    let early = min nb now
+                     in CertClock.dueAt now (Just f{factNotBefore = min f.factNotBefore now}) === CertClock.dueAt now (Just f{factNotBefore = early})
+    , testCase "reads the notBefore line of openssl -startdate" $ do
+        assertEqual "argv" ["x509", "-noout", "-startdate", "-in", "p"] (Certificates.startdateArgv "p")
+        assertEqual "parsed" (Just (utc 2027 1 7 3 4 5)) (Certificates.parseStartdate "notBefore=Jan  7 03:04:05 2027 GMT\n")
+        assertEqual "no line" Nothing (Certificates.parseStartdate "notAfter=Jan  7 03:04:05 2027 GMT\n")
+        assertBool "a second ahead is not yet valid" (Certificates.notYetValidAt (utc 2027 1 7 3 4 4) (utc 2027 1 7 3 4 5))
+        assertBool "the same second is valid" (not (Certificates.notYetValidAt (utc 2027 1 7 3 4 5) (utc 2027 1 7 3 4 5)))
     , testProperty "a missing certificate is always due" $
         forAll genTime $ \now -> CertClock.dueAt now Nothing
     , testCase "the smoke guest's tree has openssl (the Layer 3 case runs the guest's own)" $
@@ -161,7 +182,7 @@ layer0 =
         -- the Layer 3 scenario, simulated: issue times by the guest's clock
         let t0 = utc 2027 1 1 0 0 0
             at d = addUTCTime (days' d) t0
-            steps = [(0, [CA, Leaf, Self]), (0, []), (9.5, [Self]), (29.5, [Leaf, Self]), (89.5, [CA, Leaf, Self]), (0, [])]
+            steps = [(0, [CA, Leaf, Self]), (0, []), (9.5, [Self]), (29.5, [Leaf, Self]), (89.5, [CA, Leaf, Self]), (0, [CA, Leaf, Self]), (0, [])]
             go _ [] = pure ()
             go st ((d, want) : rest) = do
                 let now = at d
@@ -219,6 +240,83 @@ hostPasses = requireExecutable "openssl" $
         (code, _, err) <- readProcessWithExitCode "openssl" ["verify", "-CAfile", CertClock.certPath root CA, CertClock.certPath root Leaf] ""
         assertEqual ("the leaf verifies: " <> err) ExitSuccess code
 
+{- | The builtins' check ('Certificates.checkCertValidNotExpiringWithinAt',
+which 'Certificates.checkCertNotExpiringSoon' runs with the real clock) on
+a certificate issued by the graph, with the clock injected: a second before
+its notBefore it is not yet valid; at its notBefore, and by the real clock,
+it is in place. The host's clock is never touched.
+-}
+hostInjectedClock :: IO ()
+hostInjectedClock = requireExecutable "openssl" $
+    withSystemTempDirectory "salmon-cert-clock" $ \tmp -> do
+        let root = tmp </> "state"
+            path = CertClock.certPath root Leaf
+        ok <- upTree silent (pure . runIdentity) (CertClock.certClock silent root)
+        assertBool "first pass" ok
+        f <- hostFacts path
+        early <- Certificates.checkCertValidNotExpiringWithinAt (pure (addUTCTime (-1) f.factNotBefore)) CertClock.renewalWindowSeconds path
+        case early of
+            Failure msg -> assertBool ("the failure says why: " <> Text.unpack msg) ("not yet valid" `Text.isInfixOf` msg && Text.pack path `Text.isInfixOf` msg)
+            other -> assertFailure ("a second before notBefore: " <> show other)
+        atStart <- Certificates.checkCertValidNotExpiringWithinAt (pure f.factNotBefore) CertClock.renewalWindowSeconds path
+        assertEqual "at notBefore" Success atStart
+        real <- Certificates.checkCertNotExpiringSoon path
+        assertEqual "by the real clock" Success real
+
+{- | What a machine sees after its clock, ahead when it issued, is set back:
+the graph issues once, then the self-signed certificate is replaced (same
+key and request) by one valid from tomorrow ('futureArgv'). The next pass
+re-issues that one only, by the host's clock, and the one after re-issues
+nothing. Skips loudly if this @openssl@ has no @-not_before@ (before 3.4).
+-}
+hostFutureCertificate :: IO ()
+hostFutureCertificate = requireExecutable "openssl" $
+    withSystemTempDirectory "salmon-cert-clock" $ \tmp -> do
+        let root = tmp </> "state"
+            pass label = do
+                ok <- upTree silent (pure . runIdentity) (CertClock.certClock silent root)
+                assertBool label ok
+                forM CertClock.allWhich (hostFacts . CertClock.certPath root)
+        first <- pass "first pass"
+        now <- getCurrentTime
+        let self = CertClock.selfSigned root
+            from = addUTCTime 86400 now
+        (code, _, err) <-
+            readProcessWithExitCode
+                "openssl"
+                (futureArgv (Certificates.csrPath self.selfSignedRequest) (Certificates.keyPath self.selfSignedRequest.certKey) self.selfSignedPEMPath from (addUTCTime (days CertClock.selfValidityDays) from))
+                ""
+        if code /= ExitSuccess
+            then skip ("this openssl cannot date a certificate in the future (-not_before, OpenSSL 3.4+): " <> err)
+            else do
+                planted <- hostFacts self.selfSignedPEMPath
+                assertBool "the planted certificate is from the future" (planted.factNotBefore > now)
+                verdict <- Certificates.checkCertNotExpiringSoon self.selfSignedPEMPath
+                case verdict of
+                    Failure msg -> assertBool ("not yet valid: " <> Text.unpack msg) ("not yet valid" `Text.isInfixOf` msg)
+                    other -> assertFailure ("the planted certificate's check: " <> show other)
+                second <- pass "the pass after the clock went back"
+                after <- getCurrentTime
+                let changed = [w | (w, a, b) <- zip3 CertClock.allWhich first second, a /= b]
+                assertEqual "re-issued" [Self] changed
+                let renewed = second !! fromEnum Self
+                assertBool ("the new one is valid now: notBefore " <> show renewed.factNotBefore) (renewed.factNotBefore <= after)
+                assertBool "a new serial" (renewed.factSerial /= planted.factSerial)
+                third <- pass "the next pass"
+                assertEqual "nothing re-issued" (map factSerial second) (map factSerial third)
+                (vcode, _, verr) <- readProcessWithExitCode "openssl" ["verify", "-CAfile", CertClock.certPath root Self, CertClock.certPath root Self] ""
+                assertEqual ("the self-signed certificate verifies: " <> verr) ExitSuccess vcode
+
+{- | The argv (after @openssl@) signing @csr@ with @key@ into @out@, valid
+from @from@ to @to@: what an issuance under a clock that was ahead leaves.
+The key is named by path only and never read here.
+-}
+futureArgv :: FilePath -> FilePath -> FilePath -> UTCTime -> UTCTime -> [String]
+futureArgv csr key out from to =
+    ["x509", "-req", "-in", csr, "-key", key, "-out", out, "-not_before", asn1 from, "-not_after", asn1 to]
+  where
+    asn1 = formatTime defaultTimeLocale "%Y%m%d%H%M%SZ"
+
 hostFacts :: FilePath -> IO CertFacts
 hostFacts path = do
     (code, out, err) <- readProcessWithExitCode "openssl" (CertClock.factsArgv path) ""
@@ -260,7 +358,8 @@ scenario =
     , Step "the guest 9.5 days ahead: the 10-day certificate is due" 9.5 [Self]
     , Step "the guest 29.5 days ahead: the 30-day leaf and the self-signed one" 29.5 [Leaf, Self]
     , Step "the guest 89.5 days ahead: the 90-day CA and everything under it" 89.5 [CA, Leaf, Self]
-    , Step "the guest back at the host's time: nothing re-issued, not-yet-valid certificates kept" 0 []
+    , Step "the guest back at the host's time: the certificates issued ahead of it are not yet valid, all re-issued" 0 [CA, Leaf, Self]
+    , Step "the guest at the host's time again: nothing due" 0 []
     ]
 
 guestClock :: IO ()
@@ -316,10 +415,7 @@ runStep access step = do
             -- every replaced certificate was not due by the host's clock
             assertEqual (ctx <> "the host's check of the " <> show w <> " certificate the guest replaced") Success verdict
     (vcode, vout, verr) <- sh ("openssl verify -CAfile " <> CertClock.certPath guestRoot CA <> " " <> CertClock.certPath guestRoot Leaf)
-    if step.stepOffsetDays == 0 && null step.stepRenews && any isJust before && any ((> addUTCTime 60 guestAfter) . factNotBefore) [f | Just f <- after]
-        then -- the clock went back behind the certificates: kept, and not valid
-            assertBool (ctx <> "the kept leaf verifies although it is not yet valid: " <> vout <> verr) (vcode /= ExitSuccess && "not yet valid" `isInfixOf` (vout <> verr))
-        else assertEqual (ctx <> "the leaf verifies against the CA by the guest's clock: " <> vout <> verr) ExitSuccess vcode
+    assertEqual (ctx <> "the leaf verifies against the CA by the guest's clock: " <> vout <> verr) ExitSuccess vcode
     hPutStrLn stderr ("NOTE: " <> ctx <> "renewed " <> show renewed <> " at guest time " <> show guestBefore)
 
 -- | The guest's clock back to the host's, whatever happened.
@@ -354,9 +450,12 @@ guestFacts access w = do
         then pure Nothing
         else either (\e -> assertFailure (p <> ": " <> e) >> undefined) (pure . Just) (CertClock.parseCertFacts (Text.pack out))
 
-{- | The host's own check ('Certificates.checkCertNotExpiringSoon', the
-builtins' check) of the guest's certificate: the PEM (public) is copied to
-a host temp file first.
+{- | The host's own expiry check (@-checkend@ with the builtins' day,
+'Certificates.checkCertNotExpiringWithin') of the guest's certificate: the
+PEM (public) is copied to a host temp file first. Not the builtins' full
+check: a certificate the guest issued ahead of the host is not yet valid by
+the host's clock, and the point here is that the host would not have
+renewed it /for expiry/.
 -}
 hostCheck :: VmAccess -> Which -> IO CheckResult
 hostCheck access w = withSystemTempDirectory "salmon-cert-clock-host" $ \tmp -> do
@@ -364,7 +463,7 @@ hostCheck access w = withSystemTempDirectory "salmon-cert-clock-host" $ \tmp -> 
     (code, out, err) <- guestSh access ("cat " <> p)
     unless (code == ExitSuccess && "BEGIN CERTIFICATE" `isInfixOf` out) (assertFailure ("reading " <> p <> " on the guest: " <> err))
     writeFile (tmp </> "cert.pem") out
-    Certificates.checkCertNotExpiringSoon (tmp </> "cert.pem")
+    Certificates.checkCertNotExpiringWithin CertClock.renewalWindowSeconds (tmp </> "cert.pem")
 
 -- | Every reason the test cannot run here, each skipped loudly.
 requireCertClockVm :: (FilePath -> IO ()) -> IO ()
