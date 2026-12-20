@@ -143,6 +143,7 @@ module Salmon.Actions.Serve (
     -- * Input producers
     Producer (..),
     Line (..),
+    keptAtShutdownCone,
     Origin (..),
     Provenance (..),
     renderOrigin,
@@ -224,6 +225,7 @@ import Salmon.Builtin.Extension (Extension (..), Op, Track', evalDeps)
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Op.Actions (Act (..), ShortHand)
 import Salmon.Op.Concurrency (ConcurrencyLimit)
+import Salmon.Op.KeptAtShutdown (isKeptAtShutdown)
 import Salmon.Op.Configure (Configure, gen)
 import Salmon.Op.Graph (Graph)
 import Salmon.Op.Dag (Dag)
@@ -1540,7 +1542,10 @@ data Line
       first, with the usual containment (a failed @down@ blocks what it
       stands on). A held node (a service) is let go when the pass reaches
       it, so a one-shot node standing on a service comes down while the
-      service still runs. The 'Int' is the pass's budget in seconds: once
+      service still runs. A node marked "Salmon.Op.KeptAtShutdown" (its
+      @down@ destroys data) and everything it stands on are skipped, held
+      services among them still let go ('keptAtShutdownCone'). The 'Int' is
+      the pass's budget in seconds: once
       it is spent the pass is cancelled (a @down@ in flight is interrupted,
       what it had not reached stays as it is) and every effect still held
       is let go as for 'Shutdown'; @0@ or less runs no pass at all. Then
@@ -1548,6 +1553,21 @@ data Line
       -}
       ShutdownFullDown !Origin !Int
     deriving (Show, Eq)
+
+{- | What the full down at shutdown ('ShutdownFullDown') leaves alone: every
+node marked 'Salmon.Op.KeptAtShutdown.KeptAtShutdown' (a node whose @down@
+destroys data) and everything it stands on, transitively. A held service in
+it is still let go (stopping a process destroys nothing); no other node in it
+has its @down@ run. See "Salmon.Op.KeptAtShutdown".
+-}
+keptAtShutdownCone :: Dag Extension -> Set Ref
+keptAtShutdownCone dag =
+    reach Set.empty [rf | (rf, act) <- Map.toList (Dag.dagNodes dag), isKeptAtShutdown act.extension]
+  where
+    reach seen [] = seen
+    reach seen (x : xs)
+        | Set.member x seen = reach seen xs
+        | otherwise = reach (Set.insert x seen) (Dag.dependenciesOf dag x <> xs)
 
 {- | A source of 'Line's. 'serveProducers' runs 'produceInto' on a thread of
 its own, hands it the loop's one inbox, and kills the thread when the loop
@@ -2226,7 +2246,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             let (nup, ndown) = pendingCounts w
             runReporter r (ConvergeStart ndown nup)
             heldNow <- newIORef Map.empty
-            let gate act
+            let spared = keptAtShutdownCone dag
+                gate act
                     | isJust act.extension.managed = do
                         let rf = act.extension.ref
                         -- cancelled first, taken out after: a pass cut short
@@ -2238,6 +2259,9 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         atomicModifyIORef' (tendingKept tending) (\k -> (fst (Upkeep.splitKept (== rf) k), ()))
                         atomicModifyIORef' world (\w1 -> (setConvergence TurnDown rf Converged w1, ()))
                         pure Skippable
+                    -- a data-destroying node opted out, or something it
+                    -- stands on: its down is not run ("Salmon.Op.KeptAtShutdown")
+                    | Set.member act.extension.ref spared = pure Skippable
                     | otherwise = gateFor world computed TurnDown Nothing heldNow act
             finished <-
                 timeout

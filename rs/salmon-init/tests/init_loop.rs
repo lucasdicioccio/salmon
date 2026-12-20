@@ -779,6 +779,101 @@ fn the_cmdline_deadline_wins_over_the_file() {
     assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(12)));
 }
 
+/// The supervisor's environment entries naming PID 1's deadline, per spawn.
+fn deadline_env_of_sup(f: &Fake) -> Vec<Vec<String>> {
+    f.commands
+        .iter()
+        .filter(|c| c.argv.first().map(String::as_str) == Some(SUP))
+        .map(|c| {
+            c.extra_env
+                .iter()
+                .filter(|kv| kv.starts_with("SALMON_INIT_SHUTDOWN_DEADLINE_MS="))
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn the_supervisor_is_told_the_deadline_in_its_environment() {
+    // compiled-in: 30s
+    let mut f = Fake::new().file(CONF, &sup_conf(""));
+    standing(&mut f, Some(S(1)));
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(1));
+    assert_eq!(
+        deadline_env_of_sup(&f),
+        vec![vec!["SALMON_INIT_SHUTDOWN_DEADLINE_MS=30000".to_string()]]
+    );
+    assert!(f
+        .commands
+        .iter()
+        .filter(|c| c.argv.first().map(String::as_str) == Some(SUP))
+        .all(|c| c.channel));
+    // nobody else is told: the console's command has no extra entry
+    assert!(f
+        .commands
+        .iter()
+        .filter(|c| c.argv.first().map(String::as_str) == Some(GETTY))
+        .all(|c| c.extra_env.is_empty()));
+
+    // the file's, then the cmdline's over the file's
+    let mut f = Fake::new().file(CONF, &sup_conf("shutdown_deadline = 1500ms\n"));
+    standing(&mut f, Some(S(1)));
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(1));
+    assert_eq!(
+        deadline_env_of_sup(&f),
+        vec![vec!["SALMON_INIT_SHUTDOWN_DEADLINE_MS=1500".to_string()]]
+    );
+    let mut f = Fake::new()
+        .file(CONF, &sup_conf("shutdown_deadline = 1h\n"))
+        .file(CMDLINE, "salmon_init.slot.supervisor.shutdown_deadline=0s");
+    standing(&mut f, Some(S(1)));
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(1));
+    assert_eq!(
+        deadline_env_of_sup(&f),
+        vec![vec!["SALMON_INIT_SHUTDOWN_DEADLINE_MS=0".to_string()]]
+    );
+}
+
+#[test]
+fn a_reread_deadline_is_the_supervisors_from_its_next_start() {
+    let mut f = Fake::new().file(CONF, &sup_conf("shutdown_deadline = 5s\n"));
+    // exits after a second, comes back after the initial delay
+    f.programs.push((
+        SUP.into(),
+        ConsoleSpec {
+            lifetime: Some(S(1)),
+            ..ConsoleSpec::default()
+        },
+    ));
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, MS(500));
+    set_file(&mut f, CONF, &sup_conf("shutdown_deadline = 7s\n"));
+    f.signals.push_back((MS(600), libc::SIGHUP));
+    tick_until(&mut i, &mut f, S(5));
+    let seen = deadline_env_of_sup(&f);
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert_eq!(
+        seen[0],
+        vec!["SALMON_INIT_SHUTDOWN_DEADLINE_MS=5000".to_string()]
+    );
+    assert_eq!(
+        seen[1],
+        vec!["SALMON_INIT_SHUTDOWN_DEADLINE_MS=7000".to_string()]
+    );
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l == "supervisor: new command, used from its next start"));
+}
+
 #[test]
 fn a_second_signal_while_standing_down_changes_nothing() {
     let mut f = Fake::new()

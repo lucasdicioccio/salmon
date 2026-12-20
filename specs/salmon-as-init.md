@@ -632,6 +632,14 @@ all.
   independent ones together, then exit. It does not run `down` on one-shot
   nodes: a reboot is not a decommission, and the files and databases are
   what the next boot finds (an owner question). Still no unmount.
+  *Built (feature `1c84a950`, opt-in):* a role compiled with
+  `roleDownAtShutdown` makes the stand-down a full down: every seed retired,
+  one down pass (dependants first, services let go as it reaches them)
+  within PID 1's deadline less a margin (PID 1 passes the deadline in
+  `SALMON_INIT_SHUTDOWN_DEADLINE_MS`), then the services still held. Nodes
+  whose `down` destroys data (`Salmon.Op.KeptAtShutdown`) and what they
+  stand on are left. See `resources/module-notes.md`, "Full down at
+  shutdown".
 
 ## Testing
 

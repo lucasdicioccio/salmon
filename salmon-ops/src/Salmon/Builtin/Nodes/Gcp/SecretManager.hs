@@ -44,6 +44,7 @@ import GHC.IO.Exception (ExitCode (..))
 import System.Directory (doesFileExist)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -98,6 +99,7 @@ secret r gcloudTrack sec =
                     , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askSecret (create (rFor (SecretsCreate sec)))
                     , down = Core.downUnlessAbsent askSecret (delete (rFor (SecretsDelete sec)))
                     , check = (\(code, _out, err) -> interpretSecretDescribe sec.secretName code err) <$> describeSecret
+                    , dynamics = [keptAtShutdown]
                     }
   where
     rFor cmd = contramap (RunSecretManagerCommand cmd) r

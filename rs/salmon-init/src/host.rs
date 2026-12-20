@@ -467,27 +467,33 @@ impl Sys for Host {
         let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
         argv_ptrs.push(std::ptr::null());
 
-        // the environment: given, or inherited; plus the channel's fd
-        let env: Option<Vec<CString>> = if cmd.env.is_some() || cmd.channel {
-            let mut env: Vec<String> = match &cmd.env {
-                Some(e) => e.clone(),
-                None => std::env::vars_os()
-                    .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
-                    .filter(|kv| !kv.starts_with(&format!("{CHANNEL_ENV}=")))
-                    .collect(),
+        // the environment: given, or inherited; plus the extra entries and
+        // the channel's fd, each replacing an entry of the same key
+        let env: Option<Vec<CString>> =
+            if cmd.env.is_some() || cmd.channel || !cmd.extra_env.is_empty() {
+                let mut added: Vec<String> = cmd.extra_env.clone();
+                if cmd.channel {
+                    added.push(format!("{CHANNEL_ENV}={CHANNEL_FD}"));
+                }
+                let key = |kv: &str| kv.split('=').next().unwrap_or("").to_string();
+                let replaced: Vec<String> = added.iter().map(|kv| key(kv)).collect();
+                let mut env: Vec<String> = match &cmd.env {
+                    Some(e) => e.clone(),
+                    None => std::env::vars_os()
+                        .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+                        .collect(),
+                };
+                env.retain(|kv| !replaced.contains(&key(kv)));
+                env.extend(added);
+                Some(
+                    env.iter()
+                        .map(|kv| cstring(kv))
+                        .collect::<Result<_, _>>()
+                        .map_err(&prep)?,
+                )
+            } else {
+                None
             };
-            if cmd.channel {
-                env.push(format!("{CHANNEL_ENV}={CHANNEL_FD}"));
-            }
-            Some(
-                env.iter()
-                    .map(|kv| cstring(kv))
-                    .collect::<Result<_, _>>()
-                    .map_err(&prep)?,
-            )
-        } else {
-            None
-        };
         let mut env_ptrs: Vec<*const libc::c_char> =
             env.iter().flatten().map(|kv| kv.as_ptr()).collect();
         env_ptrs.push(std::ptr::null());

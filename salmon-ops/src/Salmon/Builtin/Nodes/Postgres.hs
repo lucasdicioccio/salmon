@@ -27,6 +27,7 @@ import System.FilePath
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess (..), proc)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 
 import Salmon.Builtin.Extension
@@ -1950,6 +1951,10 @@ cloneDatabaseAs r psql port mktemplate retention c =
                     , down = case retention of
                         Retain -> pure ()
                         Discard -> dropIt (contramap (PGDropClone c.clone_database) r)
+                    , -- a discarded clone's down drops it: not at shutdown
+                      dynamics = case retention of
+                        Retain -> []
+                        Discard -> [keptAtShutdown]
                     }
 
 {- | The effect site of a database on a local cluster declared through the

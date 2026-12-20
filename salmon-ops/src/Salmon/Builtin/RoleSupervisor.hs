@@ -59,6 +59,12 @@ module Salmon.Builtin.RoleSupervisor (
     standDownOrigin,
     standDownProducer,
     standDownMessage,
+    standDown,
+    FullDown (..),
+    fullDownBudget,
+    fullDownMarginMs,
+    defaultShutdownDeadlineMs,
+    readDeadline,
     installStandDown,
     serveCommand,
     Boot (..),
@@ -88,7 +94,8 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as Char8
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.Maybe (isJust)
+import Data.Char (isDigit)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -136,15 +143,26 @@ data Role = Role
     -- --follow-cache DIR@, @--status-sink PATH@, ...); @--once@ is refused
     , roleInitControl :: !FilePath
     -- ^ PID 1's control socket, where the client sends @reboot@\/@poweroff@\/@halt@
-    , roleDownAtShutdown :: !(Maybe Int)
+    , roleDownAtShutdown :: !(Maybe FullDown)
     -- ^ off ('Nothing', the default): a shutdown lets go of the services
-    -- alone and every one-shot effect stays for the next boot. @Just n@: a
+    -- alone and every one-shot effect stays for the next boot. @Just b@: a
     -- shutdown is a full down ('Serve.ShutdownFullDown'): every seed
     -- retired and every node's @down@ run, dependants first, the services
-    -- let go as the pass reaches them, the pass cut off after @n@ seconds.
-    -- Keep @n@ under @salmon-init@'s @shutdown_deadline@ (30 s unless the
-    -- supervisor slot says otherwise), or PID 1 kills the supervisor first.
+    -- let go as the pass reaches them, the pass cut off at the budget
+    -- @b@ gives ('fullDownBudget'). Nodes marked
+    -- "Salmon.Op.KeptAtShutdown" (every builtin whose @down@ destroys
+    -- data) and what they stand on are left.
     }
+    deriving (Show, Eq)
+
+-- | The full down's budget ('roleDownAtShutdown').
+data FullDown
+    = -- | PID 1's @shutdown_deadline@ (told in 'P.deadlineEnv') less
+      -- 'fullDownMarginMs': what to pick.
+      WithinDeadline
+    | -- | this many seconds, whatever the deadline: the override. Keep it
+      -- under @shutdown_deadline@, or PID 1 kills the supervisor first.
+      FullDownFor !Int
     deriving (Show, Eq)
 
 -- | @\/etc\/salmon-init.json@: the supervisor's seed, as the spec names it.
@@ -347,24 +365,86 @@ as by default, whatever the loop is doing).
 standDownProducer :: Role -> IO () -> Serve.Producer
 standDownProducer role waitForIt = Serve.Producer $ \inbox -> do
     waitForIt
-    say role (standDownMessage role)
-    atomically . writeTChan inbox $ case role.roleDownAtShutdown of
+    told <- readDeadline <$> lookupEnv P.deadlineEnv
+    let (msg, line) = standDown role told
+    say role msg
+    atomically (writeTChan inbox line)
+
+{- | What a stand-down says and pushes, given PID 1's @shutdown_deadline@
+in milliseconds as the supervisor was told it ('P.deadlineEnv'; 'Nothing'
+when it was not: an older @salmon-init@, or no PID 1).
+-}
+standDown :: Role -> Maybe Int -> (Text, Serve.Line)
+standDown role told =
+    ( standDownMessage role told
+    , case role.roleDownAtShutdown of
         Nothing -> Serve.Shutdown standDownOrigin
-        Just budget -> Serve.ShutdownFullDown standDownOrigin budget
+        Just full -> Serve.ShutdownFullDown standDownOrigin (fullDownBudget told full)
+    )
 
 {- | The console line a stand-down starts with. With
-'roleDownAtShutdown' it says the full down and its budget.
+'roleDownAtShutdown' it says the full down, its budget, and where the
+budget came from.
 -}
-standDownMessage :: Role -> Text
-standDownMessage role = case role.roleDownAtShutdown of
+standDownMessage :: Role -> Maybe Int -> Text
+standDownMessage role told = case role.roleDownAtShutdown of
     Nothing -> "asked to stand down: letting go of every service, dependants first"
-    Just budget
+    Just full
         | budget <= 0 ->
-            "asked to stand down: the full down has no time (" <> tshow budget <> "s), letting go of every service, dependants first"
+            "asked to stand down: the full down has no time (" <> tshow budget <> "s" <> whence <> "), letting go of every service, dependants first"
         | otherwise ->
             "asked to stand down: taking every effect down, dependants first, for at most "
                 <> tshow budget
-                <> "s, then letting go of every service still held"
+                <> "s"
+                <> whence
+                <> ", then letting go of every service still held"
+      where
+        budget = fullDownBudget told full
+        deadline = fromMaybe defaultShutdownDeadlineMs told
+        whence = case full of
+            FullDownFor _ -> ", as the role says"
+            WithinDeadline ->
+                (if isJust told then ": PID 1's shutdown_deadline " else ": PID 1 did not say its shutdown_deadline, assuming ")
+                    <> showMs deadline
+                    <> " less "
+                    <> showMs (fullDownMarginMs deadline)
+        showMs ms
+            | ms `mod` 1000 == 0 = tshow (ms `div` 1000) <> "s"
+            | otherwise = tshow ms <> "ms"
+
+{- | How long the full down at shutdown may run, in whole seconds (rounded
+down), given PID 1's @shutdown_deadline@ in milliseconds if it said it.
+'FullDownFor' is its own number. 'WithinDeadline' is the deadline (or
+'defaultShutdownDeadlineMs', @salmon-init@'s compiled-in one, when it did
+not say) less 'fullDownMarginMs': 20 s of the default 30 s.
+-}
+fullDownBudget :: Maybe Int -> FullDown -> Int
+fullDownBudget _ (FullDownFor n) = n
+fullDownBudget told WithinDeadline =
+    let deadline = max 0 (fromMaybe defaultShutdownDeadlineMs told)
+     in (deadline - fullDownMarginMs deadline) `div` 1000
+
+{- | What 'WithinDeadline' keeps of PID 1's deadline after the pass: 10 s,
+or half the deadline when that is shorter. Once the pass is cut off the
+loop still lets go of every service it did not reach (a blocked one, one
+the budget stopped short of), a wave at a time, and a 'SalmonInit.service'
+stop is @SIGTERM@, a five-second grace (@Daemon.defaultStop@), then
+@SIGKILL@: ten seconds is two such waves at the default grace, plus the
+supervisor's own exit, before PID 1 signals everyone. Past the deadline
+PID 1's @SIGTERM@ to everyone still ends it (the hard bound).
+-}
+fullDownMarginMs :: Int -> Int
+fullDownMarginMs deadline = min 10000 (deadline `div` 2)
+
+-- | @salmon-init@'s compiled-in @shutdown_deadline@ (@SHUTDOWN_DEADLINE@), 30 s.
+defaultShutdownDeadlineMs :: Int
+defaultShutdownDeadlineMs = 30000
+
+-- | 'P.deadlineEnv''s value: whole milliseconds, else 'Nothing'.
+readDeadline :: Maybe String -> Maybe Int
+readDeadline (Just digits)
+    | not (null digits), all isDigit digits, length digits <= 15 = Just (read digits)
+readDeadline _ = Nothing
 
 {- | Catch the first @SIGTERM@ (a second one is the default: the process
 ends at once, which is what @salmon-init@'s own @SIGTERM@ to everyone,

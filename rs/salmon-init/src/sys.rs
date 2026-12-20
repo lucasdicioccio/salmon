@@ -123,6 +123,10 @@ pub struct Command {
     /// [`crate::protocol::CHANNEL_FD`], named in its environment by
     /// [`crate::protocol::CHANNEL_ENV`] (the supervisor's).
     pub channel: bool,
+    /// `KEY=VALUE` entries added to the environment (given or inherited),
+    /// each replacing an entry of the same key: the supervisor's
+    /// [`crate::protocol::DEADLINE_ENV`].
+    pub extra_env: Vec<String>,
 }
 
 impl Command {

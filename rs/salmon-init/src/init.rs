@@ -403,22 +403,24 @@ impl Init {
 
     fn apply_config<S: Sys>(&mut self, sys: &mut S, now: Duration) {
         let wanted = self.config.supervisor();
+        let deadline = self.config.shutdown_deadline();
         let at = self.procs.iter().position(|p| p.name == config::SUPERVISOR);
         match (wanted, at) {
             (Some(argv), None) => self.procs.push(Proc {
                 name: config::SUPERVISOR.into(),
-                cmd: supervisor_command(argv),
+                cmd: supervisor_command(argv, deadline),
                 slot: Slot::new(self.config.policy(config::SUPERVISOR)),
                 on_request: false,
             }),
             (Some(argv), Some(i)) => {
                 if let Some(p) = self.procs.get_mut(i) {
-                    if p.cmd.argv != argv {
+                    let cmd = supervisor_command(argv, deadline);
+                    if p.cmd != cmd {
                         sys.log(&format!(
                             "{}: new command, used from its next start",
                             p.name
                         ));
-                        p.cmd = supervisor_command(argv);
+                        p.cmd = cmd;
                     }
                     p.slot.keep_running();
                 }
@@ -641,9 +643,16 @@ impl Init {
     }
 }
 
-fn supervisor_command(argv: Vec<String>) -> Command {
+/// The supervisor's command: its argv, its channel, and PID 1's
+/// `shutdown_deadline` in its environment ([`protocol::DEADLINE_ENV`]).
+fn supervisor_command(argv: Vec<String>, deadline: Duration) -> Command {
     Command {
         channel: true,
+        extra_env: vec![format!(
+            "{}={}",
+            protocol::DEADLINE_ENV,
+            deadline.as_millis()
+        )],
         ..Command::argv(argv)
     }
 }
@@ -842,6 +851,7 @@ impl Init {
                 .as_ref()
                 .map(|d| format!("{d}/log/{}", req.slot)),
             channel: false,
+            extra_env: Vec::new(),
         };
         let i = match self.procs.iter().position(|p| p.name == req.slot) {
             Some(i) => i,

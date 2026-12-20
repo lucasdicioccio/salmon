@@ -20,6 +20,7 @@ import Salmon.Op.Actions
 import Salmon.Op.CardTemplate (setCardTemplate)
 import Salmon.Op.Configure
 import Salmon.Op.Contained (Contained (..), isContainedDynamic)
+import Salmon.Op.KeptAtShutdown (isKeptAtShutdown, keptAtShutdown)
 import Salmon.Op.PassPhase.Tag (PassPhase (..), setPassPhase)
 import Salmon.Op.Eval
 import Salmon.Op.Graph
@@ -201,6 +202,18 @@ The source is public (served on @\/dag@); the contract is
 -}
 withCardTemplate :: Text -> Extension -> Extension
 withCardTemplate src ext = ext{dynamics = setCardTemplate src ext.dynamics}
+
+{- | Leave this node, and what it stands on, out of the full down at
+shutdown ("Salmon.Op.KeptAtShutdown"): for a node whose @down@ destroys
+data. Every other pass runs its @down@ as before. Shutdown policy only:
+the marker is left out of the node's representative, so a running @serve@
+does not see a changed node. Idempotent. On a builtin, through
+'amendNode': @amendNode withKeptAtShutdown builtinOp@.
+-}
+withKeptAtShutdown :: Extension -> Extension
+withKeptAtShutdown ext
+    | isKeptAtShutdown ext = ext
+    | otherwise = ext{dynamics = keptAtShutdown : ext.dynamics}
 
 {- | Put this node in the build phase of a two-phase pass
 ("Salmon.Op.PassPhase"): every build node succeeds before any deploy node

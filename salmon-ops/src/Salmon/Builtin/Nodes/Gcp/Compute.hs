@@ -118,6 +118,7 @@ import GHC.IO.Exception (ExitCode (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.IO.Error (userError)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -881,6 +882,8 @@ gceInstance r gcloudTrack inst =
                                                 Nothing -> Core.downUnlessAbsent askInstance (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
                                                 Just owner -> ownedDown ("instance " <> inst.instanceName) (readOwnership owner) (delete (contramap (RunComputeCommand (InstancesDelete inst)) r))
                                             , check = checkInstance
+                                            , -- the delete takes its auto-delete disks: not at shutdown
+                                              dynamics = [keptAtShutdown]
                                             }
   where
     rFor cmd = contramap (RunComputeCommand cmd) r
