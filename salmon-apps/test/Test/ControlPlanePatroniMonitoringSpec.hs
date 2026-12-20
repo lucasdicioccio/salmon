@@ -54,6 +54,7 @@ tests =
         "ControlPlane.Patroni monitoring (cp_monitoring)"
         [ testGroup "absent" absentTests
         , testGroup "present" presentTests
+        , testGroup "mon_agent_hardened" hardenedTests
         , testGroup "refusals" refusalTests
         , testGroup "properties" propertyTests
         , testGroup "PgBouncer's own metrics (mon_pgbouncer)" pgbouncerTests
@@ -71,6 +72,7 @@ mon0 =
         , mon_pgbouncer = Nothing
         , mon_alerts = Nothing
         , mon_security = Nothing
+        , mon_agent_hardened = Nothing
         }
 
 seedM :: PatroniControlPlaneSeed
@@ -209,7 +211,7 @@ presentTests =
     , testCase "every machine's agent is the same: Debian's exporter, its systemd collector on the three units" $ do
         let plan = planOf seedM
             agents = nub ([pm.pm_setup.mset_agent | pm <- plan.ppl_members] <> [h.pha_setup.hset_agent | h <- plan.ppl_haproxies] <> [b.pbo_setup.bset_agent | b <- plan.ppl_bouncers])
-        assertEqual "" [Just (AgentSpec "0.0.0.0" 9100 ["patroni.service", "haproxy.service", "pgbouncer.service"] Nothing)] agents
+        assertEqual "" [Just (AgentSpec "0.0.0.0" 9100 ["patroni.service", "haproxy.service", "pgbouncer.service"] Nothing Nothing)] agents
         case agents of
             [Just a] -> do
                 let cfg = agentConfigOf a
@@ -320,6 +322,8 @@ refusalTests =
         assertBool (show (patroniProblems seed)) (any ("node_exporter is on port 9100, which the deployment already uses for the HAProxy boxes' replica listener" `Text.isInfixOf`) (patroniProblems seed))
     , testCase "the example accepted" $
         assertEqual "" [] (patroniProblems seedM)
+    , testCase "the example accepted with mon_agent_hardened" $
+        assertEqual "" [] (patroniProblems seed0{cp_monitoring = Just mon0{mon_agent_hardened = Just True}})
     ]
   where
     refuses name needle mon =
@@ -359,6 +363,73 @@ propertyTests =
              in map (fmap encoded . Aeson.decodeStrict . encoded) ds === map (Just . encoded) ds
     ]
 
+-------------------------------------------------------------------------------
+
+{- | @mon_agent_hardened@ (feature 8b42712b): opt-in. Absent or @false@, every
+directive is the bytes master's binary configured before the key existed
+(a fixture); @true@, every machine's exporter unit gains exactly
+'Monitoring.hardening''s lines and nothing else changes.
+-}
+hardenedTests :: [TestTree]
+hardenedTests =
+    [ testCase "absent: the monitored fixture declaration configures to the directive master's binary did before the key (bytes)" $ do
+        loaded <- loadDeclaration "test/fixtures/control-plane-patroni-declaration-monitored.json"
+        before <- LByteString.readFile "test/fixtures/control-plane-patroni-monitored-directive-before-hardening.json"
+        case loaded of
+            Right (PatroniDeclaration cp) -> do
+                assertEqual "" (Just Nothing) ((.mon_agent_hardened) <$> cp.cp_monitoring)
+                case genPatroni (Self.SelfPath "/usr/local/bin/salmon-control-plane") cp of
+                    Left ps -> assertFailure (show ps)
+                    Right plan -> assertEqual "" before (Aeson.encode (PatroniControlPlane plan))
+            other -> assertFailure (show other)
+    , testCase "false is absent: the same plan, so the same directives" $
+        assertEqual "" (planOf seedM) (planOf seed0{cp_monitoring = Just mon0{mon_agent_hardened = Just False}})
+    , testCase "absent: no directive carries ag_hardened, no unit a hardening line" $ do
+        let plan = planOf seedM
+        assertEqual "" [] [encoded d | d <- directives plan, "\"ag_hardened\"" `ByteString.isInfixOf` encoded d]
+        assertEqual "" [] (concatMap (Systemd.render_hardening . Monitoring.agent_hardening . agentConfigOf) (agentsOf plan))
+    , testCase "true: every machine's agent carries it, and its unit is the unhardened unit plus Monitoring.hardening's lines" $ do
+        let plan = planOf hardenedSeed
+            agents = agentsOf plan
+        assertEqual "" [] (patroniProblems hardenedSeed)
+        assertEqual "" (length (agentsOf (planOf seedM))) (length agents)
+        assertEqual "" [AgentSpec "0.0.0.0" 9100 watchedUnits Nothing (Just True)] (nub agents)
+        let unitOf = Systemd.render_config . Monitoring.systemdConfig . agentConfigOf
+            plain = unitOf (AgentSpec "0.0.0.0" 9100 watchedUnits Nothing Nothing)
+            sandboxed = unitOf (AgentSpec "0.0.0.0" 9100 watchedUnits Nothing (Just True))
+            extra = Systemd.render_hardening Monitoring.hardening
+        assertBool "" (not (null extra))
+        assertEqual "the unhardened unit, once the hardening lines are taken out" (Text.lines plain) (filter (`notElem` extra) (Text.lines sandboxed))
+        assertEqual "each hardening line once" (length (Text.lines plain) + length extra) (length (Text.lines sandboxed))
+    , testCase "true: nothing but the agents changes in the plan" $
+        assertEqual "" (strip (planOf seedM)) (strip (planOf hardenedSeed))
+    , testCase "true: the machine calls' notes say it, the absent ones do not" $ do
+        let hasNote s = any (any ("sandboxed by systemd" `Text.isInfixOf`) . (.notes)) (allExts (foldOf (patroniPlanOp program (planOf s))))
+        assertBool "hardened" (hasNote hardenedSeed)
+        assertBool "absent" (not (hasNote seedM))
+    , testCase "true: the directives round-trip through JSON" $
+        mapM_ (\d -> assertEqual "" (Just (encoded d)) (encoded <$> Aeson.decodeStrict (encoded d))) (directives (planOf hardenedSeed))
+    , testCase "true with mon_security: every agent keeps its web configuration under the sandbox, the unit carries both" $ do
+        let seed = seed0{cp_monitoring = Just mon0{mon_security = Just sec0, mon_agent_hardened = Just True}}
+            agents = agentsOf (planOf seed)
+        assertEqual "" [] (patroniProblems seed)
+        assertEqual "" [AgentSpec "0.0.0.0" 9100 watchedUnits (Just sec0.msec_agent_web_config) (Just True)] (nub agents)
+        let unit = Systemd.render_config (Monitoring.systemdConfig (agentConfigOf (AgentSpec "0.0.0.0" 9100 watchedUnits (Just sec0.msec_agent_web_config) (Just True))))
+        assertBool "the flag" (("--web.config.file=" <> Text.pack sec0.msec_agent_web_config) `Text.isInfixOf` unit)
+        assertBool "the sandbox" ("ProtectSystem=strict" `Text.isInfixOf` unit)
+        assertEqual "nothing but the agents changes" (strip (planOf seedS)) (strip (planOf seed))
+    , testCase "true with a web configuration under /tmp: refused (PrivateTmp would hide it); unhardened, accepted" $ do
+        let sec = sec0{msec_agent_web_config = "/tmp/node-exporter-web.yml"}
+            hard = seed0{cp_monitoring = Just mon0{mon_security = Just sec, mon_agent_hardened = Just True}}
+            soft = seed0{cp_monitoring = Just mon0{mon_security = Just sec}}
+        assertBool (show (patroniProblems hard)) (any ("PrivateTmp=yes hides from the exporter" `Text.isInfixOf`) (patroniProblems hard))
+        assertEqual "" [] (patroniProblems soft)
+    ]
+  where
+    hardenedSeed = seed0{cp_monitoring = Just mon0{mon_agent_hardened = Just True}}
+    agentsOf :: PatroniPlan -> [AgentSpec]
+    agentsOf plan = [a | Just a <- [pm.pm_setup.mset_agent | pm <- plan.ppl_members] <> [h.pha_setup.hset_agent | h <- plan.ppl_haproxies] <> [b.pbo_setup.bset_agent | b <- plan.ppl_bouncers]]
+
 -- | A generated seed (a bouncer sometimes on a box's machine) and a monitoring block for it.
 genMonitored :: Gen (PatroniControlPlaneSeed, MonitoringSeed)
 genMonitored = do
@@ -373,7 +444,8 @@ genMonitored = do
     labels <- elements [Nothing, Just Map.empty, Just (Map.fromList [("env", "prod"), ("team", "db \"core\"")])]
     file <- elements ["/etc/prometheus/file_sd/db.json", "/etc/prometheus/targets/db.yml"]
     pgbouncer <- elements [Nothing, Just pgm0, Just pgm0{pgm_port = Just 9300}]
-    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer Nothing Nothing)
+    hardened <- elements [Nothing, Just False, Just True]
+    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer Nothing Nothing hardened)
 
 -------------------------------------------------------------------------------
 

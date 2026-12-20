@@ -324,6 +324,7 @@ test-suite salmon-ops-recipes-test
                     , Test.HaproxySpec
                     , Test.MonitoringSpec
                     , Test.MonitoringTlsSpec
+                    , Test.MonitoringSystemdSpec
                     , Test.NginxEdgeSpec
                     , Test.EtcdSpec
                     , Test.PatroniSpec

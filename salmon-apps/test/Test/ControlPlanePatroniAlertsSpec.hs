@@ -68,6 +68,7 @@ mon0 =
         , mon_pgbouncer = Nothing
         , mon_alerts = Nothing
         , mon_security = Nothing
+        , mon_agent_hardened = Nothing
         }
 
 seedM, seedA :: PatroniControlPlaneSeed

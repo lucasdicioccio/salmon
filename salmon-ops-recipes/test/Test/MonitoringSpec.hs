@@ -56,6 +56,25 @@ agentTests =
                 ""
                 "[Unit]\nDescription=Prometheus node_exporter (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=prometheus\nGroup=prometheus\nUMask=0022\nExecStart=/usr/bin/prometheus-node-exporter --web.listen-address=10.0.0.1:9100\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
                 (Systemd.render_config (Monitoring.systemdConfig agent))
+        , testCase "nodeExporter is unsandboxed: no hardening line in its unit" $
+            assertEqual "" Systemd.noHardening (Monitoring.agent_hardening agent)
+        , testCase "the hardened unit file (feature 8b42712b)" $
+            assertEqual
+                ""
+                "[Unit]\nDescription=Prometheus node_exporter (from Salmon)\nAfter=network-online.target\n\n\n[Service]\nType=simple\nUser=prometheus\nGroup=prometheus\nUMask=0022\nExecStart=/usr/bin/prometheus-node-exporter --web.listen-address=10.0.0.1:9100\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\nProtectSystem=strict\nPrivateTmp=yes\nNoNewPrivileges=yes\nCapabilityBoundingSet=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\nPrivateIPC=yes\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                (Systemd.render_config (Monitoring.systemdConfig (Monitoring.hardenedExporter agent)))
+        , testCase "hardenedExporter changes the sandbox and nothing else" $ do
+            let h = Monitoring.hardenedExporter agent
+            assertEqual "" Monitoring.hardening (Monitoring.agent_hardening h)
+            assertEqual "" agent h{Monitoring.agent_hardening = Systemd.noHardening}
+            assertEqual "" (Monitoring.agentArgs agent) (Monitoring.agentArgs h)
+        , testCase "the profile keeps the host's view where the exporter reports it: no ProtectHome, ProtectHostname, PrivateNetwork or namespace" $ do
+            let h = Monitoring.hardening
+            assertBool "ProtectHome" (not (Systemd.harden_protect_home h))
+            assertBool "ProtectHostname" (not (Systemd.harden_protect_hostname h))
+            assertBool "PrivateNetwork" (not (Systemd.harden_private_network h))
+            assertEqual "NetworkNamespacePath" Nothing (Systemd.harden_network_namespace_path h)
+            assertEqual "read-write paths" [] (Systemd.harden_read_write_paths h)
         , testCase "it takes the place of Debian's packaged unit, not a second one beside it" $
             assertEqual "" "prometheus-node-exporter.service" (Systemd.config_target (Monitoring.systemdConfig agent))
         , testCase "collectors and extra flags, in declared order" $
@@ -111,6 +130,24 @@ agentTests =
                 , "web config \"/etc/prometheus/my web.yml\" is not a path systemd passes through untouched"
                 ]
                 (Monitoring.validateAgent agent{Monitoring.agent_web_config = Just "web.yml"} <> Monitoring.validateAgent agent{Monitoring.agent_web_config = Just "/etc/prometheus/my web.yml"})
+        , testCase "hardened, a web configuration under /tmp or /var/tmp is refused (PrivateTmp hides it); unhardened, it is not" $ do
+            let under p = agent{Monitoring.agent_web_config = Just p}
+            assertEqual
+                ""
+                [ "web config \"/tmp/web.yml\" is under /tmp, which the unit's PrivateTmp=yes hides from the exporter"
+                , "web config \"/var/tmp/x/web.yml\" is under /var/tmp, which the unit's PrivateTmp=yes hides from the exporter"
+                ]
+                (concatMap (Monitoring.validateAgent . Monitoring.hardenedExporter . under) ["/tmp/web.yml", "/var/tmp/x/web.yml"])
+            assertEqual "" [] (concatMap (Monitoring.validateAgent . Monitoring.hardenedExporter . under) ["/etc/prometheus/web.yml", "/tmpfoo/web.yml", "/var/lib/tmp/web.yml"])
+            assertEqual "" [] (concatMap (Monitoring.validateAgent . under) ["/tmp/web.yml", "/var/tmp/web.yml"])
+            let unitLines = Text.lines . Systemd.render_config . Monitoring.systemdConfig
+                withWeb = under "/etc/prometheus/web.yml"
+                extra = Systemd.render_hardening Monitoring.hardening
+            assertEqual
+                "the hardened unit with a web configuration is the unhardened one plus the profile's lines"
+                (unitLines withWeb)
+                (filter (`notElem` extra) (unitLines (Monitoring.hardenedExporter withWeb)))
+            assertBool "the flag stays" (any ("--web.config.file=/etc/prometheus/web.yml" `Text.isInfixOf`) (unitLines (Monitoring.hardenedExporter withWeb)))
         , testCase "with a web configuration, a node before the unit asks that it exists; without, there is none" $ do
             let webRef = mkRef "monitoring-agent-web-config" ("/etc/prometheus/web.yml" :: FilePath)
                 refsOf o = [act.extension.ref | act <- nodesOf o]
