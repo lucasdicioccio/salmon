@@ -36,8 +36,7 @@ What differs from the pair's derivation, and why:
   (rendezvous hashing), unless the instance pins one. Adding or removing an
   instance moves no other instance; removing a bouncer moves only the
   instances that were on it, and adding one moves about one in N. The pair
-  variant still takes its bouncers in turn: changing that would change what
-  existing declarations render (see the module notes).
+  variant chooses the same way (both from "ControlPlane.Gen").
 * __Sizes__: the profile's pool sizes go to every bouncer that leaves them
   unset (then the pair's defaults); its server settings to the cluster's
   /bootstrap/ parameters, under the ones the cluster declares. After the
@@ -80,17 +79,13 @@ module ControlPlane.Patroni.Gen (
     instanceSetup,
 ) where
 
-import Data.Bits (xor)
 import Data.Char (isAsciiLower, isDigit)
-import Data.List (maximumBy, nub, sortOn)
+import Data.List (nub, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
-import Data.Ord (Down (..), comparing)
+import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.Encoding as Text
-import qualified Data.ByteString as ByteString
-import Data.Word (Word64)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
@@ -109,6 +104,7 @@ import ControlPlane.Gen (
     databaseOf,
     hostName,
     instanceNameOf,
+    labelHashBouncer,
     labelWord,
     lbProblems,
     nameWord,
@@ -119,6 +115,7 @@ import ControlPlane.Gen (
     port,
     profileProblems,
     quoted,
+    rendezvousScore,
     repeated,
     roleOf,
     showT,
@@ -463,26 +460,6 @@ plannedInstances cp =
   where
     bouncers = plannedBouncers cp
     bouncerNames = map (.pbo_name) bouncers
-
-{- | The bouncer an instance named @APP.LABEL@ uses when it pins none: the
-one with the highest 'rendezvousScore' (ties to the smaller name). 'Nothing'
-only without bouncers. Depends on the instance's name and the set of
-bouncers, not on their order nor on the other instances.
--}
-labelHashBouncer :: [Text] -> Text -> Maybe Text
-labelHashBouncer [] _ = Nothing
-labelHashBouncer bouncers name =
-    Just (maximumBy (comparing (\b -> (rendezvousScore name b, Down b))) (nub bouncers))
-
-{- | FNV-1a (64 bits) of the instance's name, a NUL, and the bouncer's name,
-as UTF-8. Written out rather than taken from a library: the choice is part of
-what a declaration renders, so it must not move with a dependency's version.
--}
-rendezvousScore :: Text -> Text -> Word64
-rendezvousScore name bouncer =
-    ByteString.foldl' step 14695981039346656037 (Text.encodeUtf8 (name <> "\0" <> bouncer))
-  where
-    step h w = (h `xor` fromIntegral w) * 1099511628211
 
 {- | Every port the declaration puts on a machine, by ssh host, other than
 etcd's own: what an etcd member sharing the machine must not take.

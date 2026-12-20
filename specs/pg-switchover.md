@@ -269,7 +269,7 @@ One ssh round trip per member returns a small `key=value` report:
 ```haskell
 data Observed
     = Unreachable Text
-    | Stopped { o_sysid :: Word64, o_timeline :: Int, o_checkpoint :: Lsn, o_clean :: Bool }
+    | Stopped { o_sysid :: Word64, o_timeline :: Int, o_checkpoint :: Lsn, o_clean :: Bool, o_standby_signal :: Bool }
     | Primary { o_sysid :: Word64, o_timeline :: Int, o_lsn :: Lsn, o_slots :: [(Text, Text)] }
     | Standby { o_sysid :: Word64, o_timeline :: Int, o_upstream, o_configured :: Maybe Text, o_received, o_replayed :: Lsn }
 
@@ -342,7 +342,9 @@ Checked in order, first match wins:
 | Standby or Stopped, and B's slot for A is `lost` | Primary | `Degraded "the slot is lost"`: the WAL it needs has been recycled, so waiting produces nothing and a rewind changes nothing. Only a re-seed helps, and that is an operator's call |
 | Standby, pointed at B, not streaming | Primary | `AwaitStreaming A`, and `Unknown` once the waiting runs out |
 | Standby, pointed anywhere else | Primary | `Rejoin A` (the rewind is a no-op if nothing diverged) |
-| Stopped | Primary | `Rejoin A` |
+| Stopped, crashed, `standby.signal` | Primary | `StartMember A`: it comes back in recovery, a standby; the rows above take it from there |
+| Stopped, crashed, no `standby.signal`, not `may_discard` | Primary | `Degraded`: it went down as a primary and may hold writes B never had; a rewind would throw them away, so it waits for the operator |
+| Stopped (cleanly, or `may_discard = A`) | Primary | `Rejoin A` |
 | Unreachable | Primary | `RepointBouncers B` if needed, else `Degraded` |
 | Primary, not `may_discard` | Primary | `Refuse "two primaries"` |
 | Primary, `may_discard = A` | Primary | `StopMember A`, then `Rejoin A`: A's divergent writes are lost, as declared |
@@ -356,7 +358,8 @@ Checked in order, first match wins:
 | Unreachable, not `may_discard` | Standby | `Refuse "cannot confirm A is stopped"` |
 | Unreachable, `may_discard = A` | Standby | `PauseBouncers`, then `Promote B` |
 | Standby | Standby | promote B only if B has received at least as much as A, else `Refuse` |
-| Stopped | Stopped | `StartMember B` |
+| Primary, not `may_discard` | Stopped, no `standby.signal` | `Refuse`: started, B would be a second primary |
+| any | Stopped | `StartMember B` |
 
 Paused bouncers are a state of their own. If `up` dies with them paused,
 every client is stuck, so any bouncer found paused makes the check fail, and
@@ -560,10 +563,14 @@ Layer 3 instance in `Test.PgPairDemoSpec` is written, not run) drives the whole
 writing through the bouncer, and found that the unplanned failover could not
 happen through it at all: the member node of the dead side failed and blocked
 the role node. A member node now leaves a side declared in `pair_may_discard`
-that is unreachable or stopped to the role node (`memberLeftToRole`). It also
-found that a machine that comes back boots as the stale primary and its crash
-recovery recycles the WAL its rewind needs, unless `wal_keep_size` is set
-(not fixed; see the module notes).
+that is unreachable to the role node, and any stopped one (`memberLeftToRole`). It also
+found that a machine that comes back booted as the stale primary and its crash
+recovery recycled the WAL its rewind needs, unless `wal_keep_size` was set.
+Fixed by never starting a member's cluster at boot (`start.conf` `manual`,
+written by the member node) and by the table rows above that start a returning
+machine only when it is a standby or the declared primary, and rewind one that
+went down as a primary only under `may_discard` (feature `4aafc015`; see the
+module notes and "When a machine comes back" in the guide).
 
 The same scenario with `--seed B` left declared from the first pass to the
 last (`seedLeftDeclared`, Layer 2, no clients) found the same block one node

@@ -397,6 +397,7 @@ A refusal is the recipe saying it cannot prove the next step is safe:
 | the peer did not stop cleanly | a crashed cluster's `pg_controldata` records its last *checkpoint*, not the end of its WAL: the standby may be missing anything written after it |
 | cannot confirm the peer has stopped | it is unreachable, and promoting without fencing is how two primaries happen |
 | the peer standby is ahead | promoting the declared side would lose the difference |
+| the declared primary would start as a primary while the peer is serving as one | it is stopped, has no `standby.signal`, and the other machine is a primary: starting it makes two. Usually a machine that died before a failover, declared primary again before it rejoined. Declare the other side primary (it then rejoins), or `--may-discard` the other side |
 
 And two verdicts that are *not* failures, and act on nothing:
 
@@ -406,7 +407,39 @@ And two verdicts that are *not* failures, and act on nothing:
   streaming keeps `pg_rewind` from reading too.
 - **`Degraded`** — the declaration holds but the pair is one machine short.
   Reported as `Unknown`, the one verdict `run serve` acts on by continuing to
-  look.
+  look. That includes a peer that went down *while it was a primary* and is
+  back, stopped: see below.
+
+## When a machine comes back
+
+A member's cluster is never started when its machine boots: the member node
+writes `manual` into postgresql-common's `start.conf` (Debian's systemd
+generator then leaves it alone; `pg_ctlcluster` still starts it). Without
+that, a machine that died while it was the primary would boot its cluster as
+a primary after the other machine had been promoted: two primaries, and a
+crash recovery whose checkpoint recycles the WAL a rewind needs, so the rejoin
+failed with "could not find previous WAL record" unless `wal_keep_size` was
+set. Now the returning machine waits, stopped, and the next pass decides from
+the declaration and from the machine's own `standby.signal`:
+
+| The machine that comes back | The next pass |
+|---|---|
+| the declared primary | starts it (refused if it would start as a primary while the peer serves as one, above) |
+| a standby, shut down or crashed | starts it as a standby (crashed), or rewinds it (shut down) |
+| a former primary that shut down cleanly (a switchover's old primary) | rewinds it, as ever |
+| a former primary that crashed (the failover's dead machine) | rewinds it if `--may-discard` names it, else leaves it stopped and reports `Degraded` saying so; `--reseed` if its slot is lost |
+
+Nothing is decided about which machine is the primary: the declaration names
+it, and a member whose writes would be thrown away by a rewind waits for the
+operator's `--may-discard`, the same answer two running primaries get. The
+rewind itself is behind the system-identifier check, as before.
+
+What this costs: a planned reboot of *any* member, the primary's included,
+leaves its cluster down until the next pass (`salmon-pgpair run up`, or the
+role node's check under `run serve`). The member node has to treat both
+machines alike, so there is no exception for the primary. A unit enabled by
+hand (`systemctl enable postgresql@V-NAME`) bypasses `start.conf`; salmon
+does not enable one, and does not check for one.
 
 ## The slot budget
 
@@ -582,6 +615,11 @@ real machines:
 | S6 | a standby that falls off the slot budget: said, not silently re-seeded |
 | S7 | both machines stopped, in either order, and the stale one declared primary |
 | S8 | a stranger's cluster where a member should be: refused, nothing deleted |
+
+`Test.PgPairUnplannedFailoverSpec` (Layer 2, three podman containers) runs S3
+through the whole `pairOp` with a psql and a PostgREST client: a primary's
+machine dies and comes back with its cluster stopped (`start.conf` `manual`),
+and is rewound with no `wal_keep_size` declared.
 
 Between them these cost the recipe twelve defects, and not one was on the
 happy path: S1 and S8 found nothing, and every other defect needed a machine

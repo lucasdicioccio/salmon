@@ -837,6 +837,14 @@ data Observed
         -- there is no WAL after it, while a crashed one may have written
         -- any amount past its last checkpoint and pg_control says nothing
         -- about it.
+        , o_standby_signal :: Bool
+        -- ^ whether its data directory holds @standby.signal@: started, it
+        -- comes back in recovery, as a standby, and cannot take a write.
+        -- Without it, it comes back as a primary. A member's cluster is not
+        -- started at boot (see 'memberScript'), so this is what says whether
+        -- starting a returning machine is harmless or makes a second
+        -- primary. A probe that does not say reads as 'False', the answer
+        -- that starts nothing on its own.
         }
     | Primary
         { o_sysid :: Text
@@ -915,7 +923,7 @@ describeSlot s =
 
 -- | The system identifier, for the machines that have one.
 sysidOf :: Observed -> Maybe Text
-sysidOf (Stopped s _ _ _) = Just s
+sysidOf (Stopped s _ _ _ _) = Just s
 sysidOf (Primary s _ _ _) = Just s
 sysidOf (Standby s _ _ _ _ _) = Just s
 sysidOf _ = Nothing
@@ -943,6 +951,7 @@ probeScript m =
         , "else"
         , "  echo status=stopped"
         , "  \"$pg_controldata\" -D \"$datadir\" " <> controldataFilter
+        , "  if [ -f \"$datadir/standby.signal\" ]; then echo standby_signal=t; else echo standby_signal=f; fi"
         , "fi"
         ]
   where
@@ -1014,7 +1023,7 @@ parseObserved out =
         _ -> Nothing
 
     stopped = case (field "sysid", timeline, lsn "checkpoint") of
-        (Just s, Just tl, Just cp) -> Stopped s tl (max cp (fromMaybe cp (lsn "min_recovery"))) cleanly
+        (Just s, Just tl, Just cp) -> Stopped s tl (max cp (fromMaybe cp (lsn "min_recovery"))) cleanly (field "standby_signal" == Just "t")
         _ -> Unreachable "a stopped cluster reported no control data"
 
     -- pg_controldata's cluster state, of which exactly two values mean the
@@ -1204,13 +1213,27 @@ nextStep pair obsA obsB bouncers
             | peerSlotLost -> Degraded lostSlotWhy
             | conf == Just primary.member_host -> AwaitStreaming peerSide
             | otherwise -> Rejoin peerSide
-        (Primary{}, Stopped{})
+        (Primary{}, Stopped{o_clean = peerClean, o_standby_signal = peerIsStandby})
             -- the same, one state earlier: rewinding a member whose slot is
             -- lost succeeds and changes nothing, since what it then needs to
             -- replay is gone. Re-seeding is the only way back, and it is an
             -- operator's decision, not a step.
             | reseeding -> Reseed peerSide
             | peerSlotLost -> Degraded lostSlotWhy
+            -- a standby that went down without shutting down: its machine
+            -- died, or lost power, and came back with its cluster stopped
+            -- (a member is never started at boot, see 'memberScript').
+            -- Started, it comes back in recovery and cannot take a write;
+            -- the rules above take it from there. Rewinding it instead would
+            -- need its crash recovery finished first, in single-user mode,
+            -- which refuses a standby.
+            | not peerClean && peerIsStandby -> StartMember peerSide
+            -- one that went down while it was a primary: the machine that
+            -- died before a failover, back. It may hold writes the declared
+            -- primary never received, and a rewind throws them away, so it
+            -- stays stopped until the operator says they may go -- the same
+            -- answer two running primaries get.
+            | not peerClean && not (discardable peerSide) -> Degraded crashedPrimaryWhy
             | otherwise -> Rejoin peerSide
         -- the two below are also what a re-seed looks like half-way through:
         -- the data directory gone, the slot (dropped only after the clone) not
@@ -1236,7 +1259,7 @@ nextStep pair obsA obsB bouncers
             | up /= Just peer.member_host -> AwaitStreaming primarySide
             | any (not . bouncer_paused) bouncers -> PauseBouncers
             | otherwise -> StopMember peerSide
-        (Standby _ _ up _ recv _, Stopped _ _ checkpoint clean)
+        (Standby _ _ up _ recv _, Stopped _ _ checkpoint clean _)
             -- the operator has already said what may be lost, so nothing
             -- below can tell them anything they have not accepted.
             | discardable peerSide -> Promote primarySide
@@ -1267,6 +1290,15 @@ nextStep pair obsA obsB bouncers
             | any (not . bouncer_paused) bouncers -> PauseBouncers
             | otherwise -> Promote primarySide
         -- The declared primary is not running: nothing can be decided until it is.
+        -- Unless starting it would make it a second primary: it has no
+        -- standby.signal, and the peer is serving as a primary. That is a
+        -- machine that died before a failover, come back and declared primary
+        -- again before it rejoined. Started, the bouncers would follow it and
+        -- the peer's writes since the failover would be stranded on the peer.
+        (Stopped{o_standby_signal = False}, Primary{})
+            | not (discardable peerSide) ->
+                Refuse
+                    "the declared primary's cluster is stopped and would start as a primary, while the peer is serving as one: starting it would make two primaries. Declare the peer primary so that this side rejoins it, or say the peer's writes may be discarded"
         (Stopped{}, _) -> StartMember primarySide
         (Absent, _) -> Refuse "the declared primary has no cluster"
         (Unreachable why, _) -> Refuse ("the declared primary is unreachable: " <> why)
@@ -1296,6 +1328,12 @@ nextStep pair obsA obsB bouncers
     -- the operator has said this machine may be rebuilt, and the primary says
     -- the standby it has is beyond catching up: both, or nothing.
     reseeding = peerSlotLost && pair.pair_reseed == Just peerSide
+
+    crashedPrimaryWhy =
+        "the peer went down without shutting down while it was a primary, so it may hold writes this primary never received: it stays stopped, and is rewound onto this primary once pair_may_discard names "
+            <> Text.pack (show peerSide)
+            <> " (or re-seeded, by pair_reseed, if its slot is lost)"
+            <> heldFor
 
     lostSlotWhy =
         "the peer's replication slot ("
@@ -1722,6 +1760,9 @@ member r pair side =
                 , -- what a re-declaration with another choice changes, so
                   -- that `run serve` sees one
                   "those connections: " <> securityNote (connSecurity pair)
+                , -- and so that an existing pair's member is re-applied once
+                  -- under `run serve`, which writes start.conf
+                  "not started at boot: the role node starts it (start.conf manual)"
                 ]
                     <> [ "server settings: " <> Text.intercalate ", " [k <> " = " <> v | (k, v) <- Map.toList (serverSettings pair)]
                        | not (null (serverSettings pair))
@@ -1744,32 +1785,35 @@ member r pair side =
     m = memberOn pair side
     peer = memberOn pair (other side)
 
-{- | Whether a member node whose script failed may let the pass go on: only
-when the operator has declared that side's writes expendable
-('pair_may_discard') and the machine is not serving -- unreachable, or its
-cluster stopped (crashed or not).
+{- | Whether a member node whose script failed may let the pass go on.
 
-That is the unplanned failover, and without this it cannot happen through
-'pairOp': the role node is injected after both member nodes, a failed @up@
-blocks its dependants, and the member node of a machine that has just died
-always fails (no ssh, or no server for its @psql@). The role node is the one
-that knows what to do about that machine -- promote the other one without it,
-and rewind it when it is back -- and the declaration already says the
-operator accepts what that costs. Nothing here decides the machine is dead:
-the declaration names it, and a declared machine that /is/ serving (a
-primary or a standby) still fails its member node as before. A member left
-alone is configured by the next pass that reaches it, which is also the pass
-that rejoins it.
+Two cases, and only these:
+
+* __Its cluster is stopped__, whichever side it is and whatever is declared.
+  A member's cluster is never started at boot ('memberScript' makes it
+  @manual@), so every machine that reboots, cleanly or not, comes back this
+  way, and the member script, which asks the running server, fails on it.
+  The role node is the one that knows what to do: start the declared
+  primary, start a standby, rewind a member onto the primary, or leave a
+  member that went down as a primary stopped until 'pair_may_discard' says
+  its writes may go ('nextStep'). None of that is decided here, and nothing
+  here starts anything.
+* __It is unreachable__, and the operator has declared that side's writes
+  expendable ('pair_may_discard', never the primary). That is the unplanned
+  failover, and without this it cannot happen through 'pairOp': the role
+  node is injected after both member nodes, a failed @up@ blocks its
+  dependants, and the member node of a machine that has just died always
+  fails. Nothing here decides the machine is dead: the declaration names it.
+
+A member that is /serving/ (a primary or a standby) and fails its script
+still fails its node, as before. A member left alone is configured by the
+next pass that reaches it with its cluster running.
 -}
 memberLeftToRole :: Pair -> Side -> Observed -> Bool
-memberLeftToRole pair side seen =
-    pair.pair_may_discard == Just side
-        && pair.pair_primary /= side
-        && notServing seen
-  where
-    notServing Unreachable{} = True
-    notServing Stopped{} = True
-    notServing _ = False
+memberLeftToRole pair side seen = case seen of
+    Stopped{} -> True
+    Unreachable{} -> pair.pair_may_discard == Just side && pair.pair_primary /= side
+    _ -> False
 
 {- | Builds one member out of the other: @pg_basebackup@, then everything
 that makes it this pair's standby.
@@ -2080,6 +2124,24 @@ tlsNote tls =
 {- | The script 'member' runs. Pure, like the steps, so that what it does to
 a machine can be read without one.
 
+= What it does at boot
+
+It makes the cluster @manual@ in postgresql-common's @start.conf@, first,
+before anything that needs the server: Debian's systemd generator then no
+longer starts it when the machine boots, and @pg_ctlcluster@ (which every
+step uses) still does. Without it, a machine that died while it was the
+primary boots its cluster as a primary, after a failover has made the other
+machine one: a second primary, and a crash recovery whose checkpoint recycles
+the WAL a rewind needs (found by "Test.PgPairUnplannedFailoverSpec"). With
+it, a returning machine waits, stopped, for the role node, which starts it
+only when the declaration and the machine's own @standby.signal@ say starting
+it is harmless ('nextStep'). Both members get it, since the script must not
+depend on which side is primary, so a planned reboot of the primary's
+machine also waits for the next pass. Written into the existing file (its
+owner and mode are postgresql-common's) only when it does not already say
+@manual@; nothing is restarted, and no @daemon-reload@ is needed, since
+generators run at boot.
+
 = What it does to @pg_hba.conf@
 
 It removes the lines the pair's /other/ 'ConnSecurity' choices would have
@@ -2111,6 +2173,8 @@ memberScript pair side =
         [ "set -e"
         , "version=$(pg_lsclusters --no-header | awk -v c=" <> shQuote cluster <> " '$2==c {print $1}' | head -n1)"
         , "hba=/etc/postgresql/$version/" <> cluster <> "/pg_hba.conf"
+        , "startconf=/etc/postgresql/$version/" <> cluster <> "/start.conf"
+        , "grep -qx manual \"$startconf\" 2>/dev/null || printf '%s\\n' " <> shQuote startConfComment <> " manual > \"$startconf\""
         ]
             <> map setting (memberSettings pair)
             <> servesTls
@@ -2152,6 +2216,7 @@ memberScript pair side =
     port = show m.member_port
     security = connSecurity pair
     wantedConninfo = primaryConninfo pair (other side)
+    startConfComment = "# salmon PostgresPair: started by the pair's role node, never at boot, so that a machine that comes back cannot return as a second primary"
 
     setting (k, v) = psql' ("ALTER SYSTEM SET " <> Text.unpack k <> " = " <> Text.unpack (quoteSql v))
     quoteSql v = "'" <> Text.replace "'" "''" v <> "'"
