@@ -174,7 +174,9 @@ outageIn from to as =
 write that is not there was lost, one there more than once was doubled, and
 one there that the client never sent came from nowhere. A write the client
 was not told about (an attempt that failed after its insert committed) may be
-there once: it is neither lost nor doubled.
+there once: it is neither lost nor doubled. So may the one after the last
+logged attempt: the client is stopped by a signal, and the attempt in flight
+then can have committed without ever being logged (seen once on the guests).
 -}
 ledgerProblems :: [Attempt] -> [(Int, Int)] -> [Text]
 ledgerProblems as rows =
@@ -187,7 +189,8 @@ ledgerProblems as rows =
         <> ["write " <> tshow s <> " is in the table but was never sent" | s <- Map.keys stored, s `notElem` sent]
   where
     stored = Map.fromListWith (+) rows
-    sent = map at_seq as
+    logged = map at_seq as
+    sent = (if null logged then 1 else maximum logged + 1) : logged
 
 -- | Every acknowledged write whose start lies in the window and that was not served by the given address.
 routingProblems :: Text -> Integer -> Integer -> [Attempt] -> [Text]
@@ -262,9 +265,10 @@ tests =
             outageIn 50 250 [ok 1 0 10, ok 2 100 110, ok 3 200 210, ok 4 300 310] @?= Outage 100 0 2
         , testCase "nothing acknowledged after the window yet: its end stands in" $
             outageIn 100 1000 [ok 1 0 50, bad 2 200 700] @?= Outage 950 1 0
-        , testCase "lost, doubled and never sent" $ do
+        , testCase "lost, doubled and never sent; the attempt in flight at the stop may be there once" $ do
             let as = [ok 1 0 1, ok 2 2 3, bad 3 4 5, ok 4 6 7]
             ledgerProblems as [(1, 1), (2, 1), (3, 1), (4, 1)] @?= []
+            ledgerProblems as [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)] @?= []
             ledgerProblems as [(1, 1), (3, 1), (4, 2), (9, 1)]
                 @?= [ "acknowledged write 2 is not in the table"
                     , "write 4 is in the table 2 times"
