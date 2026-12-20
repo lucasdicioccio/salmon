@@ -1,6 +1,8 @@
 {- | PgBouncer's own metrics: Prometheus' @pgbouncer_exporter@ (Debian's
 @prometheus-pgbouncer-exporter@), logged in to PgBouncer's admin console as
-a @stats_users@ user, serving @GET \/metrics@ over plain HTTP.
+a @stats_users@ user, serving @GET \/metrics@ over plain HTTP, or, with
+'exporter_web_config', over what an exporter-toolkit web configuration says
+(TLS, basic auth), as node_exporter does ('Monitoring.agent_web_config').
 
 In "Salmon.Builtin.Nodes.Monitoring"'s shape: a config value
 ('ExporterConfig'), a pure command line ('exporterArgs'), a refusal of what
@@ -114,6 +116,12 @@ data ExporterConfig
     -- ^ that account's group: 'User.serviceUser' gives it a group of its own
     -- name, so 'setup' creates no other
     , exporter_hardening :: Systemd.Hardening
+    , exporter_web_config :: Maybe FilePath
+    -- ^ a pre-provisioned exporter-toolkit web configuration
+    -- (@--web.config.file@), readable by 'exporter_user', as are the
+    -- certificate and key it names. 'Nothing' renders nothing (plain HTTP).
+    -- salmon never reads it: 'setup' only waits for it to exist
+    -- ('Monitoring.webConfigInPlace').
     }
     deriving (Show, Eq)
 
@@ -151,6 +159,7 @@ pgbouncerExporter addr bouncerPort user passwordFile =
         , exporter_user = defaultExporterUser
         , exporter_group = defaultExporterUser
         , exporter_hardening = Systemd.noHardening
+        , exporter_web_config = Nothing
         }
 
 {- | The connection string, with no password: the password comes from
@@ -168,10 +177,11 @@ process.
 -}
 exporterArgs :: ExporterConfig -> [Text]
 exporterArgs cfg =
-    [ "--web.listen-address=" <> Monitoring.hostPort cfg.exporter_listen_addr cfg.exporter_listen_port
-    , "--pgBouncer.connectionString=" <> connectionString cfg
-    , "--pgBouncer.pid-file="
-    ]
+    ["--web.listen-address=" <> Monitoring.hostPort cfg.exporter_listen_addr cfg.exporter_listen_port]
+        <> ["--web.config.file=" <> Text.pack path | Just path <- [cfg.exporter_web_config]]
+        <> [ "--pgBouncer.connectionString=" <> connectionString cfg
+           , "--pgBouncer.pid-file="
+           ]
 
 -- | The unit's command line: 'exporterArgs' under @env PGPASSFILE=...@.
 exporterStart :: ExporterConfig -> Systemd.Start
@@ -194,6 +204,7 @@ validateExporter cfg =
         , ["stats user " <> quoted cfg.exporter_stats_user <> " is PgBouncer's own console user" | cfg.exporter_stats_user == "pgbouncer"]
         , ["password file " <> quoted (Text.pack cfg.exporter_password_file) <> " is not an absolute path" | not (plainPath cfg.exporter_password_file)]
         , ["passfile " <> quoted (Text.pack cfg.exporter_passfile) <> " is not an absolute path" | not (plainPath cfg.exporter_passfile)]
+        , ["web config " <> quoted (Text.pack path) <> " is not an absolute path" | Just path <- [cfg.exporter_web_config], not (plainPath path)]
         , ["the passfile and the password file are both " <> quoted (Text.pack cfg.exporter_passfile) | cfg.exporter_passfile == cfg.exporter_password_file]
         , ["user " <> quoted cfg.exporter_user <> " is not one word" | not (oneWord cfg.exporter_user)]
         , ["group " <> quoted cfg.exporter_group <> " is not one word" | not (oneWord cfg.exporter_group)]
@@ -266,6 +277,10 @@ systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" cfg.expo
 after the given nodes (PgBouncer's own: the exporter exits if the bouncer
 does not answer when it starts).
 
+With 'exporter_web_config', a node before the unit refuses while that file
+is missing ('Monitoring.webConfigInPlace': it asks only whether the path
+exists).
+
 A configuration 'validateExporter' objects to installs nothing and writes
 nothing: a node before everything else throws every objection.
 -}
@@ -275,10 +290,12 @@ setup after r ru systemctl useradd exporterBin cfg =
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> case validateExporter cfg of
-        [] -> op "pgbouncer-exporter-setup" (deps ([justInstall exporterBin, account, passfileOp (account : after) cfg] <> after)) id
+        [] -> op "pgbouncer-exporter-setup" (deps ([justInstall exporterBin, account, passfileOp (account : after) cfg] <> webConfig <> after)) id
         problems ->
             op "pgbouncer-exporter-setup" (deps [refusal problems]) id
     account = User.serviceUser ru useradd (User.User cfg.exporter_user)
+    -- the same node as node_exporter's when the path is the same
+    webConfig = [Monitoring.webConfigInPlace path | Just path <- [cfg.exporter_web_config]]
     refusal problems =
         op "pgbouncer-exporter-invalid" nodeps $ \actions ->
             actions

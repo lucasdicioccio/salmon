@@ -67,6 +67,7 @@ mon0 =
         , mon_labels = Just (Map.fromList [("env", "prod")])
         , mon_pgbouncer = Nothing
         , mon_alerts = Nothing
+        , mon_security = Nothing
         }
 
 seedM, seedA :: PatroniControlPlaneSeed

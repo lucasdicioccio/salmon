@@ -41,6 +41,16 @@ tests =
                 ""
                 "[Unit]\nDescription=Prometheus pgbouncer_exporter (from Salmon)\nAfter=network-online.target pgbouncer.service\n\n\n[Service]\nType=simple\nUser=pgbouncer-exporter\nGroup=pgbouncer-exporter\nUMask=0022\nExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter --web.listen-address=0.0.0.0:9127 --pgBouncer.connectionString=postgres://pgbouncer_stats@127.0.0.1:6432/pgbouncer?sslmode=disable --pgBouncer.pid-file=\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
                 (Systemd.render_config (Exporter.systemdConfig cfg))
+        , testCase "a web configuration: --web.config.file right after the listen address, and a node waiting for the file" $ do
+            let c = cfg{exporter_web_config = Just "/etc/prometheus/exporter-web.yml"}
+                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack c))
+            assertEqual "" [] (Exporter.validateExporter c)
+            assertEqual "" ["--web.listen-address=0.0.0.0:9127", "--web.config.file=/etc/prometheus/exporter-web.yml"] (take 2 (Exporter.exporterArgs c))
+            assertEqual "" (Exporter.exporterArgs cfg) (filter (/= "--web.config.file=/etc/prometheus/exporter-web.yml") (Exporter.exporterArgs c))
+            assertBool "" (Map.member (mkRef "monitoring-agent-web-config" ("/etc/prometheus/exporter-web.yml" :: FilePath)) (Dag.dagNodes dag))
+        , testCase "without a web configuration, no web-config node" $
+            assertEqual "" [] [t | t <- graphTexts (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack cfg), "web configuration" `Text.isInfixOf` t]
+        , refuses "a relative web configuration" "web config \"web.yml\" is not an absolute path" cfg{exporter_web_config = Just "web.yml"}
         , testCase "an IPv6 listen address is bracketed" $
             assertEqual "" ["--web.listen-address=[::]:9200"] (take 1 (Exporter.exporterArgs cfg{exporter_listen_addr = "::", exporter_listen_port = 9200}))
         , testCase "the default configuration is accepted" $

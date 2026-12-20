@@ -54,6 +54,8 @@ module ControlPlane.Spec (
     AgentSpec (..),
     BouncerStats (..),
     CollectorSetup (..),
+    ScrapeConfigSetup (..),
+    ScrapeBasicAuth (..),
     ScrapeGroup (..),
     ScrapeTarget (..),
     AlertRulesSetup (..),
@@ -387,6 +389,13 @@ data HaproxySetup
     , hset_metrics_port :: Maybe Int
     -- ^ HAProxy's own Prometheus exporter, on every address (monitoring
     -- only). Absent from the JSON when 'Nothing'.
+    , hset_metrics_crt :: Maybe FilePath
+    -- ^ the exporter over TLS, with this pre-provisioned PEM on the box
+    -- ('Haproxy.haproxy_prometheus_crt'). Absent from the JSON when 'Nothing'.
+    , hset_metrics_userlist :: Maybe FilePath
+    -- ^ the exporter behind basic auth, with this pre-provisioned userlist
+    -- fragment on the box ('Haproxy.haproxy_prometheus_userlist'). Absent
+    -- from the JSON when 'Nothing'.
     , hset_agent :: Maybe AgentSpec
     -- ^ node_exporter on this machine (monitoring only). Absent from the
     -- JSON when 'Nothing'.
@@ -576,11 +585,18 @@ data AgentSpec
     , ag_port :: Int
     , ag_units :: [Text]
     -- ^ the systemd units its systemd collector reports, by name.
+    , ag_web_config :: Maybe FilePath
+    -- ^ its pre-provisioned web configuration (TLS, basic auth;
+    -- 'Monitoring.agent_web_config'), a path on the machine. Absent from the
+    -- JSON when 'Nothing', so an agent without it is the same directive.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON AgentSpec
-instance ToJSON AgentSpec
+instance FromJSON AgentSpec where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON AgentSpec where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 {- | What a collector reads: one scrape-target file
 ("Salmon.Builtin.Nodes.Monitoring".'Monitoring.scrapeTargets'), written by
@@ -594,11 +610,45 @@ data CollectorSetup
     , cset_scope :: Text
     , cset_file :: FilePath
     , cset_groups :: [ScrapeGroup]
+    , cset_scrape_config :: Maybe ScrapeConfigSetup
+    -- ^ the collector's scrape configuration, when the exporters serve TLS.
+    -- Absent from the JSON when 'Nothing'.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON CollectorSetup
-instance ToJSON CollectorSetup
+instance FromJSON CollectorSetup where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON CollectorSetup where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
+
+{- | A Prometheus @scrape_config_files@ file, written beside the targets file
+on the commanding machine: one job per kind of target over that file, the
+node_exporter and HAProxy jobs over TLS with the credentials below, Patroni's
+over plain HTTP with none. Every path but 'scs_file' is on the collector
+and none is read here.
+-}
+data ScrapeConfigSetup
+    = ScrapeConfigSetup
+    { scs_file :: FilePath
+    , scs_ca_file :: FilePath
+    , scs_basic_auth :: Maybe ScrapeBasicAuth
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ScrapeConfigSetup
+instance ToJSON ScrapeConfigSetup
+
+-- | The username a collector sends and the file its password is in, on the collector.
+data ScrapeBasicAuth
+    = ScrapeBasicAuth
+    { sba_username :: Text
+    , sba_password_file :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON ScrapeBasicAuth
+instance ToJSON ScrapeBasicAuth
 
 {- | PgBouncer's exporter on one bouncer
 ("Salmon.Builtin.Nodes.PgBouncer.Exporter"), and the stats user it logs in
@@ -611,11 +661,19 @@ data BouncerStats
     , bst_password_file :: FilePath
     , bst_listen_addr :: Text
     , bst_port :: Int
+    , bst_web_config :: Maybe FilePath
+    -- ^ the exporter's web configuration (TLS, basic auth), with
+    -- @mon_security@ only: its 'msec_agent_web_config'. Omitted when absent,
+    -- so a directive without it is the bytes it was.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON BouncerStats
-instance ToJSON BouncerStats
+-- omitNothing: no other field is a Maybe, so only the new key's absence differs
+instance FromJSON BouncerStats where
+    parseJSON = genericParseJSON omitNothing
+instance ToJSON BouncerStats where
+    toJSON = genericToJSON omitNothing
+    toEncoding = genericToEncoding omitNothing
 
 -- | Targets sharing their labels.
 data ScrapeGroup

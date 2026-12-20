@@ -81,6 +81,26 @@ tests =
                         , Haproxy.haproxy_listeners = [Haproxy.Listener "prometheus" "*" 5000 Haproxy.Primary]
                         }
                 )
+        , testCase "the exporter over TLS and behind basic auth: the bind line, the auth rule before the service, the userlist loaded first" $ do
+            let secured = cfg{Haproxy.haproxy_prometheus = Just ("*", 8404), Haproxy.haproxy_prometheus_crt = Just "/etc/haproxy/metrics.pem", Haproxy.haproxy_prometheus_userlist = Just "/etc/haproxy/metrics-users.cfg"}
+                block = "\nfrontend prometheus\n    mode http\n    bind *:8404 ssl crt /etc/haproxy/metrics.pem\n    http-request auth realm metrics unless { http_auth(salmon_metrics) }\n    http-request use-service prometheus-exporter if { path /metrics }\n    no log\n"
+            assertEqual "" [] (Haproxy.validate secured)
+            assertBool (Text.unpack (Haproxy.renderConfig secured)) (block `Text.isInfixOf` Haproxy.renderConfig secured)
+            assertEqual "" ["-W", "-db", "-f", "/etc/haproxy/metrics-users.cfg", "-f", "/etc/haproxy/haproxy.cfg"] (Haproxy.haproxyArgs secured)
+            assertBool "" ("ExecStart=/usr/sbin/haproxy -W -db -f /etc/haproxy/metrics-users.cfg -f /etc/haproxy/haproxy.cfg\n" `Text.isInfixOf` Systemd.render_config (Haproxy.systemdConfig secured))
+        , testCase "TLS alone: no auth rule, the command line unchanged" $ do
+            let tlsOnly = cfg{Haproxy.haproxy_prometheus = Just ("*", 8404), Haproxy.haproxy_prometheus_crt = Just "/etc/haproxy/metrics.pem"}
+            assertBool "" ("    bind *:8404 ssl crt /etc/haproxy/metrics.pem\n    http-request use-service" `Text.isInfixOf` Haproxy.renderConfig tlsOnly)
+            assertEqual "" ["-W", "-db", "-f", "/etc/haproxy/haproxy.cfg"] (Haproxy.haproxyArgs tlsOnly)
+        , testCase "the exporter's files: absolute, one word, and only with the exporter" $
+            assertEqual
+                ""
+                [ "the exporter's certificate is set without the metrics exporter"
+                , "the exporter's userlist is set without the metrics exporter"
+                , "the exporter's certificate \"metrics.pem\" is not an absolute path"
+                , "the exporter's userlist \"/etc/haproxy/metrics users.cfg\" is not one word"
+                ]
+                (Haproxy.validate cfg{Haproxy.haproxy_prometheus_crt = Just "metrics.pem", Haproxy.haproxy_prometheus_userlist = Just "/etc/haproxy/metrics users.cfg"})
         , testCase "the watched file is the one rendered" $
             assertEqual "" "/etc/haproxy/haproxy.cfg" (Haproxy.configPath cfg)
         , testCase "a sound configuration has nothing said against it" $

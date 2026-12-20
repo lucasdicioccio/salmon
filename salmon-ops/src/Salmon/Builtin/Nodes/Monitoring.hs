@@ -22,13 +22,27 @@ pure renderer, a node that refuses what it would render wrongly):
   @file_sd_configs@ (Prometheus, VictoriaMetrics' vmagent, Grafana Agent)
   can point at it. 'agentTarget' is where one piece meets the other.
 
-Nothing here is secret: the agent serves plain HTTP with no authentication,
-and the target file is host names, ports and labels. Where the agent listens
-is the caller's decision ('nodeExporter' takes it), since a scrape target must
-reach it and anything else that reaches it can read it too.
+By default nothing here is secret: the agent serves plain HTTP with no
+authentication, and the target file is host names, ports and labels. Where
+the agent listens is the caller's decision ('nodeExporter' takes it), since a
+scrape target must reach it and anything else that reaches it can read it
+too.
+
+__TLS and authentication__ are opt-in and come from files salmon never
+reads. The agent's is 'agent_web_config': a pre-provisioned exporter-toolkit
+web configuration (certificate and key paths, a client CA, @basic_auth_users@
+bcrypt hashes), passed as @--web.config.file@; node_exporter re-reads it on
+every request, so rotating what it names needs no restart. The collector's
+side is a Prometheus scrape-config file ('ScrapeConfig', 'scrapeConfig',
+pure 'renderScrapeConfig', for @scrape_config_files@): one job per kind of
+target over the same @file_sd_configs@ file, each with its scheme, the CA
+file that verifies the exporters and the username and /password file/ it
+sends, all paths on the collector. The targets file itself stays host names,
+ports and labels.
 -}
 module Salmon.Builtin.Nodes.Monitoring where
 
+import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -49,6 +63,8 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
+import Control.Monad (unless)
+import System.Directory (doesFileExist)
 import System.FilePath (isAbsolute)
 
 -------------------------------------------------------------------------------
@@ -76,6 +92,12 @@ data AgentConfig
     , agent_user :: Text
     , agent_group :: Text
     , agent_hardening :: Systemd.Hardening
+    , agent_web_config :: Maybe FilePath
+    -- ^ @--web.config.file@: a pre-provisioned exporter-toolkit web
+    -- configuration (TLS certificate and key, client CA, basic-auth bcrypt
+    -- hashes), readable by 'agent_user'. Salmon never reads it: the unit
+    -- names its path, and 'setup' only checks that it exists. 'Nothing'
+    -- renders nothing (plain HTTP, no authentication).
     }
     deriving (Show, Eq)
 
@@ -97,6 +119,7 @@ nodeExporter addr =
         , agent_user = "prometheus"
         , agent_group = "prometheus"
         , agent_hardening = Systemd.noHardening
+        , agent_web_config = Nothing
         }
 
 -- | @ADDR:PORT@ as @--web.listen-address@ and a scrape target spell it.
@@ -112,6 +135,7 @@ agentArgs :: AgentConfig -> [Text]
 agentArgs cfg =
     mconcat
         [ ["--web.listen-address=" <> hostPort cfg.agent_listen_addr cfg.agent_listen_port]
+        , ["--web.config.file=" <> Text.pack path | Just path <- [cfg.agent_web_config]]
         , ["--collector.disable-defaults" | cfg.agent_disable_defaults]
         , fmap ("--collector." <>) cfg.agent_collectors_enabled
         , fmap ("--no-collector." <>) cfg.agent_collectors_disabled
@@ -133,6 +157,8 @@ validateAgent cfg =
         , ["collector " <> quoted n <> " is both enabled and disabled" | n <- dedup cfg.agent_collectors_enabled, n `elem` cfg.agent_collectors_disabled]
         , ["collector " <> quoted n <> " is named more than once" | n <- duplicates cfg.agent_collectors_enabled <> duplicates cfg.agent_collectors_disabled]
         , ["extra flag " <> quoted f <> " is not one --flag[=value] word" | f <- cfg.agent_extra_flags, not (validFlag f)]
+        , ["web config " <> quoted (Text.pack path) <> " is not an absolute path" | Just path <- [cfg.agent_web_config], not (isAbsolute path)]
+        , ["web config " <> quoted (Text.pack path) <> " is not a path systemd passes through untouched" | Just path <- [cfg.agent_web_config], not (validFlag ("--web.config.file=" <> Text.pack path))]
         , ["user " <> quoted cfg.agent_user <> " is not one word" | not (oneWord cfg.agent_user)]
         , ["group " <> quoted cfg.agent_group <> " is not one word" | not (oneWord cfg.agent_group)]
         ]
@@ -156,13 +182,20 @@ instance Exception InvalidAgent
 A configuration 'validateAgent' objects to installs nothing and writes no
 unit: a node before the unit throws every objection, since a unit whose
 command line the exporter refuses is a service that restarts forever.
+
+With 'agent_web_config', a node before the unit also refuses while the file
+is missing (for the same reason). It asks only whether the path exists: the
+file holds password hashes, so nothing reads it but the exporter.
 -}
 setup :: Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "prometheus-node-exporter") -> AgentConfig -> Op
 setup r systemctl exporterBin cfg =
     Systemd.systemdService r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
-    trackConfig = Track $ \_ -> op "node-exporter-setup" (deps (refusal <> [justInstall exporterBin])) id
+    trackConfig = Track $ \_ -> op "node-exporter-setup" (deps (refusal <> webConfig <> [justInstall exporterBin])) id
+
+    webConfig :: [Op]
+    webConfig = [webConfigInPlace path | Just path <- [cfg.agent_web_config]]
 
     refusal :: [Op]
     refusal = case validateAgent cfg of
@@ -176,6 +209,30 @@ setup r systemctl exporterBin cfg =
                     , up = throwIO (InvalidAgent problems)
                     }
             ]
+
+{- | A pre-provisioned file the agent reads, in place. Its @check@ and @up@
+ask whether the path exists and never open it; @down@ leaves it (salmon did
+not make it).
+-}
+webConfigInPlace :: FilePath -> Op
+webConfigInPlace path =
+    op "node-exporter-web-config" nodeps $ \actions ->
+        actions
+            { help = "node_exporter's web configuration is in place"
+            , notes = ["pre-provisioned, never read by salmon: " <> Text.pack path]
+            , ref = mkRef "monitoring-agent-web-config" path
+            , check = do
+                present <- doesFileExist path
+                pure (if present then Success else Failure "missing: node_exporter would refuse to start")
+            , up = do
+                present <- doesFileExist path
+                unless present $ throwIO (MissingWebConfig path)
+            }
+
+newtype MissingWebConfig = MissingWebConfig FilePath
+    deriving (Show)
+
+instance Exception MissingWebConfig
 
 -- | The unit 'setup' writes.
 systemdConfig :: AgentConfig -> Systemd.Config
@@ -309,6 +366,126 @@ scrapeTargets st = case validateTargets st of
                 }
   where
     targetsFile = FS.filecontentsInSharedDir $ FS.FileContents st.scrape_file (renderTargets st.scrape_groups)
+
+-------------------------------------------------------------------------------
+-- The collector's scrape configuration
+
+{- | One Prometheus scrape job reading 'ScrapeTargets' files. Every path is
+on the collector; none of them is read here.
+-}
+data ScrapeJob
+    = ScrapeJob
+    { sj_name :: Text
+    -- ^ @job_name@, unique in the collector's whole configuration
+    , sj_files :: [FilePath]
+    -- ^ the @file_sd_configs@ files it reads
+    , sj_keep_job :: Maybe Text
+    -- ^ keeps only the targets whose @job@ label is this one (a file's
+    -- @job@ label wins over the scrape config's), so that several jobs
+    -- with different credentials can share one targets file
+    , sj_ca_file :: Maybe FilePath
+    -- ^ 'Just': @scheme: https@, the exporters' certificates verified
+    -- against this CA file (and the target's host). 'Nothing': plain HTTP.
+    , sj_basic_auth :: Maybe (Text, FilePath)
+    -- ^ the username and the /file/ holding the password Prometheus sends
+    -- (@password_file@, re-read at each scrape). Only over TLS.
+    }
+    deriving (Show, Eq)
+
+-- | One file in a directory the collector's @scrape_config_files@ globs.
+data ScrapeConfig
+    = ScrapeConfig
+    { scrape_config_file :: FilePath
+    , scrape_jobs :: [ScrapeJob]
+    }
+    deriving (Show, Eq)
+
+{- | What Prometheus would refuse in the file, or what would send a password
+in clear, collected.
+-}
+validateScrapeConfig :: ScrapeConfig -> [Text]
+validateScrapeConfig sc =
+    mconcat
+        [ ["file " <> quoted (Text.pack sc.scrape_config_file) <> " is not an absolute path" | not (isAbsolute sc.scrape_config_file)]
+        , ["a scrape job has an empty name" | any (Text.null . (.sj_name)) sc.scrape_jobs]
+        , ["scrape job " <> quoted n <> " is declared more than once" | n <- duplicates (fmap (.sj_name) sc.scrape_jobs)]
+        , [ "scrape job " <> quoted j.sj_name <> " names the relative path " <> quoted (Text.pack f)
+          | j <- sc.scrape_jobs
+          , f <- j.sj_files <> maybe [] pure j.sj_ca_file <> maybe [] (pure . snd) j.sj_basic_auth
+          , not (isAbsolute f)
+          ]
+        , ["scrape job " <> quoted j.sj_name <> " reads no targets file" | j <- sc.scrape_jobs, null j.sj_files]
+        , ["scrape job " <> quoted j.sj_name <> " would send its password over plain HTTP" | j <- sc.scrape_jobs, Just _ <- [j.sj_basic_auth], Nothing <- [j.sj_ca_file]]
+        , ["scrape job " <> quoted j.sj_name <> " has an empty username" | j <- sc.scrape_jobs, Just (u, _) <- [j.sj_basic_auth], Text.null u]
+        ]
+
+newtype InvalidScrapeConfig = InvalidScrapeConfig [Text]
+    deriving (Show)
+
+instance Exception InvalidScrapeConfig
+
+{- | The file, as Prometheus' @scrape_config_files@ reads it (YAML; every
+string a JSON-escaped double-quoted scalar, which YAML reads as the same
+string). Pure: jobs in declared order.
+-}
+renderScrapeConfig :: [ScrapeJob] -> Text
+renderScrapeConfig [] = scrapeConfigHeader <> "scrape_configs: []\n"
+renderScrapeConfig jobs = scrapeConfigHeader <> "scrape_configs:\n" <> Text.concat (fmap renderJob jobs)
+  where
+    renderJob :: ScrapeJob -> Text
+    renderJob j =
+        Text.unlines $
+            mconcat
+                [ ["  - job_name: " <> jsonString j.sj_name]
+                , case j.sj_ca_file of
+                    Nothing -> []
+                    Just ca ->
+                        [ "    scheme: \"https\""
+                        , "    tls_config:"
+                        , "      ca_file: " <> jsonString (Text.pack ca)
+                        ]
+                , case j.sj_basic_auth of
+                    Nothing -> []
+                    Just (user, file) ->
+                        [ "    basic_auth:"
+                        , "      username: " <> jsonString user
+                        , "      password_file: " <> jsonString (Text.pack file)
+                        ]
+                , ["    file_sd_configs:", "      - files:"]
+                , ["          - " <> jsonString (Text.pack f) | f <- j.sj_files]
+                , case j.sj_keep_job of
+                    Nothing -> []
+                    Just job ->
+                        [ "    relabel_configs:"
+                        , "      - source_labels: [\"job\"]"
+                        , "        regex: " <> jsonString (regexQuote job)
+                        , "        action: \"keep\""
+                        ]
+                ]
+    -- Prometheus anchors the regex; a job label is matched literally
+    regexQuote = Text.concatMap (\c -> if c `elem` (".+*?()|[]{}^$\\" :: String) then Text.pack ['\\', c] else Text.singleton c)
+
+scrapeConfigHeader :: Text
+scrapeConfigHeader = "# written by salmon (Salmon.Builtin.Nodes.Monitoring); edits are overwritten\n"
+
+{- | Writes the scrape-config file into its (shared) directory; @down@
+removes the file, never the directory. The collector reads it at its next
+reload. An invalid configuration is not written: the node throws every
+objection.
+-}
+scrapeConfig :: ScrapeConfig -> Op
+scrapeConfig sc = case validateScrapeConfig sc of
+    [] -> op "monitoring-scrape-config" (deps [file]) id
+    problems ->
+        op "monitoring-scrape-config" nodeps $ \actions ->
+            actions
+                { help = "refuses an invalid scrape configuration"
+                , notes = problems
+                , ref = mkRef "monitoring-invalid-scrape-config" sc.scrape_config_file
+                , up = throwIO (InvalidScrapeConfig problems)
+                }
+  where
+    file = FS.filecontentsInSharedDir $ FS.FileContents sc.scrape_config_file (renderScrapeConfig sc.scrape_jobs)
 
 -------------------------------------------------------------------------------
 

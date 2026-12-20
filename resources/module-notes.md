@@ -8393,7 +8393,15 @@ bouncer's queueing to absorb; `defaultChecks` keeps its `inter`/`fall`, Patroni 
 opt-in was added for either. `failsafe_mode` on was not measured and is not planned.
 `haproxy_prometheus` (feature `aa79a491`, `Nothing` in `patroniRouter`, so nothing renders differently without
 it) adds HAProxy's own exporter, a `frontend prometheus` on its address and port; the Patroni control plane's
-`cp_monitoring` is its only user (see "`cp_monitoring`").
+`cp_monitoring` is its only user (see "`cp_monitoring`"). `haproxy_prometheus_crt` (`bind ... ssl crt FILE`) and
+`haproxy_prometheus_userlist` (feature `e1f55a4b`, both `Nothing` by default, rendering nothing) put that exporter
+behind TLS and basic auth from pre-provisioned files salmon names and never reads: a PEM (certificate, chain, key)
+and a configuration fragment declaring `userlist salmon_metrics` (`Haproxy.metricsUserlist`, crypt hashes), which
+`haproxyArgs` loads as a first `-f` before `haproxy.cfg` (only then: the default command line is unchanged), and
+the frontend asks `http-request auth realm metrics unless { http_auth(salmon_metrics) }` before the service. The
+fragment is not a watched file (watching would digest a file of password hashes): a rotated userlist reaches
+HAProxy at its next restart or reload, the operator's. `validate` refuses either without the exporter, relative or
+not one word.
 
 `Nodes/Monitoring.hs` is `specs/pg-ha-control-plane.md` §5 at its stub scope (feature 4229c8d5): a metrics agent per
 machine and a scrape-target list, **no collector, alert rules or dashboards** (the stack is still an open question
@@ -8411,7 +8419,20 @@ groups and targets in declared order, labels sorted, strings escaped by aeson, I
 how the collector runs; `down` removes the file (targets gone), never the directory. `validateTargets` refuses bad
 label names (`__`-prefixed ones like `__metrics_path__` are allowed), hosts, ports and duplicate targets in a group;
 the node throws them (`monitoring-invalid-scrape-targets`) and writes nothing. `agentTarget host cfg` joins the two.
-Nothing is secret (plain HTTP, no auth): where the agent listens is the caller's choice. No hardening by default
+Nothing is secret by default (plain HTTP, no auth): where the agent listens is the caller's choice.
+**TLS and auth** (feature `e1f55a4b`, opt-in, `Nothing` renders nothing): `agent_web_config` is a pre-provisioned
+exporter-toolkit web configuration (`tls_server_config`, `basic_auth_users` bcrypt hashes) passed as
+`--web.config.file=` right after the listen address; salmon never reads it (node_exporter re-reads it per request,
+so rotation needs no restart), and `setup` puts `webConfigInPlace` (`monitoring-agent-web-config`, ref = path)
+before the unit: `check`/`up` only ask whether the path exists, `down` leaves it. `validateAgent` refuses a relative
+path or one systemd would not pass through. The collector's side is `ScrapeConfig`/`scrapeConfig`/pure
+`renderScrapeConfig`: a Prometheus `scrape_config_files` YAML file (strings JSON-escaped as YAML double-quoted
+scalars), one `ScrapeJob` per kind of target over the same `file_sd_configs` file(s), each keeping its own `job`
+label (`relabel_configs` keep, the label matched literally; a file's `job` label wins over `job_name`), with
+`scheme: https`, `tls_config.ca_file` and `basic_auth.username`/`password_file` (paths on the collector, never
+read). `validateScrapeConfig` refuses relative paths, duplicate or empty job names, a job reading no file, an empty
+username, and **basic auth without TLS** (a password in clear). The targets file stays host names, ports and
+labels. No hardening by default
 (`agent_hardening = noHardening`): a profile for node_exporter (it reads `/proc`, `/sys` and statfs's every mount) was
 not worked out. **Run**: Layer 0, `Test/MonitoringSpec.hs` (unit-file and file_sd goldens, refusals, graph shape, a
 real up/down of the target file in a temp directory; QuickCheck: the file parses back as JSON to the declared labels
@@ -11307,8 +11328,33 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   `file_sd_configs` does not read; a reserved or invalid label; whatever
   `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
 - **Not here** (the spec's §5 stub scope; owner's decisions): alert rules (since done, opt-in: see
-  "`mon_alerts`" below), dashboards, the collector itself, TLS or auth on any exporter, hardening of node_exporter's
-  unit (`noHardening`, as the builtin).
+  "`mon_alerts`" below), dashboards, the collector itself, hardening of node_exporter's unit (`noHardening`, as the
+  builtin), TLS or auth on Patroni's `/metrics` (see below).
+- **TLS and basic auth** (feature `e1f55a4b`, the owner's follow-up on PR 429): opt-in `mon_security`
+  (`MonitoringSecurity`; absent, every directive is the bytes it was: `AgentSpec` and `CollectorSetup` switch to
+  `omitNothing`, neither had a `Maybe` field, and the new `ag_web_config`, `hset_metrics_crt`,
+  `hset_metrics_userlist`, `cset_scrape_config` are omitted when `Nothing`). Pre-provisioned paths only, salmon
+  reads none of them: `msec_agent_web_config` on every machine (node_exporter's web configuration, the builtin's
+  `agent_web_config`), `msec_haproxy_crt` and, with basic auth, `msec_haproxy_userlist` on every box (the builtin's
+  new fields), and on the collector `msec_ca_file` and `msec_basic_auth`'s username and password file. Those last
+  are named in a second file written beside the targets file on the commanding machine, `msec_scrape_config_file`
+  (`.yml`/`.yaml`, under the same `control-plane-patroni-scrape-targets` node; `scrapeConfigOf`): jobs
+  `<deployment>-patroni` (plain HTTP, **no credentials**: a password must not go out in clear),
+  `<deployment>-haproxy` (when there are boxes), `<deployment>-pgbouncer` (with `mon_pgbouncer` and bouncers) and
+  `<deployment>-node`, all https with the CA and credentials. With `mon_pgbouncer`, every bouncer's
+  pgbouncer_exporter gets the **same** web configuration (`bst_web_config`, from `msec_agent_web_config`, omitted
+  from the directive when `Nothing`; see "`mon_pgbouncer`").
+  TLS is always on with `mon_security`; basic auth is optional. The targets file is byte-identical with and without
+  it. Refused: a scrape configuration that is not `.yml`/`.yaml` or is the targets file, any relative path, boxes
+  without `msec_haproxy_crt`, basic auth without `msec_haproxy_userlist` (with boxes), a userlist without basic auth,
+  an empty username, what `validateAgent`/`validateScrapeConfig` refuse. Notes name paths and the username only.
+  Certificates must name the address each target is scraped at (the targets file's host: a member's `cm_address`,
+  a box's `hb_for_bouncers`, a machine's first address); nothing checks that the operator's files agree with one
+  another. **Patroni's `/metrics` stays plain HTTP**: it is served by Patroni's REST API, whose TLS
+  (`restapi.certfile`, `verify_client`) is the whole API's, so the boxes' `/primary` checks would need `check-ssl`
+  and client certificates too, and `restapi.authentication` does not cover `GET` (an owner question on the PR).
+  Bind address: `mon_agent_listen` (from PR 429) already says where node_exporter listens; the box's exporter binds
+  every address (`*`), as before.
 
 **Run** (after the owner's answers, rebased on master `14bd126`): Layer 0, `-p ControlPlane` in `salmon-apps-test`
 at `--quickcheck-tests 1000`: 287 cases, all passed (35 in `Test.ControlPlanePatroniMonitoringSpec`): the byte
@@ -11338,6 +11384,56 @@ the change. **Not run:** any target on a machine (the agent's unit under systemd
 states, the box's `haproxy.cfg` under its unit), the file reaching a remote Prometheus (the operator's), a
 replica's lag (one member only), several boxes or members behind one collector, PgBouncer at all (since: see
 "`mon_pgbouncer`"), Layer 3.
+
+**Run for `mon_security`** (feature `e1f55a4b`, on master `03a938a`): Layer 0, `salmon-apps-test -p ControlPlane
+--quickcheck-tests 1000`: 309 passed (25 new: no security key without it in any monitored directive; the plan less
+its fields is the monitored plan; the targets file identical; every agent's `ExecStart=` with `--web.config.file`;
+every agent waiting for `monitoring-agent-web-config`; every box's bind/auth lines and command line, and both
+unchanged without it; the scrape-configuration golden; TLS without basic auth; the notes; `run up`/`run down` of
+both files in a temporary directory; 10 refusals; a property over generated deployments). `salmon-ops-recipes-test
+-p '/exporters over TLS/ || /Nodes.Haproxy/ || /Nodes.Monitoring/ || /Builtin.Cards/'`: 107 passed, including the
+new Layer 2 `Test.MonitoringTlsSpec` (rootless podman, Debian trixie's node_exporter 1.9.0, HAProxy 3.0.11 and
+Prometheus 2.53.3, `--network none`, all on 127.0.0.1; certificates, the bcrypt web configuration, HAProxy's PEM
+and crypt userlist and the password files made in the container by the test): node_exporter on `agentArgs` and
+HAProxy on `haproxyArgs`/`renderConfig` served `/metrics` over TLS to the right password (curl with the CA, the
+credentials on stdin), answered 401 to a wrong one and to none, and did not serve plain HTTP; Prometheus reading
+`renderScrapeConfig` over `renderTargets` reported `lab-node`/`lab-haproxy` up and the wrong-password and
+no-credential jobs down with a 401. As a negative control the same case with HAProxy's userlist left out failed
+(a wrong password got 200). **Not run**: any of it under systemd (the units, `webConfigInPlace` against a real
+missing file on a machine), a box's `haproxy.cfg` under its unit, Patroni at all, a remote collector, a byte
+comparison against master's binary for a *monitored* declaration (no monitored fixture on master; pinned instead
+by the no-new-key test and the `omitNothing` switch on records without a `Maybe` field).
+
+**Rework after the owner's answers (PR 446: accepted as is, scrape configuration kept required)**, rebased on
+master after `mon_pgbouncer` (#431), `mon_alerts`, PgBouncer from PGDG (#445) and `server_login_retry` (#438)
+merged. Conflicts were textual (both sides' fields, imports, test groups and notes kept). Two changes:
+(a) **pgbouncer_exporter gets the web configuration**: the builtin's `ExporterConfig` gains `exporter_web_config ::
+Maybe FilePath` (default `Nothing`, rendering nothing): `--web.config.file=PATH` right after `--web.listen-address`,
+a relative path refused, and `setup` waits for `Monitoring.webConfigInPlace` of it (the same ref as node_exporter's
+for the same path, so one node on a bouncer machine). In the control plane `BouncerStats` gains `bst_web_config`
+(`msec_agent_web_config` under `mon_security`, omitted from the directive when `Nothing`: `BouncerStats` switches to
+`omitNothing`, it had no `Maybe` field), and the bouncer's note gains `, web configuration (TLS, auth) from PATH`.
+The file is node_exporter's, so on a bouncer it and the key it names must be readable by both `prometheus` and
+`pgbouncer-exporter` (a shared group, say): the operator's, said in `MonitoringSecurity`'s haddock. (b)
+**`scrapeConfigOf` adds `<deployment>-pgbouncer`** (https, the CA and the credentials) when the targets file has a
+`pgbouncer` group, between the HAProxy and node jobs; the scrape note then reads `node_exporter, HAProxy and
+pgbouncer_exporter over TLS`. Without `mon_security` nothing renders differently, and without `mon_pgbouncer` the
+scrape configuration is the one before (the existing goldens, `expectedScrapeConfig`, the pgbouncer unit's
+`ExecStart=` golden and the unit-bytes golden in `Test.PgBouncerExporterSpec`, are unchanged and pass).
+**Run after the rework**: `cabal build all`; Layer 0 (no podman on PATH) `salmon-apps-test -p ControlPlane
+--quickcheck-tests 1000`: 372 passed (3 new: with both keys the plan strips back to `mon_pgbouncer`'s, each
+bouncer's `ExecStart=` with `--web.config.file`, one web-config node, no conflict, the note; the scrape golden with
+the pgbouncer job and its note; no security key in a `mon_pgbouncer`-only directive; `genMonitored` draws
+`mon_pgbouncer`, so the strip property covers `bst_web_config`). `salmon-ops-recipes-test -p '/exporters over TLS/ ||
+/Nodes.Haproxy/ || /Nodes.Monitoring/ || /PgBouncer/ || /Builtin.Cards/'`: 200 passed with the Layer 2 cases skipped
+(3 new in `Test.PgBouncerExporterSpec`). **Layer 2 rerun** with rootless podman, `Test.MonitoringTlsSpec` extended
+(image tag `:2`, Debian trixie's `pgbouncer` and `prometheus-pgbouncer-exporter` added): a PgBouncer on 127.0.0.1:6432
+with a `stats_users` user, the exporter started on `Exporter.exporterStart` with `exporter_web_config` = the same
+web configuration file: `pgbouncer_up 1` over TLS to the right password, 401 to a wrong one and to none, not
+served over plain HTTP; Prometheus reported `lab-pgbouncer` up and `wrong-pgbouncer`/`nocred-pgbouncer` down with
+a 401. Negative control: the same with `exporter_web_config = Nothing` timed out waiting for the exporter over
+TLS. **Not run**: the bouncer target's `run up` with `mon_security` (no systemd, no `webConfigInPlace` against a
+real missing file, the shared-group readability above not exercised: the exporter ran as root in the container).
 
 ### `mon_pgbouncer`: PgBouncer's own metrics (`Nodes/PgBouncer/Exporter.hs`, feature `9818f95d`)
 
@@ -11402,6 +11498,9 @@ observed). No Postgres role is made; the user exists in PgBouncer's auth file on
   lower-case identifier; a relative password file; the exporter's port on node_exporter's, HAProxy's exporter's
   (a machine may hold a box and a bouncer), Postgres', the REST API's, a box listener's or a bouncer's port; the
   label `cp_bouncer` in `mon_labels` (reserved only with `mon_pgbouncer`, so no existing declaration is refused).
+- **With `mon_security`** (feature `e1f55a4b`, merged after this was written): every bouncer's exporter also
+  gets `--web.config.file` of `msec_agent_web_config` (`bst_web_config`), and the scrape configuration a
+  `<deployment>-pgbouncer` TLS job; see "TLS and basic auth" under "`cp_monitoring`".
 - **Rendering unchanged when absent.** `MonitoringSeed` keeps its generic encoding (it is the declaration, not a
   directive). Checked by hand: master's binary (`03a938a`) and this branch's, copied in turn to one path, on the
   pair fixture, the Patroni fixture, with `cp_replicas`, with `cp_monitoring`, and with `cp_monitoring` on other
