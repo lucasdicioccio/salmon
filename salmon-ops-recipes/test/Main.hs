@@ -127,6 +127,7 @@ import qualified Test.InterruptedUpVmSpec as InterruptedUpVmSpec
 import qualified Test.DebianPackageVmSpec as DebianPackageVmSpec
 import qualified Test.CronTaskVmSpec as CronTaskVmSpec
 import qualified Test.CronTaskNameSpec as CronTaskNameSpec
+import qualified Test.CronTaskPercentSpec as CronTaskPercentSpec
 import qualified Test.HardResetVmSpec as HardResetVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
@@ -431,6 +432,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , DebianPackageVmSpec.tests
             , CronTaskVmSpec.tests
             , CronTaskNameSpec.tests
+            , CronTaskPercentSpec.tests
             , HardResetVmSpec.tests
             , -- a qemu guest, but no bridge, no address and no unit: outside
               -- 'heavy', so a -p on it does not pull in every container spec

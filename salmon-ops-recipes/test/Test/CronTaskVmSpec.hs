@@ -10,7 +10,9 @@ enabled in the tree) is what fires it. One boot:
   'Cron.renderCronFile' renders;
 * the job fires, then fires again on a later tick, each time as the user of
   the cron line, about a minute apart (no cron restart: the daemon picks the
-  new file up by itself);
+  new file up by itself), and each time with the whole line: its @'%s'@
+  argument (escaped by 'Cron.renderCronFile', feature @da2b0319@) reached
+  @date@ as @%s@ and the word after it was not cut off;
 * @run down@ exits 0, the file is gone, and the job does not fire across the
   next two minute boundaries.
 
@@ -64,6 +66,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import qualified SreBox.CronFires as CF
 import qualified SreBox.GuestFixtures as GuestFixtures
+import Test.CronTaskPercentSpec (cronReads)
 import Test.Harness (vmRootfs, VmAccess, hasVmPrivileges, quoteForRemoteShell, scpToVm, sshToVm, vmTierOptInSkip, vmTierOptedIn, withTempDir, withVm)
 
 tests :: TestTree
@@ -77,7 +80,7 @@ tests =
         , testCase "cron.d reads the entry's file name" readsName
         , testProperty "the spec's JSON round-trips" propSpecJson
         , testProperty "one cron line: five fields, the user, /bin/sh, the script" propCronLine
-        , testProperty "no bare % on the cron line" propNoPercent
+        , testProperty "cron reads the line whole: its % is escaped" propNoBarePercent
         , testProperty "two names in one graph: no conflict, nothing shared" propTwoNames
         , testProperty "cronDReadsName: only letters, digits, - and _" propReadsName
         ]
@@ -115,7 +118,7 @@ renderedCronFile =
     Cron.renderCronFile Nothing (CF.cronTask spec0)
         @?= Text.unlines
             [ "# salmon-task: salmon-cron-fires"
-            , "* * * * * root /bin/sh /run/salmon-cron-fires/job.sh"
+            , "* * * * * root /bin/sh /run/salmon-cron-fires/job.sh '\\%s' full-line"
             ]
 
 renderedScript :: Assertion
@@ -124,7 +127,7 @@ renderedScript =
         @?= Text.unlines
             [ "#!/bin/sh"
             , "# the job of salmon's cron-fires test"
-            , "echo \"$(date +%s) $(id -un)\" >> /run/salmon-cron-fires/fires"
+            , "echo \"$(date +\"$1\") $(id -un) $2\" >> /run/salmon-cron-fires/fires"
             ]
 
 helpAndNotes :: Assertion
@@ -169,14 +172,19 @@ cronLines s = [l | l <- Text.lines (Cron.renderCronFile Nothing (CF.cronTask s))
 propCronLine :: Property
 propCronLine = forAll genSpec $ \s ->
     case cronLines s of
-        [l] -> Text.words l === ["*", "*", "*", "*", "*", s.specUser, "/bin/sh", Text.pack (CF.scriptPath s)]
+        [l] -> Text.words l === ["*", "*", "*", "*", "*", s.specUser, "/bin/sh", Text.pack (CF.scriptPath s), "'\\%s'", "full-line"]
         ls -> counterexample (show ls) False
 
-{- | cron turns a bare @%@ on the command part of a line into a newline; the
-@%@ of @date +%s@ must stay in the script.
+{- | cron turns a bare @%@ on the command part of a line into a newline and
+cuts the line there: by the test's model of cron ('cronReads'), this line
+is read whole, and cron hands the shell the date format as @'%s'@.
 -}
-propNoPercent :: Property
-propNoPercent = forAll genSpec $ \s -> counterexample (show (cronLines s)) (all (not . Text.isInfixOf "%") (cronLines s))
+propNoBarePercent :: Property
+propNoBarePercent = forAll genSpec $ \s -> case cronLines s of
+    [l] ->
+        let (handed, stdin) = cronReads l
+         in counterexample (show l) (stdin === Nothing .&&. ("'%s' full-line" `Text.isSuffixOf` handed) === True)
+    ls -> counterexample (show ls) False
 
 propTwoNames :: Property
 propTwoNames = forAll ((,) <$> genName <*> genName) $ \(a, b) ->
@@ -281,15 +289,18 @@ passOnGuest access verb guestSpec = do
     (code, out, err) <- guestSh access (q guestBin <> " " <> verb <> " " <> q guestSpec <> " 2>&1")
     pure (code, out <> err)
 
--- | The @fires@ log, one @(epoch seconds, user)@ per line; none when it is absent.
+{- | The @fires@ log, one @(epoch seconds, user)@ per line; none when it is
+absent. A line is three words, the last @full-line@: the whole cron line
+ran, with its @%s@ handed to @date@ as written.
+-}
 readFires :: VmAccess -> CF.Spec -> IO [(Int, String)]
 readFires access s = do
     out <- guestOk access "reading fires" ("cat " <> q (CF.firesPath s) <> " 2>/dev/null || true")
     pure [parse l | l <- lines out, not (all isSpace l)]
   where
     parse l = case words l of
-        [t, u] | [(n, "")] <- reads t -> (n, u)
-        _ -> error ("a fires line that is not \"SECONDS USER\": " <> show l)
+        [t, u, "full-line"] | [(n, "")] <- reads t -> (n, u)
+        _ -> error ("a fires line that is not \"SECONDS USER full-line\" (was the cron line cut at its %, or the % not un-escaped?): " <> show l)
 
 firesAtLeast :: CF.Spec -> Int -> String
 firesAtLeast s n = "[ \"$(cat " <> q (CF.firesPath s) <> " 2>/dev/null | wc -l)\" -ge " <> show n <> " ]"

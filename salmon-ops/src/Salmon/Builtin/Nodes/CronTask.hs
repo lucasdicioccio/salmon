@@ -167,7 +167,11 @@ refuseInvalidName task = case cronTaskNameProblem task.name of
 cronPath :: CronTask -> FilePath
 cronPath task = platformCronPath </> Text.unpack (mconcat ["salmon-", task.name])
 
--- | The @\/etc\/cron.d@ file. Without a gate, exactly what 'crontask' always wrote.
+{- | The @\/etc\/cron.d@ file. Without a gate, and for a command with no
+backslash and no @%@, exactly what 'crontask' always wrote; the command and
+its arguments, joined as before, are literal text escaped for cron
+('cronEscapeCommand').
+-}
 renderCronFile :: Maybe Gate -> CronTask -> Text
 renderCronFile gate task =
     Text.unlines
@@ -182,9 +186,7 @@ renderCronFile gate task =
             , task.user
             ]
                 <> maybe [] (\g -> [gateCommand g]) gate
-                <> [ Text.pack task.command
-                   , Text.unwords task.commandArgs
-                   ]
+                <> [cronEscapeCommand (Text.unwords [Text.pack task.command, Text.unwords task.commandArgs])]
 
     renderSchedule :: Schedule -> Text
     renderSchedule sched =
@@ -196,15 +198,45 @@ renderCronFile gate task =
             , sched.dayOfWeek
             ]
 
+
 {- | The shell words put before the command (cron runs the line with
-@\/bin\/sh@). The URL is single-quoted for the shell, and every @%@ in it is
-escaped, since cron turns a bare @%@ of the command into a newline.
+@\/bin\/sh@). The URL is single-quoted for the shell, and that quoted text is
+escaped for cron like the command ('cronEscapeCommand'): a backslash before
+every backslash and every @%@, so cron hands the shell the quoted URL as
+written.
 -}
 gateCommand :: Gate -> Text
 gateCommand g =
     "curl -sf -o /dev/null "
-        <> cronEscape (singleQuote g.gateUrl)
+        <> cronEscapeCommand (singleQuote g.gateUrl)
         <> " || { rc=$?; [ \"$rc\" -eq 22 ] && exit 0; exit \"$rc\"; };"
   where
     singleQuote u = "'" <> Text.replace "'" "'\\''" u <> "'"
-    cronEscape = Text.replace "%" "\\%"
+
+{- | Literal shell text, written into the command part of a cron line: a
+backslash before every backslash and before every @%@, nothing else changed
+(the owner's rule, feature @da2b0319@).
+
+Debian's cron (package @cron@ 3.0pl1-197, @do_command.c@, read on
+sources.debian.org and checked against the daemon in a container) makes one
+pass over the command part of a line before handing it to @\/bin\/sh@: a
+@%@ no backslash escapes ends the command (the rest of the line becomes the
+job's stdin, each further @%@ a newline); backslash-@%@ becomes @%@ and
+backslash-backslash one backslash. With every backslash and every @%@
+escaped, cron hands the shell exactly the text given:
+
+* @date +%F@ renders as @date +\\%F@ and runs as written;
+* one backslash renders as two and reaches the shell as one;
+* the text is literal, not crontab syntax: a hand-escaped @date +\\%F@ is
+  escaped again (@date +\\\\\\%F@) and the shell gets @date +\\%F@,
+  backslash included;
+* a text with neither character is returned unchanged.
+
+Cron reads @%@ and backslashes nowhere else on the line.
+-}
+cronEscapeCommand :: Text -> Text
+cronEscapeCommand = Text.concatMap esc
+  where
+    esc '\\' = "\\\\"
+    esc '%' = "\\%"
+    esc c = Text.singleton c
