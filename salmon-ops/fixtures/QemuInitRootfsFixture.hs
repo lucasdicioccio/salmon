@@ -58,9 +58,12 @@ initRootfs binary rootfs =
     noRootPassword rootfs `inject` InitImage.assemble reportPrint bootable (InitImage.initImage rootfs binary)
   where
     tree = Debootstrap.RootTree Debootstrap.Stable rootfs [Package "linux-image-amd64"]
+    -- named after its directory, not after the build host (debootstrap copies its /etc/hostname)
     bootable =
-        Debootstrap.ensureVm9pBoot reportPrint bashTrack tree
-            `inject` Debootstrap.rootTree reportPrint debootstrapTrack tree
+        Debootstrap.hostname rootfs (Debootstrap.hostnameForTree "init" rootfs)
+            `inject` ( Debootstrap.ensureVm9pBoot reportPrint bashTrack tree
+                        `inject` Debootstrap.rootTree reportPrint debootstrapTrack tree
+                     )
 
 -- | @passwd -d root@ in the chroot; 'Success' once root's shadow entry has an empty password field.
 noRootPassword :: FilePath -> Op

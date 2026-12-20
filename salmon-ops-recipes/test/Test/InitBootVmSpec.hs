@@ -65,7 +65,7 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 import Salmon.Builtin.Nodes.Binary (detachedStdin)
 import qualified Salmon.Builtin.Nodes.InitImage as InitImage
 import qualified Salmon.Builtin.Nodes.Qemu as Qemu
-import Test.Harness (vmRootfs, hasCapability, vmTierOptInSkip, vmTierOptedIn, withSocketDir)
+import Test.Harness (vmRootfs, hasCapability, vmTierOptInSkip, vmTierOptedIn, withSocketDir, withVmTrees)
 
 tests :: TestTree
 tests =
@@ -97,7 +97,7 @@ bootsToShell = do
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
 
 boot :: FilePath -> IO ()
-boot qemu = withSocketDir $ \dir -> do
+boot qemu = withVmTrees [initRootfs] $ withSocketDir $ \dir -> do
     (kernel, initrd) <- Qemu.resolveKernelInitrd initRootfs
     kvm <- (fileAccess "/dev/kvm" True True False) `orElse` False
     let serialPath = dir </> "serial.sock"

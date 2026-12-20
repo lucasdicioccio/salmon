@@ -10,6 +10,8 @@ install, @port = 5432@ forced in @postgresql.conf@, then @rsync@ copies; see
 
   * 'Debootstrap.rootTree' with the flavour's packages ('guestPackages');
   * 'Debootstrap.ensureVm9pBoot';
+  * 'Debootstrap.hostname': the tree's own name ('treeHostname', @pg-primary@
+    for @...\/pg-primary\/root@), not the build host's, which debootstrap copies;
   * for the flavours with a server, 'defaultCluster' (a rootless build's
     postinst cannot make it; see there), then 'pinPostgresPort': the default cluster's
     @port@ set to @5432@. Load-bearing, not tidiness: the cluster is created
@@ -32,6 +34,7 @@ module SreBox.PostgresVmRootfs (
     parseFlavour,
     guestPackages,
     servedTrees,
+    treeHostname,
     postgresVmRootfs,
     pinPostgresPort,
     defaultCluster,
@@ -57,7 +60,7 @@ import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
-import Salmon.Builtin.Nodes.Debian.Package (Package (..))
+import Salmon.Builtin.Nodes.Debian.Package (Package (..), packagesKept)
 import qualified Salmon.Builtin.Nodes.User as User
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
@@ -107,17 +110,27 @@ servedTrees PostgresGuest = ["pg-primary", "pg-standby", "pg-template"]
 servedTrees BackupGuest = ["pg-backup"]
 servedTrees BouncerGuest = ["pg-bouncer"]
 
--- | The tree at @rootfs@, bootable over 9p, its cluster on 5432, @etc\/ssh@ handed to @owner@.
+{- | The guest's hostname: the tree's directory name under the specs' base
+(@BASE\/NAME\/root@, 'Debootstrap.hostnameForTree'), else the flavour's word.
+-}
+treeHostname :: Flavour -> FilePath -> Text
+treeHostname flavour = Debootstrap.hostnameForTree (Text.pack (flavourName flavour))
+
+{- | The tree at @rootfs@, bootable over 9p, named, its cluster on 5432,
+@etc\/ssh@ handed to @owner@. 'packagesKept': the build host's packages the
+graph installs (for @chown@) stay on a @run down@.
+-}
 postgresVmRootfs :: Flavour -> User.Owner -> FilePath -> Op
 postgresVmRootfs flavour owner rootfs =
-    handOver `inject` configured
+    packagesKept $ handOver `inject` configured
   where
     tree = Debootstrap.RootTree Debootstrap.Stable rootfs (guestPackages flavour)
     built = Debootstrap.rootTree reportPrint debootstrapTrack tree
     bootable = Debootstrap.ensureVm9pBoot reportPrint bashTrack tree `inject` built
+    named = Debootstrap.hostname rootfs (treeHostname flavour rootfs) `inject` bootable
     configured = case flavour of
-        BouncerGuest -> bootable
-        _ -> pinPostgresPort rootfs `inject` (defaultCluster rootfs `inject` bootable)
+        BouncerGuest -> named
+        _ -> pinPostgresPort rootfs `inject` (defaultCluster rootfs `inject` named)
     handOver = User.chown reportPrint Debian.chown True owner (rootfs </> "etc/ssh")
 
 bashTrack :: Track' (Binary.Binary "bash")
@@ -129,17 +142,18 @@ debootstrapTrack = ignoreTrack
 {- | The default cluster (@VERSION\/main@), made in a chroot when the
 package's postinst did not make one.
 
-As root the postinst makes it and this node skips. __Under a user namespace
-it does not__, and the postinst says nothing that reaches the build's
-output: debootstrap cannot @mknod@ there, its @setup_devices_simple@ still
-returns success (its last command is an @ln@), and its follow-up test
-@: >\"$TARGET\/dev\/null\"@ then /creates/ @dev\/null@ as a regular file
-owned by root, mode 644. @initdb@, which runs as @postgres@, fails on
-@cannot create \/dev\/null: Permission denied@ and the postinst only
-prints that the cluster could not be made. So this runs
-'defaultClusterScript': the host's @\/dev@ bound over the tree's for the
-length of one @pg_createcluster@, with debootstrap's own @LANG=C@ so the
-cluster is the one a root build gets.
+The postinst makes it, as root and (since the owner's answer on PR #440)
+rootless too, and this node then skips. It was added when a rootless build
+left every server tree with no cluster: debootstrap cannot @mknod@ in a user
+namespace and leaves @dev\/null@ a root-only regular file, so the
+postinst's @initdb@ (run as @postgres@) failed on @\/dev\/null@ and the
+package configured anyway. That is now fixed for every rootless build, in
+'Salmon.Builtin.Nodes.Debian.RootlessTree.deviceBindScript' (the host's
+devices bound into the tree before the builder runs); this node stays as
+the repair of a tree that came out without a cluster all the same, and
+relies on the tree's @\/dev\/null@ working (a root build's @mknod@, or that
+bind). It runs 'defaultClusterScript', with debootstrap's own @LANG=C@ so
+the cluster is the one the postinst makes.
 
 'Success' once the tree has a cluster configuration ('clusterConfigs').
 -}
@@ -148,7 +162,7 @@ defaultCluster rootfs =
     op "postgres-vm-default-cluster" nodeps $ \actions ->
         actions
             { help = Text.pack ("makes the default cluster of the test tree " <> rootfs <> " if the package did not")
-            , notes = ["a rootless build's dev/null is a regular file, so the postinst's initdb fails there"]
+            , notes = ["the postinst makes the cluster; this repairs a tree whose postinst could not (no working /dev/null)"]
             , ref = mkRef "postgres-vm-default-cluster" rootfs
             , check = do
                 confs <- clusterConfigs rootfs
@@ -156,10 +170,9 @@ defaultCluster rootfs =
             , up = void (Binary.execDetached (proc "bash" ["-c", defaultClusterScript rootfs]))
             }
 
-{- | Binds @\/dev@ (plainly, else recursively and as a slave, as
-'Debootstrap.ensureVm9pBootScript' does under a user namespace) and runs
-@pg_createcluster -u postgres VERSION main@ for the one server version the
-tree has; refuses a tree with none or several.
+{- | Runs @pg_createcluster -u postgres VERSION main@ in a chroot for the one
+server version the tree has; refuses a tree with none or several. Binds
+nothing: the devices are the rootless build's ('defaultCluster').
 -}
 defaultClusterScript :: FilePath -> String
 defaultClusterScript rootfs =
@@ -169,8 +182,6 @@ defaultClusterScript rootfs =
         , "set -- \"$root\"/usr/lib/postgresql/*/bin/initdb"
         , "if [ \"$#\" -ne 1 ] || [ ! -x \"$1\" ]; then echo \"expected one postgres server in $root, found: $*\" >&2; exit 1; fi"
         , "version=$(basename \"$(dirname \"$(dirname \"$1\")\")\")"
-        , "mount --bind /dev \"$root/dev\" 2>/dev/null || { mount --rbind /dev \"$root/dev\" && mount --make-rslave \"$root/dev\"; }"
-        , "trap 'umount -R \"$root/dev\" 2>/dev/null || umount -l \"$root/dev\"' EXIT"
         , "chroot \"$root\" env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C pg_createcluster -u postgres \"$version\" main"
         ]
 

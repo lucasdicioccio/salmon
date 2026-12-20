@@ -11478,7 +11478,8 @@ Debian 13.8, glibc 2.41). No sudo.
   the shared 9p tree) and run with `--help`; it must print its own `usage:` (not the exit code: the fixtures'
   parsers exit 1 on `--help`). No container build: skipped loudly. It boots its own guest at `testVmAddr2`, after
   the first case (`sequentialTestGroup`).
-- **A `-p` on a VM spec runs every Layer 2 spec before it** (`heavy` is a `sequentialTestGroup`, and tasty pulls in
+- *Superseded (owner's answer on PR #440): `heavy` is now an `inOrderTestGroup` and a `-p` on a VM spec runs that
+  spec alone; see "Per-tree locks" below.* **A `-p` on a VM spec runs every Layer 2 spec before it** (`heavy` is a `sequentialTestGroup`, and tasty pulls in
   dependencies), ten minutes here. To run only the qemu tier, run with a `PATH` that lacks `podman` (the Layer 2
   specs skip on `requireExecutable`); that is how the runs below were made.
 
@@ -11515,7 +11516,15 @@ $(cabal list-bin salmon-qemu-rootless-rootfs) release $R/wg-left/root && podman 
   devices there. Its `setup_devices_simple` cannot `mknod` but still returns success (its last command is an `ln`),
   and its follow-up check `: >"$TARGET/dev/null"` then creates `dev/null` as a **regular file**, root's, mode 644.
   Root's writes to it go into that file; a postinst that writes `/dev/null` as another user fails (Postgres's
-  `initdb` as `postgres`: no default cluster, and the package still configures). See `SreBox.PostgresVmRootfs`. Then
+  `initdb` as `postgres`: no default cluster, and the package still configures). See `SreBox.PostgresVmRootfs`.
+  *Fixed for every rootless build (owner's answer on PR #440):* `buildInUserNamespace` now runs the builder through
+  `deviceBindScript` (`withDevices TREE ARGV` = `sh -c SCRIPT salmon-rootless-devices TREE ARGV...`), which makes
+  `TREE/dev`, an empty file for each of `null zero full random urandom tty` (`boundDevices`) that is missing, and
+  bind-mounts the host's device over each, then `exec`s the builder: what debootstrap's own `setup_devices_bind`
+  does, done before debootstrap so its `mknod_if_needed` finds them and its `dev/null` check passes. The binds
+  live in the namespace's private mount namespace and end with the builder; the six files stay in the tree,
+  empty and owned by root after the reclaim, under the guests' `devtmpfs`. The node's `notes` (the builder argv)
+  are unchanged; its `Binary` report shows the wrapped argv. Then
   `reclaimOwnership` boots the tree once (no network, `init=/tmp/salmon-rootless-ownership`, a Perl script using
   only `perl-base`), which `lchown`s every file from the host id the namespace gave it back to the id inside the
   namespace (the map is read from `podman unshare cat /proc/self/{uid,gid}_map`), restores the set-id bits a
@@ -11581,6 +11590,17 @@ mesh on a rootless tree, the reclaim without qemu's grant, and the root path of 
 script (no root here; the plain bind it tries first is the old command).
 *Later (feature `29470af5`):* the three Patroni trees were built this way with `salmon-patroni-rootfs --guest N
 --owner $USER` and booted by the Patroni harness, T7 and T1/T3 specs (see "T1 and T3" above).
+*Later (owner's answers on PR #440, features `97af2caf` and `23a212f6`):* the device binds above; `build` and
+`release` hold the tree's lock for their whole run (see "Per-tree locks"); and every tree builder names its tree
+(`Debootstrap.hostname`: `etc/hostname` and a `127.0.1.1 NAME` line in `etc/hosts`, every other `hosts` line kept;
+check: both say so). debootstrap's `setup_etc` copies the *build host's* `/etc/hostname` into the tree, so every
+guest, and its journal, carried the builder machine's name and the guests' `sudo` could not resolve it. The name is
+`Debootstrap.hostnameForTree DEFAULT TREE`: `NAME` for `.../NAME/root` when it is a host name label, else the
+builder's default. Smoke fixture (default `smoke`; `crontask`, `interrupted-up`, `hard-reset` from their paths), init
+fixture (`init`), WireGuard rootfs (`wg`; `wg-left`/`wg-right`), `salmon-patroni-rootfs` (`patroni-N`, always),
+Postgres trees (the flavour's word; `pg-primary`, ... from their paths). `salmon-dev-host`'s smoke tree and
+`salmon-toy-qemu-pg-ha`'s trees were not changed. Only the Postgres builder's new node ran (below); the smoke, init,
+WireGuard and Patroni builders were compiled, not run.
 
 ### The Postgres trees: `SreBox.PostgresVmRootfs` and `salmon-qemu-pg-rootfs-fixture` (feature `97af2caf`)
 
@@ -11600,10 +11620,15 @@ salmon-qemu-rootless-rootfs build $R/pg-primary/root -- salmon-qemu-pg-rootfs-fi
 - **Graph**: `rootTree` -> `ensureVm9pBoot` -> (servers) `defaultCluster` -> `pinPostgresPort` -> `User.chown -R`
   of `etc/ssh`. Refs `postgres-vm-default-cluster` / `postgres-vm-port`, keyed on the tree path.
 - **`defaultCluster`** (check: some `etc/postgresql/*/*/postgresql.conf` exists): `pg_createcluster -u postgres
-  VERSION main` in a chroot, `/dev` bound over the tree's (plain bind, else `--rbind` + `--make-rslave`, as
-  `ensureVm9pBoot`), `env -i ... LANG=C` (debootstrap's own `LANG`). As root the postinst made the cluster and the
-  node skips; rootless it is needed (see the correction above). Load-bearing, found by the first rootless build:
-  all four server trees came out with no cluster.
+  VERSION main` in a chroot, `env -i ... LANG=C` (debootstrap's own `LANG`). Found by the first rootless build (all
+  four server trees came out with no cluster). *Since the owner's answer on PR #440* the `/dev` bind it carried
+  moved into every rootless build (`RootlessTree.deviceBindScript`), so the postinst makes the cluster rootless
+  too and this node skips, as it does as root; it binds nothing itself any more and stays as the repair of a tree
+  whose postinst could not (notes changed to say so, pinned).
+- **Hostname**: `Debootstrap.hostname` after the 9p fix, named `treeHostname` (`pg-primary` for
+  `.../pg-primary/root`, else the flavour's word).
+- **`packagesKept`**: the graph is wrapped in it (the `chown` track installs a host package). Master's
+  `PackagesKeptLintSpec` (bug `15bfcaba`) failed on this module after the rebase; it passes now.
 - **`pinPostgresPort`**: rewrites every active `port` line to 5432 (`pinPortLines`, pure, appends one if none),
   writing in place so owner and mode stay; fails on a tree with no cluster. Load-bearing: the build shares the
   host's network and `pg_createcluster` takes the first port it can `bind`; this host listens on `127.0.0.1:5432`,
@@ -11630,11 +11655,73 @@ salmon-qemu-rootless-rootfs build $R/pg-primary/root -- salmon-qemu-pg-rootfs-fi
   `PostgresReplicationSpec` passed (168 s). One replication run failed first (`fixture standby`: connection
   refused at the primary) on trees the killed run had left half-configured; the next run on the same trees
   passed, and the switchover cases between them had already replicated on those trees.
-- **Not run:** `PgBackupSpec` (`pg-backup` built, not booted) and `PgPairDemoSpec` (`pg-bouncer` built, not
-  booted): both sit after the switchover cases in the serialized qemu tier, so a `-p` on them runs those first and
+- **Run (2026-12-20, the rework on PR #440):** a fresh `SALMON_TEST_VMS_ROOT` with only `pg-backup` in it, built
+  rootless by this branch's builder (`done files=22161 unmapped=0`). Its build log shows `postgres-vm-default-cluster`
+  **skipped** (the postinst made the cluster with the bound devices) and `postgres-vm-port` applied (this host
+  listens on 5432); `etc/hostname` is `pg-backup` with `127.0.1.1 pg-backup` in `etc/hosts`; `dev/` holds the six
+  empty files and debootstrap's symlinks; root owned by 0, `etc/ssh` by the user, `sudo` set-uid. Then
+  `PgBackupSpec` **alone** (`-p '/salmon-pg-backup (Layer 3/'`, no podman on `PATH`): only that case ran, no Layer 2
+  and no earlier VM spec, and it **passed** (55 s). The tree lock: two such processes started a second apart on that
+  tree both passed (57 s and 115 s); the second leased address block 1 and printed that the tree was in use, then
+  that it was its own (see "Per-tree locks").
+- **Not run:** `PgPairDemoSpec` (`pg-bouncer` built, not booted; it finds `salmon-pgpair` with a plain `cabal
+  list-bin`, which does not see this run's build directory). Before the rework `PgBackupSpec` and it sat
+  after the switchover cases in the serialized qemu tier, so a `-p` on them ran those first and
   did not fit the 25-minute budget. The switchover's sixth case (slot budget) was cut by the same timeout. The
   `sudo` path of the fixture (no root here; as root the postinst makes the cluster and `defaultCluster` skips, by
   its check). The init tree under `salmon-qemu-rootless-rootfs` (it already has a one-command builder).
+
+### Per-tree locks: `TreeLock` and `withVmTrees` (feature `23a212f6`, folded into PR #440)
+
+Runs that booted one stateful tree at once corrupted each other (three Patroni runs overwrote each other's
+`/etc/patroni`; two WireGuard runs saw each other's peer file). `Salmon.Builtin.Nodes.Debian.TreeLock` (salmon-ops):
+
+- **The lock**: `flock(LOCK_EX)` on `/tmp/salmon-vm-trees/<escaped canonical tree path>.lock` (`treeLockDir`,
+  `treeLockName`: `%` and `/` escaped, so injective; a name over 200 characters becomes an FNV-1a hash plus its last
+  150). The directory is made mode 1777 and the file opened **read-only** (enough for `flock`, and it opens a file
+  another user created), **close-on-exec**, by an `interruptible` FFI call (a tasty timeout or a kill reaches a
+  waiter). `flock` is per open file description, so two threads of one process exclude each other as two processes
+  do (an `fcntl` lock would not); it is independent of the address leases' `fcntl` locks. Not under `$TMPDIR`
+  (two runs with different ones would miss each other), not next to the tree (a `sudo` tree's directory is root's).
+- **Order**: a call takes its trees sorted (`acquisitionOrder`). A thread's registry of held trees makes a nested
+  call re-entrant (a tree held is not taken again: two nested `withVmAt`s on one tree, or `withVmTrees` around
+  them, do not wait on themselves), and a nested call may only *wait* for a tree that sorts after every tree the
+  thread holds; out of order it only tries, and if busy fails naming the set to take together. Every wait is
+  therefore in one global order: no cycle. `PgPairDemoSpec` takes its three trees at once (`pg-bouncer` sorts
+  before `pg-primary`); the replication, switchover, WireGuard and Patroni specs nest in path order.
+- **With the address lease and the rest**: heavy-ops lease (around the qemu tier) -> the run's address block
+  (forced first by `withVmTreesAt`; it never waits, it takes the first free block or fails) -> the trees, in order
+  -> the bridge lock (held only to create the bridge, never while waiting for anything). Nothing waits for an
+  earlier lock while holding a later one.
+- **Who takes it**: `withVmAt` and `withVmsSharingRootAt` (their tree, from before the sshd drop-in is written into
+  it until the guest is down), `withVmTrees` (several at once), `InitBootVmSpec` (its own qemu boot), `DebootstrapSpec`
+  (its rebuild), and `salmon-qemu-rootless-rootfs build`/`release` (the whole run). A waiter prints
+  `NOTE: the VM tree T is in use by another run (lock F); waiting for it`, then `... is ours now`. A `sudo` run of a
+  builder takes no lock; neither does a builder run inside `build` (it would wait on its parent).
+- **The tier (owner's answer on PR #440: a late VM spec runs without the earlier ones)**: `heavy` is an
+  `inOrderTestGroup` of three subgroups: `containers (Layer 2)` and `user scope` stay `sequentialTestGroup`s, and the
+  qemu specs are one `inOrderTestGroup` (`qemu VMs`, or `qemu VMs (heavy-ops lease)`). Same order, but tasty filters
+  an ordered group like any group, so a `-p` on a late VM spec runs that spec alone; under a dependent group it ran
+  every test before it. The inner groups of `QemuSmokeSpec`, `PostgresSwitchoverSpec`, `InterruptedUpVmSpec` and
+  `DebianPackageVmSpec` are ordered the same way. Audited for state an earlier spec leaves: the Postgres specs
+  (`ensurePrimary`/`resetCluster`, `PgBackupSpec`'s `resetGuest`) and Patroni (`withPatroniVms`'s `resetGuest`)
+  normalize on the way in, the own-tree specs clear what an earlier run left, `PgPairDemoSpec`'s failover case
+  provisions its own secrets; none reads what another spec wrote, and none builds a tree for another (trees are
+  built out of band). The top group's name is unchanged, so `-p '!/containers and VMs/'` still selects the rest.
+- **Layer 0** (`Test.TreeLockSpec`, 8 cases): names (examples, a QuickCheck that they never collide or contain
+  `/`), the order, two threads on one tree never inside together and the second printing the note, two trees not
+  waiting on each other, release on exception and re-entrance, an out-of-order nested take refused when busy and an
+  in-order one waiting then succeeding, and the descriptor's close-on-exec flag (read through `/proc/self/fd`).
+  `Test.RootlessTreeSpec` gained the device script (argv, `sh -n`, and a run with `mount` shimmed: six files, six
+  binds in order, then the builder), the hostname node on a scratch tree and `hostsWithName`/`hostnameForTree`.
+- **Run (2026-12-20, Ubuntu 26.04, no sudo, qemu 10.2.1 with KVM, no podman on `PATH`)**: Layer 0 above (41 cases with
+  the Postgres tree spec and the packagesKept lint), the non-heavy suite (4201 cases, run from the repository root:
+  only the two `PackagesKeptLintSpec` cases failed, on their source path; from the package directory one of them
+  failed on `SreBox.PostgresVmRootfs`, now wrapped in `packagesKept`, and all three pass). Two processes each running `PgBackupSpec` on one
+  fresh rootless tree, started a second apart: both passed, the second waited (its log: the waiting note, then
+  "is ours now", after the first's 57 s). **Not run:** two concurrent Patroni or WireGuard runs (the card's example;
+  `PgBackupSpec` was the cheap tree here), a waiter interrupted by a timeout, two users sharing `/tmp/salmon-vm-trees`,
+  and `salmon-qemu-rootless-rootfs` waiting on a booted tree (its lock is taken; the contended case was not staged).
 
 ## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
 

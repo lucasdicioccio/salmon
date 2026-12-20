@@ -70,7 +70,10 @@ rootfses.
 -}
 clientsAcrossAFailover :: IO ()
 clientsAcrossAFailover = requirePgVmPrereqs $ requireBouncerRootfs $ do
-    withVmAt testVmAddr primaryRootfs $ \a ->
+    -- the three trees at once: pg-bouncer sorts before the other two, so
+    -- a nested boot could not wait for it (Test.Harness.withVmTrees)
+    withVmTrees [primaryRootfs, standbyRootfs, bouncerRootfs] $
+      withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b ->
             withVmAt testVmAddr3 bouncerRootfs $ \bouncer -> do
                 let vmOf m = case m of
@@ -116,7 +119,10 @@ consolePassword = "demo-console-password"
 clientKeepsWriting :: IO ()
 clientKeepsWriting = requirePgVmPrereqs $ requireBouncerRootfs $ do
     binary <- resolvePgPairBinary
-    withVmAt testVmAddr primaryRootfs $ \a ->
+    -- the three trees at once: pg-bouncer sorts before the other two, so
+    -- a nested boot could not wait for it (Test.Harness.withVmTrees)
+    withVmTrees [primaryRootfs, standbyRootfs, bouncerRootfs] $
+      withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b ->
             withVmAt testVmAddr3 bouncerRootfs $ \bouncer -> do
                 -- what a deployment provisions, and salmon is only given paths to

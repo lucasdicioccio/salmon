@@ -67,7 +67,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.QuickCheck
-import Test.Tasty (DependencyType (AllFinish), TestTree, sequentialTestGroup, testGroup)
+import Test.Tasty (TestTree, inOrderTestGroup, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 
@@ -103,9 +103,8 @@ tests =
 
 vmTests :: TestTree
 vmTests =
-    sequentialTestGroup
+    inOrderTestGroup
         "DebianPackageSmoke (Layer 3, a package graph on a clean smoke guest)"
-        AllFinish
         [ testCase "batched: converges from an empty index, then nothing, then run down" (converges Batched)
         , testCase "unbatched: converges from an empty index, then nothing, then run down" (converges Unbatched)
         , testCase "run down refuses when apt would also remove an undeclared dependant (batched, then unbatched)" refusesDependant

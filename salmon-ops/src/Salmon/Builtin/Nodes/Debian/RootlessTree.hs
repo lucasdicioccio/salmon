@@ -8,9 +8,12 @@ Two steps, each a node:
    'Salmon.Builtin.Nodes.Debian.Debootstrap.ensureVm9pBoot' and @chroot@
    steps as if they were root) inside @podman unshare@, plus a private
    mount and pid namespace (@unshare --mount --pid --fork --mount-proc@):
-   root of a user namespace is enough for @debootstrap@ (it bind-mounts
-   devices it may not @mknod@), @chroot@ and the bind mounts around
-   @update-initramfs@. @podman@ is the door because on hosts that restrict
+   root of a user namespace is enough for @debootstrap@, @chroot@ and the
+   bind mounts around @update-initramfs@. Not for @mknod@: so before the
+   builder runs, 'deviceBindScript' bind-mounts the host's @null@, @zero@,
+   @full@, @random@, @urandom@ and @tty@ onto files of those names in the
+   tree's @\/dev@, as debootstrap's own @setup_devices_bind@ would (see
+   there for why debootstrap does not do it itself here). @podman@ is the door because on hosts that restrict
    unprivileged user namespaces to profiled binaries (Ubuntu's
    @kernel.apparmor_restrict_unprivileged_userns=1@) a bare @unshare --user@
    is refused, and @podman@ is a binary the Layer 2 tier already needs.
@@ -43,7 +46,9 @@ What is not carried over: file capabilities (@security.capability@) set
 during the build are dropped by the @chown@ (a @setcap@ in a user namespace
 writes a namespaced one anyway); none of the Layer 3 trees relies on one, as
 the guests' commands run as @root@. Device nodes are not made (@debootstrap@
-cannot @mknod@ there); the guests mount @devtmpfs@ on @\/dev@ at boot.
+cannot @mknod@ there); the six files 'deviceBindScript' binds over stay
+in the tree as empty regular files, which the guests never see: they mount
+@devtmpfs@ on @\/dev@ at boot.
 -}
 module Salmon.Builtin.Nodes.Debian.RootlessTree (
     Report (..),
@@ -58,6 +63,9 @@ module Salmon.Builtin.Nodes.Debian.RootlessTree (
     finishedLine,
     treeOwnership,
     userNamespaceCommand,
+    boundDevices,
+    deviceBindScript,
+    withDevices,
     buildInUserNamespace,
     reclaimOwnership,
     releaseOwnership,
@@ -260,14 +268,56 @@ userNamespaceCommand :: Command "podman" [String]
 userNamespaceCommand = Command $ \argv ->
     proc "podman" (["unshare", "unshare", "--mount", "--pid", "--fork", "--mount-proc", "--"] <> argv)
 
+{- | The device nodes every rootless build gets in its tree's @\/dev@: the ones
+debootstrap's @setup_devices_bind@ binds that are character devices (its
+@pts@, @shm@ and @ptmx@ it handles itself, as a directory and a symlink).
+-}
+boundDevices :: [String]
+boundDevices = ["null", "zero", "full", "random", "urandom", "tty"]
+
+{- | Run by @sh -c SCRIPT salmon-rootless-devices TREE BUILDER...@ inside the
+namespace: makes @TREE\/dev@, an empty file for each of 'boundDevices'
+that is missing, bind-mounts the host's device over each, then @exec@s the
+builder. The binds are in the namespace's own mount namespace, so they end
+with the builder.
+
+Why: inside a user namespace @mknod@ is refused, and debootstrap does not
+notice. Its @setup_devices_simple@ returns success (its last command is an
+@ln@), then its check @: >\"$TARGET\/dev\/null\"@ /creates/ @dev\/null@ as a
+regular file owned by root, mode 644, so its @setup_devices_bind@ fallback
+never runs. Root's writes to that file succeed; a maintainer script that
+writes @\/dev\/null@ as another user fails. Postgres's postinst, whose
+@initdb@ runs as @postgres@, then configures the package with no cluster
+(found by "SreBox.PostgresVmRootfs"). With the host's devices already in
+place, @mknod_if_needed@ sees them and makes nothing, the check passes, and
+every postinst of every rootless build writes a real @\/dev\/null@.
+-}
+deviceBindScript :: String
+deviceBindScript =
+    unlines
+        [ "set -e"
+        , "tree=$1; shift"
+        , "mkdir -p \"$tree/dev\""
+        , "for d in " <> unwords boundDevices <> "; do"
+        , "  [ -e \"$tree/dev/$d\" ] || : > \"$tree/dev/$d\""
+        , "  mount --bind \"/dev/$d\" \"$tree/dev/$d\""
+        , "done"
+        , "exec \"$@\""
+        ]
+
+-- | The builder's argv wrapped in 'deviceBindScript' for this tree.
+withDevices :: FilePath -> [String] -> [String]
+withDevices tree argv = ["sh", "-c", deviceBindScript, "salmon-rootless-devices", tree] <> argv
+
 {- | Runs a builder as root of a user namespace (see the module header),
-streaming its output. Skipped once the tree is owned by root, since a
+streaming its output, with the host's devices bound into the tree
+('deviceBindScript'). Skipped once the tree is owned by root, since a
 namespace root can no longer write a reclaimed tree: release it first
 ('releaseOwnership') to rebuild in place.
 -}
 buildInUserNamespace :: Reporter Report -> Track' (Binary "podman") -> FilePath -> [String] -> Op
 buildInUserNamespace r podman tree argv =
-    withBinaryWith Binary.streamed podman userNamespaceCommand argv $ \run ->
+    withBinaryWith Binary.streamed podman userNamespaceCommand (withDevices tree argv) $ \run ->
         op "rootless-tree-build" nodeps $ \actions ->
             actions
                 { help = Text.pack ("builds " <> tree <> " as root of a user namespace")

@@ -58,7 +58,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import Test.QuickCheck
-import Test.Tasty (DependencyType (AllFinish), TestTree, sequentialTestGroup, testGroup)
+import Test.Tasty (TestTree, inOrderTestGroup, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 
@@ -91,9 +91,8 @@ tests =
 
 vmTests :: TestTree
 vmTests =
-    sequentialTestGroup
+    inOrderTestGroup
         "InterruptedUp (Layer 3, kill -9 mid-up on its own guest)"
-        AllFinish
         [ testCase "kill -9 the run up driver mid-pass: the next pass converges, the service untouched" killTheDriver
         , testCase "kill -9 the service mid-pass: the pass fails, the next one converges" killTheService
         ]

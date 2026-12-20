@@ -74,6 +74,7 @@ module Test.Harness (
     withVm,
     withVmAt,
     withVmsSharingRootAt,
+    withVmTrees,
     vmRootfs,
     vmRootfsUnder,
     defaultVmRootfsBase,
@@ -95,7 +96,7 @@ module Test.Harness (
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Exception (IOException, bracket, bracket_, onException, try)
+import Control.Exception (IOException, bracket, bracket_, evaluate, onException, try)
 import Control.Monad (forM_, unless, void)
 import Control.Monad.Identity (Identity, runIdentity)
 import qualified Data.ByteString.Base64 as Base64
@@ -115,6 +116,7 @@ import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Actions.UpDown (downTree, upTree)
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
+import qualified Salmon.Builtin.Nodes.Debian.TreeLock as TreeLock
 import qualified Salmon.Builtin.Nodes.Keys as Keys
 import qualified Salmon.Builtin.Nodes.LinuxBridge as LinuxBridge
 import qualified Salmon.Builtin.Nodes.Podman as Podman
@@ -984,9 +986,13 @@ qemu process it had just started was orphaned on the shared bridge
 once 'upTree' succeeds, an inner @bracket _ (const (void (runDown
 vmOp)))@ owns teardown outright, and 'waitForSsh' runs strictly inside
 that scope.
+
+The tree is this run's ('withVmTrees') from before the harness writes its
+sshd drop-in into it until the guest is down: another run that boots it
+waits.
 -}
 withVmAt :: Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
-withVmAt addr rootfs act = do
+withVmAt addr rootfs act = withVmTreesAt [addr] [rootfs] $ do
     -- Under 'shortTempBase', not @$TMPDIR@: qemu's monitor socket lives in
     -- this directory, and under a long @$TMPDIR@ its path overflows
     -- @sun_path@, qemu exits at once ("UNIX socket path ... is too long") and
@@ -1009,7 +1015,7 @@ and it outlives both. A spec using this keeps its state in each guest's
 kernel or under @\/run@ (a tmpfs per guest) and writes nothing to the tree.
 -}
 withVmsSharingRootAt :: [Text.Text] -> FilePath -> ([VmAccess] -> IO a) -> IO a
-withVmsSharingRootAt addrs rootfs act = do
+withVmsSharingRootAt addrs rootfs act = withVmTreesAt addrs [rootfs] $ do
     base <- shortTempBase
     withTempDirectory base "salmon-ops-recipes-test-vm-keys" $ \keydir -> do
         login <- ensureVmSshAccess keydir rootfs
@@ -1018,6 +1024,32 @@ withVmsSharingRootAt addrs rootfs act = do
                 withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir ->
                     bootVmAt tmpdir login addr rootfs (\access -> boot rest (access : acc))
         boot addrs []
+
+{- | Holds these trees for the length of the action, so that no other run
+(another test process, or another group of this one) boots or rebuilds them
+meanwhile, and waits, saying so, for one another run holds
+("Salmon.Builtin.Nodes.Debian.TreeLock"). 'withVmAt' and
+'withVmsSharingRootAt' take their own tree; a spec that boots guests from
+several trees, nested, takes them all here first, in one call, unless it
+boots them in path order (a nested boot may only /wait/ for a tree that
+sorts after every tree it holds; see there).
+
+__Order of the locks a run takes__, so that two runs cannot deadlock: the
+heavy-ops lease ("Test.HeavyLease", around the whole qemu tier), then this
+run's address block ('testVmAddrAt', forced here first: it never waits, it
+takes the first free block or fails), then the trees in path order, then,
+for a moment and only to create it, the bridge lock ('ensureTestBridge').
+Nothing waits for an earlier lock in this list while holding a later one.
+-}
+withVmTrees :: [FilePath] -> IO a -> IO a
+withVmTrees = withVmTreesAt []
+
+withVmTreesAt :: [Text.Text] -> [FilePath] -> IO a -> IO a
+withVmTreesAt addrs trees act = do
+    -- the address block first: it is leased on first use, and never waits
+    _ <- evaluate vmAddrBlock
+    mapM_ (evaluate . Text.length) addrs
+    TreeLock.withTreeLocks (hPutStrLn stderr) trees act
 
 {- | Boots one guest whose directory and login are already made, then runs the
 action; see 'withVmAt'.

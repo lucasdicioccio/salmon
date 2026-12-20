@@ -79,13 +79,15 @@ guestPackages =
 
 guestRootfs :: User.Owner -> FilePath -> Op
 guestRootfs owner rootfs = packagesKept $
-    handOver `inject` bootable
+    handOver `inject` (named `inject` bootable)
   where
     tree = Debootstrap.RootTree Debootstrap.Stable rootfs guestPackages
     bootable =
         Debootstrap.ensureVm9pBoot reportPrint (ignoreTrack :: Track' (Binary.Binary "bash")) tree
             `inject` Debootstrap.rootTree reportPrint (ignoreTrack :: Track' (Binary.Binary "debootstrap")) tree
     handOver = User.chown reportPrint Debian.chown True owner (rootfs </> "etc/ssh")
+    -- wg-left, wg-right: named after its directory, not after the build host
+    named = Debootstrap.hostname rootfs (Debootstrap.hostnameForTree "wg" rootfs)
 
 -- | The binaries are in the rootfs: nothing installs them.
 bins :: Binaries

@@ -26,7 +26,7 @@ import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
 import Test.Harness
-import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup)
+import Test.Tasty (TestTree, inOrderTestGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -38,9 +38,8 @@ tests :: TestTree
 tests =
     -- one pair of VMs, one bridge, two addresses: these cases cannot run at
     -- the same time as each other any more than the specs around them can.
-    sequentialTestGroup
+    inOrderTestGroup
         "Postgres switchover (Layer 3, a primary moved between two VMs)"
-        AllFinish
         [ testCase "switches the primary over, and back, without losing a row" switchesOverAndBack
         , testCase "a switchover stopped part-way is finished by the next pass" resumesAfterInterruption
         , testCase "a crashed primary is failed over only when its writes are declared expendable" failsOverFromACrash
