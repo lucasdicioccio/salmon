@@ -99,6 +99,7 @@ import qualified Test.PatroniRollingMaintenanceSpec as PatroniRollingMaintenance
 import qualified Test.PatroniArchiveVmsSpec as PatroniArchiveVmsSpec
 import qualified Test.PatroniFailoverSpec as PatroniFailoverSpec
 import qualified Test.PatroniQuorumSpec as PatroniQuorumSpec
+import qualified Test.PatroniHaproxyPartitionSpec as PatroniHaproxyPartitionSpec
 import qualified Test.PatroniPartitionSpec as PatroniPartitionSpec
 import qualified Test.PatroniJoinSpec as PatroniJoinSpec
 import qualified Test.PatroniHarnessSpec as PatroniHarnessSpec
@@ -270,6 +271,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     PgPairUnplannedFailoverSpec.sandboxTests
                   , PatroniQuorumSpec.sandboxTests
                   , PatroniPartitionSpec.sandboxTests
+                  , PatroniHaproxyPartitionSpec.sandboxTests
                   , PatroniJoinSpec.sandboxTests
                   , PgTextSearchSpec.sandboxTests
                   , PgVectorDemoSpec.sandboxTests
@@ -412,6 +414,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PgPairUnplannedFailoverSpec.tests
             , PatroniQuorumSpec.tests
             , PatroniPartitionSpec.tests
+            , PatroniHaproxyPartitionSpec.tests
             , PatroniJoinSpec.tests
             , PgBackRestSpec.tests
             , PostgresPairSpec.tests

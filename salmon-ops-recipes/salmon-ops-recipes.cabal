@@ -337,6 +337,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PatroniControlPlaneVmsSpec
                     , Test.PatroniQuorumSpec
                     , Test.PatroniPartitionSpec
+                    , Test.PatroniHaproxyPartitionSpec
                     , Test.PatroniJoinSpec
                     , Test.PatroniHarnessSpec
                     , Test.PatroniVms

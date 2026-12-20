@@ -345,6 +345,12 @@ DCS is unreachable, and that shutdown waits on the walsender to the
 unreachable replica. The VM version is written and has not been run. HAProxy
 is not in it.*
 
+*With HAProxy in front (`Test/PatroniHaproxyPartitionSpec.hs`, Layer 2, the
+router reaching both members): the `Primary` listener never had two servers
+UP. `/primary` follows the member's own lease, not `/patroni`'s role, so the
+cut leader fails it within the ttl; HAProxy dropped it 26-32s after the cut and
+added the new leader 37-42s after, leaving 10-13s with no server.*
+
 *T7 runs at Layer 2 (four machines' etcd and Patroni members in one podman
 container; the newcomer's etcd joins by `member add` and `existing`, one cluster
 id; its Patroni, reaching only its own etcd, is built by pgBackRest) and is

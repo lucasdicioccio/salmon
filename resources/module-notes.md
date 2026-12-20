@@ -5297,6 +5297,33 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `10.99.0.1` stays open) and the log `journalctl -u patroni`. It skips loudly here (no `patroni-N`
   rootfs). **Not run**: HAProxy in front, a template with a real build, a failback, and a partition that
   also cuts the client off.
+  **HAProxy in front of T2** (feature `65d24b54`), `Test/PatroniHaproxyPartitionSpec.hs`, to answer "can the
+  `Primary` listener see two primaries after a partition?". `PatroniPartitionSpec`'s Layer 2 lab is now
+  `withSandboxLab image scenario` (the containers, the DCS, both members laid and healthy; `SandboxLab` adds the
+  network, name prefix, member and etcd addresses and a root exec per member), and `sandboxScenario` is T2/T6 on it,
+  unchanged; the image's Containerfile is `sandboxContainerfile extra` (with no extra packages, the same text, so the
+  same cached image). The new spec builds `localhost/salmon-test-patroni-haproxy-lab:1` (the same plus `haproxy`,
+  3.0.11 from trixie) and adds a fourth container on the lab's network running `haproxy -W -db -f` (as the unit
+  would start it, as root, no systemd) on exactly `Haproxy.renderConfig` of `patroniRouter [a, b]` with
+  `haproxy_stats` on (`*:8404`), checked by `haproxy -c` first. Its address is never cut. Sampled from the test
+  process through the run: the status page's CSV every 0.5s (`parseStatsCsv`, `overlaps`, `transitions`, Layer 0
+  with a property), each member's `/primary` every 1s with curl's 5s bound (HAProxy's check timeout), a client
+  through the `primary` port every 200ms (a fresh session asking `host(inet_server_addr())` before its `INSERT`, so a
+  refused write still says which member it reached), and T2's direct writers on each member's port. Two cases:
+  the leader cut (nft in its container, `--cap-add NET_ADMIN`) from etcd and the other member (T2's cut), and from
+  etcd only (the other member still reaches its REST API and Postgres). Asserted: never two servers UP behind
+  `primary` in any sample, no dual write through HAProxy or directly, HAProxy routed to the old leader before and
+  to the new one after, the old leader demotes while cut, rejoins after the heal, and HAProxy then routes to the new
+  leader alone. **Layer 2, run, passed** (2026-12-20; the cut-from-both case three times, the etcd-only case twice,
+  each moved first in `heavy` locally only for the runs; 98-156s a case). Every sample had at most one server UP.
+  Cut from both: old leader's last accepted write 11.6/12.1/18.6s after the cut, its `/primary` last 200 at 23.2s,
+  HAProxy DOWN at 30-32s, new leader UP at 40.7-41.7s (first `/primary` 200 at 36.3-36.4s), `/patroni` stopped
+  saying `primary` at 65s. Cut from etcd only: last write 18.5-18.6s, `/primary` last 200 at 18.2s, DOWN 25.9/28.0s,
+  UP 38.6/37.6s, `/patroni` at 42.4-42.5s (the shutdown did not wait 60s on the walsender: the replica was still
+  reachable). The old leader's `/primary` answered in under 20ms throughout (no hung check). **Not run**: HAProxy
+  started by `Haproxy.setup`'s unit (no systemd in the container), a router on the minority side cut from the new
+  leader, `failsafe_mode` on (the lab lays no fragment, so Patroni's default, off), PgBouncer behind HAProxy, three
+  members, Layer 3.
   **T7, a member added: etcd's join phase and a replica from the archive** (feature `d6b96940`),
   `Test/PatroniJoinSpec.hs`: one scenario (`t7`) against a `Lab`, as T1/T3. **Layer 2, run** (2026-12-19,
   100s; rootless podman, an image built from Debian trixie with `postgresql pgbackrest patroni etcd-server
@@ -8345,15 +8372,18 @@ clients reconnect. A changed member list *is* a config change and so a restart (
 collects what HAProxy would refuse (duplicate names/ports, names or hosts that split into words, empty lists) and
 `configFiles` throws them rather than write the file. `patroniRouter` is the usual 5000/5001 pair. No `check` beyond
 the unit's, no TLS, no recipe or binary wiring it to `patroniMember` yet; see `Test/HaproxySpec.hs` (Layer 0 only).
-**A stale primary passes `/primary` for about 50s** (owner's answer on PR 397; the module header says the same).
-Measured in `Test.PatroniPartitionSpec`'s Layer 2 T2 (two runs, no HAProxy in it): the leader cut from etcd and the
-other member stopped accepting writes 18-20s after the cut, but its REST API said `primary` until about 71s after
-it, because Patroni's DCS-loss demotion is a fast shutdown that waits on the walsender to the unreachable replica
-(`wal_sender_timeout`, 60s). For routing: during that window a `Primary` listener can still send connections to the
-old leader, and reads and writes there fail or are refused (no dual write, but an outage for those clients that
-`interval * fall` does not shorten). The new leader was promoted within the window in both runs, so both members may
-pass the check at once and the listener (no `balance` line for `Primary`) spreads over the two; that last part is
-inferred from the timings, not observed. Nothing is rendered differently for it.
+**After a partition the `Primary` listener has no server for about 10s, and never two** (feature `65d24b54`,
+`Test/PatroniHaproxyPartitionSpec.hs`; this replaces an earlier inference, made on PR 397 from `/patroni`'s timings,
+that both members could pass `/primary` at once). Patroni 4.0.7's `/primary` (and `/leader`) answers 200 only while
+`Ha.is_leader()`, the member's *own* lease expiry (last successful leader-key update + `ttl`), whatever its Postgres is
+doing; `/patroni`'s `role` is Postgres's and lags (T2's 71s). So the cut leader fails the check once its lease runs
+out locally, which is no later than the key expires in etcd, and the new leader can only take the key after that.
+HAProxy needs `fall` checks to drop one and `rise` to add the other, so the margin is the new leader's delay in taking
+the key minus `interval * (fall - rise)` (3s with `defaultChecks`). Measured (below): the old leader DOWN in HAProxy
+26-32s after the cut, the new one UP 37-42s after it, so 10-13s with no server behind the listener (connections
+through it fail), and before that, from the old leader's last accepted write (12-19s) to its DOWN, clients routed to
+it are refused (`the database system is shutting down`, or `read-only transaction` once it has demoted). An outage,
+no dual write, and HAProxy's timings do not cause it. Nothing is rendered differently for it.
 `haproxy_prometheus` (feature `aa79a491`, `Nothing` in `patroniRouter`, so nothing renders differently without
 it) adds HAProxy's own exporter, a `frontend prometheus` on its address and port; the Patroni control plane's
 `cp_monitoring` is its only user (see "`cp_monitoring`").
