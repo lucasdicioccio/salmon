@@ -77,6 +77,7 @@ import qualified Salmon.Builtin.Nodes.Patroni.ClusterConfig as ClusterConfig
 import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as Rolling
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
+import qualified Salmon.Builtin.Nodes.PgBouncer.Pgdg as PgBouncerPgdg
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
@@ -402,7 +403,7 @@ bouncerTargetOp s = case bouncerConfigOf s of
             actions
                 { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
                 , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through the HAProxy boxes " <> Text.intercalate ", " s.bset_haproxies <> " in that order, to whichever member leads"
-                , notes = [exporterNote st | Just st <- [s.bset_stats]]
+                , notes = [exporterNote st | Just st <- [s.bset_stats]] <> ["PgBouncer from PGDG's apt repository (apt.postgresql.org)" | fromPgdg]
                 }
     Left refusal ->
         op "patroni-control-plane-bouncer" nodeps $ \actions ->
@@ -414,13 +415,18 @@ bouncerTargetOp s = case bouncerConfigOf s of
                 }
 
   where
+    fromPgdg = s.bset_pgbouncer_from_pgdg == Just True
+    -- The distribution's package unless the declaration opts in to PGDG's.
+    pgbouncerBin
+        | fromPgdg = PgBouncerPgdg.pgbouncerFromPgdg
+        | otherwise = Debian.pgbouncer
     bouncer cfg =
         PgBouncer.setupUnit
-            [PgBouncer.versionAtLeast Debian.pgbouncer PgBouncer.loadBalanceHostsMinVersion]
+            [PgBouncer.versionAtLeast pgbouncerBin PgBouncer.loadBalanceHostsMinVersion]
             (PgBouncer.systemdConfigWith Systemd.noHardening cfg)
             reportPrint
             Debian.systemctl
-            Debian.pgbouncer
+            pgbouncerBin
             cfg
     -- after PgBouncer: the exporter exits if PgBouncer does not answer when it starts
     exporter cfg st =

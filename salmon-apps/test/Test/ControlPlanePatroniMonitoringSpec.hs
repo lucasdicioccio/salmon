@@ -479,6 +479,21 @@ pgbouncerTests =
                         [l | l <- Text.lines (Systemd.render_config (Exporter.systemdConfig (exporterConfigOf b.pbo_setup.bset_listen_port st))), "ExecStart=" `Text.isPrefixOf` l]
             )
             (planOf seedP).ppl_bouncers
+    , testCase "with pb_pgbouncer_from_pgdg too: the exporter's note, then PGDG's, on the bouncer node; the exporter's package still a deb" $ do
+        let seed = seedP{cp_bouncers = [b{pb_pgbouncer_from_pgdg = Just True} | b <- take 1 seedP.cp_bouncers] <> drop 1 seedP.cp_bouncers}
+            b = head (planOf seed).ppl_bouncers
+            dag = foldOf (bouncerTargetOp b.pbo_setup)
+            top = [extension a | Just a <- [Dag.representativeOf dag (mkRef "patroni-control-plane-bouncer" (b.pbo_setup.bset_scope, b.pbo_setup.bset_name))]]
+        assertEqual "" (Just True) b.pbo_setup.bset_pgbouncer_from_pgdg
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        case top of
+            [e] -> do
+                assertEqual "two notes" 2 (length e.notes)
+                assertBool (show e.notes) ("PgBouncer's own metrics" `Text.isPrefixOf` head e.notes)
+                assertEqual "" "PgBouncer from PGDG's apt repository (apt.postgresql.org)" (e.notes !! 1)
+            other -> assertFailure (show (map (.help) other))
+        assertBool "the exporter's deb" (mkRef "debian-deb" ("prometheus-pgbouncer-exporter" :: Text) `elem` Dag.dagOrder dag)
+        assertBool "PgBouncer from the repository" (mkRef "pgbouncer-from-repository" ("salmon-pgdg" :: Text, "1.24.0" :: Text) `elem` Dag.dagOrder dag)
     , testCase "the graph is built without reading the password file (it does not exist here)" $ do
         let seed = seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just pgm0{pgm_password_file = "/nonexistent/salmon-test/stats"}}}
         assertEqual "" [] (patroniProblems seed)

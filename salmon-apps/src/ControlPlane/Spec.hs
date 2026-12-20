@@ -477,6 +477,11 @@ data BouncerSetup
     -- Absent from the JSON when 'Nothing'.
     -- ^ read-only aliases through the boxes' replica listener. Absent from
     -- the JSON when 'Nothing'.
+    , bset_pgbouncer_from_pgdg :: Maybe Bool
+    -- ^ 'Just True': PgBouncer from PGDG's apt repository
+    -- ("Salmon.Builtin.Nodes.PgBouncer.Pgdg"), not the distribution's.
+    -- Absent from the JSON when 'Nothing', which is the only other value
+    -- 'ControlPlane.Patroni.Gen' writes.
     }
     deriving (Eq, Show, Generic)
 

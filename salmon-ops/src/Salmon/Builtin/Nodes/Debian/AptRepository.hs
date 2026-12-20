@@ -54,7 +54,10 @@ module Salmon.Builtin.Nodes.Debian.AptRepository (
     Pinning (..),
     KeyFingerprintMismatch (..),
     aptRepository,
+    aptRepositoryAfter,
     aptRepositoryTrack,
+    refuseOtherSources,
+    OtherSourcesFound (..),
     viaRepository,
     pgdg,
 
@@ -72,10 +75,11 @@ module Salmon.Builtin.Nodes.Debian.AptRepository (
     isArmored,
     sourcesPath,
     preferencesPath,
+    sourcesNaming,
 ) where
 
 import Control.Exception (Exception, throwIO)
-import Control.Monad (unless, when)
+import Control.Monad (filterM, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteString8
@@ -93,7 +97,9 @@ import System.Directory (
     getModificationTime,
     listDirectory,
  )
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.Posix.Files (getFileStatus, statusChangeTimeHiRes)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (proc)
 
@@ -102,6 +108,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Filesystem (FileContents (..), checkFileContents, removeFileIfPresent)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Debian.Package (recordingAptIndexRefresh)
+import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track (Track (..))
 
@@ -213,7 +220,16 @@ instance Exception KeyFingerprintMismatch
 -- The node returned is the refresh: depending on it is depending on the
 -- repository being usable.
 aptRepository :: AptRepository -> Op
-aptRepository repo =
+aptRepository = aptRepositoryAfter []
+
+{- | 'aptRepository' with nodes that must have run before the key is
+installed (and so before any file of the repository is written): the tools
+it needs (@gpg@, @ca-certificates@ for an @https@ repository) or a guard such
+as 'refuseOtherSources'. @aptRepositoryAfter []@ is 'aptRepository', node for
+node.
+-}
+aptRepositoryAfter :: [Op] -> AptRepository -> Op
+aptRepositoryAfter before repo =
     op "apt-repository" (deps [sourcesNode, preferencesNode]) $ \actions ->
         actions
             { help = "refreshes the apt index for " <> repo.repoName
@@ -233,7 +249,7 @@ aptRepository repo =
             , down = pure ()
             }
   where
-    keyNode = keyOp repo
+    keyNode = foldl inject (keyOp repo) before
     sourcesNode = sourcesOp repo keyNode
     preferencesNode = preferencesOp repo
 
@@ -456,9 +472,17 @@ verifyKeyFingerprint label key wanted = do
 
 {- | Has the index been refreshed since the repository was last (re)declared?
 The newest of the sources and preference files is the moment the
-declaration last changed; an index file for this URI at least that new means
-an @apt-get update@ has seen it. Nothing else can say so: apt keeps no record
-of which sources it has fetched other than these files.
+declaration last changed; an index file for this URI put in place at least
+that late means an @apt-get update@ has seen it. Nothing else can say so:
+apt keeps no record of which sources it has fetched other than these files.
+
+"Put in place" is the index file's status-change time (ctime), not its
+modification time: apt sets an index file's mtime to the server's
+@Last-Modified@, which is older than a sources file written a minute ago, so
+an mtime comparison failed after every @apt-get update@ and the node ran
+again on every pass (observed with PGDG on @debian:bookworm@: lists mtime
+2026-12-18, sources file 2026-12-20, lists ctime 2026-12-20 a second after
+the sources file).
 -}
 checkIndexFresh :: AptRepository -> IO CheckResult
 checkIndexFresh repo = do
@@ -472,7 +496,7 @@ checkIndexFresh repo = do
             names <- listDirectory repo.repoListsDir
             let prefix = Text.unpack (listsPrefix repo.repoUris)
                 ours = [repo.repoListsDir </> n | n <- names, take (length prefix) n == prefix]
-            times <- traverse getModificationTime ours
+            times <- traverse (fmap (posixSecondsToUTCTime . statusChangeTimeHiRes) . getFileStatus) ours
             pure $
                 if any (>= declaredAt) times
                     then Success
@@ -489,3 +513,74 @@ runAptUpdate = recordingAptIndexRefresh $ do
     case code of
         ExitSuccess -> pure ()
         ExitFailure n -> throwIO (Binary.CommandFailedSimple ("apt-get update: " <> take 500 (Text.unpack (Text.decodeUtf8 err))) n)
+
+-------------------------------------------------------------------------------
+
+-- | Thrown by 'refuseOtherSources' with the files that already name the
+-- repository's host.
+data OtherSourcesFound = OtherSourcesFound
+    { otherSourcesHost :: Text
+    , otherSourcesFiles :: [FilePath]
+    }
+
+instance Show OtherSourcesFound where
+    show e =
+        "apt repository: "
+            <> Text.unpack e.otherSourcesHost
+            <> " is already configured by "
+            <> unwords e.otherSourcesFiles
+            <> "; refusing to add a second source for it (apt refuses one URI with two Signed-By keys, and salmon does not edit or remove a source it did not write)"
+
+instance Exception OtherSourcesFound
+
+{- | A guard for 'aptRepositoryAfter': refuses (its @up@ throws
+'OtherSourcesFound') while any file of apt's sources other than this
+repository's own @.sources@ names the repository's host on a line that is
+not a comment. That is a repository somebody else configured (by hand, by
+the vendor's install script, under another name), whose key and file salmon
+cannot prove it wrote: writing a second stanza for the same URI makes every
+@apt-get update@ on the machine fail (@Conflicting values set for option
+Signed-By@), and removing theirs is not salmon's to do. Its @check@ asks the
+same question, so a machine with no other source skips it; @down@ does
+nothing.
+-}
+refuseOtherSources :: AptRepository -> Op
+refuseOtherSources repo =
+    op "apt-repository-no-other-source" nodeps $ \actions ->
+        actions
+            { help = "no other apt source names " <> host
+            , ref = mkRef "apt-repository-no-other-source" (repo.repoAptDir, repo.repoName)
+            , check = do
+                found <- others
+                pure $ if null found then Success else Failure ("already configured by " <> Text.pack (unwords found))
+            , up = do
+                found <- others
+                unless (null found) $ throwIO (OtherSourcesFound host found)
+            }
+  where
+    host = repositoryHost repo.repoUris
+    others :: IO [FilePath]
+    others = do
+        let listFile = repo.repoAptDir </> "sources.list"
+            dir = repo.repoAptDir </> "sources.list.d"
+        haveDir <- doesDirectoryExist dir
+        names <- if haveDir then listDirectory dir else pure []
+        let candidates = listFile : [dir </> n | n <- names, takeExtension n `elem` [".list", ".sources"]]
+        present <- filterM doesFileExist candidates
+        files <- traverse (\f -> (,) f . Text.decodeUtf8Lenient <$> ByteString.readFile f) present
+        pure (sourcesNaming host (sourcesPath repo) files)
+
+{- | Of these source files (path, contents), the ones other than @own@ that
+name @host@ on a line that is not a comment.
+-}
+sourcesNaming :: Text -> FilePath -> [(FilePath, Text)] -> [FilePath]
+sourcesNaming host own files =
+    [ f
+    | (f, body) <- files
+    , f /= own
+    , any names (Text.lines body)
+    ]
+  where
+    names l =
+        let l' = Text.strip l
+         in not ("#" `Text.isPrefixOf` l') && (host `Text.isInfixOf` l')
