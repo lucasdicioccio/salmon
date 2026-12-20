@@ -19,7 +19,22 @@ import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import Salmon.Builtin.Nodes.Patroni
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Builtin.Nodes.Systemd (interpretIsEnabled)
-import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (mkRef)
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, try)
+import qualified Data.ByteString as ByteString
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
+import Data.Time (defaultTimeLocale, formatTime)
+import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, posixSecondsToUTCTime)
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process.ListLike (CmdSpec (..), CreateProcess (..))
 import Salmon.Reporter (silent)
 import Test.SharedDirSpec (assertOnSharedDir)
 import Test.SystemdSpec (authoredServiceNotes)
@@ -93,6 +108,7 @@ tests =
             assertEqual "nothing said" Unknown (interpretIsEnabled "")
         , testCase "patroni.yml stands on a shared configuration directory, which also holds the pre-provisioned secrets" $
             assertOnSharedDir "/etc/patroni" (patroniMember silent ignoreTrack ignoreTrack cfg)
+        , reloadTests
         ]
   where
     rendered = Text.unpack (renderPatroni cfg)
@@ -102,6 +118,112 @@ tests =
     isFailure _ = False
     breakOn needle hay = case Text.breakOn needle (Text.pack hay) of
         (a, b) -> (Text.unpack a, Text.unpack b)
+
+{- | The reload of a running Patroni when @patroni.yml@ changed under it
+(feature bb2a56c9): where it sits in the member's graph, what it shows, its
+verdict, and its check and @up@ against real files with @systemctl show@'s
+lines given.
+-}
+reloadTests :: TestTree
+reloadTests =
+    testGroup
+        "configReload: patroni.yml changes reach the running member by a reload (feature bb2a56c9)"
+        [ testCase "one reload node per member, between the member and patroni.service, keyed by patroni.yml" $ do
+            let dag = foldOf (patroniMember silent ignoreTrack ignoreTrack cfg)
+                reloadRef = mkRef "patroni-config-reload" ("/etc/patroni/patroni.yml" :: FilePath)
+                memberRef = mkRef "patroni-member" ("demo" :: Text, "n2" :: Text)
+                serviceRef = mkRef "systemd-unit" ("patroni.service" :: Text)
+                reloads = [a | a <- Map.elems (Dag.dagNodes dag), a.shorthand == "patroni-config-reload"]
+            assertEqual "nodes" [reloadRef] [a.extension.ref | a <- reloads]
+            assertEqual "the member stands on the reload, and only on it" [reloadRef] (Dag.dependenciesOf dag memberRef)
+            assertEqual "the reload stands on the service" [serviceRef] (Dag.dependenciesOf dag reloadRef)
+            assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
+        , testCase "its help and notes: a reload, never a restart; pending parameters left pending; patroni.yml's content-hash, the file node's" $ do
+            let nodes = graphNodes (patroniMember silent ignoreTrack ignoreTrack cfg)
+                [reload] = [a | a <- nodes, a.shorthand == "patroni-config-reload"]
+                fileHashes = [n | a <- nodes, a.extension.ref == mkRef "file-contents" ("/etc/patroni/patroni.yml" :: FilePath), n <- a.extension.notes, "content-hash: " `Text.isPrefixOf` n]
+            assertEqual "help" "reloads Patroni (never restarts it) when /etc/patroni/patroni.yml changed after Patroni read it" reload.extension.help
+            assertEqual
+                "notes"
+                [ "SIGHUP to Patroni's main process; Postgres is reloaded by Patroni, not restarted"
+                , "a parameter that needs a restart is left pending (pending_restart); nothing here restarts"
+                , "patroni.yml " <> mconcat (take 1 fileHashes)
+                ]
+                reload.extension.notes
+            assertEqual "the file node shows one content-hash" 1 (length fileHashes)
+        , testCase "an unchanged declaration shows the same reload node; a changed hba line or parameter changes its notes (Stale under run serve)" $ do
+            let notesOf c = [a.extension.notes | a <- graphNodes (patroniMember silent ignoreTrack ignoreTrack c), a.shorthand == "patroni-config-reload"]
+            assertEqual "same declaration" (notesOf cfg) (notesOf cfg)
+            assertBool "hba" (notesOf cfg /= notesOf cfg{pat_pg_hba = pat_pg_hba cfg <> ["host all all 127.0.0.1/32 scram-sha-256"]})
+            assertBool "a local parameter" (notesOf cfg /= notesOf cfg{pat_archive = Just (Archive [] True "archive" "restore" Nothing)})
+        , testCase "the verdict: unchanged since the start, or reloaded since, is Success; changed and not reloaded is a Failure" $ do
+            let obs = ReloadObservation (Just "active") (Just 100) (Just (50, "h1")) Nothing
+            assertEqual "written before Patroni started" Success (reloadVerdict obs)
+            assertEqual "written in the microsecond Patroni started" Success (reloadVerdict obs{ro_config = Just (100, "h1")})
+            assertBool "written after, never reloaded" (isFailure (reloadVerdict obs{ro_config = Just (150, "h1")}))
+            assertEqual "written after, that content reloaded" Success (reloadVerdict obs{ro_config = Just (150, "h1"), ro_recorded = Just "h1"})
+            assertBool "written after, older content reloaded" (isFailure (reloadVerdict obs{ro_config = Just (150, "h2"), ro_recorded = Just "h1"}))
+            assertEqual "not running: nothing to reload" Success (reloadVerdict obs{ro_active_state = Just "inactive", ro_config = Just (150, "h2")})
+            assertEqual "failed: nothing to reload" Success (reloadVerdict obs{ro_active_state = Just "failed", ro_config = Just (150, "h2")})
+            assertEqual "starting" Unknown (reloadVerdict obs{ro_active_state = Just "activating", ro_config = Just (150, "h2")})
+            assertEqual "running, start unreadable" Unknown (reloadVerdict obs{ro_started = Nothing})
+            assertBool "no patroni.yml" (isFailure (reloadVerdict obs{ro_config = Nothing}))
+        , testCase "no reload when unchanged: on real files, up signals once after a change, and never again until the next change" $
+            withSystemTempDirectory "patroni-reload" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.reloaded"
+                    verdictAt started = reloadVerdict <$> observeReloadAt yml marker ["ActiveState=active", "ExecMainStartTimestamp=" <> showTimestamp started]
+                    write t = ByteString.writeFile yml (Text.encodeUtf8 t)
+                write (renderPatroni cfg)
+                started <- (+ 1) <$> getPOSIXTime
+                assertEqual "Patroni started after the file was written" Success =<< verdictAt started
+                -- the declaration changes after Patroni started
+                threadDelay 20000
+                write (renderPatroni cfg{pat_pg_hba = ["host all all 127.0.0.1/32 scram-sha-256"]})
+                -- what systemctl shows has microseconds; the file was written well after this start
+                let before = started - 2
+                assertBool "changed after the start" . isFailure =<< verdictAt before
+                signals <- newIORef (0 :: Int)
+                let up = reloadAt yml marker (modifyIORef' signals (+ 1))
+                up
+                assertEqual "signalled once" 1 =<< readIORef signals
+                assertEqual "reloaded: satisfied" Success =<< verdictAt before
+                -- the same bytes written again (the inode changed, the content did not): still satisfied
+                write (renderPatroni cfg{pat_pg_hba = ["host all all 127.0.0.1/32 scram-sha-256"]})
+                assertEqual "same bytes rewritten" Success =<< verdictAt before
+                -- another change: one more reload, then satisfied again
+                write (renderPatroni cfg)
+                assertBool "changed again" . isFailure =<< verdictAt before
+                up
+                assertEqual "signalled twice in all" 2 =<< readIORef signals
+                assertEqual "satisfied again" Success =<< verdictAt before
+        , testCase "a signal that fails records nothing" $
+            withSystemTempDirectory "patroni-reload" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.reloaded"
+                ByteString.writeFile yml "scope: demo\n"
+                r <- try (reloadAt yml marker (ioError (userError "no main process")))
+                assertBool "rethrown" (either (\(_ :: IOException) -> True) (const False) r)
+                assertBool "no marker" . not =<< doesFileExist marker
+        , testCase "the marker is a dot file beside patroni.yml, which Patroni does not load (it loads *.yml and *.yaml)" $
+            assertEqual "" "/etc/patroni/.patroni.yml.reloaded" (reloadMarkerFile cfg)
+        , testCase "the signal is SIGHUP to patroni.service's main process only" $
+            assertEqual "" ["systemctl", "kill", "--kill-whom=main", "--signal=SIGHUP", "patroni.service"] (argvOf (Systemd.SignalMain Systemd.System "patroni.service" "SIGHUP"))
+        ]
+  where
+    isFailure (Failure _) = True
+    isFailure _ = False
+    showTimestamp :: POSIXTime -> Text
+    showTimestamp t = Text.pack (formatTime defaultTimeLocale "%a %Y-%m-%d %H:%M:%S%Q UTC" (posixSecondsToUTCTime t))
+    argvOf call = case cmdspec (Binary.prepare Systemd.callSystemctl call) of
+        RawCommand exe args -> exe : args
+        ShellCommand line -> [line]
+
+foldOf :: Op -> Dag.Dag Extension
+foldOf = Dag.foldDag Dag.sameRepresentative . evalDeps
+
+graphNodes :: Op -> [Act Extension]
+graphNodes = Map.elems . Dag.dagNodes . foldOf
 
 body :: Text -> Text -> ByteString
 body st role =

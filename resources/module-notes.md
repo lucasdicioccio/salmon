@@ -4993,6 +4993,49 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   it a `pg_hba.conf`), and `pgConfSeed` lays an empty `postgresql.conf` in the config directory
   once (Patroni renames it to `postgresql.base.conf` and dies on the rename, after `initdb`, if it
   is absent). Debian's `patroni` also needs `python3-etcd` to speak to etcd at all.
+  **A changed `patroni.yml` is reloaded into the running Patroni** (feature `bb2a56c9`, the owner's decision on the
+  merge of PR 449; `Patroni.configReload`). Patroni does not re-read its configuration by itself, and the unit
+  watches only the secrets file, so before this an hba line or a local parameter written to `patroni.yml` stayed on
+  disk until someone ran `patronictl reload`. The node `patroni-config-reload` (ref: the `patroni.yml` path) sits
+  between `patroni-member` and `patroni.service`'s service node. Its check (`reloadVerdict`, pure) reads the unit's
+  `ActiveState` and `ExecMainStartTimestamp` (`--timestamp=us+utc`; when Patroni's current process started, so an
+  automatic restart by systemd counts as a start), the file's ctime and `FS.hashBytes`, and the
+  hash the last reload recorded in `<pat_config_dir>/.patroni.yml.reloaded` (a dot file: Patroni loads only `*.yml`
+  and `*.yaml` from its directory): satisfied when the file did not change after Patroni's current start, or carries
+  the recorded hash; a unit not running is satisfied (nothing to reload, its start reads the file); transitional
+  states and an unreadable start are `Unknown`; a missing `patroni.yml` is a `Failure`. `up` (`reloadAt`) reads the
+  hash, sends `SIGHUP` to Patroni's main process only (`systemctl kill --kill-whom=main --signal=SIGHUP`, the new
+  `Systemd.SignalMain`; `KillMode=process` leaves Postgres in the cgroup, and it must not get the signal from us),
+  then records the hash; a signal that fails records nothing. `SIGHUP` rather than `POST /reload` because the REST
+  API's credentials are in the secrets fragment, which salmon never reads. **Never a restart, never a switchover**:
+  on a reload Patroni rewrites `pg_hba.conf`/`postgresql.conf` and reloads Postgres (`SIGHUP` to the postmaster); a
+  parameter Postgres takes only at start is left pending (`pending_restart` in `GET /patroni`, not judged by
+  `checkMember`); restarting a pending member is `ClusterConfig`'s (replicas first) or the operator's, never this
+  node's. The node's `notes` carry `patroni.yml`'s `content-hash` (the file node's), so under `run serve` a
+  re-declaration with another `patroni.yml` makes it `Stale` and its check runs in that pass. `up` does not wait for
+  Patroni to apply the reload (it does at its next cycle, within `loop_wait`); `patroni-member`'s `waitReady` runs
+  after it as before.
+  **What existing declarations render differently**: one node more per member (`patroni-config-reload`, ref
+  `patroni-config-reload <pat_config_dir>/patroni.yml`, the help and three notes pinned in `Test/PatroniSpec.hs`),
+  and `patroni-member` now stands on it rather than directly on the service node. No other node's ref, help or
+  notes changes; `patroni.yml`, the unit file and every other file render the same bytes (the unit-file pin in
+  `PatroniSpec` and the five control-plane directive fixtures are unchanged); no golden or pinned hash needed
+  updating. The member's representative is unchanged (`sameRepresentative` does not compare predecessors), so it is
+  not `Stale`. **On upgrade**, under `run up` or a `serve` restarted on the new binary: the new node's first check
+  reloads a member exactly when its `patroni.yml` changed after its Patroni started and no reload was recorded,
+  which is the case of every member that got PR 449's local replication line while Patroni kept running (that line
+  then reaches `pg_hba.conf` with no operator action); every other member is satisfied and nothing happens. A
+  `serve` still running the old binary does nothing new until it is restarted on the new one.
+  Layer 0 (`Test/PatroniSpec.hs`, "configReload"): the graph shape (one node, member -> reload -> service, no
+  conflict), help/notes, notes changing with an hba line or a local parameter and not otherwise, the verdict table,
+  and against real files with `systemctl show`'s lines given: `up` signals once after a change, a rewrite of the same
+  bytes needs no reload, another change one more; a failing signal records nothing; the argv.
+  **Run on a real Patroni (2026-12-20)**: Layer 3, steps (d) and (e) of `Test.PatroniControlPlaneVmsSpec` (below),
+  once, passing. **Not run**: a parameter change (the control plane renders no local `postgresql.parameters`; only
+  `pat_archive` does, and its `archive_mode` is restart-only, so that path, reload then `pending_restart`, is from
+  Patroni's documentation); the node under `run serve`; a member whose Patroni was started by a previous binary and
+  then upgraded (the upgrade case above is read from the code); a negative control (the same scenario without the
+  node, expected to time out waiting for the probe's refusal).
   `Nodes/Patroni/PreferredLeader.hs` (`preferredLeader`) is the **opt-in** exception to "names no
   leader": a separate node, never pulled in by `patroniMember`, because with supervision on it moves
   the leader back after every failover. `ref` is the scope alone (two preferences for one cluster
@@ -11050,8 +11093,25 @@ re-applied, as with `run up`. Nothing else is restarted: the Patroni unit watche
 `patroni.yml`, so the unit file is unchanged and `patroni.service` keeps running with the old configuration in
 memory. Patroni does not re-read `patroni.yml` by itself: the line reaches `pg_hba.conf` at the member's next
 Patroni reload (`patronictl reload`, `SIGHUP`, `POST /reload`) or restart, when Patroni rewrites `pg_hba.conf` and
-reloads Postgres (an hba change needs only a Postgres reload, no restart). No DCS key changes (`postgresql.pg_hba`
+reloads Postgres (an hba change needs only a Postgres reload, no restart). **Since feature `bb2a56c9` that reload is
+salmon's**: `Patroni.configReload` (see the Patroni builtin) sends it in the same `run up`, so the line reaches
+`pg_hba.conf` without an operator; step (d) below runs exactly that on the guests. No DCS key changes (`postgresql.pg_hba`
 is rendered as a local setting, not `bootstrap.pg_hba` or the DCS's). The rendered hba line holds no secret.
+
+**Steps (d) and (e), feature `bb2a56c9`** (the reload of a changed `patroni.yml`, see the Patroni builtin): after
+(c), the declaration gains one `cluster_pg_hba` line, `host all reload_probe 127.0.0.1/32 reject` (a role that does
+not exist; it changes nothing for anyone else). Before `run up`, a TCP connection as that role from `127.0.0.1` on
+each member is refused with "no pg_hba.conf entry"; after `config` and `run up` of the new directive the test waits
+until every member refuses it with "pg_hba.conf rejects connection", which needs `pg_hba.conf` rewritten by Patroni
+and loaded by Postgres. Asserted per member: `pg_postmaster_start_time()`, Patroni's main pid and
+`ExecMainStartTimestampMonotonic` unchanged, `pg_conf_load_time()` moved; the leader unchanged. (e) is (c) again with
+the new directive. **Run (2026-12-20, on master `63ba1cc`, the previous run's trees, a freshly container-built
+`salmon-control-plane`)**, once, passing: turn-up 207 s; (a) 7.8 s (15 failed attempts); (b) 35.3 s (87); (c) 10.0 s,
+0 failed, 0 changed observation lines (so the new node reloaded nothing on an unchanged declaration and wrote no
+marker); (d) 13.1 s from the start of `run up` until all three members refused the probe by the new line, 0 failed
+attempts, longest gap 321 ms, postmaster start and Patroni pid/start identical on `n1`, `n2`, `n3`, configuration
+load time moved on each (to 14:10:21.8, 14:10:23.4, 14:10:22.3 UTC), `n1` leading before and after, 3 lines of `up-3.log` naming `patroni-config-reload`;
+(e) 10.2 s, 0 failed, 0 changed observation lines; no acknowledged write lost, doubled or misrouted.
 
 **Run (2026-12-20, the rework, rebased on master after PR 440's tree locks)**: Layer 0, the whole `salmon-apps`
 suite (597 tests, including the five re-pinned directives and the new `localReplicationHba`/`coversLocalReplication`

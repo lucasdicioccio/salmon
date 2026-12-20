@@ -44,7 +44,14 @@ The scenario, with the client writing throughout:
 4. (c) a second @run up@ of the same directive, which must change nothing:
    no unit restarted, no file under @\/etc@, @\/opt\/rundir@ or the upload
    directory written, no Postgres restarted, the leader kept, and no write
-   failed meanwhile.
+   failed meanwhile;
+5. (d) the declaration with one more @pg_hba.conf@ line ('probeHbaLine',
+   which refuses a role that does not exist), @config@ and @run up@: every
+   member's Postgres then refuses that role by the new line, which takes a
+   reload of Patroni ("Salmon.Builtin.Nodes.Patroni"'s @configReload@,
+   feature @bb2a56c9@), while Postgres's and Patroni's start times, Patroni's
+   pid and the leader stay as they were and @pg_conf_load_time()@ moves;
+6. (e) a second @run up@ of that directive, which must change nothing, as (c).
 
 After each event: the longest time between two acknowledged writes around
 it, the attempts that failed, and every acknowledged write after it routed
@@ -307,7 +314,7 @@ vmTests :: TestTree
 vmTests =
     testGroup
         "Patroni control plane end to end (Layer 3, three guests)"
-        [ testCase "salmon-control-plane turns up etcd-backed Patroni, HAProxy and PgBouncer; writes survive a switchover, a killed leader and a second run up" vmScenario
+        [ testCase "salmon-control-plane turns up etcd-backed Patroni, HAProxy and PgBouncer; writes survive a switchover, a killed leader and a second run up; an hba change is a reload" vmScenario
         ]
 
 -- | Each guest runs a member, etcd, and some of HAProxy, PgBouncer, nginx, the client and a salmon binary at once.
@@ -456,6 +463,34 @@ scenario bin dir vm1 vm2 vm3 = do
     threadDelay 10_000_000
     obs1 <- observeAll vms
     leaderC <- awaitHealthyCluster addrs 60
+    -- (d) a changed hba line reaches the running members by a reload, not a restart (feature bb2a56c9)
+    let declFile2 = dir </> "declaration-probe.json"
+    LByteString.writeFile declFile2 (Aeson.encode (declarationWith [probeHbaLine] addrs writer))
+    (cfgCode2, directive2, cfgErr2) <- runBinary bin dir wrapperDir ["config", "--file", declFile2] ""
+    unless (cfgCode2 == ExitSuccess) $ assertFailure ("config (with the probe line) failed:\n" <> cfgErr2)
+    probesBefore <- forM vms probeAnswer
+    forM_ (zip memberNames probesBefore) $ \(n, a) ->
+        unless (probeNoEntry `Text.isInfixOf` a) $ assertFailure (Text.unpack n <> ": before the change, the probe was not refused for want of a line: " <> Text.unpack a)
+    stateBefore <- forM vms reloadState
+    dStart <- guestClock vm1
+    up3 <- runUp' bin dir wrapperDir directive2 "up-3"
+    unless up3 $ diagnose vms >>= \d -> assertFailure ("the run up with the probe line failed (see " <> dir </> "up-3.log)\n" <> d)
+    awaitUpTo 60 "every member's Postgres refuses the probe by the new line (pg_hba.conf rewritten and reloaded)" $
+        all (probeRejected `Text.isInfixOf`) <$> forM vms probeAnswer
+    dEnd <- guestClock vm1
+    stateAfter <- forM vms reloadState
+    leaderD <- awaitHealthyCluster addrs 60
+    reloadsRun <- length . filter ("patroni-config-reload" `Text.isInfixOf`) . Text.lines . Text.pack <$> readFile (dir </> "up-3.log")
+    -- (e) a second run up of the changed directive changes nothing
+    threadDelay 15_000_000
+    obs2 <- observeAll vms
+    eStart <- guestClock vm1
+    up4 <- runUp' bin dir wrapperDir directive2 "up-4"
+    eEnd <- guestClock vm1
+    unless up4 $ diagnose vms >>= \d -> assertFailure ("the second run up with the probe line failed (see " <> dir </> "up-4.log)\n" <> d)
+    threadDelay 10_000_000
+    obs3 <- observeAll vms
+    leaderE <- awaitHealthyCluster addrs 60
     -- the client stopped, then the verdicts
     void (sh vm1 ("systemctl stop " <> appInstanceUnit))
     attempts <- mapMaybe parseAttempt . Text.lines . Text.pack <$> sh vm1 ("cat " <> attemptsLog)
@@ -470,6 +505,11 @@ scenario bin dir vm1 vm2 vm3 = do
                 <> routingProblems (addrOf target) (aEnd + 1) (bStart - 1) acked
                 <> routingProblems (addrOf leaderB) (bEnd + 1) (10 ^ (15 :: Int)) acked
         changes = observationChanges obs0 obs1
+        changesE = observationChanges obs2 obs3
+        od = outageIn dStart dEnd attempts
+        oe = outageIn eStart eEnd attempts
+        restarted = [n | (n, b, a) <- zip3 memberNames stateBefore stateAfter, rs_postmaster b /= rs_postmaster a || rs_patroni b /= rs_patroni a]
+        notReloaded = [n | (n, b, a) <- zip3 memberNames stateBefore stateAfter, rs_conf_load b == rs_conf_load a]
         ledger = ledgerProblems attempts rows
         servers = Map.toList (Map.fromListWith (+) [(maybe "?" id (at_server a >>= memberOfAddr), 1 :: Int) | a <- acked])
     note ("attempts: " <> show (length attempts) <> ", acknowledged " <> show (length acked) <> ", failed " <> show (length attempts - length acked) <> " (of which in the table: " <> show ambiguous <> "); served by " <> show servers)
@@ -477,12 +517,22 @@ scenario bin dir vm1 vm2 vm3 = do
     note ("(b) killed " <> Text.unpack target <> "'s guest, " <> Text.unpack leaderB <> " leads: longest gap " <> show (out_gap_ms ob) <> " ms, " <> show (out_failed ob) <> " failed attempts, window " <> show (bEnd - bStart) <> " ms")
     note ("(c) second run up: " <> show (cEnd - cStart) <> " ms, longest gap " <> show (out_gap_ms oc) <> " ms, " <> show (out_failed oc) <> " failed attempts, " <> show (length changes) <> " changed observation lines")
     forM_ (take 40 changes) (note . ("(c) changed: " <>) . Text.unpack)
+    forM_ (zip3 memberNames stateBefore stateAfter) $ \(n, b, a) ->
+        note ("(d) " <> Text.unpack n <> ": postmaster started " <> Text.unpack (rs_postmaster b) <> " -> " <> Text.unpack (rs_postmaster a) <> "; patroni " <> Text.unpack (rs_patroni b) <> " -> " <> Text.unpack (rs_patroni a) <> "; config loaded " <> Text.unpack (rs_conf_load b) <> " -> " <> Text.unpack (rs_conf_load a))
+    note ("(d) probe line added, run up: " <> show (dEnd - dStart) <> " ms until every member refused the probe by it, " <> show (out_failed od) <> " failed attempts, longest gap " <> show (out_gap_ms od) <> " ms, " <> show reloadsRun <> " lines of up-3.log name patroni-config-reload, leader " <> Text.unpack leaderC <> " -> " <> Text.unpack leaderD)
+    note ("(e) second run up with the probe line: " <> show (eEnd - eStart) <> " ms, longest gap " <> show (out_gap_ms oe) <> " ms, " <> show (out_failed oe) <> " failed attempts, " <> show (length changesE) <> " changed observation lines")
+    forM_ (take 40 changesE) (note . ("(e) changed: " <>) . Text.unpack)
     forM_ (take 20 (ledger <> routing)) (note . Text.unpack)
     assertBool "the second run up moved the leader" (leaderC == leaderB)
     assertBool ("acknowledged writes lost, doubled or invented:\n" <> Text.unpack (Text.unlines ledger)) (null ledger)
     assertBool ("writes served by a member that was not leading:\n" <> Text.unpack (Text.unlines (take 20 routing))) (null routing)
     assertBool "the second run up changed something (see the NOTE lines)" (null changes)
     assertBool "a write failed during the second run up" (out_failed oc == 0)
+    assertBool ("the hba change restarted Postgres or Patroni on " <> show restarted) (null restarted)
+    assertBool ("the hba change did not reload Postgres's configuration on " <> show notReloaded) (null notReloaded)
+    assertBool "the hba change moved the leader" (leaderD == leaderC && leaderE == leaderC)
+    assertBool "the second run up with the probe line changed something (see the NOTE lines)" (null changesE)
+    assertBool "a write failed during the second run up with the probe line" (out_failed oe == 0)
     assertBool "the switchover kept writes out for more than 30 s" (out_gap_ms oa <= 30_000)
     assertBool "the failover kept writes out for more than 90 s" (out_gap_ms ob <= 90_000)
     assertBool "no write was acknowledged at all" (length acked > 100)
@@ -491,7 +541,11 @@ scenario bin dir vm1 vm2 vm3 = do
 -- The declaration
 
 declaration :: [Text] -> FilePath -> Value
-declaration addrs writer =
+declaration = declarationWith []
+
+-- | 'declaration' with more @pg_hba.conf@ lines after the declared ones.
+declarationWith :: [Text] -> [Text] -> FilePath -> Value
+declarationWith extraHba addrs writer =
     object
         [ "cp_name" .= ("e2e" :: Text)
         , "cp_patroni"
@@ -501,12 +555,14 @@ declaration addrs writer =
                 , "cluster_pg_version" .= ("17" :: Text)
                 , "cluster_secrets_file" .= ("/etc/patroni/secrets.yml" :: Text)
                 , "cluster_pg_hba"
-                    .= [ "local all postgres peer" :: Text
-                       , "host replication replicator " <> bridgeNet <> " scram-sha-256"
-                       , -- no line for Patroni's own replication connection from 127.0.0.1: the
-                         -- control plane adds it ('awaitReplicaTimelines' proves it does)
-                         "host all postgres " <> bridgeNet <> " scram-sha-256"
-                       ]
+                    .= ( [ "local all postgres peer" :: Text
+                         , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+                         , -- no line for Patroni's own replication connection from 127.0.0.1: the
+                           -- control plane adds it ('awaitReplicaTimelines' proves it does)
+                           "host all postgres " <> bridgeNet <> " scram-sha-256"
+                         ]
+                            <> extraHba
+                       )
                 , "cluster_members" .= [object ["cm_name" .= n, "cm_ssh_user" .= ("root" :: Text), "cm_ssh_host" .= a] | (n, a) <- zip memberNames addrs]
                 ]
         , "cp_haproxy_boxes"
@@ -716,6 +772,47 @@ diagnose :: [VmAccess] -> IO String
 diagnose vms = fmap concat . forM (zip memberNames vms) $ \(n, vm) -> do
     (_, out, err) <- sshB vm "journalctl -u patroni -u pgbouncer -u haproxy --no-pager -n 30 2>&1; systemctl --failed --no-pager 2>&1; free -m"
     pure ("--- " <> Text.unpack n <> " ---\n" <> out <> err)
+
+{- | The line step (d) adds: refuses one role that does not exist, from
+127.0.0.1, so it changes nothing for anyone else, and Postgres's answer to
+that role tells whether it has loaded the line ('probeAnswer').
+-}
+probeHbaLine :: Text
+probeHbaLine = "host all reload_probe 127.0.0.1/32 reject"
+
+-- | What Postgres says to the probe role without the line, and with it.
+probeNoEntry, probeRejected :: Text
+probeNoEntry = "no pg_hba.conf entry for host \"127.0.0.1\", user \"reload_probe\""
+probeRejected = "pg_hba.conf rejects connection for host \"127.0.0.1\", user \"reload_probe\""
+
+-- | A connection as the probe role over TCP from 127.0.0.1, never prompting; Postgres's refusal.
+probeAnswer :: VmAccess -> IO Text
+probeAnswer vm = do
+    (_, out) <- shQuiet vm "runuser -u postgres -- psql -w -h 127.0.0.1 -p 5432 -U reload_probe -d postgres -XtAc 'SELECT 1' 2>&1"
+    pure (Text.pack out)
+
+-- | What a reload must leave alone (Postgres's and Patroni's starts) and what it must move (Postgres's last configuration load).
+data ReloadState = ReloadState
+    { rs_postmaster :: Text
+    , rs_conf_load :: Text
+    , rs_patroni :: Text
+    -- ^ patroni.service's main pid and start
+    }
+    deriving (Eq, Show)
+
+reloadState :: VmAccess -> IO ReloadState
+reloadState vm = do
+    out <-
+        sh vm . unwords $
+            [ "echo \"patroni $(systemctl show -p MainPID -p ExecMainStartTimestampMonotonic --value patroni | tr '\\n' ' ')\";"
+            , "runuser -u postgres -- psql -p 5432 -XtA -F '|' -c 'SELECT pg_postmaster_start_time(), pg_conf_load_time()'"
+            ]
+    let ls = map Text.strip (Text.lines (Text.pack out))
+        patroni = mconcat [Text.drop 8 l | l <- ls, "patroni " `Text.isPrefixOf` l]
+        (postmaster, confLoad) = case [Text.splitOn "|" l | l <- ls, "|" `Text.isInfixOf` l] of
+            ([p, c] : _) -> (p, c)
+            _ -> ("?", "?")
+    pure (ReloadState postmaster confLoad patroni)
 
 -------------------------------------------------------------------------------
 -- Patroni's REST API, from the host
