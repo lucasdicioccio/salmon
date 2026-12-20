@@ -11510,8 +11510,12 @@ $(cabal list-bin salmon-qemu-rootless-rootfs) release $R/wg-left/root && podman 
 ```
 
 - **Two steps, two nodes.** `buildInUserNamespace` runs the builder argv under `podman unshare unshare --mount --pid
-  --fork --mount-proc`. Root of a user namespace is enough for debootstrap (it cannot `mknod`, detects that and
-  bind-mounts the few devices it needs), for `chroot` and for the bind mounts around `update-initramfs`. Then
+  --fork --mount-proc`. Root of a user namespace is enough for debootstrap, for `chroot` and for the bind mounts
+  around `update-initramfs`. *Correction (feature `97af2caf`):* debootstrap does **not** fall back to bind-mounting
+  devices there. Its `setup_devices_simple` cannot `mknod` but still returns success (its last command is an `ln`),
+  and its follow-up check `: >"$TARGET/dev/null"` then creates `dev/null` as a **regular file**, root's, mode 644.
+  Root's writes to it go into that file; a postinst that writes `/dev/null` as another user fails (Postgres's
+  `initdb` as `postgres`: no default cluster, and the package still configures). See `SreBox.PostgresVmRootfs`. Then
   `reclaimOwnership` boots the tree once (no network, `init=/tmp/salmon-rootless-ownership`, a Perl script using
   only `perl-base`), which `lchown`s every file from the host id the namespace gave it back to the id inside the
   namespace (the map is read from `podman unshare cat /proc/self/{uid,gid}_map`), restores the set-id bits a
@@ -11572,11 +11576,65 @@ node throws `removeDirectory: ... Directory not empty`. This is the first time t
 `down` should delete the mesh's private key, or the key's directory should not be removed, is the owner's call.
 Every other Layer 3 spec in the same run skipped loudly, naming a path under `SALMON_TEST_VMS_ROOT`.
 **Not run:** any other builder under `salmon-qemu-rootless-rootfs` (smoke, init, Patroni, the hand-made Postgres
-trees, whose recipes are `sudo` shell steps rather than one builder command), any spec other than the WireGuard
+trees, whose recipes were `sudo` shell steps rather than one builder command; they have one now, see the next entry), any spec other than the WireGuard
 mesh on a rootless tree, the reclaim without qemu's grant, and the root path of the changed `ensureVm9pBoot`
 script (no root here; the plain bind it tries first is the old command).
 *Later (feature `29470af5`):* the three Patroni trees were built this way with `salmon-patroni-rootfs --guest N
 --owner $USER` and booted by the Patroni harness, T7 and T1/T3 specs (see "T1 and T3" above).
+
+### The Postgres trees: `SreBox.PostgresVmRootfs` and `salmon-qemu-pg-rootfs-fixture` (feature `97af2caf`)
+
+The trees of `PostgresReplicationSpec`, `PostgresSwitchoverSpec`, `PgBackupSpec`, `MigratorTemplateSpec` and
+`PgPairDemoSpec` were `sudo` shell steps (a debootstrap, the 9p fix by hand, a `postgresql-client` install, `port`
+forced, `rsync` copies of a `pg-master`). Each is now one command, as root or under `salmon-qemu-rootless-rootfs`:
+
+```sh
+salmon-qemu-pg-rootfs-fixture FLAVOUR USER TREE      # FLAVOUR: postgres | pg-backup | pg-bouncer
+R=$S/vms-pg; mkdir -p $R/pg-primary
+salmon-qemu-rootless-rootfs build $R/pg-primary/root -- salmon-qemu-pg-rootfs-fixture postgres "$USER" $R/pg-primary/root
+```
+
+- **Flavours** (`servedTrees`): `postgres` for `pg-primary`, `pg-standby`, `pg-template`; `pg-backup` (adds
+  `rsync`); `pg-bouncer` (`pgbouncer`, `postgresql-client`, no server). Server packages: `vmEssentials`,
+  `postgresql`, `postgresql-client`, `sudo`, `openssl`. Every tree is debootstrapped in place, no copies.
+- **Graph**: `rootTree` -> `ensureVm9pBoot` -> (servers) `defaultCluster` -> `pinPostgresPort` -> `User.chown -R`
+  of `etc/ssh`. Refs `postgres-vm-default-cluster` / `postgres-vm-port`, keyed on the tree path.
+- **`defaultCluster`** (check: some `etc/postgresql/*/*/postgresql.conf` exists): `pg_createcluster -u postgres
+  VERSION main` in a chroot, `/dev` bound over the tree's (plain bind, else `--rbind` + `--make-rslave`, as
+  `ensureVm9pBoot`), `env -i ... LANG=C` (debootstrap's own `LANG`). As root the postinst made the cluster and the
+  node skips; rootless it is needed (see the correction above). Load-bearing, found by the first rootless build:
+  all four server trees came out with no cluster.
+- **`pinPostgresPort`**: rewrites every active `port` line to 5432 (`pinPortLines`, pure, appends one if none),
+  writing in place so owner and mode stay; fails on a tree with no cluster. Load-bearing: the build shares the
+  host's network and `pg_createcluster` takes the first port it can `bind`; this host listens on `127.0.0.1:5432`,
+  and the first rootless cluster here was on another port (the node's `up` ran, so its check had failed).
+- The skip messages of the five specs and their haddocks now name the builder (sudo and rootless forms).
+- **Layer 0** (`Test.PostgresVmRootfsSpec`, 14 cases): flavour words, the five served names (and that they match
+  `PostgresVms`'s), packages per flavour, the graph's edges per flavour (no cluster/port node on the bouncer), pinned
+  help/notes, `pinPortLines` examples and QuickCheck (every active port pinned, other lines untouched, idempotent),
+  the cluster script under `bash -n` with a quoted path, and both nodes' `check`/`up` on scratch directories.
+
+- **What was run** (2026-12-20, Ubuntu 26.04 host, no sudo, podman 5.7.0, qemu 10.2.1 with KVM): all five trees
+  built rootless under one scratch `SALMON_TEST_VMS_ROOT`, in parallel, with the command above (`pg-bouncer` in about
+  6 minutes, `done files=18444 unmapped=0`; each server tree `done files=22109`, `pg-backup` 22156, `unmapped=0`;
+  about 1.0 GB per server tree, 670 MB for the bouncer, 4.7 GB for the five). The first attempt left the four
+  server trees with no cluster (the `dev/null` finding, which `pinPostgresPort` refused); after `defaultCluster`
+  the same command, rerun on those half-built trees, finished them (debootstrap and 9p skipped, cluster made, port
+  rewritten, reclaimed). Roots owned by `0`, `etc/ssh` by the user, `sudo` still set-uid, port 5432. Then, with
+  `SALMON_TEST_VMS=1`, the static guest fixtures built from this tree (`salmon-guest-fixtures --static`), and
+  **no `podman` on `PATH`** (with podman there, `-p` pulls every Layer 2 case before the qemu tier and the run
+  outlives its 25-minute budget, which is how the first VM run ended, mid-replication-case):
+  `MigratorTemplateSpec` on `pg-template` passed (three runs), `PostgresSwitchoverSpec` passed its first five
+  cases (switch over and back; a switchover stopped part-way; a crashed primary failed over only when declared
+  expendable; a partition waited out; a failover across a partition rewinding one), and
+  `PostgresReplicationSpec` passed (168 s). One replication run failed first (`fixture standby`: connection
+  refused at the primary) on trees the killed run had left half-configured; the next run on the same trees
+  passed, and the switchover cases between them had already replicated on those trees.
+- **Not run:** `PgBackupSpec` (`pg-backup` built, not booted) and `PgPairDemoSpec` (`pg-bouncer` built, not
+  booted): both sit after the switchover cases in the serialized qemu tier, so a `-p` on them runs those first and
+  did not fit the 25-minute budget. The switchover's sixth case (slot budget) was cut by the same timeout. The
+  `sudo` path of the fixture (no root here; as root the postinst makes the cluster and `defaultCluster` skips, by
+  its check). The init tree under `salmon-qemu-rootless-rootfs` (it already has a one-command builder).
 
 ## `Test.CertClockVmSpec` and `SreBox.CertClock`: certificate issuance and rotation against a guest's own clock (Layer 3, feature `d0ff846c`)
 

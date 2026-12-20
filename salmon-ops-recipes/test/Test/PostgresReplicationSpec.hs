@@ -39,8 +39,21 @@ bridge has no NAT\/internet route out of the guest, so nothing here can
 depend on the guest reaching the network past boot). Both preconditions
 skip loudly, not fail, if unmet — see 'Test.PostgresVms.requirePgVmPrereqs'.
 
-> sudo debootstrap --include=linux-image-amd64,openssh-server,postgresql,sudo stable /var/lib/salmon-test-vms/pg-primary/root
-> sudo debootstrap --include=linux-image-amd64,openssh-server,postgresql,sudo stable /var/lib/salmon-test-vms/pg-standby/root
+Each tree is one command, @salmon-qemu-pg-rootfs-fixture@
+("SreBox.PostgresVmRootfs": those packages plus @postgresql-client@ and
+@openssl@, the 9p fix, the cluster's port pinned to 5432, @etc\/ssh@ handed
+over), as root:
+
+> sudo $(cabal list-bin salmon-qemu-pg-rootfs-fixture) postgres "$USER" /var/lib/salmon-test-vms/pg-primary/root
+> sudo $(cabal list-bin salmon-qemu-pg-rootfs-fixture) postgres "$USER" /var/lib/salmon-test-vms/pg-standby/root
+
+or without root, under @SALMON_TEST_VMS_ROOT=$R@:
+
+> mkdir -p $R/pg-primary
+> $(cabal list-bin salmon-qemu-rootless-rootfs) build $R/pg-primary/root -- \
+>     $(cabal list-bin salmon-qemu-pg-rootfs-fixture) postgres "$USER" $R/pg-primary/root
+
+(and the same for @pg-standby@).
 -}
 module Test.PostgresReplicationSpec (tests) where
 

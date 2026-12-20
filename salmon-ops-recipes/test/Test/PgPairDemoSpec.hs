@@ -19,10 +19,12 @@ business, and the client's only evidence of it is a pause.
 The machines are the two Postgres rootfses the other specs use, plus a third
 with pgbouncer on it:
 
-> sudo debootstrap --include=linux-image-amd64,openssh-server,pgbouncer,postgresql-client stable /var/lib/salmon-test-vms/pg-bouncer/root
+> sudo $(cabal list-bin salmon-qemu-pg-rootfs-fixture) pg-bouncer "$USER" /var/lib/salmon-test-vms/pg-bouncer/root
 
-followed by 'Salmon.Builtin.Nodes.Debian.Debootstrap.ensureVm9pBoot' on it,
-same as the others.
+(@pgbouncer@ and @postgresql-client@ over 'Salmon.Builtin.Nodes.Debian.Debootstrap.vmEssentials',
+the 9p fix, @etc\/ssh@ handed over; "SreBox.PostgresVmRootfs"), or without
+root under @salmon-qemu-rootless-rootfs build TREE -- …@, as
+"Test.PostgresReplicationSpec" shows for the other two.
 
 What the test does /not/ do for you is provision secrets, because the recipe
 does not either: the @.pgpass@ files and pgbouncer's @userlist.txt@ are put
@@ -232,7 +234,7 @@ requireBouncerRootfs act = do
     case () of
         _
             | not there ->
-                skip ("no VM rootfs at " <> bouncerRootfs <> " (see this module's haddock for the debootstrap)")
+                skip ("no VM rootfs at " <> bouncerRootfs <> " (build it: salmon-qemu-pg-rootfs-fixture pg-bouncer USER " <> bouncerRootfs <> ", see this module's haddock)")
             | not writableSsh ->
                 skip
                     ( bouncerRootfs
