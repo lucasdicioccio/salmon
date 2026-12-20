@@ -27,15 +27,15 @@ version leaves it to 'PgBouncer.versionAtLeast' to refuse; this node does
 not throw for it.
 
 __Why not 'Salmon.Builtin.Nodes.Debian.Package.deb', and why
-@--force-confold@.__ 'PgBouncer.setupUnit' writes
-@\/etc\/pgbouncer\/pgbouncer.ini@ with no edge to the install, and in a
-sequential walk before it. The package ships that file as a conffile, so
-dpkg asks what to do about it, reads the detached stdin, and fails with
-"end of file on stdin at conffile prompt" (observed on @debian:bookworm@
-with PGDG's 1.26.2, and on @debian:trixie@ with the distribution's 1.24.1
-through 'Salmon.Builtin.Nodes.Debian.OS.pgbouncer', which this module does
-not change). An upgrade over a file salmon wrote always asks. @--force-confold@
-keeps the file on disk, i.e. salmon's, which is the one the unit runs on.
+@--force-confold@.__ The package ships @\/etc\/pgbouncer\/pgbouncer.ini@ as
+a conffile. Since feature @2ade0f8d@ 'PgBouncer.setupUnit' writes the ini
+only after this node ('PgBouncer.configFilesAfter'), so a fresh install no
+longer finds salmon's file there; it did before (observed on
+@debian:bookworm@ with PGDG's 1.26.2: dpkg asked, read the detached stdin and
+failed with "end of file on stdin at conffile prompt"). An /upgrade/ over a
+file salmon wrote still asks (a machine running the distribution's older
+PgBouncer under salmon's ini), hence the flag. @--force-confold@ keeps the
+file on disk, i.e. salmon's, which is the one the unit runs on.
 
 The upgrade replaces the binary under a running service; Debian's package
 scripts restart @pgbouncer.service@, which is the unit 'PgBouncer.setupUnit'

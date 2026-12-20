@@ -156,9 +156,9 @@ None enforced by types; every builtin follows them.
   Converting an existing `withBinary` node, keep its old key for `RunAsSelf`. If it sets `cwd`, the
   target identity must be able to enter that directory (notes, `Nodes/RunAs.hs`).
 - Directories shared by many nodes are their own node, created and never removed.
-- `run down` removes the packages a node declared (`Debian.systemctl` is a `systemd` package node); a recipe whose
-  packages are shared system packages wraps its graph in `Debian.Package.packagesKept` so a down keeps them. Not
-  under `batchPackages` (notes).
+- A `deb`/`debs` node's `down` removes nothing: a package graph's `run down` is a no-op unless the graph opts in
+  with `Debian.Package.packagesRemovedOnDown` (a guarded removal, refused if apt would take anything undeclared).
+  `packagesKept` wrappers stay and change nothing (notes).
 - An `fmap` over an `Op` reaches its dependencies too; apply extras to the one node with `amendNode`.
 - Prefer amending `defaultSupervision` over spelling out every field.
 

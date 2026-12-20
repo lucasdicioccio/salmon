@@ -48,7 +48,23 @@ tests :: TestTree
 tests =
     testGroup
         "Salmon.Builtin.Nodes.PgBouncer"
-        [ testCase "run down disables pgbouncer.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
+        [ testCase "the ini and the auth file wait for pgbouncer's install, under every setup (feature 2ade0f8d: dpkg's conffile prompt, the postgres user)" $ do
+            let fileRef path = mkRef "file-contents" path
+                files = [fileRef (PgBouncer.configPath cfg), fileRef (PgBouncer.userlistPath cfg)]
+                check name g = do
+                    let dag = Dag.foldDag Dag.sameRepresentative (evalDeps g)
+                    mapM_
+                        ( \f -> do
+                            assertBool (name <> ": the file node is there") (Map.member f (Dag.dagNodes dag))
+                            assertBool (name <> ": the file depends on pgbouncer's install") (installRef "pgbouncer" `elem` Dag.dependenciesOf dag f)
+                        )
+                        files
+            check "setup" (PgBouncer.setup silent (installs "systemctl") (installs "pgbouncer") cfg)
+            check "setupHardened" (PgBouncer.setupHardened silent (installs "systemctl") (installs "pgbouncer") cfg)
+            check "setupSandboxed" (PgBouncer.setupSandboxed silent (installs "systemctl") (installs "bwrap") (installs "pgbouncer") cfg)
+            -- configFiles alone has no install to wait for (SharedDirSpec uses it)
+            assertEqual "configFiles: no install" Set.empty (Set.filter (== installRef "pgbouncer") (graphRefs (PgBouncer.configFiles cfg)))
+        , testCase "run down disables pgbouncer.service: its service node carries one note, the default down of an authored service (feature 1760ba6f)" $
             assertEqual "" [["run down disables pgbouncer.service (systemctl disable --now), so /etc/systemd/system/multi-user.target.wants/pgbouncer.service does not dangle"]] (authoredServiceNotes (PgBouncer.setup silent ignoreTrack ignoreTrack cfg))
         , -- Systemd.Service grew a hardening field (feature 2c7439ad); noHardening must render
           -- nothing, since a changed unit file restarts the running service.

@@ -1589,20 +1589,13 @@ held`.
   Being kept also keeps what each stands on (the cone above): a marked container keeps its image pull and network, a
   marked extension its database and cluster, a marked job run the unit installing it. **Debian packages: only an opted-in
   removal is kept** (owner's answer to the bundled PR's Q3, 2026-12-21): `Debian.packagesRemovedOnDown` marks every
-  package node it reaches (`isPackageNode`, a `deb`), so a graph that opted in to removal removes on `run down` and
-  `serve`'s `down`/`clear`/`only` but not at a role's full down at shutdown, and its apt index (the cone) is left too.
-  A default package node is not marked: on master it is wrapped in `packagesKept` (its `down` is nothing), and marking
-  it would hold its whole cone back at shutdown for nothing. One line of code. **With PR #452** (open when this was
-  written: a package node's `down` removes nothing unless the graph opts in, `packagesRemovedOnDown` becomes
-  `fmap (fmap removedOnDown)`, and `removedOnDown` also adjusts the removal batch): the two edits are the same line, so
-  whichever merges second resolves one conflict, and the marker belongs in `removedOnDown`
-  (`Just removal -> withKeptAtShutdown ext{…}`), which also covers `debs` and `batchPackages`' removal batch.
+  node it gives its removal back to (`removedOnDown`: `Just removal -> withKeptAtShutdown ext{…}`, since PR #452 was
+  rebased onto this), so a graph that opted in to removal removes on `run down` and `serve`'s `down`/`clear`/`only`
+  but not at a role's full down at shutdown, and its apt index (the cone) is left too. That covers `deb`, `debs` and
+  `batchPackages`' removal batch (built with `removedOnDown`). A default package node is not marked: since #452 its
+  `down` is nothing, and marking it would hold its whole cone back at shutdown for nothing.
   `Test.FullDownShutdownSpec`'s "package graph opted in to removal" case reads the marker through the public
-  wrappers only, so it fails on a resolution that drops it. **Limit on master alone**: a `debs` node is not
-  `isPackageNode` and is not marked, and `batchPackages`' removal batch (one node replacing its members) carries no
-  marker; the one binary in the tree that both registers `batchPackages` and opts in to removal is the Debian package
-fixture (`fixtures/DebianPackagesFixture.hs`, the Layer 3 smoke), which never runs as a role, so never sees a full down
-at shutdown. A graph wrapped in `packagesKept`
+  wrappers only, so it fails on a change that drops it. A graph wrapped in `packagesKept`
   outside `packagesRemovedOnDown` keeps the marker (its `down` is nothing; only its cone is held back). Not in #442's
   inventory either way, and **left unmarked by the owner's answer to Q2 ("mark none")**: `Billing.budget`,
   `Monitoring.notificationChannel` and its policies, `Uptime.uptimeCheck`, `Dashboard.dashboard`,
@@ -9069,6 +9062,26 @@ a repository depends on both nodes in no order. And
 batch inherits as a dependency; on the way down they are left as declared, their `down` being nothing. A
 harness that shims `apt-get`/`dpkg-query` into a sandbox must shim `apt-cache` too.
 
+**Superseded first (owner's answer to escalation `adaf4623`, option C, 2026-12-20; feature `2ade0f8d`'s PR): a
+`deb`/`debs` node's `down` removes nothing.** A package graph's `run down` is a no-op unless the graph asks with
+`Debian.Package.packagesRemovedOnDown`, which is no longer an identity: it gives every `deb`/`debs` node it reaches
+the guarded removal described below (`removePackages`) back as its `down` and drops its `KeptOnDown` marker. How:
+`deb` and `debs` set `down = pure ()` and carry two `dynamics`, `KeptOnDown` and `RemovalOnDown` (the removal, an `IO
+()`, `Salmon.Op.KeptOnDown`); `Dag.representative` leaves both out, so **no ref, help, note or rendered dynamic
+changes** and no existing declaration gets a changed representative (pinned: `Test.DebianPackageSpec` "a package
+graph's down is a no-op unless asked", "neither wrapper changes a representative", and "deb, debs and their batches
+render as before", unchanged). `batchPackages` already left `KeptOnDown` nodes out of its removal batch, so a default
+graph gets no removal batch on the way down (the "batched down" pin is now taken over an opted-in graph, which
+renders exactly as before); its removal batch, built from `debsWith`, gets `removedOnDown` so it still removes.
+`packagesKept` now marks `debs` too and is what a package node already is; the outer of the two wrappers wins.
+**What existing callers see:** every recipe and binary in the tree was already wrapped (list below), so nothing
+changes for them. An unwrapped graph's `run down` (or `serve` retiring it) no longer removes its declared packages and
+no longer fails on a dependant. `SreBox.DebianPackageSmoke` and its fixture (`packagesRemovedOnDown`) still remove.
+The wrappers and `Test.PackagesKeptLintSpec` stay (now redundant: they change nothing); dropping the lint is left
+to the owner. **Not run:** any `run down` on a machine after this change (the Layer 3 smoke guest's removal cases
+were not re-run; Layer 0 only: the opted-in `down` and removal batch attempt a removal, the default ones run nothing).
+The rest of this paragraph is the history it replaces.
+
 **What `run down` does to packages (feature `cb9ccf13`, escalation `202e9103` option B, 2026-12-13).** `deb` and
 `debs` have a `down`: `apt-get remove -q PKG...` for what they install, so a `run down` (or `serve` retiring a
 declaration) removes every package the graph declared, `Debian.OS` installers included: `Debian.systemctl` is a
@@ -9117,7 +9130,7 @@ prompt).** Recipes, at their entry points: `MicroDNS` (`setupDNS`, `systemdMicro
 (`packagesKeptTrack`): `salmon-migrator` (under `batchPackages`), `salmon-gcp-toy`, `salmon-control-plane`,
 `salmon-init-locally`, `salmon-pg-backup`, `salmon-pgvector-demo`, `salmon-guest-fixtures`,
 `salmon-patroni-rootfs`, `salmon-toy-qemu-pg-ha` (`salmon-dev-host` already was); the WireGuard mesh fixture's
-rootfs graph. Opted in to removal (`packagesRemovedOnDown`, an identity that records the choice):
+rootfs graph. Opted in to removal (`packagesRemovedOnDown`, an identity that recorded the choice; since option C it is what turns the removal on):
 `SreBox.DebianPackageSmoke.packagesGraph` and its fixture, whose point is the removal. Nothing re-renders: the
 binaries' Layer 0 pins (`salmon-apps-test`, the specs of each recipe) pass unchanged. **Guard:**
 `Test.PackagesKeptLintSpec` (Layer 0, source) fails on a module of `salmon-ops-recipes` (`src`, `fixtures`),
@@ -9163,9 +9176,10 @@ differently for a caller that does not ask. Three pieces:
   installed version (`/usr/sbin/pgbouncer --version`; absent or older is `Failure`) and whose `up` is `apt-get install
   -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold pgbouncer` (`installArgs`, pinned). One
   command installs on a fresh machine and upgrades a machine holding the distribution's older package (which a `deb`
-  node calls done). `--force-confold` because `PgBouncer.setupUnit` writes `/etc/pgbouncer/pgbouncer.ini` with no edge
-  to the install (in a sequential walk, before it), the package ships that path as a conffile, and dpkg's prompt reads
-  the detached stdin and fails: `end of file on stdin at conffile prompt`. `down` does nothing (package kept);
+  node calls done). `--force-confold` because the package ships `/etc/pgbouncer/pgbouncer.ini` as a conffile and an
+  install or upgrade over a file salmon wrote asks, reading the detached stdin: `end of file on stdin at conffile
+  prompt`. Since feature `2ade0f8d` the ini waits for this node (below), so only an upgrade over an existing salmon
+  ini (the distribution's older package) still meets the prompt. `down` does nothing (package kept);
   `batchPackages` does not see it. A candidate still too old is left to `PgBouncer.versionAtLeast` to refuse.
 - **Fixed on the way: `checkIndexFresh` compares the index files' ctime, not their mtime.** apt sets an index
   file's mtime to the server's `Last-Modified` (PGDG's lists: 2026-12-18, the sources file written 2026-12-20), so
@@ -9195,8 +9209,8 @@ self-call (the directive was run locally in the container).
 distribution's `deb` does not), and `userlist.txt` fails with `getUserEntryForName: does not exist (no such user)`
 because its owner is created by the package and the file has no edge to the install; a second `run up` converges
 the userlist, but a half-configured package stops at the prompt again (seen through a `deb` node on bookworm before
-the PGDG node replaced it). Fixing the distribution's path (an edge, or `--force-confold` in `deb`'s argv) changes
-what existing declarations render; left to the owner. (2) Under a
+the PGDG node replaced it). **Fixed by feature `2ade0f8d` (owner's answer, 2026-12-20: "edge: config waits for
+install"), see "PgBouncer's config waits for its install" below.** (2) Under a
 non-UTF-8 locale (an image's default `POSIX`), `run up`'s printed report died on a non-ASCII character
 (`<stdout>: commitBuffer: invalid argument (cannot encode character '\226')`) mid-`apt-get`, which then exited 100.
 
@@ -9224,6 +9238,28 @@ too: `salmon-ops-serve-fixture config … --build 2 | run up` under `env -i LC_A
 end` from the streamed build node: exit 0, the line out as its UTF-8 bytes (same bytes under `C.UTF-8`); an older
 build without the change failed that node with `commitAndReleaseBuffer` and exited 1. Not run: `stdin` or a non-ASCII
 directive path under `C` (untouched here).
+
+**PgBouncer's config waits for its install (feature `2ade0f8d`, owner's answer 2026-12-20).** `PgBouncer.setupUnit`
+(so `setup`, `setupHardened`, `setupSandboxed` and the control plane's `bouncerTargetOp`, distribution or PGDG
+installer alike) builds its files with `configFilesAfter [justInstall pgbouncerBin]`: `pgbouncer.ini` and
+`userlist.txt` each depend on the install (`inject`), the shared `/etc/pgbouncer` directory does not.
+`configFiles = configFilesAfter []` is unchanged. Both halves of the card had this one cause: the conffile prompt
+(salmon's ini already there when dpkg unpacked) and `getUserEntryForName: does not exist (no such user)` (the auth
+file is `postgres`-owned, a user the package's dependencies create). **What existing bouncers see:** the graph gains
+two edges; no node's ref, help, notes or dynamics change, so representatives are equal and `serve` re-runs nothing;
+the ini, the auth file and the unit render the same bytes, so the service is not restarted. On a converged machine
+every node is skipped as before. A difference on a fresh machine only: dpkg now creates `/etc/pgbouncer/pgbouncer.ini`
+(`postgres:postgres`, 0640) and salmon rewrites its contents in place, keeping that owner and mode (before, when
+salmon wrote first, the file was salmon's default). Pinned: `Test.PgBouncerSpec` "the ini and the auth file wait for
+pgbouncer's install, under every setup". **Ran (Layer 2 by hand, rootless podman):** the real
+`salmon-control-plane run up` on the `PatroniBouncerTarget` directive (bouncer-a of
+`test/fixtures/control-plane-patroni-declaration.json`, the distribution's package) as root in a fresh
+`docker.io/library/debian:trixie`, the host binary through a copied host `ld-linux`/libc (`--library-path`),
+`LANG=C.UTF-8`: pass 1 installed `pgbouncer 1.24.1-1+deb13u3`, then wrote the ini and the auth file (both
+`postgres:postgres`), no conffile prompt, no missing user, `dpkg --audit` clean; pass 2 skipped the package, the
+version check and both files. Only `systemd-service` failed, both passes (no systemd in the container: `systemctl
+daemon-reload`). **Not run:** the PGDG path after this change (its install node is unchanged; only the edge is new),
+a machine with systemd, `serve`.
 
 Template databases: `Postgres.cloneDatabase` (a `CREATE DATABASE … TEMPLATE` node, whose
 `Retention` says whether `down` drops it — `retainedClone` for an open PR's environment,
