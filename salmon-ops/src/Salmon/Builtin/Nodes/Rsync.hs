@@ -302,6 +302,15 @@ the first one's files up to date; see 'receiveDir'.
 receiveDirFlags :: [String]
 receiveDirFlags = ["--copy-links", "--recursive", "--times"]
 
+{- | The flags of a one-file send. @--times@ gives the remote copy the
+source's modification time, so the next send's quick check (size and time)
+finds it up to date and writes nothing; without it every @run up@ rewrote
+every pushed binary with the same bytes (feature 27f85646). Only the argv
+changes: no node's ref, @help@ or @notes@ does.
+-}
+sendFileFlags :: [String]
+sendFileFlags = ["--copy-links", "--times"]
+
 -- | What turns the fetch into a question about it.
 probeFlags :: [String]
 probeFlags = ["--dry-run", "--itemize-changes"]
@@ -311,7 +320,7 @@ rsyncRun = Command $ \run ->
     case run of
         (SendFile src rem dst opts) ->
             proc "rsync" $
-                ["--copy-links"]
+                sendFileFlags
                     <> (case Ssh.clientArgs opts of [] -> []; args -> ["--rsh", unwords ("ssh" : args)])
                     <> [src, Text.unpack (loginAtHost rem) <> ":" <> dst]
         (ReceiveFile rem src dst opts) ->

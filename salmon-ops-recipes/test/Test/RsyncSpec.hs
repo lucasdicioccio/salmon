@@ -274,7 +274,7 @@ unchangedTests =
         , testCase "send-file argv" $
             assertEqual
                 ""
-                ["--copy-links", "/local/bin", "salmon@1.2.3.4:/home/salmon/bin"]
+                ["--copy-links", "--times", "/local/bin", "salmon@1.2.3.4:/home/salmon/bin"]
                 (argv (SendFile "/local/bin" remote "/home/salmon/bin" Ssh.noClientOpts))
         ]
 
@@ -391,13 +391,14 @@ prop_neverDeletes = forAll genCoordinates $ \(rem, src, dst, o) ->
      in counterexample (show (map flagsOf all5)) (all (not . any ("--del" `isPrefixOf`) . flagsOf) all5)
 
 {- | The three commands that predate 'ReceiveDir', against their rendering
-spelled out again here.
+spelled out again here. 'SendFile' gained @--times@ (feature 27f85646, so a
+second send of the same file writes nothing).
 -}
 prop_olderCommandsUnchanged :: Property
 prop_olderCommandsUnchanged = forAll genCoordinates $ \(rem, a, b, o) ->
     let rsh = case Ssh.clientArgs o of [] -> []; args -> ["--rsh", unwords ("ssh" : args)]
         at p = Text.unpack rem.remoteUser <> "@" <> Text.unpack rem.remoteHost <> ":" <> p
-     in argv (SendFile a rem b o) === (["--copy-links"] <> rsh <> [a, at b])
+     in argv (SendFile a rem b o) === (["--copy-links", "--times"] <> rsh <> [a, at b])
             .&&. argv (ReceiveFile rem a b o) === (["--copy-links"] <> rsh <> [at a, b])
             .&&. argv (SendDir a rem b o) === (["--copy-links", "--recursive"] <> rsh <> [a, at b])
 

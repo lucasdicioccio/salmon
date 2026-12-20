@@ -923,7 +923,7 @@ microdnsUploadTests =
         assertEqual "unset: only this binary is uploaded" 1 (length [() | a <- Map.elems (Dag.dagNodes noUpload), "over rsync" `Text.isInfixOf` a.extension.help])
         assertEqual
             "the rsync argv: the edge's identity and known hosts through --rsh"
-            ["--copy-links", "--rsh", "ssh -i keys/edge -o IdentitiesOnly=yes -o UserKnownHostsFile=keys/edge.known_hosts -o StrictHostKeyChecking=accept-new", "/w/bin/microdns", "admin@203.0.113.7:tmp/microdns"]
+            ["--copy-links", "--times", "--rsh", "ssh -i keys/edge -o IdentitiesOnly=yes -o UserKnownHostsFile=keys/edge.known_hosts -o StrictHostKeyChecking=accept-new", "/w/bin/microdns", "admin@203.0.113.7:tmp/microdns"]
             (rsyncArgv (Rsync.SendFile "/w/bin/microdns" (Rsync.Remote "admin" "203.0.113.7") microdnsRemotePath (sshClientOpts s)))
     , testCase "the upload's node says what it copies where" $ do
         t <- either assertFailure pure (withMicrodnsUpload (Aeson.String "/w/bin/microdns"))
