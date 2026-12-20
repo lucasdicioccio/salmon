@@ -28,7 +28,7 @@ What differs from the pair's derivation, and why:
   the WAL). Every member runs the node; only the one leading at that moment
   acts. Each application's @pg_hba.conf@ lines (one per HAProxy box, as the
   members see it: HAProxy forwards TCP, so the connection comes from the box) are appended to the declared ones, which Patroni writes on every
-  member.
+  member, after Patroni's own local replication line ('localReplicationHba').
 * __One role and one database per application__, as in the pair variant
   ('roleOf', 'databaseOf'), the owner's decision on PR 373.
 * __An instance's bouncer is chosen by its label__ ('labelHashBouncer'): the
@@ -53,6 +53,8 @@ module ControlPlane.Patroni.Gen (
     patroniProblems,
     clusterSpecOf,
     clusterHbaLines,
+    localReplicationHba,
+    coversLocalReplication,
     plannedHaproxies,
     plannedBouncers,
     plannedInstances,
@@ -189,7 +191,7 @@ clusterSpecOf cp =
         , cs_rest_port = fromMaybe 8008 c.cluster_rest_port
         , cs_config_dir = fromMaybe "/etc/patroni" c.cluster_config_dir
         , cs_secrets_file = c.cluster_secrets_file
-        , cs_pg_hba = c.cluster_pg_hba <> [l | l <- clusterHbaLines cp, l `notElem` c.cluster_pg_hba]
+        , cs_pg_hba = c.cluster_pg_hba <> localReplicationHba cp <> [l | l <- clusterHbaLines cp, l `notElem` c.cluster_pg_hba]
         , cs_bootstrap_parameters =
             Map.unions
                 [ fromMaybe Map.empty c.cluster_bootstrap_parameters
@@ -265,6 +267,41 @@ clusterHbaLines cp =
                 | app <- cp.cp_apps
                 ]
             }
+
+{- | The line Patroni needs on every member for its own replication
+connection to its own Postgres: @host replication all 127.0.0.1\/32@ with
+'cp_hba_method', after the declared lines, unless a declared line already
+lets a replication connection in from @127.0.0.1@ ('coversLocalReplication').
+
+Patroni (4.0, with @postgresql.listen@ on @0.0.0.0@ and
+@use_unix_socket_repl@ unset, as 'Patroni.renderPatroni' has it) asks a
+replica's own Postgres for its timeline and position over a replication
+connection to @127.0.0.1@, with the replication credentials of the secrets
+fragment. Without a line for it, it logs "Can not fetch local timeline and lsn
+from replication connection" at every REST call (each HAProxy check) and
+reports no timeline for the replica (seen on qemu guests, feature
+@27f85646@). The role is @all@ because its name is in the secrets fragment,
+which salmon never reads; the connection still has to give that role's
+password, and the role still needs @REPLICATION@. The owner's decision on PR
+449: added, not required, though it changes what an existing declaration
+renders (see the module notes for what a running member does with it).
+-}
+localReplicationHba :: PatroniControlPlaneSeed -> [Text]
+localReplicationHba cp =
+    ["host replication all 127.0.0.1/32 " <> cp.cp_hba_method | not (any coversLocalReplication cp.cp_patroni.cluster_pg_hba)]
+
+{- | Whether a declared @pg_hba.conf@ line already decides a replication
+connection over TCP from @127.0.0.1@ (whatever its method): a @host@ or
+@hostnossl@ line whose databases include @replication@ and whose address is
+@127.0.0.1\/32@, @127.0.0.0\/8@ or @samehost@.
+-}
+coversLocalReplication :: Text -> Bool
+coversLocalReplication l = case Text.words l of
+    (kind : dbs : _user : addr : _)
+        | kind `elem` ["host", "hostnossl"]
+        , "replication" `elem` Text.splitOn "," dbs ->
+            addr `elem` ["127.0.0.1/32", "127.0.0.0/8", "samehost"]
+    _ -> False
 
 clusterApplications :: PatroniControlPlaneSeed -> [ClusterApplication]
 clusterApplications cp =
