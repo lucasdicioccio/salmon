@@ -3051,7 +3051,7 @@ empty key (`CommandLine.stdinOnDevNull`, conventions); `kitPrivateKey` now also 
   sibling's `daemon-reload` clears `NeedDaemonReload`, and the watch line lags the watched files by one pass. Every
   caller with two services in one graph, or a watched file written in the same pass, is exposed; the edge works
   around both. Since feature `29f32ee1`, `Systemd.systemdServiceWatchingFresh` is the opt-in fix (see Systemd);
-  no caller is moved yet.
+  `SreBox.AppInstance` uses it from the start and `PgBouncer` was moved (feature `27f85646`).
 - `Debian.wg` installs `wireguard`, which on Debian trixie pulled a kernel image (`linux-image-rt-amd64`) into the
   first draft of the image; Ubuntu's `wireguard` does not.
 - Loading the `wireguard` module: the first `ip link add ... type wireguard` in a rootless container loaded it on the
@@ -4895,9 +4895,15 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `sync_standby`/`quorum_standby`, never a fallback; otherwise `running`/`streaming`/`in archive
   recovery`; never a `nofailover` member; no leader means wait. `switchoverCandidate` (lowest lag)
   is exported for rolling maintenance. Run: Layer 0 (decision, parsers, properties) and `check`/`up`
-  against an in-process warp fake of the REST API (`Test/PatroniPreferredLeaderSpec.hs`). **Never
-  run against a real Patroni**: Patroni 4's exact `/cluster` fields, `/leader` codes and the
-  `/switchover` auth behaviour are taken from its docs, not observed.
+  against an in-process warp fake of the REST API (`Test/PatroniPreferredLeaderSpec.hs`). Since
+  feature `27f85646` it has run against a real Patroni (4.0.7, Debian 13, three qemu guests,
+  "`Test.PatroniControlPlaneVmsSpec`"), without `restapi.authentication`: `up` from the host moved
+  the leader from `n1` to `n3` under client load. That run found the POST's timeout too short: Patroni
+  answers `POST /switchover` only once it is over (it polls for up to twice `max(10, loop_wait)` s),
+  and with the GETs' 10 s one run reported a switchover Patroni carried out as "REST API not
+  answering". The POST now waits `postTimeoutSeconds` (30, as `RollingMaintenance`), and a timed-out
+  POST goes on to the `/leader` wait instead of failing. The `/switchover` auth behaviour is still
+  taken from the docs, not observed.
   `Nodes/Patroni/RollingMaintenance.hs` (`rollingMaintenance`, spec "Rolling maintenance of
   members") restarts every member that needs it: `pending_restart`, or a running `server_version`
   (from each member's own `GET /patroni`) below the declared `rm_server_version`. Two nodes, so the
@@ -6763,7 +6769,12 @@ the `Failure` text counts the differing items and names none; the `Ref` is `("rs
 directory, user, host)` and leaves the ssh options out. Nothing is deleted: no `--delete`, and `down` is `pure ()`
 as for `receiveFile`. The check costs an ssh connection and a walk of both directories every time something asks,
 which under `serve` is every look a supervisor takes. `sendFile`/`sendDir`/`receiveFile` were left as they were
-(same argv, `ref`, `help`, and still no `check`: adding one would change `run up` for their callers); `sendDir`'s
+(same argv, `ref`, `help`, and still no `check`: adding one would change `run up` for their callers), except that
+`sendFile` now carries `--times` too (`sendFileFlags`, feature `27f85646`): without it every `run up` re-sent and
+rewrote each pushed binary (the control plane's self-copy, an app's binary) with the same bytes, seen as changed
+mtimes on three qemu guests; with it the second pass's quick check matches and rsync writes nothing (run there,
+"`Test.PatroniControlPlaneVmsSpec`"). Only the argv changed; it is spelled out in `RsyncSpec`, `GcpSpec` and the
+experimental `TunnelTurnupSpec`; `sendDir`'s
 `Ref` still omits the remote path, so two `sendDir`s of one directory to two places on one host collide.
 `Test/RsyncSpec.hs` is Layer 0 plus QuickCheck properties for the argv, the parser/verdict and the refs. What was
 run with a real rsync (3.2.7): the module's flags between two *local* directories (in the default suite, skipped
@@ -9327,7 +9338,10 @@ decisions, each different from PostgREST on purpose:
   now, so a rotated password is a `Failure` that names neither password. The unit watches the
   connection string and the binary through `systemdServiceWatchingFresh KeyedDigest`, so a rotation
   or a new binary restarts the instance and the world-readable unit holds no plain digest. The
-  binary is read whole at every check for that digest.
+  binary is read whole at every check for that digest. The binary's copy (`copyBinary`, feature
+  `27f85646`) is `FS.fileCopy` (same node, ref, help, notes) with a byte comparison as its `check`:
+  before, every `run up` rewrote the running binary with the same bytes. A changed binary is still
+  copied; an unreadable source is `Unknown`. Run on three qemu guests ("`Test.PatroniControlPlaneVmsSpec`").
 - **The role and its database are not made here.** They belong to `PostgresPairPrereqs.Application`,
   done on the primary. `appInstanceOnPair` takes the nodes to wait for (the caller passes
   `pairWithPrereqs`) and injects them onto the *remote call*. Injecting them onto the grouping node
@@ -9647,8 +9661,12 @@ It renders what `systemdServiceWatchingWith` renders (same nodes, refs, help, no
 restarts a unit only if its unit file is newer than its start, i.e. it was serving a stale configuration. The only graph
 change is the extra edge (a `Track'` that stands on the unit file would now be a cycle). Needs systemd >= 248 for
 `--timestamp=` (older: the check is `Unknown`, applied every pass). Known edge: a coarse kernel ctime can read a write
-landing within a clock tick after the start as before it. **No caller is moved yet**: `Haproxy`,
-`Patroni`, `Etcd` (plain), `PgBouncer` (keyed since feature `68e61aeb`), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed) are unchanged, and
+landing within a clock tick after the start as before it. **Callers moved: `PgBouncer` (`setupUnit`, so every
+bouncer, keyed; feature `27f85646`)**: on three qemu guests a fresh `salmon-control-plane` turn-up wrote
+`pgbouncer.service` with a watch line taken before the ini and userlist existed, and the second `run up` rewrote it
+and restarted PgBouncer (one client write failed); after the move the second `run up` skipped every bouncer node
+and restarted nothing ("`Test.PatroniControlPlaneVmsSpec`"). `SreBox.AppInstance` used it from the start.
+Unchanged: `Haproxy`, `Patroni`, `Etcd` (plain), `SreBox.MicroDNS`, `KitchenSinkMultiSites`, `KitchenSinkEdge` (keyed), and
 `SreBox.TunnelEdge` keeps its `restartWhenStale` guards (moving its two units would make them redundant; a decision
 each). **Run:** Layer 0 (`Test/SystemdSpec.hs`, "systemdServiceWatchingFresh: …": verdicts, same representatives as
 `systemdServiceWatchingWith` for both digests, the one extra edge, folded graphs equal, a real `upTree` of the unit file
@@ -10635,7 +10653,7 @@ After the separate-boxes change, again by hand: `config`/`run tree` of the fixtu
 bouncer after its box), a box's rendered `haproxy.cfg` (`bind *:5000`) passed `haproxy -c` (HAProxy 3.2.29, alpine
 3.22, podman), and a bouncer's `pgbouncer.ini` (its box's host replaced by `127.0.0.1`) loaded and listened
 (PgBouncer 1.24.0, alpine 3.22, stand-in auth file, no upstream).
-**Not run:** anything on a machine: no etcd or Patroni started from these files, no HAProxy routing to a member, no self-call, no app through a bouncer to a leader, no failover. Layer 2 was
+**Not run:** anything on a machine: no etcd or Patroni started from these files, no HAProxy routing to a member, no self-call, no app through a bouncer to a leader, no failover. (Since feature `27f85646` all of these have run once on qemu guests, etcd by hand: see "`cp_patroni` end to end on three qemu guests" below.) Layer 2 was
 not attempted (the member and bouncer targets need systemd, sudo and ssh self-calls; the existing Patroni container
 harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Follow-ups,
 filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as existing, plain HTTP, no TLS
@@ -10866,6 +10884,51 @@ problems. **Not run:** the deployment's node against a Patroni cluster made by t
 has run on a machine, see above), the commanding machine reaching the members' REST APIs across a network, and
 `restapi.authentication` (the builtin's own Layer 2 T4 has none). The builtin's patch, rolling restarts and decrease
 refusal are the ones T4 ran against a real Patroni (Layer 2, `Test/PatroniClusterConfigSpec.hs`).
+
+### `cp_patroni` end to end on three qemu guests (`Test.PatroniControlPlaneVmsSpec`, feature `27f85646`)
+
+The first time a Patroni member, HAProxy box and bouncer were turned up by a salmon binary on machines. Three qemu
+guests (the `patroni-N` trees of `salmon-patroni-rootfs`, which now also bake in `pgbouncer`, `rsync` and `nginx`;
+1536 MiB each through `withPatroniVmsSized`), Debian 13.8 packages: PostgreSQL 17.12, Patroni 4.0.7, PgBouncer 1.24.1,
+HAProxy 3.0.11, etcd 3.5.16, nginx 1.26.3. The real, container-built (musl, static) `salmon-control-plane`: `config --file` then `run up` from the host,
+which copies itself to each guest with rsync and calls itself there under `sudo`. The declaration: three members
+(one per guest), two HAProxy boxes (guests 1, 2), one bouncer (guest 1, `pb_server_login_retry` 1), one app instance
+(guest 1) whose binary is the client, one nginx LB box (guest 2). **etcd is provisioned by the test, not by salmon**
+(PR 439's `cp_etcd` was not merged): one member per guest, a transient `systemd-run` unit, data under `/dev/shm`;
+a killed guest's member is removed and re-added by hand (`member remove`/`add`, `--initial-cluster-state=existing`),
+the workaround for the escalated etcd-join question. The client (a shell script pushed as the app binary) opens one
+psql session through PgBouncer -> HAProxy -> `/primary` about six times a second, inserts a sequence number, reads it
+back and asks `inet_server_addr()`. Events: (a) a switchover from the host with `PreferredLeader` to a member not on
+guest 1; (b) that leader's guest killed (`sysrq b`, tap off the bridge first), then brought back and rejoined; (c) a
+second `run up` of the same directive. Asserted: one leader and two streaming replicas after each, every
+acknowledged write in the table exactly once, every acknowledged write outside the event windows served by the
+leader of the moment, nothing restarted or written by (c) (units' main pid and start, every file under `/etc`,
+`/opt/rundir`, the upload directory with mtimes, Postgres's start time, the leader), no write failed during (c),
+switchover gap <= 30 s, failover gap <= 90 s.
+
+**Found and fixed in this card**, each seen on the guests first: PgBouncer's unit lagged its watched files by one pass
+(the second `run up` restarted PgBouncer and dropped a write; moved to `systemdServiceWatchingFresh`, see Systemd);
+every `run up` re-sent each pushed binary and rewrote the app's binary with the same bytes (rsync `sendFile` gained
+`--times`; `AppInstance.copyBinary` checks bytes); `PreferredLeader`'s `POST /switchover` timed out at 10 s while
+Patroni was still carrying the switchover out (30 s now, and a timeout goes on to the `/leader` wait). The
+declaration needs `host replication replicator 127.0.0.1/32` in `cluster_pg_hba`: without it Patroni on each
+replica logs "Can not fetch local timeline and lsn from replication connection" at every REST call (each HAProxy
+check, every 3 s) and `/cluster` shows no timeline for it. The control plane does not add or require that line
+(adding it would change existing members' `pg_hba`); the test declares it.
+
+**Run (2026-12-20)**, after the fixes, three complete runs of the scenario, the last two passing outright (the
+first failed only on a test artefact since fixed: the write in flight when the client was stopped was stored but
+never logged; another run failed on the 10 s switchover timeout, which led to that fix): `run up` 218 to 371 s from
+fresh guests; (a) `n1` -> `n3`: longest gap between acknowledged writes 7.9 to 8.4 s (12 to 18 failed attempts);
+(b) `n3`'s guest killed, `n1` elected: 34.8 to 36.8 s (76 to 93 failed attempts; Patroni's `ttl` 30 plus a loop);
+(c) 11.5 to 12 s, 0 failed attempts, 0 changed observation lines; no acknowledged write lost or doubled, none
+misrouted. Before the fixes, (c) restarted PgBouncer
+(1 failed attempt) and rewrote 6 files (its unit, the three self-copies, the pushed client and its installed copy). Observed in a switchover: for about 2 s after the old leader restarts as a
+replica, a pooled server connection reaches it through HAProxy and writes fail read-only (never acknowledged), until
+HAProxy's `on-marked-down shutdown-sessions` cuts it. **Not run:** the switchover through `RollingMaintenance`; the
+victim was always `n3` (the leader at turn-up was `n1` every time), so a killed HAProxy box (guest 2) and the
+bouncer moving to its second box were not exercised; `restapi.authentication`; TLS anywhere; etcd deployed by
+salmon; `cp_monitoring`; nginx in front of the app was turned up but never sent a request; `serve`.
 
 ### `cp_monitoring`: health and lag metrics for the Patroni variant (`ControlPlane.Patroni.Monitoring`, feature `aa79a491`)
 
