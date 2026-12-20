@@ -418,6 +418,7 @@ mkBouncer name host =
         , Pair.bouncer_more_databases = Nothing
         , Pair.bouncer_default_pool_size = Nothing
         , Pair.bouncer_max_client_conn = Nothing
+        , Pair.bouncer_server_login_retry = Nothing
         , Pair.bouncer_routing_path = "/etc/pgbouncer/routing.ini"
         , Pair.bouncer_config_dir = "/etc/pgbouncer"
         , Pair.bouncer_listen_port = 6433

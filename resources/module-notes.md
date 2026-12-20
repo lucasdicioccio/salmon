@@ -9193,6 +9193,17 @@ argument. What follows is the list of things that are load-bearing; each was a d
   restarts pgbouncer). `bouncerProblems` refuses a non-positive count and a pool above the client
   limit, on the effective values. Run: Layer 0 only (`Test.PostgresPairSpec`, rendered ini, notes,
   problems, JSON); no live pgbouncer was resized.
+- **A bouncer's `server_login_retry` is opt-in (`bouncer_server_login_retry`, `Maybe Int`, whole
+  seconds, feature `3ccbb785`, the owner's answer on PR 438).** No default of salmon's: absent, the ini
+  has no line (PgBouncer keeps its 15 s), `bouncerSetup`'s notes are what they were, and `ToJSON Bouncer`
+  drops the key (generic otherwise), so the directive's bytes are too. Set, it reaches
+  `PgBouncer.bouncer_server_login_retry` and renders `server_login_retry = N` right after
+  `default_pool_size`, and the notes gain `server_login_retry N s` (no `check`: a change must change the
+  representative for `serve` to rewrite the ini, which restarts pgbouncer). `bouncerProblems` refuses
+  zero or less. The pair-based control plane carries the field through its `cp_pair` bouncers as they
+  are. Run: Layer 0 only (`Test.PostgresPairSpec` "server_login_retry": the line only when set and
+  nothing else in the script changed, notes, JSON key absent and round trip, the refusal); no live
+  pgbouncer of a pair was given it.
 - **More server settings on both members (`pair_server_settings`, `Maybe (Map Text Text)`, feature
   `8ca82400`).** What a hardware profile sizes (`shared_buffers`, `max_connections`, ...). `memberSettings`
   is the replication tuning (`defaultReplicationTuning`), with `max_wal_senders`,
@@ -10512,8 +10523,8 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
     documentation recommends lowering it with several hosts: `pb_server_login_retry` does, opt-in (next bullet).
   - **`pb_server_login_retry`** (feature `6742b2c8`, the owner's decision after PR 416): optional seconds per
     bouncer, through `bset_server_login_retry` (absent from the directive when unset) to
-    `PgBouncer.bouncer_server_login_retry` (`!(Maybe Int)`, strict like `bouncer_auth`; every other construction,
-    the pair's included, says `Nothing`), which renders `server_login_retry = N` right after `default_pool_size`
+    `PgBouncer.bouncer_server_login_retry` (`!(Maybe Int)`, strict like `bouncer_auth`; every other construction
+    says `Nothing`, and the pair passes its own `bouncer_server_login_retry`, see `SreBox.PostgresPair`), which renders `server_login_retry = N` right after `default_pool_size`
     only when set. Unset, the ini, the directive and every ref/help/note are what they were (checked byte for byte
     against origin/master's `salmon-control-plane`: `config`, `run tree`, `run dag` of both control-plane fixtures).
     Setting it changes that bouncer's ini, so its PgBouncer restarts once (clients dropped). Zero or less is
@@ -10905,9 +10916,21 @@ observed). No Postgres role is made; the user exists in PgBouncer's auth file on
 - **New builtin `Salmon.Builtin.Nodes.PgBouncer.Exporter`**, in `Monitoring`'s shape: `ExporterConfig`
   (`pgbouncerExporter addr bouncerPort user passwordFile`), `exporterArgs`, `validateExporter`, `systemdConfig` (the
   package's unit name, in `/etc/systemd/system`, so salmon's takes its place; `After=network-online.target
-  pgbouncer.service`; user `postgres`, as Debian's unit, since the package creates no user), `passfileOp`, and
-  `setup after ...` (install, passfile, unit, after the given nodes). An invalid config is a refusal node and
-  nothing else (no passfile, no install).
+  pgbouncer.service`; user `pgbouncer-exporter`, see next bullet), `passfileOp`, and `setup after ...` (install,
+  account, passfile, unit, after the given nodes). An invalid config is a refusal node and nothing else (no
+  account, no passfile, no install).
+- **Its own account** (owner, PR 431: "use a dedicated user"). Debian's unit runs the exporter as `postgres`, which
+  owns PgBouncer's auth file (`0600 postgres`, `PgBouncer.userlistOwnership`) and so could read every user's
+  password. The exporter runs as `pgbouncer-exporter` (`defaultExporterUser`, user and group), which `setup` creates
+  with the new builtin `User.serviceUser` (`useradd --system --user-group --no-create-home --home-dir /nonexistent
+  --shell /usr/sbin/nologin`, ref `service-user`, skipped when `getent passwd` knows the name, never removed); the
+  passfile and the unit wait for it. All the account can read is its own `0600` passfile; the operator's password
+  file is read by salmon (root) at `up`/`check` only and is the operator's to keep from it. `validateExporter`
+  refuses `root` or the auth file's owner as user or as group, and a group other than the account's own name
+  (the account gets that group and no other). `setup` takes a `Reporter User.Report` and a `Track' (Binary
+  "useradd")` for it (`Debian.useradd` on the bouncer target). Run: Layer 0 (`Test.PgBouncerExporterSpec`: the
+  default account, the four refusals, `useradd`'s argv, the account before the passfile, no account when refused)
+  and salmon's own `run up` in podman (below).
 - **The credential.** `lib/pq` (the exporter's driver) takes a password from the connection string (argv or the
   environment: readable) or from a password file. It **ignores `passfile=` in the URL** and sends it to PgBouncer
   as a startup parameter, which PgBouncer refuses (observed), but it reads `PGPASSFILE`. So the operator
@@ -10915,7 +10938,7 @@ observed). No Postgres role is made; the user exists in PgBouncer's auth file on
   the text naming the path only). PgBouncer's auth file gets it as `AuthUserPasswordFile` (`statsAuthUser`, the
   same path, so the two cannot disagree), and `passfileOp` derives `/etc/pgbouncer/exporter.pgpass`
   (`127.0.0.1:PORT:pgbouncer:USER:PASSWORD`, `\` and `:` escaped) at `up`/`check` time only, `0600
-  postgres:postgres`, created so (`filecontentsWith`), its contents `IO` so no note carries a digest. The unit's
+  pgbouncer-exporter:pgbouncer-exporter`, created so (`filecontentsWith`), its contents `IO` so no note carries a digest. The unit's
   `ExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter
   --web.listen-address=ADDR:PORT --pgBouncer.connectionString=postgres://USER@127.0.0.1:BOUNCERPORT/pgbouncer?sslmode=disable
   --pgBouncer.pid-file=`: `env` because `Systemd.Service` has no `Environment=`; the pid file emptied because
@@ -10934,9 +10957,9 @@ observed). No Postgres role is made; the user exists in PgBouncer's auth file on
   on its changed auth file drops the old connection. The unit does not watch the passfile. Debian's package
   leaves `/etc/systemd/system/pgbouncer.service.wants/prometheus-pgbouncer-exporter.service` (its unit is
   `WantedBy=pgbouncer.service`), so starting PgBouncer also pulls in salmon's exporter unit, which is ordered
-  after it: harmless, observed.
+  after it: harmless, observed. Left as it is (owner, PR 431).
 - **Control plane.** `bset_stats :: Maybe BouncerStats` (omitted when `Nothing`) carries the user, the password
-  file, the listen address (`mon_agent_listen`, as node_exporter's) and the port. `bouncerConfigOf` adds the
+  file, the listen address (`mon_agent_listen`, as node_exporter's, plain HTTP; kept so by the owner, PR 431) and the port. `bouncerConfigOf` adds the
   stats user to the auth file (last), to `stats_users`, and `ignore_startup_parameters`. The bouncer's notes (both
   sides) gain `PgBouncer's own metrics: pgbouncer_exporter on ADDR:PORT, logged in to the admin console as the
   stats user USER`; the deployment's monitoring note gains `, N bouncers' PgBouncer exporters`, only then. Turning
@@ -10965,8 +10988,22 @@ a password holding `:` and `\`), installed with salmon's owners and modes, both 
 answered and its `PAUSE` refused; the exporter's cmdline and `Environment=` hold no password; a PgBouncer restart
 left the exporter running (`NRestarts=0`) at `pgbouncer_up 1`. Before that, without systemd, the failure modes
 above (`passfile=` refused, `extra_float_digits` refused, exit when PgBouncer is down at start, `pgbouncer_up 0`
-then recovery). **Not run:** the bouncer target's own `run up` (the binary links glibc 2.43, newer than trixie's),
-so salmon itself did not write the passfile or drive the units; Prometheus scraping the `pgbouncer` group from the
+then recovery). **With the dedicated account (owner's answer), salmon's own `run up`**, rootless podman, Ubuntu
+26.04 with systemd as PID 1 (glibc 2.43, so the branch's `salmon-control-plane` runs there; PgBouncer 1.25.1 and
+exporter 0.11.0 from apt, not trixie's 1.24.1/0.10.2), PgBouncer preinstalled in the image, the two password files
+pre-provisioned `0600 root` (the stats password holding `:` and `\`): `run up` of bouncer-a's
+`PatroniBouncerTarget` directive, from `config` of the Patroni fixture with `cp_monitoring.mon_pgbouncer`, exited 0.
+It created `pgbouncer-exporter` (uid/gid 996, home `/nonexistent`, shell `/usr/sbin/nologin`, no other group),
+wrote `exporter.pgpass` `0600 pgbouncer-exporter`, and started the unit as that user (`NRestarts=0`). `/metrics`
+gave `pgbouncer_up 1`, `pgbouncer_version_info`, the databases series; as `pgbouncer-exporter`, reading
+`/etc/pgbouncer/userlist.txt` (`0600 postgres`) and the password file was refused (`Permission denied`) while its
+passfile was readable; the stats user's `SHOW VERSION` answered and `PAUSE` got `admin access needed`; no password
+in the exporter's cmdline, the unit file, `Environment=`, the journal or `run up`'s output. A second `run up`
+skipped the account and the passfile. Found on the way, **not fixed here** (outside this card): on a machine
+without PgBouncer installed, the bouncer target writes `pgbouncer.ini` and the auth file before installing the
+package, so `apt-get install pgbouncer` stops at dpkg's conffile prompt (exit 100) and the auth file's `chown
+postgres` fails (no such user yet); hence PgBouncer preinstalled in the image. **Not run:** the bouncer target on
+trixie (glibc), Prometheus scraping the `pgbouncer` group from the
 targets file (same renderer as the groups PR 429's lab scraped); a real machine; Layer 3.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)

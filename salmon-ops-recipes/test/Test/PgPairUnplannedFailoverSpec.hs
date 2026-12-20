@@ -314,6 +314,7 @@ declare lab primary mayDiscard seed =
             , Pair.bouncer_more_databases = Nothing
             , Pair.bouncer_default_pool_size = Nothing
             , Pair.bouncer_max_client_conn = Nothing
+            , Pair.bouncer_server_login_retry = Nothing
             }
 
 machineOf :: Pair.Side -> Machine

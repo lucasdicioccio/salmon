@@ -424,7 +424,9 @@ bouncerTargetOp s = case bouncerConfigOf s of
         Exporter.setup
             [bouncer cfg]
             reportPrint
+            reportPrint
             Debian.systemctl
+            Debian.useradd
             (Debian.installWith "prometheus-pgbouncer-exporter")
             (exporterConfigOf s.bset_listen_port st)
 

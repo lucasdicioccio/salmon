@@ -275,4 +275,5 @@ plainPair seed =
                 more -> Just [Pair.RoutedDatabase db db | db <- more]
             , Pair.bouncer_default_pool_size = Nothing
             , Pair.bouncer_max_client_conn = Nothing
+            , Pair.bouncer_server_login_retry = Nothing
             }
