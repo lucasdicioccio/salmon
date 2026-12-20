@@ -619,8 +619,10 @@ time ('releaseWaves'); each wave's 'Released' reports follow its cancels.
 This is the ordered shutdown's teardown (@specs\/salmon-as-init.md@,
 milestone 6), and the serve loop's for @down@\/@clear@\/@only@ too
 (@settleManaged@): a service must not lose its database while it still
-runs. 'releaseKept' itself keeps its order (by 'Ref') for its other callers
-(the machines a new supervisor does not adopt, and 'withUpkeep''s bracket).
+runs. 'startUpkeep' releases the machines it does not adopt with it too
+(under @serve@, those still wanted up whose action changed), ordered by the
+new graph's edges. 'releaseKept' keeps its order (by 'Ref') for
+'withUpkeep''s bracket.
 -}
 releaseKeptInOrder ::
     Reporter (Report ext) ->
@@ -781,10 +783,13 @@ startUpkeepWith windows report (Kept prior) tend dag = do
                             pure [(aref, m)]
             _ -> pure []
     -- everything not adopted is cancelled here, which tears down what it was
-    -- holding. What comes back is therefore exactly the adopted set; anything
-    -- else would be a machine stranded by a future change to 'releaseKept',
-    -- and is reported rather than dropped on the floor.
-    Kept leftovers <- releaseKept report (`Map.member` adopted) (Kept prior)
+    -- holding, in reverse dependency order over the new graph (a machine
+    -- whose action changed is let go only after every going machine
+    -- standing on it has finished; independent ones together). What comes
+    -- back is therefore exactly the adopted set; anything else would be a
+    -- machine stranded by a future change to 'releaseKeptInOrder', and is
+    -- reported rather than dropped on the floor.
+    Kept leftovers <- releaseKeptInOrder report (`Map.member` adopted) (Dag.dependantsOf dag) (Kept prior)
     forM_ (Map.toList leftovers) $ \(aref, m) ->
         unless (Map.member aref adopted) (say (Released (machineAct m)))
 

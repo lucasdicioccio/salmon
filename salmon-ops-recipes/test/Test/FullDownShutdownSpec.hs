@@ -9,7 +9,10 @@ dependants first, letting a held service go when the pass reaches it,
 within a budget.
 
 Layer 0: the role's default is off; what 'RoleSupervisor.standDownProducer'
-pushes and says, with and without the flag.
+pushes and says, with and without the flag; the budget from PID 1's
+@shutdown_deadline@ ('RoleSupervisor.fullDownBudget': the deadline less
+min(10 s, half of it), or the role's own number); the
+"Salmon.Op.KeptAtShutdown" marker leaves the representative alone.
 
 Layer 1: a serve loop in-process over @cfg@ (one-shot) <- @svc@ (held) <-
 @db@ (one-shot whose @down@ needs @svc@ running), fed
@@ -17,7 +20,9 @@ Layer 1: a serve loop in-process over @cfg@ (one-shot) <- @svc@ (held) <-
 is let go before @cfg@'s @down@, and the loop ends; a failing @down@ of
 @db@ blocks @cfg@ (containment) while @svc@ is still let go after the
 pass; a hung @down@ is cut off at the budget and @svc@ is still let go;
-a budget of @0@ runs no @down@ at all. And a role supervisor with the flag
+a budget of @0@ runs no @down@ at all; with @db@ marked kept at shutdown,
+neither its @down@ nor @cfg@'s (under it) runs, a sibling's does, and
+@svc@ is still let go. And a role supervisor with the flag
 removes its file at the stand-down, one without it keeps it.
 
 No PID 1 and no signal here: that half is "Test.OrderedShutdownSpec" and
@@ -50,7 +55,12 @@ import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Upkeep as Upkeep
 import Salmon.Builtin.Extension (Op, Track', deps, down, managed, op, ref, up)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
-import Salmon.Builtin.RoleSupervisor (Role (..), defaultRole, standDownMessage, standDownOrigin, standDownProducer, superviseRoleWith)
+import Salmon.Builtin.Extension (Extension (..), amendNode, withKeptAtShutdown)
+import Salmon.Op.Actions (Act (..), Actions (..))
+import Salmon.Builtin.RoleSupervisor (FullDown (..), Role (..), defaultRole, fullDownBudget, readDeadline, standDown, standDownMessage, standDownOrigin, standDownProducer, superviseRoleWith)
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.KeptAtShutdown (isKeptAtShutdown, isKeptAtShutdownDynamic)
+import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
@@ -66,13 +76,16 @@ tests =
             "Layer 0: the flag"
             [ testCase "off by default: the producer pushes Shutdown and says what it said before" defaultIsOff
             , testCase "on: the producer pushes ShutdownFullDown with the budget and says so" flagOn
+            , testCase "the budget: PID 1's deadline less min(10s, half of it), or the role's own number" budgets
+            , testCase "the marker is left out of the representative and is idempotent" markerRendersNothing
             ]
         , testGroup
             "Layer 1: the serve loop"
             [ testCase "dependants first: db down while svc runs, svc let go before cfg's down" fullDownInOrder
             , testCase "a failed down blocks what it stands on; the service is still let go" fullDownContained
-            , testCase "a hung down is cut off at the budget; the service is still let go" fullDownBudget
+            , testCase "a hung down is cut off at the budget; the service is still let go" fullDownCutOff
             , testCase "a budget of 0 runs no down: the plain stand-down" fullDownZero
+            , testCase "a node kept at shutdown: its down and what it stands on are skipped, the service still let go" fullDownKept
             ]
         , testGroup
             "Layer 1: the role supervisor"
@@ -94,18 +107,62 @@ defaultIsOff = do
     let role = defaultRole "full-down-test"
     assertEqual "off by default" Nothing role.roleDownAtShutdown
     -- pinned: the line PolicyBoot's standDownOrder looks for
-    assertEqual "the console line is unchanged" "asked to stand down: letting go of every service, dependants first" (standDownMessage role)
+    assertEqual "the console line is unchanged" "asked to stand down: letting go of every service, dependants first" (standDownMessage role (Just 30000))
+    assertEqual "whatever PID 1 said" (standDownMessage role (Just 30000)) (standDownMessage role Nothing)
     line <- pushed role
     assertEqual "Shutdown, as before" (Serve.Shutdown standDownOrigin) line
 
 flagOn :: Assertion
 flagOn = do
-    let role = (defaultRole "full-down-test"){roleDownAtShutdown = Just 12}
+    let role = (defaultRole "full-down-test"){roleDownAtShutdown = Just (FullDownFor 12)}
     line <- pushed role
     assertEqual "a full down with its budget" (Serve.ShutdownFullDown standDownOrigin 12) line
-    let msg = standDownMessage role
-    assertBool ("says the budget: " <> show msg) ("12s" `Text.isInfixOf` msg && "every effect down" `Text.isInfixOf` msg)
-    assertBool "a zero budget says it has no time" ("no time" `Text.isInfixOf` standDownMessage role{roleDownAtShutdown = Just 0})
+    let msg = standDownMessage role (Just 30000)
+    assertBool ("says the budget: " <> show msg) ("12s" `Text.isInfixOf` msg && "every effect down" `Text.isInfixOf` msg && "as the role says" `Text.isInfixOf` msg)
+    assertBool "a zero budget says it has no time" ("no time" `Text.isInfixOf` standDownMessage role{roleDownAtShutdown = Just (FullDownFor 0)} Nothing)
+    -- from the deadline: what PID 1 said, else the compiled-in 30s
+    let within = role{roleDownAtShutdown = Just WithinDeadline}
+    assertEqual "told 45s" (Serve.ShutdownFullDown standDownOrigin 35) (snd (standDown within (Just 45000)))
+    let told = standDownMessage within (Just 45000)
+    assertBool ("says the deadline and the margin: " <> show told) ("35s" `Text.isInfixOf` told && "PID 1's shutdown_deadline 45s less 10s" `Text.isInfixOf` told)
+    let untold = standDownMessage within Nothing
+    assertBool ("says it assumed 30s: " <> show untold) ("20s" `Text.isInfixOf` untold && "did not say" `Text.isInfixOf` untold && "assuming 30s less 10s" `Text.isInfixOf` untold)
+
+budgets :: Assertion
+budgets = do
+    let b = fullDownBudget
+    assertEqual "untold: 30s less 10s" 20 (b Nothing WithinDeadline)
+    assertEqual "30s" 20 (b (Just 30000) WithinDeadline)
+    assertEqual "60s" 50 (b (Just 60000) WithinDeadline)
+    assertEqual "20s: 10s either way" 10 (b (Just 20000) WithinDeadline)
+    assertEqual "10s: half" 5 (b (Just 10000) WithinDeadline)
+    assertEqual "3s: half, rounded down" 1 (b (Just 3000) WithinDeadline)
+    assertEqual "1s: no time" 0 (b (Just 1000) WithinDeadline)
+    assertEqual "0s: no time" 0 (b (Just 0) WithinDeadline)
+    assertEqual "the override wins" 7 (b (Just 60000) (FullDownFor 7))
+    assertEqual "the env value" (Just 2500) (readDeadline (Just "2500"))
+    assertEqual "not a number" Nothing (readDeadline (Just "2.5s"))
+    assertEqual "empty" Nothing (readDeadline (Just ""))
+    assertEqual "unset" Nothing (readDeadline Nothing)
+
+markerRendersNothing :: Assertion
+markerRendersNothing = do
+    let plain = FS.filecontents (FS.FileContents "/nonexistent/full-down-marker" ("x" :: Text))
+        marked = amendNode withKeptAtShutdown plain
+        twice = amendNode withKeptAtShutdown marked
+        actOf :: Op -> Act Extension
+        actOf o = case o.node of
+            Actions a -> a
+            Actionless -> error "a builtin node has actions"
+    assertBool "plain is not kept" (not (isKeptAtShutdown (actOf plain).extension))
+    assertBool "marked is kept" (isKeptAtShutdown (actOf marked).extension)
+    assertEqual "one marker however often" 1 (length (filter isKeptAtShutdownDynamic (actOf twice).extension.dynamics))
+    assertBool "same representative: marking renders nothing, restarts nothing" (Dag.sameRepresentative (actOf plain) (actOf marked))
+    assertEqual "nor in what /dag shows" (Dag.representative (actOf plain)).repDynamics (Dag.representative (actOf marked)).repDynamics
+    -- a builtin whose down destroys data carries it; a plain file does not
+    let scratch = actOf (FS.scratchDir (FS.Directory "/nonexistent/full-down-scratch"))
+    assertBool "scratchDir is kept at shutdown" (isKeptAtShutdown scratch.extension)
+    assertEqual "and renders no dynamics for it" [] (Dag.representative scratch).repDynamics
 
 -------------------------------------------------------------------------------
 -- Layer 1: cfg <- svc (held) <- db
@@ -122,7 +179,7 @@ say :: Journal -> Text -> IO ()
 say j t = atomicModifyIORef' j (\ls -> (ls <> [t], ()))
 
 -- | How @db@'s @down@ behaves.
-data DbDown = DbDownOk | DbDownFails | DbDownHangs
+data DbDown = DbDownOk | DbDownFails | DbDownHangs | DbKept
 
 {- | A held effect: starts, holds until cancelled, takes 100 ms to stop.
 While it runs @running@ says so.
@@ -163,8 +220,13 @@ chain j running dbDown = Track $ \_ ->
                 say j (if alive then "db saw svc running" else "db saw svc gone")
             DbDownFails -> ioError (userError "db down failed")
             DbDownHangs -> threadDelay 60000000 `onException` say j "db down interrupted"
-        db = oneShot j "db" dbAction [svc]
-     in op "root" (deps [db]) id
+            DbKept -> pure ()
+        db = case dbDown of
+            DbKept -> amendNode withKeptAtShutdown (oneShot j "db" dbAction [svc])
+            _ -> oneShot j "db" dbAction [svc]
+        -- one more one-shot on cfg, not under db: still comes down
+        other = oneShot j "other" (pure ()) [cfg]
+     in op "root" (deps [db, other]) id
 
 feeding :: IO (Serve.Line -> IO (), Serve.Producer)
 feeding = do
@@ -234,8 +296,8 @@ fullDownContained = do
     assertEqual "svc let go once" 1 (released rs)
     assertEqual ("the pass says it failed: " <> show (stops rs)) (Just False) (fst <$> lastMay (stops rs))
 
-fullDownBudget :: Assertion
-fullDownBudget = do
+fullDownCutOff :: Assertion
+fullDownCutOff = do
     (ls, rs) <- runShutdown DbDownHangs (Serve.ShutdownFullDown (Serve.Origin "salmon-init") 1) 15
     assertBool ("the hung down was interrupted: " <> show ls) ("db down interrupted" `elem` ls)
     assertBool ("cfg's down never ran: " <> show ls) ("down cfg" `notElem` ls)
@@ -249,6 +311,16 @@ fullDownZero = do
     assertBool ("no down ran: " <> show ls) (not (any ("down " `Text.isPrefixOf`) ls))
     assertBool ("svc let go: " <> show ls) ("stopped svc" `elem` ls)
     assertBool "nothing retired" (null [() | Serve.Cleared _ <- rs])
+
+fullDownKept :: Assertion
+fullDownKept = do
+    (ls, rs) <- runShutdown DbKept (Serve.ShutdownFullDown (Serve.Origin "salmon-init") 20) 30
+    assertBool ("db's down did not run: " <> show ls) ("down db" `notElem` ls)
+    assertBool ("cfg, under db, kept too: " <> show ls) ("down cfg" `notElem` ls)
+    assertBool ("other, not under db, came down: " <> show ls) ("down other" `elem` ls)
+    assertBool ("svc, under db, still let go: " <> show ls) ("stopped svc" `elem` ls)
+    assertEqual "svc let go once" 1 (released rs)
+    assertEqual ("no failure: " <> show (stops rs)) (Just True) (fst <$> lastMay (stops rs))
 
 lastMay :: [a] -> Maybe a
 lastMay [] = Nothing
@@ -272,7 +344,7 @@ supervisorFullDown :: Assertion
 supervisorFullDown = do
     off <- standDownKeeps Nothing
     assertBool "without the flag the file stays" off
-    on <- standDownKeeps (Just 10)
+    on <- standDownKeeps (Just (FullDownFor 10))
     assertBool "with the flag the file is removed" (not on)
   where
     standDownKeeps flag = withSocketDir $ \tmp -> do

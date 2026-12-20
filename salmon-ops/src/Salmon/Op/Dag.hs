@@ -99,6 +99,7 @@ import GHC.Records (HasField (..))
 import Salmon.Op.Actions
 import Salmon.Op.CardTemplate (isCardTemplate)
 import Salmon.Op.Contained (isContainedDynamic)
+import Salmon.Op.KeptAtShutdown (isKeptAtShutdownDynamic)
 import Salmon.Op.KeptOnDown (isKeptOnDownDynamic)
 import Salmon.Op.PassPhase.Tag (isPassPhase)
 import Salmon.Op.Graph
@@ -847,8 +848,9 @@ representative act =
           -- is scheduling only, and being contained is pass policy; all
           -- three are left out: see "Salmon.Op.CardTemplate",
           -- "Salmon.Op.PassPhase" and "Salmon.Op.Contained"; so is being
-          -- kept on the way down (teardown policy, "Salmon.Op.KeptOnDown")
-          repDynamics = fmap showDynamic (filter (\d -> not (isCardTemplate d || isPassPhase d || isContainedDynamic d || isKeptOnDownDynamic d)) (getField @"dynamics" act.extension))
+          -- kept on the way down (teardown policy, "Salmon.Op.KeptOnDown"),
+          -- and so is being kept at shutdown ("Salmon.Op.KeptAtShutdown")
+          repDynamics = fmap showDynamic (filter (\d -> not (isCardTemplate d || isPassPhase d || isContainedDynamic d || isKeptOnDownDynamic d || isKeptAtShutdownDynamic d)) (getField @"dynamics" act.extension))
         }
 
 -- | The default conflict test for 'foldDag': equality on 'Representative'.

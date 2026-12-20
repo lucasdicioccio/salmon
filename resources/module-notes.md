@@ -1390,11 +1390,11 @@ graph).
   before the down pass starts, so the one-shot `down`s (files, directories) still run after the services that stood on
   them. A cancel cannot fail (it waits for the thread whatever it threw), so "a failed down blocks its predecessors"
   has nothing to block here, as before. No new report: no OpenAPI or golden change. Nothing rendered changes.
-- **Not changed**: `releaseKept` keeps its by-`Ref` order for its other two callers (`startUpkeep` cancelling the
-  previous machines it does not adopt, and `withUpkeep`'s bracket). Under `serve` the former only sees machines still
-  wanted up but not adopted (their action changed); ordering those was not asked for. `releaseWaves` walks each going
-  ref's transitive dependants, so its cost is going-held-refs times graph size; held nodes are few in every declaration
-  in this repository (the fixture graphs hold none).
+- **Not changed**: `releaseKept` keeps its by-`Ref` order for `withUpkeep`'s bracket. Its other caller,
+  `startUpkeep` releasing the machines it does not adopt (under `serve`, those still wanted up whose action changed),
+  now orders them too: see "Changed-action services are released in the same order" below. `releaseWaves` walks each
+  going ref's transitive dependants, so its cost is going-held-refs times graph size; held nodes are few in every
+  declaration in this repository (the fixture graphs hold none). The owner: "fine for now".
 - **`stopTending` escalation (`9018d913`)**: untouched. Every command still runs `stopTending` first, which lets go of a
   machine holding no process (an exited `Never` node, one that gave up); `stopUpkeep` does not keep such a machine
   (its thread has ended), so it is not among what `settleManaged` releases, in either order, and this neither fixes
@@ -1409,53 +1409,115 @@ graph).
 - **What was not run**: a Layer 2 run (user-scope systemd units or `salmon-init`) of `down` under `serve`; the VM's
   `PolicyBoot` (its power-off goes through `standDown`, which this does not touch).
 
+### Changed-action services are released in the same order (feature `19493149`, follow-up of #436)
+
+- **What changed**: `Upkeep.startUpkeepWith` lets go of the previous machines it does not adopt with
+  `releaseKeptInOrder` over the new graph's dependants (`Dag.dependantsOf dag`) instead of `releaseKept` (one at a
+  time, in `Ref` order). Under `serve`, `settleManaged` has already let go of what nobody wants up, so what is left
+  here is a held node still wanted up whose representative changed (its action changed: not adopted). A dependant
+  is now cancelled, and has finished, before what it stands on; independent ones go together, a wave at a time.
+  What goes is unchanged (`not adopted`), as are the `Released` reports (one per machine, after its wave). A machine
+  whose node is not in the new graph has no dependants there and goes in the first wave. No new report, no
+  OpenAPI/golden change, nothing rendered changes. The new machines then start as before.
+- **What was run**: `Test.OrderedShutdownSpec`, new group "Layer 1: services whose action changed are let go in the
+  same order": a serve loop holding `x:base` <- `x:middle` <- {`x:a`, `x:b`} (over a file), `up x v1` then
+  `only x v2` (same refs, notes carry the version, so every held node's representative changes and nothing is
+  adopted): the leaves stop together, `middle` after both, `base` after `middle`, each once, then all four start
+  again. **Fails against `releaseKept`** (checked: `x:base` stopped before `x:middle`). Plus the regression set below.
+- **What was not run**: a Layer 2 run (user-scope systemd or `salmon-init` services) of a changed declaration under
+  `serve`.
+
 ### Full down at shutdown, behind a flag (feature `1c84a950`, follow-up of #430)
 
-Opt-in: `Role.roleDownAtShutdown :: Maybe Int` (`RoleSupervisor`), `Nothing` in `defaultRole`. Off, nothing changes:
-`standDownProducer` pushes `Serve.Shutdown` and says the same console line (pinned in the test: PolicyBoot's
-`standDownOrder` looks for it). `Just n` pushes the new **`Serve.ShutdownFullDown origin n`** (a `Line`, never parsed
-from text; no new report, so no OpenAPI/golden change) and says `asked to stand down: taking every effect down,
-dependants first, for at most Ns, then letting go of every service still held`. The flag is compiled into the role
-binary (like `roleServeArgs`), not read from the boot document or the kernel cmdline.
+Opt-in: `Role.roleDownAtShutdown :: Maybe FullDown` (`RoleSupervisor`), `Nothing` in `defaultRole`; compiled into the
+role binary (like `roleServeArgs`), not read from the boot document or the kernel cmdline (owner's answer on #442).
+Off, nothing changes: `standDownProducer` pushes `Serve.Shutdown` and says the same console line (pinned in the test:
+PolicyBoot's `standDownOrder` looks for it). On, it pushes **`Serve.ShutdownFullDown origin n`** (a `Line`, never
+parsed from text; no new report, so no OpenAPI/golden change) and says `asked to stand down: taking every effect
+down, dependants first, for at most Ns: PID 1's shutdown_deadline Ds less Ms, then letting go of every service still
+held`.
 
+- **The budget** (owner's answer on #442: from `shutdown_deadline`, minus a margin, keep an override):
+  `salmon-init` now puts **`SALMON_INIT_SHUTDOWN_DEADLINE_MS`** (whole milliseconds; `protocol::DEADLINE_ENV`,
+  Haskell `Protocol.deadlineEnv`) in the supervisor's environment, next to `SALMON_INIT_FD`
+  (`Command.extra_env`, new: entries appended to the given or inherited environment, each replacing an inherited
+  entry of the same key; only the supervisor's command has one). A `SIGHUP` that changes the deadline changes the
+  supervisor's command, so it is used from its next start ("new command, used from its next start"), as an argv
+  change was. `FullDown` is `WithinDeadline` (what to pick) or `FullDownFor n` (the override, `n` seconds whatever the
+  deadline). `fullDownBudget`: `WithinDeadline` is the deadline less `fullDownMarginMs` = **min(10 s, half the
+  deadline)**, rounded down to whole seconds: 20 s of the default 30 s, 5 s of 10 s, 0 (no pass) of 1 s. The env is
+  read when the stand-down fires; missing or not a number (an older `salmon-init`, no PID 1), the compiled-in 30 s is
+  assumed and the line says so. **Why 10 s**: after the pass is cut off, `standDown` still lets go of every service
+  the pass did not reach, a wave at a time, and a `SalmonInit.service` stop is `SIGTERM`, `Daemon.defaultStop`'s
+  5 s grace, then `SIGKILL`: 10 s is two such waves plus the supervisor's exit. A longer chain of unreached services
+  with full graces can still outrun the deadline; then PID 1's `SIGTERM` to everyone ends it (the hard bound, below).
+- **Data-destroying nodes opt out** (owner's answer on #442): marker **`Salmon.Op.KeptAtShutdown`** on `dynamics`
+  (`keptAtShutdown`; `amendNode withKeptAtShutdown` for a node someone else wrote). The full down skips the `down`
+  of every marked node **and of everything it stands on** (`Serve.keptAtShutdownCone`: the marked nodes'
+  transitive dependencies), because a dependency's own `down` may take the data with it unmarked (a parent
+  directory, a cluster); a held service in that cone is still let go when the pass reaches it (stopping a process
+  destroys nothing). The skip is a `Skippable` answer of the gate (a `Skip` report per node, the pass still `ok`;
+  `ConvergeStop`'s count includes the kept nodes, which did not come down). Only the shutdown reads the marker:
+  `run down` and `serve`'s `down`/`clear`/`only` run those `down`s as before. Like `KeptOnDown`, it is left out of
+  `Dag.Representative` (`repDynamics`), so marking a builtin renders nothing different (same `/dag`, same JSON
+  reporter output) and restarts nothing under `serve`. **Marked** (an inventory of every `down` in `salmon-ops`,
+  `salmon-ops-recipes`, `salmon-ops-recipes-experimental`): `Postgres.cloneDatabase(As)` and
+  `Remote.remoteCloneDatabase` with `Discard` (drop a `salmon-clone:` database; `Retain` is unmarked, its `down` is a
+  no-op), `SreBox.PostgresTemplate.template(As)` and `remoteTemplate` (drop a `salmon-template:` database),
+  `Filesystem.scratchDir` (`rm -r` of a claimed tree), `Gcp.Compute.gceInstance` (deletes the instance and its
+  auto-delete disks; owner-label guarded when `instanceOwner` is set), `Gcp.ResourceManager.project`,
+  `Gcp.SecretManager.secret`, `Gcp.ArtifactRegistry.artifactRepository`, `Gcp.Storage.bucket`,
+  `Gcp.Storage.bucketContents` with `EmptyDestination`, `Gcp.CloudDns.managedZone`. **Not marked** (borderline, their
+  `down` removes no stored data or only what can be rebuilt): `podman rm -f` of a container, IAM roles/accounts/
+  bindings, `serviceAccountKey`'s local file, a released static address, `logMetric`, billing unlink,
+  `DROP EXTENSION`/`DROP FUNCTION`, llama/clip build trees, the tunnel spoke cache, pg_textsearch files, job stamps,
+  `apt-get remove`. The data-destroying Postgres steps guarded by the system identifier (standby clone, pair reseed)
+  are in `up`, not `down`, and ClickHouse, PeerDB, pgBackRest, Patroni and the Postgres database/user nodes have a
+  no-op `down`: nothing to mark.
 - **The loop** (`Serve.fullDown`, then the usual `standDown`, then `Stopped`): every seed retired as `clear` does
   (`Ledger.retractAll`, a `Cleared` report), then one down pass over the rewritten graph (`converge`'s down half:
   same `gateFor`, `recorder`, rewrites, concurrency limit; `ConvergeStart`/`ConvergeStop` around it). Containment is
   `downDagConcurrent`'s: a failed `down` blocks what it stands on. Identity guards are the nodes' own `down`s and are
-  not bypassed: but a full down **does** run every `down`, so a recipe whose `down` drops data salmon proved it made
-  drops it at every reboot of a role with the flag. That is what the flag means; it is said here and in the haddock.
+  not bypassed.
 - **Services go when the pass reaches them**, not up front: the gate, for a `managed` node, cancels its kept machine
   (`Upkeep.splitKept`, new, pure: split the kept map without cancelling) and answers `Skippable`; the pass only
   reaches it once everything standing on it has come down. So a one-shot node standing on a service (a database on
   its server) comes down while the service still runs, and the service stops before its config file goes. The
   machine is cancelled first and taken out of the kept map after, so a cancel cut short by the budget leaves it kept
   for `standDown` to cancel again. Kept machines whose node is not in the graph are let go first, in order.
-- **The bound**: `n` seconds for the pass (`System.Timeout.timeout`), then `standDown` lets go of whatever is still
+- **The bound**: the budget for the pass (`System.Timeout.timeout`), then `standDown` lets go of whatever is still
   held (a service blocked by a dependant's failed `down`, or not reached), in reverse dependency order as before. At
   the budget the pass is cancelled: each node thread gets the async exception, a `down` in flight is interrupted (a
   child started through `readCreateProcessWithExitCode`/`withCreateProcess` gets the `process` library's cleanup,
   i.e. `SIGTERM`: from the library's documentation, not observed here), nodes not reached stay as they are, and
-  `ConvergeStop False k` says how many did not come down. `n <= 0` runs no pass and retires nothing: the plain
-  stand-down. The hard bound is still PID 1's `shutdown_deadline` (30 s by default, `[slot.supervisor]`): past it
-  PID 1 `SIGTERM`s everyone, the supervisor's second `SIGTERM` ends it at once mid-whatever, then `SIGKILL` 5 s later.
-  So keep `n` plus the services' stop times under that deadline; nothing checks it (the supervisor does not know
-  PID 1's deadline). A next boot converges up again from the boot document (idempotent `up`s).
-- **What was run**: `Test.FullDownShutdownSpec` (new): Layer 0 (default off, the console line unchanged and pinned,
-  the producer pushes `Shutdown`; with the flag it pushes `ShutdownFullDown n` and says the budget; `0` says it has
-  no time); Layer 1, a serve loop over `cfg` (one-shot) <- `svc` (held) <- `db` (one-shot): `db`'s `down` sees `svc`
-  running, `svc` stops before `cfg`'s `down`, `ConvergeStop True 0`; `db`'s `down` throwing: `cfg`'s `down` never
-  runs, `svc` still let go, `ConvergeStop False`; `db`'s `down` hanging with a 1 s budget: interrupted, `cfg` not
-  run, `svc` let go after, the loop ends; budget `0`: no `down`, no `Cleared`, `svc` let go; and
-  `superviseRoleWith` booting a file from a document: the stand-down removes it with the flag and keeps it without.
-  Mutation check: running `standDown` before the pass fails the order and budget cases. Regression:
-  `-p '/Layer 0/ || /ordered shutdown/ || /full down/ || /role supervisor/ || /Serve/ || /serve/ || /Upkeep/ ||
-  /SalmonInit/'`, 1160 cases, no podman on `PATH`.
+  `ConvergeStop False k` says how many did not come down. A budget `<= 0` runs no pass and retires nothing: the plain
+  stand-down. The hard bound is still PID 1's `shutdown_deadline`: past it PID 1 `SIGTERM`s everyone, the
+  supervisor's second `SIGTERM` ends it at once mid-whatever, then `SIGKILL` 5 s later. A next boot converges up
+  again from the boot document (idempotent `up`s).
+- **What was run** (2026-12-20, this rework): `cargo test -p salmon-init` (all suites) and
+  `cargo clippy -p salmon-init --all-targets -- -D warnings` (gnu only): `tests/init_loop.rs` (fake: the supervisor's
+  command carries `SALMON_INIT_SHUTDOWN_DEADLINE_MS=30000` by default, the file's `1500ms`, the cmdline's `0s` over
+  the file's `1h`, and only the supervisor's command; a `SIGHUP` from 5 s to 7 s changes the next start's value and
+  logs "new command"); `tests/pretend.rs` (the real binary and host: a `/bin/sh` supervisor prints
+  `deadline=2500 fd=3` with `shutdown_deadline = 2500ms`). Haskell, no podman on `PATH`:
+  `Test.FullDownShutdownSpec`, Layer 0 (default off and the console line pinned, whatever PID 1 said; `FullDownFor 12`
+  pushes 12 and says "as the role says"; `WithinDeadline` told 45 s pushes 35 and says the deadline and margin,
+  untold says it assumed 30 s; `fullDownBudget` at 30/60/20/10/3/1/0 s and the override; `readDeadline`; the marker
+  leaves `sameRepresentative` and `repDynamics` unchanged and is added once however often; `scratchDir` carries it
+  and renders no dynamics); Layer 1, a serve loop over
+  `cfg` (one-shot) <- `svc` (held) <- `db` (one-shot), plus `other` on `cfg`: in order, contained, cut off at a 1 s
+  budget, budget 0, and **`db` marked**: neither `db`'s nor `cfg`'s `down` runs, `other`'s does, `svc` is still let
+  go once, the pass is `ok`; `superviseRoleWith` booting a file: removed with `FullDownFor 10`, kept without.
+  Mutation checks: skipping the cone test in the gate fails the marked case; `releaseKept` in `startUpkeep` fails the
+  changed-order case. Regression: `-p '/Layer 0/ || /ordered shutdown/ || /full down/ || /role supervisor/ || /Serve/
+  || /serve/ || /Upkeep/ || /SalmonInit/ || /Postgres/ || /Gcp/ || /gcp/ || /scratch/ || /Dag/'`, 2189 cases, all
+  passed. The two specs together (22 cases) repeated 20 times, all passed. `cabal build all`.
 - **What was not run**: any VM (PolicyBoot's fixture uses `defaultRole`, so its power-off path is the unchanged
-  `Shutdown`; no fixture with the flag on was built or booted); a full down under a real PID 1 or one that outruns
-  `shutdown_deadline`; a cancelled `down` whose child is a real process (only a `threadDelay` was interrupted).
-- **Overlap with #436** (open at the time): it moves `settleManaged` (serve's `down`/`clear`/`only`) onto
-  `releaseKeptInOrder`. This does not use `settleManaged` (its gate releases per node), so the two touch nearby lines
-  of `Serve.hs`/`Upkeep.hs` but not the same code.
+  `Shutdown`; no fixture with the flag on was built or booted, so the env var was never read by a role under a real
+  PID 1); the musl build of `salmon-init`; the experimental package (`cabal.perso.project`); a full down that outruns `shutdown_deadline`; a cancelled `down` whose
+  child is a real process (only a `threadDelay` was interrupted); a marked builtin under a real full down (the
+  marked case uses a test node; of the builtins only `scratchDir`'s marker is asserted by a test, the others are
+  checked by reading the code).
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

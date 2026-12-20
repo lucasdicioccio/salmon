@@ -49,6 +49,11 @@ pub const RESERVED: [&str; 2] = [crate::config::CONSOLE, crate::config::SUPERVIS
 pub const CHANNEL_ENV: &str = "SALMON_INIT_FD";
 /// The fd it is on.
 pub const CHANNEL_FD: i32 = 3;
+/// The env var telling the supervisor PID 1's `shutdown_deadline`, in whole
+/// milliseconds: how long a shutdown waits for it to stand down before
+/// everyone is signalled. A role that takes every effect down at shutdown
+/// sizes its budget from it (`RoleSupervisor.roleDownAtShutdown`).
+pub const DEADLINE_ENV: &str = "SALMON_INIT_SHUTDOWN_DEADLINE_MS";
 
 pub fn frame(payload: &str) -> Vec<u8> {
     let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);

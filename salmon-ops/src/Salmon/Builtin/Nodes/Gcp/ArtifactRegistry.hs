@@ -39,6 +39,7 @@ import qualified Network.HTTP.Types.Status as Http
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (proc)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -110,6 +111,7 @@ artifactRepository r gcloudTrack repo =
                     , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askRepo (create r')
                     , down = Core.downUnlessAbsent askRepo (delete r')
                     , check = (\(code, _out, err) -> interpretRepoDescribe repo.repoName code err) <$> describeRepo
+                    , dynamics = [keptAtShutdown]
                     }
   where
     r' = contramap (RunArtifactRegistryCommand (ReposCreate repo)) r

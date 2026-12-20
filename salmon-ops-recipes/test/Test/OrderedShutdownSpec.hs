@@ -30,6 +30,11 @@ own refs: @down x@ stops @x@'s leaves together, @middle@ after both,
 @base@ last, and only then does the down pass remove @x@'s file; @clear@
 stops all four leaves of both together; @only y@ stops @x@'s chain in order
 and leaves @y@'s running.
+
+Layer 1, changed actions (feature 19493149): @up x v1@ then @only x v2@,
+the same refs with other notes, so no held node is adopted: they are let
+go in the same order (leaves together, @middle@, @base@) before they start
+again.
 -}
 module Test.OrderedShutdownSpec (tests) where
 
@@ -59,7 +64,7 @@ import Test.Tasty.QuickCheck (testProperty)
 
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Upkeep as Upkeep
-import Salmon.Builtin.Extension (Op, Track', deps, managed, op, ref, up)
+import Salmon.Builtin.Extension (Op, Track', amendNode, deps, managed, notes, op, ref, up)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Builtin.RoleSupervisor (Role (..), defaultRole, standDownProducer, superviseRoleWith)
 import Salmon.Op.Configure (Configure (..))
@@ -92,6 +97,10 @@ tests =
             [ testCase "down x: dependants first, then the down pass removes the file" downInOrder
             , testCase "clear: both declarations' leaves together, each chain in order" clearInOrder
             , testCase "only y: x's chain in order, y's left running" onlyInOrder
+            ]
+        , testGroup
+            "Layer 1: services whose action changed are let go in the same order (feature 19493149)"
+            [ testCase "a changed chain still wanted up: leaves together, middle after both, base last, then all back" changedInOrder
             ]
         ]
 
@@ -440,3 +449,72 @@ onlyInOrder = withTempDir $ \root -> do
         doesFileExist (root </> "y-config") >>= assertBool "y's file stays"
     assertChainOrder ls "x"
     assertBool ("x's base stopped before its file went: " <> show ls) ("file present after x:base" `elem` ls)
+
+-------------------------------------------------------------------------------
+-- Layer 1: changed-action services under serve (feature 19493149)
+
+-- | A declaration whose held nodes' notes carry a version: same refs, a
+-- changed action when the version changes.
+data Versioned = Versioned {versionedRoot :: FilePath, versionedName :: Text, versionedVersion :: Text}
+    deriving (Show, Eq, Generic)
+
+instance FromJSON Versioned
+instance ToJSON Versioned
+
+versionedChain :: Journal -> Track' Versioned
+versionedChain j = Track $ \v ->
+    let nm t = v.versionedName <> ":" <> t
+        file = FS.filecontents (FS.FileContents (v.versionedRoot </> (Text.unpack v.versionedName <> "-config")) ("kept" :: Text))
+        versioned = amendNode (\e -> e{notes = ["version " <> v.versionedVersion]})
+        h name stopMs below = versioned (held j (nm name) stopMs below)
+        base = h "base" 50 [file]
+        middle = h "middle" 50 [base]
+     in op (nm "services") (deps [h "a" 300 [middle], h "b" 300 [middle]]) id
+
+changedInOrder :: Assertion
+changedInOrder = withTempDir $ \root -> do
+    j <- newIORef []
+    (push, producer) <- feeding
+    (serveR, reports) <- capture
+    done <- newEmptyMVar
+    let parse ws = case ws of
+            [n, v] -> Right (Versioned root (Text.pack n) (Text.pack v))
+            _ -> Left "two words"
+        loop =
+            Serve.serveSayingEnding
+                Serve.QuitRefused
+                Window.noWindows
+                silent
+                (const (pure ()))
+                []
+                Nothing
+                True
+                (contramap Serve.attributed serveR)
+                silent
+                parse
+                (Configure pure)
+                (versionedChain j)
+                Nothing
+                [producer]
+    mark <- newIORef 0
+    bracket (forkIO (loop >>= putMVar done)) killThread $ \_ -> do
+        cmd push "up x v1"
+        startedAll j (chainOf "x")
+        readIORef j >>= \ls -> atomicModifyIORef' mark (const (length ls, ()))
+        -- the same refs, another action: still wanted up, not adopted
+        cmd push "only x v2"
+        waitFor "the chain back up" $ (\ls -> length [() | l <- ls, "start x:" `Text.isPrefixOf` l] == 8) <$> readIORef j
+        push (Serve.Shutdown (Serve.Origin "test"))
+        ended <- timeout 20000000 (takeMVar done)
+        case ended of
+            Nothing -> assertFailure "the loop did not end on Shutdown"
+            Just _ -> pure ()
+    ls0 <- readIORef j
+    from <- readIORef mark
+    -- the release of the changed machines: what came after the first ups,
+    -- up to the second round of starts
+    let changed = takeWhile (not . ("start " `Text.isPrefixOf`)) (drop from ls0)
+    assertEqual ("each of the four let go once on the change: " <> show changed) 4 (length [() | l <- changed, "stopped " `Text.isPrefixOf` l])
+    assertChainOrder changed "x"
+    rs <- reports
+    assertBool "nothing adopted: every action changed" (null [() | Serve.Tended (Upkeep.Adopted _) <- rs])

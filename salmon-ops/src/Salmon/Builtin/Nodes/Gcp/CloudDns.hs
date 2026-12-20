@@ -65,6 +65,7 @@ import qualified Data.Text as Text
 import GHC.IO.Exception (ExitCode (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -135,6 +136,7 @@ managedZone r gcloudTrack zone =
                       -- 'Failure' here too, so it is left alone
                       down = Core.downIfPresent checkZone (delete (rFor (ZonesDelete zone)))
                     , check = checkZone
+                    , dynamics = [keptAtShutdown]
                     }
   where
     rFor cmd = contramap (RunCloudDnsCommand cmd) r

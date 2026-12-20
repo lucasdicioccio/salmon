@@ -59,6 +59,7 @@ import System.Exit (ExitCode (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess, proc)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinaryStdinAtUp)
@@ -735,6 +736,10 @@ remoteCloneDatabase r psql a mktemplate retention c =
                     , down = case retention of
                         Retain -> pure ()
                         Discard -> upWith a (pure (dropCloneSql name)) dropIt (contramap (RemoteDropClone name) r)
+                    , -- a discarded clone's down drops it: not at shutdown
+                      dynamics = case retention of
+                        Retain -> []
+                        Discard -> [keptAtShutdown]
                     }
   where
     name = c.clone_database

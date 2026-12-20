@@ -55,7 +55,8 @@ pub const SUPERVISOR_MAX_DELAY: Duration = Duration::from_secs(5);
 /// services down (and exit) before PID 1 signals every process: the
 /// shutdown's global deadline. `shutdown_deadline` under `[slot.supervisor]`
 /// (or `salmon_init.slot.supervisor.shutdown_deadline=`) changes it; `0s`
-/// skips the wait.
+/// skips the wait. The supervisor is told it in its environment
+/// ([`crate::protocol::DEADLINE_ENV`]).
 pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Per-key overrides of a [`Policy`]; `None` leaves the value below it.

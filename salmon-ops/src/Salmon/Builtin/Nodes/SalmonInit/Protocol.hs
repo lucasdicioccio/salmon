@@ -69,6 +69,7 @@ module Salmon.Builtin.Nodes.SalmonInit.Protocol (
     -- * The supervisor's channel
     channelEnv,
     channelFd,
+    deadlineEnv,
 ) where
 
 import Control.Monad (unless, when)
@@ -447,3 +448,11 @@ channelEnv = "SALMON_INIT_FD"
 -- | The fd PID 1 puts the supervisor's channel on.
 channelFd :: Int
 channelFd = 3
+
+{- | The environment variable in which PID 1 tells the supervisor its
+@shutdown_deadline@, in whole milliseconds (@rs\/salmon-init@'s
+@protocol::DEADLINE_ENV@): how long a shutdown waits for the supervisor to
+stand down before every process is signalled.
+-}
+deadlineEnv :: String
+deadlineEnv = "SALMON_INIT_SHUTDOWN_DEADLINE_MS"

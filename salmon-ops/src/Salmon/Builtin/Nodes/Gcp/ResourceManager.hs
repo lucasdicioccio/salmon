@@ -36,6 +36,7 @@ import qualified Data.Text.Encoding as Text
 import GHC.IO.Exception (ExitCode (..))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -86,6 +87,7 @@ project r gcloudTrack spec =
                     , up = create r'
                     , down = Core.downIfPresent checkProject (delete r')
                     , check = checkProject
+                    , dynamics = [keptAtShutdown]
                     }
   where
     pid = spec.projectSpecProject.projectId

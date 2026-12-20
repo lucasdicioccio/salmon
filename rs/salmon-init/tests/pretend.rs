@@ -409,3 +409,33 @@ fn a_supervisor_ignoring_sigterm_is_cut_off_at_the_shutdown_deadline() {
     // 1 s of deadline, then the 5 s grace period before SIGKILL
     assert!(took >= Duration::from_secs(6), "{took:?}\n{log}");
 }
+
+/// The real host's environment for the supervisor: PID 1's
+/// `shutdown_deadline` in milliseconds, next to the channel's fd.
+#[test]
+fn the_supervisor_sees_the_shutdown_deadline_in_its_environment() {
+    let script = Scratch::new(
+        "sup.sh",
+        "echo \"sup: deadline=$SALMON_INIT_SHUTDOWN_DEADLINE_MS fd=$SALMON_INIT_FD\" >&2\n\
+         trap 'exit 0' TERM\n\
+         while :; do sleep 0.1; done\n",
+    );
+    let conf = Scratch::new(
+        "conf",
+        &format!(
+            "[slot.supervisor]\ncommand = /bin/sh {}\nshutdown_deadline = 2500ms\n",
+            script.path()
+        ),
+    );
+    let mut r = Running::start_with(&["--conf", conf.path()], &["/bin/sleep", "30"]);
+    assert!(
+        r.wait_log("sup: deadline=2500 fd=3", Duration::from_secs(5)),
+        "{}",
+        r.log()
+    );
+    r.signal(libc::SIGUSR2);
+    assert!(r
+        .wait_exit(Duration::from_secs(15))
+        .expect("exits")
+        .success());
+}

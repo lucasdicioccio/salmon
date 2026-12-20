@@ -68,6 +68,7 @@ import GHC.Generics (Generic)
 
 import qualified Salmon.Actions.Dot as Dot
 import qualified Salmon.Actions.UpDown as UpDown
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Invoker, withBinaryStdinAtUp, withInvokerStdin)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
@@ -160,7 +161,7 @@ templateAs r cluster psql server tpl build =
                             unless ok (throwIO (userError ("building template " <> Text.unpack name <> " failed")))
                             lock r'
                         , down = dropIt r'
-                        , dynamics = [toDyn (Dot.OpaqueNode "template build")]
+                        , dynamics = [toDyn (Dot.OpaqueNode "template build"), keptAtShutdown]
                         }
   where
     name = tpl.template_database
@@ -209,7 +210,7 @@ remoteTemplate r psql a tpl build =
                     unless ok (throwIO (userError ("building template " <> Text.unpack name <> " failed")))
                     Remote.upWith a (pure (Postgres.lockTemplateSql name tpl.template_fingerprint)) batch r'
                 , down = Remote.upWith a (pure (Postgres.dropTemplateSql name)) batch r'
-                , dynamics = [toDyn (Dot.OpaqueNode "template build")]
+                , dynamics = [toDyn (Dot.OpaqueNode "template build"), keptAtShutdown]
                 }
   where
     name = tpl.template_database

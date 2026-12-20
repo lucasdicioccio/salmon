@@ -4,6 +4,7 @@
 
 module Salmon.Builtin.Nodes.Filesystem where
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Builtin.Extension
 import Salmon.Op.Ref
 
@@ -494,6 +495,7 @@ scratchDir directory =
             , check = checkScratchDir path
             , up = createScratchDir path
             , down = removeScratchDir path
+            , dynamics = [keptAtShutdown]
             }
   where
     path :: FilePath

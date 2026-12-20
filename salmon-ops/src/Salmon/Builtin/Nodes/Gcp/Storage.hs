@@ -73,6 +73,7 @@ import System.IO (hClose, openTempFile)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess, proc)
 
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
@@ -116,6 +117,7 @@ bucket r gcloudTrack bkt =
                     , up = Core.retryingIO Core.afterEnableRetries Core.afterEnableDelay (create r')
                     , down = Core.downIfPresent checkBucket (delete r')
                     , check = checkBucket
+                    , dynamics = [keptAtShutdown]
                     }
   where
     r' = contramap (RunStorageCommand (BucketsCreate bkt)) r
@@ -622,6 +624,10 @@ bucketContents r gcloudTrack c =
                 , up = bringUp
                 , down = bringDown
                 , check = checkContents
+                , -- emptying the destination deletes its objects: not at shutdown
+                  dynamics = case c.contentsOnDown of
+                    LeaveObjects -> []
+                    EmptyDestination -> [keptAtShutdown]
                 }
   where
     bkt = c.contentsBucket
