@@ -48,6 +48,7 @@ tests =
         , testGroup "what a bouncer is doing" bouncerTests
         , testGroup "one bouncer routing several databases (bouncer_more_databases)" severalDatabasesTests
         , testGroup "a bouncer's pool size and client limit (bouncer_default_pool_size, bouncer_max_client_conn)" poolTests
+        , testGroup "a bouncer's server_login_retry (bouncer_server_login_retry, opt-in)" loginRetryTests
         , testGroup "parseLsn" lsnTests
         , testGroup "parseObserved" observedTests
         , testGroup "the probe script" probeTests
@@ -360,6 +361,7 @@ bouncer =
         , Pair.bouncer_more_databases = Nothing
         , Pair.bouncer_default_pool_size = Nothing
         , Pair.bouncer_max_client_conn = Nothing
+        , Pair.bouncer_server_login_retry = Nothing
         , Pair.bouncer_routing_path = "/etc/pgbouncer/routing.ini"
         , Pair.bouncer_config_dir = "/etc/pgbouncer"
         , Pair.bouncer_listen_port = 6432
@@ -470,6 +472,31 @@ severalDatabasesTests =
     at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
     tails' [] = [[]]
     tails' xs@(_ : rest) = xs : tails' rest
+
+loginRetryTests :: [TestTree]
+loginRetryTests =
+    [ testCase "absent: no line in the ini, the notes and the directive as they were; set: one line after default_pool_size and nothing else changed" $ do
+        let without = Pair.bouncerSetupScript pair bouncer
+            with = Pair.bouncerSetupScript pair retrying
+        assertBool without (not ("server_login_retry" `isInfixOf` without))
+        assertEqual "" (Text.unpack (Text.replace "default_pool_size = 20\n" "default_pool_size = 20\nserver_login_retry = 2\n" (Text.pack without))) with
+    , testCase "the notes gain a line only when it is set, so serve rewrites the ini when it changes" $ do
+        assertEqual "" (notesOf bouncer <> ["server_login_retry 2 s"]) (notesOf retrying)
+        assertBool "" (notesOf retrying /= notesOf retrying{Pair.bouncer_server_login_retry = Just 3})
+    , testCase "the directive: no key when absent, read back when set" $ do
+        case Aeson.toJSON bouncer of
+            Aeson.Object o -> assertBool "no key" (not (KeyMap.member "bouncer_server_login_retry" o))
+            v -> assertFailure (show v)
+        assertEqual "" (Aeson.Success retrying) (Aeson.fromJSON (Aeson.toJSON retrying))
+        assertEqual "" (Aeson.Success bouncer) (Aeson.fromJSON (Aeson.toJSON bouncer))
+    , testCase "a value that is not positive is refused" $ do
+        assertEqual "" [] (Pair.bouncerProblems (withBouncer retrying))
+        assertEqual "" ["bouncer bouncer-1: server_login_retry 0 is not positive"] (Pair.bouncerProblems (withBouncer bouncer{Pair.bouncer_server_login_retry = Just 0}))
+    ]
+  where
+    retrying = bouncer{Pair.bouncer_server_login_retry = Just 2}
+    withBouncer b = pair{Pair.pair_bouncers = [b]}
+    notesOf b = maybe [] (\a -> a.extension.notes) (opAct (Pair.bouncerSetup silent pair b))
 
 -- | A standby streaming from the machine it should be streaming from.
 poolTests :: [TestTree]

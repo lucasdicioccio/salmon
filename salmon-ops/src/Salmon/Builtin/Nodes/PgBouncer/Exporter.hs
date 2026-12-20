@@ -20,6 +20,13 @@ named by @PGPASSFILE@. So:
 * 'passfileOp' derives a @.pgpass@ line from it at @up@\/@check@ time only
   ('renderPassfile'), written @0600@ to the exporter's user
   ('exporter_passfile');
+* the exporter runs as its own system account ('defaultExporterUser',
+  created by 'setup' with "Salmon.Builtin.Nodes.User".'User.serviceUser'),
+  not as @postgres@ as Debian's unit does: PgBouncer's auth file is @0600
+  postgres@ ('PgBouncer.userlistOwnership'), so this account cannot read the
+  other users' passwords, and the password file is the operator's to keep
+  from it. All it can read is its own passfile. 'validateExporter' refuses
+  @root@ and the auth file's owner, as user or as group;
 * the unit's command line is @\/usr\/bin\/env PGPASSFILE=PATH exporter ...@:
   a path, a user name, an address and a port, no password and no digest of
   one. @lib\/pq@ ignores a @passfile=@ in the connection string (it sends it
@@ -47,6 +54,7 @@ module Salmon.Builtin.Nodes.PgBouncer.Exporter (
     ExporterConfig (..),
     pgbouncerExporter,
     defaultExporterPort,
+    defaultExporterUser,
     defaultPassfile,
     connectionString,
     exporterArgs,
@@ -67,6 +75,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Monitoring as Monitoring
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import qualified Salmon.Builtin.Nodes.User as User
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
@@ -98,12 +107,21 @@ data ExporterConfig
     , exporter_passfile :: FilePath
     -- ^ the @.pgpass@ file 'passfileOp' writes from it
     , exporter_user :: Text
-    -- ^ the exporter runs as this user, which owns 'exporter_passfile'
-    -- (Debian's unit runs it as @postgres@, and its package creates no user)
+    -- ^ the exporter runs as this user, which owns 'exporter_passfile' and
+    -- which 'setup' creates as a system account (Debian's unit runs it as
+    -- @postgres@, and its package creates no user)
     , exporter_group :: Text
+    -- ^ that account's group: 'User.serviceUser' gives it a group of its own
+    -- name, so 'setup' creates no other
     , exporter_hardening :: Systemd.Hardening
     }
     deriving (Show, Eq)
+
+{- | The exporter's own account: not @postgres@, which owns PgBouncer's
+auth file, and not @prometheus@, which Debian's other exporters share.
+-}
+defaultExporterUser :: Text
+defaultExporterUser = "pgbouncer-exporter"
 
 -- | The exporter's registered port.
 defaultExporterPort :: Int
@@ -117,7 +135,7 @@ defaultPassfile = "/etc/pgbouncer/exporter.pgpass"
 
 {- | Debian's exporter at the given address on 9127, for the PgBouncer
 listening on the given port, logged in as the given stats user with the
-password in the given file, as @postgres@, unhardened.
+password in the given file, as 'defaultExporterUser', unhardened.
 -}
 pgbouncerExporter :: Text -> Int -> Text -> FilePath -> ExporterConfig
 pgbouncerExporter addr bouncerPort user passwordFile =
@@ -130,8 +148,8 @@ pgbouncerExporter addr bouncerPort user passwordFile =
         , exporter_stats_user = user
         , exporter_password_file = passwordFile
         , exporter_passfile = defaultPassfile
-        , exporter_user = "postgres"
-        , exporter_group = "postgres"
+        , exporter_user = defaultExporterUser
+        , exporter_group = defaultExporterUser
         , exporter_hardening = Systemd.noHardening
         }
 
@@ -179,8 +197,13 @@ validateExporter cfg =
         , ["the passfile and the password file are both " <> quoted (Text.pack cfg.exporter_passfile) | cfg.exporter_passfile == cfg.exporter_password_file]
         , ["user " <> quoted cfg.exporter_user <> " is not one word" | not (oneWord cfg.exporter_user)]
         , ["group " <> quoted cfg.exporter_group <> " is not one word" | not (oneWord cfg.exporter_group)]
+        , ["user " <> quoted cfg.exporter_user <> " could read PgBouncer's auth file: the exporter runs as its own account" | cfg.exporter_user `elem` authFileReaders]
+        , ["group " <> quoted cfg.exporter_group <> " is PgBouncer's auth file's: the exporter runs as its own account" | cfg.exporter_group `elem` authFileReaders]
+        , ["the group of user " <> quoted cfg.exporter_user <> " is " <> quoted cfg.exporter_group <> ", but its account is created with a group of its own name" | cfg.exporter_group /= cfg.exporter_user]
         ]
   where
+    -- root, and the auth file's owner (user and group)
+    authFileReaders = "root" : [n | Just n <- [PgBouncer.userlistOwnership.ownershipUser, PgBouncer.userlistOwnership.ownershipGroup]]
     -- absolute, and one word systemd and a URL pass through untouched
     plainPath p = isAbsolute p && all (\c -> Char.isPrint c && not (Char.isSpace c) && c `notElem` ("\"'\\%$;:&?#=" :: String)) p
 
@@ -238,23 +261,24 @@ systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" cfg.expo
     svc = Systemd.Service Systemd.Simple cfg.exporter_user cfg.exporter_group "0022" (exporterStart cfg) Systemd.OnFailure Systemd.Process "/" cfg.exporter_hardening
     install = Systemd.Install "multi-user.target"
 
-{- | Installs the exporter, writes its passfile and runs it as a systemd
-service, after the given nodes (PgBouncer's own: the exporter exits if the
-bouncer does not answer when it starts, and the passfile's owner must
-exist).
+{- | Installs the exporter, creates its account ('User.serviceUser' of
+'exporter_user'), writes its passfile and runs it as a systemd service,
+after the given nodes (PgBouncer's own: the exporter exits if the bouncer
+does not answer when it starts).
 
 A configuration 'validateExporter' objects to installs nothing and writes
 nothing: a node before everything else throws every objection.
 -}
-setup :: [Op] -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "prometheus-pgbouncer-exporter") -> ExporterConfig -> Op
-setup after r systemctl exporterBin cfg =
+setup :: [Op] -> Reporter Systemd.Report -> Reporter User.Report -> Track' (Binary "systemctl") -> Track' (Binary "useradd") -> Track' (Binary "prometheus-pgbouncer-exporter") -> ExporterConfig -> Op
+setup after r ru systemctl useradd exporterBin cfg =
     Systemd.systemdService r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> case validateExporter cfg of
-        [] -> op "pgbouncer-exporter-setup" (deps ([justInstall exporterBin, passfileOp after cfg] <> after)) id
+        [] -> op "pgbouncer-exporter-setup" (deps ([justInstall exporterBin, account, passfileOp (account : after) cfg] <> after)) id
         problems ->
             op "pgbouncer-exporter-setup" (deps [refusal problems]) id
+    account = User.serviceUser ru useradd (User.User cfg.exporter_user)
     refusal problems =
         op "pgbouncer-exporter-invalid" nodeps $ \actions ->
             actions

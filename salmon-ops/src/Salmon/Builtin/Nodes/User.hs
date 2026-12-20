@@ -98,11 +98,26 @@ user r useradd grp nu =
 
 data UserAddCommand
     = AddUser Text [Text]
+    | AddServiceUser Text
     deriving (Show)
 
 runUserAdd :: Command "useradd" UserAddCommand
 runUserAdd = Command go
   where
+    go (AddServiceUser name) =
+        proc
+            "useradd"
+            [ "--system"
+            , "--user-group"
+            , "--no-create-home"
+            , "--home-dir"
+            , "/nonexistent"
+            , "--shell"
+            , "/usr/sbin/nologin"
+            , "--comment"
+            , "salmon-created service user"
+            , Text.unpack name
+            ]
     go (AddUser name []) =
         proc
             "useradd"
@@ -137,6 +152,29 @@ skipIfUserExists u = do
     pure $ case code of
         ExitSuccess -> Success
         _ -> Failure ("no such user: " <> u.userName)
+
+-------------------------------------------------------------------------------
+
+{- | A system account for one service to run as: @useradd --system
+--user-group --no-create-home --home-dir /nonexistent --shell
+/usr/sbin/nologin@, so a system uid, its own group of the same name, no
+home, no login shell, no password. Skipped when @getent passwd@ knows the
+name (an existing account is used as it is, whatever it is). Never removed:
+files it owned would be left to whoever gets its uid next.
+-}
+serviceUser :: Reporter Report -> Track' (Binary "useradd") -> User -> Op
+serviceUser r useradd u =
+    withBinary useradd runUserAdd cmd $ \add ->
+        op "service-user" nodeps $ \actions ->
+            actions
+                { help = "creates a system account for a service: " <> u.userName
+                , ref = mkRef "service-user" u.userName
+                , check = skipIfUserExists u
+                , up = add r'
+                }
+  where
+    cmd = AddServiceUser u.userName
+    r' = contramap (RunUserAdd cmd) r
 
 -------------------------------------------------------------------------------
 

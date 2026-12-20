@@ -249,6 +249,12 @@ data Bouncer
     , bouncer_max_client_conn :: Maybe Int
     -- ^ pgbouncer's @max_client_conn@: client connections it accepts in all.
     -- Absent is 'defaultMaxClientConn'. Read it through 'maxClientConn'.
+    , bouncer_server_login_retry :: Maybe Int
+    -- ^ pgbouncer's @server_login_retry@, in whole seconds: how long it waits
+    -- after a failed login to a server before trying again. Opt-in, with no
+    -- default of salmon's: absent (also from a directive written before this
+    -- field existed) writes no line, so pgbouncer keeps its own (15 s), and
+    -- the key is left out of the directive.
     }
     deriving (Eq, Show, Generic)
 
@@ -269,7 +275,13 @@ maxClientConn :: Bouncer -> Int
 maxClientConn b = fromMaybe defaultMaxClientConn b.bouncer_max_client_conn
 
 instance FromJSON Bouncer
-instance ToJSON Bouncer
+
+-- | Generic, but an absent 'bouncer_server_login_retry' is left out, so the
+-- directive of a bouncer without it is the bytes it was.
+instance ToJSON Bouncer where
+    toJSON b = case genericToJSON defaultOptions b of
+        Aeson.Object o | b.bouncer_server_login_retry == Nothing -> Aeson.Object (KeyMap.delete "bouncer_server_login_retry" o)
+        v -> v
 
 {- | One database of the pair as a bouncer's clients see it: the name they
 connect to, and the database it resolves to on whichever member is the
@@ -332,6 +344,10 @@ bouncerProblems pair =
                | poolSize b > 0
                , maxClientConn b > 0
                , poolSize b > maxClientConn b
+               ]
+            <> [ "bouncer " <> b.bouncer_name <> ": server_login_retry " <> Text.pack (show n) <> " is not positive"
+               | Just n <- [b.bouncer_server_login_retry]
+               , n <= 0
                ]
         | b <- pair.pair_bouncers
         , let aliases = map routed_alias (routedDatabases b)
@@ -1910,6 +1926,10 @@ bouncerSetup r pair b =
                     <> [ "pool: default_pool_size " <> Text.pack (show (poolSize b)) <> ", max_client_conn " <> Text.pack (show (maxClientConn b))
                        | isJust b.bouncer_default_pool_size || isJust b.bouncer_max_client_conn
                        ]
+                    -- likewise, only when declared
+                    <> [ "server_login_retry " <> Text.pack (show n) <> " s"
+                       | Just n <- [b.bouncer_server_login_retry]
+                       ]
             , up = do
                 (code, out, err) <- sshToTarget pair (OnBouncer b) (bouncerSetupScript pair b)
                 runReporter r (Acted b.bouncer_name code (Text.strip (out <> err)))
@@ -1959,7 +1979,7 @@ bouncerSetupScript pair b =
               PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
             , PgBouncer.bouncer_max_client_conn = maxClientConn b
             , PgBouncer.bouncer_default_pool_size = poolSize b
-            , PgBouncer.bouncer_server_login_retry = Nothing
+            , PgBouncer.bouncer_server_login_retry = b.bouncer_server_login_retry
             , PgBouncer.bouncer_admin_users = [b.bouncer_console_user]
             , PgBouncer.bouncer_routing_file = Just b.bouncer_routing_path
             , -- the ini as it was (auth_type = md5). The pre-provisioned auth

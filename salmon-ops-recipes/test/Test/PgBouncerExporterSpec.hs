@@ -21,7 +21,10 @@ import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack, node
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
 import Salmon.Builtin.Nodes.PgBouncer.Exporter (ExporterConfig (..))
 import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import qualified Salmon.Builtin.Nodes.User as User
+import System.Process (CmdSpec (..), CreateProcess (..))
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef)
@@ -36,7 +39,7 @@ tests =
         [ testCase "the unit's bytes: env PGPASSFILE=..., the exporter, no password; after pgbouncer.service" $
             assertEqual
                 ""
-                "[Unit]\nDescription=Prometheus pgbouncer_exporter (from Salmon)\nAfter=network-online.target pgbouncer.service\n\n\n[Service]\nType=simple\nUser=postgres\nGroup=postgres\nUMask=0022\nExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter --web.listen-address=0.0.0.0:9127 --pgBouncer.connectionString=postgres://pgbouncer_stats@127.0.0.1:6432/pgbouncer?sslmode=disable --pgBouncer.pid-file=\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
+                "[Unit]\nDescription=Prometheus pgbouncer_exporter (from Salmon)\nAfter=network-online.target pgbouncer.service\n\n\n[Service]\nType=simple\nUser=pgbouncer-exporter\nGroup=pgbouncer-exporter\nUMask=0022\nExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter --web.listen-address=0.0.0.0:9127 --pgBouncer.connectionString=postgres://pgbouncer_stats@127.0.0.1:6432/pgbouncer?sslmode=disable --pgBouncer.pid-file=\nRestart=on-failure\nKillMode=process\nWorkingDirectory=/\n\n\n[Install]\nWantedBy=multi-user.target\n\n"
                 (Systemd.render_config (Exporter.systemdConfig cfg))
         , testCase "an IPv6 listen address is bracketed" $
             assertEqual "" ["--web.listen-address=[::]:9200"] (take 1 (Exporter.exporterArgs cfg{exporter_listen_addr = "::", exporter_listen_port = 9200}))
@@ -50,6 +53,27 @@ tests =
         , refuses "the exporter on PgBouncer's port" "both on port 6432" cfg{exporter_listen_port = 6432}
         , refuses "a port that is not one" "port 70000 is not a port" cfg{exporter_listen_port = 70000}
         , refuses "a listen address that is not a host" "is not a host" cfg{exporter_listen_addr = "0.0.0.0 "}
+        , testCase "the exporter's own account by default, not postgres" $
+            assertEqual "" ("pgbouncer-exporter", "pgbouncer-exporter") (exporter_user cfg, exporter_group cfg)
+        , refuses "running as postgres, the auth file's owner" "user \"postgres\" could read PgBouncer's auth file" cfg{exporter_user = "postgres", exporter_group = "postgres"}
+        , refuses "running as root" "user \"root\" could read PgBouncer's auth file" cfg{exporter_user = "root", exporter_group = "root"}
+        , refuses "the auth file's group" "group \"postgres\" is PgBouncer's auth file's" cfg{exporter_group = "postgres"}
+        , refuses "a group that is not the account's own" "is created with a group of its own name" cfg{exporter_group = "monitoring"}
+        , testCase "the account: a system user with its own group, no home, no shell" $
+            assertEqual
+                ""
+                ["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--comment", "salmon-created service user", "pgbouncer-exporter"]
+                (argvOf (Binary.prepare User.runUserAdd (User.AddServiceUser "pgbouncer-exporter")))
+        , testCase "the account exists before the passfile it owns and before the service" $ do
+            let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack cfg))
+                account = mkRef "service-user" ("pgbouncer-exporter" :: Text)
+                passfile = mkRef "file-contents" ("/etc/pgbouncer/exporter.pgpass" :: FilePath)
+            assertBool "the account node is there" (Map.member account (Dag.dagNodes dag))
+            assertBool "the passfile waits for it" (account `elem` Dag.dependenciesOf dag passfile)
+        , testCase "an invalid configuration creates no account" $ do
+            let texts = graphTexts (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack cfg{exporter_user = "postgres", exporter_group = "postgres"})
+            assertBool "" (any ("refuses an invalid pgbouncer_exporter configuration" `Text.isInfixOf`) texts)
+            assertBool "" (not (any ("creates a system account" `Text.isInfixOf`) texts))
         , testCase "the passfile line escapes : and \\ (the format's escape)" $
             assertEqual "" (Right "127.0.0.1:6432:pgbouncer:pgbouncer_stats:s3\\:cr\\\\et\n") (Exporter.passfileLine cfg "s3:cr\\et")
         , testCase "a password with a newline is refused, the text naming the path and not the password" $
@@ -66,12 +90,12 @@ tests =
                 assertEqual "" "127.0.0.1:6432:pgbouncer:pgbouncer_stats:pa\\:ss\n" rendered
         , testCase "a missing password file fails at up, not when the graph is built" $ do
             let c = cfg{exporter_password_file = "/nonexistent/salmon-test/stats.pw"}
-                texts = graphTexts (Exporter.setup [] silent ignoreTrack ignoreTrack c)
+                texts = graphTexts (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack c)
             assertBool "the graph builds and folds" (not (null texts))
             r <- try (Exporter.renderPassfile c) :: IO (Either IOException Text)
             assertBool "reading it now fails" (either (const True) (const False) r)
         , testCase "no help or note of the graph holds the password file's content or a digest of it" $ do
-            let g = Exporter.setup [] silent ignoreTrack ignoreTrack cfg
+            let g = Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack cfg
                 passfileNodes = [e | a <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g))), let e = extension a, "exporter.pgpass" `Text.isInfixOf` help e]
             assertBool "the passfile node is there" (not (null passfileNodes))
             -- the unit file's own content-hash is of public bytes; the passfile's contents are IO, so none
@@ -79,11 +103,11 @@ tests =
             assertEqual "" [] [t | t <- graphTexts g, "stats.pw" `Text.isInfixOf` t, "content-hash" `Text.isInfixOf` t]
         , testCase "the passfile and the service wait for the nodes given (PgBouncer's)" $ do
             let marker = op "marker" nodeps (\a -> a{ref = mkRef "marker" ("bouncer" :: Text)})
-                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Exporter.setup [marker] silent ignoreTrack ignoreTrack cfg))
+                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (Exporter.setup [marker] silent silent ignoreTrack ignoreTrack ignoreTrack cfg))
                 passfile = mkRef "file-contents" ("/etc/pgbouncer/exporter.pgpass" :: FilePath)
             assertBool "the passfile waits for it" (mkRef "marker" ("bouncer" :: Text) `elem` Dag.dependenciesOf dag passfile)
         , testCase "an invalid configuration: a refusal node before everything, no passfile" $ do
-            let texts = graphTexts (Exporter.setup [] silent ignoreTrack ignoreTrack cfg{exporter_stats_user = "pgbouncer"})
+            let texts = graphTexts (Exporter.setup [] silent silent ignoreTrack ignoreTrack ignoreTrack cfg{exporter_stats_user = "pgbouncer"})
             assertBool "" (any ("refuses an invalid pgbouncer_exporter configuration" `Text.isInfixOf`) texts)
             assertBool "" (not (any ("exporter.pgpass" `Text.isInfixOf`) texts))
         , testCase "statsAuthUser is the same password file, for PgBouncer's auth file" $
@@ -105,6 +129,11 @@ tests =
 cfg :: ExporterConfig
 cfg = Exporter.pgbouncerExporter "0.0.0.0" 6432 "pgbouncer_stats" "/etc/pgbouncer/stats.pw"
 
+argvOf :: CreateProcess -> [String]
+argvOf p = case cmdspec p of
+    RawCommand exe args -> exe : args
+    ShellCommand c -> [c]
+
 graphTexts :: Op -> [Text]
 graphTexts g = concat [help e : notes e | a <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g))), let e = extension a]
 
@@ -119,6 +148,7 @@ bouncer =
         , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
         , PgBouncer.bouncer_max_client_conn = 100
         , PgBouncer.bouncer_default_pool_size = 20
+        , PgBouncer.bouncer_server_login_retry = Nothing
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Nothing
         , PgBouncer.bouncer_auth = PgBouncer.ScramAuth
