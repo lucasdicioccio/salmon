@@ -8772,6 +8772,74 @@ is a changed representative. A declared fingerprint is checked by feeding the by
 (tried by hand with gpg 2.4 on an armored and a binary export; the node itself has not been run against `/etc/apt`).
 Layer 0 only: suite resolution, destination extension, the notes and the digest.
 
+**PgBouncer from PGDG (feature `01187ccf`, owner's decision after PR 416: "wire PGDG").** Opt-in; nothing renders
+differently for a caller that does not ask. Three pieces:
+
+- `Debian.AptRepository.aptRepositoryAfter before repo`: `aptRepository` with nodes injected before the key node
+  (so before any file of the repository is written). `aptRepository = aptRepositoryAfter []`, node for node (pinned
+  in `AptRepositorySpec`). `refuseOtherSources repo` is such a node: its `up` throws `OtherSourcesFound` while any
+  file of `sources.list`/`sources.list.d/*.{list,sources}` other than the repository's own `.sources` names its host
+  on a non-comment line (`sourcesNaming`, pure). Reason: a second stanza for one URI with another `Signed-By` makes
+  every `apt-get update` on the machine fail, and the other file is not salmon's to edit or remove.
+- `Debian.Pgdg`: `pgdgOnly patterns` is PGDG as **`salmon-pgdg`** (every file `salmon-pgdg.*`, names PGDG's own
+  instructions do not use, so the repository's unconditional `down` only removes what salmon wrote), the key
+  **embedded** (`pgdgKeyBytes`, `KeyBytes`, copied from postgresql.org's `ACCC4CF8.asc` on 2026-12-20: 4812 bytes,
+  sha256 `0144068502a1…e8e76`, no expiry; both pinned in `AptRepositorySpec`) and checked by `gpg` against
+  `pgdgFingerprint` (`B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8`) before it is installed, only `patterns` at priority
+  500 (everything else from PGDG at 1: `postgresql-common` and the libraries stay the distribution's).
+  `pgdgSource repo :: Track' ()` is `aptRepositoryAfter [deb gpg, deb ca-certificates, refuseOtherSources repo]`:
+  the images have neither, and without `ca-certificates` `apt-get update` cannot verify `https://apt.postgresql.org`,
+  **prints a warning and exits 0** (observed). `Debian.AptRepository.pgdg` (key file + declared fingerprint, name
+  `pgdg`) is unchanged. Two users of PGDG on one machine must share one `pgdgOnly` value with every pattern (two
+  `salmon-pgdg` declarations with different pins collide: same refs, different notes).
+- `PgBouncer.Pgdg.pgbouncerVia repo wanted` (`pgbouncerFromPgdg` = `salmon-pgdg` pinned to `pgbouncer`, wanted
+  `loadBalanceHostsMinVersion`): **one node, not a `deb`**, `pgbouncer-from-repository`, whose `check` is the
+  installed version (`/usr/sbin/pgbouncer --version`; absent or older is `Failure`) and whose `up` is `apt-get install
+  -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold pgbouncer` (`installArgs`, pinned). One
+  command installs on a fresh machine and upgrades a machine holding the distribution's older package (which a `deb`
+  node calls done). `--force-confold` because `PgBouncer.setupUnit` writes `/etc/pgbouncer/pgbouncer.ini` with no edge
+  to the install (in a sequential walk, before it), the package ships that path as a conffile, and dpkg's prompt reads
+  the detached stdin and fails: `end of file on stdin at conffile prompt`. `down` does nothing (package kept);
+  `batchPackages` does not see it. A candidate still too old is left to `PgBouncer.versionAtLeast` to refuse.
+- **Fixed on the way: `checkIndexFresh` compares the index files' ctime, not their mtime.** apt sets an index
+  file's mtime to the server's `Last-Modified` (PGDG's lists: 2026-12-18, the sources file written 2026-12-20), so
+  the index node failed its check after every `apt-get update` and ran again on every pass, for every
+  `AptRepository` user (pgvector through `pgdg`, NetBird, Google's ops agent). Only `check` changed; no help, note,
+  ref or file.
+
+**Ran (Layer 2 by hand, rootless podman, not an in-tree spec):** the real `salmon-control-plane run up` on the
+`PatroniBouncerTarget` directive that `config` produced from `test/fixtures/control-plane-patroni-declaration.json`
+with `pb_pgbouncer_from_pgdg: true`, as root in `docker.io/library/debian:bookworm` and `docker.io/library/ubuntu:24.04`
+(the host-built binary run through a copy of the host's `ld-linux`/libc with `--library-path`, since the host's glibc
+2.43 is newer than either image's; `LANG=C.UTF-8`, see below). Both: fresh image → PGDG's key checked by `gpg` and
+installed, `salmon-pgdg.sources`/`.pref` written, index refreshed, PgBouncer **1.26.2** (`1.26.2-1.pgdg12+1`,
+`1.26.2-1.pgdg24.04+1`), `pgbouncer-version-at-least` satisfied; a second `run up` skips every PGDG node and the
+version check (after the ctime fix; before it, the index node re-ran). With the distribution's package installed
+first (bookworm 1.18.0, noble 1.22.0) one `run up` upgraded both to 1.26.2. A bookworm image with a hand-written
+`/etc/apt/sources.list.d/pgdg.list` naming `apt.postgresql.org`: the guard refused, naming the file, and no
+`salmon-pgdg` file was written. In every run only `systemd-service` failed afterwards (no systemd in the container:
+`systemctl daemon-reload`, "Failed to connect to bus"). **Not run:** `run down`; `serve`; a machine with systemd (the
+unit starting on PGDG's binary, the package scripts' restart of `pgbouncer.service` during an upgrade under a running
+unit); arm64; Debian trixie or Ubuntu 22.04 with PGDG; a key rotation by PGDG; anything over the control plane's ssh
+self-call (the directive was run locally in the container).
+
+**Seen while running it, pre-existing, not fixed here (also true of the distribution's path, tried on
+`debian:trixie` with an unopted bouncer):** (1) the bouncer's first `run up` on a fresh machine fails twice: the
+`deb pgbouncer` node stops at dpkg's conffile prompt (above; the PGDG path avoids it with `--force-confold`, the
+distribution's `deb` does not), and `userlist.txt` fails with `getUserEntryForName: does not exist (no such user)`
+because its owner is created by the package and the file has no edge to the install; a second `run up` converges
+the userlist, but a half-configured package stops at the prompt again (seen through a `deb` node on bookworm before
+the PGDG node replaced it). Fixing the distribution's path (an edge, or `--force-confold` in `deb`'s argv) changes
+what existing declarations render; left to the owner. (2) Under a
+non-UTF-8 locale (an image's default `POSIX`), `run up`'s printed report died on a non-ASCII character
+(`<stdout>: commitBuffer: invalid argument (cannot encode character '\226')`) mid-`apt-get`, which then exited 100.
+
+**Owner's answers (PR 445's form, 2026-12-20; none needed code):** the **embedded** signing key is accepted
+(digest and fingerprint pinned; a key rotation by PGDG needs a salmon release). The guard **keeps refusing** a machine
+that already has another source for `apt.postgresql.org` (no `ignoreTrack` + version-check variant). Merge once the
+answers are recorded. The two pre-existing problems above (the distribution path's first `run up`, the non-UTF-8
+report crash) got no decision here and stay as they are.
+
 Template databases: `Postgres.cloneDatabase` (a `CREATE DATABASE … TEMPLATE` node, whose
 `Retention` says whether `down` drops it — `retainedClone` for an open PR's environment,
 `disposableClone` for a test fixture or a merged PR) and
@@ -10777,8 +10845,16 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
     2025-01-10; multi-host `host=` itself is 1.17.0's, round robin only). Enforced on the bouncer machine by
     `PgBouncer.versionAtLeast` (`/usr/sbin/pgbouncer --version`, after the install, as an extra of
     `PgBouncer.setupUnit`, so the unit, the same one `PgBouncer.setup` writes, is not started on an ini the binary
-    would not load). Debian trixie's 1.24.1 passes; bookworm's 1.18 and Ubuntu 24.04's 1.22 are refused (use
-    PGDG's apt repository there; not wired).
+    would not load). Debian trixie's 1.24.1 passes; bookworm's 1.18 and Ubuntu 24.04's 1.22 are refused; there,
+    set `pb_pgbouncer_from_pgdg: true` on the bouncer (feature `01187ccf`, see "PgBouncer from PGDG" under
+    `Debian.AptRepository`): the directive gets `bset_pgbouncer_from_pgdg: true` (absent otherwise, and `false` is
+    written as absent, so an existing declaration's directive is unchanged), and both the install and the version
+    check use `PgBouncer.Pgdg.pgbouncerFromPgdg` in place of `Debian.pgbouncer`. The bouncer's node gets one note
+    when opted in, none otherwise. With `mon_pgbouncer` too, the bouncer's node carries the exporter's note first and
+    then the PGDG one; either alone renders exactly what it did before (the combination is new, so no existing
+    declaration changes). The exporter's package (`prometheus-pgbouncer-exporter`) still comes from the
+    distribution: PGDG is pinned to priority 1 for everything but `pgbouncer`. Pinned by `ControlPlanePatroniMonitoringSpec`
+    ("with pb_pgbouncer_from_pgdg too"), Layer 0 only; the combination has not run on a machine.
   - **Reconnection time**: by default the ini sets no `server_login_retry`, so PgBouncer waits its default 15 s
     after a failed server connection before the next attempt (on the next host). Measured below. PgBouncer's
     documentation recommends lowering it with several hosts: `pb_server_login_retry` does, opt-in (next bullet).

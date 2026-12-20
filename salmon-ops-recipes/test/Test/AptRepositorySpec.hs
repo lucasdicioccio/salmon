@@ -13,10 +13,17 @@ import qualified Data.List.NonEmpty as NEList
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import qualified Data.ByteString as ByteString
 
 import Salmon.Builtin.Extension (Extension (..), Op, opAct)
 import Salmon.Builtin.Nodes.Debian.AptRepository
+import qualified Salmon.Builtin.Nodes.Debian.OS as DebianOS
+import Salmon.Builtin.Nodes.Debian.Pgdg (pgdgFingerprint, pgdgKeyBytes, pgdgOnly, pgdgSource)
+import Salmon.Builtin.Nodes.PgBouncer.Pgdg (installArgs, pgbouncerFromPgdg, pgdgPgbouncerRepository)
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Op.Track (run)
+import Salmon.Builtin.Nodes.Binary (justInstall)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Eval (expand)
 
@@ -116,8 +123,88 @@ tests =
             assertEqual "" ["AAAA", "CCCC"] (primaryFingerprints (colons <> colonsSecond))
         , testCase "no key, no fingerprint" $
             assertEqual "" [] (primaryFingerprints "")
+        , testCase "aptRepositoryAfter [] is aptRepository, node for node" $
+            assertEqual "" (described (aptRepository repo)) (described (aptRepositoryAfter [] repo))
+        , testCase "another source naming the host is found; comments, other hosts and our own file are not" $
+            assertEqual
+                ""
+                ["/etc/apt/sources.list.d/pgdg.list", "/etc/apt/sources.list"]
+                ( sourcesNaming
+                    "apt.postgresql.org"
+                    "/etc/apt/sources.list.d/salmon-pgdg.sources"
+                    [ ("/etc/apt/sources.list.d/salmon-pgdg.sources", "URIs: https://apt.postgresql.org/pub/repos/apt\n")
+                    , ("/etc/apt/sources.list.d/pgdg.list", "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main\n")
+                    , ("/etc/apt/sources.list.d/debian.sources", "URIs: http://deb.debian.org/debian\n# apt.postgresql.org was here\n")
+                    , ("/etc/apt/sources.list", "  deb http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main\n")
+                    ]
+                )
+        , testCase "PGDG's embedded key is the published one (sha256 pinned) and its fingerprint is pinned" $ do
+            assertEqual "" 4812 (ByteString.length pgdgKeyBytes)
+            assertEqual "" "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76" (keyBytesDigest pgdgKeyBytes)
+            assertEqual "" "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8" pgdgFingerprint
+            assertBool "armored" (isArmored pgdgKeyBytes)
+        , testCase "salmon-pgdg: its own file names, PGDG's URI and suite, only pgbouncer" $ do
+            let r = pgdgPgbouncerRepository
+            assertEqual "" "/etc/apt/sources.list.d/salmon-pgdg.sources" (sourcesPath r)
+            assertEqual "" "/etc/apt/preferences.d/salmon-pgdg.pref" (preferencesPath r)
+            assertEqual "" "/etc/apt/keyrings/salmon-pgdg.asc" (keyDestination r)
+            assertEqual
+                ""
+                ( Text.unlines
+                    [ "Types: deb"
+                    , "URIs: https://apt.postgresql.org/pub/repos/apt"
+                    , "Suites: noble-pgdg"
+                    , "Components: main"
+                    , "Signed-By: /etc/apt/keyrings/salmon-pgdg.asc"
+                    ]
+                )
+                (renderSources r (resolveSuite r.repoSuite "noble"))
+            assertEqual "" (OnlyPackages ("pgbouncer" NEList.:| [])) r.repoPin
+            assertEqual "" r (pgdgOnly ("pgbouncer" NEList.:| []))
+            assertEqual
+                ""
+                [ ("refreshes the apt index for salmon-pgdg", ["repository: https://apt.postgresql.org/pub/repos/apt", "key fingerprint pinned: " <> pgdgFingerprint, "only packages: pgbouncer"])
+                , ("installs the signing key for salmon-pgdg", ["pinned fingerprint: " <> pgdgFingerprint, "key given inline, sha256: 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76"])
+                ]
+                (take 2 (keyAndIndex (run (pgdgSource r) ())))
+        , testCase "the PGDG source installs gpg and ca-certificates and checks for another source before the key" $ do
+            let refs = refsOf (run (pgdgSource pgdgPgbouncerRepository) ())
+            mapM_
+                (\r -> assertBool (show r) (r `elem` refs))
+                [ mkRef "debian-deb" ("gpg" :: Text)
+                , mkRef "debian-deb" ("ca-certificates" :: Text)
+                , mkRef "apt-repository-no-other-source" ("/etc/apt" :: FilePath, "salmon-pgdg" :: Text)
+                ]
+        , testCase "the distribution's pgbouncer installer is unchanged: the package and its index, nothing from PGDG" $
+            assertEqual
+                ""
+                [("installs pgbouncer", mkRef "debian-deb" ("pgbouncer" :: Text))]
+                [(h, r) | (h, r) <- describedRefs (justInstall DebianOS.pgbouncer), h /= "refreshes apt's package lists unless they already offer pgbouncer"]
+        , testCase "PgBouncer from PGDG: one install-or-upgrade node over the repository, no deb node, conffiles kept" $ do
+            let refs = refsOf (justInstall pgbouncerFromPgdg)
+            assertEqual "" (Just (mkRef "pgbouncer-from-repository" ("salmon-pgdg" :: Text, "1.24.0" :: Text))) (case refs of (x : _) -> Just x; [] -> Nothing)
+            mapM_
+                (\r -> assertBool (show r) (r `elem` refs))
+                [ mkRef "apt-repository-index" ("salmon-pgdg" :: Text)
+                , mkRef "apt-repository-key" ("/etc/apt/keyrings/salmon-pgdg.asc" :: FilePath)
+                ]
+            assertBool "no deb node for pgbouncer" (mkRef "debian-deb" ("pgbouncer" :: Text) `notElem` refs)
+            assertEqual
+                ""
+                ["install", "-y", "-q", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "pgbouncer"]
+                installArgs
         ]
   where
+    described :: Op -> [(Text, [Text], Ref)]
+    described o =
+        [ (act.extension.help, act.extension.notes, act.extension.ref)
+        | n <- toList (runIdentity (expand o))
+        , Just act <- [opAct n]
+        ]
+    describedRefs :: Op -> [(Text, Ref)]
+    describedRefs o = [(h, r) | (h, _, r) <- described o]
+    refsOf :: Op -> [Ref]
+    refsOf o = [r | (_, _, r) <- described o]
     -- Help and notes of the index and key nodes, the two the key reaches.
     keyAndIndex :: Op -> [(Text, [Text])]
     keyAndIndex o =

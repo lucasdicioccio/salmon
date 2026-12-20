@@ -402,6 +402,7 @@ plannedBouncers cp =
                         <$> cp.cp_replicas
                 , bset_agent = agentSpecOf <$> cp.cp_monitoring
                 , bset_stats = bouncerStatsOf =<< cp.cp_monitoring
+                , bset_pgbouncer_from_pgdg = if b.pb_pgbouncer_from_pgdg == Just True then Just True else Nothing
                 }
         }
     | b <- cp.cp_bouncers

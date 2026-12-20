@@ -262,6 +262,14 @@ data BouncerSeed
     -- waits after a failed connection to a box before trying the next one.
     -- Absent: no line in the ini, so PgBouncer's default (15 s), and the
     -- ini every bouncer rendered before this field existed.
+    , pb_pgbouncer_from_pgdg :: Maybe Bool
+    -- ^ @true@: install PgBouncer from PGDG's apt repository
+    -- (@apt.postgresql.org@, its key in the binary and pinned by
+    -- fingerprint, only @pgbouncer@ taken from it), for Debian bookworm or
+    -- Ubuntu 24.04, whose own PgBouncer (1.18, 1.22) is older than the 1.24.0
+    -- the bouncer's @load_balance_hosts@ needs. Refused on a machine that
+    -- has another source for @apt.postgresql.org@. Absent or @false@: the
+    -- distribution's package, as before.
     }
     deriving (Eq, Show, Generic)
 

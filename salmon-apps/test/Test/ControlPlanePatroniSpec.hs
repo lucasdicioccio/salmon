@@ -836,6 +836,34 @@ graphTests =
         assertBool (show (Dag.dagOrder dag)) (version `elem` Dag.dagOrder dag)
         assertEqual "one setup node" 1 (length setups)
         assertBool "the setup (and so the service) after the version check" (all (\r -> reaches dag r version) setups)
+    , testCase "on a bouncer: PGDG's repository is opt-in, and absent from the directive and the graph by default" $ do
+        let b = firstOf (planOf seed0).ppl_bouncers
+            dag = foldOf (bouncerTargetOp b.pbo_setup)
+            offB = firstOf (planOf seed0{cp_bouncers = [bouncerA{pb_pgbouncer_from_pgdg = Just False}, bouncerB]}).ppl_bouncers
+            kinds = [r | r <- Dag.dagOrder dag, any (`Text.isInfixOf` Text.pack (show r)) ["apt-repository", "pgbouncer-from-repository", "salmon-pgdg"]]
+        assertEqual "" Nothing b.pbo_setup.bset_pgbouncer_from_pgdg
+        assertEqual "false is the same directive as absent" b offB
+        assertEqual "" [] kinds
+        case Aeson.toJSON b.pbo_setup of
+            Aeson.Object o -> assertBool "no key in the directive" (not (KeyMap.member "bset_pgbouncer_from_pgdg" o))
+            other -> assertFailure (show other)
+        assertEqual "no note on the bouncer" [] [n | e <- allExts dag, n <- e.notes, "PGDG" `Text.isInfixOf` n]
+    , testCase "on a bouncer opting in: PgBouncer installed or upgraded from PGDG, before the version check" $ do
+        let b = firstOf (planOf seed0{cp_bouncers = [bouncerA{pb_pgbouncer_from_pgdg = Just True}, bouncerB]}).ppl_bouncers
+            dag = foldOf (bouncerTargetOp b.pbo_setup)
+            version = mkRef "pgbouncer-version-at-least" ("1.24.0" :: Text)
+            install = mkRef "pgbouncer-from-repository" ("salmon-pgdg" :: Text, "1.24.0" :: Text)
+            pkg = mkRef "debian-deb" ("pgbouncer" :: Text)
+            index = mkRef "apt-repository-index" ("salmon-pgdg" :: Text)
+            guard = mkRef "apt-repository-no-other-source" ("/etc/apt" :: FilePath, "salmon-pgdg" :: Text)
+            key = mkRef "apt-repository-key" ("/etc/apt/keyrings/salmon-pgdg.asc" :: FilePath)
+        assertEqual "" (Just True) b.pbo_setup.bset_pgbouncer_from_pgdg
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertBool "the version check after the install" (reaches dag version install)
+        assertBool "the install after the repository's index" (reaches dag install index)
+        assertBool "no deb node for pgbouncer (it would stop at dpkg's conffile prompt)" (pkg `notElem` Dag.dagOrder dag)
+        assertBool "the key after the guard against another PGDG source" (reaches dag key guard)
+        assertBool "a note on the bouncer" (any (\e -> any ("PGDG" `Text.isInfixOf`) e.notes) (allExts dag))
     , testCase "on a HAProxy box: HAProxy, and no PgBouncer" $ do
         let h = firstOf (planOf seed0).ppl_haproxies
             dag = foldOf (haproxyTargetOp h.pha_setup)
@@ -1126,7 +1154,7 @@ genSeed = do
         traverse
             ( \i -> do
                 pin <- elements [Nothing, Nothing, Just "haproxy-1"]
-                pure (BouncerSeed (Text.pack ("bouncer-" <> show i)) "root" (Text.pack ("10.0.0." <> show (10 + i))) pin Nothing Nothing Nothing Nothing Nothing)
+                pure (BouncerSeed (Text.pack ("bouncer-" <> show i)) "root" (Text.pack ("10.0.0." <> show (10 + i))) pin Nothing Nothing Nothing Nothing Nothing Nothing)
             )
             [1 .. nBouncers :: Int]
     nApps <- choose (1, 3)
@@ -1206,10 +1234,10 @@ haproxyB :: HaproxyBoxSeed
 haproxyB = HaproxyBoxSeed "haproxy-b" "root" "10.0.0.7" Nothing Nothing (Just 5000)
 
 bouncerA :: BouncerSeed
-bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" Nothing (Just "bouncer-a.apps") Nothing Nothing Nothing Nothing
+bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" Nothing (Just "bouncer-a.apps") Nothing Nothing Nothing Nothing Nothing
 
 bouncerB :: BouncerSeed
-bouncerB = BouncerSeed "bouncer-b" "root" "10.0.0.5" (Just "haproxy-b") Nothing (Just 6433) (Just 300) Nothing Nothing
+bouncerB = BouncerSeed "bouncer-b" "root" "10.0.0.5" (Just "haproxy-b") Nothing (Just 6433) (Just 300) Nothing Nothing Nothing
 
 seed0 :: PatroniControlPlaneSeed
 seed0 =
