@@ -22,7 +22,8 @@ argv alone ('personality'):
     @--follow-cache@ when the registry cannot be reached, is where the seeds
     come from. Its first @SIGTERM@ (@salmon-init@ shutting down) makes it
     stand down: every service it holds let go, dependants first, then exit
-    ('standDownProducer').
+    ('standDownProducer'); with 'roleDownAtShutdown', every effect's
+    @down@ first, within a budget.
   * __the client__: argv0 named @\<role\>ctl@ (a symlink), or a first
     argument @ctl@. @reboot@, @poweroff@ and @halt@ go to PID 1's control
     socket, so they work while the supervisor is wedged or restarting;
@@ -57,6 +58,7 @@ module Salmon.Builtin.RoleSupervisor (
     superviseRoleWith,
     standDownOrigin,
     standDownProducer,
+    standDownMessage,
     installStandDown,
     serveCommand,
     Boot (..),
@@ -134,6 +136,14 @@ data Role = Role
     -- --follow-cache DIR@, @--status-sink PATH@, ...); @--once@ is refused
     , roleInitControl :: !FilePath
     -- ^ PID 1's control socket, where the client sends @reboot@\/@poweroff@\/@halt@
+    , roleDownAtShutdown :: !(Maybe Int)
+    -- ^ off ('Nothing', the default): a shutdown lets go of the services
+    -- alone and every one-shot effect stays for the next boot. @Just n@: a
+    -- shutdown is a full down ('Serve.ShutdownFullDown'): every seed
+    -- retired and every node's @down@ run, dependants first, the services
+    -- let go as the pass reaches them, the pass cut off after @n@ seconds.
+    -- Keep @n@ under @salmon-init@'s @shutdown_deadline@ (30 s unless the
+    -- supervisor slot says otherwise), or PID 1 kills the supervisor first.
     }
     deriving (Show, Eq)
 
@@ -151,6 +161,7 @@ defaultRole name =
         , roleListen = "/run/" <> name <> "/serve.sock"
         , roleServeArgs = []
         , roleInitControl = SalmonInit.controlPath
+        , roleDownAtShutdown = Nothing
         }
 
 -- | @\<name\>ctl@.
@@ -327,14 +338,33 @@ for that (the action given: 'installStandDown''s), says so on the console,
 and pushes 'Serve.Shutdown': the loop finishes the command in hand, lets
 go of every service it holds, dependants first, and ends, and the
 supervisor exits. Nothing else is torn down: the files, databases and
-other one-shot effects stay for the next boot. The deadline is PID 1's
-alone; a stand-down that outruns it is cut short by everyone's @SIGTERM@.
+other one-shot effects stay for the next boot, unless the role opted into
+a full down ('roleDownAtShutdown', then 'Serve.ShutdownFullDown' is pushed
+instead). The deadline is PID 1's alone; a stand-down that outruns it is
+cut short by everyone's @SIGTERM@ (the second one, which ends this process
+as by default, whatever the loop is doing).
 -}
 standDownProducer :: Role -> IO () -> Serve.Producer
 standDownProducer role waitForIt = Serve.Producer $ \inbox -> do
     waitForIt
-    say role "asked to stand down: letting go of every service, dependants first"
-    atomically (writeTChan inbox (Serve.Shutdown standDownOrigin))
+    say role (standDownMessage role)
+    atomically . writeTChan inbox $ case role.roleDownAtShutdown of
+        Nothing -> Serve.Shutdown standDownOrigin
+        Just budget -> Serve.ShutdownFullDown standDownOrigin budget
+
+{- | The console line a stand-down starts with. With
+'roleDownAtShutdown' it says the full down and its budget.
+-}
+standDownMessage :: Role -> Text
+standDownMessage role = case role.roleDownAtShutdown of
+    Nothing -> "asked to stand down: letting go of every service, dependants first"
+    Just budget
+        | budget <= 0 ->
+            "asked to stand down: the full down has no time (" <> tshow budget <> "s), letting go of every service, dependants first"
+        | otherwise ->
+            "asked to stand down: taking every effect down, dependants first, for at most "
+                <> tshow budget
+                <> "s, then letting go of every service still held"
 
 {- | Catch the first @SIGTERM@ (a second one is the default: the process
 ends at once, which is what @salmon-init@'s own @SIGTERM@ to everyone,

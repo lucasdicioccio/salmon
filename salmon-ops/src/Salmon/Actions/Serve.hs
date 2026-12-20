@@ -212,6 +212,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import Data.Time.Clock (UTCTime)
 import System.IO (Handle, hFlush, hGetLine, hIsEOF, stdout)
+import System.Timeout (timeout)
 
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Concurrent as Concurrent
@@ -1533,6 +1534,19 @@ data Line
       down for a shutdown (@specs\/salmon-as-init.md@, milestone 6).
       -}
       Shutdown !Origin
+    | {- | 'Shutdown' with a full down, for a role that opted in
+      (@RoleSupervisor.roleDownAtShutdown@): every seed is retired, as
+      @clear@ does, and one down pass runs over the whole graph, dependants
+      first, with the usual containment (a failed @down@ blocks what it
+      stands on). A held node (a service) is let go when the pass reaches
+      it, so a one-shot node standing on a service comes down while the
+      service still runs. The 'Int' is the pass's budget in seconds: once
+      it is spent the pass is cancelled (a @down@ in flight is interrupted,
+      what it had not reached stays as it is) and every effect still held
+      is let go as for 'Shutdown'; @0@ or less runs no pass at all. Then
+      the loop ends. Never read from text.
+      -}
+      ShutdownFullDown !Origin !Int
     deriving (Show, Eq)
 
 {- | A source of 'Line's. 'serveProducers' runs 'produceInto' on a thread of
@@ -1979,6 +1993,12 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         standDown tending world
                         writeIORef handling Nothing
                         runReporter r Stopped
+                    ShutdownFullDown origin budget -> do
+                        writeIORef handling (Just origin)
+                        fullDown tending world budget
+                        standDown tending world
+                        writeIORef handling Nothing
+                        runReporter r Stopped
                     Line origin l -> do
                         writeIORef handling (Just origin)
                         keepGoing <- step tending 0 world origin l
@@ -2171,6 +2191,62 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         kept <- readIORef (tendingKept tending)
         kept' <- Upkeep.releaseKeptInOrder releaseReporter (const False) (Dag.dependantsOf (worldDag w)) kept
         writeIORef (tendingKept tending) kept'
+
+    {- | The full down of a 'ShutdownFullDown': retire every seed (as
+    @clear@), then one down pass over everything, within @budget@ seconds.
+
+    The pass is 'converge''s down half with two differences. A held
+    (@managed@) node is let go by the gate when the pass reaches it, that
+    is once everything standing on it has come down, instead of all of
+    them up front ('settleManaged'): a database's @down@ that needs its
+    server running runs while it still does. And the pass is bounded: at
+    the budget 'timeout' cancels it, which interrupts the @down@s in
+    flight (their children get the @process@ library's cleanup) and leaves
+    what the pass had not reached as it is; @ConvergeStop False n@ says how
+    many nodes did not come down. A held node the pass did not let go (the
+    budget, or a dependant's failed @down@ blocking it) is the caller's
+    following 'standDown'.
+
+    A kept machine whose node is not in the graph any more stands on
+    nothing the pass knows about; it is let go first, in order, before the
+    pass starts. -}
+    fullDown :: Tending -> IORef (World seed directive) -> Int -> IO ()
+    fullDown tending world budget
+        | budget <= 0 = pure ()
+        | otherwise = do
+            w0 <- readIORef world
+            writeIORef world (resettle w0{worldLedger = Ledger.retractAll w0.worldLedger})
+            runReporter r (Cleared (Ledger.liveCount w0.worldLedger))
+            w <- readIORef world
+            let computed = Rewrite.rewrite rewrites (phaseOf w Nothing) (worldDag w)
+                dag = Rewrite.computedDag computed
+                inDag rf = isJust (Dag.representativeOf dag rf)
+            strays <- atomicModifyIORef' (tendingKept tending) (Upkeep.splitKept (not . inDag))
+            _ <- Upkeep.releaseKeptInOrder releaseReporter (const False) (Dag.dependantsOf (worldDag w)) strays
+            let (nup, ndown) = pendingCounts w
+            runReporter r (ConvergeStart ndown nup)
+            heldNow <- newIORef Map.empty
+            let gate act
+                    | isJust act.extension.managed = do
+                        let rf = act.extension.ref
+                        -- cancelled first, taken out after: a pass cut short
+                        -- by the budget in the middle of this cancel leaves
+                        -- the machine kept, for 'standDown' to cancel again
+                        -- (a no-op on a machine that did end)
+                        going <- snd . Upkeep.splitKept (== rf) <$> readIORef (tendingKept tending)
+                        _ <- Upkeep.releaseKept releaseReporter (const False) going
+                        atomicModifyIORef' (tendingKept tending) (\k -> (fst (Upkeep.splitKept (== rf) k), ()))
+                        atomicModifyIORef' world (\w1 -> (setConvergence TurnDown rf Converged w1, ()))
+                        pure Skippable
+                    | otherwise = gateFor world computed TurnDown Nothing heldNow act
+            finished <-
+                timeout
+                    (budget `min` (maxBound `div` 1000000) * 1000000)
+                    (Concurrent.downDagConcurrent gate (recorder world computed TurnDown Nothing heldNow) Concurrent.noMailboxes limit dag)
+            modifyIORef' world resettle
+            w' <- readIORef world
+            let (rup, rdown) = pendingCounts w'
+            runReporter r (ConvergeStop (finished == Just True) (rup + rdown))
 
     wantedUp :: World seed directive -> Ref -> Bool
     wantedUp w rf =

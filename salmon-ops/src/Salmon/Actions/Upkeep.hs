@@ -211,6 +211,7 @@ module Salmon.Actions.Upkeep (
     Kept,
     noKept,
     keptHeld,
+    splitKept,
     releaseKept,
     releaseKeptInOrder,
     releaseWaves,
@@ -569,6 +570,18 @@ noKept = Kept Map.empty
 -- release.
 keptHeld :: Kept ext -> Map Ref (Act ext)
 keptHeld (Kept ms) = fmap machineAct ms
+
+{- | Split the kept machines in two: those the predicate rejects (first, what
+stays) and those it accepts (second, what is to go), cancelling nothing. For
+a caller that releases one node at a time from several threads at once (the
+full down at shutdown, see "Salmon.Actions.Serve"'s 'Salmon.Actions.Serve.ShutdownFullDown'): taking
+the going machines out is one 'Data.IORef.atomicModifyIORef'', the slow
+cancel ('releaseKept' of the second half) happens outside it.
+-}
+splitKept :: (Ref -> Bool) -> Kept ext -> (Kept ext, Kept ext)
+splitKept going (Kept ms) =
+    let (out, stay) = Map.partitionWithKey (\aref _ -> going aref) ms
+     in (Kept stay, Kept out)
 
 {- | Cancel every kept machine whose 'Ref' the predicate rejects, and return
 what is left.
