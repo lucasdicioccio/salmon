@@ -86,6 +86,9 @@ data Role
       ReplicaWithin Int
     | -- | @GET \/read-only@: any member that can serve reads, the leader included
       ReadOnly
+    | -- | @GET \/read-only?lag=BYTES@: the leader, and any replica at most
+      -- that far behind (Patroni applies the bound to replicas only)
+      ReadOnlyWithin Int
     deriving (Show, Eq)
 
 checkPath :: Role -> Text
@@ -93,6 +96,7 @@ checkPath Primary = "/primary"
 checkPath Replica = "/replica"
 checkPath (ReplicaWithin bytes) = "/replica?lag=" <> tshow bytes
 checkPath ReadOnly = "/read-only"
+checkPath (ReadOnlyWithin bytes) = "/read-only?lag=" <> tshow bytes
 
 -- | One client-facing port, and the question that decides who is behind it.
 data Listener
@@ -198,12 +202,15 @@ validate cfg =
         , ["port " <> tshow p <> " is not a port" | p <- boundPorts <> memberPorts, p < 1 || p > 65535]
         , ["bind address " <> quoted a <> " is not one word" | a <- bindAddrs, not (oneWord a)]
         , ["member " <> quoted m.member_name <> " has host " <> quoted m.member_host <> ", which is not one word" | m <- cfg.haproxy_members, not (oneWord m.member_host)]
-        , ["a lag bound cannot be negative" | l <- cfg.haproxy_listeners, ReplicaWithin b <- [l.listener_role], b < 0]
+        , ["a lag bound cannot be negative" | l <- cfg.haproxy_listeners, Just b <- [lagBound l.listener_role], b < 0]
         , ["checks need a positive interval, fall, rise and timeout" | any (< 1) [k.checks_interval_seconds, k.checks_fall, k.checks_rise, k.checks_timeout_seconds]]
         , ["maxconn and the timeouts must be positive" | any (< 1) [cfg.haproxy_maxconn, cfg.haproxy_connect_timeout_seconds, cfg.haproxy_idle_timeout_seconds]]
         ]
   where
     k = cfg.haproxy_checks
+    lagBound (ReplicaWithin b) = Just b
+    lagBound (ReadOnlyWithin b) = Just b
+    lagBound _ = Nothing
     listenerNames = fmap (.listener_name) cfg.haproxy_listeners
     memberNames = fmap (.member_name) cfg.haproxy_members
     boundPorts = fmap (.listener_port) cfg.haproxy_listeners <> maybe [] (\(_, p) -> [p]) cfg.haproxy_stats <> maybe [] (\(_, p) -> [p]) cfg.haproxy_prometheus

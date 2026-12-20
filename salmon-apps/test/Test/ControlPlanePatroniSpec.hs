@@ -61,6 +61,7 @@ tests =
         , testGroup "the members' applications script (sh, a stand-in runuser)" scriptTests
         , testGroup "declarations" declarationTests
         , testGroup "read traffic (cp_replicas)" replicaTests
+        , testGroup "read traffic falling back to the leader (rep_leader_fallback)" fallbackTests
         , testGroup "profile settings after bootstrap (cluster_live_settings)" liveSettingsTests
         , testGroup "properties" propertyTests
         , testGroup "failsafe_mode at a new cluster's bootstrap (cluster_failsafe_at_bootstrap)" failsafeTests
@@ -130,7 +131,7 @@ replicaTests =
             hs
         assertEqual "" 1 (length (nub [(h.pha_setup){hset_name = ""} | h <- hs]))
     , testCase "present, no lag bound: /replica" $
-        assertEqual "" [Haproxy.Listener "replicas" "*" 5002 Haproxy.Replica] (drop 1 (haproxyConfigOf (firstOf (planOf seedR{cp_replicas = Just (ReplicasSeed (Just 5002) Nothing [] Nothing Nothing)}).ppl_haproxies).pha_setup).haproxy_listeners)
+        assertEqual "" [Haproxy.Listener "replicas" "*" 5002 Haproxy.Replica] (drop 1 (haproxyConfigOf (firstOf (planOf seedR{cp_replicas = Just (ReplicasSeed (Just 5002) Nothing [] Nothing Nothing Nothing)}).ppl_haproxies).pha_setup).haproxy_listeners)
     , testCase "present: the boxes' limit counts a pool per bouncer for each read-only alias" $ do
         let limit seed = [(haproxyConfigOf h.pha_setup).haproxy_maxconn | h <- (planOf seed).ppl_haproxies]
             profiled = Just (HardwareProfile Shared Nothing (Just 1000) (Just 80) Nothing)
@@ -192,7 +193,7 @@ replicaTests =
         assertEqual "" (Just seedR) (Aeson.decode (Aeson.encode seedR))
     , testCase "a declaration with cp_replicas decodes, and one without reads as Nothing" $ do
         let withIt = "{\"rep_port\": 5001, \"rep_apps\": [{\"ra_app\": \"reports\", \"ra_connstring_flag\": \"--read-db=\"}]}"
-        assertEqual "" (Just (ReplicasSeed (Just 5001) Nothing [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing)) (Aeson.decode withIt)
+        assertEqual "" (Just (ReplicasSeed (Just 5001) Nothing [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing Nothing)) (Aeson.decode withIt)
         case Aeson.toJSON seed0 of
             Aeson.Object o -> assertEqual "" (Just seed0) (Aeson.decode (Aeson.encode (Aeson.Object (KeyMap.delete "cp_replicas" o))))
             other -> assertFailure (show other)
@@ -202,9 +203,9 @@ replicaTests =
     , refuses "the application's own flag" "the flag \"--db=\" is the application's own connection string's" (withApps [ReplicaAppSeed "reports" "--db="])
     , refuses "an alias that is another application's database" "the read-only alias \"reporting_replica\" is another application's database" $
         (withApps [ReplicaAppSeed "reports" "--read-db="]){cp_apps = [tool{app_database = Just "reporting_replica"}, reports]}
-    , refuses "a port that is not one" "cp_replicas: the port 70000 is not a port" seedR{cp_replicas = Just (ReplicasSeed (Just 70000) Nothing [] Nothing Nothing)}
-    , refuses "the leader's port" "port 5000 is bound more than once" seedR{cp_replicas = Just (ReplicasSeed (Just 5000) Nothing [] Nothing Nothing)}
-    , refuses "a negative lag bound" "cp_replicas: the lag bound -1 is negative" seedR{cp_replicas = Just (ReplicasSeed Nothing (Just (-1)) [] Nothing Nothing)}
+    , refuses "a port that is not one" "cp_replicas: the port 70000 is not a port" seedR{cp_replicas = Just (ReplicasSeed (Just 70000) Nothing [] Nothing Nothing Nothing)}
+    , refuses "the leader's port" "port 5000 is bound more than once" seedR{cp_replicas = Just (ReplicasSeed (Just 5000) Nothing [] Nothing Nothing Nothing)}
+    , refuses "a negative lag bound" "cp_replicas: the lag bound -1 is negative" seedR{cp_replicas = Just (ReplicasSeed Nothing (Just (-1)) [] Nothing Nothing Nothing)}
     , refuses "a bouncer on its box's replica port" "the HAProxy box \"haproxy-a\"'s replica listener and the bouncer \"bouncer-a\" both listen on port 5001 of \"10.0.0.4\"" $
         seedR{cp_haproxy_boxes = [haproxyA{hb_ssh_host = "10.0.0.4"}, haproxyB], cp_bouncers = [bouncerA{pb_listen_port = Just 5001}, bouncerB]}
     , testCase "named: the alias suffix and the file name reach pgbouncer.ini, the instance's string and its unit" $ do
@@ -234,8 +235,8 @@ replicaTests =
         assertEqual "" (units seedR) (units explicit)
     , testCase "the new fields decode, and read as Nothing when left out" $ do
         let withNames = "{\"rep_apps\": [], \"rep_alias_suffix\": \"_ro\", \"rep_connstring_file\": \"read-connstring\"}"
-        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] (Just "_ro") (Just "read-connstring"))) (Aeson.decode withNames)
-        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] Nothing Nothing)) (Aeson.decode "{\"rep_apps\": []}")
+        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] (Just "_ro") (Just "read-connstring") Nothing)) (Aeson.decode withNames)
+        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] Nothing Nothing Nothing)) (Aeson.decode "{\"rep_apps\": []}")
     , refuses "an empty alias suffix" "cp_replicas: the alias suffix is empty" (named (Just "") Nothing)
     , refuses "an alias suffix that is not an identifier's" "the read-only alias \"reporting-RO\" is not a plain identifier" (named (Just "-RO") Nothing)
     , refuses "a named alias that is another application's database" "the read-only alias \"reporting_tool\" is another application's database" $
@@ -248,7 +249,7 @@ replicaTests =
     , refuses "an empty file name" "the file name \"\" is not a plain file name" (named Nothing (Just ""))
     , testProperty "a generated seed with replicas unfolds and folds without conflict; the asking applications' instances, and only those, read" $
         forAll genSeed $ \seed -> forAll (sublistOf (map (.app_name) seed.cp_apps)) $ \asking ->
-            let seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing [ReplicaAppSeed a "--read-db=" | a <- asking] Nothing Nothing)}
+            let seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing [ReplicaAppSeed a "--read-db=" | a <- asking] Nothing Nothing Nothing)}
                 plan = planOf seed'
              in counterexample (show (patroniProblems seed'))
                     ( null (patroniProblems seed')
@@ -268,7 +269,7 @@ replicaTests =
   where
     -- every key this feature added, as the JSON would spell it
     newKeys = ["\"hset_replicas\"", "\"bset_replicas\"", "\"pin_replica_connstring_flag\"", "\"pin_replica_alias_suffix\"", "\"pin_replica_connstring_file\"", "\"app_setup_replica\"", "\"cp_replicas\""]
-    withApps as = seedR{cp_replicas = Just (ReplicasSeed Nothing Nothing as Nothing Nothing)}
+    withApps as = seedR{cp_replicas = Just (ReplicasSeed Nothing Nothing as Nothing Nothing Nothing)}
     named suffix file = seedR{cp_replicas = (\r -> r{rep_alias_suffix = suffix, rep_connstring_file = file}) <$> seedR.cp_replicas}
     refuses name needle seed =
         testCase ("refused: " <> name) $ do
@@ -277,6 +278,70 @@ replicaTests =
             case genPatroni self0 seed of
                 Left _ -> pure ()
                 Right _ -> assertFailure "genPatroni accepted it"
+
+-------------------------------------------------------------------------------
+
+fallbackTests :: [TestTree]
+fallbackTests =
+    [ testCase "absent or false: the same plan, no key in any directive, the box still asks /replica?lag=N" $ do
+        let plan = planOf seedR
+            encodings =
+                LByteString.toStrict (Aeson.encode (PatroniControlPlane plan))
+                    : [LByteString.toStrict (Aeson.encode (PatroniHaproxyTarget h.pha_setup)) | h <- plan.ppl_haproxies]
+        assertEqual "false is absent" plan (planOf (fallback (Just False)))
+        assertBool "no key" (not (any ("hrep_leader_fallback" `ByteString.isInfixOf`) encodings))
+        assertBool "the lag bound is still there" (any ("\"hrep_max_lag_bytes\":1048576" `ByteString.isInfixOf`) encodings)
+        mapM_ (\h -> assertEqual "" (Haproxy.Listener "replicas" "*" 5001 (Haproxy.ReplicaWithin 1048576)) (last (haproxyConfigOf h.pha_setup).haproxy_listeners)) plan.ppl_haproxies
+    , testCase "present, with a lag bound: every box asks /read-only?lag=N of every member, by least connections; only the check line differs" $ do
+        let hs = (planOf seedF).ppl_haproxies
+            before = [Haproxy.renderConfig (haproxyConfigOf h.pha_setup) | h <- (planOf seedR).ppl_haproxies]
+            after = [Haproxy.renderConfig (haproxyConfigOf h.pha_setup) | h <- hs]
+        mapM_
+            ( \h -> do
+                let cfg = haproxyConfigOf h.pha_setup
+                assertEqual "" [] (Haproxy.validate cfg)
+                assertEqual "" [leaderListener 5000, Haproxy.Listener "replicas" "*" 5001 (Haproxy.ReadOnlyWithin 1048576)] cfg.haproxy_listeners
+            )
+            hs
+        assertEqual
+            ""
+            before
+            (map (Text.replace "option httpchk GET /read-only?lag=1048576" "option httpchk GET /replica?lag=1048576") after)
+        assertBool "" (all ("listen replicas\n    bind *:5001\n    option httpchk GET /read-only?lag=1048576\n" `Text.isInfixOf`) after)
+    , testCase "present, no lag bound: /read-only" $
+        assertEqual
+            ""
+            [Haproxy.Listener "replicas" "*" 5001 Haproxy.ReadOnly]
+            (drop 1 (haproxyConfigOf (firstOf (planOf seedF{cp_replicas = (\r -> r{rep_max_lag_bytes = Nothing}) <$> seedF.cp_replicas}).ppl_haproxies).pha_setup).haproxy_listeners)
+    , testCase "present: the bouncers, instances and members are what they were; only the boxes change" $ do
+        let p0 = planOf seedR
+            p1 = planOf seedF
+        assertEqual "bouncers" p0.ppl_bouncers p1.ppl_bouncers
+        assertEqual "instances" p0.ppl_instances p1.ppl_instances
+        assertEqual "members" p0.ppl_members p1.ppl_members
+        assertEqual "boxes, less the field" [h.pha_setup | h <- p0.ppl_haproxies] [(h.pha_setup){hset_replicas = (\r -> r{hrep_leader_fallback = Nothing}) <$> h.pha_setup.hset_replicas} | h <- p1.ppl_haproxies]
+        assertBool "" (all (\h -> ((.hrep_leader_fallback) <$> h.pha_setup.hset_replicas) == Just (Just True)) p1.ppl_haproxies)
+    , testCase "present: the deployment folds without conflict, and a box's note says the leader is included" $ do
+        let plan = planOf seedF
+            h = firstOf plan.ppl_haproxies
+            dag = foldOf (haproxyTargetOp h.pha_setup)
+            top = mkRef "patroni-control-plane-haproxy" ("prod-db" :: Text, "haproxy-a" :: Text)
+        assertEqual "" 0 (length (Dag.dagConflicts (foldOf (patroniPlanOp program plan))))
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+        assertEqual "" (Just ["replica listener on port 5001, to whichever members answer /read-only?lag=1048576 (the leader included)"]) ((.notes) . extension <$> Dag.representativeOf dag top)
+        assertEqual "the help is unchanged" ((.help) . extension <$> Dag.representativeOf (foldOf (haproxyTargetOp (firstOf (planOf seedR).ppl_haproxies).pha_setup)) top) ((.help) . extension <$> Dag.representativeOf dag top)
+    , testCase "present: the directives read back as written, and the box's carries the key" $ do
+        let plan = planOf seedF
+        assertEqual "" (Just plan) (Aeson.decode (Aeson.encode plan))
+        assertEqual "" (Just seedF) (Aeson.decode (Aeson.encode seedF))
+        assertBool "" (all (\h -> "\"hrep_leader_fallback\":true" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (PatroniHaproxyTarget h.pha_setup))) plan.ppl_haproxies)
+    , testCase "the field decodes, and reads as Nothing when left out" $ do
+        assertEqual "" (Just (ReplicasSeed Nothing Nothing [] Nothing Nothing (Just True))) (Aeson.decode "{\"rep_apps\": [], \"rep_leader_fallback\": true}")
+        assertEqual "" (Just (HaproxyReplicas 5001 Nothing Nothing)) (Aeson.decode "{\"hrep_port\": 5001, \"hrep_max_lag_bytes\": null}")
+    ]
+  where
+    fallback v = seedR{cp_replicas = (\r -> r{rep_leader_fallback = v}) <$> seedR.cp_replicas}
+    seedF = fallback (Just True)
 
 -- | The example, its reports application asking for a read-only connection string, replicas at most 1 MiB behind.
 -------------------------------------------------------------------------------
@@ -429,7 +494,7 @@ seedL :: PatroniControlPlaneSeed
 seedL = seed0{cp_profile = Just profileS, cp_patroni = clusterL}
 
 seedR :: PatroniControlPlaneSeed
-seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing)}
+seedR = seed0{cp_replicas = Just (ReplicasSeed Nothing (Just 1048576) [ReplicaAppSeed "reports" "--read-db="] Nothing Nothing Nothing)}
 
 -------------------------------------------------------------------------------
 

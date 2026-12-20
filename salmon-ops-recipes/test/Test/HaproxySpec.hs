@@ -42,6 +42,16 @@ tests =
                 ""
                 ["/primary", "/replica", "/replica?lag=1048576", "/read-only"]
                 (fmap Haproxy.checkPath [Haproxy.Primary, Haproxy.Replica, Haproxy.ReplicaWithin 1048576, Haproxy.ReadOnly])
+        , testCase "a read-only listener with a lag bound asks /read-only?lag=N, balanced, and a negative bound is refused" $ do
+            assertEqual "" "/read-only?lag=1048576" (Haproxy.checkPath (Haproxy.ReadOnlyWithin 1048576))
+            let ro = cfg{Haproxy.haproxy_listeners = [Haproxy.Listener "primary" "*" 5000 Haproxy.Primary, Haproxy.Listener "reads" "*" 5001 (Haproxy.ReadOnlyWithin 1048576)]}
+            assertEqual "" [] (Haproxy.validate ro)
+            assertBool "" ("listen reads\n    bind *:5001\n    option httpchk GET /read-only?lag=1048576\n" `Text.isInfixOf` Haproxy.renderConfig ro)
+            assertBool "" ("    balance leastconn" `Text.isInfixOf` snd (Text.breakOn "listen reads" (Haproxy.renderConfig ro)))
+            assertEqual
+                ""
+                ["a lag bound cannot be negative"]
+                (Haproxy.validate cfg{Haproxy.haproxy_listeners = [Haproxy.Listener "primary" "*" 5000 Haproxy.Primary, Haproxy.Listener "reads" "*" 5001 (Haproxy.ReadOnlyWithin (-1))]})
         , testCase "members are listed in declared order under every listener, whoever leads" $ do
             let servers = filter ("    server " `Text.isPrefixOf`) (Text.lines (Haproxy.renderConfig cfg))
             assertEqual "" ["pg-a", "pg-b", "pg-c", "pg-a", "pg-b", "pg-c"] (fmap ((!! 1) . Text.words) servers)

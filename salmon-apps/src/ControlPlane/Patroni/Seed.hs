@@ -268,9 +268,12 @@ box's replica listener in the bouncer's own order; each instance of those
 applications gets a second connection string, to that alias on its own
 bouncer.
 
-No fallback to the leader: with no replica passing the check (a cluster of
-one member, every replica down or too far behind), the alias's server
-connections fail.
+No fallback to the leader by default: with no replica passing the check (a
+cluster of one member, every replica down or too far behind), the alias's
+server connections fail. With 'rep_leader_fallback', members are asked
+@GET \/read-only@ instead (@\/read-only?lag=N@ with a bound), which the
+leader also answers, so the leader is one of the listener's servers all
+along and serves reads alone when no replica passes.
 -}
 data ReplicasSeed
     = ReplicasSeed
@@ -294,6 +297,13 @@ data ReplicasSeed
     -- @replica-connstring@. A plain file name (letters, digits, @.@, @_@,
     -- @-@), not the first connection string's file nor anything else the
     -- instance keeps there.
+    , rep_leader_fallback :: Maybe Bool
+    -- ^ @true@: the listener asks @\/read-only@ (@\/read-only?lag=N@ with
+    -- 'rep_max_lag_bytes'), so the leader is among its servers and serves
+    -- the alias's reads when no replica passes. Absent or @false@:
+    -- @\/replica@, replicas only. The leader is always in the set, not only
+    -- when the replicas are gone: HAProxy spreads connections over it too,
+    -- by least connections.
     }
     deriving (Eq, Show, Generic)
 

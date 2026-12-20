@@ -305,7 +305,7 @@ refusalTests =
     , refuses "a label that is not a label name" "label name \"bad-name\" is not a label name" mon0{mon_labels = Just (Map.fromList [("bad-name", "x")])}
     , refuses "a listen address that is not a host" "listen address \"0.0.0.0 \" is not a host" mon0{mon_agent_listen = Just "0.0.0.0 "}
     , testCase "refused: an exporter on the replica listener's port" $ do
-        let seed = seedM{cp_replicas = Just (ReplicasSeed (Just 9100) Nothing [] Nothing Nothing)}
+        let seed = seedM{cp_replicas = Just (ReplicasSeed (Just 9100) Nothing [] Nothing Nothing Nothing)}
         assertBool (show (patroniProblems seed)) (any ("node_exporter is on port 9100, which the deployment already uses for the HAProxy boxes' replica listener" `Text.isInfixOf`) (patroniProblems seed))
     , testCase "the example accepted" $
         assertEqual "" [] (patroniProblems seedM)
