@@ -3672,6 +3672,34 @@ of the old renderer by QuickCheck).
   unchanged); Layer 1, `Test/FilesystemSpec.hs` (`down` of a self-copy, a differently spelled one, a symlinked
   source, under `fileCopy` and `fileCopyWith`, keeps the file; a real copy is still removed). **Not run**: an
   absolute-path `adminScript` end to end (`/opt` needs root here), nor a transition from an old binary.
+- **`fileCopy`/`fileCopyWith` `up` refuses a copy onto its own source** (feature `9661fa9d`, owner's decision after
+  the audit of `230f5339`: "refuse in up"). Before, `down` already left such a target, but `up` rewrote the source in
+  place (`fileCopyWith`: renamed a fresh file over it with the declared owner and mode, e.g. `postgres`/`0640`).
+  Now `up` first runs `FS.refuseCopyOntoSource`, which throws `FS.CopyOntoSource src tgt` (message: both paths,
+  "they are the same file ...; nothing was written", never contents) before reading or writing anything.
+  "The same file" is `FS.isSameFile`, decided on disk at `up`/`down` time, not from strings at graph build:
+  `equalFilePath`, else both `stat` (following symlinks) to the same device and inode (a differently spelled
+  path, a symlink either way, a hard link, a bind mount), else both canonicalise equal; a path that cannot be
+  stat'ed is the same as nothing else. `removeCopyUnlessSource` (`down`) uses the same test, so it now also keeps
+  a hard-linked target (before: unlinked it, the source kept its other name) and a target reached through a bind
+  mount of the source's directory (before: deleted the source). `down` does not throw for a self-copy: it removes
+  nothing, and throwing would block its predecessors' `down`.
+  **Renders unchanged** (ref, help, notes, predecessor; `fileCopyRenderingUnchanged` still pins `fileCopy`); no
+  `check` changed, so `run up` changes only for a declaration whose target is its source: `fileCopy` (no check)
+  now fails that node every pass instead of rewriting the file; `fileCopyWith` fails when its check says
+  `Failure` (owner/mode differ from the declared ones), and is still skipped when the check says `Success` (the
+  file already has the bytes, owner and mode, so nothing would be written anyway).
+  **Callers checked by reading** (all copy an operator-configured or computed local path to a fixed or computed
+  install path, distinct unless an operator configures them equal, which now fails instead of rewriting):
+  `AppInstance`, `DNSRegistration`, `MicroDNS` (targets under `/opt/rundir/microdns`; the tunnel edge's sources
+  are under `edge_state_dir`, `/var/lib/salmon-tunnel/<name>` by default), `PostgresTls` (3 + 1), `Postgrest`
+  (4), and in the experimental package `KitchenSinkBlog` (3), `KitchenSinkEdge`, `KitchenSinkMultiSites` (3);
+  `Postgres.adminScript` copies to `adminScriptCopyPath` (distinct since `7d6a4d9b`).
+  **Run**: Layer 1, `Test/FilesystemSpec.hs` in temp dirs: `up` of both variants refuses same path, differently
+  spelled path, target symlink to source, source symlink to target, with bytes and mode untouched and both paths
+  in the error; a hard-linked target refused by both, link count kept, `down` keeps it; a distinct copy (absent
+  and existing target) still goes up; the existing self-copy `down` cases unchanged. **Not run**: a bind mount (no
+  root here), the experimental package's build against this change.
 - **Run**: Layer 0, `Test/PostgresAdminInvokerSpec.hs` (QuickCheck: every `PsqlAdmin` command's argv is the old
   `sudo` one with `runuser -u postgres --` for `sudo -u postgres`; the bare command names `psql`/`bash`; the port is
   in every command; no password in argv; each of the twelve nodes keeps its `ref` and `help` and has exactly the

@@ -903,7 +903,8 @@ hashBytes = Text.take 12 . Text.decodeUtf8 . Base64.URL.encode . SHA256.hash
 succeeds when it is already gone (as 'filecontents' and 'dir' do), so a
 second @run down@ does not fail here; a plain 'removeFile' did (seen on the
 tunnel edge, feature @fbe643eb@). It never removes @tgt@ when that is
-@src@ itself ('removeCopyUnlessSource').
+@src@ itself ('removeCopyUnlessSource'), and its @up@ refuses such a copy
+before touching the file ('refuseCopyOntoSource', feature @9661fa9d@).
 -}
 fileCopy :: FilePath -> FilePath -> Op
 fileCopy src tgt =
@@ -911,7 +912,7 @@ fileCopy src tgt =
         actions
             { help = Text.pack $ "copies " <> src <> " " <> tgt
             , ref = mkRef "file-copy" (src, tgt)
-            , up = copyFile src tgt
+            , up = refuseCopyOntoSource src tgt >> copyFile src tgt
             , down = removeCopyUnlessSource src tgt
             }
   where
@@ -945,7 +946,9 @@ fileCopyWith ownership src tgt
                 , check = do
                     r <- try (checkFileContentsWith ownership (FileContents tgt (ByteString.readFile src))) :: IO (Either IOException CheckResult)
                     pure (either (const Unknown) id r)
-                , up = writeFileWith ownership tgt =<< ByteString.readFile src
+                , up = do
+                    refuseCopyOntoSource src tgt
+                    writeFileWith ownership tgt =<< ByteString.readFile src
                 , down = removeCopyUnlessSource src tgt
                 }
   where
@@ -1028,22 +1031,62 @@ removeFileIfPresent path = do
     when exists (removeFile path)
 
 {- | The @down@ of 'fileCopy' and 'fileCopyWith': removes the copy @tgt@,
-unless it is the source @src@ itself (the same path once normalised, or
-once both are canonicalised, which resolves symlinks), in which case there
-is no copy to undo and the file is left alone. A copy onto its own source
-was what @Postgres.adminScript@ declared for an absolute script path before
-feature @7d6a4d9b@; its @down@ deleted the source.
+unless it is the source @src@ itself ('isSameFile'), in which case there
+is no copy to undo and the file is left alone (no error: it removes
+nothing). A copy onto its own source was what @Postgres.adminScript@
+declared for an absolute script path before feature @7d6a4d9b@; its
+@down@ deleted the source.
 -}
 removeCopyUnlessSource :: FilePath -> FilePath -> IO ()
 removeCopyUnlessSource src tgt = do
-    same <- sameFile
+    same <- isSameFile src tgt
     unless same (removeFileIfPresent tgt)
-  where
-    sameFile
-        | equalFilePath src tgt = pure True
-        | otherwise = do
-            r <- try ((,) <$> canonicalizePath src <*> canonicalizePath tgt) :: IO (Either IOException (FilePath, FilePath))
-            pure (either (const False) (uncurry equalFilePath) r)
+
+{- | The first step of the @up@ of 'fileCopy' and 'fileCopyWith': throws
+'CopyOntoSource' when @tgt@ is @src@ itself ('isSameFile'), before
+anything is read or written. Such a "copy" rewrote the source in place
+('fileCopyWith' with the target's owner and mode, e.g. group @postgres@ and
+@0640@ for @Postgres.adminScript@), feature @9661fa9d@.
+-}
+refuseCopyOntoSource :: FilePath -> FilePath -> IO ()
+refuseCopyOntoSource src tgt = do
+    same <- isSameFile src tgt
+    when same (throwIO (CopyOntoSource src tgt))
+
+{- | Whether @a@ and @b@ are the same file, decided on disk when asked, not
+from the strings at graph build: the same path once normalised
+('equalFilePath'); or both exist and 'Posix.getFileStatus' (which follows
+symlinks) gives the same device and inode, which covers a differently
+spelled path, a symlink on either side, a hard link and a bind mount; or
+both canonicalise to the same path. When neither test can be made (a path
+absent or under an unreadable directory) they are not the same.
+-}
+isSameFile :: FilePath -> FilePath -> IO Bool
+isSameFile a b
+    | equalFilePath a b = pure True
+    | otherwise = do
+        st <- try ((,) <$> Posix.getFileStatus a <*> Posix.getFileStatus b) :: IO (Either IOException (Posix.FileStatus, Posix.FileStatus))
+        case st of
+            Right (sa, sb)
+                | Posix.deviceID sa == Posix.deviceID sb && Posix.fileID sa == Posix.fileID sb -> pure True
+            _ -> do
+                r <- try ((,) <$> canonicalizePath a <*> canonicalizePath b) :: IO (Either IOException (FilePath, FilePath))
+                pure (either (const False) (uncurry equalFilePath) r)
+
+{- | 'refuseCopyOntoSource''s refusal: the declared source and target, which
+are already public (in the node's @help@). Never any file contents.
+-}
+data CopyOntoSource = CopyOntoSource FilePath FilePath
+
+instance Show CopyOntoSource where
+    show (CopyOntoSource src tgt) =
+        "refusing to copy "
+            <> src
+            <> " onto "
+            <> tgt
+            <> ": they are the same file (same path, symlink, hard link or bind mount); nothing was written"
+
+instance Exception CopyOntoSource
 
 -- | 'removeDirectory', tolerating a directory that is already gone.
 removeDirectoryIfPresent :: FilePath -> IO ()
