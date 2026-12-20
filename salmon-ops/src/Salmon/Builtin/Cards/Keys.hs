@@ -76,8 +76,8 @@ fileVerdicts what toApply =
 certVerdicts :: Text -> Verdicts
 certVerdicts toApply =
     Verdicts
-        { verdictInPlace = "the certificate is present and valid for more than a day"
-        , verdictToApply = "missing, expired or expiring within a day: " <> toApply
+        { verdictInPlace = "the certificate is present, already valid and not expiring within a day"
+        , verdictToApply = "missing, not yet valid, expired or expiring within a day: " <> toApply
         , verdictUnsure = "could not tell whether the certificate is valid"
         , verdictNoCheck = "the node declares no check"
         , verdictUnchecked = unchecked

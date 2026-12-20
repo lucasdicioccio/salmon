@@ -12,6 +12,7 @@ import Salmon.Reporter
 import Control.Monad (void)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (UTCTime, defaultTimeLocale, formatTime, getCurrentTime, parseTimeM)
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as Text
 
@@ -274,22 +275,92 @@ caSign r bin caTrack signed =
             signed.caSignedValidityDays
     r' = contramap (RunOpenSSLCommand cmd) r
 
-{- | 'Failure' if @path@ is missing, or if the certificate there is already
+{- | 'Failure' if @path@ is missing, if the certificate there is not yet
+valid (its @notBefore@ is after the local clock), or if it is already
 expired or will expire within a day (@openssl x509 -checkend 86400@) —
 'Success' otherwise. Used in place of a plain 'skipIfFileExists' wherever a
 node's effect is a certificate rather than an arbitrary file, so an
 out-of-date self-signed or CA-signed certificate is noticed and
 regenerated rather than being treated as satisfied forever after the first
-run. The ACME node ("Salmon.Builtin.Nodes.Acme".@acmeChallenge_dns01@) uses
+run.
+
+The @notBefore@ half (feature @f193c1c4@) is for a machine whose clock was
+ahead when it issued and was then set back: @-checkend@ reads @notAfter@
+only, so such a certificate used to be kept although nothing (not even the
+machine itself) accepts it until the clock catches up. Re-issuing it with
+@openssl@ stamps @notBefore@ with the same local clock, so the new one is
+valid at once and the next pass keeps it.
+
+The ACME node ("Salmon.Builtin.Nodes.Acme".@acmeChallenge_dns01@) uses
 'checkCertNotExpiringWithin' with its own renewal window (14 days by
-default) instead.
+default) instead, which does not look at @notBefore@: an ACME server stamps
+it with /its/ clock, so a machine whose clock is behind would order a new
+certificate on every pass.
 -}
 checkCertNotExpiringSoon :: FilePath -> IO CheckResult
-checkCertNotExpiringSoon = checkCertNotExpiringWithin 86400
+checkCertNotExpiringSoon = checkCertValidNotExpiringWithinAt getCurrentTime 86400
+
+{- | 'checkCertNotExpiringWithin', and first a 'Failure' if the
+certificate's @notBefore@ (@openssl x509 -noout -startdate@) is after the
+clock @now@ reads. The clock is a parameter for the tests;
+'checkCertNotExpiringSoon' passes 'getCurrentTime'. A @notBefore@ that
+cannot be read or parsed is left to @-checkend@, which then decides alone
+(an unreadable certificate fails it).
+-}
+checkCertValidNotExpiringWithinAt :: IO UTCTime -> Int -> FilePath -> IO CheckResult
+checkCertValidNotExpiringWithinAt clock seconds path = do
+    exists <- doesFileExist path
+    if not exists
+        then pure (Failure $ "missing: " <> Text.pack path)
+        else do
+            (code, out, _err) <-
+                readCreateProcessWithExitCode
+                    (proc "openssl" (startdateArgv path))
+                    ""
+            now <- clock
+            case (code, parseStartdate (Text.decodeUtf8With Text.lenientDecode out)) of
+                (ExitSuccess, Just notBefore)
+                    | notYetValidAt now notBefore ->
+                        pure $
+                            Failure $
+                                "not yet valid: notBefore "
+                                    <> renderOpensslTime notBefore
+                                    <> " is after the clock's "
+                                    <> renderOpensslTime now
+                                    <> ": "
+                                    <> Text.pack path
+                _ -> checkCertNotExpiringWithin seconds path
+
+-- | Whether a certificate whose @notBefore@ is the second argument is not yet valid at the first.
+notYetValidAt :: UTCTime -> UTCTime -> Bool
+notYetValidAt now notBefore = notBefore > now
+
+-- | The argv (after @openssl@) printing a certificate's @notBefore=...@ line.
+startdateArgv :: FilePath -> [String]
+startdateArgv path = ["x509", "-noout", "-startdate", "-in", path]
+
+-- | Reads the @notBefore=...@ line 'startdateArgv' prints.
+parseStartdate :: Text -> Maybe UTCTime
+parseStartdate out =
+    case [Text.drop (Text.length key) l | l <- map Text.strip (Text.lines out), key `Text.isPrefixOf` l] of
+        (v : _) -> parseOpensslTime v
+        [] -> Nothing
+  where
+    key = "notBefore="
+
+-- | openssl's date: @Jan  7 03:04:05 2027 GMT@ (the day padded with a space).
+renderOpensslTime :: UTCTime -> Text
+renderOpensslTime = Text.pack . formatTime defaultTimeLocale "%b %e %H:%M:%S %Y GMT"
+
+-- | Reads 'renderOpensslTime', however the day is padded.
+parseOpensslTime :: Text -> Maybe UTCTime
+parseOpensslTime t =
+    parseTimeM False defaultTimeLocale "%b %-d %H:%M:%S %Y GMT" (Text.unpack (Text.unwords (Text.words t)))
 
 {- | 'Failure' if @path@ is missing, or if the certificate there is already
 expired or will expire within @seconds@ (@openssl x509 -checkend SECONDS@);
-'Success' otherwise. 'checkCertNotExpiringSoon' is this with a day.
+'Success' otherwise. @notBefore@ is not looked at (see
+'checkCertNotExpiringSoon', which adds it, and why the ACME node does not).
 
 A window at least as long as the certificate's lifetime makes the check
 fail right after every renewal, so the node is re-applied on every pass.
