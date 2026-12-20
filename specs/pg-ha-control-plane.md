@@ -307,7 +307,8 @@ Two independently-shippable pieces, not one:
    every box, Patroni's `/metrics` on every member, one `file_sd_configs` file written on the commanding machine
    (owner's answer on PR 429: not shipped to the collector; the operator points Prometheus at it, or a later card
    ships it). No alert rules, dashboards or collector: the stack question below is still open; alert rules,
-   PgBouncer's own metrics, TLS/auth for the exporters and node_exporter's hardening are separate cards.)
+   TLS/auth for the exporters and node_exporter's hardening are separate cards. PgBouncer's own metrics are
+   opt-in `mon_pgbouncer`, see "`mon_pgbouncer`" in `resources/module-notes.md`.)
 
 ## Future work
 
