@@ -22,6 +22,14 @@ No PID 1 here and no real signal: @salmon-init@'s half is in
 @rs\/salmon-init@ (@tests\/init_loop.rs@, @tests\/pretend.rs@), and the
 whole of it under a real PID 1 is "Test.InitReattachVmSpec"'s @PolicyBoot@
 power-off.
+
+Layer 1, @down@\/@clear@\/@only@ (feature f7ecb943): the serve loop's
+@settleManaged@ lets go of what a command retired in the same order, before
+the down pass. Two declarations @x@ and @y@, each the same chain under its
+own refs: @down x@ stops @x@'s leaves together, @middle@ after both,
+@base@ last, and only then does the down pass remove @x@'s file; @clear@
+stops all four leaves of both together; @only y@ stops @x@'s chain in order
+and leaves @y@'s running.
 -}
 module Test.OrderedShutdownSpec (tests) where
 
@@ -78,6 +86,12 @@ tests =
             "Layer 1: the serve loop"
             [ testCase "Shutdown lets go of every held effect dependants first, leaves the file, ends the loop" shutdownInOrder
             , testCase "a role supervisor given a stand-down producer returns once it fires" supervisorStandsDown
+            ]
+        , testGroup
+            "Layer 1: down/clear/only let go in the same order"
+            [ testCase "down x: dependants first, then the down pass removes the file" downInOrder
+            , testCase "clear: both declarations' leaves together, each chain in order" clearInOrder
+            , testCase "only y: x's chain in order, y's left running" onlyInOrder
             ]
         ]
 
@@ -188,7 +202,12 @@ say j t = atomicModifyIORef' j (\ls -> (ls <> [t], ()))
 takes @stopMs@ to stop, so that what goes after it can be seen waiting.
 -}
 held :: Journal -> Text -> Int -> [Op] -> Op
-held j name stopMs below =
+held j name stopMs below = heldThen j name stopMs (pure ()) below
+
+-- | 'held', running one more action once it has stopped (still inside the
+-- cancellation, so before anything after it is let go).
+heldThen :: Journal -> Text -> Int -> IO () -> [Op] -> Op
+heldThen j name stopMs afterStop below =
     op name (deps below) $ \e ->
         e
             { ref = mkRef "ordered-shutdown-held" name
@@ -198,6 +217,7 @@ held j name stopMs below =
                     say j ("stopping " <> name)
                     threadDelay (stopMs * 1000)
                     say j ("stopped " <> name)
+                    afterStop
             , up = ioError (userError "a held node is not brought up by a pass")
             }
 
@@ -291,3 +311,132 @@ supervisorStandsDown = withSocketDir $ \tmp -> do
         putMVar trigger ()
         ended <- timeout 20000000 (takeMVar done)
         assertEqual "returned once asked to stand down" (Just ()) ended
+
+-------------------------------------------------------------------------------
+-- Layer 1: down/clear/only under serve
+
+-- | One declaration per seed: the seed's word names its chain.
+data Named = Named {namedRoot :: FilePath, namedName :: Text}
+    deriving (Show, Eq, Generic)
+
+instance FromJSON Named
+instance ToJSON Named
+
+namedFile :: Named -> FilePath
+namedFile n = n.namedRoot </> (Text.unpack n.namedName <> "-config")
+
+{- | 'chain' under the declaration's own refs (@x:base@, ...). @base@ says,
+once stopped, whether its file was still there.
+-}
+namedChain :: Journal -> Track' Named
+namedChain j = Track $ \n ->
+    let nm t = n.namedName <> ":" <> t
+        file = FS.filecontents (FS.FileContents (namedFile n) ("kept" :: Text))
+        probe = do
+            present <- doesFileExist (namedFile n)
+            say j ((if present then "file present after " else "file gone after ") <> nm "base")
+        base = heldThen j (nm "base") 50 probe [file]
+        middle = held j (nm "middle") 50 [base]
+     in op (nm "services") (deps [held j (nm "a") 300 [middle], held j (nm "b") 300 [middle]]) id
+
+-- | A serve loop over 'namedChain', the test body, then a 'Serve.Shutdown'
+-- so nothing is left holding; the journal and the reports.
+withNamedLoop :: FilePath -> ((Serve.Line -> IO ()) -> Journal -> IO ()) -> IO ([Text], [Serve.Report])
+withNamedLoop root body = do
+    j <- newIORef []
+    (push, producer) <- feeding
+    (serveR, reports) <- capture
+    done <- newEmptyMVar
+    let parse ws = case ws of
+            [w] -> Right (Named root (Text.pack w))
+            _ -> Left "one word"
+        loop =
+            Serve.serveSayingEnding
+                Serve.QuitRefused
+                Window.noWindows
+                silent
+                (const (pure ()))
+                []
+                Nothing
+                True
+                (contramap Serve.attributed serveR)
+                silent
+                parse
+                (Configure pure)
+                (namedChain j)
+                Nothing
+                [producer]
+    bracket (forkIO (loop >>= putMVar done)) killThread $ \_ -> do
+        body push j
+        push (Serve.Shutdown (Serve.Origin "test"))
+        ended <- timeout 20000000 (takeMVar done)
+        case ended of
+            Nothing -> assertFailure "the loop did not end on Shutdown"
+            Just _ -> pure ()
+    (,) <$> readIORef j <*> reports
+
+cmd :: (Serve.Line -> IO ()) -> String -> IO ()
+cmd push = push . Serve.Line (Serve.Origin "test")
+
+startedAll :: Journal -> [Text] -> IO ()
+startedAll j names = waitFor ("started " <> show names) $ (\ls -> all (\n -> ("start " <> n) `elem` ls) names) <$> readIORef j
+
+chainOf :: Text -> [Text]
+chainOf x = [x <> ":base", x <> ":middle", x <> ":a", x <> ":b"]
+
+-- | Index of a journal line, failing loudly when it is missing.
+lineAt :: [Text] -> Text -> Int
+lineAt ls l = fromMaybe (error ("no " <> show l <> " in " <> show ls)) (elemIndex l ls)
+
+-- | x's chain went dependants first: its leaves together, middle after
+-- both, base after middle.
+assertChainOrder :: [Text] -> Text -> Assertion
+assertChainOrder ls x = do
+    let k t = x <> ":" <> t
+        i = lineAt ls
+    assertBool (show x <> " leaves together: " <> show ls) (max (i ("stopping " <> k "a")) (i ("stopping " <> k "b")) < min (i ("stopped " <> k "a")) (i ("stopped " <> k "b")))
+    assertBool (show x <> " middle after both leaves: " <> show ls) (i ("stopping " <> k "middle") > max (i ("stopped " <> k "a")) (i ("stopped " <> k "b")))
+    assertBool (show x <> " base after middle: " <> show ls) (i ("stopping " <> k "base") > i ("stopped " <> k "middle"))
+
+downInOrder :: Assertion
+downInOrder = withTempDir $ \root -> do
+    (ls, _) <- withNamedLoop root $ \push j -> do
+        cmd push "up x"
+        startedAll j (chainOf "x")
+        doesFileExist (root </> "x-config") >>= assertBool "x's file is in place"
+        cmd push "down x"
+        waitFor "x's file removed by the down pass" (not <$> doesFileExist (root </> "x-config"))
+    assertChainOrder ls "x"
+    assertBool ("base stopped before its file went: " <> show ls) ("file present after x:base" `elem` ls)
+    -- x was let go by the down; the Shutdown found nothing left to stop
+    assertEqual "each held node stopped once" 4 (length [() | l <- ls, "stopped " `Text.isPrefixOf` l])
+
+clearInOrder :: Assertion
+clearInOrder = withTempDir $ \root -> do
+    (ls, rs) <- withNamedLoop root $ \push j -> do
+        cmd push "up x"
+        cmd push "up y"
+        startedAll j (chainOf "x" <> chainOf "y")
+        cmd push "clear"
+        waitFor "both files removed" $ (\a b -> not a && not b) <$> doesFileExist (root </> "x-config") <*> doesFileExist (root </> "y-config")
+    assertChainOrder ls "x"
+    assertChainOrder ls "y"
+    let leaves = [n <> ":" <> t | n <- ["x", "y"], t <- ["a", "b"]]
+    assertBool
+        ("all four leaves stop together: " <> show ls)
+        (maximum [lineAt ls ("stopping " <> l) | l <- leaves] < minimum [lineAt ls ("stopped " <> l) | l <- leaves])
+    assertEqual "eight let go" 8 (length [() | Serve.Tended (Upkeep.Released _) <- rs])
+
+onlyInOrder :: Assertion
+onlyInOrder = withTempDir $ \root -> do
+    (ls, _) <- withNamedLoop root $ \push j -> do
+        cmd push "up x"
+        cmd push "up y"
+        startedAll j (chainOf "x" <> chainOf "y")
+        cmd push "only y"
+        waitFor "x's file removed" (not <$> doesFileExist (root </> "x-config"))
+        now <- readIORef j
+        assertEqual ("y untouched by only y: " <> show now) [] [l | l <- now, "stopping y:" `Text.isPrefixOf` l]
+        doesFileExist (root </> "y-config") >>= assertBool "y's file stays"
+    assertChainOrder ls "x"
+    assertBool ("x's base stopped before its file went: " <> show ls) ("file present after x:base" `elem` ls)

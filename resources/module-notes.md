@@ -1334,9 +1334,8 @@ graph).
   among their transitive dependants (through any node, held or not, by `Dag.dependantsOf` of `worldDag`); a wave's
   machines are cancelled concurrently and its `Released` reports follow. On a cycle the rest go together. A
   `SalmonInit.service` machine's cancel is its usual stop (`signal stop_signal` over the protocol, grace, `SIGKILL`),
-  so PID 1's console shows `middle: SIGTERM to pid N's group` before `base: ...`. `releaseKept` (used by
-  `settleManaged`, i.e. `down`/`clear`/`only` under `serve`) keeps its by-`Ref`, one-at-a-time order: not changed here,
-  a candidate follow-up.
+  so PID 1's console shows `middle: SIGTERM to pid N's group` before `base: ...`. `settleManaged` (`down`/`clear`/
+  `only` under `serve`) now uses it too: see "`down`/`clear`/`only` release in the same order" below.
 - **What was run**: `cargo test -p salmon-init` (all suites) and `cargo clippy -p salmon-init --all-targets`, gnu and
   musl: `tests/init_loop.rs` (fake: the supervisor asked alone, by pid, everyone else signalled when it exits; cut off
   at the deadline then `SIGKILL` after the grace; `0s`, a supervisor in backoff, no supervisor: the old shutdown;
@@ -1360,6 +1359,41 @@ graph).
   role: it dies on the `SIGTERM`) and the two cases with no running supervisor powered off as before.
 - **What was not run**: a real `reboot(2)`/`kill(-1)` outside the VM (by design); an unmount (there is none); a
   stand-down that outruns its deadline under a real PID 1; `SIGINT` (ctrl-alt-del) and `halt` in the VM.
+
+### `down`/`clear`/`only` release in the same order (feature `f7ecb943`, owner's answer on PR #430)
+
+- **What changed**: `Serve.settleManaged` (runs at the start of every convergence pass, so after any `down`,
+  `clear` or `only`, and after any other command that leaves a held node unwanted) lets go of the held (`managed`) machines nobody
+  wants up any more with `Upkeep.releaseKeptInOrder` instead of `Upkeep.releaseKept`. The dependants function is
+  `Dag.dependantsOf (worldDag w)`, read after the command changed the ledger: a retired declaration's edges are still in
+  `Ledger.precedenceOf` and its nodes still in the magma at that point (`resettle`/`collect` run after the pass), so a
+  retired chain is ordered by its own edges. What goes is unchanged (`not . wantedUp`); only order and concurrency are.
+- **Order and concurrency of `down` under `serve`**: before, one at a time in `Ref` order, each `Released` right after
+  its own cancel. Now in waves: a held node is cancelled only after every going held node above it (through any chain,
+  one-shot nodes included) has finished; the machines of one wave are cancelled **concurrently**, and the wave's
+  `Released` reports follow, in `Ref` order. So a stop's wall time is the sum over waves of the slowest stop in each
+  (was: the sum of all stops), and two independent services' grace periods now overlap. Held nodes are still all gone
+  before the down pass starts, so the one-shot `down`s (files, directories) still run after the services that stood on
+  them. A cancel cannot fail (it waits for the thread whatever it threw), so "a failed down blocks its predecessors"
+  has nothing to block here, as before. No new report: no OpenAPI or golden change. Nothing rendered changes.
+- **Not changed**: `releaseKept` keeps its by-`Ref` order for its other two callers (`startUpkeep` cancelling the
+  previous machines it does not adopt, and `withUpkeep`'s bracket). Under `serve` the former only sees machines still
+  wanted up but not adopted (their action changed); ordering those was not asked for. `releaseWaves` walks each going
+  ref's transitive dependants, so its cost is going-held-refs times graph size; held nodes are few in every declaration
+  in this repository (the fixture graphs hold none).
+- **`stopTending` escalation (`9018d913`)**: untouched. Every command still runs `stopTending` first, which lets go of a
+  machine holding no process (an exited `Never` node, one that gave up); `stopUpkeep` does not keep such a machine
+  (its thread has ended), so it is not among what `settleManaged` releases, in either order, and this neither fixes
+  nor worsens the escalation.
+- **What was run**: `Test.OrderedShutdownSpec`, new group "Layer 1: down/clear/only let go in the same order", in-process
+  serve loop, two declarations `x` and `y` of the `base` <- `middle` <- {`a`, `b`} chain over a file node:
+  `down x` (leaves together, `middle` after both, `base` after `middle`, `base` gone before the down pass removed the
+  file), `clear` (all four leaves of both chains stopping together, each chain in order, eight `Released`), `only y`
+  (`x` in order, nothing of `y` stopped, `y`'s file kept). All three **fail against the old `releaseKept`** (`middle`
+  stopped while `b` still ran), checked. Plus the `Serve`, `Upkeep`, ordered-shutdown, `SalmonInit`, supervision and
+  `Layer 0` groups: 1157 cases, all passed.
+- **What was not run**: a Layer 2 run (user-scope systemd units or `salmon-init`) of `down` under `serve`; the VM's
+  `PolicyBoot` (its power-off goes through `standDown`, which this does not touch).
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 
