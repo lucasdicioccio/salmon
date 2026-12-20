@@ -440,8 +440,11 @@ second pass it reports `Skip` for its file node, which the script surfaces.
 
 Two nodes also cannot go *down* on a workstation, by design rather than by
 accident, and the script says so instead of calling the teardown failed:
-`deb` tears down with `apt-get remove`, which needs root and would uninstall
-a system package salmon did not put there; and `directory` refuses a
+`deb` tore down with `apt-get remove`, which needs root and would uninstall
+a system package salmon did not put there (since escalation `adaf4623`,
+option C, a `deb` node's `down` removes nothing unless its graph opts in with
+`packagesRemovedOnDown`, and `salmon-gcp-toy` was already wrapped in
+`packagesKept`); and `directory` refuses a
 non-empty directory, which the ssh key dir always is, because `Keys.sshKey`
 deliberately "keeps keys around". The logs
 (`gcp-toy-runs/<timestamp>/up-1.log`, `up-2.log`, `down.log`, plus `tree.txt`

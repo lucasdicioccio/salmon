@@ -34,6 +34,7 @@ tests =
         "Salmon.Op.Rewrite"
         [ testCase "a run-up phase batches every package into one install node" allInstalled
         , testCase "a run-down phase batches every package into one removal node" allRemoved
+        , testCase "a run-down phase of a graph that did not opt in removes nothing: no removal batch" noRemovalByDefault
         , testCase "a mixed phase splits by direction, removals first" splitByDirection
         , testCase "still-wanted wins: one live declaration protects a package" conservativePartition
         , testCase "edges into a batched node are redirected onto the batch" edgesRedirect
@@ -95,8 +96,23 @@ helpOf c r = maybe "" (\act -> act.extension.help) (Dag.representativeOf (Rewrit
 
 -------------------------------------------------------------------------------
 
+-- | Opted in to removal ('Debian.packagesRemovedOnDown'): since escalation
+-- @adaf4623@ (option C) a package node is kept on @down@ by default, and a
+-- kept node is never put in a removal batch ('keptRoot3').
 root3 :: Op
-root3 = op "root" (deps [pkg "curl", pkg "git", pkg "jq"]) $ \x -> x{ref = mkRef "root" ()}
+root3 = Debian.packagesRemovedOnDown keptRoot3
+
+-- | The same graph as declared by default: its packages are kept on @down@.
+keptRoot3 :: Op
+keptRoot3 = op "root" (deps [pkg "curl", pkg "git", pkg "jq"]) $ \x -> x{ref = mkRef "root" ()}
+
+-- | A default graph's @run down@ (escalation @adaf4623@, option C): no
+-- removal batch, every package node left as declared.
+noRemovalByDefault :: IO ()
+noRemovalByDefault = do
+    let c = computeWith (Phase Set.empty Set.empty) keptRoot3
+    assertEqual "no batch" [] (batchRefs c)
+    assertEqual "the three deb nodes stay" 3 (length (filter (== "deb") (shorthands c)))
 
 allRefs :: Op -> Set Ref
 allRefs = Set.fromList . Dag.dagOrder . Dag.foldDag Dag.sameRepresentative . evalDeps

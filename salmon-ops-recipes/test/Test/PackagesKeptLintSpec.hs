@@ -6,6 +6,11 @@ Since bug @15bfcaba@ a 'Salmon.Builtin.Nodes.Debian.Package.deb' node's
 packages before then was wrapped in 'Salmon.Builtin.Nodes.Debian.Package.packagesKept',
 so its @run down@ keeps them as before. This keeps it that way for new code.
 
+Since the owner's answer to escalation @adaf4623@ (option C, 2026-12-20) a
+package node's @down@ removes nothing by default, so a wrapper changes
+nothing and this lint only makes the choice explicit; whether to keep it is
+left to the owner.
+
 It reads source, not graphs: a graph needs a directive to be built, and
 nothing enumerates every recipe's directives. The rule, over the modules of
 @salmon-ops-recipes@ (@src@, @fixtures@), @salmon-apps@ (@src@, @app@) and

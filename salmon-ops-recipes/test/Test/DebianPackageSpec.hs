@@ -41,6 +41,7 @@ import Salmon.Builtin.Nodes.Debian.Package (
     packagesKept,
     packagesKeptTrack,
     packagesKeptTracked,
+    packagesRemovedOnDown,
  )
 import Salmon.Op.KeptOnDown (isKeptOnDown, isKeptOnDownDynamic)
 import Salmon.Op.Track (Track (..), Tracked (..), trackedGraph)
@@ -52,7 +53,63 @@ import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Reporter (silent)
 
 tests :: TestTree
-tests = testGroup "Salmon.Builtin.Nodes.Debian.Package" [catalogTests, policyTests, keptTests, removalTests, renderingPinned]
+tests = testGroup "Salmon.Builtin.Nodes.Debian.Package" [catalogTests, policyTests, defaultDownTests, keptTests, removalTests, renderingPinned]
+
+{- | A package node's @down@ by default (escalation @adaf4623@, option C,
+2026-12-20): nothing, unless the graph opts in with 'packagesRemovedOnDown'.
+The package does not exist, so a @down@ that ran anything would fail here
+(no @apt-get@ on the test's @PATH@, or apt not knowing the name), not touch
+the machine.
+-}
+defaultDownTests :: TestTree
+defaultDownTests =
+    testGroup
+        "a package graph's down is a no-op unless asked"
+        [ testCase "deb and debs: down runs nothing, and the node is marked KeptOnDown" $ do
+            let nodes = Map.elems (Dag.dagNodes (fold root))
+            assertEqual "the deb, the debs, their two index nodes and the root" 5 (length nodes)
+            mapM_
+                ( \a -> do
+                    r <- try a.extension.down
+                    either (\e -> assertFailure (show a.extension.ref <> ": down ran something: " <> show (e :: SomeException))) pure r
+                )
+                nodes
+            assertEqual "the deb and the debs are marked kept" 2 (length (filter (isKeptOnDown . (.extension)) nodes))
+        , testCase "packagesRemovedOnDown: the deb and the debs get their removal back, and lose the marker" $ do
+            let nodes = Map.elems (Dag.dagNodes (fold (packagesRemovedOnDown root)))
+                packageNodes = filter (\a -> a.shorthand `elem` ["deb", "debs"]) nodes
+            assertEqual "two package nodes" 2 (length packageNodes)
+            assertEqual "none is marked kept" 0 (length (filter (isKeptOnDown . (.extension)) nodes))
+            mapM_
+                ( \a -> do
+                    r <- try a.extension.down
+                    either (\(_ :: SomeException) -> pure ()) (\_ -> assertFailure (show a.extension.ref <> ": an opted-in down ran no removal")) r
+                )
+                packageNodes
+        , testCase "packagesKept over packagesRemovedOnDown keeps them again: the outer wrapper wins" $ do
+            let nodes = Map.elems (Dag.dagNodes (fold (packagesKept (packagesRemovedOnDown root))))
+            assertEqual "both marked kept" 2 (length (filter (isKeptOnDown . (.extension)) nodes))
+            mapM_ (\a -> either (\e -> assertFailure (show (e :: SomeException))) pure =<< try a.extension.down) nodes
+        , testCase "batchPackages: an opted-in graph's removal batch runs a removal; a default graph has no removal batch" $ do
+            let retiring o = Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.empty, phaseIgnored = Set.empty} (fold o)
+                batches c = [a | (r, a) <- Map.toList (Dag.dagNodes (Rewrite.computedDag c)), Map.member r (Rewrite.computedMembers c)]
+            assertEqual "default: no batch" 0 (length (batches (retiring root)))
+            case batches (retiring (packagesRemovedOnDown root)) of
+                [a] -> do
+                    r <- try a.extension.down
+                    either (\(_ :: SomeException) -> pure ()) (\_ -> assertFailure "the removal batch's down ran no removal") r
+                other -> assertFailure ("expected one removal batch, got " <> show (length other))
+        , testCase "neither wrapper changes a representative" $ do
+            let reps o = Dag.representative <$> Dag.dagNodes (fold o)
+            assertEqual "removed on down" (reps root) (reps (packagesRemovedOnDown root))
+            assertEqual "kept" (reps root) (reps (packagesKept root))
+        ]
+  where
+    fold :: Op -> Dag.Dag Extension
+    fold o = Dag.foldDag Dag.sameRepresentative (evalDeps o)
+    root =
+        op "root" (deps [deb (Package "salmon-test-no-such-package"), debs (NEList.fromList [Package "salmon-test-no-such-a", Package "salmon-test-no-such-b"])]) $ \x ->
+            x{ref = mkRef "debian-package-spec" ("default-down" :: Text)}
 
 {- | 'interpretAptPolicy': whether the apt index has a candidate for every
 package, which is what decides if @apt-get update@ runs before an install.
@@ -202,11 +259,11 @@ keptTests =
         , testCase "the package node is marked KeptOnDown, once however many times it is wrapped; no other node is" $ do
             down <- newIORef (0 :: Int)
             let marks o = [(isPackageNode a.extension, length (filter isKeptOnDownDynamic a.extension.dynamics)) | a <- Map.elems (Dag.dagNodes (fold o))]
-            assertEqual "unwrapped" [] (filter ((> 0) . snd) (marks (consumer down)))
+            assertEqual "unwrapped (marked by deb itself since escalation adaf4623, option C)" [(True, 1)] (filter ((> 0) . snd) (marks (consumer down)))
             assertEqual "wrapped" [(True, 1)] (filter ((> 0) . snd) (marks (packagesKept (consumer down))))
             assertEqual "wrapped twice" [(True, 1)] (filter ((> 0) . snd) (marks (packagesKept (packagesKept (consumer down)))))
         , testCase "batchPackages leaves kept nodes out of the removal batch, and batches the rest" $ do
-            let root = op "root" (deps [packagesKept (deb (Package "rsync")), deb (Package "git")]) $ \x -> x{ref = mkRef "debian-package-spec" ("root-kept" :: Text)}
+            let root = op "root" (deps [packagesKept (deb (Package "rsync")), packagesRemovedOnDown (deb (Package "git"))]) $ \x -> x{ref = mkRef "debian-package-spec" ("root-kept" :: Text)}
                 dag = fold root
                 retiring = Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.empty, phaseIgnored = Set.empty} dag
                 upward = Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.fromList (Map.keys (Dag.dagNodes dag)), phaseIgnored = Set.empty} dag
@@ -358,7 +415,14 @@ renderingPinned =
             root = op "root" (deps [deb (Package "rsync"), deb (Package "git")]) $ \x -> x{ref = mkRef "debian-package-spec" ("root" :: Text)}
             rootDag = fold root
             batched = Rewrite.computedDag (Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.fromList (Map.keys (Dag.dagNodes rootDag)), phaseIgnored = Set.empty} rootDag)
-            retired = Rewrite.computedDag (Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.empty, phaseIgnored = Set.empty} rootDag)
+            -- the removal batch exists only for a graph that opted in
+            -- (escalation adaf4623, option C); opted in, it renders as before
+            retiredWith o = Rewrite.computedDag (Rewrite.rewrite [batchPackages silent] Phase{phaseDesired = Set.empty, phaseIgnored = Set.empty} (fold o))
+            retired = retiredWith (packagesRemovedOnDown root)
+        assertEqual
+            "batched down, not opted in: no removal batch, the package nodes stay as declared"
+            (Map.keys (Dag.dagNodes rootDag))
+            (Map.keys (Dag.dagNodes (retiredWith root)))
         assertEqual
             "deb, debs, batched up, batched down"
             pinned

@@ -18,7 +18,7 @@ import qualified Salmon.Builtin.Nodes.Bwrap as Bwrap
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -487,9 +487,30 @@ userlistPath cfg = cfg.bouncer_config_dir </> "userlist.txt"
 passwords under 'Md5Auth', cleartext ones under 'ScramAuth' (see 'BouncerAuth').
 -}
 configFiles :: BouncerConfig -> Op
-configFiles cfg =
-    op "pgbouncer-config" (deps [iniFile, userlistFile]) id
+configFiles = configFilesAfter []
+
+{- | 'configFiles' with the given nodes made dependencies of both files: the
+ini and the auth file are each written only after them. 'setupUnit' passes
+pgbouncer's install (feature @2ade0f8d@), for two reasons seen on a fresh
+machine's first @run up@ (Debian trixie, the distribution's package; bookworm
+and Ubuntu 24.04 through PGDG):
+
+* the package ships @\/etc\/pgbouncer\/pgbouncer.ini@ as a conffile, so an
+  install over an ini salmon already wrote stops at dpkg's prompt, which
+  reads the detached stdin and fails (@end of file on stdin at conffile
+  prompt@);
+* the auth file is owned by @postgres@ ('userlistOwnership'), a user the
+  package's dependencies create: written before the install, it fails with
+  @getUserEntryForName: does not exist (no such user)@.
+
+The shared directory is not ordered: creating @\/etc\/pgbouncer@ before the
+package does is harmless.
+-}
+configFilesAfter :: [Op] -> BouncerConfig -> Op
+configFilesAfter before cfg =
+    op "pgbouncer-config" (deps [after iniFile, after userlistFile]) id
   where
+    after file = foldl inject file before
     iniFile = FS.filecontentsInSharedDir $ FS.FileContents (configPath cfg) (renderIni cfg)
     userlistFile =
         (FS.filecontentsWith userlistOwnership fc){predecessors = deps [FS.sharedDir (FS.Directory (takeDirectory (userlistPath cfg)))]}
@@ -690,7 +711,9 @@ setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
     Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
-    trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
+    -- the files wait for the install ('configFilesAfter'); the install stays
+    -- a dependency of the setup node too, as it was
+    trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFilesAfter [justInstall pgbouncerBin] cfg, justInstall pgbouncerBin] <> extra)) id
 
 {- | PgBouncer's sandboxing profile (phase 2 of @specs/service-sandboxing.md@),
 for 'setupHardened'. Data, so a caller amends it with a record update.

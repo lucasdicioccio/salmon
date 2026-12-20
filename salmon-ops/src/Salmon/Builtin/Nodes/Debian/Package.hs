@@ -7,7 +7,7 @@ import Salmon.Op.Ref
 import Salmon.Op.Actions (Act (..))
 -- only `addEdge` is needed here; `Rewritten` carries the `Dag` itself.
 import qualified Salmon.Op.Dag as Dag
-import Salmon.Op.KeptOnDown (KeptOnDown (..), isKeptOnDown)
+import Salmon.Op.KeptOnDown (KeptOnDown (..), RemovalOnDown (..), isKeptOnDown, isKeptOnDownDynamic, removalOnDown)
 import Salmon.Op.Rewrite (Phase (..), Rewrite, Rewritten)
 import Salmon.Op.Track (Track (..), Tracked (..))
 import qualified Salmon.Op.Rewrite as Rewrite
@@ -15,7 +15,7 @@ import Salmon.Reporter
 
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception (Exception, throwIO)
-import Data.Dynamic (fromDynamic, toDyn)
+import Data.Dynamic (Dynamic, fromDynamic, toDyn)
 import Data.Foldable (toList)
 import qualified Data.List as List
 import qualified Data.List.NonEmpty as NEList
@@ -57,6 +57,11 @@ data Report
 
 -------------------------------------------------------------------------------
 
+{- | Installs one package (after 'aptIndex'). Its @down@ removes nothing: a
+package graph's @run down@ is a no-op unless the graph asks with
+'packagesRemovedOnDown' (escalation @adaf4623@, option C). The same holds
+for 'debs'.
+-}
 deb :: Package -> Op
 deb = debWith silent
 
@@ -68,9 +73,9 @@ debWith r pkg =
             { help = "installs " <> pkg.pkgName
             , ref = mkRef "debian-deb" pkg.pkgName
             , up = upAction
-            , down = downAction
+            , down = pure ()
             , check = checkPackagesInstalled pkgs
-            , dynamics = [toDyn pkg]
+            , dynamics = [toDyn pkg] <> keptOnDownDynamics downAction
             }
   where
     pkgs :: NEList.NonEmpty Package
@@ -83,40 +88,41 @@ debWith r pkg =
     downAction :: IO ()
     downAction = removePackages r pkgs
 
-{- | Every Debian package node's @down@ made a no-op, over the whole graph
-(an 'fmap' reaches the dependencies too, which is the point here).
+{- | What a package node ('deb', 'debs') carries on @dynamics@: the
+'KeptOnDown' marker, since its @down@ runs nothing, and the removal it would
+run if the graph asked ('packagesRemovedOnDown'). Neither renders
+('Salmon.Op.Dag.Representative' leaves both out).
+-}
+keptOnDownDynamics :: IO () -> [Dynamic]
+keptOnDownDynamics removal = [toDyn KeptOnDown, toDyn (RemovalOnDown removal)]
 
-'deb' and 'debs' remove what they install: @run down@ runs
-@apt-get remove@ for every package a declaration brought in, refusing when
-apt would take anything else with them ('removePackages'), and the
-builtins keep doing so (escalation @202e9103@, option B). A recipe whose
-packages are the machine's rather than its own (@systemd@ through
+{- | Every Debian package node's @down@ a no-op, over the whole graph (an
+'fmap' reaches the dependencies too).
+
+__Since the owner's answer to escalation @adaf4623@ (2026-12-20, option C)
+this is what 'deb' and 'debs' already do__: a package graph's @run down@
+removes nothing unless the graph asks with 'packagesRemovedOnDown'. Packages
+are usually the machine's rather than one declaration's (@systemd@ through
 'Salmon.Builtin.Nodes.Debian.OS.systemctl', @wireguard@, @iproute2@,
 @nftables@, @rsync@ and @ssh-client@ through "Salmon.Builtin.Nodes.Self",
-...) wraps its graph in this so a @run down@ keeps them. Since the owner's
-answer on PR 405 (2026-12-19) every recipe and binary in the tree that
-declares packages does, except those that say otherwise with
-'packagesRemovedOnDown'; @Test.PackagesKeptLintSpec@ fails on a module that
-does neither.
+...). Before that answer the builtins removed (escalation @202e9103@, option
+B; guarded since bug @15bfcaba@) and every recipe in the tree wrapped its
+graph in this to keep them; those wrappers stay and change nothing.
+Wrapped over a graph 'packagesRemovedOnDown' opted in, it keeps the packages
+again: the outer wrapper wins.
 
-Each 'deb' node it reaches gets a @down@ that runs nothing and a
-'KeptOnDown' marker on @dynamics@. The marker is left out of
-'Salmon.Op.Dag.Representative', so no node's @ref@, @help@, @notes@ or
-rendered @dynamics@ changes: wrapping an existing declaration changes no
-representative and restarts nothing (pinned in @Test.DebianPackageSpec@).
+Each package node it reaches gets a @down@ that runs nothing and a
+'KeptOnDown' marker on @dynamics@ (once, however often wrapped). The marker
+is left out of 'Salmon.Op.Dag.Representative', so no node's @ref@, @help@,
+@notes@ or rendered @dynamics@ changes (pinned in @Test.DebianPackageSpec@).
 'batchPackages' reads the marker and leaves kept nodes out of its removal
-batch, so a binary registering it (@salmon-migrator@) keeps them too.
-Wrapping twice is wrapping once.
-
-One limit: it sees a 'deb' node ('isPackageNode': a 'Package' on
-@dynamics@), not a 'debs' set, which carries none and keeps its @down@.
-Nothing outside this module builds a 'debs'.
+batch.
 -}
 packagesKept :: Op -> Op
 packagesKept = fmap (fmap keep)
   where
     keep ext
-        | isPackageNode ext = ext{down = pure (), dynamics = [toDyn KeptOnDown | not (isKeptOnDown ext)] <> ext.dynamics}
+        | isPackageNode ext || isJust (removalOnDown ext) = ext{down = pure (), dynamics = [toDyn KeptOnDown | not (isKeptOnDown ext)] <> ext.dynamics}
         | otherwise = ext
 
 -- | 'packagesKept' over everything a 'Salmon.Op.Track.Track' declares.
@@ -127,22 +133,36 @@ packagesKeptTrack t = Track (packagesKept . run t)
 packagesKeptTracked :: Tracked' a -> Tracked' a
 packagesKeptTracked t = t{track = packagesKeptTrack t.track}
 
-{- | The explicit opt-in for the other choice: this graph's Debian packages
-are its own, and @run down@ removes them (guarded by 'removePackages').
-It is there so the choice is written down where the graph is declared,
-which is what @Test.PackagesKeptLintSpec@ looks for. Used by the Debian
-package smoke recipe and its fixture, whose point is the removal.
+{- | The explicit opt-in to removal: this graph's Debian packages are its
+own, and @run down@ removes them, guarded by 'removePackages' (a simulation
+first; refused, removing nothing, when apt would take anything undeclared
+with them). Every 'deb' and 'debs' node it reaches gets back the @down@ it
+carries ('RemovalOnDown') and loses its 'KeptOnDown' marker, so
+'batchPackages' puts it in its removal batch. Renders nothing different
+(both are left out of 'Salmon.Op.Dag.Representative'). Without it, a package
+node's @down@ is nothing (escalation @adaf4623@, option C).
+
+Used by the Debian package smoke recipe and its fixture, whose point is the
+removal. The outer wrapper wins over 'packagesKept'.
 
 Opting in is about @run down@, not about reboots (the owner's answer to
-PR 455's Q3, 2026-12-21): every package node it reaches is also marked
-"Salmon.Op.KeptAtShutdown", so a role's full down at shutdown
+PR 455's Q3, 2026-12-21): every node it gives a removal back to is also
+marked "Salmon.Op.KeptAtShutdown", so a role's full down at shutdown
 (@roleDownAtShutdown@) removes nothing, and leaves what the package stands
 on (its apt index). The marker renders nothing
 ('Salmon.Op.Dag.Representative' leaves it out), so no representative
 changes; @run down@ and @serve@'s @down@\/@clear@\/@only@ still remove.
 -}
 packagesRemovedOnDown :: Op -> Op
-packagesRemovedOnDown = fmap (fmap (\ext -> if isPackageNode ext then withKeptAtShutdown ext else ext))
+packagesRemovedOnDown = fmap (fmap removedOnDown)
+
+{- | One node's part of 'packagesRemovedOnDown'; any other node is left alone.
+A node given its removal back is also marked KeptAtShutdown (PR 455).
+-}
+removedOnDown :: Extension -> Extension
+removedOnDown ext = case removalOnDown ext of
+    Just removal -> withKeptAtShutdown ext{down = removal, dynamics = filter (not . isKeptOnDownDynamic) ext.dynamics}
+    Nothing -> ext
 
 -- | A 'deb' node: one that carries its 'Package' on @dynamics@.
 isPackageNode :: Extension -> Bool
@@ -160,8 +180,9 @@ debsWith r pkgs =
             , notes = pkgName <$> toList pkgset
             , ref = mkRef "debian-deb-set" (pkgName <$> Set.toList pkgset)
             , up = upAction
-            , down = downAction
+            , down = pure ()
             , check = checkPackagesInstalled dedupedPkgs
+            , dynamics = keptOnDownDynamics downAction
             }
   where
     pkgset :: Set.Set Package
@@ -412,7 +433,7 @@ collection makes — efficiency for attribution.
 -}
 batchPackages :: Reporter Report -> Rewrite Extension
 batchPackages r phase computed =
-    edge . batchOf "installs" installRef wanted . batchOf "removes" removeRef unwanted . batchIndex $ computed
+    edge . batchOf "installs" installRef id wanted . batchOf "removes" removeRef removedOnDown unwanted . batchIndex $ computed
   where
     -- the index nodes of whatever is wanted up, as one node.
     batchIndex :: Rewritten Extension -> Rewritten Extension
@@ -445,7 +466,8 @@ batchPackages r phase computed =
     -- conservative: still-wanted wins. Only a package no live declaration
     -- asks for goes to the removal batch.
     wanted, unwanted :: [(Ref, [Package])]
-    -- A node 'packagesKept' marked is never removed: left out of the
+    -- A node marked KeptOnDown (every package node unless
+    -- 'packagesRemovedOnDown' opted it in) is never removed: left out of the
     -- removal batch, it stays as declared, its @down@ running nothing.
     (wanted, unwanted) =
         fmap (filter (\(aref, _) -> not (Set.member aref keptRefs))) $
@@ -465,11 +487,13 @@ batchPackages r phase computed =
             c{Rewrite.computedDag = Dag.addEdge (removeRef, installRef) (Rewrite.computedDag c)}
         | otherwise = c
 
-    batchOf :: Text -> Ref -> [(Ref, [Package])] -> Rewritten Extension -> Rewritten Extension
-    batchOf verb aref members c
+    -- the removal batch's members were all opted in to removal (the kept
+    -- ones are filtered out above), so it gets the removal back as its @down@
+    batchOf :: Text -> Ref -> (Extension -> Extension) -> [(Ref, [Package])] -> Rewritten Extension -> Rewritten Extension
+    batchOf verb aref adjust members c
         | Just pkgs <- NEList.nonEmpty (Set.toList (pkgsOf members))
         , Just act <- opAct (debsWith r pkgs) =
-            Rewrite.introduce (relabel verb aref (pkgsOf members) act) (Set.fromList (fmap fst members)) c
+            Rewrite.introduce (relabel verb aref (pkgsOf members) act{extension = adjust act.extension}) (Set.fromList (fmap fst members)) c
         | otherwise = c
 
     -- 'debsWith' already knows how to run one apt-get over a package set; all
@@ -640,8 +664,11 @@ aptSimulateRemoveProcess pkgs baseEnv =
     args :: [String]
     args = ["-s", "remove", "-q"] <> [Text.unpack pkg.pkgName | pkg <- toList pkgs]
 
-{- | The @down@ of 'deb', 'debs' and 'batchPackages'' removal batch (bug
-@15bfcaba@, the owner's answer to escalation @adaf4623@, 2026-12-19).
+{- | The removal a package node runs on @down@ only when its graph opted in
+with 'packagesRemovedOnDown', and the @down@ of 'batchPackages'' removal
+batch (bug @15bfcaba@, 2026-12-19). By default ('deb', 'debs': escalation
+@adaf4623@, option C, 2026-12-20) a package node's @down@ runs nothing and
+this is never called.
 
 @apt-get remove@ removes the packages named /and every installed package
 depending on them/, and asks before doing so; with stdin detached it used to

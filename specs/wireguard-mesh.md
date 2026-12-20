@@ -152,7 +152,9 @@ the mesh:
   `iproute2`, `nftables`) have the `deb` builtin's `down`, `apt-get remove -q PKG`, and the private
   key's directory node had its `FS.dir` `down`; a spoke's first `run down` over ssh ran both (apt failed
   only because it asked for confirmation). The tunnel's `spoke` directive wraps `hostOp`
-  (`TunnelTurnup.spokeOp`) to keep the packages, as the edge keeps its own.
+  (`TunnelTurnup.spokeOp`) to keep the packages, as the edge keeps its own. Since escalation
+  `adaf4623` (option C, 2026-12-20) no `deb` node removes anything on `down` unless its graph opts in
+  with `packagesRemovedOnDown`.
 - **The private key and its directory are kept** (feature `4c2a80a0`, the owner's answer, after the
   first end-to-end Layer 3 run failed on the key's directory): `hostOp` declares the key with
   `WG.privateKeyKept`, which stands on a `shared-directory` node for the key's directory, created if
