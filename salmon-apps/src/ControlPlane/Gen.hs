@@ -17,11 +17,16 @@ What is derived, and how:
 * __Every bouncer routes every application's database__ (alias and name
   both the database's), added to whatever it already routes. An instance can
   then be moved to another bouncer by an edit, without the bouncers changing.
-* __Each instance uses one bouncer__: the one it names, or else the pair's
-  bouncers taken in turn, in declaration order, over the application's
-  instances that name none ('assignBouncers'). Removing an unpinned instance
-  can move the ones listed after it (their connection strings change, and
-  they restart); pin the bouncer to avoid that.
+* __Each instance uses one bouncer__: the one it names, or else the one its
+  label hashes to ('labelHashBouncer'): the bouncer with the highest hash of
+  @APP.LABEL@ and the bouncer's name (rendezvous hashing), the owner's
+  decision on PR 373, shared with the Patroni variant. Adding or removing an
+  instance moves no other instance; removing a bouncer moves only the
+  instances that were on it, and adding one moves about one in N. Until
+  2026-12 the pair variant took its bouncers in turn, in declaration order;
+  an existing declaration's unpinned instances whose hashed bouncer differs
+  from the one they were given in turn change connection strings once, and
+  restart (see the module notes).
 * __The members accept each application's role from every bouncer__
   (@pg_hba.conf@ lines, through 'Prereqs.Application').
 * __Every load-balancer box runs one configuration__: one vhost per
@@ -46,7 +51,8 @@ module ControlPlane.Gen (
     roleOf,
     databaseOf,
     instanceNameOf,
-    assignBouncers,
+    labelHashBouncer,
+    rendezvousScore,
     derivedPair,
     derivedPrereqs,
     profiled,
@@ -76,12 +82,17 @@ module ControlPlane.Gen (
     plainPath,
 ) where
 
+import Data.Bits (xor)
+import qualified Data.ByteString as ByteString
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
-import Data.List (nub, sort, sortOn, (\\))
+import Data.List (maximumBy, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
+import Data.Ord (Down (..), comparing)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import Data.Word (Word64)
 import System.FilePath ((</>))
 
 import qualified Salmon.Builtin.Nodes.Gcp.CloudDns as CloudDns
@@ -126,17 +137,25 @@ databaseOf app = fromMaybe (roleOf app) app.app_database
 instanceNameOf :: AppSeed -> InstanceSeed -> Text
 instanceNameOf app i = app.app_name <> "." <> i.inst_label
 
-{- | The bouncer of each instance: its pin, or else the given bouncers in
-turn over the instances without one. No bouncer leaves those 'Nothing'.
+{- | The bouncer an instance named @APP.LABEL@ uses when it pins none: the
+one with the highest 'rendezvousScore' (ties to the smaller name). 'Nothing'
+only without bouncers. Depends on the instance's name and the set of
+bouncers, not on their order nor on the other instances.
 -}
-assignBouncers :: [Text] -> [Maybe Text] -> [Maybe Text]
-assignBouncers [] pins = pins
-assignBouncers bouncers pins = go (cycle bouncers) pins
+labelHashBouncer :: [Text] -> Text -> Maybe Text
+labelHashBouncer [] _ = Nothing
+labelHashBouncer bouncers name =
+    Just (maximumBy (comparing (\b -> (rendezvousScore name b, Down b))) (nub bouncers))
+
+{- | FNV-1a (64 bits) of the instance's name, a NUL, and the bouncer's name,
+as UTF-8. Written out rather than taken from a library: the choice is part of
+what a declaration renders, so it must not move with a dependency's version.
+-}
+rendezvousScore :: Text -> Text -> Word64
+rendezvousScore name bouncer =
+    ByteString.foldl' step 14695981039346656037 (Text.encodeUtf8 (name <> "\0" <> bouncer))
   where
-    go _ [] = []
-    go rr (Just p : rest) = Just p : go rr rest
-    go (b : rr) (Nothing : rest) = Just b : go rr rest
-    go [] (Nothing : rest) = Nothing : go [] rest
+    step h w = (h `xor` fromIntegral w) * 1099511628211
 
 {- | The declared pair, each bouncer also routing every application's
 database, and sized by the profile ('profiled').
@@ -233,7 +252,8 @@ plannedInstances cp = concatMap forApp cp.cp_apps
                     }
             , pi_binary = app.app_binary
             }
-        | (i, assigned) <- zip app.app_instances (assignBouncers bouncerNames (map (.inst_bouncer) app.app_instances))
+        | i <- app.app_instances
+        , let assigned = maybe (labelHashBouncer bouncerNames (instanceNameOf app i)) Just i.inst_bouncer
         ]
 
 -- | What every box runs: one vhost per application, upstreams sorted.

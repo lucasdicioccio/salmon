@@ -9462,6 +9462,46 @@ argument. What follows is the list of things that are load-bearing; each was a d
   off `max_slot_wal_keep_size` is the one observation saying a standby can never catch up: that is
   `Degraded` naming the slot, not a `Rejoin`, since `pg_rewind` would succeed and change nothing,
   and re-seeding means wiping a machine — an operator's decision, like `pair_may_discard`.
+- **A member's cluster is never started at boot, and a returning machine is started only when that is
+  harmless** (feature `4aafc015`, the owner's answer of 2026-12-20: "keep the returning cluster from starting as
+  primary at boot", rather than a `wal_keep_size` default, a flag or a documented requirement). The defect: a
+  machine that died as the primary booted its cluster itself (Debian's generator, `start.conf` `auto`) as the
+  stale primary after the failover, a second primary, and that crash recovery's checkpoint recycled the WAL the
+  rewind needed. Four parts. (1) `memberScript` writes `manual` into `/etc/postgresql/V/C/start.conf`, first,
+  before any `psql` (so on a stopped cluster too), only when the file does not already have a `manual` line,
+  through `>` into the existing file (owner and mode kept); no restart, no `daemon-reload` (generators run at
+  boot). Both members alike: the script must not depend on the declared side, so the primary's planned reboot
+  also waits for a pass. (2) The probe reports `standby_signal=t|f` for a stopped cluster (`o_standby_signal`, a
+  probe without it reads `False`, the reading that starts nothing by itself): whether starting it brings it back
+  in recovery. (3) `memberLeftToRole` leaves *any* stopped cluster to the role node, whichever side and whatever
+  is declared (it was: only the `pair_may_discard` side, never the primary); unreachable stays as it was. Without
+  this a rebooted declared primary would fail its member node (its `psql`) and block the role node forever. (4)
+  `nextStep`: a stopped peer that crashed *with* `standby.signal` is `StartMember` (it comes back a standby;
+  rewinding it would need a single-user crash recovery, which refuses standby mode: from the PostgreSQL
+  source, not observed here); one that crashed *without* it (went down as a primary) is `Rejoin` only when
+  `pair_may_discard` names it, else `Degraded` saying so (`--reseed` still applies when its slot is lost); a
+  cleanly stopped peer is `Rejoin` as before. A stopped declared primary without `standby.signal` while the peer
+  is a running primary is `Refuse` ("would start as a primary while the peer is serving as one") unless the
+  peer is `pair_may_discard`; otherwise `StartMember` as before. Why the last two: with the returning machine
+  stopped, those are the paths that would otherwise start a stale primary or rewind away its writes without
+  the operator, where before (two running primaries) `pair_may_discard` was required. Nothing names a primary;
+  no new step destroys data (the rewind is behind the system-identifier check as before). **Behaviour changes
+  beyond boot:** a crashed former primary whose `pair_may_discard` was dropped before its rejoin now waits
+  (`Degraded`) instead of being rewound, through `pairRole` too (S3/S5 keep the flag declared, so unaffected);
+  the old test "a returning member with its slot kept is rewound" now declares the flag. **What existing pairs
+  render differently:** the member script (two lines), the member node's notes (one line, `not started at
+  boot: the role node starts it (start.conf manual)`, so `run serve` marks the member `Stale` and re-applies it
+  once), the probe script (one line, not in any `notes`). The role node, the bouncers, the seed and the JSON
+  directive are unchanged. **What restarts on upgrade:** nothing; `start.conf` is read at the next boot. After
+  that, every member reboot leaves its cluster down until the next pass. A unit enabled by hand bypasses
+  `start.conf`; not checked. **Run:** Layer 0 (`Test.PostgresPairSpec`: the probe's field, every new
+  `nextStep` row in both mirrors, `start.conf` before the first `psql`, the notes; `memberLeftToRole`'s property)
+  and Layer 2 (`Test.PgPairUnplannedFailoverSpec` with its `wal_keep_size` override removed, 2026-12-21: passed,
+  A came back `down` with `start.conf` `manual`, `LeftToRole`, rewound not re-cloned; psql 465 acknowledged and
+  32 failed, PostgREST 501 and 27, all failures inside the two outages, none lost). **Not run:** the qemu tier
+  (S3/S5/S7, `PgPairDemoSpec`), a real machine's reboot (the containers' `podman kill`/`podman start` stand in),
+  the crashed-standby `StartMember` path against a live cluster (single-user mode refusing a standby is from the
+  PostgreSQL source).
 - **A lost slot is diagnosed always and acted on only when declared.** The role node reports a
   standby whose slot is `lost` as `Degraded` and does nothing; `pair_reseed` (`--reseed SIDE`) is
   the operator saying that side may be rebuilt, and only then does `nextStep` say `Reseed`. The
@@ -9709,14 +9749,14 @@ alone. `memberLeftToRole` (pure): when the member script fails, the side is obse
 is the side declared in `pair_may_discard` (never the primary) and is `Unreachable` or `Stopped`,
 the node reports `LeftToRole` and succeeds; a declared side that is serving still fails as
 before. Nothing rendered changes (`ref`/`help`/`notes`/script); the extra probe runs only after a
-failure. Found and **not fixed** (owner decision): a machine that dies and comes back boots its
-cluster itself (Debian enables the unit) as the stale primary, and that crash recovery's
-checkpoint recycles the WAL `pg_rewind` needs from it back to the last checkpoint before the
-divergence, so the rejoin fails ("could not find previous WAL record") with the pair's own
-settings, which set no `wal_keep_size`; the replica's slot on it starts at the divergence, not
-before. The test declares `pair_server_settings = {wal_keep_size = 256MB}`, which
-`salmon-pgpair` has no flag for. S3 and S5 do not meet this because their dead cluster stays
-dead until the rejoin's own single-user recovery (which does set `wal_keep_size`). Also seen: a
+failure. Found, and fixed by feature `4aafc015` (above, "never started at boot"): a machine that
+dies and came back booted its cluster itself (Debian enabled the unit) as the stale primary, and
+that crash recovery's checkpoint recycled the WAL `pg_rewind` needs from it back to the last
+checkpoint before the divergence, so the rejoin failed ("could not find previous WAL record")
+with the pair's own settings; the test declared `pair_server_settings = {wal_keep_size =
+256MB}` to pass. It no longer does: the returning A is asserted stopped (`pg_lsclusters` `down`,
+`start.conf` `manual`), its member node `LeftToRole`, and its rejoin is the single-user recovery
+S3 and S5 always had (which pins `wal_keep_size`). Also seen: a
 dead *machine* need not make a client fail — the bouncer's in-flight server connection is not
 reset and the client may just wait until the repoint (one run: 446 psql and 482 PostgREST writes
 acknowledged, 51 psql failures, all in the cluster-crash outage, none lost). How the lab works: three
@@ -10768,10 +10808,25 @@ LbSetup` for the self-calls (the binary is what runs on the app and LB machines)
 - **Every bouncer routes every application's database** (alias = name = the database), appended to
   `bouncer_more_databases`; one already routed under that alias is left alone, routed to another dbname is refused.
   Moving an instance to another bouncer is then an edit that changes no bouncer.
-- **An instance's bouncer**: its pin (`inst_bouncer`), else the pair's bouncers in turn, in declaration order, over
-  the app's unpinned instances (`assignBouncers`). Dropping an unpinned instance can move the ones after it (their
-  connection string changes, so they restart): pin to avoid that. Instances are `APP.LABEL`, the label declared so
-  that it survives others coming and going.
+- **An instance's bouncer**: its pin (`inst_bouncer`), else its label's (`labelHashBouncer`, rendezvous hashing
+  of `APP.LABEL` over the bouncer names, the same function as the Patroni variant's, now in `ControlPlane.Gen`;
+  feature `a1b1c35f`, the owner's decisions of 2026-12-18 and 2026-12-20). Adding or dropping an instance moves no
+  other one; dropping a bouncer moves only its instances; adding one moves about one in N. Instances are
+  `APP.LABEL`, the label declared so that it survives others coming and going. **Until feature `a1b1c35f` the pair
+  variant took its bouncers in turn** (`assignBouncers`, removed): dropping an unpinned instance moved the ones
+  after it. The switch moves, once, every unpinned instance whose hashed bouncer is not the one the turn gave it:
+  its `app_bouncer`/`app_bouncer_host` in the directive, so its connection string file, its `app-instance` node's
+  `connects to` note, and its unit (`salmon-app-APP.LABEL.service`, restarted through the keyed digest it watches).
+  Nothing else renders differently: no bouncer, member, hba line, LB or DNS record (every bouncer already routes
+  every database and the members already accept every bouncer). Pinned instances and single-bouncer pairs do not
+  move. In `test/fixtures/control-plane-declaration.json`, `internal-tool.a0` moves from `bouncer-a` to
+  `bouncer-b` and nothing else changes (the bytes test pins exactly that against the directive recorded before).
+  To see what moves in a real declaration: `salmon-control-plane config` before and after, and compare the
+  instances' `app_bouncer`. Run: Layer 0 (`Test.ControlPlaneSpec`: the fixture's one move pinned in bytes;
+  properties: the choice is independent of instance and bouncer order, dropping an instance moves no other,
+  every bouncer is chosen). Not run: any deployment upgraded.
+- **One role per application** (the other half of the owner's 2026-12-18 decision) was already what this variant
+  did; nothing changed for it.
 - **hba clients**: every bouncer as the members see it (`ba_for_members`, else `bouncer_ssh_host`); the apps
   connect to `ba_for_apps`, else `bouncer_ssh_host`.
 - **LB boxes**: one `LbSetup` for all (a vhost per app, upstreams every instance at `app_http_port`, sorted so
@@ -10970,8 +11025,8 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   `samehost` is already there (`coversLocalReplication`); see "`cp_patroni` end to end on three qemu guests".
 - **Bouncer choice by label hash** (`labelHashBouncer`, owner's decision): rendezvous hashing, FNV-1a 64 of
   `APP.LABEL`, NUL, bouncer name, written out so a dependency cannot move it; pins win. Adding/removing instances
-  moves none; removing a bouncer moves only its instances (properties). The pair variant still round-robins:
-  switching it is feature `a1b1c35f` (held by the owner), and would change existing declarations' connection strings.
+  moves none; removing a bouncer moves only its instances (properties). The pair variant chooses the same way since
+  feature `a1b1c35f` (the function moved to `ControlPlane.Gen`, re-exported here; nothing this variant renders changed).
 - **Order**: each instance's remote call after every member's call (whichever led made the role) and after its own
   bouncer's call, not the others'; each bouncer's call after the HAProxy box it tries first. Members and boxes wait
   for nothing.

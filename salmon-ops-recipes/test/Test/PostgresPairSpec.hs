@@ -576,14 +576,22 @@ primaryWithLostSlot at = Pair.Primary "7000" 1 (lsn at) [(oldSlot (Pair.slotName
 
 -- | A cluster that was shut down: its last checkpoint is the end of its WAL.
 stoppedAt :: Text -> Pair.Observed
-stoppedAt at = Pair.Stopped "7000" 1 (lsn at) True
+stoppedAt at = Pair.Stopped "7000" 1 (lsn at) True False
+
+-- | A standby that was shut down: started, it comes back in recovery.
+stoppedStandbyAt :: Text -> Pair.Observed
+stoppedStandbyAt at = Pair.Stopped "7000" 1 (lsn at) True True
+
+-- | A standby whose machine died: no clean stop, and standby.signal there.
+crashedStandbyAt :: Text -> Pair.Observed
+crashedStandbyAt at = Pair.Stopped "7000" 1 (lsn at) False True
 
 {- | A cluster that stopped without shutting down. The position is the same
 field, and it no longer means the same thing: there may be any amount of WAL
 after it that nothing on disk records.
 -}
 crashedAt :: Text -> Pair.Observed
-crashedAt at = Pair.Stopped "7000" 1 (lsn at) False
+crashedAt at = Pair.Stopped "7000" 1 (lsn at) False False
 
 -- | Bouncers doing what they should: pointed at B, nobody held.
 settled :: [Pair.BouncerState]
@@ -641,6 +649,16 @@ memberTests =
         mapM_
             (\w -> assertBool (w <> " has no business in a member's script") (not (w `isInfixOf` s')))
             ["pg_promote", "standby.signal", "pg_rewind", "standby"]
+    , -- a machine that died as the primary must not boot as one after a
+      -- failover: the cluster is made manual before anything needs the
+      -- server, so that it is done on a member whose cluster is stopped too.
+      testCase "its cluster is not started at boot: start.conf says manual, before the first psql" $ do
+        let s' = Pair.memberScript pair Pair.A
+        assertBool s' ("startconf=/etc/postgresql/$version/main/start.conf" `isInfixOf` s')
+        assertBool s' ("grep -qx manual \"$startconf\" 2>/dev/null || printf" `isInfixOf` s')
+        assertBool s' (" manual > \"$startconf\"" `isInfixOf` s')
+        assertBool s' (at "startconf=" s' < at "sudo -u postgres psql" s')
+        assertBool "" ("not started at boot: the role node starts it (start.conf manual)" `elem` memberNotes pair)
     , -- it does read primary_conninfo, on whichever machine is in recovery
       -- when it runs, to keep that connection as secure as the pair says:
       -- which is a question it asks the machine, not the declaration.
@@ -655,6 +673,7 @@ memberTests =
             [Pair.A, Pair.B]
     ]
   where
+    memberNotes p = maybe [] (\a -> a.extension.notes) (opAct (Pair.member silent p Pair.A))
     at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
     tails' [] = [[]]
     tails' xs@(_ : rest) = xs : tails' rest
@@ -755,26 +774,40 @@ observedTests =
     , testCase "a stopped cluster, read off pg_controldata" $
         assertEqual
             ""
-            (Pair.Stopped "7412" 3 (lsn "0/2000060") True)
+            (Pair.Stopped "7412" 3 (lsn "0/2000060") True False)
             (Pair.parseObserved "status=stopped\nsysid=7412\nstate=shut down\ncheckpoint=0/2000060\ntimeline=3\nmin_recovery=0/0\n")
     , testCase "a stopped standby replayed past its last checkpoint" $
         assertEqual
             ""
-            (Pair.Stopped "7412" 3 (lsn "0/4000000") True)
+            (Pair.Stopped "7412" 3 (lsn "0/4000000") True False)
             (Pair.parseObserved "status=stopped\nsysid=7412\nstate=shut down in recovery\ncheckpoint=0/2000060\ntimeline=3\nmin_recovery=0/4000000\n")
     , -- "in production" on a cluster that is not running is a crash.
       testCase "a cluster that stopped without shutting down" $
         assertEqual
             ""
-            (Pair.Stopped "7412" 3 (lsn "0/2000060") False)
+            (Pair.Stopped "7412" 3 (lsn "0/2000060") False False)
             (Pair.parseObserved "status=stopped\nsysid=7412\nstate=in production\ncheckpoint=0/2000060\ntimeline=3\nmin_recovery=0/0\n")
     , -- an old pg_controldata, a translated one, a field that moved: none of
       -- them is a reason to believe a cluster shut down cleanly.
       testCase "a cluster state nobody recognises is not a clean stop" $
         assertEqual
             ""
-            (Pair.Stopped "7412" 3 (lsn "0/2000060") False)
+            (Pair.Stopped "7412" 3 (lsn "0/2000060") False False)
             (Pair.parseObserved "status=stopped\nsysid=7412\ncheckpoint=0/2000060\ntimeline=3\n")
+    , testCase "a crashed standby: its data directory still holds standby.signal" $
+        assertEqual
+            ""
+            (Pair.Stopped "7412" 3 (lsn "0/4000000") False True)
+            (Pair.parseObserved "status=stopped\nsysid=7412\nstate=in archive recovery\ncheckpoint=0/2000060\ntimeline=3\nmin_recovery=0/4000000\nstandby_signal=t\n")
+    , testCase "anything but t is no standby.signal: the reading that starts nothing on its own" $
+        mapM_
+            ( \v ->
+                assertEqual
+                    v
+                    (Pair.Stopped "7412" 3 (lsn "0/2000060") False False)
+                    (Pair.parseObserved (Text.pack ("status=stopped\nsysid=7412\nstate=in production\ncheckpoint=0/2000060\ntimeline=3\n" <> v)))
+            )
+            ["standby_signal=f\n", "standby_signal=\n", "standby_signal=yes\n", ""]
     , testCase "no cluster there at all" $
         assertEqual "" Pair.Absent (Pair.parseObserved "status=absent\n")
     , -- half an answer is not an answer: acting on it is acting on a guess.
@@ -796,7 +829,7 @@ probeTests =
     , testCase "a running cluster reports every field the parser needs" $
         mapM_ (\k -> assertBool (k <> " missing from the probe") ((k <> "=") `isInfixOf` script)) ["sysid", "timeline", "in_recovery", "lsn", "replayed", "upstream", "configured", "slot"]
     , testCase "a stopped cluster reports what the promotion turns on" $
-        mapM_ (\k -> assertBool (k <> " missing from the probe") ((k <> "=") `isInfixOf` script)) ["checkpoint", "state", "min_recovery"]
+        mapM_ (\k -> assertBool (k <> " missing from the probe") ((k <> "=") `isInfixOf` script)) ["checkpoint", "state", "min_recovery", "standby_signal"]
     , -- the standby whose primary is gone has received nothing this
       -- session, and that is the one whose position decides a failover.
       testCase "a standby's position falls back on what it replayed" $ do
@@ -837,8 +870,27 @@ stepTests =
         assertEqual "" (Pair.Rejoin Pair.A) (step (streamingFrom "10.0.0.9" "0/5") (primaryAt "0/5") settled)
     , testCase "the peer streams from nobody: rejoin it" $
         assertEqual "" (Pair.Rejoin Pair.A) (step (Pair.Standby "7000" 1 Nothing Nothing (lsn "0/5") (lsn "0/5")) (primaryAt "0/5") settled)
-    , testCase "the peer is stopped: rejoin it" $
+    , testCase "the peer is stopped: rejoin it" $ do
         assertEqual "" (Pair.Rejoin Pair.A) (step (stoppedAt "0/4") (primaryAt "0/5") settled)
+        assertEqual "" (Pair.Rejoin Pair.A) (step (stoppedStandbyAt "0/4") (primaryAt "0/5") settled)
+    , -- its machine died or lost power and came back with the cluster
+      -- stopped (start.conf manual). Started, it is a standby; rewound, it
+      -- would first need a single-user crash recovery, which refuses one.
+      testCase "the peer is a standby that crashed: start it, it comes back in recovery" $
+        assertEqual "" (Pair.StartMember Pair.A) (step (crashedStandbyAt "0/4") (primaryAt "0/5") settled)
+    , -- the machine that died before the failover, back: what it wrote
+      -- after the fork goes in a rewind, and only the operator can say so.
+      testCase "the peer crashed while a primary: left stopped until its writes are declared expendable" $ do
+        case step (crashedAt "0/4") (primaryAt "0/5") settled of
+            Pair.Degraded why -> assertBool (Text.unpack why) ("pair_may_discard names A" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
+        assertEqual "" (Pair.Rejoin Pair.A) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (crashedAt "0/4") (primaryAt "0/5") settled)
+        -- declared for the other side, it is still this side's writes
+        assertBool "" (degraded (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.B} (crashedAt "0/4") (primaryAt "0/5") settled))
+    , testCase "the peer crashed while a primary and its slot is lost: the lost slot is what is said" $
+        case step (crashedAt "0/4") (primaryWithLostSlot "0/5") settled of
+            Pair.Degraded why -> assertBool (Text.unpack why) ("pair_reseed" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
     , testCase "the peer is unreachable: serve, and say the pair is one machine short" $
         assertBool "" (degraded (step (Pair.Unreachable "no route to host") (primaryAt "0/5") settled))
     , testCase "the peer has no cluster: seeding is not this node's job" $
@@ -908,8 +960,23 @@ stepTests =
         assertBool "" (refuses (step (streamingFrom "10.0.0.9" "0/6") (streamingFrom "10.0.0.9" "0/5") paused))
     , testCase "both stopped: start the declared primary first" $
         assertEqual "" (Pair.StartMember Pair.B) (step (stoppedAt "0/5") (stoppedAt "0/5") paused)
-    , testCase "the declared primary is stopped while the peer serves: start it" $
-        assertEqual "" (Pair.StartMember Pair.B) (step (primaryAt "0/5") (stoppedAt "0/4") atOldPrimary)
+    , testCase "the declared primary is a stopped standby while the peer serves: start it" $
+        assertEqual "" (Pair.StartMember Pair.B) (step (primaryAt "0/5") (stoppedStandbyAt "0/4") atOldPrimary)
+    , -- the machine that died before a failover, back with its cluster
+      -- stopped, and declared primary again before it rejoined: starting it
+      -- is salmon making a second primary.
+      testCase "the declared primary would start as a primary while the peer serves as one: refuse" $ do
+        assertBool "clean" (refuses (step (primaryAt "0/5") (stoppedAt "0/4") atOldPrimary))
+        assertBool "crashed" (refuses (step (primaryAt "0/5") (crashedAt "0/4") atOldPrimary))
+        case step (primaryAt "0/5") (crashedAt "0/4") atOldPrimary of
+            Pair.Refuse why -> assertBool (Text.unpack why) ("two primaries" `Text.isInfixOf` why)
+            other -> assertFailure (show other)
+    , testCase "... unless the peer's writes are declared expendable" $
+        assertEqual "" (Pair.StartMember Pair.B) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (primaryAt "0/5") (crashedAt "0/4") atOldPrimary)
+    , testCase "a declared primary that would start as a primary is started when the peer is not serving" $ do
+        assertEqual "" (Pair.StartMember Pair.B) (step (crashedAt "0/5") (crashedAt "0/5") paused)
+        assertEqual "" (Pair.StartMember Pair.B) (step (Pair.Unreachable "no route to host") (crashedAt "0/5") paused)
+        assertEqual "" (Pair.StartMember Pair.B) (step (crashedStandbyAt "0/5") (stoppedAt "0/5") paused)
     , testCase "the declared primary is unreachable: refuse, whatever the peer is" $
         assertBool "" (refuses (step (primaryAt "0/5") (Pair.Unreachable "timed out") atOldPrimary))
     , testCase "the declared primary has no cluster: refuse" $
@@ -992,7 +1059,7 @@ reseedTests =
     , testCase "declared and healthy: the pair is done" $
         assertEqual "" Pair.Done (stepR (Just Pair.A) (streamingFrom "10.0.0.2" "0/5") (primaryAt "0/5"))
     , testCase "two different clusters are refused before anything is wiped" $
-        assertBool "" (isRefuse (stepR (Just Pair.A) (Pair.Stopped "OTHER" 1 (lsn "0/4") True) (primaryWithLostSlot "0/5")))
+        assertBool "" (isRefuse (stepR (Just Pair.A) (Pair.Stopped "OTHER" 1 (lsn "0/4") True False) (primaryWithLostSlot "0/5")))
     , testCase "the lost slot's reason says what to declare" $
         case stepR Nothing (stoppedAt "0/4") (primaryWithLostSlot "0/5") of
             Pair.Degraded why -> assertBool (Text.unpack why) ("pair_reseed" `Text.isInfixOf` why)
@@ -1085,7 +1152,8 @@ lostMemberSlotTests =
         assertBool s' ("CREATE_REPLICATION_SLOT salmon_pair_app_a PHYSICAL" `isInfixOf` s')
         assertBool s' ("primary_slot_name = '\\''salmon_pair_app_a'\\''" `isInfixOf` s')
     , testCase "a returning member with its slot kept is rewound, not re-seeded" $ do
-        assertEqual "" (Pair.Rejoin Pair.A) (step (crashedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "extended" (Just False) (Just 123456))) settled)
+        -- crashed while a primary: rewound once its writes are declared expendable
+        assertEqual "" (Pair.Rejoin Pair.A) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (crashedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "extended" (Just False) (Just 123456))) settled)
         assertEqual "" (Pair.Rejoin Pair.A) (step (stoppedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "reserved" (Just False) (Just 123456))) settled)
     , testCase "a kept slot past the cap is the lost-slot case: re-seed, by declaration only" $ do
         assertBool "" (degraded (step (stoppedAt "0/4") (primaryHolding (Pair.Slot "salmon_pair_app_a" "lost" (Just False) Nothing)) settled))
@@ -1392,7 +1460,7 @@ serverSettingsTests =
         assertEqual "" (Postgres.replicationSettings Postgres.defaultReplicationTuning) (Pair.memberSettings pair)
         assertEqual "" (Pair.memberScript pair Pair.A) (Pair.memberScript (with []) Pair.A)
     , testCase "absent, the member's notes are the ones it always had" $
-        assertEqual "" 3 (length (memberNotes pair))
+        assertEqual "" 4 (length (memberNotes pair))
     , testCase "absent, the field is not in the JSON, and reads back absent" $ do
         let v = Aeson.toJSON pair
         case v of

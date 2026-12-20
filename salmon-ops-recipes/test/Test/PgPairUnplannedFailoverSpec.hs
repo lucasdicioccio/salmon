@@ -20,8 +20,10 @@ role) taking clients across an /unplanned/ one, which is what this does:
    operator declares @primary = B, may_discard = A@: the pass promotes B and
    repoints the bouncer, and both clients recover through the /same/
    pgbouncer process (pooling survives: it is never restarted);
-3. A's machine comes back; the next pass (same declaration) stops the stale
-   primary it boots into and rewinds it onto B -- not a re-clone (its data
+3. A's machine comes back, its cluster stopped (a member's cluster is not
+   started at boot: the member made it @manual@ in @start.conf@, which is
+   asserted here), so it never serves as a second primary; the next pass
+   (same declaration) rewinds it onto B -- not a re-clone (its data
    directory's inodes are unchanged) -- with no client error at all;
 4. __B's cluster is killed__ (@SIGKILL@, the machine stays up: S3 as written)
    and the operator declares @primary = A, may_discard = B@: the pass
@@ -93,7 +95,6 @@ import Control.Exception (bracket)
 import Control.Monad (forM_, unless, void, when)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, isSuffixOf, sortOn)
-import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -287,14 +288,15 @@ declare lab primary mayDiscard seed =
         , Pair.pair_reseed = Nothing
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
-        , -- A machine that dies and comes back boots its cluster by itself
-          -- (Debian enables the unit), as the stale primary it was, and that
-          -- crash recovery's checkpoint recycles the WAL pg_rewind later
-          -- needs from it, back to the last checkpoint before the two
-          -- histories diverged: without a wal_keep_size, the rejoin fails
-          -- with "could not find previous WAL record" (seen at Layer 2, see
-          -- the module notes). Declared here as an operator would.
-          Pair.pair_server_settings = Just (Map.fromList [("wal_keep_size", "256MB")])
+        , -- No wal_keep_size, and none needed: a machine that dies and comes
+          -- back no longer boots its cluster (the member makes it manual in
+          -- start.conf), so the stale primary's crash recovery is the
+          -- rejoin's own, which pins the WAL pg_rewind reads. Until feature
+          -- 4aafc015 this declared {wal_keep_size = 256MB}: Debian booted the
+          -- cluster as the stale primary, and that crash recovery's
+          -- checkpoint recycled the WAL, so the rejoin failed with "could not
+          -- find previous WAL record".
+          Pair.pair_server_settings = Nothing
         }
   where
     (bouncerHost, bouncerKey) = lab.lab_bouncerSsh
@@ -374,11 +376,14 @@ unplannedFailover lab = do
     awaitProgress lab
     assertEqual "pgbouncer was restarted by the failover" bouncerPid =<< pgbouncerPid lab
 
-    -- A comes back, as the stale primary it was; the next pass rewinds it.
-    -- No client may notice: the bouncer has been at B since the failover.
+    -- A comes back with its cluster stopped, not as the stale primary it
+    -- was; the next pass rewinds it. No client may notice: the bouncer has
+    -- been at B since the failover.
     awaitGrace lab end1
     lab.lab_restoreMachine MachineA
+    assertClusterStopped lab MachineA
     rejoin <- pass "A's return" (declare lab Pair.B (Just Pair.A) Nothing)
+    assertLeftToRole Pair.A rejoin
     awaitStandbyOf lab Pair.A Pair.B
     assertBool ("A was re-seeded, not rewound:\n" <> unlines (map show rejoin)) (not (any isReseed rejoin))
     assertEqual "A's data directory was replaced, not rewound" identityA =<< dataDirectoryIdentity lab MachineA
@@ -488,6 +493,14 @@ assertSeedLeftToRole side reports =
   where
     leftHere (Pair.SeedLeftToRole _ s _) = s == side
     leftHere _ = False
+
+{- | The machine has booted and its cluster is not running: the member made it
+@manual@, so nothing started it at boot.
+-}
+assertClusterStopped :: Lab -> Machine -> IO ()
+assertClusterStopped lab m = do
+    (_, out, _) <- lab.lab_sh m "pg_lsclusters --no-header | awk '$2==\"main\" {print $4}'; cat /etc/postgresql/*/main/start.conf | grep -v '^#'"
+    assertEqual ("after its machine came back, the cluster (status, then start.conf):\n" <> out) ["down", "manual"] (lines out)
 
 assertLeftToRole :: Pair.Side -> [Pair.Report] -> IO ()
 assertLeftToRole side reports =
@@ -910,20 +923,28 @@ tests =
             ]
         , testGroup
             "Pair.memberLeftToRole"
-            [ testProperty "only for the side declared in pair_may_discard, never the primary, and only when it is not serving" $
+            [ testProperty "a stopped cluster, always; an unreachable machine only on the side declared in pair_may_discard, never the primary; a serving one never" $
                 forAll genDeclaration $ \(primary, mayDiscard) ->
                     forAll (elements [Pair.A, Pair.B]) $ \side ->
                         forAll genObserved $ \seen ->
                             let p = (basePair primary){Pair.pair_may_discard = mayDiscard}
-                                expected = mayDiscard == Just side && side /= primary && notServing seen
+                                expected = case seen of
+                                    Pair.Stopped{} -> True
+                                    Pair.Unreachable{} -> mayDiscard == Just side && side /= primary
+                                    _ -> False
                              in counterexample (show (primary, mayDiscard, side, seen)) (Pair.memberLeftToRole p side seen === expected)
             , testCase "a crashed primary declared expendable is left to the role node; a running one is not" $ do
                 let p = (basePair Pair.B){Pair.pair_may_discard = Just Pair.A}
                 assertBool "unreachable" (Pair.memberLeftToRole p Pair.A (Pair.Unreachable "no route to host"))
-                assertBool "crashed" (Pair.memberLeftToRole p Pair.A (Pair.Stopped "1" 1 (Pair.Lsn 10) False))
+                assertBool "crashed" (Pair.memberLeftToRole p Pair.A (Pair.Stopped "1" 1 (Pair.Lsn 10) False False))
                 assertBool "a primary still serving" (not (Pair.memberLeftToRole p Pair.A (Pair.Primary "1" 1 (Pair.Lsn 10) [])))
                 assertBool "the other side" (not (Pair.memberLeftToRole p Pair.B (Pair.Unreachable "x")))
                 assertBool "nothing declared" (not (Pair.memberLeftToRole (basePair Pair.B) Pair.A (Pair.Unreachable "x")))
+            , -- every machine that reboots comes back this way now (start.conf
+              -- manual), the declared primary's included: the role node starts it.
+              testCase "a stopped cluster is the role node's, whichever side and whatever is declared" $ do
+                assertBool "the declared primary" (Pair.memberLeftToRole (basePair Pair.B) Pair.B (Pair.Stopped "1" 1 (Pair.Lsn 10) True False))
+                assertBool "a standby, nothing declared" (Pair.memberLeftToRole (basePair Pair.B) Pair.A (Pair.Stopped "1" 1 (Pair.Lsn 10) False True))
             ]
         , testGroup
             "Pair.seedLeftToRole"
@@ -990,10 +1011,6 @@ tests =
                     assertBool err ("not installed" `isInfixOf` err)
             ]
         ]
-  where
-    notServing Pair.Unreachable{} = True
-    notServing Pair.Stopped{} = True
-    notServing _ = False
 
 basePair :: Pair.Side -> Pair.Pair
 basePair primary =
@@ -1019,11 +1036,12 @@ genObserved :: Gen Pair.Observed
 genObserved = do
     lsn <- Pair.Lsn <$> choose (0, 1000000)
     clean <- elements [True, False]
+    standby <- elements [True, False]
     up <- elements [Nothing, Just "10.0.0.1", Just "10.0.0.2"]
     elements
         [ Pair.Unreachable "ssh: connect to host: No route to host"
         , Pair.Absent
-        , Pair.Stopped "7" 1 lsn clean
+        , Pair.Stopped "7" 1 lsn clean standby
         , Pair.Primary "7" 2 lsn []
         , Pair.Standby "7" 2 up up lsn lsn
         ]

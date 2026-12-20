@@ -68,17 +68,19 @@ genTests =
             , ["app", "internal_tool", "reporting"]
             ]
             [map Pair.routed_alias (Pair.routedDatabases b) | b <- (derivedPair seed0).pair_bouncers]
-    , testCase "instances: named APP.LABEL, pinned or taken in turn over the bouncers" $ do
+    , testCase "instances: named APP.LABEL, pinned or chosen by label hash" $ do
         let insts = map (.pi_instance) (planOf seed0).plan_instances
         assertEqual "" ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x"] (map App.app_name insts)
-        -- a0 and a1 unpinned: bouncer-a, bouncer-b in turn; b0 pinned to bouncer-b
-        assertEqual "" ["bouncer-a", "bouncer-b", "bouncer-b", "bouncer-a"] (map App.app_bouncer insts)
+        -- b0 pinned to bouncer-b; a0, a1 and x hashed (FNV-1a of APP.LABEL,
+        -- NUL, bouncer). Taken in turn, as before 2026-12, a0 was on
+        -- bouncer-a: this fixture is an existing declaration whose a0 moves.
+        assertEqual "" ["bouncer-b", "bouncer-b", "bouncer-b", "bouncer-a"] (map App.app_bouncer insts)
     , testCase "an instance's connection string goes to its bouncer, as the apps see it" $ do
         let insts = map (.pi_instance) (planOf seed0).plan_instances
             conns = [either (error . show) (App.publicConnstring . (.app_cfg_connection)) (App.configOnPair (planOf seed0).plan_pair i) | i <- insts]
         assertEqual
             ""
-            [ "postgresql://internal_tool@bouncer-a.apps:6433/internal_tool"
+            [ "postgresql://internal_tool@10.0.0.4:6433/internal_tool"
             , "postgresql://internal_tool@10.0.0.4:6433/internal_tool"
             , "postgresql://internal_tool@10.0.0.4:6433/internal_tool"
             , "postgresql://reports@bouncer-a.apps:6433/reporting"
@@ -234,16 +236,37 @@ propertyTests =
         forAll genSeed $ \seed ->
             let plan = planOf seed
              in all (isRight . App.configOnPair plan.plan_pair . (.pi_instance)) plan.plan_instances
-    , testProperty "a pin is kept; the others are spread evenly over the bouncers" $
-        forAll ((,) <$> choose (1, 4) <*> vectorOf 12 (elements [Nothing, Nothing, Just "p"])) $ \(n :: Int, pins) ->
+    , testProperty "a pin is kept; an unpinned instance's bouncer is its label's, whatever the order or the other instances" $
+        forAll genSeed $ \seed ->
+            forAll (traverse (\a -> (\is -> a{app_instances = is}) <$> shuffle a.app_instances) seed.cp_apps) $ \shuffled ->
+                let names = map Pair.bouncer_name seed.cp_pair.pair_bouncers
+                    byName s = sort [(i.app_name, i.app_bouncer) | i <- map (.pi_instance) (planOf s).plan_instances]
+                    reordered = seed{cp_pair = (cp_pair seed){Pair.pair_bouncers = reverse seed.cp_pair.pair_bouncers}}
+                    expected =
+                        sort
+                            [ (instanceNameOf app i, fromMaybe "" (maybe (labelHashBouncer names (instanceNameOf app i)) Just i.inst_bouncer))
+                            | app <- seed.cp_apps
+                            , i <- app.app_instances
+                            ]
+                 in byName seed === expected
+                        .&&. byName seed{cp_apps = shuffled} === expected
+                        .&&. byName reordered === expected
+    , testProperty "removing an instance moves no other one" $
+        forAll genSeed $ \seed ->
+            let bouncerOfEach s = Map.fromList [(i.app_name, i.app_bouncer) | i <- map (.pi_instance) (planOf s).plan_instances]
+                before = bouncerOfEach seed
+                dropFirst = [a{app_instances = drop 1 a.app_instances} | a <- seed.cp_apps, length a.app_instances > 1]
+                kept = [a | a <- seed.cp_apps, length a.app_instances <= 1] <> dropFirst
+                after = bouncerOfEach seed{cp_apps = kept}
+             in Map.isSubmapOf after before
+    , testProperty "label hash: every bouncer is chosen, and the choice depends only on the set" $
+        forAll (choose (1, 5 :: Int)) $ \n ->
             let bouncers = [Text.pack ("b" <> show i) | i <- [1 .. n]]
-                assigned = assignBouncers bouncers pins
-                free = [b | (Nothing, Just b) <- zip pins assigned]
-                counts = [length (filter (== b) free) | b <- bouncers]
-             in and [a == Just p | (Just p, a) <- zip pins assigned]
-                    && all (`elem` bouncers) free
-                    && length assigned == length pins
-                    && (maximum counts - minimum counts <= 1)
+                labels = [Text.pack ("app.i" <> show k) | k <- [1 .. 400 :: Int]]
+                chosen = map (labelHashBouncer bouncers) labels
+             in all (`elem` map Just bouncers) chosen
+                    .&&. chosen === map (labelHashBouncer (reverse bouncers)) labels
+                    .&&. all (\b -> Just b `elem` chosen) bouncers
     , testProperty "every bouncer routes every database, and what it routed before" $
         forAll genSeed $ \seed ->
             let dbs = map databaseOf seed.cp_apps
@@ -442,16 +465,28 @@ take1 [] = error "an empty fixture list"
 
 profileTests :: [TestTree]
 profileTests =
-    [ testCase "a declaration without a profile configures to the directive it did before profiles (bytes)" $ do
+    [ -- the fixture is the directive from before profiles, and from before
+      -- label-hash bouncers (feature a1b1c35f): the one difference is the
+      -- unpinned instance the hash puts elsewhere than the turn did,
+      -- internal-tool.a0, from bouncer-a to bouncer-b. That is what an
+      -- existing declaration sees on upgrade: that instance's connection
+      -- string changes and its unit restarts, once; nothing else moves.
+      testCase "a declaration without a profile configures to the directive it did before profiles, but for the one instance label hashing moves (bytes)" $ do
         loaded <- loadSeed "test/fixtures/control-plane-declaration.json"
         before <- LByteString.readFile "test/fixtures/control-plane-directive-before-profiles.json"
+        let (prefix, rest) = ByteString.breakSubstring "\"app_name\":\"internal-tool.a0\"" (LByteString.toStrict before)
+            (start, end) = ByteString.breakSubstring wasOnA prefix
+            wasOnA = "\"app_bouncer\":\"bouncer-a\",\"app_bouncer_host\":\"bouncer-a.apps\""
+            nowOnB = "\"app_bouncer\":\"bouncer-b\",\"app_bouncer_host\":null"
+            moved = LByteString.fromStrict (start <> nowOnB <> ByteString.drop (ByteString.length wasOnA) end <> rest)
+        assertBool "the fixture has a0 on bouncer-a" (not (ByteString.null end))
         case loaded of
             Left err -> assertFailure err
             Right cp -> do
                 assertEqual "" Nothing cp.cp_profile
                 case gen (Self.SelfPath "/usr/local/bin/salmon-control-plane") cp of
                     Left ps -> assertFailure (show ps)
-                    Right plan -> assertEqual "" before (Aeson.encode (ControlPlane plan))
+                    Right plan -> assertEqual "" moved (Aeson.encode (ControlPlane plan))
     , testCase "a dedicated profile sizes the pair's members and every bouncer" $ do
         let pair = derivedPair dedicated0
         assertEqual "" [] (problems dedicated0)
