@@ -18,8 +18,17 @@ crontask, hard-reset), `salmon-qemu-init-rootfs-fixture` (init),
 `salmon-wireguard-mesh-fixture rootfs` (wg-left/right),
 `salmon-patroni-rootfs --guest N` (patroni-N) and
 `salmon-qemu-pg-rootfs-fixture` (pg-primary, pg-standby, pg-template,
-pg-backup, pg-bouncer). `resources/module-notes.md`, "Rootless rootfses",
-says which were actually built rootless and booted.
+pg-backup, pg-bouncer). Each names its tree after its directory (not
+after the build host, whose `/etc/hostname` debootstrap copies), and every
+rootless build has the host's `null`, `zero`, `full`, `random`, `urandom`
+and `tty` bound into the tree for its maintainer scripts.
+`resources/module-notes.md`, "Rootless rootfses", says which were actually
+built rootless and booted.
+
+Two runs that boot one tree take turns on it (a per-tree `flock`,
+`Salmon.Builtin.Nodes.Debian.TreeLock`), and a `-p` on a late VM spec runs
+that spec alone (the tier is an ordered group, not a dependent one); see
+"Per-tree locks" in the module notes.
 
 ## Problem
 

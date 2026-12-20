@@ -33,7 +33,7 @@ The second case is the guest fixtures' check (bug @4c42a9dc@): every binary
 Debian stable tree like every guest of the tier, and must start there
 (@--help@ prints its own usage; the fixtures' parsers exit 1 on it). A host
 build is never tried: it is the one expected not to load. With no container build at all it skips loudly. It boots its own guest
-at 'testVmAddr2', after the first case ('sequentialTestGroup'): one 9p tree,
+at 'testVmAddr2', after the first case ('inOrderTestGroup': a @-p@ on it alone runs it alone): one 9p tree,
 never two guests on it at once.
 -}
 module Test.QemuSmokeSpec (tests, harnessTests) where
@@ -54,14 +54,13 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import Test.Harness
-import Test.Tasty (DependencyType (AllFinish), TestTree, sequentialTestGroup, testGroup)
+import Test.Tasty (TestTree, inOrderTestGroup, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 tests :: TestTree
 tests =
-    sequentialTestGroup
+    inOrderTestGroup
         "Qemu (Layer 3, real VM boot via withVm)"
-        AllFinish
         [ testCase "boots the smoke rootfs and answers SSH" bootsAndAnswersSsh
         , testCase "every container-built guest fixture starts on the Debian guest" guestFixturesStart
         ]

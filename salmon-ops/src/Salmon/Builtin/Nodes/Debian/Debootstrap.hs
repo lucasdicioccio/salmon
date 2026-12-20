@@ -10,12 +10,14 @@ import Salmon.Op.Track
 import Salmon.Reporter
 
 import Control.Monad (void)
+import Data.Char (isAsciiLower, isDigit)
 import Data.List (isInfixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as Text
 
 import System.Directory (doesFileExist)
-import System.FilePath ((</>))
+import System.FilePath (splitDirectories, (</>))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (CreateProcess (..), proc)
 
@@ -217,3 +219,72 @@ ensureVm9pBootScript rootdir =
 
 shellQuote :: FilePath -> String
 shellQuote p = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) p <> "'"
+
+-------------------------------------------------------------------------------
+
+{- | The tree's own hostname: @etc\/hostname@ says @name@ and @etc\/hosts@
+maps @127.0.1.1@ to it (Debian's convention for a machine without a fixed
+address), every other line of @etc\/hosts@ kept.
+
+debootstrap copies the /build host's/ @\/etc\/hostname@ into the tree
+(@setup_etc@), so without this every guest booted from it, and its journal,
+is named after the machine that built it, and @sudo@ in the guest cannot
+resolve its own name. A builder injects this after 'rootTree'.
+
+'Success' once both files say so.
+-}
+hostname :: FilePath -> Text -> Op
+hostname rootdir name =
+    op "debootstrap-hostname" nodeps $ \actions ->
+        actions
+            { help = "names the tree " <> Text.pack rootdir <> " " <> name
+            , ref = mkRef "debootstrap-hostname" rootdir
+            , check = do
+                current <- readOr "" hostnameFile
+                hosts <- readOr "" hostsFile
+                pure $
+                    if Text.strip current == name && hostsWithName name (Text.lines hosts) == Text.lines hosts
+                        then Success
+                        else Failure ("the tree is named " <> Text.strip current)
+            , up = do
+                Text.writeFile hostnameFile (name <> "\n")
+                hosts <- readOr "" hostsFile
+                Text.writeFile hostsFile (Text.unlines (hostsWithName name (Text.lines hosts)))
+            }
+  where
+    hostnameFile = rootdir </> "etc/hostname"
+    hostsFile = rootdir </> "etc/hosts"
+    readOr dflt f = do
+        there <- doesFileExist f
+        if there then Text.readFile f else pure dflt
+
+{- | @etc\/hosts@'s lines with every @127.0.1.1@ line replaced by one naming
+@name@ (added after the first line if there was none).
+-}
+hostsWithName :: Text -> [Text] -> [Text]
+hostsWithName name ls
+    | any isLoopback1 ls = dedupe (map (\l -> if isLoopback1 l then entry else l) ls)
+    | otherwise = take 1 ls <> [entry] <> drop 1 ls
+  where
+    entry = "127.0.1.1\t" <> name
+    isLoopback1 l = take 1 (Text.words l) == ["127.0.1.1"]
+    -- several 127.0.1.1 lines become one
+    dedupe xs = let (before, after) = break (== entry) xs in before <> take 1 after <> filter (/= entry) (drop 1 after)
+
+{- | The hostname a builder gives the tree at @BASE\/NAME\/root@ (the layout
+"Test.Harness".@vmRootfs@ uses): @NAME@, if it is a valid host name label
+(lower-case letters, digits and @-@, at most 63, not starting or ending with
+@-@); else the builder's own default.
+-}
+hostnameForTree :: Text -> FilePath -> Text
+hostnameForTree dflt rootdir =
+    case reverse (filter (not . null) (splitDirectories rootdir)) of
+        ("root" : name : _) | validLabel (Text.pack name) -> Text.pack name
+        _ -> dflt
+  where
+    validLabel l =
+        not (Text.null l)
+            && Text.length l <= 63
+            && Text.all (\c -> isAsciiLower c || isDigit c || c == '-') l
+            && Text.head l /= '-'
+            && Text.last l /= '-'

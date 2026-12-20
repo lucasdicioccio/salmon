@@ -74,40 +74,52 @@ graphTests :: TestTree
 graphTests =
     testGroup
         "the graph"
-        [ testCase "debootstrap, the 9p fix, the default cluster and the port (servers only), etc/ssh; no conflict" $
+        [ testCase "debootstrap, the 9p fix, the hostname, the default cluster and the port (servers only), etc/ssh; no conflict" $
             forM_ flavours $ \f -> do
                 let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (postgresVmRootfs f owner tree0))
                     deboot = mkRef "debootstrap" tree0
                     ninep = mkRef "debootstrap-9p-boot" tree0
                     port = mkRef "postgres-vm-port" tree0
                     cluster = mkRef "postgres-vm-default-cluster" tree0
+                    named = mkRef "debootstrap-hostname" tree0
                     ssh = mkRef "chown" (tree0 </> "etc/ssh", "tester" :: Text.Text, "tester" :: Text.Text)
                     depsOf = Dag.dependenciesOf dag
                     name = flavourName f
                 assertEqual (name <> ": conflicts") 0 (length dag.dagConflicts)
-                forM_ [deboot, ninep, ssh] $ \r -> assertBool (name <> ": missing " <> show r) (Map.member r dag.dagNodes)
+                forM_ [deboot, ninep, named, ssh] $ \r -> assertBool (name <> ": missing " <> show r) (Map.member r dag.dagNodes)
                 assertBool (name <> ": the 9p fix waits for debootstrap") (deboot `elem` depsOf ninep)
+                assertBool (name <> ": the hostname waits for the 9p fix") (ninep `elem` depsOf named)
                 case f of
                     BouncerGuest -> do
                         assertBool "no port node on the bouncer" (not (Map.member port dag.dagNodes))
                         assertBool "no cluster node on the bouncer" (not (Map.member cluster dag.dagNodes))
-                        assertBool "etc/ssh waits for the 9p fix" (ninep `elem` depsOf ssh)
+                        assertBool "etc/ssh waits for the hostname" (named `elem` depsOf ssh)
                     _ -> do
-                        assertBool (name <> ": the cluster waits for the 9p fix") (ninep `elem` depsOf cluster)
+                        assertBool (name <> ": the cluster waits for the hostname") (named `elem` depsOf cluster)
                         assertBool (name <> ": the port waits for the cluster") (cluster `elem` depsOf port)
                         assertBool (name <> ": etc/ssh waits for the port") (port `elem` depsOf ssh)
         , testCase "the port node's help and notes, pinned" $ do
             let xs = toList (pinPostgresPort tree0).node :: [Extension]
             assertEqual "help" ["sets port = 5432 in the clusters of the test tree " <> Text.pack tree0] [x.help | x <- xs]
             assertEqual "notes" [["the build shares the host's network, so the package's postinst may have picked another port"]] [x.notes | x <- xs]
-        , testCase "the default cluster's script parses, binds /dev and runs pg_createcluster as debootstrap would" $ do
+        , testCase "the default cluster's script parses, binds nothing and runs pg_createcluster as debootstrap would" $ do
             let script = defaultClusterScript "/srv/it's here/root"
             (code, _, err) <- readProcessWithExitCode "bash" ["-n", "-c", script] ""
             assertEqual ("bash -n: " <> err) ExitSuccess code
             assertBool "quoted root" ("root='/srv/it'\\''s here/root'" `isInfixOf` script)
-            assertBool "binds /dev" ("mount --bind /dev \"$root/dev\"" `isInfixOf` script)
-            assertBool "unbinds on exit" ("trap 'umount -R" `isInfixOf` script)
+            assertBool "no mount of its own: the rootless build binds the devices" (not ("mount" `isInfixOf` script))
             assertBool "LANG=C, as debootstrap sets it" ("env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C pg_createcluster -u postgres \"$version\" main" `isInfixOf` script)
+        , testCase "the default cluster's help and notes, pinned" $ do
+            let xs = toList (defaultCluster tree0).node :: [Extension]
+            assertEqual "help" ["makes the default cluster of the test tree " <> Text.pack tree0 <> " if the package did not"] [x.help | x <- xs]
+            assertEqual "notes" [["the postinst makes the cluster; this repairs a tree whose postinst could not (no working /dev/null)"]] [x.notes | x <- xs]
+        , testCase "each tree is named after its directory, else after its flavour" $ do
+            assertEqual "pg-primary" "pg-primary" (treeHostname PostgresGuest tree0)
+            assertEqual "pg-bouncer" "pg-bouncer" (treeHostname BouncerGuest "/srv/vms/pg-bouncer/root/")
+            assertEqual "not BASE/NAME/root" "postgres" (treeHostname PostgresGuest "/srv/vms/pg-primary")
+            assertEqual "not a host name" "pg-backup" (treeHostname BackupGuest "/srv/vms/Not_A_Name/root")
+            forM_ (concatMap servedTrees flavours) $ \n ->
+                assertEqual n (Text.pack n) (treeHostname PostgresGuest ("/srv" </> n </> "root"))
         , testCase "the default cluster's check: satisfied by a configuration, not without one" $
             withSystemTempDirectory "pg-vm-rootfs" $ \tree -> do
                 let x = case toList (defaultCluster tree).node of

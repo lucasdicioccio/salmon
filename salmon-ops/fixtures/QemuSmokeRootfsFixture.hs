@@ -13,6 +13,9 @@ nodes, the shape of @salmon-toy-qemu-pg-ha prereqs@ and of
     and sshd, 'Debootstrap.vmEssentials', which is all the smoke test asks,
     plus @openssl@ for "Test.CertClockVmSpec");
   * 'Debootstrap.ensureVm9pBoot', the node the hand-applied fix became;
+  * 'Debootstrap.hostname': the tree's directory name (@smoke@, @crontask@,
+    ...; 'Debootstrap.hostnameForTree'), not the build host's name, which
+    debootstrap copies in;
   * the @etc\/ssh@ subtree handed to the unprivileged user who runs the
     tests, since "Test.Harness".'Test.Harness.ensureVmSshAccess' writes a
     per-boot CA and an sshd drop-in there, on the host, before qemu starts.
@@ -67,7 +70,7 @@ defaultSmokeRootfs = "/var/lib/salmon-test-vms/smoke/root"
 -- | The tree, able to boot over 9p, with @etc\/ssh@ handed over.
 smokeRootfs :: User.Owner -> FilePath -> Op
 smokeRootfs owner rootfs =
-    handOver `inject` bootable
+    handOver `inject` (Debootstrap.hostname rootfs (Debootstrap.hostnameForTree "smoke" rootfs) `inject` bootable)
   where
     tree = Debootstrap.RootTree Debootstrap.Stable rootfs Debootstrap.smokeGuestPackages
     bootable =

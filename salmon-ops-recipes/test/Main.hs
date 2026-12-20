@@ -130,6 +130,7 @@ import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.RootlessTreeSpec as RootlessTreeSpec
 import qualified Test.PostgresVmRootfsSpec as PostgresVmRootfsSpec
+import qualified Test.TreeLockSpec as TreeLockSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
 import qualified Test.CertClockVmSpec as CertClockVmSpec
@@ -172,7 +173,7 @@ import qualified Test.PinnedEgressSpec as PinnedEgressSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
-import Test.Tasty (DependencyType (..), TestTree, Timeout (..), adjustOption, defaultMain, mkTimeout, sequentialTestGroup, testGroup)
+import Test.Tasty (DependencyType (..), TestTree, Timeout (..), adjustOption, defaultMain, inOrderTestGroup, mkTimeout, sequentialTestGroup, testGroup)
 
 {- | The cheap tiers run concurrently, as tasty does by default; the tiers
 that reach for a machine-wide resource do not.
@@ -185,23 +186,35 @@ can do at once. Before this, three qemu specs in one suite failed together
 and individually passed — which reads exactly like a real bug and is not
 one.
 
-'sequentialTestGroup' rather than @localOption (NumThreads 1)@: tasty reads
+An ordered group rather than @localOption (NumThreads 1)@: tasty reads
 'NumThreads' once, for the whole run, so setting it on a subtree left these
 running alongside one another all the same.
+
+'inOrderTestGroup' (one after the other, filtered like any group), not
+'sequentialTestGroup' (each a dependency of the next): under the latter a
+@-p@ on a late spec ran every spec before it, every Layer 2 case and every
+earlier VM spec, which put a late VM spec out of reach of a run's time
+budget (owner's answer on PR #440). Each spec therefore starts from
+whatever the trees hold, never from what an earlier spec left: the
+Postgres and Patroni specs normalize their guests on the way in
+("Test.PostgresVms", "Test.PatroniVms"), the own-tree specs clear what an
+earlier run left, and none reads a file another spec wrote. The Layer 2 and
+user-scope subgroups keep 'sequentialTestGroup' among themselves, as before.
 -}
 heavy :: [TestTree] -> TestTree
-heavy = sequentialTestGroup "containers and VMs (serialized)" AllFinish
+heavy = inOrderTestGroup "containers and VMs (serialized)"
 
-{- | The qemu (Layer 3) specs. Without a lease configured
-(@BUCKETTE_HEAVY_BUCKET@ unset, see "Test.HeavyLease") they sit directly in
-'heavy', as they always have; with one, they are one serialized subgroup
-guarded by a slot on that bucket, so a heavy run of another project on the
-same machine waits for this one, and this one for it.
+{- | The qemu (Layer 3) specs, one ordered subgroup of 'heavy' (see there for
+why ordered, not dependent). With a lease configured (@BUCKETTE_HEAVY_BUCKET@,
+see "Test.HeavyLease") the subgroup is guarded by a slot on that bucket, so
+a heavy run of another project on the same machine waits for this one, and
+this one for it. Two runs of this suite that boot one tree take turns on it
+("Test.Harness".'withVmTrees').
 -}
-qemuTier :: Maybe LeaseConfig -> [TestTree] -> [TestTree]
-qemuTier Nothing ts = ts
+qemuTier :: Maybe LeaseConfig -> [TestTree] -> TestTree
+qemuTier Nothing ts = inOrderTestGroup "qemu VMs" ts
 qemuTier lease ts =
-    [withHeavyLease lease "qemu" (sequentialTestGroup "qemu VMs (heavy-ops lease)" AllFinish ts)]
+    withHeavyLease lease "qemu" (inOrderTestGroup "qemu VMs (heavy-ops lease)" ts)
 
 {- | Every test outside 'heavy' fails, by name, if it has not finished
 within twenty minutes, unless @--timeout@ (or @TASTY_TIMEOUT@) was given, which
@@ -227,41 +240,42 @@ main = JWTSigningSpec.unlessSigningChild $ do
     defaultMain $
         testGroup
             "salmon-ops-recipes"
-            $ [ heavy $
-                [ -- first, so a -p on it pulls in nothing before it: one
-                  -- cached postgres:16-alpine, a few seconds; shims sudo on PATH
-                  PeerDBSpec.logicalSandboxTests
-                , -- second, so a -p on it pulls in only the light one above; a
-                  -- container of its own, no PATH shim
-                  PgBouncerSandboxSpec.tests
-                , -- an Alpine container and an nft shim on PATH: about ten seconds
-                  NetfilterVmsSpec.sandboxTests
-                , PgBouncerScramSpec.tests
-                , DebootstrapSpec.tests
-                , -- these two shim PATH, which is process-global
-                  PostgresInitSpec.tests
-                , PostgresTemplateSpec.sandboxTests
-                , PostgresUserSpec.sandboxTests
-                , PostgresRemoteSpec.sandboxTests
-                , PostgresTemplateRemoteSpec.sandboxTests
-                , PostgresMultiHostSpec.sandboxTests
-                , MigratorTemplateSpec.tests
-                , PgBackRestSpec.sandboxTests
-                , PatroniClusterConfigSpec.sandboxTests
-                , PatroniFailoverSpec.sandboxTests
-                , -- shims ssh on PATH (unknown logins go to the real one)
-                  PgPairUnplannedFailoverSpec.sandboxTests
-                , PatroniQuorumSpec.sandboxTests
-                , PatroniPartitionSpec.sandboxTests
-                , PatroniJoinSpec.sandboxTests
-                , PgTextSearchSpec.sandboxTests
-                , PgVectorDemoSpec.sandboxTests
-                , PeerDBSpec.sandboxTests
-                ]
-                    -- the rest of the VM specs: they share one bridge and a
-                    -- handful of fixed addresses, so two at once is two guests
-                    -- claiming one address.
-                    <> qemuTier
+            $ [ heavy
+                [ sequentialTestGroup "containers (Layer 2)" AllFinish
+                  [ -- first, so a -p on it pulls in nothing before it: one
+                    -- cached postgres:16-alpine, a few seconds; shims sudo on PATH
+                    PeerDBSpec.logicalSandboxTests
+                  , -- second, so a -p on it pulls in only the light one above; a
+                    -- container of its own, no PATH shim
+                    PgBouncerSandboxSpec.tests
+                  , -- an Alpine container and an nft shim on PATH: about ten seconds
+                    NetfilterVmsSpec.sandboxTests
+                  , PgBouncerScramSpec.tests
+                  , DebootstrapSpec.tests
+                  , -- these two shim PATH, which is process-global
+                    PostgresInitSpec.tests
+                  , PostgresTemplateSpec.sandboxTests
+                  , PostgresUserSpec.sandboxTests
+                  , PostgresRemoteSpec.sandboxTests
+                  , PostgresTemplateRemoteSpec.sandboxTests
+                  , PostgresMultiHostSpec.sandboxTests
+                  , MigratorTemplateSpec.tests
+                  , PgBackRestSpec.sandboxTests
+                  , PatroniClusterConfigSpec.sandboxTests
+                  , PatroniFailoverSpec.sandboxTests
+                  , -- shims ssh on PATH (unknown logins go to the real one)
+                    PgPairUnplannedFailoverSpec.sandboxTests
+                  , PatroniQuorumSpec.sandboxTests
+                  , PatroniPartitionSpec.sandboxTests
+                  , PatroniJoinSpec.sandboxTests
+                  , PgTextSearchSpec.sandboxTests
+                  , PgVectorDemoSpec.sandboxTests
+                  , PeerDBSpec.sandboxTests
+                  ]
+                , -- the rest of the VM specs: they share one bridge and a
+                  -- handful of fixed addresses, so two at once is two guests
+                  -- claiming one address.
+                  qemuTier
                         lease
                         [ QemuSmokeSpec.tests
                         , CertClockVmSpec.vmTests
@@ -282,12 +296,16 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , WireGuardMeshVmsSpec.vmTests
                         , NetfilterVmsSpec.vmTests
                         ]
-                    <> [ -- the user's own systemd manager and podman
-                         QuadletUserSpec.tests
-                       , SystemdJobSpec.userTests
-                       , SystemdSpec.userTests
-                       , BwrapSpec.userTests
-                       ]
+                , -- the user's own systemd manager and podman
+                  sequentialTestGroup
+                    "user scope"
+                    AllFinish
+                    [ QuadletUserSpec.tests
+                    , SystemdJobSpec.userTests
+                    , SystemdSpec.userTests
+                    , BwrapSpec.userTests
+                    ]
+                ]
               ]
                 <> fmap bounded
             [ HeavyLeaseSpec.tests
@@ -418,6 +436,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , QemuResolveKernelSpec.tests
             , RootlessTreeSpec.tests
             , PostgresVmRootfsSpec.tests
+            , TreeLockSpec.tests
             , QemuSmokeSpec.harnessTests
             , QemuShutdownSpec.tests
             , QuerySpec.tests

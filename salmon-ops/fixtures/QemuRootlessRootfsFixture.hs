@@ -20,6 +20,11 @@ host setup (@salmon-qemu-host-setup-fixture@); no root. With
 > salmon-qemu-rootless-rootfs build $R/wg-left/root -- $(cabal list-bin salmon-wireguard-mesh-fixture) rootfs "$USER" $R/wg-left/root
 
 Idempotent: a tree that is already reclaimed is left as it is.
+
+Both hold the tree's lock ("Salmon.Builtin.Nodes.Debian.TreeLock") from start
+to end, the one the Layer 3 harness holds while a guest booted from it is up:
+a build waits for a test run on that tree to finish, and the reverse. A
+@sudo@ build of a builder run directly takes no lock.
 -}
 module Main (main) where
 
@@ -28,11 +33,13 @@ import Control.Monad.Identity (runIdentity)
 import System.Directory (makeAbsolute)
 import System.Environment (getArgs)
 import System.Exit (die, exitFailure)
+import System.IO (hPutStrLn, stderr)
 
 import Salmon.Actions.UpDown (upTree)
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.RootlessTree as RootlessTree
+import qualified Salmon.Builtin.Nodes.Debian.TreeLock as TreeLock
 import Salmon.Op.OpGraph (inject)
 import Salmon.Reporter (reportPrint)
 
@@ -48,19 +55,21 @@ main = do
     case args of
         ("build" : tree : "--" : builder@(_ : _)) -> do
             t <- makeAbsolute tree
-            run $
+            run t $
                 RootlessTree.reclaimOwnership reportPrint podmanTrack qemuTrack t
                     `inject` RootlessTree.buildInUserNamespace reportPrint podmanTrack t builder
         ["release", tree] -> do
             t <- makeAbsolute tree
-            run (RootlessTree.releaseOwnership reportPrint podmanTrack qemuTrack t)
+            run t (RootlessTree.releaseOwnership reportPrint podmanTrack qemuTrack t)
         _ ->
             die . unlines $
                 [ "usage: salmon-qemu-rootless-rootfs build TREE -- BUILDER ARGS..."
                 , "       salmon-qemu-rootless-rootfs release TREE"
                 ]
   where
-    run :: Op -> IO ()
-    run o = do
-        ok <- upTree reportPrint (pure . runIdentity) o
+    -- the tree's lock (the one the Layer 3 harness takes to boot it) for the
+    -- whole build or release, so no test run boots a tree being rebuilt
+    run :: FilePath -> Op -> IO ()
+    run t o = do
+        ok <- TreeLock.withTreeLock (hPutStrLn stderr) t (upTree reportPrint (pure . runIdentity) o)
         unless ok exitFailure

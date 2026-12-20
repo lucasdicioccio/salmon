@@ -71,7 +71,8 @@ debootstrapsAndFixes9pBoot = do
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
 
     run :: IO ()
-    run = do
+    -- a rebuild under a booted guest is what the tree lock is for
+    run = withVmTrees [freshRootPath] $ do
         (reporter, _) <- capture
         let root = Debootstrap.RootTree Debootstrap.Stable freshRootPath Debootstrap.vmEssentials
             vmOp =

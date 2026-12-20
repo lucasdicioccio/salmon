@@ -19,7 +19,15 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
 import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Actions.UpDown (CheckResult (..))
+import Salmon.Builtin.Extension (Extension (..))
 import Salmon.Builtin.Nodes.Debian.Debootstrap (ensureVm9pBootScript)
+import qualified Salmon.Builtin.Nodes.Debian.Debootstrap as Debootstrap
+import Data.Foldable (toList)
+import Salmon.Op.OpGraph (OpGraph (..))
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Process (proc, readCreateProcessWithExitCode)
+import qualified System.Process as Process
 import Salmon.Builtin.Nodes.Debian.RootlessTree
 import System.Process (CmdSpec (..), CreateProcess (cmdspec))
 import Test.Harness (defaultVmRootfsBase, vmRootfsUnder, withTempDir)
@@ -59,6 +67,25 @@ tests =
         , testCase "the builder runs under podman unshare with its own mount and pid namespaces" $
             cmdspec (Binary.prepare userNamespaceCommand ["b", "x y"])
                 @?= RawCommand "podman" ["unshare", "unshare", "--mount", "--pid", "--fork", "--mount-proc", "--", "b", "x y"]
+        , testCase "every rootless build runs its builder after binding the host's devices into the tree" $ do
+            withDevices "/t/root" ["b", "x y"] @?= ["sh", "-c", deviceBindScript, "salmon-rootless-devices", "/t/root", "b", "x y"]
+            boundDevices @?= ["null", "zero", "full", "random", "urandom", "tty"]
+            (code, _, err) <- readProcessWithExitCode "sh" ["-n", "-c", deviceBindScript] ""
+            assertBool ("sh -n: " <> err) (code == ExitSuccess)
+        , testCase "the device script, with mount shimmed: a file per device, bound, then exec of the builder" devicesShimmed
+        , testCase "a tree's hostname: written, then satisfied; the build host's name replaced" hostnameNode
+        , testCase "hostsWithName and hostnameForTree" $ do
+            Debootstrap.hostsWithName "pg-primary" ["127.0.0.1\tlocalhost", "::1 localhost"]
+                @?= ["127.0.0.1\tlocalhost", "127.0.1.1\tpg-primary", "::1 localhost"]
+            Debootstrap.hostsWithName "pg-primary" ["127.0.0.1 localhost", "127.0.1.1 buildhost", "127.0.1.1 other"]
+                @?= ["127.0.0.1 localhost", "127.0.1.1\tpg-primary"]
+            Debootstrap.hostsWithName "x" [] @?= ["127.0.1.1\tx"]
+            Debootstrap.hostnameForTree "smoke" "/v/crontask/root" @?= "crontask"
+            Debootstrap.hostnameForTree "smoke" "/v/crontask/root/" @?= "crontask"
+            Debootstrap.hostnameForTree "smoke" "/var/lib/salmon-test-vms/smoke" @?= "smoke"
+            Debootstrap.hostnameForTree "smoke" "/v/-bad/root" @?= "smoke"
+            Debootstrap.hostnameForTree "smoke" "/v/UPPER/root" @?= "smoke"
+            Debootstrap.hostnameForTree "smoke" "/v/a_b/root" @?= "smoke"
         , testCase "ensureVm9pBoot binds plainly first, recursively only when refused" $ do
             let s = ensureVm9pBootScript "/r"
             assertBool "plain bind first" ("mount --bind \"/$d\" \"$root/$d\" 2>/dev/null || { mount --rbind" `isInfixOf` s)
@@ -75,6 +102,46 @@ tests =
         ]
   where
     isLeft = either (const True) (const False)
+
+devicesShimmed :: IO ()
+devicesShimmed =
+    withTempDir $ \d -> do
+        let shims = d </> "bin"
+            tree = d </> "tree" </> "root"
+            logFile = d </> "mounts.log"
+        createDirectoryIfMissing True shims
+        writeFile (shims </> "mount") ("#!/bin/sh\necho \"$*\" >> " <> show logFile <> "\n")
+        _ <- readProcessWithExitCode "chmod" ["+x", shims </> "mount"] ""
+        (cmd, args) <- case withDevices tree ["echo", "builder ran"] of
+            c : as -> pure (c, as)
+            [] -> fail "an empty argv"
+        let cp = (proc cmd args){Process.env = Just [("PATH", shims <> ":/usr/bin:/bin")]}
+        (code, out, err) <- readCreateProcessWithExitCode cp ""
+        assertBool ("exit: " <> show code <> " " <> err) (code == ExitSuccess)
+        out @?= "builder ran\n"
+        binds <- lines <$> readFile logFile
+        binds @?= ["--bind /dev/" <> n <> " " <> tree </> "dev" </> n | n <- boundDevices]
+        mapM_ (\n -> doesFileExist (tree </> "dev" </> n) >>= assertBool ("dev/" <> n)) boundDevices
+
+hostnameNode :: IO ()
+hostnameNode =
+    withTempDir $ \d -> do
+        let tree = d </> "pg-primary" </> "root"
+        createDirectoryIfMissing True (tree </> "etc")
+        writeFile (tree </> "etc/hostname") "buildhost\n"
+        writeFile (tree </> "etc/hosts") "127.0.0.1\tlocalhost\n::1\t\tlocalhost ip6-localhost ip6-loopback\n"
+        let x :: Extension
+            x = case toList (Debootstrap.hostname tree "pg-primary").node of
+                (e : _) -> e
+                [] -> error "no extension"
+        before <- x.check
+        assertBool "the build host's name is not the tree's" (case before of Failure _ -> True; _ -> False)
+        x.up
+        readFile (tree </> "etc/hostname") >>= (@?= "pg-primary\n")
+        readFile (tree </> "etc/hosts") >>= (@?= "127.0.0.1\tlocalhost\n127.0.1.1\tpg-primary\n::1\t\tlocalhost ip6-localhost ip6-loopback\n")
+        after <- x.check
+        assertBool "satisfied" (case after of Success -> True; _ -> False)
+        x.help @?= Text.pack ("names the tree " <> tree <> " pg-primary")
 
 perlCompiles :: IO ()
 perlCompiles = do

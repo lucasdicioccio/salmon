@@ -140,13 +140,15 @@ program = packagesKeptTrack $ Track $ \(Prereqs root owner only) ->
 
 rootfsFor :: FilePath -> Text -> Int -> Op
 rootfsFor root owner n =
-    handOver `inject` bootable
+    handOver `inject` (named `inject` bootable)
   where
     tree = Debootstrap.RootTree Debootstrap.Stable (rootfsOf root n) patroniPackages
     bootable =
         Debootstrap.ensureVm9pBoot reportPrint bashTrack tree
             `inject` Debootstrap.rootTree reportPrint debootstrapTrack tree
     handOver = FS.ownedFile (FS.FileOwnership (rootfsOf root n </> "etc/ssh") (Just owner) Nothing 0o755)
+    -- patroni-N, not the build host's name (debootstrap copies its /etc/hostname)
+    named = Debootstrap.hostname (rootfsOf root n) (Text.pack ("patroni-" <> show n))
 
 bashTrack :: Track' (Binary.Binary "bash")
 bashTrack = ignoreTrack
