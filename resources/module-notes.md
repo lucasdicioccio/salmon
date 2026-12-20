@@ -7183,9 +7183,40 @@ first `run up`; a unit SIGKILLed once with `Restart=no` from a drop-in; a restar
 `AssertPathExists=`, where the node fails: each makes one `restart` and no `reset-failed`); both leave no unit, drop-in
 or link behind. The earlier, unconditional version of this change was shown failing before and passing after on the
 first case. Layer 0: `refusedAtStartLimit` on properties as 259 printed them, and the `ResetFailed` argv in both scopes.
-Not run: system scope; another systemd version (the shape is an observation of 259). Not changed, with the same
-refusal (a separate card): `restartService`, `restartServiceWatching`, the quadlet container's restart, `Systemd.Job`,
-and `TunnelEdge`'s restart.
+Not run: system scope; another systemd version (the shape is an observation of 259). The owner kept this trigger on
+decision card 945a8143 (option A: the `systemctl show` shape alone, no journal line); the other restart paths follow
+it, next paragraph.
+
+**The other restart paths recover from the start limit the same way** (projectz feature 1bec4981, `Systemd.pastStartLimit`):
+`restartService` (and `restartServiceIn`, below), `restartServiceWatching`, `Quadlet.quadletContainer`'s restart (not
+`quadletJob`, which starts nothing), `Job.timerUnit`'s restart, `Job.runJob`'s and `Job.completedRun`'s `systemctl
+start`, and `TunnelEdge.restartWhenStale`. Each wraps its existing call in `restartPastStartLimit`, so the trigger is
+the authored path's (decision A): `reset-failed` and one more call only after a call that failed with the start
+limit's shape, at most once per `up`; anything else is rethrown untouched. A `start` is refused at the limit with the
+same shape as a `restart` (seen on 259 for a oneshot service, and for a timer, whose `Result=` there did say
+`start-limit-hit` because its previous run had succeeded). The `reset-failed` is run with `Binary.untrackedExec` and
+reported as a `CallSystemCtl` through the node's reporter, so these nodes declare no `systemctl` occurrence more than
+before (pinned by "the reset-failed is untracked..."; an authored service's is tracked, as #414 made it): no `ref`,
+`help`, `notes` or unit file changes, and nothing restarts on upgrade. Not covered: `Job.completedRunNoBlock`
+(`start --no-block` returns before systemd tests the limit; its `up` already refuses to rerun a failed job, see
+`RunFailed`), and the quadlet job's runs (through `completedRun`, so covered there). `restartServiceIn :: Scope -> ...`
+is new: `restartService = restartServiceIn System`, same node; the `User` one is keyed `mkRef "systemd-restart-user"
+target` so the same unit name in both scopes is two nodes. What changes under `serve`: these nodes now clear a unit's
+start-limit count when salmon's own call was refused, so salmon's supervision, not systemd's limit, bounds salmon's
+restarts (as for authored services); `TunnelEdge`'s haddock records a restart guard that ran into the limit, which now
+recovers in the same pass. Run (systemd 259, user scope, rootless podman; the two groups temporarily moved to the front
+of `heavy`, not committed, because a `-p` on a case late in `heavy` pulls in every container spec before it): the
+quadlet container (`QuadletUserSpec.startLimitTests`: a drop-in with a failing `ExecStartPre=` and a limit of 2 in
+10 min, the quadlet's `Restart=on-failure` drives the generated service into it, a plain `start` refused after the
+fix, then `up` makes restart, reset-failed, restart and the container runs, a further `up` skips, down) and
+`SystemdSpec.startLimitPathTests`: `restartServiceIn User` and `restartServiceWatching` on a hand-written crash-looping
+unit, `runJob` and `completedRun` on a oneshot failed twice by hand, `timerUnit` on a timer restarted into its limit;
+each asserts the plain `start`/`restart` is refused before the node runs and the call order after. All six failed
+with `pastStartLimit` made the bare call (temporarily), and pass with it. Layer 0: the folded nodes of `restartService`
+pinned, `restartServiceIn System` equal to it, `User` a separate node, and the `systemctl` occurrence count of each
+changed node. Not run: system scope (`restartService` and `TunnelEdge` only ever run there in production;
+`restartServiceIn User` runs the same code); `TunnelEdge.restartWhenStale` beyond compiling the experimental package;
+another systemd version.
 
 `Nodes/Systemd/Job.hs` is jobs under systemd, which `systemdService` cannot declare: its check wants `ActiveState=active`
 and its `up` restarts, so an idle oneshot unit reads as broken and is run at every pass. Three nodes, separate on
