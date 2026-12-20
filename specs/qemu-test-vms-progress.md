@@ -325,6 +325,15 @@ not yet run for real (see its row above).
   autostart in a chroot) — the copied data directories are just the vanilla
   package-created default cluster; primary vs. standby role is entirely a
   runtime distinction made by the fixture, not baked into the rootfs.
+  **Since feature `97af2caf` (2026-12-20) these steps are one command per tree**,
+  `salmon-qemu-pg-rootfs-fixture FLAVOUR USER TREE` (`SreBox.PostgresVmRootfs`): flavour `postgres` for
+  `pg-primary`, `pg-standby` and `pg-template`, `pg-backup` (adds `rsync`), `pg-bouncer` (pgbouncer and a
+  client, no server). It is the debootstrap above, the 9p fix, the default cluster made in a chroot when the
+  postinst could not make it (a rootless build: debootstrap leaves `dev/null` a root-only regular file there,
+  and `initdb` as `postgres` fails on it), the cluster's `port = 5432` (now a node:
+  the build shares the host's network, and `pg_createcluster` picks 5433 when the host already listens on
+  5432), and `etc/ssh` handed over. Each tree is built in place rather than copied from a `pg-master`.
+  The `sudo` form still works; without root it runs under `salmon-qemu-rootless-rootfs` (next bullet).
 
 - **Without root (2026-12-19, feature `3cd0511d`)**: any of these trees can be built by an unprivileged user
   with `salmon-qemu-rootless-rootfs build TREE -- BUILDER ARGS...` (the builder runs as root of a user

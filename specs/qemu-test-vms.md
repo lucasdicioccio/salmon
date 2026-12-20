@@ -11,6 +11,16 @@ one bridge. Not done: phase 6 (a raw disk image) and snapshot/clone support.
 How it was built, and what departed from this design, is in
 `specs/qemu-test-vms-progress.md`. Kept as the design record.
 
+Every tree the tier boots now has a one-command builder, each runnable as
+root or, without root, under `salmon-qemu-rootless-rootfs build TREE --
+BUILDER ARGS`: `salmon-qemu-smoke-rootfs-fixture` (smoke, interrupted-up,
+crontask, hard-reset), `salmon-qemu-init-rootfs-fixture` (init),
+`salmon-wireguard-mesh-fixture rootfs` (wg-left/right),
+`salmon-patroni-rootfs --guest N` (patroni-N) and
+`salmon-qemu-pg-rootfs-fixture` (pg-primary, pg-standby, pg-template,
+pg-backup, pg-bouncer). `resources/module-notes.md`, "Rootless rootfses",
+says which were actually built rootless and booted.
+
 ## Problem
 
 `salmon-ops-recipes/test/Test/Harness.hs` already tiers tests by IO cost/

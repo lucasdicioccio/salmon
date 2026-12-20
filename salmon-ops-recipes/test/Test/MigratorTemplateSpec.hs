@@ -27,14 +27,13 @@ Everything "Test.PgBackupSpec" needs except rsync (the binary goes over
 @scp@), and a rootfs of its own for the reason given there -- two VMs on one
 9p rootfs corrupt it:
 
-> sudo mkdir -p /var/lib/salmon-test-vms/pg-template/root
-> sudo rsync -aHAX --numeric-ids /var/lib/salmon-test-vms/pg-master/root/ /var/lib/salmon-test-vms/pg-template/root/
-> sudo $(cabal list-bin salmon-qemu-host-setup-fixture) "$USER" /var/lib/salmon-test-vms/pg-template/root
+> sudo $(cabal list-bin salmon-qemu-pg-rootfs-fixture) postgres "$USER" /var/lib/salmon-test-vms/pg-template/root
 
-and @cabal build salmon-migrator@ first. The guest has no route out, so every
-package the migrator's graph installs must already be in the rootfs;
-@pg-master@'s has them all (postgresql, postgresql-client, postgresql-common,
-openssl).
+(or rootless, under @salmon-qemu-rootless-rootfs build TREE -- …@, see
+"Test.PostgresReplicationSpec"), and @cabal build salmon-migrator@ first. The
+guest has no route out, so every package the migrator's graph installs must
+already be in the rootfs; the @postgres@ flavour has them all (postgresql,
+postgresql-client, postgresql-common, openssl).
 -}
 module Test.MigratorTemplateSpec (tests) where
 
@@ -231,12 +230,9 @@ requirePrereqs act = do
                     ( "no rootfs at "
                         <> rootfs
                         <> ". It must be this spec's own (two VMs on one 9p rootfs corrupt it). Build it with:\n"
-                        <> "  sudo mkdir -p "
+                        <> "  sudo $(cabal list-bin salmon-qemu-pg-rootfs-fixture) postgres \"$USER\" "
                         <> rootfs
-                        <> "\n  sudo rsync -aHAX --numeric-ids /var/lib/salmon-test-vms/pg-master/root/ "
-                        <> rootfs
-                        <> "/\n  sudo $(cabal list-bin salmon-qemu-host-setup-fixture) \"$USER\" "
-                        <> rootfs
+                        <> "\n(or without root: salmon-qemu-rootless-rootfs build TREE -- salmon-qemu-pg-rootfs-fixture postgres USER TREE)"
                     )
             | otherwise -> resolveBinary >>= act
 

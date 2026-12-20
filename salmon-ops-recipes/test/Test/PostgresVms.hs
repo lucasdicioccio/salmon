@@ -75,11 +75,12 @@ requirePgVmPrereqs act = do
             | not optedIn -> skip vmTierOptInSkip
             | not privileged -> skip "needs root, or ip/qemu-system-x86_64 setcap'd (see Test.Harness.hasVmPrivileges)"
             | not hasQemu -> skip "qemu-system-x86_64 not found on PATH"
-            | not hasA -> skip ("no VM rootfs at " <> primaryRootfs <> " (see Test.PostgresReplicationSpec)")
-            | not hasB -> skip ("no VM rootfs at " <> standbyRootfs <> " (see Test.PostgresReplicationSpec)")
+            | not hasA -> skip ("no VM rootfs at " <> primaryRootfs <> buildHint primaryRootfs)
+            | not hasB -> skip ("no VM rootfs at " <> standbyRootfs <> buildHint standbyRootfs)
             | otherwise -> act
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
+    buildHint tree = " (build it: salmon-qemu-pg-rootfs-fixture postgres USER " <> tree <> ", as root or under salmon-qemu-rootless-rootfs; see Test.PostgresReplicationSpec)"
 
 {- | The container-built fixture when there is one ('guestBinary'); else,
 since the fixture binary isn't on PATH, its build location via cabal

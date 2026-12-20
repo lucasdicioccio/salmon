@@ -129,6 +129,7 @@ import qualified Test.HardResetVmSpec as HardResetVmSpec
 import qualified Test.InitImageSpec as InitImageSpec
 import qualified Test.QemuResolveKernelSpec as QemuResolveKernelSpec
 import qualified Test.RootlessTreeSpec as RootlessTreeSpec
+import qualified Test.PostgresVmRootfsSpec as PostgresVmRootfsSpec
 import qualified Test.QemuShutdownSpec as QemuShutdownSpec
 import qualified Test.QemuSmokeSpec as QemuSmokeSpec
 import qualified Test.CertClockVmSpec as CertClockVmSpec
@@ -416,6 +417,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , OrderedShutdownSpec.tests
             , QemuResolveKernelSpec.tests
             , RootlessTreeSpec.tests
+            , PostgresVmRootfsSpec.tests
             , QemuSmokeSpec.harnessTests
             , QemuShutdownSpec.tests
             , QuerySpec.tests
