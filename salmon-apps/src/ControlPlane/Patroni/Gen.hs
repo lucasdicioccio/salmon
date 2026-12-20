@@ -122,6 +122,7 @@ import ControlPlane.Gen (
     showT,
     tierProblemsOn,
  )
+import ControlPlane.Patroni.Alerts (alertRulesOf, alertsProblems)
 import ControlPlane.Patroni.Monitoring (agentSpecOf, bouncerStatsOf, collectorOf, exporterConfigOf, haproxyMetricsPortOf, monitoringProblems)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
@@ -147,6 +148,7 @@ genPatroni self cp = case patroniProblems cp of
                 , ppl_self = self
                 , ppl_cluster_config = plannedClusterConfig cp
                 , ppl_scrape_targets = collectorOf cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) <$> cp.cp_monitoring
+                , ppl_alert_rules = cp.cp_monitoring >>= alertRulesOf cp.cp_name cluster (plannedHaproxies cp) ((.rep_max_lag_bytes) =<< cp.cp_replicas)
                 }
     ps -> Left ps
   where
@@ -600,6 +602,7 @@ patroniProblems cp =
           ]
         , foldMap replicasProblems cp.cp_replicas
         , foldMap (monitoringProblems cp.cp_name cluster (plannedHaproxies cp) (plannedBouncers cp) (fromMaybe defaultReplicaPort . (.rep_port) <$> cp.cp_replicas)) cp.cp_monitoring
+        , foldMap alertsProblems cp.cp_monitoring
         , ["cp_hba_method " <> quoted cp.cp_hba_method <> " is neither md5 nor scram-sha-256" | cp.cp_hba_method `notElem` ["md5", "scram-sha-256"]]
         , [ field <> " " <> quoted (Text.pack d) <> " is not an absolute path"
           | (field, d) <- [("cp_member_passfile_dir", cp.cp_member_passfile_dir), ("cp_app_passfile_dir", cp.cp_app_passfile_dir), ("cp_bouncer_password_dir", cp.cp_bouncer_password_dir)]

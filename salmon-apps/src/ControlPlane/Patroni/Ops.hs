@@ -24,7 +24,8 @@ On the commanding machine ('patroniPlanOp'):
   maintenance window;
 * with monitoring only, the scrape-target file, written on the commanding
   machine ("ControlPlane.Patroni.Monitoring".'targetsFileOp'), waiting for
-  nothing.
+  nothing; with its alerts, the rule file beside it
+  ("ControlPlane.Patroni.Alerts".'rulesFileOp'), waiting for nothing either.
 
 On a member ('memberTargetOp'): the packages, Patroni
 ("Salmon.Builtin.Nodes.Patroni".'Patroni.patroniMember'), then the
@@ -89,6 +90,7 @@ import qualified SreBox.AppInstance as App
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
+import ControlPlane.Patroni.Alerts (rulesFileOp, rulesNote)
 import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf, replicaRole)
 import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, exporterConfigOf, exporterNote, targetsFileOp, withAgent)
 import ControlPlane.Spec
@@ -119,6 +121,7 @@ patroniPlanOp self plan =
                        | Just pcc <- [plan.ppl_cluster_config]
                        ]
                     <> ["monitoring: " <> collectorNote c <> ", listed in " <> Text.pack c.cset_file <> " on the commanding machine" | Just c <- [plan.ppl_scrape_targets]]
+                    <> ["alerts: " <> rulesNote r <> ", in " <> Text.pack r.ars_file <> " on the commanding machine" | Just r <- [plan.ppl_alert_rules]]
             }
   where
     settings = [ClusterConfig.clusterConfigAfter members (clusterConfigOf plan.ppl_cluster pcc) | Just pcc <- [plan.ppl_cluster_config]]
@@ -211,7 +214,7 @@ patroniPlanOp self plan =
 
     dns = dnsNodes plan.ppl_dns lbs
 
-    collector = [targetsFileOp c | Just c <- [plan.ppl_scrape_targets]]
+    collector = [targetsFileOp c | Just c <- [plan.ppl_scrape_targets]] <> [rulesFileOp r | Just r <- [plan.ppl_alert_rules]]
 
     selfCall user host directive =
         Self.uploadAndCallSelfAsSudo

@@ -68,6 +68,7 @@ mon0 =
         , mon_haproxy_port = Nothing
         , mon_labels = Just (Map.fromList [("env", "prod")])
         , mon_pgbouncer = Nothing
+        , mon_alerts = Nothing
         }
 
 seedM :: PatroniControlPlaneSeed
@@ -366,7 +367,7 @@ genMonitored = do
     labels <- elements [Nothing, Just Map.empty, Just (Map.fromList [("env", "prod"), ("team", "db \"core\"")])]
     file <- elements ["/etc/prometheus/file_sd/db.json", "/etc/prometheus/targets/db.yml"]
     pgbouncer <- elements [Nothing, Just pgm0, Just pgm0{pgm_port = Just 9300}]
-    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer)
+    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer Nothing)
 
 -------------------------------------------------------------------------------
 

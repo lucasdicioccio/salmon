@@ -10878,9 +10878,8 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   box's leader or replica listener, a bouncer), or both exporters on one port; a relative targets file or one
   `file_sd_configs` does not read; a reserved or invalid label; whatever
   `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
-- **Not here** (the spec's §5 stub scope; owner's decisions): alert rules and their thresholds (lag in bytes or
-  seconds, no leader, `/primary` passing on zero or two members per box), dashboards, the collector itself,
-  TLS or auth on any exporter, hardening of node_exporter's
+- **Not here** (the spec's §5 stub scope; owner's decisions): alert rules (since done, opt-in: see
+  "`mon_alerts`" below), dashboards, the collector itself, TLS or auth on any exporter, hardening of node_exporter's
   unit (`noHardening`, as the builtin).
 
 **Run** (after the owner's answers, rebased on master `14bd126`): Layer 0, `-p ControlPlane` in `salmon-apps-test`
@@ -11012,6 +11011,113 @@ package, so `apt-get install pgbouncer` stops at dpkg's conffile prompt (exit 10
 postgres` fails (no such user yet); hence PgBouncer preinstalled in the image. **Not run:** the bouncer target on
 trixie (glibc), Prometheus scraping the `pgbouncer` group from the
 targets file (same renderer as the groups PR 429's lab scraped); a real machine; Layer 3.
+
+### `mon_alerts`: alert rules for `cp_monitoring` (`ControlPlane.Patroni.Alerts`, feature `4a3595b2`)
+
+Follow-up of PR 429 (owner: file a card). Opt-in inside `cp_monitoring`: `mon_alerts` (`AlertsSeed`) asks for one
+Prometheus rule file, written **on the commanding machine** beside the targets file by the deployment's own
+dependency `control-plane-patroni-alert-rules` (`rulesFileOp`, ref = deployment name + path,
+`FS.filecontentsInSharedDir`), like `targetsFileOp`: no ssh, no sudo, no new `Spec` constructor, `down` removes
+the file and keeps the directory, it waits for nothing and only the deployment waits for it. **Loading it is the
+operator's** (`rule_files` in Prometheus, wherever Prometheus runs). The plan carries `ppl_alert_rules ::
+Maybe AlertRulesSetup` (appended; dropped from the JSON when `Nothing`, like `ppl_scrape_targets`), and the file
+is rendered from it at `up` time (`renderRules`: YAML whose expressions, summaries and descriptions are JSON
+strings, which YAML reads as written).
+
+**The rules report; nothing acts on them.** None names a member as leader or replica: the leader rules are
+counts over the cluster (`sum by (cp_deployment, cp_cluster, <mon_labels' names>)`), the per-member rules carry
+`cp_member` (a name), the box rules carry `cp_haproxy_box` and `proxy`, the HAProxy listener's name. Every
+expression selects `cp_deployment="<name>"`, so two deployments in one Prometheus do not see each other's series.
+The aggregating rules keep `mon_labels`' names in their `by`, so `env` (say) still routes. Severities are only
+`warning` and `critical` (no other label). Rules, in file order:
+
+| Alert | Expression (in words) | For | Severity |
+|---|---|---|---|
+| `ControlPlaneTargetDown` | `up == 0`, any job of the deployment (a job added later, e.g. PgBouncer's, is covered) | `alerts_for` | warning |
+| `ControlPlaneUnitNotActive` | `node_systemd_unit_state{state="active"} == 0` for the three watched units | `alerts_for` | warning |
+| `PatroniNoLeader` | no answering member reports `patroni_primary` 1, or any reports `patroni_cluster_unlocked` 1 | `alerts_for` | critical |
+| `PatroniSeveralLeaders` | more than one member reports `patroni_primary` 1 | `alerts_for` | critical |
+| `PatroniNoMemberAnswers` | no member's Patroni answers a scrape (the leader rules see nothing then) | `alerts_for` | critical |
+| `PatroniFailsafeActive` | `patroni_failsafe_mode_is_active` 1 on any member | `alerts_for` | warning |
+| `PatroniPostgresNotRunning` | a member's Patroni answers and reports Postgres not running | `alerts_for` | warning |
+| `PatroniReplicaNotStreaming` | a member reports `patroni_replica` 1 and `patroni_postgres_streaming` 0 | `alerts_for` | warning |
+| `PatroniReplicaLagBytes` | (highest `patroni_xlog_location` in the cluster, when > 0) − the member's `patroni_xlog_replayed_location`, for members reporting `patroni_replica` 1, > `alerts_lag_bytes` | `alerts_lag_for` | warning |
+| `PatroniReplicaLagSeconds` (only with `alerts_lag_seconds`) | `time() − patroni_xlog_replayed_timestamp` > the threshold **and** byte lag > 0 | `alerts_lag_for` | warning |
+| `HaproxyLeaderListenerNoMember` | `haproxy_backend_active_servers{proxy="leader"} == 0` on a box | `alerts_for` | critical |
+| `HaproxyLeaderListenerSeveralMembers` | the same `> 1` on a box | `alerts_for` | critical |
+| `HaproxyReplicaListenerNoMember` (only with `cp_replicas`) | `haproxy_backend_active_servers{proxy="replicas"} == 0` on a box | `alerts_for` | warning |
+
+Defaults, and why:
+- `alerts_lag_bytes`: absent, **`cp_replicas.rep_max_lag_bytes`** when that is declared (owner's answer on PR
+  434): the point where the replica listener's check (`/replica?lag=N`, or `/read-only?lag=N` with
+  `rep_leader_fallback`) stops sending the member reads. Patroni's check compares its own idea of the member's
+  WAL position with the leader's last one in the DCS, so the two can disagree for a scrape or two around the
+  bound; the alert's `for` covers that. Neither declared: **1048576** (1 MiB), the `maximum_lag_on_failover`
+  salmon's Patroni configuration renders (`Nodes/Patroni.hs`); past it Patroni does not fail over to that
+  member, so the alert says "one failover candidate fewer". A declared `alerts_lag_bytes` wins over both.
+  Replay lag (`replayed`, not `received`): what a reader through the replica listener sees.
+- `alerts_lag_for` **5m**: a write burst or a member catching up after a restart does not page.
+- `alerts_for` **1m**: longer than one leader change takes with the rendered `ttl` 30s + `loop_wait` 10s, and
+  than a box's check flip (`inter 3s fall 3`), so a switchover in progress is not reported.
+- `alerts_lag_seconds` **absent = no rule**: Patroni exports no clock of the leader's, only the commit time of the
+  last replayed transaction, so `time() − replayed_timestamp` is an upper bound that grows on an idle leader; it is
+  gated on byte lag > 0 and `alerts_lag_for`, and still over-reports right after an idle leader's first write
+  (the replica is caught up within a scrape or two, so it rarely lasts `for`). Asked for, it renders.
+- Refused (`alertsProblems`, in `patroniProblems`): a relative rules file, one not `.yml`/`.yaml`, the targets
+  file itself, non-positive bytes or seconds, a duration that is not number-unit pairs (`ms s m h d w y`;
+  the order of units is not checked).
+
+**Rendering unchanged when absent**: without `mon_alerts`, no key, no node, no note. A monitored declaration
+without alerts is byte-identical to master `03a938a`: pinned by `test/fixtures/control-plane-patroni-monitored-
+directive-before-alerts.json`, captured from master's binary on `control-plane-patroni-monitored-declaration.json`
+(its own path replaced by `/usr/local/bin/salmon-control-plane`). With alerts, the deployment's node gains the
+dependency and a note (`alerts: 11 alert rules (...)`), so its representative changes; no other node does (the
+machine self-calls' directives carry nothing of it).
+
+**PgBouncer's exporter** (`mon_pgbouncer`, merged after this was written): its targets are `job="pgbouncer"` of
+the same deployment, so `ControlPlaneTargetDown` covers them (it does not filter on `job`). No pool rules
+(`pgbouncer_up == 0`, clients waiting, `cl_waiting`/`maxwait`): nothing here names its metrics.
+
+**With `rep_leader_fallback`** (merged after this was written): the replica listener asks `/read-only`, which the
+leader passes too, so `HaproxyReplicaListenerNoMember` fires only when no member at all passes it; the rule is
+unchanged.
+
+**Owner's answers (PR 434):** the bytes threshold follows `rep_max_lag_bytes` (above); the seconds rule stays
+opt-in; `mon_labels` are enough for routing (no `mon_alerts` label map); shipping the files to a collector is
+future work, and when it comes it ships the rule file as well as the targets file. Against the PR's first version
+(master never had `mon_alerts`, so no declaration on master renders differently): a declaration with
+`mon_alerts`, no `alerts_lag_bytes` and a `rep_max_lag_bytes` renders that bound in the rule file and the
+deployment's note instead of 1048576; any other declaration renders the same. **Run after the rework** (rebased on
+master `bbb48d5`): Layer 0, `-p ControlPlane` in `salmon-apps-test` at `--quickcheck-tests 1000`, 342 cases, all
+passed (26 in `Test.ControlPlanePatroniAlertsSpec`, the new one checking the threshold with and without
+`rep_max_lag_bytes`, with `rep_leader_fallback`, and under an explicit `alerts_lag_bytes`). `promtool` and the by-hand
+binary comparison were not rerun (only the threshold's number can differ; the rule's shape is the one checked).
+
+**Run:** Layer 0, `-p ControlPlane` in `salmon-apps-test` at `--quickcheck-tests 1000`: 312 cases, all passed
+(25 in `Test.ControlPlanePatroniAlertsSpec`: the byte fixture; no key, node or note without alerts, monitored or
+not; the defaults; the rule list with and without the seconds rule and the replica listener; every expression
+selecting the deployment; durations and thresholds as declared; the kept labels; no member name or role value
+in any rule; the rendered file's shape; the graph (only the deployment waits for the file, the file waits for
+its own write only; alerts add only that node's refs to the deployment's graph); `run up`/`run
+down` of `rulesFileOp` in-process under a temporary directory; 8 refusals and accepted durations; properties:
+alerts only add to the plan, generated deployments fold without conflict, round trip). By hand, master's binary
+(`03a938a`) and this branch's copied in turn to one path: `config` then `run tree`/`run dag` of the pair, Patroni,
+`cp_replicas`, live-settings and monitored (without alerts) declarations: byte-identical (20 files). `config`
+refused a bad `mon_alerts` with all six reasons. `run up --plan` (members, boxes, bouncers, apps, LBs excluded) of
+a monitored declaration with alerts (defaults) and of one with `cp_replicas`, `alerts_lag_bytes` 16 MiB,
+`alerts_lag_seconds` 60, `alerts_lag_for` 10m, `alerts_for` 90s wrote both rule files on the commanding machine,
+no ssh node run. **`promtool check rules`** (Prometheus 2.53.3, Debian trixie's, in a rootless podman container
+without network): `SUCCESS: 11 rules found` and `SUCCESS: 13 rules found`. **`promtool test rules`** on synthetic
+series (three members, two boxes, `env` label; 20 test cases): every rule expected to fire fired with exactly the
+expected labels (15 checks: lag after its `for` and not before, 512 KiB under the default, 2 MiB under a declared
+16 MiB, no leader, unlocked with a leader, two leaders, no member answering, one member down as its own target
+only, a box with 0 and a box with 2 passing `/primary`, a unit not active, Postgres not running, a replica not
+streaming, failsafe, the seconds rule after `for` and not on a caught-up member with an old timestamp, a box's
+replica listener empty), and nothing fired on a healthy cluster or on another deployment's series; promtool's
+only complaints were the annotations the checks left out on purpose. The test file is not in the repository
+(it needs promtool). **Not run:** the rules in a running Prometheus against real Patroni/HAProxy series (the
+#429 lab was not rerun; every Patroni metric name used was checked in Patroni 4.0.7's `api.py` in the same
+image, HAProxy's `haproxy_backend_active_servers{proxy="leader"}` is the series that lab saw), an Alertmanager, a replica actually lagging, Layer 2 or 3.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
