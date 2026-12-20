@@ -742,7 +742,23 @@ systemdAppInstanceUnit r paths setup
                 , help = "the files of app instance " <> name
                 }
 
-    copybin = FS.fileCopy setup.app_setup_localBinPath (paths.binPath name)
+    copybin = copyBinary setup.app_setup_localBinPath (paths.binPath name)
+
+{- | The instance's binary copied into place, skipped when the target already
+holds the source's bytes. 'FS.fileCopy' (same node, ref, @help@ and @notes@)
+with a @check@: without it every @run up@ rewrote the running binary with the
+same bytes (feature 27f85646, a second @run up@ on qemu guests must write
+nothing). A changed binary is still copied, and the unit's watch line then
+restarts the instance. 'Unknown' when the source cannot be read.
+-}
+copyBinary :: FilePath -> FilePath -> Op
+copyBinary src tgt = amendNode (\a -> a{check = sameBytes}) (FS.fileCopy src tgt)
+  where
+    sameBytes = do
+        present <- doesFileExist src
+        if present
+            then FS.checkFileContents (FS.FileContents tgt (ByteString.readFile src))
+            else pure Unknown
 
 {- | The connection string of one instance, at 'connstringPath', @0600@:
 read from the pre-provisioned passfile and written on the target, when
