@@ -51,17 +51,19 @@ queries go through the first; with the first killed (its live connections
 with it), the next query goes through the second, and so does the one after
 (@load_balance_hosts=disable@ keeps to it). The ini is salmon's
 'PgBouncer.renderIni', so @server_login_retry@ is PgBouncer's default (15 s):
-the time the first query after the kill took is printed.
+the time the first query after the kill took is printed. A fourth case
+(feature 6742b2c8) runs the same with @server_login_retry = 1@ and asserts
+that first query took under 10 s.
 -}
 module Test.PgBouncerScramSpec (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket)
 import Control.Monad (unless, void)
-import Data.List (isInfixOf)
+import Data.List (find, isInfixOf)
 import qualified Data.ByteString.Char8 as Char8
 import qualified Data.Text as Text
-import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock (NominalDiffTime, diffUTCTime, getCurrentTime)
 import System.CPUTime (getCPUTime)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -87,6 +89,11 @@ tests =
         , testCase "UpstreamDbInOrder: with the first of two routers killed, queries go through the second (feature 5d8b7788)" $
             requireExecutable "podman" $
                 withImage $ \img -> withContainer img inOrderRun
+        , testCase "UpstreamDbInOrder with server_login_retry = 1: the first query after the kill takes under 10 s, not 15 (feature 6742b2c8)" $
+            requireExecutable "podman" $
+                withImage $ \img -> withContainer img $ \c -> do
+                    took <- inOrderRunWith (Just 1) c
+                    assertBool ("the first query after the kill took " <> show took) (took < 10)
         , testCase "AuthQueryAuth: a role in no auth file logs in with SCRAM and queries through pgbouncer; superusers and md5 roles are not looked up (feature f39c7280)" $
             requireExecutable "podman" $
                 withImage $ \img -> withContainer img authQueryRun
@@ -109,6 +116,7 @@ cfg =
         , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
         , PgBouncer.bouncer_max_client_conn = 10
         , PgBouncer.bouncer_default_pool_size = 2
+        , PgBouncer.bouncer_server_login_retry = Nothing
         , PgBouncer.bouncer_admin_users = []
         , PgBouncer.bouncer_routing_file = Nothing
         , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
@@ -269,7 +277,11 @@ fst3 (a, _, _) = a
 -- feature 5d8b7788: several routers, tried in order
 
 inOrderRun :: String -> IO ()
-inOrderRun c = do
+inOrderRun = void . inOrderRunWith Nothing
+
+-- | 'inOrderRun' with the bouncer's @server_login_retry@; the time the first query after the kill took.
+inOrderRunWith :: Maybe Int -> String -> IO NominalDiffTime
+inOrderRunWith retry c = do
     version <- out_ c ["pgbouncer", "--version"]
     case PgBouncer.parsePgBouncerVersion (Text.pack version) of
         Just v -> assertBool ("PgBouncer " <> show v <> " predates load_balance_hosts") (v >= PgBouncer.loadBalanceHostsMinVersion)
@@ -288,8 +300,9 @@ inOrderRun c = do
     pidA <- startRouter c "127.0.0.2"
     _ <- startRouter c "127.0.0.3"
     up <- either (assertFailure . Text.unpack) pure (PgBouncer.leaderUpstreamInOrder ["127.0.0.2", "127.0.0.3"] (Haproxy.Listener "leader" "*" 5000 Haproxy.Primary) "app")
-    let bcfg = cfg{PgBouncer.bouncer_databases = [PgBouncer.BouncerDatabase "app" up], PgBouncer.bouncer_auth = PgBouncer.ScramAuth}
+    let bcfg = cfg{PgBouncer.bouncer_databases = [PgBouncer.BouncerDatabase "app" up], PgBouncer.bouncer_auth = PgBouncer.ScramAuth, PgBouncer.bouncer_server_login_retry = retry}
     assertBool "the rendered ini" ("app = host=127.0.0.2,127.0.0.3 port=5000 dbname=app load_balance_hosts=disable" `Text.isInfixOf` PgBouncer.renderIni bcfg)
+    assertEqual "the server_login_retry line" (fmap (\n -> "server_login_retry = " <> show n) retry) (find ("server_login_retry" `isInfixOf`) (lines (Text.unpack (PgBouncer.renderIni bcfg))))
     list <- PgBouncer.renderCleartextUserlist bcfg.bouncer_users
     startBouncer c bcfg list
     let through = do
@@ -307,6 +320,7 @@ inOrderRun c = do
     third <- through
     assertEqual "and it stays there" "127.0.0.3" third
     stopBouncer c
+    pure (diffUTCTime t1 t0)
 
 {- | A TCP forwarder standing in for a HAProxy box: listens on @ADDR:5000@,
 connects to Postgres from @ADDR@, one forked child per connection, all in

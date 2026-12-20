@@ -1959,6 +1959,7 @@ bouncerSetupScript pair b =
               PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
             , PgBouncer.bouncer_max_client_conn = maxClientConn b
             , PgBouncer.bouncer_default_pool_size = poolSize b
+            , PgBouncer.bouncer_server_login_retry = Nothing
             , PgBouncer.bouncer_admin_users = [b.bouncer_console_user]
             , PgBouncer.bouncer_routing_file = Just b.bouncer_routing_path
             , -- the ini as it was (auth_type = md5). The pre-provisioned auth

@@ -10445,10 +10445,23 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
     `PgBouncer.setupUnit`, so the unit, the same one `PgBouncer.setup` writes, is not started on an ini the binary
     would not load). Debian trixie's 1.24.1 passes; bookworm's 1.18 and Ubuntu 24.04's 1.22 are refused (use
     PGDG's apt repository there; not wired).
-  - **Reconnection time**: the ini sets no `server_login_retry`, so PgBouncer waits its default 15 s after a
-    failed server connection before the next attempt (on the next host). Measured below. PgBouncer's
-    documentation recommends lowering it with several hosts; `BouncerConfig` has no field for it (a new field
-    would be a follow-up, and a render change for every bouncer).
+  - **Reconnection time**: by default the ini sets no `server_login_retry`, so PgBouncer waits its default 15 s
+    after a failed server connection before the next attempt (on the next host). Measured below. PgBouncer's
+    documentation recommends lowering it with several hosts: `pb_server_login_retry` does, opt-in (next bullet).
+  - **`pb_server_login_retry`** (feature `6742b2c8`, the owner's decision after PR 416): optional seconds per
+    bouncer, through `bset_server_login_retry` (absent from the directive when unset) to
+    `PgBouncer.bouncer_server_login_retry` (`!(Maybe Int)`, strict like `bouncer_auth`; every other construction,
+    the pair's included, says `Nothing`), which renders `server_login_retry = N` right after `default_pool_size`
+    only when set. Unset, the ini, the directive and every ref/help/note are what they were (checked byte for byte
+    against origin/master's `salmon-control-plane`: `config`, `run tree`, `run dag` of both control-plane fixtures).
+    Setting it changes that bouncer's ini, so its PgBouncer restarts once (clients dropped). Zero or less is
+    refused (`bouncer "B": server_login_retry 0 is not positive`). Whole seconds: PgBouncer 1.24 also takes a
+    fraction, not offered. **Run:** Layer 0 (`PgBouncerSpec`: the line only when set, after `default_pool_size`,
+    nothing else changed; `ControlPlanePatroniSpec`: no key in the directive and no line when unset, only the
+    declaring bouncer's ini changes, round trip, the refusal). Layer 2 (`PgBouncerScramSpec`'s fourth case, the
+    two-forwarder case above with `server_login_retry = 1`: PgBouncer 1.24.1 starts on the ini and the first query
+    after the first forwarder is killed takes under 10 s, asserted; the observed times are in the PR). **Not run:** a
+    real HAProxy, a bouncer target on a machine, Layer 3.
 - **HAProxy's `maxconn`** (global and per member) is what *every* bouncer may open (sum of `default_pool_size` times
   the roles over the bouncers, 100 minimum), so one box left alone never queues what PgBouncer may open, and moving
   a bouncer between boxes changes no box's file (tested).

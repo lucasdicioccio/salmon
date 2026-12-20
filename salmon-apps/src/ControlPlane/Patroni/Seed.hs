@@ -253,6 +253,11 @@ data BouncerSeed
     -- ^ absent: the profile's, else the pair's default.
     , pb_default_pool_size :: Maybe Int
     -- ^ absent: the profile's, else the pair's default.
+    , pb_server_login_retry :: Maybe Int
+    -- ^ PgBouncer's @server_login_retry@, in seconds: how long this bouncer
+    -- waits after a failed connection to a box before trying the next one.
+    -- Absent: no line in the ini, so PgBouncer's default (15 s), and the
+    -- ini every bouncer rendered before this field existed.
     }
     deriving (Eq, Show, Generic)
 

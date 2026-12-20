@@ -168,6 +168,13 @@ tests =
                 ""
                 ["/etc/pgbouncer/pgbouncer.ini", "/etc/pgbouncer/userlist.txt"]
                 [PgBouncer.configPath cfg, PgBouncer.userlistPath cfg]
+        , -- feature 6742b2c8: opt-in; absent, the ini is the pinned legacyIni
+          testCase "server_login_retry: absent, no line; set, one line after default_pool_size and nothing else changed" $ do
+            assertBool ini (not ("server_login_retry" `isInfixOf` ini))
+            assertEqual
+                ""
+                (Text.replace "default_pool_size = 20\n" "default_pool_size = 20\nserver_login_retry = 2\n" (PgBouncer.renderIni cfg))
+                (PgBouncer.renderIni cfg{PgBouncer.bouncer_server_login_retry = Just 2})
         , scramTests
         , passwordFileTests
         , authQueryTests
@@ -559,6 +566,7 @@ cfg =
         , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
         , PgBouncer.bouncer_max_client_conn = 100
         , PgBouncer.bouncer_default_pool_size = 20
+        , PgBouncer.bouncer_server_login_retry = Nothing
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Just "/etc/pgbouncer/routing.ini"
         , PgBouncer.bouncer_auth = PgBouncer.Md5Auth

@@ -447,6 +447,9 @@ data BouncerSetup
     , bset_users :: [BouncerUser]
     , bset_max_client_conn :: Int
     , bset_default_pool_size :: Int
+    , bset_server_login_retry :: Maybe Int
+    -- ^ PgBouncer's @server_login_retry@, in seconds. Absent from the JSON
+    -- (and from the ini) when 'Nothing'.
     , bset_replicas :: Maybe BouncerReplicas
     , bset_agent :: Maybe AgentSpec
     -- ^ node_exporter on this machine (monitoring only). Absent from the

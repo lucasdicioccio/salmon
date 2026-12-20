@@ -304,6 +304,7 @@ bouncerCfg =
         , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
         , PgBouncer.bouncer_max_client_conn = 100
         , PgBouncer.bouncer_default_pool_size = 20
+        , PgBouncer.bouncer_server_login_retry = Nothing
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Just "/etc/pgbouncer/routing.ini"
         , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
