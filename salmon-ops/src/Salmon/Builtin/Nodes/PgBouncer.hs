@@ -665,12 +665,21 @@ setupWith h r systemctl pgbouncerBin cfg =
 
 {- | The service node for a given unit, watching the ini and the userlist; the
 extra ops are dependencies of the setup node, after the config files and
-pgbouncer's install (none for 'setup' and 'setupHardened', whose graphs are
-the ones they had).
+pgbouncer's install (none for 'setup' and 'setupHardened').
+
+The unit is 'Systemd.systemdServiceWatchingFresh' (feature 27f85646): its
+unit file stands on the ini and the userlist, so the watch line is computed
+from what this pass wrote. With 'Systemd.systemdServiceWatchingWith' the line
+could be computed before them, and a fresh turn-up wrote a unit watching
+files that did not exist yet: the /second/ @run up@ then rewrote the unit and
+restarted PgBouncer, dropping its clients (seen on three qemu guests,
+"Test.PatroniControlPlaneVmsSpec"). The move renders the same nodes, refs,
+@help@, @notes@ and bytes; the graph gains one edge, and a running bouncer is
+restarted by it only when its unit file is newer than its start.
 -}
 setupUnit :: [Op] -> Systemd.Config -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' (Binary "pgbouncer") -> BouncerConfig -> Op
 setupUnit extra unitCfg r systemctl pgbouncerBin cfg =
-    Systemd.systemdServiceWatchingWith Systemd.KeyedDigest [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
+    Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest [configPath cfg, userlistPath cfg] r systemctl trackConfig unitCfg
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ -> op "pgbouncer-setup" (deps ([configFiles cfg, justInstall pgbouncerBin] <> extra)) id
