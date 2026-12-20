@@ -8,12 +8,17 @@ The graph, bottom to top:
 
 > shared-directory STATE
 >   <- file-contents STATE/job.sh
->        <- crontask /etc/cron.d/salmon-NAME    (every minute, as USER: /bin/sh STATE/job.sh)
+>        <- crontask /etc/cron.d/salmon-NAME    (every minute, as USER: /bin/sh STATE/job.sh '%s' full-line)
 
 The job appends one line to @STATE\/fires@ each time it runs: the epoch
-seconds it ran at and the user it ran as (@id -un@). The script is run by
-@\/bin\/sh@, so it needs no mode bit, and its @%@ (in @date +%s@) is in the
-script, not on the cron line, where cron would turn it into a newline.
+seconds it ran at, the user it ran as (@id -un@) and its last argument. The
+script is run by @\/bin\/sh@, so it needs no mode bit. The @%@ of the date
+format is on the cron line, as an argument (feature @da2b0319@): cron cuts
+a line at a bare @%@, so the line fires with all its words only if
+'Cron.renderCronFile' escaped it, and the format reaches @date@ as @%s@
+only if cron then dropped that backslash (it is single-quoted, so the
+shell would keep one cron left). A @fires@ line of epoch seconds, the user
+and @full-line@ is the whole line having run as written.
 
 @down@ removes the cron entry and the script; the state directory is a
 'FS.sharedDir' and @fires@ is not declared, so both are left (the test reads
@@ -71,7 +76,7 @@ renderScript s =
     Text.unlines
         [ "#!/bin/sh"
         , "# the job of salmon's cron-fires test"
-        , "echo \"$(date +%s) $(id -un)\" >> " <> Text.pack (firesPath s)
+        , "echo \"$(date +\"$1\") $(id -un) $2\" >> " <> Text.pack (firesPath s)
         ]
 
 cronTask :: Spec -> Cron.CronTask
@@ -81,7 +86,7 @@ cronTask s =
         , Cron.user = s.specUser
         , Cron.schedule = Cron.everyMinute
         , Cron.command = "/bin/sh"
-        , Cron.commandArgs = [Text.pack (scriptPath s)]
+        , Cron.commandArgs = [Text.pack (scriptPath s), "'%s'", "full-line"]
         }
 
 cronFires :: Spec -> Op

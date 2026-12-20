@@ -37,6 +37,7 @@ import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import Salmon.Builtin.Nodes.Patroni
 import Salmon.Op.Actions (Act (..), Actions (..))
 import Salmon.Op.OpGraph (OpGraph (..))
+import Test.CronTaskPercentSpec (cronReads)
 
 tests :: TestTree
 tests =
@@ -187,11 +188,11 @@ runCases =
             other -> assertFailure ("expected curl's 7, got " <> show other)
     ]
   where
-    -- the command part of the rendered line, un-escaped as cron does, run by /bin/sh
+    -- the command part of the rendered line, un-escaped as cron does ('cronReads'), run by /bin/sh
     runLine url = do
         let file = renderCronFile (Just (Gate url)) echoTask
             line = Text.lines file !! 1
-            cmd = Text.replace "\\%" "%" (fromMaybe (error (Text.unpack line)) (Text.stripPrefix "* * * * * nobody " line))
+            cmd = fst (cronReads (fromMaybe (error (Text.unpack line)) (Text.stripPrefix "* * * * * nobody " line)))
         (code, out, _) <- readCreateProcessWithExitCode (proc "/bin/sh" ["-c", Text.unpack cmd]) ""
         pure (code, out)
     echoTask = CronTask "probe" "nobody" (Schedule "*" "*" "*" "*" "*") "/bin/echo" ["ran"]

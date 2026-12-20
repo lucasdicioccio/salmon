@@ -5305,10 +5305,11 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   new cluster nor is elected, so it is a replica or nothing and keeps the tag across a failover of
   the others. `CronTask.gatedCrontask ... (Gate url)` writes the same `/etc/cron.d` file and `ref`
   as `crontask` with `curl -sf -o /dev/null 'url' || { rc=$?; [ "$rc" -eq 22 ] && exit 0; exit
-  "$rc"; };` before the command (`%` escaped for cron): only an HTTP error status (curl 22) skips
+  "$rc"; };` before the command (the quoted URL escaped for cron like the command, below): only an HTTP error status (curl 22) skips
   silently, anything else (nothing listening, no `curl`) fails the run so cron reports it. The URL
   is in `notes`; `help`/`ref` match the ungated node, and `crontask`'s own render is unchanged
-  (`renderCronFile Nothing`, property-tested against the old formula). Not changed: PgBackRest's
+  (`renderCronFile Nothing`, property-tested against the old formula; since `da2b0319` every backslash and `%` in the
+  command, gated or not, is escaped too, see `Test.CronTaskVmSpec` below). Not changed: PgBackRest's
   `backupScript` keeps its own `|| exit 0` gate (changing it would change a rendered script), and
   `SreBox.PostgresBackup` (pg_dump) has no gate (its `recentBackup` freshness node is per member
   and would dump everywhere anyway). Run: `Test/SingleMemberJobsSpec.hs` (Layer 0: renders, a pin,
@@ -12225,8 +12226,10 @@ own cron daemon. It boots **its own tree**, `crontask` (`vmRootfs "crontask"`, s
 tree's recipe at another path, Debian 13 with Debian's `cron` installed and `cron.service` enabled) and runs `SreBox.CronFires` there through `salmon-crontask-fixture`, a static musl binary copied into `/tmp`.
 
 - **The pass** (`SreBox.CronFires`): `shared-directory STATE` <- `file-contents STATE/job.sh` <- `crontask
-  /etc/cron.d/salmon-NAME` (plain `Cron.crontask`, `everyMinute`, the spec's user, `/bin/sh STATE/job.sh`). The job
-  appends `EPOCH USER` (`date +%s`, `id -un`) to `STATE/fires`; the `%` stays in the script, off the cron line.
+  /etc/cron.d/salmon-NAME` (plain `Cron.crontask`, `everyMinute`, the spec's user, `/bin/sh STATE/job.sh '%s'
+  full-line`). The job appends `EPOCH USER full-line` (`date +"$1"`, `id -un`, `$2`) to `STATE/fires`. Since feature
+  `da2b0319` the `%` is on the cron line (rendered `'\%s'`): a line cut at it, or a `%` cron did not un-escape (it is
+  single-quoted, so the shell would keep the backslash), gives no fire or a fires line that does not parse.
   `down` removes the entry and the script; `STATE` and `fires` stay.
 - **Its own tree, written for real** (feature `a5f2ab25`). Until then it booted the shared smoke tree with an
   `overlay` on `/etc/cron.d` (upper layer in `/run`); that overlay is gone. The entry now lands in the `crontask`
@@ -12244,13 +12247,15 @@ tree's recipe at another path, Debian 13 with Debian's `cron` installed and `cro
   config build --static --target salmon-crontask-fixture | salmon-guest-fixtures run up` (the skip says so), so the
   default guest-fixtures directive renders as before.
 - **Layer 0** (`CronTask fires (Layer 0 ...)`): graph shape, the cron file and the script pinned, `help`/`notes`;
-  QuickCheck: the spec's JSON round-trips, one cron line of five `*`, the user, `/bin/sh`, the script; no `%` on it;
+  QuickCheck: the spec's JSON round-trips, one cron line of five `*`, the user, `/bin/sh`, the script, `'\%s'`,
+  `full-line`; cron (the model in `Test.CronTaskPercentSpec`) reads it whole;
   two names share no node and do not conflict; `cronDReadsName` (the test's model of which `cron.d` file names
   Debian's cron reads: letters, digits, `-`, `_`).
 - **Found here, and the owner's answers (2026-12-19)**: (1) the ungated `renderCronFile` does not escape `%` in
   `command`/`commandArgs` (only the gate's URL is escaped), so an argument with `%` (a `date +%F` in a backup path) is
   cut at the `%` by cron and the rest fed to stdin; escaping it would change what existing declarations render.
-  **Not fixed here**: its own card, `da2b0319`. (2) A `Cron.name` with a `.` (or any character but letters, digits,
+  **Fixed by `da2b0319`**, below (owner: the command is literal text, every `\` and `%` escaped; declarations whose
+  command has either re-render). (2) A `Cron.name` with a `.` (or any character but letters, digits,
   `-`, `_`) gave a file Debian's cron silently ignores. **Now refused at graph build**, below. (3) A `gatedCrontask`
   cannot fire on the smoke guest: no `curl` there (and no network to install it), and the gate runs `curl`; a gated
   entry would exit 127 every tick. The fixture stays opt-in (not a default guest-fixtures target), as answered.
@@ -12295,6 +12300,49 @@ no `podman` on `PATH`; Layer 3 not opted in), `cabal build all`, the experimenta
 project file, and `salmon-pg-backup config --database app.db --action schedule` (refused, exit 1) and `run tree` /
 `run dag` on a directive edited to `app.db` (refused, exit 1). **Not run**: the Layer 3 case again (the fixture's
 name is valid and its render unchanged).
+
+**The command is literal text, escaped for cron (feature `da2b0319`; owner's answers of 2026-12-19 and, on the
+PR's form, 2026-12-20).** cron reads a bare `%` in the command part of a line as the end of the command (the rest
+becomes stdin), so `date +%F` in an argument was cut there. `renderCronFile` (gated and ungated: the one place the
+command is rendered) now passes `command` and `commandArgs`, joined as before, through `cronEscapeCommand`, which
+puts a backslash before **every backslash and every `%`** and changes nothing else. The cron semantics, read in
+Debian's `cron` 3.0pl1-197 `do_command.c` (sources.debian.org) and checked against the daemon: backslash-`%` becomes
+`%`, backslash-backslash one backslash, a bare `%` cuts. So cron hands `/bin/sh` exactly the declared text. **The
+rule is the owner's**: the command is literal text, not crontab syntax. A hand-escaped `date +\%F` is escaped again
+(`date +\\\%F`) and the shell gets `date +\%F`, backslash included; such declarations re-render and change meaning,
+which the owner accepted. (The first version of this PR left an already escaped `\%` alone; the owner chose this
+instead.) **The gate**: `gateCommand` runs the single-quoted URL through the same `cronEscapeCommand` (it used a
+plain `%`-to-`\%` replace, which a URL with a backslash before a `%` defeated). The shell's `'\''` for a quote in
+the URL now renders as `'\\''`, and cron hands back `'\''`. Not touched: `ref`, `help` (still the raw command),
+`notes`, the file path. The fold does not see the change (`help`/`notes` are the same), but `crontask` has no
+`check`, so `run up` rewrites the file on the next pass.
+
+**Who re-renders** (grep for `crontask`/`CronTask`/`gatedCrontask` over every package, the experimental one and
+`salmon-apps` included): no in-tree caller has a backslash or a `%` in its command, so none re-renders with in-tree
+values. `SreBox.PostgresBackup` and `Nodes/PgBackRest.hs` run `/bin/bash SCRIPT`, `Nodes/Plakar.hs` (also through
+`SreBox.Gcp.PlakarGcsBackup`) runs `/bin/bash SCRIPT`, and `SreBox.DNSRegistration` runs `bash SCRIPT TOKEN NAME PEM`.
+A running declaration re-renders only if a configured script, token or PEM path contains `\` or `%`. `SreBox.CronFires`
+(the Layer 3 fixture) carries `'%s'` on purpose and renders `'\%s'`, as in the first version. `gatedCrontask` has no
+in-tree caller outside the tests; `Patroni.memberGateUrl` percent-encodes its query (`renderSimpleQuery`), so its
+URLs have no backslash or quote and render as before. `salmon-ops-recipes-experimental` and `salmon-apps` have no
+call site (`salmon-apps/src/PgBackup.hs` only asks `cronTaskNameProblem`).
+
+Layer 0 (`Test/CronTaskPercentSpec.hs`, "CronTask: % and backslashes in the command"): pins (the in-tree shapes
+unchanged, `%` escaped, a backslash doubled, a backslash right before a `%`, a hand-escaped `\%` escaped again, a
+gated entry with `%` in URL and command, a gate URL with a backslash before a `%` and one with a quote,
+`help`/`ref`/`notes` unchanged); `cronReads`, the test's model of cron written from `do_command.c`, pinned to what
+Debian's daemon did with seven probe lines; QuickCheck: a command with neither character is the old formula, every
+command round-trips through cron's reading (handed to the shell as declared, never cut), every gate URL round-trips
+likewise, the line is the old formula with the command escaped. `Test/SingleMemberJobsSpec.hs`'s curl runs now
+un-escape the line with `cronReads` instead of a `\%` replace. **Run against a real cron, first version**
+(podman `debian:trixie`, `cron` 3.0pl1-197, `cron -f`): the CronFires line, `date +\%F`, `printf "\%s|"`, and the
+negative control `cut%rest` (never fired); the probes showed `\\` collapsing to one backslash. **Layer 3 run, first
+version (2026-12-20, KVM)**: `CronTask fires (Layer 3 ...)` passed (278 s) with the `'\%s' full-line` line; that
+line renders the same under the reworked rule, so it was not rerun. **Real cron, reworked rule (2026-12-20)**: the same container setup (`--rm`, 75 s), six lines escaped with
+this rule by a Python one-liner (not by the Haskell code; the spec pins the Haskell rendering of like shapes). Each line's file got exactly the declared text: `a\b`, `a\%b`, `a\\%b`, `date +\%F`, and the gate-style
+quoted URL `http://h/it's?x=%41&y=\%42`. The CronFires line wrote `EPOCH root full-line`.
+**Not run**: a gated entry firing (no `curl` on the guest); a cron other than Debian's (cronie, busybox, systemd
+timers: their `%`/backslash rules were not checked); `run serve`.
 
 ## The website: groups, generated reference pages, maturity matrix (feature `6b5d26dd`)
 

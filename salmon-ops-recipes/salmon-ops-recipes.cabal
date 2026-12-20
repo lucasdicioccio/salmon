@@ -364,6 +364,7 @@ test-suite salmon-ops-recipes-test
                     , Test.DebianPackageVmSpec
                     , Test.CronTaskVmSpec
                     , Test.CronTaskNameSpec
+                    , Test.CronTaskPercentSpec
                     , Test.HardResetVmSpec
                     , Test.QemuResolveKernelSpec
                     , Test.RootlessTreeSpec
