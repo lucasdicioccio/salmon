@@ -274,6 +274,29 @@ restartPastStartLimit scope target resetFailed restart = do
                 then resetFailed >> restart
                 else throwIO e
 
+{- | 'restartPastStartLimit' for a node whose declaration has no
+@reset-failed@ of its own: the restart paths other than an authored
+service's ('restartService', 'restartServiceWatching', the quadlet
+container's restart, "Salmon.Builtin.Nodes.Systemd.Job"'s timer restart and
+job starts, the tunnel edge's restart guard; projectz feature 1bec4981).
+The action is a @restart@ or a @start@: systemd refuses both the same way at
+the start limit, with the same shape.
+
+The @reset-failed@ is run untracked ('Binary.untrackedExec'), so the declared
+graph has no occurrence of the @systemctl@ binary's node more than it had,
+and reported through the node's reporter as a 'CallSystemCtl' like its other
+calls. As for an authored service: the common path makes the same calls as
+before, @reset-failed@ runs only after a refusal of the start limit's shape,
+and then the action runs once more and its failure is thrown (bounded: one
+reset, one retry).
+-}
+pastStartLimit :: Reporter Report -> Scope -> UnitTarget -> IO () -> IO ()
+pastStartLimit r scope target action =
+    restartPastStartLimit scope target resetFailed action
+  where
+    call = ResetFailed scope target
+    resetFailed = Binary.untrackedExec callSystemctl call "" (contramap (CallSystemCtl call) r)
+
 {- | What 'refusedAtStartLimit' compares: @systemctl show@'s
 @AssertResult@, @AssertTimestampMonotonic@ and
 @InactiveExitTimestampMonotonic@ for the unit, or 'Nothing' when
@@ -704,15 +727,29 @@ interpretShowAccepting accepted ls
 {- | Restarts a pre-existing systemd service (e.g. one shipped by a Debian
 package, such as nginx) — unlike 'systemdService', this does not author a
 unit file of its own.
+
+A unit at its start limit (it crashed often enough for systemd to stop
+restarting it) has the restart refused; @up@ then runs @reset-failed@ and
+restarts once more ('pastStartLimit', projectz feature 1bec4981).
 -}
 restartService :: Reporter Report -> Track' (Binary "systemctl") -> UnitTarget -> Op
-restartService r systemctl target =
-    withCommand (Up System target) $ \restart ->
+restartService = restartServiceIn System
+
+{- | 'restartService' in either scope. The 'System' one is 'restartService'
+(same @ref@, @help@ and no @notes@); a 'User' one is its own effect site,
+@mkRef "systemd-restart-user" target@, so the same unit name in both scopes
+is two nodes.
+-}
+restartServiceIn :: Scope -> Reporter Report -> Track' (Binary "systemctl") -> UnitTarget -> Op
+restartServiceIn scope r systemctl target =
+    withCommand (Up scope target) $ \restart ->
         op "systemd-restart-service" nodeps $ \actions ->
             actions
                 { help = "restarts " <> target
-                , ref = mkRef "systemd-restart" target
-                , up = restart
+                , ref = case scope of
+                    System -> mkRef "systemd-restart" target
+                    User -> mkRef "systemd-restart-user" target
+                , up = pastStartLimit r scope target restart
                 }
   where
     r' cmd = contramap (CallSystemCtl cmd) r
@@ -781,7 +818,9 @@ restartServiceWatching r systemctl t wu =
                         : ["watches " <> Text.pack path | path <- wu.watched_files]
                 , ref = mkRef "systemd-restart-watching" (scopeKey wu.watched_scope, wu.watched_target)
                 , check = checkRestartWatching wu
-                , up = waitPastChanges wu.watched_files >> restart (contramap (CallSystemCtl (Up wu.watched_scope wu.watched_target)) r)
+                , -- a refusal for the start limit: reset-failed, restart once more
+                  -- (projectz feature 1bec4981, 'pastStartLimit')
+                  up = waitPastChanges wu.watched_files >> pastStartLimit r wu.watched_scope wu.watched_target (restart (contramap (CallSystemCtl (Up wu.watched_scope wu.watched_target)) r))
                 }
   where
     scopeKey :: Scope -> Text

@@ -17,7 +17,7 @@ transition. Both were what made this node worth giving a check at all.
 of the unit file in a temporary directory (no systemd), graph shape, and
 QuickCheck properties that the file node renders what it rendered before.
 -}
-module Test.SystemdSpec (tests, userTests, authoredServiceNotes) where
+module Test.SystemdSpec (tests, userTests, startLimitPathTests, authoredServiceNotes) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, finally, try)
@@ -55,6 +55,7 @@ import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Command (..))
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
@@ -83,6 +84,7 @@ tests =
                     _ -> Nothing
             assertEqual "" (Just ["systemctl", "reset-failed", "a.service"]) (argv (Systemd.ResetFailed Systemd.System "a.service"))
             assertEqual "" (Just ["systemctl", "--user", "reset-failed", "a.service"]) (argv (Systemd.ResetFailed Systemd.User "a.service"))
+        , testGroup "the other restart paths past the start limit render as before (feature 1bec4981)" startLimitRenderTests
         , testGroup "watched config files" watchedTests
         , testGroup "the watched files' keyed digest" keyedTests
         , testGroup "the unit directory" unitDirTests
@@ -648,6 +650,208 @@ userTests =
         , testCaseSteps "the common path runs no reset-failed: a first up, a unit that failed below its start limit, and a restart refused by an assert" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (noResetPass step unitDir tmp) (take 1 names)
         ]
+
+{- | Layer 0 for projectz feature 1bec4981: the restart paths that now go
+through 'Systemd.pastStartLimit' declare what they declared before. Their
+@reset-failed@ is untracked, so the folded graph has the same nodes; the
+'Systemd.User' 'Systemd.restartServiceIn' is a node of its own.
+-}
+startLimitRenderTests :: [TestTree]
+startLimitRenderTests =
+    [ testCase "restartService: same shorthand, ref, help and notes" $
+        assertEqual "" [("systemd-restart-service", mkRef "systemd-restart" ("nginx.service" :: Text), "restarts nginx.service", [])] (folded (Systemd.restartService silent ignoreTrack "nginx.service"))
+    , testCase "restartServiceIn System is restartService" $
+        assertEqual "" (folded (Systemd.restartService silent ignoreTrack "a.service")) (folded (Systemd.restartServiceIn Systemd.System silent ignoreTrack "a.service"))
+    , testCase "restartServiceIn User is its own effect site" $ do
+        let both = op "both" (deps [Systemd.restartServiceIn s silent ignoreTrack "a.service" | s <- [Systemd.System, Systemd.User]]) id
+            dag = Dag.foldDag Dag.sameRepresentative (evalDeps both)
+        assertEqual "conflicts" 0 (length (Dag.dagConflicts dag))
+        assertEqual "" 2 (length [() | act <- Map.elems (Dag.dagNodes dag), act.shorthand == "systemd-restart-service"])
+    , testCase "the reset-failed is untracked: one systemctl occurrence per declared call, as before" $ do
+        let tm = Job.timer "t" "t.service" [Job.OnUnitActiveSec "1h"]
+            c = (Quadlet.container (Podman.ContainerName "c") "img"){Quadlet.containerScope = Systemd.User}
+        assertEqual "restartService" 1 (binaryOccurrences (Systemd.restartService silent binary "a.service"))
+        assertEqual "restartServiceWatching" 1 (binaryOccurrences (Systemd.restartServiceWatching silent binary ignoreTrack (Systemd.WatchedUnit Systemd.User "a.service" [])))
+        assertEqual "runJob" 1 (binaryOccurrences (Job.runJob silent binary Systemd.System "j.service"))
+        assertEqual "completedRun" 1 (binaryOccurrences (Job.completedRun silent binary (Job.Completion Systemd.System "j.service" [] Nothing)))
+        -- reload, enable, restart, disable
+        assertEqual "timerUnit" 4 (binaryOccurrences (Job.timerUnit silent binary ignoreTrack tm))
+        -- reload, restart, stop
+        assertEqual "quadletContainer" 3 (binaryOccurrences (Quadlet.quadletContainer silent binary ignoreTrack c))
+    ]
+  where
+    folded :: Op -> [(Text, Ref, Text, [Text])]
+    folded o = sort [(act.shorthand, act.extension.ref, act.extension.help, act.extension.notes) | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o)))]
+    marker :: Op
+    marker = op "systemctl-marker" nodeps $ \actions -> actions{ref = mkRef "systemctl-marker" ("" :: Text)}
+    binary = Track (const marker)
+    -- the node's own predecessors that are the binary's node
+    binaryOccurrences :: Op -> Int
+    binaryOccurrences o = length [() | p <- toList (runIdentity o.predecessors), fmap (.shorthand) (opAct p) == Just "systemctl-marker"]
+
+{- | Layer 2 for projectz feature 1bec4981: each restart path other than an
+authored service's, against the user's own systemd manager, driven into its
+start limit (two starts in ten minutes, set in the unit or a drop-in written
+here), its cause then fixed, and a plain @systemctl start@ shown refused. The
+node's next @up@ then makes the refused call, @reset-failed@, and the call
+again, in that order, and leaves the unit up. Skipped loudly without a user
+manager. The quadlet container's case is in "Test.QuadletUserSpec".
+-}
+startLimitPathTests :: TestTree
+startLimitPathTests =
+    sequentialTestGroup
+        "the other restart paths past start-limit-hit (user scope, Layer 2, feature 1bec4981)"
+        AllFinish
+        [ testCaseSteps "restartServiceIn User: a crash-looping unit at its start limit is restarted once its cause is fixed" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names ->
+                forM_ (take 1 names) $ \name ->
+                    serviceAtLimit step unitDir tmp name (\r -> Systemd.restartServiceIn Systemd.User r ignoreTrack name) False
+        , testCaseSteps "restartServiceWatching User: the same, and a further run up skips it" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names ->
+                forM_ (take 1 names) $ \name -> do
+                    let conf = tmp </> "app.conf"
+                    writeFile conf "x\n"
+                    serviceAtLimit step unitDir tmp name (\r -> Systemd.restartServiceWatching r ignoreTrack ignoreTrack (Systemd.WatchedUnit Systemd.User name [conf])) True
+        , testCaseSteps "Job.runJob: a oneshot job at its start limit runs once its cause is fixed" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names ->
+                forM_ (take 1 names) $ \name ->
+                    jobAtLimit step unitDir tmp name (\r -> Job.runJob r ignoreTrack Systemd.User name)
+        , testCaseSteps "Job.completedRun: the same" $ \step ->
+            withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names ->
+                forM_ (take 1 names) $ \name ->
+                    jobAtLimit step unitDir tmp name (\r -> Job.completedRun r ignoreTrack (Job.Completion Systemd.User name [] Nothing))
+        , testCaseSteps "Job.timerUnit: a timer restarted into its start limit is brought back by the next run up" $ \step ->
+            withUserUnits $ \unitDir -> withFreshServices unitDir $ \names ->
+                forM_ (take 1 names) $ \name -> timerAtLimit step unitDir name
+        ]
+
+-- | What a call was, for the order of calls a run made.
+callTag :: Systemd.SystemCtlCall -> String
+callTag (Systemd.StartUnit _ _) = "start"
+callTag c = tag c
+
+-- | The calls a run made that are restarts, starts or resets, in order.
+restartsAndResets :: [Systemd.SystemCtlCall] -> [String]
+restartsAndResets calls = [t | c <- calls, let t = callTag c, t /= "other"]
+
+writeUnitAtLimit :: FilePath -> Text -> String -> IO ()
+writeUnitAtLimit unitDir name serviceSection = do
+    writeFile (unitDir </> Text.unpack name) ("[Unit]\nDescription=salmon start-limit test unit\nStartLimitIntervalSec=600\nStartLimitBurst=2\n\n[Service]\n" <> serviceSection)
+    void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+
+{- | A @Type=simple@ unit salmon does not author, whose script exits 1 until
+@ok@ exists and whose @Restart=on-failure@ drives it into its start limit.
+-}
+serviceAtLimit :: (String -> IO ()) -> FilePath -> FilePath -> Text -> (Reporter Systemd.Report -> Op) -> Bool -> IO ()
+serviceAtLimit step unitDir tmp name mkNode skipsWhenUp = do
+    let script = tmp </> "start.sh"
+        ok = tmp </> "ok"
+        waitFailed :: Int -> IO Text
+        waitFailed n = do
+            st <- showProperty name "ActiveState"
+            restarts <- showProperty name "NRestarts"
+            if (st == "failed" && restarts == "2") || n <= 0 then pure st else threadDelay 200000 >> waitFailed (n - 1)
+    writeFile script ("#!/bin/sh\n[ -e " <> ok <> " ] && exec /bin/sleep infinity\nexit 1\n")
+    setFileMode script 0o755
+    writeUnitAtLimit unitDir name ("ExecStart=" <> script <> "\nRestart=on-failure\nRestartSec=100ms\n")
+    flip finally (void (readProcessWithExitCode "systemctl" ["--user", "stop", Text.unpack name] "")) $ do
+        step "start it while it crashes: systemd restarts it until it gives up"
+        _ <- readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
+        st <- waitFailed 100
+        assertEqual "the unit did not end failed" "failed" st
+        step "the cause fixed: a plain systemctl start is still refused (the start limit)"
+        writeFile ok ""
+        (startCode, _, _) <- readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
+        assertBool "systemctl start was not refused: the unit is not at its start limit, so this test shows nothing" (startCode /= ExitSuccess)
+        step "the node's run up: restart (refused), reset-failed, restart"
+        (r, recorded) <- recordingCalls
+        upOk <- runUp (mkNode r)
+        calls <- recorded
+        step ("calls: " <> show calls)
+        assertBool "run up failed on a unit at its start limit" upOk
+        assertEqual "" "active" =<< showProperty name "ActiveState"
+        assertEqual "the restarts and resets, in order" ["restart", "reset-failed", "restart"] (restartsAndResets calls)
+        when skipsWhenUp $ do
+            step "a further run up skips it"
+            before <- showProperty name "InactiveExitTimestampMonotonic"
+            (r', recorded') <- recordingCalls
+            assertBool "a further run up failed" =<< runUp (mkNode r')
+            assertEqual "a further run up made calls" [] . restartsAndResets =<< recorded'
+            assertEqual "a satisfied unit was restarted" before =<< showProperty name "InactiveExitTimestampMonotonic"
+
+{- | A @Type=oneshot@ unit whose command exits 1 until @ok@ exists, started
+twice by hand (both runs fail), which is its start limit.
+-}
+jobAtLimit :: (String -> IO ()) -> FilePath -> FilePath -> Text -> (Reporter Systemd.Report -> Op) -> IO ()
+jobAtLimit step unitDir tmp name mkNode = do
+    let ok = tmp </> "ok"
+    writeUnitAtLimit unitDir name ("Type=oneshot\nExecStart=/bin/sh -c 'test -e " <> ok <> "'\n")
+    step "two runs that fail"
+    forM_ [1 :: Int, 2] $ \_ -> readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
+    assertEqual "the job did not end failed" "failed" =<< showProperty name "ActiveState"
+    step "the cause fixed: a plain systemctl start is still refused (the start limit)"
+    writeFile ok ""
+    (startCode, _, _) <- readProcessWithExitCode "systemctl" ["--user", "start", Text.unpack name] ""
+    assertBool "systemctl start was not refused: the job is not at its start limit, so this test shows nothing" (startCode /= ExitSuccess)
+    step "the node's run up: start (refused), reset-failed, start"
+    (r, recorded) <- recordingCalls
+    upOk <- runUp (mkNode r)
+    calls <- recorded
+    step ("calls: " <> show calls)
+    assertBool "run up failed on a job at its start limit" upOk
+    assertEqual "the job's last run did not succeed" "success" =<< showProperty name "Result"
+    assertEqual "the starts and resets, in order" ["start", "reset-failed", "start"] (restartsAndResets calls)
+
+{- | A 'Job.timerUnit' (written by the node) over a oneshot unit written here,
+with a drop-in giving the timer a start limit of two starts in ten minutes:
+the node's first @up@ and one restart by hand are the two, a further
+restart is refused, and the node's next @up@ brings it back.
+-}
+timerAtLimit :: (String -> IO ()) -> FilePath -> Text -> IO ()
+timerAtLimit step unitDir name = do
+    let stem = Text.dropEnd (Text.length ".service") name
+        tm =
+            (Job.timer stem name [Job.OnUnitActiveSec "1h"])
+                { Job.timerScope = Systemd.User
+                , Job.timerUnitDir = unitDir
+                , Job.timerWantedBy = "default.target"
+                }
+        target = Job.timerTarget tm
+        dropInDir = unitDir </> (Text.unpack target <> ".d")
+        dropIn = dropInDir </> "start-limit.conf"
+        node r = Job.timerUnit r ignoreTrack ignoreTrack tm
+        quietly act = void (try act :: IO (Either IOError ()))
+    writeFile (unitDir </> Text.unpack name) "[Service]\nType=oneshot\nExecStart=/bin/true\n"
+    createDirectoryIfMissing True dropInDir
+    writeFile dropIn "[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=2\n"
+    flip finally (cleanupTimer target dropIn dropInDir quietly) $ do
+        step "up: the timer is written, enabled and started (its first start)"
+        assertBool "the first run up failed" =<< runUp (node silent)
+        assertEqual "" "active" =<< showProperty target "ActiveState"
+        step "a restart by hand (its second start), then one refused for the start limit"
+        (c1, _, _) <- readProcessWithExitCode "systemctl" ["--user", "restart", Text.unpack target] ""
+        assertEqual "the second start" ExitSuccess c1
+        (c2, _, _) <- readProcessWithExitCode "systemctl" ["--user", "restart", Text.unpack target] ""
+        assertBool "a third restart was not refused: the timer is not at its start limit, so this test shows nothing" (c2 /= ExitSuccess)
+        step "the node's run up: restart (refused), reset-failed, restart"
+        (r, recorded) <- recordingCalls
+        upOk <- runUp (node r)
+        calls <- recorded
+        step ("calls: " <> show calls)
+        assertBool "run up failed on a timer at its start limit" upOk
+        assertEqual "" "active" =<< showProperty target "ActiveState"
+        assertEqual "the restarts and resets, in order" ["restart", "reset-failed", "restart"] (restartsAndResets calls)
+        step "down"
+        assertBool "down failed" =<< runDown (node silent)
+  where
+    cleanupTimer target dropIn dropInDir quietly = do
+        void (readProcessWithExitCode "systemctl" ["--user", "disable", "--now", Text.unpack target] "")
+        quietly (removeFile dropIn)
+        quietly (removeDirectory dropInDir)
+        quietly (removeFile (unitDir </> Text.unpack target))
+        quietly (removeFile (unitDir </> "default.target.wants" </> Text.unpack target))
+        void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+        void (readProcessWithExitCode "systemctl" ["--user", "reset-failed", Text.unpack target] "")
 
 {- | Layer 0 for 'Systemd.refusedAtStartLimit', on the three properties as
 systemd 259 printed them (user scope) before and after a @systemctl restart@

@@ -1034,7 +1034,9 @@ quadletContainer r systemctl t c =
                             -- file changed and what should run did not
                             adopted <- startedUnkeyed c
                             unless adopted $ do
-                                restart
+                                -- a refusal for the start limit: reset-failed,
+                                -- restart once more (feature 1bec4981)
+                                Systemd.pastStartLimit r c.containerScope target restart
                                 case c.containerReady of
                                     Nothing -> pure ()
                                     Just rd -> do

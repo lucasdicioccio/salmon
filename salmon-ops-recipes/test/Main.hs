@@ -303,6 +303,9 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     [ QuadletUserSpec.tests
                     , SystemdJobSpec.userTests
                     , SystemdSpec.userTests
+                    , -- feature 1bec4981: the other restart paths past the start limit
+                      QuadletUserSpec.startLimitTests
+                    , SystemdSpec.startLimitPathTests
                     , BwrapSpec.userTests
                     ]
                 ]

@@ -27,12 +27,12 @@ removed here. Every container gets a random name, and a bracket removes its
 quadlet file, stops its unit, removes its container and the tag, and reloads,
 whatever the case did.
 -}
-module Test.QuadletUserSpec (tests) where
+module Test.QuadletUserSpec (tests, startLimitTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket, finally, throwIO)
+import Control.Exception (bracket, finally, throwIO, try)
 import Control.Monad (forM_, unless, void, when)
-import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
@@ -61,7 +61,8 @@ import qualified SreBox.TunnelSidecar as TunnelSidecar
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
-import Salmon.Reporter (silent)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import Salmon.Reporter (ReporterM (..), silent)
 import Test.Harness (runDownCapturing, runUpCapturing, withTempDir)
 
 tests :: TestTree
@@ -93,6 +94,72 @@ tests =
             withUserQuadlets $ \unitDir ->
                 withFreshContainer unitDir $ \a -> withFreshContainer unitDir $ \b -> withTempDir $ \tmp -> sidecarOf step tmp a b
         ]
+
+{- | Projectz feature 1bec4981: the container's restart, like an authored
+service's, recovers a generated service systemd gave up on. A drop-in for
+the generated service, written and removed here, makes its start limit two
+starts in ten minutes and adds an @ExecStartPre=@ that fails until a file
+exists; @Restart=on-failure@ (the quadlet's) drives it into the limit. Its
+own case, so a @-p@ on it pulls in none of the cases above.
+-}
+startLimitTests :: TestTree
+startLimitTests =
+    testCaseSteps "Salmon.Builtin.Nodes.Podman.Quadlet (user scope, Layer 2): a container at its start limit is restarted by the next run up once its cause is fixed" $ \step ->
+        withUserQuadlets $ \unitDir -> withFreshContainer unitDir $ \c0 -> withTempDir $ \tmp -> atStartLimit step tmp c0{Quadlet.containerRestart = Quadlet.RestartOnFailure}
+
+atStartLimit :: (String -> IO ()) -> FilePath -> Quadlet.Container -> IO ()
+atStartLimit step tmp c = do
+    userUnits <- getXdgDirectory XdgConfig ("systemd" </> "user")
+    let ok = tmp </> "ok"
+        target = Text.unpack (Quadlet.serviceTarget c)
+        dropInDir = userUnits </> (target <> ".d")
+        dropIn = dropInDir </> "salmon-start-limit-test.conf"
+        quietly :: IO () -> IO ()
+        quietly act = void (try act :: IO (Either IOError ()))
+        waitFailed :: Int -> IO Text
+        waitFailed n = do
+            st <- showProperty c "ActiveState"
+            if st == "failed" || n <= 0 then pure st else threadDelay 200000 >> waitFailed (n - 1)
+        recording = do
+            ref <- newIORef []
+            let r = ReporterM $ \rep -> case rep of
+                    Systemd.CallSystemCtl call b | started b -> modifyIORef' ref (call :)
+                    _ -> pure ()
+                started (Binary.CommandStart _) = True
+                started (Binary.Requested _ b) = started b
+                started _ = False
+            pure (r, reverse <$> readIORef ref)
+        tagOf (Systemd.Up _ _) = Just "restart"
+        tagOf (Systemd.ResetFailed _ _) = Just "reset-failed"
+        tagOf _ = Nothing :: Maybe String
+    createDirectoryIfMissing True dropInDir
+    writeFile dropIn ("[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=2\n\n[Service]\nExecStartPre=/bin/sh -c 'test -e " <> ok <> "'\n")
+    flip finally (quietly (removeFile dropIn) >> quietly (removeDirectory dropInDir)) $ do
+        step "up while the start fails: the node fails, systemd restarts the unit until it gives up"
+        first <- runUpCapturing (node c)
+        assertBool "the first up succeeded with a failing ExecStartPre" (not (null (failures first)))
+        st <- waitFailed 100
+        assertEqual "the generated service did not end failed" "failed" st
+        step "the cause fixed: a plain systemctl start is still refused (the start limit)"
+        writeFile ok ""
+        (startCode, _, _) <- readProcessWithExitCode "systemctl" ["--user", "start", target] ""
+        assertBool "systemctl start was not refused: the unit is not at its start limit, so this test shows nothing" (startCode /= ExitSuccess)
+        step "the next run up brings it up: restart (refused), reset-failed, restart"
+        (r, recorded) <- recording
+        reports <- runUpCapturing (Quadlet.quadletContainer r ignoreTrack ignoreTrack c)
+        calls <- recorded
+        step ("calls: " <> show calls)
+        assertUp reports
+        assertEqual "the restarts and resets, in order" ["restart", "reset-failed", "restart"] [t | Just t <- map tagOf calls]
+        assertEqual "" "active" =<< showProperty c "ActiveState"
+        assertBool "no container is running" =<< containerRunning c
+        step "a further run up skips it"
+        again <- runUpCapturing (node c)
+        assertUp again
+        assertEqual "the further pass was not a skip" (1, 0) (count isSkip again, count isEval again)
+        step "down"
+        down <- runDownCapturing (node c)
+        assertBool ("down failed: " <> show (failures down)) (null (failures down))
 
 -- | Small, long-running with no arguments, no published port, no login.
 image :: Text
