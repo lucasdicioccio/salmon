@@ -102,6 +102,7 @@ import qualified Test.PatroniQuorumSpec as PatroniQuorumSpec
 import qualified Test.PatroniPartitionSpec as PatroniPartitionSpec
 import qualified Test.PatroniJoinSpec as PatroniJoinSpec
 import qualified Test.PatroniHarnessSpec as PatroniHarnessSpec
+import qualified Test.PatroniControlPlaneVmsSpec as PatroniControlPlaneVmsSpec
 import qualified Test.PgPairDemoSpec as PgPairDemoSpec
 import qualified Test.PgPairUnplannedFailoverSpec as PgPairUnplannedFailoverSpec
 import qualified Test.PostgresPairSpec as PostgresPairSpec
@@ -293,6 +294,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , PatroniQuorumSpec.vmTests
                         , PatroniPartitionSpec.vmTests
                         , PatroniJoinSpec.vmTests
+                        , PatroniControlPlaneVmsSpec.vmTests
                         , WireGuardMeshVmsSpec.vmTests
                         , NetfilterVmsSpec.vmTests
                         ]
@@ -403,6 +405,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PatroniPreferredLeaderSpec.tests
             , PatroniRollingMaintenanceSpec.tests
             , PatroniArchiveVmsSpec.tests
+            , PatroniControlPlaneVmsSpec.tests
             , PatroniFailoverSpec.tests
             , PgPairUnplannedFailoverSpec.tests
             , PatroniQuorumSpec.tests
