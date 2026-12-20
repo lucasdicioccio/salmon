@@ -130,8 +130,10 @@ data ClusterSeed
     -- directory, on every member.
     , cluster_pg_hba :: [Text]
     -- ^ @pg_hba.conf@ lines for the cluster itself (replication between
-    -- members, the local superuser); a line per application role and
-    -- bouncer is appended. Must hold @local all postgres peer@ (or @local
+    -- members, the local superuser); then, unless a declared line covers
+    -- it, @host replication all 127.0.0.1/32@ with 'cp_hba_method' (Patroni's
+    -- own replication connection to its Postgres), then a line per
+    -- application role and HAProxy box are appended. Must hold @local all postgres peer@ (or @local
     -- all all peer@): the applications' roles are made through it.
     , cluster_bootstrap_parameters :: Maybe (Map Text Text)
     -- ^ @postgresql.parameters@ at bootstrap, over the profile's settings.

@@ -32,7 +32,9 @@ etcd member is declared to salmon here at all.
 The scenario, with the client writing throughout:
 
 1. turn-up: @config@ then @run up@; one leader and two streaming replicas,
-   and the client's acknowledged writes reach the leader;
+   every replica reporting its timeline (over the local replication line the
+   control plane adds; the declaration does not have it), and the client's
+   acknowledged writes reach the leader;
 2. (a) a planned switchover, through
    "Salmon.Builtin.Nodes.Patroni.PreferredLeader" run from the host against
    the members' REST APIs, to a member on guest 2 or 3;
@@ -408,6 +410,8 @@ scenario bin dir vm1 vm2 vm3 = do
     note ("turn-up: run up took " <> show (round (realToFrac (diffUTCTime t1 t0) :: Double) :: Int) <> " s")
     leader0 <- awaitHealthyCluster addrs 180
     note ("turn-up: " <> Text.unpack leader0 <> " leads, two replicas streaming")
+    awaitReplicaTimelines vms addrs 60
+    note "turn-up: the control plane's local replication line is in every pg_hba.conf, and every replica reports its timeline"
     awaitAckedVia vm1 (addrOf leader0) 120
     -- (a) a planned switchover, to a member that is not on guest 1
     let target = if leader0 == "n3" then "n2" else "n3"
@@ -499,11 +503,9 @@ declaration addrs writer =
                 , "cluster_pg_hba"
                     .= [ "local all postgres peer" :: Text
                        , "host replication replicator " <> bridgeNet <> " scram-sha-256"
-                       , -- Patroni on a replica asks its own Postgres for the timeline over a
-                         -- replication connection to localhost; without this line it logs an
-                         -- error at every REST call (each HAProxy check) and reports no timeline
-                         "host replication replicator 127.0.0.1/32 scram-sha-256"
-                       , "host all postgres " <> bridgeNet <> " scram-sha-256"
+                       , -- no line for Patroni's own replication connection from 127.0.0.1: the
+                         -- control plane adds it ('awaitReplicaTimelines' proves it does)
+                         "host all postgres " <> bridgeNet <> " scram-sha-256"
                        ]
                 , "cluster_members" .= [object ["cm_name" .= n, "cm_ssh_user" .= ("root" :: Text), "cm_ssh_host" .= a] | (n, a) <- zip memberNames addrs]
                 ]
@@ -815,6 +817,31 @@ holdOnFailure dir = do
                     unless (released || n <= 0) (threadDelay 1_000_000 >> wait (n - 1))
             wait secs
         _ -> pure ()
+
+{- | The line the control plane adds for Patroni's own replication connection
+('ControlPlane.Patroni.Gen.localReplicationHba', not declared here) is in
+every member's @pg_hba.conf@, and @GET \/cluster@ gives every replica a
+@timeline@: Patroni gets a replica's timeline over that connection, and
+without the line it reports none (and logs an error at each REST call).
+-}
+awaitReplicaTimelines :: [VmAccess] -> [Text] -> Int -> IO ()
+awaitReplicaTimelines vms addrs secs = do
+    forM_ (zip memberNames vms) $ \(n, vm) -> do
+        (code, _) <- shQuiet vm ("grep -qxF '" <> localReplicationLine <> "' /etc/postgresql/17/main/pg_hba.conf")
+        unless (code == ExitSuccess) $
+            assertFailure (Text.unpack n <> "'s pg_hba.conf has no line " <> show localReplicationLine)
+    awaitUpTo secs "every replica in /cluster reports a timeline" $ do
+        views <- forM addrs $ \a -> httpGet (a <> ":8008") "/cluster"
+        pure (any timelines [v | Just (200, b) <- views, Right v <- [eitherDecodeStrict b]])
+  where
+    localReplicationLine :: String
+    localReplicationLine = "host replication all 127.0.0.1/32 scram-sha-256"
+    timelines :: Value -> Bool
+    timelines (Object o)
+        | Just (Array ms) <- KeyMap.lookup "members" o =
+            let replicas = [m | Object m <- foldr (:) [] ms, KeyMap.lookup "role" m `elem` [Just (String "replica"), Just (String "sync_standby")]]
+             in length replicas == length memberNames - 1 && all (\m -> isJust (KeyMap.lookup "timeline" m)) replicas
+    timelines _ = False
 
 awaitUpTo :: Int -> String -> IO Bool -> IO ()
 awaitUpTo secs what probe = go secs
