@@ -5298,7 +5298,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   rootfs). **Not run**: HAProxy in front, a template with a real build, a failback, and a partition that
   also cuts the client off.
   **HAProxy in front of T2** (feature `65d24b54`), `Test/PatroniHaproxyPartitionSpec.hs`, to answer "can the
-  `Primary` listener see two primaries after a partition?". `PatroniPartitionSpec`'s Layer 2 lab is now
+  `Primary` listener see two primaries after a partition?". **Opt-in** (owner's answer on PR 444): its two Layer 2
+  cases run only with `SALMON_TEST_PATRONI_HAPROXY_PARTITION=1` and otherwise print `SKIPPED:` and pass (checked
+  before podman is looked for), because together they take about four minutes. The Layer 0 cases always run. `PatroniPartitionSpec`'s Layer 2 lab is now
   `withSandboxLab image scenario` (the containers, the DCS, both members laid and healthy; `SandboxLab` adds the
   network, name prefix, member and etcd addresses and a root exec per member), and `sandboxScenario` is T2/T6 on it,
   unchanged; the image's Containerfile is `sandboxContainerfile extra` (with no extra packages, the same text, so the
@@ -5315,7 +5317,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `primary` in any sample, no dual write through HAProxy or directly, HAProxy routed to the old leader before and
   to the new one after, the old leader demotes while cut, rejoins after the heal, and HAProxy then routes to the new
   leader alone. **Layer 2, run, passed** (2026-12-20; the cut-from-both case three times, the etcd-only case twice,
-  each moved first in `heavy` locally only for the runs; 98-156s a case). Every sample had at most one server UP.
+  each moved first in `heavy` locally only for the runs; 98-156s a case; once more each, opted in, after the rebase
+  onto #449/#450/#440, 132s and 116s: DOWN 29.7s then UP 39.3s cut from both, DOWN 26.4s then UP 42.2s cut from
+  etcd only, so up to 16s with no server). Every sample had at most one server UP.
   Cut from both: old leader's last accepted write 11.6/12.1/18.6s after the cut, its `/primary` last 200 at 23.2s,
   HAProxy DOWN at 30-32s, new leader UP at 40.7-41.7s (first `/primary` 200 at 36.3-36.4s), `/patroni` stopped
   saying `primary` at 65s. Cut from etcd only: last write 18.5-18.6s, `/primary` last 200 at 18.2s, DOWN 25.9/28.0s,
@@ -8380,10 +8384,13 @@ doing; `/patroni`'s `role` is Postgres's and lags (T2's 71s). So the cut leader 
 out locally, which is no later than the key expires in etcd, and the new leader can only take the key after that.
 HAProxy needs `fall` checks to drop one and `rise` to add the other, so the margin is the new leader's delay in taking
 the key minus `interval * (fall - rise)` (3s with `defaultChecks`). Measured (below): the old leader DOWN in HAProxy
-26-32s after the cut, the new one UP 37-42s after it, so 10-13s with no server behind the listener (connections
+26-32s after the cut, the new one UP 37-42s after it, so 10-16s with no server behind the listener (connections
 through it fail), and before that, from the old leader's last accepted write (12-19s) to its DOWN, clients routed to
 it are refused (`the database system is shutting down`, or `read-only transaction` once it has demoted). An outage,
-no dual write, and HAProxy's timings do not cause it. Nothing is rendered differently for it.
+no dual write, and HAProxy's timings do not cause it. Nothing is rendered differently for it. **Left to clients on
+purpose** (owner's answer on PR 444): the refusals and the gap with no server are for libpq clients' retries and a
+bouncer's queueing to absorb; `defaultChecks` keeps its `inter`/`fall`, Patroni keeps its `ttl`/`loop_wait`, and no
+opt-in was added for either. `failsafe_mode` on was not measured and is not planned.
 `haproxy_prometheus` (feature `aa79a491`, `Nothing` in `patroniRouter`, so nothing renders differently without
 it) adds HAProxy's own exporter, a `frontend prometheus` on its address and port; the Patroni control plane's
 `cp_monitoring` is its only user (see "`cp_monitoring`").
