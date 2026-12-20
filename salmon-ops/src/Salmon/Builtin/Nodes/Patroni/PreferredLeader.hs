@@ -24,7 +24,11 @@ the node waits; electing one is Patroni's business.
 * @up@: re-reads the cluster (the state a pass acts on is re-derived each time,
   never remembered), and when the preferred member is eligible sends
   @POST \/switchover@ with @leader@ and @candidate@, then waits for
-  @GET \/leader@ to answer 200. When it is not eligible, @up@ sends nothing and
+  @GET \/leader@ to answer 200. Patroni answers that POST only once the
+  switchover is over (it polls for up to twice @max(10, loop_wait)@ seconds),
+  so the POST waits up to 'postTimeoutSeconds'; a POST that times out is
+  not a refusal (the switchover may be under way) and is followed by the
+  same wait for the member to lead. When it is not eligible, @up@ sends nothing and
   throws 'SwitchoverSkipped', so the pass reports the preference as unmet and
   the next pass tries again with the leader left alone.
 * @down@: nothing. Retracting a preference does not move the leader anywhere.
@@ -89,7 +93,8 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Network.HTTP.Client (
-    HttpException,
+    HttpException (..),
+    HttpExceptionContent (ResponseTimeout),
     Manager,
     RequestBody (..),
     applyBasicAuth,
@@ -318,6 +323,23 @@ instance Exception SwitchoverRefused
 newManager' :: IO Manager
 newManager' = newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 10000000}
 
+{- | How long @POST \/switchover@ may take to answer: Patroni answers when
+the switchover is over, polling for up to twice @max(10, loop_wait)@
+seconds, 20 with the defaults. It was the 10 s of the GETs, and on three
+qemu guests a switchover Patroni carried out was reported as "REST API not
+answering" (feature 27f85646). 30 s, as "Salmon.Builtin.Nodes.Patroni.RollingMaintenance".
+-}
+postTimeoutSeconds :: Int
+postTimeoutSeconds = 30
+
+postManager :: IO Manager
+postManager = newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro (postTimeoutSeconds * 1000000)}
+
+-- | Did the request go out and no answer come back in time (so the server may have acted on it)?
+isResponseTimeout :: HttpException -> Bool
+isResponseTimeout (HttpExceptionRequest _ ResponseTimeout) = True
+isResponseTimeout _ = False
+
 url :: PreferredLeader -> Text -> String
 url c path = Text.unpack ("http://" <> c.pl_rest_address <> path)
 
@@ -381,23 +403,26 @@ switchToPreferred c = do
                             , requestHeaders = [("Content-Type", "application/json")]
                             , requestBody = RequestBodyLBS (switchoverBody from to)
                             }
-            r <- try (httpLbs req mgr)
+            postMgr <- postManager
+            r <- try (httpLbs req postMgr)
             case r of
-                Left (e :: HttpException) -> throwIO (SwitchoverRefused ("REST API not answering: " <> Text.take 150 (Text.pack (show e))))
+                Left (e :: HttpException)
+                    | isResponseTimeout e -> settleAfter ("no answer to POST /switchover within " <> Text.pack (show postTimeoutSeconds) <> " s, and ") mgr (max 1 c.pl_settle_seconds)
+                    | otherwise -> throwIO (SwitchoverRefused ("REST API not answering: " <> Text.take 150 (Text.pack (show e))))
                 Right rsp -> do
                     let s = statusCode (responseStatus rsp)
                     -- Patroni's answer is its own message (no credential is echoed)
                     if s >= 200 && s < 300
-                        then settle mgr (max 1 c.pl_settle_seconds)
+                        then settleAfter "" mgr (max 1 c.pl_settle_seconds)
                         else throwIO (SwitchoverRefused ("POST /switchover answers " <> Text.pack (show s) <> ": " <> Text.take 200 (lenientUtf8 (LByteString.toStrict (responseBody rsp)))))
   where
-    settle :: Manager -> Int -> IO ()
-    settle mgr left = do
+    settleAfter :: Text -> Manager -> Int -> IO ()
+    settleAfter prefix mgr left = do
         l <- leads mgr c
         case l of
             Right True -> pure ()
             _
-                | left <= 1 -> throwIO (SwitchoverRefused (c.pl_member <> " accepted but does not lead yet"))
-                | otherwise -> threadDelay 1000000 >> settle mgr (left - 1)
+                | left <= 1 -> throwIO (SwitchoverRefused (prefix <> c.pl_member <> (if Text.null prefix then " accepted but does not lead yet" else " does not lead yet")))
+                | otherwise -> threadDelay 1000000 >> settleAfter prefix mgr (left - 1)
 
     lenientUtf8 = Text.pack . Char8.unpack
