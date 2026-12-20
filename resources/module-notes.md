@@ -10618,7 +10618,10 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   `pg_is_in_recovery()` answers `f`; `t` does nothing and succeeds (as the pair's replica does), anything else (no
   answer) fails. Each role's `pg_hba.conf` line per HAProxy box (as the members see it, `Prereqs.hbaLines`) is appended
   to the declared `cluster_pg_hba`, which Patroni writes on every member; the declaration must hold `local all
-  postgres peer` (refused otherwise).
+  postgres peer` (refused otherwise). Between the declared lines and the roles' lines the control plane adds
+  `host replication all 127.0.0.1/32 <cp_hba_method>` (`localReplicationHba`, feature `27f85646`, the owner's answer
+  on PR 449), unless a declared `host`/`hostnossl` line for `replication` from `127.0.0.1/32`, `127.0.0.0/8` or
+  `samehost` is already there (`coversLocalReplication`); see "`cp_patroni` end to end on three qemu guests".
 - **Bouncer choice by label hash** (`labelHashBouncer`, owner's decision): rendezvous hashing, FNV-1a 64 of
   `APP.LABEL`, NUL, bouncer name, written out so a dependency cannot move it; pins win. Adding/removing instances
   moves none; removing a bouncer moves only its instances (properties). The pair variant still round-robins:
@@ -10913,8 +10916,41 @@ every `run up` re-sent each pushed binary and rewrote the app's binary with the 
 Patroni was still carrying the switchover out (30 s now, and a timeout goes on to the `/leader` wait). The
 declaration needs `host replication replicator 127.0.0.1/32` in `cluster_pg_hba`: without it Patroni on each
 replica logs "Can not fetch local timeline and lsn from replication connection" at every REST call (each HAProxy
-check, every 3 s) and `/cluster` shows no timeline for it. The control plane does not add or require that line
-(adding it would change existing members' `pg_hba`); the test declares it.
+check, every 3 s) and `/cluster` shows no timeline for it. **The control plane now adds that line itself** (the
+owner's answer on PR 449: add it, accepting that existing members' hba changes): `ControlPlane.Patroni.Gen.localReplicationHba`
+renders `host replication all 127.0.0.1/32 <cp_hba_method>` right after the declared `cluster_pg_hba` and before the
+roles' lines, unless a declared line already covers a TCP replication connection from `127.0.0.1`
+(`coversLocalReplication`: `host`/`hostnossl`, `replication` among the databases, `127.0.0.1/32`, `127.0.0.0/8` or
+`samehost`; any user, any method). The user is `all` because the replication role's name lives in the secrets
+fragment, which salmon never reads; the connection still needs that role's password and its `REPLICATION`
+attribute. Why `127.0.0.1`: `renderPatroni` has `postgresql.listen` on `0.0.0.0` and no `use_unix_socket_repl`, and
+Patroni then makes its local replication connection to `127.0.0.1` (the line this test used to declare, and which
+the earlier runs showed is enough). The test's declaration no longer has the line, and the scenario checks after
+turn-up that every member's `/etc/postgresql/17/main/pg_hba.conf` holds the control plane's line and that `/cluster`
+gives every replica a `timeline` (`awaitReplicaTimelines`).
+
+**What an existing member sees when a declaration without such a line is configured again with this binary**
+(read from the code; **not run** on an existing cluster): the member's directive changes (`cs_pg_hba` gains the line;
+the five pinned directives under `salmon-apps/test/fixtures/control-plane-patroni-*directive*.json` were updated by
+inserting exactly that line after the third declared line, four times each, and nothing else changed). On the
+member, `patroni.yml` (`<cluster_config_dir>/patroni.yml`) is rewritten with the line in `postgresql.pg_hba`; that
+file node's content fingerprint is in its `notes`, so under `serve` the node is a changed representative and is
+re-applied, as with `run up`. Nothing else is restarted: the Patroni unit watches only the secrets file, not
+`patroni.yml`, so the unit file is unchanged and `patroni.service` keeps running with the old configuration in
+memory. Patroni does not re-read `patroni.yml` by itself: the line reaches `pg_hba.conf` at the member's next
+Patroni reload (`patronictl reload`, `SIGHUP`, `POST /reload`) or restart, when Patroni rewrites `pg_hba.conf` and
+reloads Postgres (an hba change needs only a Postgres reload, no restart). No DCS key changes (`postgresql.pg_hba`
+is rendered as a local setting, not `bootstrap.pg_hba` or the DCS's). The rendered hba line holds no secret.
+
+**Run (2026-12-20, the rework, rebased on master after PR 440's tree locks)**: Layer 0, the whole `salmon-apps`
+suite (597 tests, including the five re-pinned directives and the new `localReplicationHba`/`coversLocalReplication`
+cases) and the scenario's verdict tests; Layer 3, the scenario twice on the previous run's trees with a freshly
+container-built `salmon-control-plane`, the declaration without the line, both passing: turn-up `run up` 270 s / 226 s,
+the control plane's line in all three `pg_hba.conf` and a timeline for both replicas; (a) `n1` -> `n3` 8.9 s / 8.2 s
+(21 / 15 failed attempts); (b) 37.4 s / 35.6 s (100 / 83); (c) 41.6 s / 11.3 s, 0 failed attempts and 0 changed
+observation lines both times (the 41.6 s was the host, not a change); no acknowledged write lost, doubled or
+misrouted. **Not run**: a member turned up by the previous binary and then configured again with this one (what
+the paragraph above says an existing member sees is from the code and Patroni's documented reload behaviour).
 
 **Run (2026-12-20)**, after the fixes, three complete runs of the scenario, the last two passing outright (the
 first failed only on a test artefact since fixed: the write in flight when the client was stopped was stored but
