@@ -100,6 +100,7 @@ import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 import Test.Tasty.QuickCheck (testProperty)
 import Text.Read (readMaybe)
 
+import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.Nodes.Patroni.PreferredLeader as PreferredLeader
 import qualified SreBox.GuestFixtures as GuestFixtures
 import Test.Harness
@@ -411,8 +412,16 @@ scenario bin dir vm1 vm2 vm3 = do
     -- (a) a planned switchover, to a member that is not on guest 1
     let target = if leader0 == "n3" then "n2" else "n3"
     aStart <- guestClock vm1
-    switched <- runUp (PreferredLeader.preferredLeader (PreferredLeader.PreferredLeader "e2e-db" target (addrOf target <> ":8008") Nothing 60))
-    unless switched $ assertFailure ("the switchover to " <> Text.unpack target <> " failed")
+    switchTrace <- runUpCapturing (PreferredLeader.preferredLeader (PreferredLeader.PreferredLeader "e2e-db" target (addrOf target <> ":8008") Nothing 60))
+    let switchFailures = [show r | r <- switchTrace, isFailed r]
+        isFailed r = case r of
+            UpDown.Failed _ _ -> True
+            UpDown.Blocked _ -> True
+            _ -> False
+    unless (null switchFailures) $ do
+        views <- forM addrs $ \a -> httpGet (a <> ":8008") "/cluster"
+        d <- diagnose vms
+        assertFailure ("the switchover to " <> Text.unpack target <> " failed:\n" <> unlines switchFailures <> "/cluster: " <> show [b | Just (_, b) <- views] <> "\n" <> d)
     leaderA <- awaitHealthyCluster addrs 120
     unless (leaderA == target) $ assertFailure ("after the switchover " <> Text.unpack leaderA <> " leads, not " <> Text.unpack target)
     awaitAckedVia vm1 (addrOf target) 120
@@ -490,6 +499,10 @@ declaration addrs writer =
                 , "cluster_pg_hba"
                     .= [ "local all postgres peer" :: Text
                        , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+                       , -- Patroni on a replica asks its own Postgres for the timeline over a
+                         -- replication connection to localhost; without this line it logs an
+                         -- error at every REST call (each HAProxy check) and reports no timeline
+                         "host replication replicator 127.0.0.1/32 scram-sha-256"
                        , "host all postgres " <> bridgeNet <> " scram-sha-256"
                        ]
                 , "cluster_members" .= [object ["cm_name" .= n, "cm_ssh_user" .= ("root" :: Text), "cm_ssh_host" .= a] | (n, a) <- zip memberNames addrs]
