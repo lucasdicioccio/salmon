@@ -9,7 +9,9 @@ baked in here: @postgresql@, @patroni@, @etcd-server@ and @haproxy@ on all
 three machines (a scenario decides which member runs which), plus
 @python3-etcd@ (Debian's @patroni@ does not depend on it, and without it
 Patroni has no etcd implementation at all) and @pgbackrest@ for the archive
-scenarios. It is the
+scenarios, and @pgbouncer@, @rsync@ and @nginx@ for the control-plane scenario
+("Test.PatroniControlPlaneVmsSpec": @salmon-control-plane@ copies itself
+over with rsync, puts PgBouncer in front and nginx on its load balancer). It is the
 same shape as @salmon-toy-qemu-pg-ha prereqs@ -- 'Debootstrap.rootTree' plus
 'Debootstrap.ensureVm9pBoot' -- and is the only part that needs root:
 
@@ -107,7 +109,7 @@ rootfsOf root n = root </> ("patroni-" <> show n) </> "root"
 patroniPackages :: Debootstrap.Includes
 patroniPackages =
     Debootstrap.vmEssentials
-        <> map Package ["postgresql", "sudo", "patroni", "python3-etcd", "pgbackrest", "etcd-server", "etcd-client", "haproxy"]
+        <> map Package ["postgresql", "sudo", "patroni", "python3-etcd", "pgbackrest", "etcd-server", "etcd-client", "haproxy", "pgbouncer", "rsync", "nginx"]
 
 configure :: Configure IO Seed Spec
 configure = Configure $ \(SeedPrereqs root only owner) -> do
