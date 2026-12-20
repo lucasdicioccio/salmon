@@ -30,7 +30,7 @@ The chain of ownership is **salmon → systemd → Patroni → Postgres**.
 
 | Salmon | Patroni |
 |---|---|
-| installs Patroni, renders `patroni.yml`, writes and supervises the `patroni.service` unit | runs Postgres: `initdb`, start, stop, restart, promote, demote |
+| installs Patroni, renders `patroni.yml`, writes and supervises the `patroni.service` unit, reloads Patroni when `patroni.yml` changes | runs Postgres: `initdb`, start, stop, restart, promote, demote |
 | masks Debian's `postgresql@V-CLUSTER` unit, so nothing else starts the data directory | creates replicas (base backup, or from the archive), manages their slots |
 | states the cluster-wide settings it wants (`PATCH /config`) | applies them, reporting `pending_restart` where a restart is needed |
 | restarts members with a pending restart, replicas first, through Patroni's REST API | does the restart, and refuses to restart a leader asked as a replica |
@@ -43,6 +43,16 @@ What follows from it, in the code:
   that starts, stops or promotes Postgres, so under `run serve` nothing salmon
   tends is the postmaster. The unit has `KillMode=process`: restarting Patroni
   does not take Postgres down with it.
+- **A changed `patroni.yml` is a reload, never a restart.** Patroni does not
+  re-read its file by itself, and the unit watches only the credentials
+  fragment. The node `patroni-config-reload`, between the unit and
+  `patroni-member`, sends `SIGHUP` to Patroni's main process (not to Postgres)
+  when the file changed after Patroni's current start, and records the file's
+  hash in `.patroni.yml.reloaded` beside it. Patroni then rewrites
+  `pg_hba.conf`/`postgresql.conf` and reloads Postgres; a parameter Postgres
+  takes only at start is left as `pending_restart`, for the
+  [cluster config node](#settings-after-bootstrap) or the operator. Nothing
+  switches over.
 - Debian's `postgresql-V` package creates and starts a `V/main` cluster on
   install, whose data directory Patroni would then adopt.
   `salmon-control-plane` installs the packages after a postgresql-common
@@ -98,7 +108,7 @@ role. It runs at Layer 2 and Layer 3 (see
 | Module | Node(s) | Does |
 |---|---|---|
 | `Nodes/Etcd.hs` | `etcdMember`, `etcdJoinMember` | an etcd member: config, unit, a health and membership check; a seed guard (`initial-cluster-state: new` only when no member answers) and a join phase (`etcdctl member add`, then start with `existing`) |
-| `Nodes/Patroni.hs` | `patroniMember` | one member: `patroni.yml`, the credentials fragment's ownership, Debian's cluster unit masked, the unit, a check on the REST API |
+| `Nodes/Patroni.hs` | `patroniMember` | one member: `patroni.yml`, the credentials fragment's ownership, Debian's cluster unit masked, the unit, a reload when `patroni.yml` changes, a check on the REST API |
 | `Nodes/Patroni/ClusterConfig.hs` | `clusterConfig` | the declared DCS keys (`GET`/`PATCH /config`), then the restarts they leave pending |
 | `Nodes/Patroni/RollingMaintenance.hs` | `rollingMaintenance` | restart members that need it: replicas one at a time, then a switchover, then the old leader |
 | `Nodes/Patroni/PreferredLeader.hs` | `preferredLeader` | opt-in: move the leader to a named member |
@@ -106,8 +116,9 @@ role. It runs at Layer 2 and Layer 3 (see
 | `Nodes/Haproxy.hs` | `setup` (`patroniRouter`) | HAProxy routing to whichever member passes `/primary` (or `/replica`) |
 | `Nodes/Postgres/MultiHost.hs`, `Nodes/Postgres/Remote.hs` | `leader`, `routedAdmin` | libpq multi-host connection strings, for admin nodes that must reach the leader |
 | `Nodes/PgBouncer.hs` | `leaderUpstream`, `leaderUpstreamInOrder` | a bouncer whose upstream is a HAProxy `/primary` listener |
+| `Nodes/Monitoring.hs`, `Nodes/PgBouncer/Exporter.hs` | `nodeExporter`, `pgbouncerExporter`, scrape targets | metrics agents and Prometheus `file_sd_configs` targets (see [Monitoring](#monitoring)) |
 | `Nodes/CronTask.hs` | `gatedCrontask` | a cron job that runs on exactly one member |
-| `salmon-apps/src/ControlPlane/Patroni/` | the `cp_patroni` declaration | all of the above but etcd, from one JSON file |
+| `salmon-apps/src/ControlPlane/Patroni/` | the `cp_patroni` declaration | all of the above from one JSON file; etcd only with `cp_etcd` |
 
 Each builtin with a web UI card has a page under
 [`resources/builtins/`](builtins/README.md) (`patroni-member`,
@@ -129,10 +140,10 @@ salmon-control-plane config --file deployment.json | salmon-control-plane run up
 problem it finds before printing anything a `run up` could act on. `run up`
 runs on the commanding machine and calls the same binary on each machine over
 ssh (a "self-call") with that machine's part of the directive. `run tree` of
-the fixture below starts:
+the fixture below starts (node ids left out):
 
 ```
-control-plane-patroni (n955520845524311823) the deployment prod, on the Patroni cluster prod-db
+control-plane-patroni (…) the deployment prod, on the Patroni cluster prod-db
   <- control-plane-patroni-member
   <- control-plane-patroni-member
   <- control-plane-patroni-member
@@ -143,7 +154,7 @@ control-plane-patroni (n955520845524311823) the deployment prod, on the Patroni 
   <- app-instance
   <- app-instance
   <- control-plane-lb
-control-plane-patroni-member (1884011211118028445) Patroni member pg1 of prod-db on admin@10.0.0.1
+control-plane-patroni-member (…) Patroni member pg1 of prod-db on admin@10.0.0.1
   <- ssh:call
 ```
 
@@ -153,6 +164,7 @@ and one member's own part, the directive `pg1` is called with, declares
 ```
 patroni-cluster-applications  applications of prod-db on member pg1 (made only where not in recovery)
 patroni-member                a Patroni cluster member, answering on its REST API
+patroni-config-reload         reloads Patroni (never restarts it) when /etc/patroni/patroni.yml changed after Patroni read it
 patroni-packages              Debian packages for a Patroni member: patroni postgresql-16 python3-etcd
 file-contents                 writes /etc/postgresql-common/createcluster.d/salmon-patroni.conf with some contents
 file-contents                 writes /etc/patroni/patroni.yml with some contents
@@ -208,7 +220,13 @@ What each machine runs:
   answers `pg_is_in_recovery() = f` when the node runs, and does nothing (and
   succeeds) on a replica, so whichever member leads at the time makes them.
   Each role gets a `pg_hba.conf` line per HAProxy box, appended to
-  `cluster_pg_hba`, which must hold `local all postgres peer`.
+  `cluster_pg_hba`, which must hold `local all postgres peer`. Between the
+  declared lines and the roles' lines the control plane adds
+  `host replication all 127.0.0.1/32 <cp_hba_method>`, unless a declared
+  `host`/`hostnossl` replication line from `127.0.0.1/32`, `127.0.0.0/8` or
+  `samehost` already covers it: without it Patroni on a replica cannot read
+  its own timeline over its local replication connection, and `/cluster`
+  shows none for it.
 - **A HAProxy box**: `Haproxy.setup`, one listener on every address asking
   every member's `/primary`. Every box renders the same file apart from its
   name and port. A failover changes no file.
@@ -216,7 +234,13 @@ What each machine runs:
   through every box (`host=A,B ... load_balance_hosts=disable`), in an order
   of the bouncer's own (its `pb_haproxy` first, then by hash), so a box that is
   down is skipped. Needs PgBouncer 1.24.0 or later, checked on the machine
-  before the unit starts (Debian trixie's passes; bookworm's does not).
+  before the unit starts. Debian trixie's passes; bookworm's and Ubuntu
+  24.04's do not, and there `pb_pgbouncer_from_pgdg: true` on the bouncer
+  installs PgBouncer from PGDG's apt repository instead (the signing key is
+  embedded in salmon and checked by fingerprint; a machine that already has
+  another source for `apt.postgresql.org` is refused). After a failed server
+  connection PgBouncer waits 15 s before trying the next box;
+  `pb_server_login_retry` lowers that.
 
 Order: each instance after every member's call and its own bouncer's; each
 bouncer after the box it tries first. Members and boxes wait for nothing.
@@ -226,9 +250,10 @@ bouncer after the box it tries first. Members and boxes wait for nothing.
 Like every salmon recipe, it moves no secret and starts nothing it does not
 declare:
 
-- **etcd, already running**, v3 API, plain HTTP, at `cluster_etcd_hosts`.
-  `salmon-control-plane` does not deploy etcd. The `Etcd` builtin exists (with
-  TLS); a binary of your own can declare it.
+- **etcd**: either already running, v3 API, plain HTTP, at
+  `cluster_etcd_hosts`, or deployed with the cluster by `cp_etcd` (see
+  [below](#etcd-with-the-cluster-cp_etcd)), over TLS. With `cp_etcd`, every
+  certificate and key is pre-provisioned too.
 - On every member, **Patroni's credentials fragment** at
   `cluster_secrets_file`, inside the configuration directory: a YAML fragment
   with `postgresql.authentication` and `restapi.authentication`. Patroni loads every `*.yml` in the directory; the
@@ -253,17 +278,50 @@ existed, so turning one on is a decision and leaving it off restarts nothing.
 |---|---|
 | `cluster_live_settings` | the declared settings applied to the running cluster too, not only at bootstrap (see [Settings after bootstrap](#settings-after-bootstrap)) |
 | `cluster_failsafe_at_bootstrap: false` | a new cluster bootstraps with `failsafe_mode` off (see [`failsafe_mode`](#failsafe_mode)) |
-| `cp_replicas` | a second listener on every box for `/replica` (or `/replica?lag=N`), a `DATABASE_replica` alias on every bouncer, and a read-only connection string for the applications listed in `rep_apps`. No fallback to the leader: with no replica passing the check, the alias's connections fail |
-| `cp_monitoring` | node_exporter on every machine of the tier, HAProxy's exporter on every box, and a `file_sd_configs` file of scrape targets (see [Monitoring](#monitoring)) |
+| `cp_etcd` | etcd deployed on machines of its own declaration, over TLS (see [below](#etcd-with-the-cluster-cp_etcd)) |
+| `cp_replicas` | a second listener on every box for `/replica` (or `/replica?lag=N`), a `DATABASE_replica` alias on every bouncer, and a read-only connection string for the applications listed in `rep_apps`. No fallback to the leader by default: with no replica passing the check, the alias's connections fail. `rep_leader_fallback: true` asks `/read-only` instead, which the leader passes too, so the leader takes a share of the reads all along, not only as a last resort |
+| `pb_pgbouncer_from_pgdg`, `pb_server_login_retry` | per bouncer: PgBouncer from PGDG, and a shorter wait before the next box (see above) |
+| `cp_monitoring` | node_exporter on every machine of the tier, HAProxy's exporter on every box, and a `file_sd_configs` file of scrape targets; inside it, more opt-ins (see [Monitoring](#monitoring)) |
 
-**Run:** Layer 0 only for this binary on the Patroni shape (`Test.ControlPlanePatroniSpec`,
-`Test.ControlPlanePatroniMonitoringSpec`, `Test.ControlPlaneTerraformSpec`): the derivation, the rendered
-`patroni.yml`, `haproxy.cfg` and `pgbouncer.ini`, every refusal, the folded deployment. By hand: `config` and
-`run tree` of the fixture; the rendered `haproxy.cfg` passed `haproxy -c`; the rendered `pgbouncer.ini` loaded
-under PgBouncer with no upstream; the replica listener and the monitoring files against stand-ins under podman.
-**Not run: anything on a machine.** No member, box or bouncer target has run, no etcd or Patroni was started
-from these files, no application reached a leader through a bouncer and a box, and nothing was failed over
-through this binary. The builtins it composes were run elsewhere; see the table at the end.
+### etcd with the cluster: `cp_etcd`
+
+With `cp_etcd`, `cluster_etcd_hosts` must be empty, and each entry of
+`etcd_members` (`em_name`, `em_ssh_user`, `em_ssh_host`, optional `em_address`)
+is a machine the binary calls to run the `Etcd` builtin with Debian's
+`etcd-server`. TLS is not optional: `etcd_peer_tls` and `etcd_server_tls` name
+the CA, certificate and key on every etcd machine, `etcd_patroni_tls` the
+client certificate on every Patroni member. Salmon owns the key files and never
+reads them. The CA must carry `keyUsage`: Patroni's Python client (3.13 and
+later) refuses one without it.
+
+- The etcd calls run one after another, founders first; every member's call
+  waits for all of them. The data directory defaults to `/var/lib/etcd/salmon`,
+  away from the instance Debian's package starts at installation.
+- Patroni lists the founders only and learns the rest from etcd's member list,
+  so adding an etcd member (one `em_join: true` newcomer per declaration)
+  changes no `patroni.yml`. It does rewrite every running etcd member's
+  `etcd.yml`, so each restarts once, one at a time.
+- Nothing removes an etcd member, and nothing restarts etcd or Patroni when a
+  certificate changes.
+
+**Run:** Layer 0, and once by hand at Layer 2 (Ubuntu 26.04 containers under systemd standing in for Debian,
+the binary fed each machine's directive): three founders seeded, a Patroni member on TLS came up, a fourth
+member joined under a writer with no failed write and Patroni's pid unchanged, a fifth "founder" beside the
+running cluster refused by the seed guard. **Not run:** the ssh self-calls, `run down`, certificate rotation,
+Debian itself, Layer 3. Whether Patroni takes changed etcd hosts or TLS paths on a reload rather than at its
+next start has not been run either: count on such a change taking effect at Patroni's next start.
+
+**Run (the control plane):** Layer 0 for the derivation, every refusal and the rendered files
+(`Test.ControlPlanePatroni*Spec`, `Test.ControlPlaneTerraformSpec`). **Layer 3, end to end on three qemu
+guests** (`Test.PatroniControlPlaneVmsSpec`, Debian 13: PostgreSQL 17, Patroni 4.0.7, PgBouncer 1.24.1,
+HAProxy 3.0.11), several runs on 2026-12-20: the real `salmon-control-plane run up` from the host turned up
+three members, two HAProxy boxes, a bouncer and an application whose client wrote through bouncer, box and
+`/primary` about six times a second. A switchover with the preferred leader left about 8 s between
+acknowledged writes; killing the leader's guest about 35-37 s; a second `run up` restarted and rewrote nothing
+and failed no write; a `cluster_pg_hba` line added afterwards reached every member's `pg_hba.conf` through the
+reload, with Postgres and Patroni not restarted. No acknowledged write was lost, doubled or served by a
+non-leader. **Not run there:** etcd deployed by salmon (the test starts it), `restapi.authentication`, TLS
+anywhere, `cp_monitoring`, `run serve`, a switchover by rolling maintenance, a killed HAProxy box.
 
 ## Building your own
 
@@ -280,20 +338,32 @@ A binary of your own composes the same builtins. What to keep in mind:
   and not fixed: declaring the newcomer changes every running member's
   `etcd.yml` (`initial-cluster`, which etcd ignores once bootstrapped), and the
   unit watches that file, so redeclaring the running members restarts their
-  etcd; and the same goes for Patroni's `pat_etcd_hosts`. Leaving their
-  declarations alone instead makes their checks fail on the newcomer.
+  etcd (the owner accepted one restart of each running member per change);
+  and a changed `pat_etcd_hosts` rewrites `patroni.yml`, which is a reload of
+  Patroni whose effect on the etcd hosts has not been run (`cp_etcd` lists
+  only the founders to avoid it). Leaving their declarations alone instead
+  makes their checks fail on the newcomer. A binary that calls members one at
+  a time can use `etcdMemberWith` and its `MemberOptions`, as `cp_etcd` does.
 - **Admin nodes** (`database`, `user`, templates, clones) go through
   a routed admin, `Remote.routedAdmin (MultiHost.leader members) connstring`,
   not `sudo -u postgres` on a machine.
 - **Several clusters can share one etcd**, each under its own `scope` and
   `namespace`.
+- **A full down at shutdown** (a `salmon-init` role's opt-in
+  `roleDownAtShutdown`) skips the `down` of nodes marked `KeptAtShutdown` and
+  of everything they stand on. None of the Patroni, etcd or pgBackRest nodes is
+  marked: none of their `down`s removes a data directory (`patroniMember`'s
+  stops the unit). Templates and discarded clones made through the leader are
+  marked.
 
 ## Settings after bootstrap
 
 `patroni.yml`'s `bootstrap.dcs` (where `pat_bootstrap_parameters` go) is read
 once, when the cluster is first made. After that the parameters live in etcd,
-and a changed `patroni.yml` changes nothing on a running cluster. The
-replacement for `ALTER SYSTEM` is `ClusterConfig.clusterConfig`, three nodes:
+and a changed `bootstrap.dcs` changes nothing on a running cluster. (The local
+part of `patroni.yml`, such as `postgresql.pg_hba`, reaches the running member
+through the reload above.) The replacement for `ALTER SYSTEM` is
+`ClusterConfig.clusterConfig`, three nodes:
 
 1. `patroni-cluster-config-patch`: compares **only the declared keys** in
    `GET /config` (so other keys are left to `patronictl edit-config` or other
@@ -364,7 +434,8 @@ Patroni, the three-VM harness, a rolling maintenance under `run serve`.
 
 `PreferredLeader.preferredLeader` is the one node that names a member, and it
 is opt-in on purpose. Its check asks `GET /leader` on the preferred member;
-otherwise its `up` sends `POST /switchover` and waits for it to lead.
+otherwise its `up` sends `POST /switchover` (waiting up to 30 s for Patroni's
+answer, which comes only once the switchover is over) and waits for it to lead.
 
 The target must be eligible: with `synchronous_mode` on, only a synchronous
 standby (salmon waits for one rather than falling back to an asynchronous
@@ -378,9 +449,10 @@ every automatic failover it moves the leader back as soon as the preferred
 member is healthy. That is sometimes what is wanted (a bigger machine, a
 preferred site) and sometimes a flap. The default is no preference.
 
-**Run:** Layer 0 and against an in-process fake of the REST API (`Test/PatroniPreferredLeaderSpec.hs`).
-**Never run against a real Patroni**: Patroni 4's exact `/cluster` fields, `/leader` codes and `/switchover`
-authentication are from its documentation.
+**Run:** Layer 0 and against an in-process fake of the REST API (`Test/PatroniPreferredLeaderSpec.hs`); against
+a real Patroni 4.0.7 in the control plane's end-to-end run on three qemu guests, without
+`restapi.authentication`: `up` moved the leader under client load. **Not run:** `/switchover` with
+authentication (from Patroni's documentation), `run serve` with supervision.
 
 ## Backups and the archive
 
@@ -445,19 +517,29 @@ replicas. A bouncer's upstream is a HAProxy `/primary` listener
 (`PgBouncer.leaderUpstream`, which refuses any other), or several boxes in
 order (`leaderUpstreamInOrder`, what `salmon-control-plane` renders).
 
-**A partitioned old leader passes `/primary` for about a minute.** Measured in
-T2 (no HAProxy in it): a leader cut off from etcd stopped accepting writes
-18-20 s after the cut, but its REST API said `primary` until about 71 s after
-it, because Patroni's demotion on DCS loss is a fast shutdown that waits on the
-walsender to the replica it can no longer reach (`wal_sender_timeout`, 60 s).
-During that window a `/primary` listener can still send connections to it,
-where they fail. There was no dual write. Nothing is rendered differently for
-it.
+**After a partition, the `/primary` listener has no server for 10-16 s, and
+never two.** Patroni answers `/primary` 200 only while the member's own leader
+lease holds, whatever its Postgres is doing, so a leader cut off from etcd
+fails the check once its lease runs out, no later than the key expires and the
+other member can take it. (`/patroni`'s `role` lags: it said `primary` up to
+about 71 s after the cut in T2, while the demoted Postgres waited on its
+walsender; HAProxy does not ask it.) Measured with HAProxy in front of T2: the
+old leader marked down 26-32 s after the cut, the new one up 37-42 s after it.
+Before the gap, clients routed to the old leader are refused (shutting down,
+or read-only); during it, connections through the listener fail. No dual
+write. This is left to clients' retries and to the bouncers on purpose: no
+check interval or `ttl` is tuned for it. In a switchover, for about 2 s after
+the old leader restarts as a replica, a pooled connection can still reach it
+and writes fail read-only, until `on-marked-down shutdown-sessions` cuts it.
 
 **Run:** HAProxy's rendering at Layer 0 (`Test/HaproxySpec.hs`); multi-host strings at Layer 0 and on two
 containers swapping read-only roles (Layer 2); the routed admin across a real failover in T6 (Layer 2);
-`leaderUpstreamInOrder` with two TCP forwarders standing in for boxes (Layer 2). **Not run: HAProxy in front
-of a real Patroni across a failover.** None of T1, T2 or T6 has HAProxy in it.
+`leaderUpstreamInOrder` with two TCP forwarders standing in for boxes (Layer 2). HAProxy in front of T2's
+partition at Layer 2 (`Test/PatroniHaproxyPartitionSpec.hs`, cut from etcd and the other member, and from etcd
+only), **opt-in**: it runs only with `SALMON_TEST_PATRONI_HAPROXY_PARTITION=1` (about four minutes) and
+otherwise prints `SKIPPED:`. HAProxy through a switchover and a killed leader's guest in the control plane's
+end-to-end run (Layer 3, above). **Not run:** HAProxy under its unit in the partition test (no systemd in
+the container), a router on the minority side, `failsafe_mode` on behind HAProxy, a killed HAProxy box.
 
 ## `failsafe_mode`
 
@@ -482,8 +564,8 @@ network partition rather than a stopped process, Layer 3.
 
 ## Monitoring
 
-There is no collector, alert rule or dashboard in salmon. What there is, with
-`cp_monitoring` in a declaration:
+There is no collector or dashboard in salmon, and nothing acts on an alert.
+What there is, with `cp_monitoring` in a declaration:
 
 - Patroni's own `GET /metrics` on every member's REST API (whether Postgres
   runs, `patroni_primary`/`patroni_replica`, WAL positions from which lag is a
@@ -492,11 +574,19 @@ There is no collector, alert rule or dashboard in salmon. What there is, with
 - HAProxy's exporter on every box (`mon_haproxy_port`, 8404): how many members
   pass each listener's check.
 - node_exporter on every member, box and bouncer, with the `patroni`,
-  `haproxy` and `pgbouncer` units in its systemd collector. PgBouncer itself
-  exports nothing (that would need a stats login).
+  `haproxy` and `pgbouncer` units in its systemd collector.
 - A `file_sd_configs` file at `mon_targets_file`, written **on the commanding
   machine** by `run up`. Getting it to Prometheus is yours: run `run up` where
   Prometheus runs, or copy the file.
+
+Inside `cp_monitoring`, each absent by default:
+
+| Key | Adds |
+|---|---|
+| `mon_pgbouncer` | `pgbouncer_exporter` beside every bouncer, logged in to PgBouncer's console as a `stats_users` user (its password a pre-provisioned file), running as its own system account |
+| `mon_alerts` | a Prometheus rule file (`alerts_rules_file`) written beside the targets file: no leader, several leaders, no member answering, a replica not streaming or lagging (`alerts_lag_bytes`, by default `cp_replicas`' lag bound or 1 MiB; `alerts_lag_seconds` only if asked), failsafe active, a box's leader listener with zero or two members, a target down, a unit not active. Loading it (`rule_files`) is yours; nothing acts on it |
+| `mon_security` | TLS, and optionally basic auth, on node_exporter, HAProxy's exporter and `pgbouncer_exporter`, from pre-provisioned files salmon never reads, plus a `scrape_config_files` file for Prometheus (`msec_scrape_config_file`). Patroni's `/metrics` stays plain HTTP: its TLS would be the whole REST API's, and the boxes' `/primary` checks with it |
+| `mon_agent_hardened` | a systemd sandbox on node_exporter's unit (`ProtectSystem=strict`, no capabilities, ...); turning it on restarts every exporter once |
 
 Without the control plane, `Nodes/Monitoring.hs` gives the agent and the
 targets file, and `haproxy_prometheus` the box's exporter.
@@ -506,7 +596,12 @@ under `run serve` (`/health` and `/patroni`), and the cluster config node's
 check for pending restarts.
 
 **Run:** Layer 0; once by hand under podman (one Patroni member, etcd, HAProxy, node_exporter and Prometheus
-reading the written file: all five targets up). **Not run:** any target on a machine, a replica's lag, Layer 3.
+reading the written file: all five targets up). The alert rules through `promtool check rules` and
+`promtool test rules` on synthetic series. TLS and auth by hand against node_exporter and HAProxy in
+containers, Prometheus scraping them. The sandbox at Layer 2 (`Test/MonitoringSystemdSpec.hs`, systemd in a
+container: the same collectors and metrics with and without it). **Not run:** any target on a machine (the
+end-to-end run had no `cp_monitoring`), the rules in a running Prometheus against real series, a replica's
+lag, Layer 3.
 
 ## What is tested, and what that is worth
 
@@ -515,27 +610,33 @@ The spec's scenarios, each a cause rather than a feature:
 | # | Scenario | Layer 2 (podman) | Layer 3 (three qemu VMs) |
 |---|---|---|---|
 | T1 | kill the leader's machine: a new leader, writes resume on it, the old one rejoins as a replica | run (`Test/PatroniFailoverSpec.hs`; about 28 s to a new leader) | **run once** (2026-12-19; 34.3 s) |
-| T2 | partition the leader: it demotes itself, never two members accepting writes | run twice (`Test/PatroniPartitionSpec.hs`) | written, never run |
+| T2 | partition the leader: it demotes itself, never two members accepting writes | run twice (`Test/PatroniPartitionSpec.hs`); with HAProxy in front, opt-in (`Test/PatroniHaproxyPartitionSpec.hs`) | written, never run |
 | T3 | after T1, `run up` again: nothing changes | run | **run once**, with T1 |
 | T4 | a restart-only parameter: replicas restart first, `pending_restart` clears | run (`Test/PatroniClusterConfigSpec.hs`) | not run |
 | T5 | lose etcd quorum, with `failsafe_mode` off and on | run (`Test/PatroniQuorumSpec.hs`) | written, never run |
 | T6 | databases, templates and clones through the routed endpoint, across a failover | run, with T2 | written, never run |
 | T7 | add a member: etcd's join phase, a replica from the archive | run (`Test/PatroniJoinSpec.hs`) | the archive half run (`Test/PatroniArchiveVmsSpec.hs`); with the join, written, never run |
 
+Beside the table, `Test.PatroniControlPlaneVmsSpec` runs `salmon-control-plane`
+end to end on the three VMs: a switchover, a killed leader's guest, T3's
+second `run up`, and a `patroni.yml` change reloaded (see
+[Turning up a cluster](#turning-up-a-cluster-with-salmon-control-plane)).
+
 What those runs are and are not worth:
 
-- **No binary has run `patroniMember`'s graph on a machine.** The Layer 2
-  labs start Patroni by hand in containers without systemd, from
-  `renderPatroni`'s output; T3 asserts what the member graph's `up` would
-  find (each `patroni.yml` byte for byte, every check `Success`), not that it
-  ran. At Layer 3 the members are a `patroni.service` rendered from the
-  builtin's `unitConfig`.
-- **HAProxy is in none of them.** "Writes through HAProxy resume" is checked
-  on the new leader directly.
+- **Only the control plane's end-to-end run has run `patroniMember`'s graph
+  on machines.** The Layer 2 labs start Patroni by hand in containers without
+  systemd, from `renderPatroni`'s output; their T3 asserts what the member
+  graph's `up` would find (each `patroni.yml` byte for byte, every check
+  `Success`), not that it ran. In the T1-T7 VM specs the members are a
+  `patroni.service` rendered from the builtin's `unitConfig`.
+- **HAProxy is in none of T1-T7.** "Writes through HAProxy resume" is checked
+  on the new leader directly. HAProxy is in the opt-in partition test and in
+  the end-to-end run.
 - `restapi.authentication` is exercised only against in-process fakes.
-- The preferred leader and the rolling maintenance's version path have never
-  met a real Patroni.
-- `salmon-control-plane`'s Patroni shape is Layer 0 only.
+- The rolling maintenance's version path has never met a real Patroni; the
+  preferred leader met one only without authentication.
+- etcd deployed by `cp_etcd` has run only by hand in containers.
 
 Every builtin above is also covered at Layer 0 (rendered files, parsers, the
 pure decisions, QuickCheck properties). The per-scenario details, timings and
