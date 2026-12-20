@@ -266,6 +266,14 @@ data BouncerConfig
     , bouncer_pool_mode :: PoolMode
     , bouncer_max_client_conn :: Int
     , bouncer_default_pool_size :: Int
+    , bouncer_server_login_retry :: !(Maybe Int)
+    -- ^ @server_login_retry@, in seconds: how long pgbouncer waits after a
+    -- failed server connection before the next attempt. With a host list
+    -- under @load_balance_hosts=disable@ ('UpstreamDbInOrder') that wait is
+    -- what a dead first host costs before the next one is tried. 'Nothing'
+    -- renders no line (pgbouncer's default, 15 s), which is what every
+    -- declaration rendered before this field existed. Strict, like
+    -- 'bouncer_auth'.
     , bouncer_admin_users :: [Text]
     -- ^ users allowed on the admin console (database @pgbouncer@), which is
     -- how anything moves traffic without restarting: @PAUSE@, @RELOAD@,
@@ -510,6 +518,7 @@ renderIni cfg =
                 , "max_client_conn = " <> Text.pack (show cfg.bouncer_max_client_conn)
                 , "default_pool_size = " <> Text.pack (show cfg.bouncer_default_pool_size)
                 ]
+            , ["server_login_retry = " <> Text.pack (show n) | Just n <- [cfg.bouncer_server_login_retry]]
             , ["admin_users = " <> Text.intercalate "," cfg.bouncer_admin_users | not (null cfg.bouncer_admin_users)]
             , maybe [] (\path -> ["", "%include " <> Text.pack path]) cfg.bouncer_routing_file
             ]

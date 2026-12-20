@@ -555,6 +555,19 @@ genTests =
             [(b.pbo_setup.bset_haproxies, b.pbo_setup.bset_haproxy_hosts, b.pbo_setup.bset_haproxy_port) | b <- bs]
         assertEqual "" [6432, 6433] (map (.pbo_setup.bset_listen_port) bs)
         assertEqual "" [(200, 20), (300, 20)] [(b.pbo_setup.bset_max_client_conn, b.pbo_setup.bset_default_pool_size) | b <- bs]
+    , testCase "server_login_retry (feature 6742b2c8): absent, no key in the directive and no line in the ini; set, that bouncer's ini gains one line" $ do
+        let without = planOf seed0
+            with = planOf seed0{cp_bouncers = [bouncerA{pb_server_login_retry = Just 2}, bouncerB]}
+            inis :: PatroniPlan -> [Text]
+            inis p = [either (error . Text.unpack) PgBouncer.renderIni (bouncerConfigOf b.pbo_setup) | b <- p.ppl_bouncers]
+        assertBool "no key in the directive" (not ("server_login_retry" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (PatroniControlPlane without))))
+        assertBool "no line in the ini" (not (any ("server_login_retry" `Text.isInfixOf`) (inis without)))
+        case (inis without, inis with) of
+            ([a0, b0], [a1, b1]) -> do
+                assertEqual "" (Text.replace "default_pool_size = 20\n" "default_pool_size = 20\nserver_login_retry = 2\n" a0) a1
+                assertEqual "the other bouncer is unchanged" b0 b1
+            _ -> assertFailure "two bouncers"
+        assertEqual "the directive round-trips" (Just with) (Aeson.decode (Aeson.encode with))
     , testCase "instances: APP.LABEL, pinned or chosen by label hash, connected to their bouncer as the apps see it" $ do
         let is = (planOf seed0).ppl_instances
         assertEqual "" ["internal-tool.a0", "internal-tool.b0", "internal-tool.a1", "reports.x"] (map (.pin_name) is)
@@ -701,6 +714,7 @@ refusalTests =
     , refuses "dedicated: an instance on a HAProxy box" "tier dedicated: reports.x runs on \"10.0.0.7\", a machine of the database's" $
         seed0{cp_profile = Just (HardwareProfile Dedicated Nothing Nothing Nothing Nothing), cp_apps = [tool, reports{app_instances = [InstanceSeed "x" "admin" "10.0.0.7" Nothing Nothing]}]}
     , refuses "a pool above the client limit" "bouncer \"bouncer-a\": default_pool_size 50 is above max_client_conn 40" seed0{cp_bouncers = [bouncerA{pb_max_client_conn = Just 40, pb_default_pool_size = Just 50}, bouncerB]}
+    , refuses "a server_login_retry that is not positive" "bouncer \"bouncer-b\": server_login_retry 0 is not positive" seed0{cp_bouncers = [bouncerA, bouncerB{pb_server_login_retry = Just 0}]}
     , refuses "a pin to no bouncer" "pins \"bouncer-z\", which is not a bouncer" seed0{cp_apps = [tool{app_instances = [InstanceSeed "a0" "admin" "10.0.1.10" (Just "bouncer-z") Nothing]}, reports]}
     , refuses "an application whose role is the superuser" "the role \"postgres\" is the cluster's superuser" seed0{cp_apps = [tool{app_name = "postgres"}, reports]}
     , refuses "a database that is not an identifier" "the database \"Bad-Name\" is not a plain identifier" seed0{cp_apps = [tool{app_database = Just "Bad-Name"}, reports]}
@@ -1082,7 +1096,7 @@ genSeed = do
         traverse
             ( \i -> do
                 pin <- elements [Nothing, Nothing, Just "haproxy-1"]
-                pure (BouncerSeed (Text.pack ("bouncer-" <> show i)) "root" (Text.pack ("10.0.0." <> show (10 + i))) pin Nothing Nothing Nothing Nothing)
+                pure (BouncerSeed (Text.pack ("bouncer-" <> show i)) "root" (Text.pack ("10.0.0." <> show (10 + i))) pin Nothing Nothing Nothing Nothing Nothing)
             )
             [1 .. nBouncers :: Int]
     nApps <- choose (1, 3)
@@ -1162,10 +1176,10 @@ haproxyB :: HaproxyBoxSeed
 haproxyB = HaproxyBoxSeed "haproxy-b" "root" "10.0.0.7" Nothing Nothing (Just 5000)
 
 bouncerA :: BouncerSeed
-bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" Nothing (Just "bouncer-a.apps") Nothing Nothing Nothing
+bouncerA = BouncerSeed "bouncer-a" "root" "10.0.0.4" Nothing (Just "bouncer-a.apps") Nothing Nothing Nothing Nothing
 
 bouncerB :: BouncerSeed
-bouncerB = BouncerSeed "bouncer-b" "root" "10.0.0.5" (Just "haproxy-b") Nothing (Just 6433) (Just 300) Nothing
+bouncerB = BouncerSeed "bouncer-b" "root" "10.0.0.5" (Just "haproxy-b") Nothing (Just 6433) (Just 300) Nothing Nothing
 
 seed0 :: PatroniControlPlaneSeed
 seed0 =

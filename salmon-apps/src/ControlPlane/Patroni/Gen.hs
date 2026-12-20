@@ -356,6 +356,7 @@ plannedBouncers cp =
                 , bset_users = [BouncerUser (roleOf app) (cp.cp_bouncer_password_dir </> Text.unpack (roleOf app)) | app <- cp.cp_apps]
                 , bset_max_client_conn = sized cp b.pb_max_client_conn (.profile_bouncer_max_client_conn) Pair.defaultMaxClientConn
                 , bset_default_pool_size = poolSizeOf cp b
+                , bset_server_login_retry = b.pb_server_login_retry
                 , bset_replicas =
                     (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))) r.rep_alias_suffix)
                         <$> cp.cp_replicas
@@ -538,6 +539,7 @@ bouncerConfigOf s = do
             , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
             , PgBouncer.bouncer_max_client_conn = s.bset_max_client_conn
             , PgBouncer.bouncer_default_pool_size = s.bset_default_pool_size
+            , PgBouncer.bouncer_server_login_retry = s.bset_server_login_retry
             , PgBouncer.bouncer_admin_users = []
             , PgBouncer.bouncer_routing_file = Nothing
             , PgBouncer.bouncer_auth = PgBouncer.ScramAuth
@@ -729,7 +731,7 @@ patroniProblems cp =
             , [who <> "the address " <> quoted a <> " is not a host" | Just a <- [b.pb_for_apps], not (hostName a)]
             , [who <> "the port " <> showT p <> " is not a port" | Just p <- [b.pb_listen_port], not (port p)]
             , [who <> "pins the HAProxy box " <> quoted h <> ", which is not one" | Just h <- [b.pb_haproxy], h `notElem` map (.hb_name) cp.cp_haproxy_boxes]
-            , [who <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- [("max_client_conn", b.pb_max_client_conn), ("default_pool_size", b.pb_default_pool_size)], n <= 0]
+            , [who <> field <> " " <> showT n <> " is not positive" | (field, Just n) <- [("max_client_conn", b.pb_max_client_conn), ("default_pool_size", b.pb_default_pool_size), ("server_login_retry", b.pb_server_login_retry)], n <= 0]
             ]
                 <> [ who <> "default_pool_size " <> showT s.bset_default_pool_size <> " is above max_client_conn " <> showT s.bset_max_client_conn
                    | pb <- plannedBouncers cp

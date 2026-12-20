@@ -82,6 +82,7 @@ cfg =
         , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
         , PgBouncer.bouncer_max_client_conn = 10
         , PgBouncer.bouncer_default_pool_size = 2
+        , PgBouncer.bouncer_server_login_retry = Nothing
         , PgBouncer.bouncer_admin_users = ["router"]
         , PgBouncer.bouncer_routing_file = Nothing
         , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
