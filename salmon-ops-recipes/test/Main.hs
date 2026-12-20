@@ -62,6 +62,7 @@ import qualified Test.FollowSignatureSpec as FollowSignatureSpec
 import qualified Test.FollowSpec as FollowSpec
 import qualified Test.GcpObservabilitySpec as GcpObservabilitySpec
 import qualified Test.GcpQuietSpec as GcpQuietSpec
+import qualified Test.GpuTrainingRunSpec as GpuTrainingRunSpec
 import qualified Test.GcpSpec as GcpSpec
 import qualified Test.SshAccessProbeSpec as SshAccessProbeSpec
 import qualified Test.RemoteFileSpec as RemoteFileSpec
@@ -351,6 +352,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , FollowSpec.tests
             , GcpObservabilitySpec.tests
             , GcpQuietSpec.tests
+            , GpuTrainingRunSpec.tests
             , GcpSpec.tests
             , SshAccessProbeSpec.tests
             , RemoteFileSpec.tests

@@ -353,6 +353,7 @@ vmConfig host =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------

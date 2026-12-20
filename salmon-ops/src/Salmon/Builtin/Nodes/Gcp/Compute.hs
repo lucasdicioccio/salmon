@@ -26,6 +26,10 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     judgeRunLimit,
     interpretInstanceRun,
     BootDisk (..),
+    GpuAttachment (..),
+    gpuArgs,
+    gpuProblems,
+    renderGpu,
     Instance (..),
     InstancePower (..),
     ExternalAddress (..),
@@ -722,6 +726,53 @@ renderScopeSet s
     | Set.null s = "(none)"
     | otherwise = Text.intercalate "," (Set.toList s)
 
+{- | The GPUs an instance is created with.
+
+'NoGpu' renders nothing and is what every existing declaration has.
+'AttachedGpu' is @--accelerator type=T,count=N@ on a machine type that takes
+attached GPUs (the N1 family); 'BundledGpu' is a machine type whose GPUs come
+with it (A2, G2, A3: @a2-highgpu-1g@ has one A100), which needs no
+@--accelerator@. Both add @--maintenance-policy TERMINATE@: GCP cannot
+live-migrate an instance with a GPU and refuses one that asks to migrate on
+host maintenance (gcloud's help for @--accelerator@ says so; not observed).
+
+Like the network interface it is read at create time only: an existing
+instance holding other GPUs, or none, is neither noticed nor changed.
+Whether the type exists in the zone, and whether the project has quota for
+it, is GCP's to answer at create time.
+-}
+data GpuAttachment
+    = NoGpu
+    | -- | the machine type carries its GPUs
+      BundledGpu
+    | -- | this many GPUs of this accelerator type (@nvidia-tesla-t4@, @nvidia-l4@, ...)
+      AttachedGpu Text Int
+    deriving (Eq, Show)
+
+-- | The create flags of a 'GpuAttachment'; nothing for 'NoGpu'.
+gpuArgs :: GpuAttachment -> [String]
+gpuArgs gpu = case gpu of
+    NoGpu -> []
+    BundledGpu -> ["--maintenance-policy", "TERMINATE"]
+    AttachedGpu ty n -> ["--accelerator", "type=" <> Text.unpack ty <> ",count=" <> show n, "--maintenance-policy", "TERMINATE"]
+
+-- | In words, for the notes.
+renderGpu :: GpuAttachment -> Text
+renderGpu gpu = case gpu of
+    NoGpu -> "none"
+    BundledGpu -> "those of the machine type"
+    AttachedGpu ty n -> Text.pack (show n) <> " x " <> ty
+
+-- | Everything wrong with a GPU declaration; empty for 'NoGpu' and 'BundledGpu'.
+gpuProblems :: GpuAttachment -> [Text]
+gpuProblems gpu = case gpu of
+    AttachedGpu ty n ->
+        [ "an accelerator type must be lowercase letters, digits and hyphens: " <> Text.pack (show ty)
+        | Text.null ty || not (Text.all (\c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') ty)
+        ]
+            <> ["an accelerator count of " <> Text.pack (show n) <> " (at least 1)" | n < 1]
+    _ -> []
+
 -- | A GCE instance.
 data Instance = Instance
     { instanceName :: Text
@@ -773,6 +824,9 @@ data Instance = Instance
     -- @--labels key=value@, an instance of the name without it is a
     -- 'Failure' and an @up@ refusal, and @down@ deletes only one that
     -- carries it ('OwnerLabel', 'interpretInstanceOwnership', 'ownedDown').
+    , instanceGpu :: GpuAttachment
+    -- ^ the GPUs it is created with ('NoGpu' renders nothing); create time
+    -- only, see 'GpuAttachment'
     }
     deriving (Eq, Show)
 
@@ -816,7 +870,7 @@ gceInstance r gcloudTrack inst =
                                     op "gcp-instance" nodeps $ \actions ->
                                         actions
                                             { help = Text.unwords [verb, "GCE instance", inst.instanceName]
-                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes <> ownerNotes
+                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes <> ownerNotes <> gpuNotes
                                             , ref = instanceRef inst
                                             , up = bringUp create start resume stop setType setScopes setScheduling
                                             , -- presence, not state: a stopped instance is still there to delete
@@ -857,6 +911,11 @@ gceInstance r gcloudTrack inst =
         NoRunLimit -> []
         limit -> ["run limit: " <> renderRunLimit limit]
 
+    -- nothing at all when no GPU is declared
+    gpuNotes = case inst.instanceGpu of
+        NoGpu -> []
+        gpu -> ["gpus: " <> renderGpu gpu <> " (create time only)"]
+
     -- nothing at all when no owner is declared
     ownerNotes =
         [ "owned through the label " <> renderOwnerLabel owner <> ": an instance of this name without it is neither managed nor deleted"
@@ -890,6 +949,7 @@ gceInstance r gcloudTrack inst =
     declarationProblems =
         ["scopes cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [scopeProblems inst.instanceScopes]]
             <> ["run limit cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [runLimitProblems inst.instanceRunLimit]]
+            <> ["gpus cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [gpuProblems inst.instanceGpu]]
 
     -- the clock is read here and nowhere else; with no limit declared
     -- neither it nor the instance is asked anything
@@ -2108,6 +2168,7 @@ computeCommand = Command $ \cmd -> case cmd of
                    )
                 <> runLimitArgs inst.instanceRunLimit
                 <> maybe [] (\owner -> ["--labels", Text.unpack (renderOwnerLabel owner)]) inst.instanceOwner
+                <> gpuArgs inst.instanceGpu
     InstancesDescribeLabels inst ->
         gcloudProc $
             withProject inst.instanceProject

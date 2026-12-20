@@ -250,6 +250,7 @@ instanceTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------
@@ -371,6 +372,7 @@ instanceScopeTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------
@@ -657,6 +659,7 @@ instanceMachineTypeTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------
@@ -870,6 +873,7 @@ instanceScopeChangeTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------
@@ -1366,6 +1370,7 @@ instanceRunLimitTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 bucketTests :: [TestTree]
@@ -2715,6 +2720,7 @@ instanceOwnerTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
     owned = inst{Compute.instanceOwner = Just (Core.OwnerLabel "salmon-tunnel" "tun")}
     only o = case Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o))) of
@@ -5188,6 +5194,7 @@ vmTests =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 -------------------------------------------------------------------------------

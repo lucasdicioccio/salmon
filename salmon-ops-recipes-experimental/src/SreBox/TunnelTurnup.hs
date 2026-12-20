@@ -1099,6 +1099,7 @@ gcpInstanceOf t g =
             , Compute.instanceMachineTypeChange = Compute.RefuseMachineTypeChange
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Just (gcpOwnerLabel t)
+            , Compute.instanceGpu = Compute.NoGpu
             }
 
 {- | The tunnel with the edge's public address filled in: as declared with
