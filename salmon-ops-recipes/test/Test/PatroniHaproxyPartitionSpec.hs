@@ -6,7 +6,9 @@ partition? (feature @65d24b54@, from T2's finding in
 "Test.PatroniPartitionSpec": a cut leader keeps answering @\/primary@ for
 about 70s, and the new leader is promoted inside that window.)
 
-__Layer 2__ ('sandboxTests'): "Test.PatroniPartitionSpec"'s lab (etcd and
+__Layer 2__ ('sandboxTests', opt-in with
+@SALMON_TEST_PATRONI_HAPROXY_PARTITION=1@, otherwise skipped loudly: about two
+minutes a case): "Test.PatroniPartitionSpec"'s lab (etcd and
 members @a@, @b@ in three rootless podman containers on their own network)
 plus a fourth container on the same network running HAProxy with the
 configuration 'Haproxy.renderConfig' writes for 'Haproxy.patroniRouter' over
@@ -74,7 +76,7 @@ import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (..), addUTCTime, diffUTCTime, fromGregorian, getCurrentTime)
-import System.Environment (getEnvironment)
+import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
@@ -375,8 +377,22 @@ every micros stop ref act = loop
         done <- readIORef stop
         unless done (threadDelay micros >> loop)
 
+-- | The variable that opts in to the Layer 2 cases.
+optInVariable :: String
+optInVariable = "SALMON_TEST_PATRONI_HAPROXY_PARTITION"
+
+{- | Runs the action only when 'optInVariable' is @1@, else skips loudly: the
+two cases take about four minutes and build an image of their own.
+-}
+optIn :: IO () -> IO ()
+optIn act = do
+    enabled <- lookupEnv optInVariable
+    if enabled == Just "1"
+        then act
+        else hPutStrLn stderr ("SKIPPED: " <> optInVariable <> " is not 1; this opt-in Layer 2 test runs etcd, two Patroni members and HAProxy in podman containers for about two minutes a case")
+
 scenario :: Shape -> IO ()
-scenario shape = requireExecutable "podman" $ requireExecutable "psql" $ requireExecutable "curl" $ do
+scenario shape = optIn $ requireExecutable "podman" $ requireExecutable "psql" $ requireExecutable "curl" $ do
     buildImage imageTag (sandboxContainerfile ["haproxy"])
     withSandboxLab imageTag $ \sl -> do
         hpPrimary <- freeTcpPort

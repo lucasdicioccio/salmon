@@ -22,8 +22,9 @@ is unexpired (Patroni's @Ha.is_leader()@), so a cut leader fails the check
 @\/patroni@ still says @primary@ until its Postgres shutdown ends (42s cut from
 etcd only, 65s cut from the other member too: that shutdown waits on the walsender to the unreachable replica,
 @wal_sender_timeout@). The new leader can take the key only once it has expired
-in etcd, and HAProxy put it UP 37-42s after the cut. In between, 10-13s with no
-server: a client connection through the listener fails. Before that, from the
+in etcd, and HAProxy put it UP 37-42s after the cut. In between, 10-16s with no
+server: a client connection through the listener fails. That gap is left to
+client retries and bouncers (owner's answer on PR 444): no check is tuned for it. Before that, from the
 old leader's last write (12-19s) to its DOWN, the listener still sends clients
 to it, where they are refused (shutting down, or read-only once it has demoted).
 No write landed on two members. An earlier version of this comment inferred an
