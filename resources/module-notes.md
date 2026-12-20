@@ -1342,7 +1342,8 @@ graph).
   **`Upkeep.releaseKeptInOrder`**, then `Stopped`, and the loop ends as on `Eof Stdin`. **Only held effects go**
   (services); no `down` runs on a one-shot node, so files, databases, users stay for the next boot. The world is not
   changed. (The spec says "`downTree`"; tearing every effect down at every reboot would be a decommission, and slow:
-  an owner question on the PR.)
+  an owner question on the PR. Owner's answer on #430: add the full down behind a flag, see "Full down at shutdown"
+  below; this stays the default.)
 - **`releaseKeptInOrder`** / **`releaseWaves`** (pure): waves of the going refs, each holding those with no going ref
   among their transitive dependants (through any node, held or not, by `Dag.dependantsOf` of `worldDag`); a wave's
   machines are cancelled concurrently and its `Released` reports follow. On a cycle the rest go together. A
@@ -1407,6 +1408,54 @@ graph).
   `Layer 0` groups: 1157 cases, all passed.
 - **What was not run**: a Layer 2 run (user-scope systemd units or `salmon-init`) of `down` under `serve`; the VM's
   `PolicyBoot` (its power-off goes through `standDown`, which this does not touch).
+
+### Full down at shutdown, behind a flag (feature `1c84a950`, follow-up of #430)
+
+Opt-in: `Role.roleDownAtShutdown :: Maybe Int` (`RoleSupervisor`), `Nothing` in `defaultRole`. Off, nothing changes:
+`standDownProducer` pushes `Serve.Shutdown` and says the same console line (pinned in the test: PolicyBoot's
+`standDownOrder` looks for it). `Just n` pushes the new **`Serve.ShutdownFullDown origin n`** (a `Line`, never parsed
+from text; no new report, so no OpenAPI/golden change) and says `asked to stand down: taking every effect down,
+dependants first, for at most Ns, then letting go of every service still held`. The flag is compiled into the role
+binary (like `roleServeArgs`), not read from the boot document or the kernel cmdline.
+
+- **The loop** (`Serve.fullDown`, then the usual `standDown`, then `Stopped`): every seed retired as `clear` does
+  (`Ledger.retractAll`, a `Cleared` report), then one down pass over the rewritten graph (`converge`'s down half:
+  same `gateFor`, `recorder`, rewrites, concurrency limit; `ConvergeStart`/`ConvergeStop` around it). Containment is
+  `downDagConcurrent`'s: a failed `down` blocks what it stands on. Identity guards are the nodes' own `down`s and are
+  not bypassed: but a full down **does** run every `down`, so a recipe whose `down` drops data salmon proved it made
+  drops it at every reboot of a role with the flag. That is what the flag means; it is said here and in the haddock.
+- **Services go when the pass reaches them**, not up front: the gate, for a `managed` node, cancels its kept machine
+  (`Upkeep.splitKept`, new, pure: split the kept map without cancelling) and answers `Skippable`; the pass only
+  reaches it once everything standing on it has come down. So a one-shot node standing on a service (a database on
+  its server) comes down while the service still runs, and the service stops before its config file goes. The
+  machine is cancelled first and taken out of the kept map after, so a cancel cut short by the budget leaves it kept
+  for `standDown` to cancel again. Kept machines whose node is not in the graph are let go first, in order.
+- **The bound**: `n` seconds for the pass (`System.Timeout.timeout`), then `standDown` lets go of whatever is still
+  held (a service blocked by a dependant's failed `down`, or not reached), in reverse dependency order as before. At
+  the budget the pass is cancelled: each node thread gets the async exception, a `down` in flight is interrupted (a
+  child started through `readCreateProcessWithExitCode`/`withCreateProcess` gets the `process` library's cleanup,
+  i.e. `SIGTERM`: from the library's documentation, not observed here), nodes not reached stay as they are, and
+  `ConvergeStop False k` says how many did not come down. `n <= 0` runs no pass and retires nothing: the plain
+  stand-down. The hard bound is still PID 1's `shutdown_deadline` (30 s by default, `[slot.supervisor]`): past it
+  PID 1 `SIGTERM`s everyone, the supervisor's second `SIGTERM` ends it at once mid-whatever, then `SIGKILL` 5 s later.
+  So keep `n` plus the services' stop times under that deadline; nothing checks it (the supervisor does not know
+  PID 1's deadline). A next boot converges up again from the boot document (idempotent `up`s).
+- **What was run**: `Test.FullDownShutdownSpec` (new): Layer 0 (default off, the console line unchanged and pinned,
+  the producer pushes `Shutdown`; with the flag it pushes `ShutdownFullDown n` and says the budget; `0` says it has
+  no time); Layer 1, a serve loop over `cfg` (one-shot) <- `svc` (held) <- `db` (one-shot): `db`'s `down` sees `svc`
+  running, `svc` stops before `cfg`'s `down`, `ConvergeStop True 0`; `db`'s `down` throwing: `cfg`'s `down` never
+  runs, `svc` still let go, `ConvergeStop False`; `db`'s `down` hanging with a 1 s budget: interrupted, `cfg` not
+  run, `svc` let go after, the loop ends; budget `0`: no `down`, no `Cleared`, `svc` let go; and
+  `superviseRoleWith` booting a file from a document: the stand-down removes it with the flag and keeps it without.
+  Mutation check: running `standDown` before the pass fails the order and budget cases. Regression:
+  `-p '/Layer 0/ || /ordered shutdown/ || /full down/ || /role supervisor/ || /Serve/ || /serve/ || /Upkeep/ ||
+  /SalmonInit/'`, 1160 cases, no podman on `PATH`.
+- **What was not run**: any VM (PolicyBoot's fixture uses `defaultRole`, so its power-off path is the unchanged
+  `Shutdown`; no fixture with the flag on was built or booted); a full down under a real PID 1 or one that outruns
+  `shutdown_deadline`; a cancelled `down` whose child is a real process (only a `threadDelay` was interrupted).
+- **Overlap with #436** (open at the time): it moves `settleManaged` (serve's `down`/`clear`/`only`) onto
+  `releaseKeptInOrder`. This does not use `settleManaged` (its gate releases per node), so the two touch nearby lines
+  of `Serve.hs`/`Upkeep.hs` but not the same code.
 
 ## `SreBox.TunnelSidecar`: the join kit as a podman sidecar (F9)
 

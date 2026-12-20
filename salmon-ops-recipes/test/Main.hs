@@ -122,6 +122,7 @@ import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
 import qualified Test.OrderedShutdownSpec as OrderedShutdownSpec
+import qualified Test.FullDownShutdownSpec as FullDownShutdownSpec
 import qualified Test.InterruptedUpVmSpec as InterruptedUpVmSpec
 import qualified Test.DebianPackageVmSpec as DebianPackageVmSpec
 import qualified Test.CronTaskVmSpec as CronTaskVmSpec
@@ -439,6 +440,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
               InitReattachVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
+            , FullDownShutdownSpec.tests
             , QemuResolveKernelSpec.tests
             , RootlessTreeSpec.tests
             , PostgresVmRootfsSpec.tests
