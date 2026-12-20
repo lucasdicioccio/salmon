@@ -9,8 +9,9 @@ A declaration is this shape when it has a @cp_patroni@ key (and no
 they mean the same thing (@cp_name@, @cp_apps@, @cp_lb@, @cp_dns@,
 @cp_profile@, @cp_hba_method@, the passfile directories).
 
-What the cluster needs that this does /not/ make: etcd (the cluster's
-'cluster_etcd_hosts' are already there), Patroni's credentials fragment
+What the cluster needs that this does /not/ make: etcd, unless
+'cp_etcd' declares it (otherwise the cluster's 'cluster_etcd_hosts' are
+already there, over plain HTTP), Patroni's credentials fragment
 ('cluster_secrets_file', on each member, carrying @postgresql.authentication@
 and @restapi.authentication@), the applications' role passfiles on the
 members and the application machines, and each role's password as a plain
@@ -47,6 +48,9 @@ module ControlPlane.Patroni.Seed (
     PgBouncerMetricsSeed (..),
     AlertsSeed (..),
     MonitoringSecurity (..),
+    EtcdSeed (..),
+    EtcdMemberSeed (..),
+    TlsSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -100,6 +104,11 @@ data PatroniControlPlaneSeed
     -- ^ metrics agents and a scrape-target list. Absent: nothing of it is
     -- rendered anywhere (every file, @ref@, @help@, @note@ and directive as
     -- before).
+    , cp_etcd :: Maybe EtcdSeed
+    -- ^ the cluster's etcd, deployed with it, over TLS. Absent: etcd is
+    -- taken as running at 'cluster_etcd_hosts', over plain HTTP, and nothing
+    -- of this is rendered anywhere (every file, @ref@, @help@, @note@ and
+    -- directive as before). Present: 'cluster_etcd_hosts' must be empty.
     }
     deriving (Eq, Show, Generic)
 
@@ -518,3 +527,96 @@ data MonitoringSecurity
 
 instance FromJSON MonitoringSecurity
 instance ToJSON MonitoringSecurity
+
+{- | The cluster's etcd (v3 API), deployed by the control plane on its own
+machines (or on the members', on other ports), over TLS with client
+certificates on both the client and the peer side
+("Salmon.Builtin.Nodes.Etcd"). Every Patroni member is pointed at it over
+TLS, with its own client certificate.
+
+Every TLS file is a /path/ to a pre-provisioned file on the machine that
+reads it; nothing here makes, moves or shows a certificate or key. The key
+files are given to the reading user (@etcd@ on an etcd machine, @postgres@
+on a member) with mode @0600@.
+
+__Membership.__ The members without 'em_join' found the cluster: they are
+started with @initial-cluster-state: new@ and the same initial cluster, and
+the builtin's seed guard refuses to start one with @new@ against a running
+cluster that does not list it. A member with 'em_join' is added to the
+running cluster (@etcdctl member add@ through a founder that answers) and
+started with @existing@. One newcomer per declaration, and never to a
+cluster of one founder (the added member counts in the quorum before it has
+started): both are refused. Nothing removes a member: a member dropped from
+the declaration stays in the cluster (every remaining member's @check@ says
+so) until an operator removes it with @etcdctl member remove@.
+
+Patroni's @etcd3.hosts@ lists the founders only: Patroni learns the rest of
+the cluster from etcd's member list, so a newcomer changes no member's
+@patroni.yml@ (and restarts no Postgres).
+-}
+data EtcdSeed
+    = EtcdSeed
+    { etcd_members :: [EtcdMemberSeed]
+    , etcd_client_port :: Maybe Int
+    -- ^ absent: 2379.
+    , etcd_peer_port :: Maybe Int
+    -- ^ absent: 2380.
+    , etcd_cluster_token :: Maybe Text
+    -- ^ @initial-cluster-token@. Absent: the cluster's scope. Read once, when
+    -- the cluster is founded.
+    , etcd_data_dir :: Maybe FilePath
+    -- ^ on every etcd machine. Absent: @\/var\/lib\/etcd\/salmon@ (not
+    -- @\/var\/lib\/etcd@ itself, where a packaged default instance may
+    -- already have bootstrapped a cluster of its own).
+    , etcd_config_file :: Maybe FilePath
+    -- ^ absent: @\/etc\/etcd\/salmon-etcd.yml@.
+    , etcd_user :: Maybe Text
+    -- ^ the system user etcd runs as (Debian's package makes @etcd@). Absent: @etcd@.
+    , etcd_peer_tls :: TlsSeed
+    -- ^ on every etcd machine: the CA signing the members, this member's
+    -- peer certificate and key.
+    , etcd_server_tls :: TlsSeed
+    -- ^ on every etcd machine: the CA signing the clients (Patroni's
+    -- certificates), this member's client-facing certificate and key. The
+    -- certificate is also what the member's own checks present to it, so it
+    -- must be good for client authentication as well as for the server.
+    , etcd_patroni_tls :: TlsSeed
+    -- ^ on every Patroni member: the CA signing the etcd members, the
+    -- member's client certificate and key.
+    , etcd_ready_timeout_seconds :: Maybe Int
+    -- ^ how long a member's call waits for its endpoint to be healthy. Absent: 120.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON EtcdSeed
+instance ToJSON EtcdSeed
+
+data EtcdMemberSeed
+    = EtcdMemberSeed
+    { em_name :: Text
+    -- ^ etcd's member name, unique in the cluster.
+    , em_ssh_user :: Text
+    -- ^ a login with passwordless sudo.
+    , em_ssh_host :: Text
+    , em_address :: Maybe Text
+    -- ^ the address the other members, the Patroni members and its own
+    -- checks reach it at (its certificates must name it). Absent: 'em_ssh_host'.
+    , em_join :: Maybe Bool
+    -- ^ added to a running cluster rather than founding it. Absent: a founder.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON EtcdMemberSeed
+instance ToJSON EtcdMemberSeed
+
+-- | Paths of pre-provisioned TLS files.
+data TlsSeed
+    = TlsSeed
+    { tls_ca_file :: FilePath
+    , tls_cert_file :: FilePath
+    , tls_key_file :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON TlsSeed
+instance ToJSON TlsSeed

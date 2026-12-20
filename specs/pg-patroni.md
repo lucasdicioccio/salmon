@@ -70,6 +70,14 @@ See "Reaching the leader".
 - TLS: peer and client certificates come in pre-provisioned, per the recipes'
   secret-transport rule. `Certificates` can mint them in a recipe that owns
   that choice; the builtin only takes paths.
+- Where the members are called one at a time (`run up`, one self-call per
+  machine), the first seed member cannot wait for a quorum the next call
+  brings: `etcdMemberWith` takes `MemberOptions`, whose
+  `WaitForHealthIfOthersAnswer` waits for the member's own health only when it
+  is alone or another member answers. Its `mo_fresh_unit` is for Debian's and
+  Ubuntu's `etcd-server`, which start a packaged `etcd.service` at installation
+  that the plain service check takes for the member. The Patroni control plane
+  (`cp_etcd`, `pg-ha-control-plane.md`) uses both; see the module notes.
 - Several Patroni clusters can share one etcd (each has its own `scope`
   and `namespace`). This is how `pg-ha-control-plane.md`'s cross-replicated
   pair becomes safe: two Postgres machines plus a small third one running

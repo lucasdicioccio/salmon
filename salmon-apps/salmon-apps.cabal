@@ -35,6 +35,7 @@ library
                     ControlPlane.Gen
                     ControlPlane.Ops
                     ControlPlane.Patroni.Alerts
+                    ControlPlane.Patroni.Etcd
                     ControlPlane.Patroni.Gen
                     ControlPlane.Patroni.Monitoring
                     ControlPlane.Patroni.Ops
@@ -244,6 +245,7 @@ test-suite salmon-apps-test
                     , Test.ControlPlanePatroniSpec
                     , Test.ControlPlanePatroniMonitoringSpec
                     , Test.ControlPlanePatroniAlertsSpec
+                    , Test.ControlPlanePatroniEtcdSpec
                     , Test.ControlPlaneTerraformSpec
                     , Test.CloudrunSpec
                     , Test.DevHostSpec

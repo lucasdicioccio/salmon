@@ -267,6 +267,11 @@ Two independently-shippable pieces, not one:
   seed needs both variants; every real deployment needs the third, small etcd
   machine (two machines cannot form a quorum); and the control plane's real path
   waits on the Patroni work (`pg-patroni.md`) rather than on the pair.
+  (The etcd machines are now declarable with the deployment, opt-in: `cp_etcd`, its
+  members founding or joining, over TLS from pre-provisioned files, Patroni pointed at
+  the founders; Layer 0 plus a podman hand-run, see "`cp_etcd`" in
+  `resources/module-notes.md`. Without it, etcd is still taken as running at
+  `cluster_etcd_hosts`, plain HTTP.)
 - **Monitoring stack**: Prometheus + node_exporter + something for alerts
   (Alertmanager? a hosted service?) — needs a decision before §5 can be
   more than a stub.

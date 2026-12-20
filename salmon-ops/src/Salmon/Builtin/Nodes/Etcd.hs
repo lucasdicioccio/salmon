@@ -36,12 +36,14 @@ import Control.Exception (Exception, SomeException, throwIO, try)
 import Control.Monad (when)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:?))
 import qualified Data.ByteString as ByteString
-import Data.List (sort, sortOn, (\\))
+import Data.List (nub, sort, sortOn, (\\))
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
 import System.Process.ListLike (proc)
+import qualified System.Posix.Types as Posix
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
@@ -49,6 +51,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, Command (..), justInstall)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -420,25 +423,99 @@ etcdMemberIn ::
     Track' (Binary "etcdctl") ->
     EtcdConfig ->
     Op
-etcdMemberIn phase r systemctl etcdBin etcdctlBin cfg =
+etcdMemberIn = etcdMemberWith defaultMemberOptions
+
+{- | How a member's @up@ waits once its unit has started.
+
+'WaitForCheck' is what 'etcdMember' and 'etcdJoinMember' do: poll
+'checkMember' (health /and/ the declared membership) until the deadline. It
+needs every other seed member coming up in the meantime, which a driver
+that calls the members one after the other (@run up@, one self-call per
+machine) never gives it: the first seed member waits for a quorum that the
+next call would bring.
+
+'WaitForHealthIfOthersAnswer' waits only when waiting can end: when the
+member is the cluster's only one, or when another declared member answers
+@member list@ (a running cluster, which this member's start keeps or
+completes). Then it polls this endpoint's health alone, not the membership:
+a running member restarted because the declaration now names a newcomer is
+healthy before the newcomer has joined, and the membership is the @check@'s
+to report. A seed member that nobody answers returns at once (its @check@
+still fails until the quorum forms, so a later pass or a dependant that
+needs etcd sees it).
+-}
+data Wait = WaitForCheck | WaitForHealthIfOthersAnswer
+    deriving (Eq, Show)
+
+-- | What 'etcdMemberWith' adds to the plain member.
+data MemberOptions
+    = MemberOptions
+    { mo_wait :: Wait
+    , mo_own_files :: Bool
+    {- ^ whether the data directory (owner recursively, mode @0700@) and the
+    client and peer TLS /key/ files (mode @0600@) are given to 'etcd_user'
+    before the unit starts. Without it they must already be readable by
+    that user (the key files are pre-provisioned either way: this only
+    changes their owner and mode, never their bytes).
+    -}
+    , mo_fresh_unit :: Bool
+    {- ^ whether the service node is
+    'Systemd.systemdServiceWatchingFresh' (its check also asks whether the
+    unit file is newer than the unit's start) rather than
+    'Systemd.systemdServiceWatching'. Needed where a distribution's package
+    starts its own @etcd.service@ at installation (Debian's and Ubuntu's
+    @etcd-server@ do, on @localhost@, from @\/usr\/lib\/systemd\/system@):
+    the unit written in @\/etc\/systemd\/system@ then neither changes the
+    running unit's file nor sets @NeedDaemonReload@, so the plain check takes
+    the packaged instance for this member and never starts it (seen in the
+    control plane's Layer 2 run). Systemd 248 or later.
+    -}
+    }
+    deriving (Eq, Show)
+
+-- | What 'etcdMember' and 'etcdJoinMember' are: 'WaitForCheck', nothing owned, the plain service check.
+defaultMemberOptions :: MemberOptions
+defaultMemberOptions = MemberOptions WaitForCheck False False
+
+{- | 'etcdMemberIn' with 'MemberOptions'. With 'defaultMemberOptions' it is the
+same graph ('ref', 'help', 'notes', nodes) as 'etcdMember'\/'etcdJoinMember'.
+-}
+etcdMemberWith ::
+    MemberOptions ->
+    Phase ->
+    Reporter Systemd.Report ->
+    Track' (Binary "systemctl") ->
+    Track' (Binary "etcd") ->
+    Track' (Binary "etcdctl") ->
+    EtcdConfig ->
+    Op
+etcdMemberWith opts phase r systemctl etcdBin etcdctlBin cfg =
     op "etcd-member" (deps [service]) $ \actions ->
         actions
             { help = "an etcd cluster member, healthy and listed with the declared peers"
-            , notes = ["v3 API only", "phase: " <> phaseState phase]
+            , notes =
+                ["v3 API only", "phase: " <> phaseState phase]
+                    <> ["waits for this endpoint's health when it is alone or another member answers; the membership is the check's" | opts.mo_wait == WaitForHealthIfOthersAnswer]
             , ref = mkRef "etcd-member" cfg.etcd_self.member_peer_url
             , check = checkMember cfg
-            , up = waitHealthy cfg
+            , up = case opts.mo_wait of
+                WaitForCheck -> waitHealthy cfg
+                WaitForHealthIfOthersAnswer -> waitHealthyIfOthersAnswer cfg
             , down = pure ()
             }
   where
     service :: Op
-    service = Systemd.systemdServiceWatching [cfg.etcd_config_file] r systemctl (Track $ \_ -> prereqs) (unitConfig cfg)
+    service = serviceNode [cfg.etcd_config_file] r systemctl (Track $ \_ -> prereqs) (unitConfig cfg)
+
+    serviceNode
+        | opts.mo_fresh_unit = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest
+        | otherwise = Systemd.systemdServiceWatching
 
     prereqs :: Op
     prereqs =
         op
             "etcd-setup"
-            (deps [justInstall etcdBin, justInstall etcdctlBin, datadir, configFile, guard])
+            (deps ([justInstall etcdBin, justInstall etcdctlBin, datadir, configFile, guard] <> owned))
             id
 
     guard = case phase of
@@ -447,6 +524,43 @@ etcdMemberIn phase r systemctl etcdBin etcdctlBin cfg =
 
     datadir = FS.dir (FS.Directory cfg.etcd_data_dir)
     configFile = FS.filecontents (FS.FileContents cfg.etcd_config_file (renderConfigFor phase cfg))
+
+    -- after the package (which makes the user) and, for the data directory, after it exists
+    owned
+        | opts.mo_own_files =
+            (ownedBy 0o700 cfg.etcd_data_dir `inject` datadir `inject` justInstall etcdBin)
+                : [ownedBy 0o600 k `inject` justInstall etcdBin | k <- nub [cfg.etcd_client_tls.tls_key, cfg.etcd_peer_tls.tls_key]]
+        | otherwise = []
+    ownedBy :: Posix.FileMode -> FilePath -> Op
+    ownedBy mode path = FS.ownedFile (FS.FileOwnership path (Just cfg.etcd_user) Nothing mode)
+
+{- | 'WaitForHealthIfOthersAnswer': when this member is the only one declared,
+or another declared member answers @member list@, polls this endpoint's
+health until the deadline ('NotHealthy'); otherwise returns.
+-}
+waitHealthyIfOthersAnswer :: EtcdConfig -> IO ()
+waitHealthyIfOthersAnswer cfg = do
+    answers <- mapM (askOther cfg) others
+    when (shouldWait others answers) (waitEndpointHealthy cfg)
+  where
+    others = filter (/= cfg.etcd_self) cfg.etcd_cluster
+
+-- | The decision of 'waitHealthyIfOthersAnswer', pure: alone, or somebody answered.
+shouldWait :: [Member] -> [(Member, Maybe [Listed])] -> Bool
+shouldWait others answers = null others || any (isJust . snd) answers
+
+-- | Polls @endpoint health@ of this member until it answers healthy; throws 'NotHealthy' at the deadline.
+waitEndpointHealthy :: EtcdConfig -> IO ()
+waitEndpointHealthy cfg = go (max 1 cfg.etcd_ready_timeout_seconds)
+  where
+    go :: Int -> IO ()
+    go left = do
+        h <- try (askHealth cfg cfg.etcd_self.member_client_url)
+        case h of
+            Right True -> pure ()
+            other
+                | left <= 1 -> throwIO (NotHealthy (either shortErr (const "endpoint is not healthy") other))
+                | otherwise -> threadDelay 1000000 >> go (left - 1)
 
 -- | Polls until the member's check passes; throws 'NotHealthy' (with the last reason) at the deadline.
 waitHealthy :: EtcdConfig -> IO ()

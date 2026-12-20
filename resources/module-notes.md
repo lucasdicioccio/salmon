@@ -10949,7 +10949,7 @@ bouncer after its box), a box's rendered `haproxy.cfg` (`bind *:5000`) passed `h
 not attempted (the member and bouncer targets need systemd, sudo and ssh self-calls; the existing Patroni container
 harness starts Patroni by hand); Layer 3 needs `SALMON_TEST_VMS=1` and root-built rootfses, not run. **Follow-ups,
 filed as their own cards** (owner's answer on PR 388): etcd deployment, taken as existing, plain HTTP, no TLS
-(feature `dd4f7cd9`); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
+(feature `dd4f7cd9`, a first slice done: see "`cp_etcd`" below); profile settings after bootstrap through `Patroni/ClusterConfig`/`rollingMaintenance`
 (feature `a0bacc4c`, done: see "`cluster_live_settings`" below); `cp_terraform` addresses for members, HAProxy boxes and bouncers (feature `64583417`, done:
 see "`cp_terraform` for a Patroni declaration" below); a
 `/replica` listener for read traffic (feature `7e985e8a`); monitoring (feature `aa79a491`, done: see "`cp_monitoring`"
@@ -11645,6 +11645,100 @@ only complaints were the annotations the checks left out on purpose. The test fi
 (it needs promtool). **Not run:** the rules in a running Prometheus against real Patroni/HAProxy series (the
 #429 lab was not rerun; every Patroni metric name used was checked in Patroni 4.0.7's `api.py` in the same
 image, HAProxy's `haproxy_backend_active_servers{proxy="leader"}` is the series that lab saw), an Alertmanager, a replica actually lagging, Layer 2 or 3.
+
+### `cp_etcd`: the cluster's etcd, deployed with it (`ControlPlane.Patroni.Etcd`, feature `dd4f7cd9`)
+
+A follow-up card of PR 388: before it, a Patroni declaration took etcd as running at `cluster_etcd_hosts`, plain
+HTTP, no TLS. Opt-in: a declaration without `cp_etcd` renders exactly what it did (`ppl_etcd` and `cs_etcd_tls`
+are absent from the JSON when `Nothing`, a new `Spec` constructor `PatroniEtcdTarget` is appended; master's binary
+and this one give byte-identical `config`/`run tree`/`run dag` output for the pair, Patroni, replicas, monitoring
+and live-settings declarations). With it, `cluster_etcd_hosts` must be `[]` (refused otherwise: one source of
+truth) and:
+
+- **Each etcd machine is a self-call** (`PatroniEtcdTarget EtcdSetup`, `etcdTargetOp`) running the existing
+  `Etcd` builtin with Debian's `etcd-server`/`etcd-client`: `em_name`, `em_ssh_user`, `em_ssh_host`, `em_address`
+  (absent: the ssh host; its certificates must name it), `em_join`. Founders (no `em_join`) are `Etcd.Seed`
+  (`new`, behind `seedGuard`), a newcomer is `Etcd.Join` (`member add` through a founder that answers, then
+  `existing`). Every member renders the same `etcd.yml` but for its name, addresses and phase (tested). Defaults:
+  client 2379, peer 2380, token = the cluster's scope, data dir **`/var/lib/etcd/salmon`** (not `/var/lib/etcd`
+  nor `/var/lib/etcd/default`, refused: Debian's package starts a default instance there at installation, whose
+  `member/` would pass the guard as "this member, bootstrapped"), config `/etc/etcd/salmon-etcd.yml`, user `etcd`,
+  ready timeout 120 s.
+- **TLS, pre-provisioned paths only**: `etcd_peer_tls` and `etcd_server_tls` on every etcd machine,
+  `etcd_patroni_tls` on every Patroni member (`TlsSeed`: `tls_ca_file`, `tls_cert_file`, `tls_key_file`). The
+  server certificate is also what the builtin's own `etcdctl` presents, so it must allow client authentication.
+  Key files are owned, never read: `etcd` `0600` before the etcd unit, `postgres` `0600` before Patroni's (a
+  `file-ownership` node standing on the Patroni packages' `Track`, only when `cs_etcd_tls` is set). Patroni's key
+  equal to an etcd key is refused (the two owners would fight on a shared machine). Python 3.13 and later
+  (Patroni's client) verify with `VERIFY_X509_STRICT`: a CA without `keyUsage` is refused ("CA cert does not
+  include key usage extension", seen in the run below); say so to whoever mints the certificates.
+- **Patroni lists the founders only** (`etcdPatroniHosts`) over `https` with its client certificate
+  (`pat_etcd_tls`, which the control plane always set to `Nothing` before). Patroni reads the rest of the
+  cluster from etcd's member list, so declaring a newcomer changes no `patroni.yml` (tested, and in the run
+  below Patroni's pid did not change through a join), so a join leaves the `patroni-config-reload` node (merged
+  after this was written, PR 450) satisfied. A change that does rewrite `patroni.yml` (turning `cp_etcd` on, a
+  changed founder set or TLS path, flipping a joined member's `em_join` off) is a reload through that node
+  (`SIGHUP`, never a restart: the unit watches only the secrets file). Whether Patroni takes new `etcd3` hosts or
+  TLS paths on a reload rather than only at its next start has **not been run**: until it has, count on such a
+  change taking effect at each Patroni's next start (the operator's restart, or systemd's).
+- **Order**: the etcd calls are chained, founders in declaration order then the newcomer, each after the
+  previous; every member's call waits for all of them; boxes, bouncers and apps wait for none.
+- **The builtin gained `etcdMemberWith MemberOptions`** (`etcdMember`/`etcdJoinMember` are
+  `defaultMemberOptions`, the same graph: refs, helps and notes compared in a test). The control plane sets all
+  three: `mo_wait = WaitForHealthIfOthersAnswer` (wait for this endpoint's *health* only, and only when the member
+  is alone or another member answers `member list`; a founder nobody answers returns at once: with
+  `WaitForCheck`, `run up`'s one-call-at-a-time order would have the first founder wait for a quorum only the next
+  call brings, and a running member restarted because the declaration names a newcomer would wait for a
+  membership the newcomer completes later); `mo_own_files`; `mo_fresh_unit` (`systemdServiceWatchingFresh`):
+  **found in the run below**, Debian's/Ubuntu's `etcd-server` starts its own `etcd.service` from
+  `/usr/lib/systemd/system` at installation, so the unit written in `/etc/systemd/system` sets no
+  `NeedDaemonReload` and the plain check took the packaged instance (localhost, plain HTTP,
+  `/var/lib/etcd/default`) for this member and never started it. Under the fresh check the unit file newer than
+  the running unit's start restarts it onto ours.
+- **Quorum and identity**: one newcomer per declaration (refused otherwise), none to a single founder (the
+  cluster of two has no quorum until the newcomer starts; refused) and none without a founder. **Nothing removes a
+  member** and nothing decides one is dead: a member dropped from the declaration stays in the cluster, and the
+  remaining members' `check` reports `unexpected in the cluster: <peer URL>` until an operator runs `etcdctl
+  member remove`. The seed guard is the identity check (a running cluster that does not list the member refuses
+  `new`); no node removes a data directory (`dir`'s `down` refuses a non-empty one).
+- **Known, not fixed here (feature `3ab5b375`)**: a newcomer is in every member's `initial-cluster`, so declaring
+  one rewrites every running member's `etcd.yml` and restarts it. The chain plus the health wait make that one
+  restart at a time. **The owner accepted this** (escalation answer, at the rebase onto master of PR 439): adding
+  or removing an etcd member may cause one restart of each running member. Making those restarts rolling by
+  design is separate, later work.
+- Refused besides: client = peer port, an etcd port that a co-located Postgres, Patroni REST API, HAProxy listener
+  or exporter, bouncer, pgbouncer_exporter (`mon_pgbouncer`, added at the rebase) or node_exporter already uses on that ssh host, duplicate names or addresses, bad names,
+  relative paths, a token that is not a plain word, a non-positive timeout.
+
+**Run:** Layer 0, `-p ControlPlane` in `salmon-apps-test`: 328 cases, all passed (41 in
+`Test.ControlPlanePatroniEtcdSpec`: absent, no key in any directive and Patroni over plain HTTP as before;
+present, hosts and TLS in `patroni.yml`, `patroni.yml` unchanged by a newcomer, the members' configs, the chain
+order and the folded deployment's edges, the etcd target's ownership nodes before its unit, the join guard on a
+newcomer, Patroni's key before its unit, round trips, IPv6 brackets; 20 refusals; the patient wait's decision and
+its IO with nothing answering; two properties over generated seeds), also at `--quickcheck-tests 1000`. `salmon-ops-recipes-test` `-p '/Salmon.Builtin.Nodes.Etcd/ || /PatroniJoin/ || /Salmon.Builtin.Nodes.Patroni/'` without podman on PATH: 137 passed (Layer 2 skipped). An earlier, broader run with podman found (189 cases, the serialized heavy group included: the Patroni Layer 2 T-scenarios ran against the changed builtin) had 1 failure, `PgBouncerSandboxSpec` (systemd plus bwrap in a container), which this change does not touch; not investigated. By hand: master's binary (`03a938a`) and
+this branch's copied in turn to one path, `config --file` of five declarations and `run tree`/`run dag` of each:
+byte-identical; `run tree` of a `cp_etcd` declaration (four etcd calls chained, each member after all four);
+`config` refusing a declaration with `cluster_etcd_hosts` and two newcomers, naming both problems.
+**Layer 2, by hand** (2026-12-20, rootless podman, one network, Ubuntu 26.04 containers under systemd because the
+host binary needs glibc 2.43: etcd 3.5.16, Patroni 4.1.0, PostgreSQL 18; this branch's `salmon-control-plane run
+up` fed each machine's directive cut from `config`'s output, in the chain's order; a throwaway CA and certificates
+made with openssl): three founders seeded (26 s, 11 s, 2 s: the first returns without waiting, the packaged
+instance replaced, one cluster id, our unit loaded from `/etc`, data dir and keys `etcd` `0600`/`0700`); a rerun
+restarted nothing; a Patroni member target (with `cs_etcd_tls`) came up primary in 6 s with its key `postgres`
+`0600`, its keys under `/service/prod-db/` read back through another member, no TLS error in its log; a newcomer
+declared: the three founders restarted one at a time (8 s apart, each healthy before the next) and the newcomer
+joined in 1 s (`etcd-join-guard`, `existing`), four members, one cluster id, while a writer through the founders
+put a key every 0.5 s: 130 writes, **0 failed**; Patroni's pid unchanged; a fifth machine declared as a founder
+beside the running cluster was refused by the seed guard (`a cluster already answers ... does not list member
+e5`), its unit never started, its data dir empty; a final rerun of every target restarted nothing. Before the
+CA carried `keyUsage`, Patroni refused it (above). **Not run:** the self-calls themselves (ssh, sudo, the upload:
+each target was fed to the binary inside its container), the concurrent driver over the chain, `run down`,
+certificate rotation (nothing restarts etcd or Patroni when a certificate changes; neither watches them), etcd
+auth (none: client certificates only), Debian trixie (Ubuntu 26.04 stood in for it, same packaging), Layer 3.
+**Follow-ups, not filed (listed for the owner):** removing a member with an explicit operator flag (and its quorum
+checks); restarting etcd/Patroni when a certificate changes (`systemdServiceWatchingFresh` over the TLS files);
+`cp_terraform` addresses for etcd members; etcd metrics in `cp_monitoring`; a Layer 2 spec in the suite (this run
+was by hand: the targets need systemd, so a container per machine).
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
