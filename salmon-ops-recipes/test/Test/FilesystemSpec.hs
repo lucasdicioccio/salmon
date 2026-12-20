@@ -47,13 +47,14 @@ import Test.QuickCheck (Gen, elements, forAll, listOf, listOf1, oneof, (.&&.), (
 import Test.Tasty.QuickCheck (testProperty)
 import Data.Foldable (toList)
 import Data.Functor.Identity (runIdentity)
-import Data.List (isSuffixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (Ref)
 
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
 import Salmon.Builtin.Extension (Extension, Op, opAct)
-import Salmon.Builtin.Extension (check, down, help, notes, ref)
+import Salmon.Builtin.Extension (check, down, help, notes, ref, up)
+import Control.Exception (try)
 import Salmon.Op.Actions (extension, shorthand)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -163,6 +164,9 @@ tests =
             , testCase "fileCopyWith copies with the mode, checks, notices drift and tears down" fileCopyWithLifecycle
             , testCase "fileCopyWith's check is Unknown when the source cannot be read" fileCopyWithMissingSource
             , testCase "a copy onto its own source never removes it on down" fileCopyOntoSourceKeepsSource
+            , testCase "up refuses a copy onto its own source and leaves it untouched" fileCopyOntoSourceRefusedOnUp
+            , testCase "a hard-linked target is the same file: up refuses, down keeps it" fileCopyOntoHardLinkRefused
+            , testCase "a copy between distinct files still goes up" fileCopyDistinctStillCopies
             ]
         ]
 
@@ -818,3 +822,84 @@ fileCopyOntoSourceKeepsSource = withTempDir $ \d -> do
     -- the copy node's own down: a run down of the whole graph also takes
     -- down the enclosing directory, which fails here as it is not empty
     downOf o = maybe (assertBool "a copy node" False) (down . extension) (opAct o)
+
+{- | Feature 9661fa9d: the @up@ of 'FS.fileCopy' and 'FS.fileCopyWith'
+throws 'FS.CopyOntoSource' when the target is the source (the same path, a
+differently spelled one, a symlink either way), before touching it: the
+bytes and the mode stay what they were, and the error names both paths.
+-}
+fileCopyOntoSourceRefusedOnUp :: IO ()
+fileCopyOntoSourceRefusedOnUp = withTempDir $ \d -> do
+    let src = d </> "script.sql"
+        link = d </> "link.sql"
+        owned = FS.Ownership Nothing Nothing (Just 0o640)
+    C8.writeFile src "select 1;\n"
+    Posix.setFileMode src 0o644
+    Posix.createSymbolicLink src link
+    let cases =
+            [ ("same path", src, src)
+            , ("differently spelled", src, d </> "." </> "script.sql")
+            , ("target is a symlink to the source", src, link)
+            , ("source is a symlink to the target", link, src)
+            ]
+    let refused what a b o = do
+            r <- try (upOf o)
+            case r of
+                Left e@(FS.CopyOntoSource ea eb) -> do
+                    assertEqual (what <> ": the error carries both paths") (a, b) (ea, eb)
+                    assertBool (what <> ": the message names the source") (a `isInfixOf` show e)
+                    assertBool (what <> ": the message names the target") (b `isInfixOf` show e)
+                Right () -> assertBool (what <> ": up refused") False
+            assertEqual (what <> ": bytes untouched") "select 1;\n" =<< C8.readFile src
+            assertEqual (what <> ": mode untouched") 0o644 =<< modeOf src
+    mapM_
+        ( \(what, a, b) -> do
+            refused (what <> ", fileCopy") a b (FS.fileCopy a b)
+            refused (what <> ", fileCopyWith") a b (FS.fileCopyWith owned a b)
+        )
+        cases
+    assertBool "the symlink is still a symlink" =<< pathIsSymbolicLink link
+
+{- | A target hard-linked to the source shares its device and inode: @up@
+refuses it, and @down@ leaves it (before, @down@ unlinked the target, which
+kept the source's other name; on a bind mount it deleted the source).
+-}
+fileCopyOntoHardLinkRefused :: IO ()
+fileCopyOntoHardLinkRefused = withTempDir $ \d -> do
+    let src = d </> "script.sql"
+        hard = d </> "hard.sql"
+    C8.writeFile src "select 1;\n"
+    Posix.createLink src hard
+    r <- try (upOf (FS.fileCopy src hard))
+    case r of
+        Left (FS.CopyOntoSource _ _) -> pure ()
+        Right () -> assertBool "up refused the hard link" False
+    r' <- try (upOf (FS.fileCopyWith (FS.Ownership Nothing Nothing (Just 0o600)) src hard))
+    case r' of
+        Left (FS.CopyOntoSource _ _) -> pure ()
+        Right () -> assertBool "fileCopyWith's up refused the hard link" False
+    st <- Posix.getFileStatus src
+    assertEqual "still two names for one inode" 2 (Posix.linkCount st)
+    downOfNode (FS.fileCopy src hard)
+    assertBool "down left the hard link" =<< doesFileExist hard
+    assertBool "and the source" =<< doesFileExist src
+
+-- | The refusal is only for the same file: a copy between distinct files, or
+-- onto an absent target, goes up as before.
+fileCopyDistinctStillCopies :: IO ()
+fileCopyDistinctStillCopies = withTempDir $ \d -> do
+    let src = d </> "script.sql"
+        other = d </> "other.sql"
+    C8.writeFile src "select 1;\n"
+    upOf (FS.fileCopy src other)
+    assertEqual "copied onto an absent target" "select 1;\n" =<< C8.readFile other
+    C8.writeFile src "select 2;\n"
+    upOf (FS.fileCopy src other)
+    assertEqual "copied onto an existing distinct file" "select 2;\n" =<< C8.readFile other
+
+-- | A copy node's own @up@ / @down@, without its enclosing directory.
+upOf :: Op -> IO ()
+upOf o = maybe (assertBool "a copy node" False) (up . extension) (opAct o)
+
+downOfNode :: Op -> IO ()
+downOfNode o = maybe (assertBool "a copy node" False) (down . extension) (opAct o)
