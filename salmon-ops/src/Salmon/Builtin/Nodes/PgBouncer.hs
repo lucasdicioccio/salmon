@@ -298,7 +298,29 @@ data BouncerConfig
     -- what every declaration rendered before this field existed. Strict, so
     -- a record construction that leaves it out is a compile error rather
     -- than a warning and a crash when the ini is rendered.
+    , bouncer_stats_users :: ![Text]
+    -- ^ @stats_users@: users allowed on the admin console for its read-only
+    -- @SHOW@s only (a metrics exporter, say). Like 'bouncer_admin_users',
+    -- each one authenticates from the auth file, so it also belongs in
+    -- 'bouncer_users'. Empty renders no line (every declaration before the
+    -- field). Strict, as 'bouncer_auth'.
+    , bouncer_ignore_startup_parameters :: ![Text]
+    -- ^ @ignore_startup_parameters@: startup parameters a client may send
+    -- and pgbouncer then ignores instead of refusing the connection. Go's
+    -- @lib\/pq@ (hence @pgbouncer_exporter@) always sends
+    -- @extra_float_digits@, which pgbouncer 1.24 refuses unless listed
+    -- here ('exporterStartupParameters'). Empty renders no line. Strict, as
+    -- 'bouncer_auth'.
     }
+
+{- | The startup parameters a @pgbouncer_exporter@ (built on Go's @lib\/pq@)
+sends that pgbouncer refuses by default: without
+@ignore_startup_parameters = extra_float_digits@ the exporter's first ping
+fails with @unsupported startup parameter: extra_float_digits@ (observed,
+pgbouncer 1.24.1 and Debian trixie's exporter 0.10.2), and it exits.
+-}
+exporterStartupParameters :: [Text]
+exporterStartupParameters = ["extra_float_digits"]
 
 {- | How pgbouncer authenticates its clients, and so what its @auth_file@
 holds -- which also decides how it can log in to the upstream.
@@ -520,6 +542,8 @@ renderIni cfg =
                 ]
             , ["server_login_retry = " <> Text.pack (show n) | Just n <- [cfg.bouncer_server_login_retry]]
             , ["admin_users = " <> Text.intercalate "," cfg.bouncer_admin_users | not (null cfg.bouncer_admin_users)]
+            , ["stats_users = " <> Text.intercalate "," cfg.bouncer_stats_users | not (null cfg.bouncer_stats_users)]
+            , ["ignore_startup_parameters = " <> Text.intercalate "," cfg.bouncer_ignore_startup_parameters | not (null cfg.bouncer_ignore_startup_parameters)]
             , maybe [] (\path -> ["", "%include " <> Text.pack path]) cfg.bouncer_routing_file
             ]
   where

@@ -94,6 +94,7 @@ import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Patroni as Patroni
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified SreBox.AppInstance as App
@@ -121,7 +122,7 @@ import ControlPlane.Gen (
     showT,
     tierProblemsOn,
  )
-import ControlPlane.Patroni.Monitoring (agentSpecOf, collectorOf, haproxyMetricsPortOf, monitoringProblems)
+import ControlPlane.Patroni.Monitoring (agentSpecOf, bouncerStatsOf, collectorOf, exporterConfigOf, haproxyMetricsPortOf, monitoringProblems)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
 import ControlPlane.Spec
@@ -361,6 +362,7 @@ plannedBouncers cp =
                     (\r -> BouncerReplicas (fromMaybe defaultReplicaPort r.rep_port) (nub (map databaseOf (replicaApps cp))) r.rep_alias_suffix)
                         <$> cp.cp_replicas
                 , bset_agent = agentSpecOf <$> cp.cp_monitoring
+                , bset_stats = bouncerStatsOf =<< cp.cp_monitoring
                 }
         }
     | b <- cp.cp_bouncers
@@ -516,7 +518,10 @@ haproxyConfigOf s =
 box's leader listener, in the bouncer's order
 ('PgBouncer.leaderUpstreamInOrder'), every role's password from its file
 ('PgBouncer.ScramAuth', so it answers an @md5@ or a @scram-sha-256@
-upstream), transaction pooling as the pair's bouncers.
+upstream), transaction pooling as the pair's bouncers. With 'bset_stats',
+the exporter's stats user too (auth file, @stats_users@) and
+@ignore_startup_parameters = extra_float_digits@, which its driver needs;
+without, nothing of it is rendered.
 -}
 bouncerConfigOf :: BouncerSetup -> Either Text PgBouncer.BouncerConfig
 bouncerConfigOf s = do
@@ -535,7 +540,7 @@ bouncerConfigOf s = do
             , PgBouncer.bouncer_listen_addr = "*"
             , PgBouncer.bouncer_listen_port = s.bset_listen_port
             , PgBouncer.bouncer_databases = dbs
-            , PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile u.bu_role u.bu_password_file | u <- s.bset_users]
+            , PgBouncer.bouncer_users = [PgBouncer.AuthUserPasswordFile u.bu_role u.bu_password_file | u <- s.bset_users] <> [Exporter.statsAuthUser e | Just e <- [exporter]]
             , PgBouncer.bouncer_pool_mode = PgBouncer.TransactionPooling
             , PgBouncer.bouncer_max_client_conn = s.bset_max_client_conn
             , PgBouncer.bouncer_default_pool_size = s.bset_default_pool_size
@@ -543,7 +548,11 @@ bouncerConfigOf s = do
             , PgBouncer.bouncer_admin_users = []
             , PgBouncer.bouncer_routing_file = Nothing
             , PgBouncer.bouncer_auth = PgBouncer.ScramAuth
+            , PgBouncer.bouncer_stats_users = [e.exporter_stats_user | Just e <- [exporter]]
+            , PgBouncer.bouncer_ignore_startup_parameters = concat [PgBouncer.exporterStartupParameters | Just _ <- [exporter]]
             }
+  where
+    exporter = exporterConfigOf s.bset_listen_port <$> s.bset_stats
 
 -------------------------------------------------------------------------------
 -- Refusals

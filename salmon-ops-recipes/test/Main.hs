@@ -82,6 +82,7 @@ import qualified Test.ClickHouseClusterSpec as ClickHouseClusterSpec
 import qualified Test.ClickHouseBackupSpec as ClickHouseBackupSpec
 import qualified Test.PeerDBSpec as PeerDBSpec
 import qualified Test.PgBouncerSpec as PgBouncerSpec
+import qualified Test.PgBouncerExporterSpec as PgBouncerExporterSpec
 import qualified Test.PgBouncerSandboxSpec as PgBouncerSandboxSpec
 import qualified Test.PgBouncerScramSpec as PgBouncerScramSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
@@ -366,6 +367,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , ClickHouseBackupSpec.tests
             , PeerDBSpec.tests
             , PgBouncerSpec.tests
+            , PgBouncerExporterSpec.tests
             , ClickHouseMigrationsSpec.tests
             , HaproxySpec.tests
             , MonitoringSpec.tests

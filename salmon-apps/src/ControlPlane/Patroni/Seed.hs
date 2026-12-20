@@ -44,6 +44,7 @@ module ControlPlane.Patroni.Seed (
     ReplicasSeed (..),
     ReplicaAppSeed (..),
     MonitoringSeed (..),
+    PgBouncerMetricsSeed (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -346,9 +347,11 @@ here installs the collector, nor writes alert rules or dashboards.
   which says how many members pass each listener's check.
 * __Every machine__ (members, boxes, bouncers): Prometheus' node_exporter,
   with its systemd collector reporting @patroni.service@,
-  @haproxy.service@ and @pgbouncer.service@. PgBouncer itself exports
-  nothing without a stats login, so a bouncer is watched through its unit
-  and its machine only.
+  @haproxy.service@ and @pgbouncer.service@.
+* __Every bouncer__, with 'mon_pgbouncer' only: PgBouncer's own metrics
+  (pools, clients waiting, server connections, per-database stats), from
+  @pgbouncer_exporter@ logged in to its admin console as a stats user.
+  Without it a bouncer is watched through its unit and its machine only.
 
 Plain HTTP, no authentication, at the addresses the declaration already
 uses (a member's 'cm_address', a box's 'hb_for_bouncers', a bouncer's
@@ -372,8 +375,43 @@ data MonitoringSeed
     , mon_labels :: Maybe (Map Text Text)
     -- ^ added to every target (e.g. @env@). The labels this sets itself
     -- (@job@, @cp_*@) cannot be overridden.
+    , mon_pgbouncer :: Maybe PgBouncerMetricsSeed
+    -- ^ PgBouncer's own metrics on every bouncer. Absent: no bouncer's
+    -- file, unit, @ref@, @help@, @note@ or directive changes, and the
+    -- targets file lists what it listed.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON MonitoringSeed
 instance ToJSON MonitoringSeed
+
+{- | PgBouncer's own metrics, on every bouncer: Prometheus'
+@pgbouncer_exporter@ (Debian's @prometheus-pgbouncer-exporter@) beside
+PgBouncer, logged in to PgBouncer's admin console as 'pgm_stats_user', a
+user PgBouncer lets run its read-only @SHOW@s (@stats_users@) and nothing
+else. Turning it on rewrites each bouncer's @pgbouncer.ini@ and auth file,
+so each PgBouncer restarts once.
+
+The password is a pre-provisioned file on each bouncer ('pgm_password_file'),
+read at @up@\/@check@ time only, never when the graph is built, and never in
+argv, a note or a report: PgBouncer's auth file gets it as it gets the
+applications' roles', and the exporter gets a @.pgpass@ derived from it
+(@\/etc\/pgbouncer\/exporter.pgpass@, @0600@ @postgres@). No Postgres role
+is made: the stats user exists in PgBouncer only.
+-}
+data PgBouncerMetricsSeed
+    = PgBouncerMetricsSeed
+    { pgm_stats_user :: Text
+    -- ^ a plain lower-case identifier, not an application's role and not
+    -- @pgbouncer@.
+    , pgm_password_file :: FilePath
+    -- ^ on /each bouncer/, a file holding the password alone, read verbatim
+    -- (no trailing newline: neither file it goes into can hold one).
+    -- Absolute.
+    , pgm_port :: Maybe Int
+    -- ^ the exporter's, on 'mon_agent_listen' of every bouncer. Absent: 9127.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON PgBouncerMetricsSeed
+instance ToJSON PgBouncerMetricsSeed

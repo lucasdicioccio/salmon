@@ -133,6 +133,8 @@ tests =
             , PgBouncer.bouncer_admin_users = []
             , PgBouncer.bouncer_routing_file = Just "/etc/pgbouncer/routing.ini"
             , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
+            , PgBouncer.bouncer_stats_users = []
+            , PgBouncer.bouncer_ignore_startup_parameters = []
             }
 
     nginx :: Nginx.NginxConfig
