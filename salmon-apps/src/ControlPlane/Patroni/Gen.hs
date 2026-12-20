@@ -125,7 +125,7 @@ import ControlPlane.Gen (
     tierProblemsOn,
  )
 import ControlPlane.Patroni.Alerts (alertRulesOf, alertsProblems)
-import ControlPlane.Patroni.Monitoring (agentSpecOf, bouncerStatsOf, collectorOf, exporterConfigOf, haproxyMetricsPortOf, monitoringProblems)
+import ControlPlane.Patroni.Monitoring (agentSpecOf, bouncerStatsOf, collectorOf, exporterConfigOf, haproxyMetricsCrtOf, haproxyMetricsPortOf, haproxyMetricsUserlistOf, monitoringProblems)
 import ControlPlane.Patroni.Seed
 import ControlPlane.Seed (AppSeed (..), HardwareProfile (..), InstanceSeed (..))
 import ControlPlane.Spec
@@ -333,6 +333,8 @@ plannedHaproxies cp =
                 , hset_maxconn = max 100 (sum [poolSizeOf cp b * (length cp.cp_apps + length (replicaApps cp)) | b <- cp.cp_bouncers])
                 , hset_replicas = haproxyReplicas <$> cp.cp_replicas
                 , hset_metrics_port = haproxyMetricsPortOf <$> cp.cp_monitoring
+                , hset_metrics_crt = haproxyMetricsCrtOf =<< cp.cp_monitoring
+                , hset_metrics_userlist = haproxyMetricsUserlistOf =<< cp.cp_monitoring
                 , hset_agent = agentSpecOf <$> cp.cp_monitoring
                 }
         }
@@ -550,6 +552,8 @@ haproxyConfigOf s =
         { Haproxy.haproxy_listeners = leaderListener s.hset_listen_port : maybe [] (pure . replicaListener) s.hset_replicas
         , Haproxy.haproxy_maxconn = s.hset_maxconn
         , Haproxy.haproxy_prometheus = (,) "*" <$> s.hset_metrics_port
+        , Haproxy.haproxy_prometheus_crt = s.hset_metrics_crt
+        , Haproxy.haproxy_prometheus_userlist = s.hset_metrics_userlist
         }
   where
     members = [Haproxy.Member m.ms_name m.ms_address s.hset_pg_port s.hset_rest_port | m <- s.hset_members]

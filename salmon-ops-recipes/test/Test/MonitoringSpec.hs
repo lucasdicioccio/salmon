@@ -41,6 +41,7 @@ tests =
         "Salmon.Builtin.Nodes.Monitoring"
         [ agentTests
         , targetTests
+        , scrapeConfigTests
         , properties
         ]
 
@@ -100,6 +101,31 @@ agentTests =
                         , Monitoring.agent_extra_flags = ["--web.config.file=$HOME/x", "-v"]
                         }
                 )
+        , testCase "a web configuration is one flag after the listen address, and renders nothing when absent" $ do
+            assertEqual "" Nothing (Monitoring.agent_web_config agent)
+            assertEqual "" ["--web.listen-address=10.0.0.1:9100", "--web.config.file=/etc/prometheus/web.yml"] (Monitoring.agentArgs agent{Monitoring.agent_web_config = Just "/etc/prometheus/web.yml"})
+        , testCase "a web configuration must be an absolute path systemd passes through" $
+            assertEqual
+                ""
+                [ "web config \"web.yml\" is not an absolute path"
+                , "web config \"/etc/prometheus/my web.yml\" is not a path systemd passes through untouched"
+                ]
+                (Monitoring.validateAgent agent{Monitoring.agent_web_config = Just "web.yml"} <> Monitoring.validateAgent agent{Monitoring.agent_web_config = Just "/etc/prometheus/my web.yml"})
+        , testCase "with a web configuration, a node before the unit asks that it exists; without, there is none" $ do
+            let webRef = mkRef "monitoring-agent-web-config" ("/etc/prometheus/web.yml" :: FilePath)
+                refsOf o = [act.extension.ref | act <- nodesOf o]
+            assertBool "" (webRef `elem` refsOf (Monitoring.setup silent ignoreTrack ignoreTrack agent{Monitoring.agent_web_config = Just "/etc/prometheus/web.yml"}))
+            assertBool "" (webRef `notElem` refsOf (Monitoring.setup silent ignoreTrack ignoreTrack agent))
+        , testCase "the web-configuration node: missing fails up, present is satisfied; it never changes the file" $ withTempDir $ \tmp -> do
+            let file = tmp </> "web.yml"
+            ok <- runUp (Monitoring.webConfigInPlace file)
+            assertBool "up fails while the file is missing" (not ok)
+            Text.writeFile file "basic_auth_users: {}\n"
+            ok' <- runUp (Monitoring.webConfigInPlace file)
+            assertBool "up succeeds once it is there" ok'
+            down' <- runDown (Monitoring.webConfigInPlace file)
+            assertBool "down" down'
+            Text.readFile file >>= assertEqual "the file is the operator's: untouched, still there" "basic_auth_users: {}\n"
         , testCase "run down disables the exporter's unit: one systemd-service node, the default note" $
             assertEqual
                 ""
@@ -168,6 +194,80 @@ targetTests =
             ok <- runUp (Monitoring.scrapeTargets (Monitoring.ScrapeTargets path [Monitoring.TargetGroup Map.empty [Monitoring.Target "h" 0]]))
             assertBool "the pass reported a failure" (not ok)
             assertBool "nothing was written" . not =<< doesFileExist path
+        ]
+
+scrapeConfigTests :: TestTree
+scrapeConfigTests =
+    testGroup
+        "scrape configuration"
+        [ testCase "the file: a plain job, then a TLS job with basic auth, each keeping its own job label" $
+            assertEqual "" scrapeGolden (Monitoring.renderScrapeConfig scrapeJobs)
+        , testCase "no jobs is an empty list" $
+            assertEqual "" "# written by salmon (Salmon.Builtin.Nodes.Monitoring); edits are overwritten\nscrape_configs: []\n" (Monitoring.renderScrapeConfig [])
+        , testCase "a job label is matched literally" $
+            assertBool "" ("regex: \"a\\\\.b\"" `Text.isInfixOf` Monitoring.renderScrapeConfig [(scrapeJobs !! 0){Monitoring.sj_keep_job = Just "a.b"}])
+        , testCase "a sound configuration has nothing said against it" $
+            assertEqual "" [] (Monitoring.validateScrapeConfig (Monitoring.ScrapeConfig "/etc/prometheus/scrape/db.yml" scrapeJobs))
+        , testCase "objections are collected, not first-found; a password never goes over plain HTTP" $
+            assertEqual
+                ""
+                [ "file \"scrape.yml\" is not an absolute path"
+                , "scrape job \"db-node\" is declared more than once"
+                , "scrape job \"db-node\" names the relative path \"pw\""
+                , "scrape job \"db-node\" would send its password over plain HTTP"
+                ]
+                ( Monitoring.validateScrapeConfig
+                    (Monitoring.ScrapeConfig "scrape.yml" [scrapeJobs !! 1, (scrapeJobs !! 1){Monitoring.sj_ca_file = Nothing, Monitoring.sj_basic_auth = Just ("prometheus", "pw")}])
+                )
+        , testCase "up writes the file into a shared directory, down removes the file and leaves the directory" $ withTempDir $ \tmp -> do
+            let file = tmp </> "scrape" </> "db.yml"
+            ok <- runUp (Monitoring.scrapeConfig (Monitoring.ScrapeConfig file scrapeJobs))
+            assertBool "up" ok
+            Text.readFile file >>= assertEqual "" scrapeGolden
+            down' <- runDown (Monitoring.scrapeConfig (Monitoring.ScrapeConfig file scrapeJobs))
+            assertBool "down" down'
+            doesFileExist file >>= assertBool "gone" . not
+            doesDirectoryExist (tmp </> "scrape") >>= assertBool "the directory stays"
+        , testCase "an invalid configuration fails the node and writes nothing" $ withTempDir $ \tmp -> do
+            let file = tmp </> "db.yml"
+            ok <- runUp (Monitoring.scrapeConfig (Monitoring.ScrapeConfig file [(scrapeJobs !! 1){Monitoring.sj_ca_file = Nothing}]))
+            assertBool "up fails" (not ok)
+            doesFileExist file >>= assertBool "nothing written" . not
+        ]
+
+scrapeJobs :: [Monitoring.ScrapeJob]
+scrapeJobs =
+    [ Monitoring.ScrapeJob "db-patroni" ["/etc/prometheus/file_sd/db.json"] (Just "patroni") Nothing Nothing
+    , Monitoring.ScrapeJob "db-node" ["/etc/prometheus/file_sd/db.json"] (Just "node") (Just "/etc/prometheus/ca.pem") (Just ("prometheus", "/etc/prometheus/scrape-password"))
+    ]
+
+scrapeGolden :: Text
+scrapeGolden =
+    Text.unlines
+        [ "# written by salmon (Salmon.Builtin.Nodes.Monitoring); edits are overwritten"
+        , "scrape_configs:"
+        , "  - job_name: \"db-patroni\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"patroni\""
+        , "        action: \"keep\""
+        , "  - job_name: \"db-node\""
+        , "    scheme: \"https\""
+        , "    tls_config:"
+        , "      ca_file: \"/etc/prometheus/ca.pem\""
+        , "    basic_auth:"
+        , "      username: \"prometheus\""
+        , "      password_file: \"/etc/prometheus/scrape-password\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"node\""
+        , "        action: \"keep\""
         ]
 
 properties :: TestTree

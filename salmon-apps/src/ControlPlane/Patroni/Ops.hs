@@ -449,12 +449,18 @@ haproxyTargetOp s =
         actions
             { ref = mkRef "patroni-control-plane-haproxy" (s.hset_scope, s.hset_name)
             , help = "HAProxy box " <> s.hset_name <> " of " <> s.hset_scope <> ": to whichever member answers /primary"
-            , notes = actions.notes <> [replicaNote r | Just r <- [s.hset_replicas]] <> [metricsNote p | Just p <- [s.hset_metrics_port]]
+            , notes = actions.notes <> [replicaNote r | Just r <- [s.hset_replicas]] <> [metricsNote p | Just p <- [s.hset_metrics_port]] <> metricsSecurityNotes s
             }
 
 -- | Where a box's HAProxy exporter listens, for @notes@ (only when it has one).
 metricsNote :: Int -> Text.Text
 metricsNote p = "HAProxy's Prometheus exporter on port " <> Text.pack (show p) <> ", GET /metrics"
+
+-- | How a box's exporter is protected, for @notes@ (only when it is: paths, never contents).
+metricsSecurityNotes :: HaproxySetup -> [Text.Text]
+metricsSecurityNotes s =
+    ["the exporter over TLS, certificate from " <> Text.pack f | Just f <- [s.hset_metrics_crt]]
+        <> ["the exporter behind basic auth, userlist from " <> Text.pack f | Just f <- [s.hset_metrics_userlist]]
 
 {- | What a box's replica listener asks, for @notes@ (only when the box has
 one: a box without it says what it said before).

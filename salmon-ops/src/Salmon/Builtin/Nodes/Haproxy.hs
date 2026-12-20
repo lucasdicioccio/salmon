@@ -56,7 +56,7 @@ import Data.List (group, sort)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.FilePath ((</>))
+import System.FilePath (isAbsolute, (</>))
 
 -------------------------------------------------------------------------------
 
@@ -149,9 +149,22 @@ data HaproxyConfig
     -- ^ bind address and port of the read-only status page, if wanted
     , haproxy_prometheus :: Maybe (Text, Int)
     -- ^ bind address and port of HAProxy's own Prometheus exporter
-    -- (@GET \/metrics@, plain HTTP, no authentication), if wanted. Needs a
+    -- (@GET \/metrics@; plain HTTP and no authentication unless the two
+    -- fields below say otherwise), if wanted. Needs a
     -- HAProxy built with it (@USE_PROMEX@; Debian's is). Absent renders
     -- nothing, so a configuration without it is the file it was.
+    , haproxy_prometheus_crt :: Maybe FilePath
+    -- ^ the exporter over TLS (@bind ... ssl crt FILE@): a pre-provisioned
+    -- PEM holding the certificate, its chain and its key, readable by
+    -- 'haproxy_user'. Salmon writes its path, never reads it. 'Nothing'
+    -- renders nothing.
+    , haproxy_prometheus_userlist :: Maybe FilePath
+    -- ^ the exporter behind basic authentication: a pre-provisioned HAProxy
+    -- configuration fragment declaring @userlist salmon_metrics@ (its
+    -- @user NAME password CRYPT-HASH@ lines), loaded by the unit as a second
+    -- @-f@ before @haproxy.cfg@. Salmon writes its path, never reads it, and
+    -- does not watch it: a changed fragment reaches HAProxy at its next
+    -- restart or reload, which is the operator's. 'Nothing' renders nothing.
     , haproxy_user :: Text
     -- ^ who the process runs as. The Debian package creates @haproxy@; a
     -- listener on a port below 1024 needs somebody who may bind it.
@@ -180,6 +193,8 @@ patroniRouter members =
         , haproxy_idle_timeout_seconds = 1800
         , haproxy_stats = Nothing
         , haproxy_prometheus = Nothing
+        , haproxy_prometheus_crt = Nothing
+        , haproxy_prometheus_userlist = Nothing
         , haproxy_user = "haproxy"
         , haproxy_group = "haproxy"
         }
@@ -200,6 +215,9 @@ validate cfg =
         , ["listener name \"stats\" is taken by the status page" | Just _ <- [cfg.haproxy_stats], "stats" `elem` listenerNames]
         , ["listener name \"prometheus\" is taken by the metrics exporter" | Just _ <- [cfg.haproxy_prometheus], "prometheus" `elem` listenerNames]
         , ["member name " <> quoted n <> " is declared more than once" | n <- duplicates memberNames]
+        , [what <> " is set without the metrics exporter" | (what, Just _) <- exporterFiles, Nothing <- [cfg.haproxy_prometheus]]
+        , [what <> " " <> quoted (Text.pack f) <> " is not an absolute path" | (what, Just f) <- exporterFiles, not (isAbsolute f)]
+        , [what <> " " <> quoted (Text.pack f) <> " is not one word" | (what, Just f) <- exporterFiles, not (oneWord (Text.pack f))]
         , ["port " <> tshow p <> " is bound more than once" | p <- duplicates boundPorts]
         , ["port " <> tshow p <> " is not a port" | p <- boundPorts <> memberPorts, p < 1 || p > 65535]
         , ["bind address " <> quoted a <> " is not one word" | a <- bindAddrs, not (oneWord a)]
@@ -213,6 +231,7 @@ validate cfg =
     lagBound (ReplicaWithin b) = Just b
     lagBound (ReadOnlyWithin b) = Just b
     lagBound _ = Nothing
+    exporterFiles = [("the exporter's certificate", cfg.haproxy_prometheus_crt), ("the exporter's userlist", cfg.haproxy_prometheus_userlist)]
     listenerNames = fmap (.listener_name) cfg.haproxy_listeners
     memberNames = fmap (.member_name) cfg.haproxy_members
     boundPorts = fmap (.listener_port) cfg.haproxy_listeners <> maybe [] (\(_, p) -> [p]) cfg.haproxy_stats <> maybe [] (\(_, p) -> [p]) cfg.haproxy_prometheus
@@ -276,10 +295,12 @@ renderConfig cfg =
         [ ""
         , "frontend prometheus"
         , "    mode http"
-        , "    bind " <> addr <> ":" <> tshow port
-        , "    http-request use-service prometheus-exporter if { path /metrics }"
-        , "    no log"
+        , "    bind " <> addr <> ":" <> tshow port <> maybe "" (\crt -> " ssl crt " <> Text.pack crt) cfg.haproxy_prometheus_crt
         ]
+            <> ["    http-request auth realm metrics unless { http_auth(" <> metricsUserlist <> ") }" | Just _ <- [cfg.haproxy_prometheus_userlist]]
+            <> [ "    http-request use-service prometheus-exporter if { path /metrics }"
+               , "    no log"
+               ]
 
     renderListener :: Listener -> [Text]
     renderListener l =
@@ -324,6 +345,12 @@ renderConfig cfg =
 
 tshow :: (Show a) => a -> Text
 tshow = Text.pack . show
+
+{- | The userlist 'haproxy_prometheus_userlist''s fragment must declare
+(@userlist salmon_metrics@), which the exporter's frontend asks.
+-}
+metricsUserlist :: Text
+metricsUserlist = "salmon_metrics"
 
 -------------------------------------------------------------------------------
 
@@ -373,7 +400,16 @@ systemdConfig cfg = Systemd.Config Systemd.System "/etc/systemd/system" "haproxy
     svc = Systemd.Service Systemd.Simple cfg.haproxy_user cfg.haproxy_group "0022" start Systemd.OnFailure Systemd.Process cfg.haproxy_config_dir Systemd.noHardening
 
     start :: Systemd.Start
-    start = Systemd.Start "/usr/sbin/haproxy" ["-W", "-db", "-f", Text.pack (configPath cfg)]
+    start = Systemd.Start "/usr/sbin/haproxy" (haproxyArgs cfg)
 
     install :: Systemd.Install
     install = Systemd.Install "multi-user.target"
+
+{- | HAProxy's command line after the executable: master-worker in the
+foreground, the exporter's userlist fragment (if any) then @haproxy.cfg@.
+-}
+haproxyArgs :: HaproxyConfig -> [Text]
+haproxyArgs cfg =
+    ["-W", "-db"]
+        <> concat [["-f", Text.pack f] | Just f <- [cfg.haproxy_prometheus_userlist]]
+        <> ["-f", Text.pack (configPath cfg)]

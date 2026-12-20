@@ -89,6 +89,7 @@ import qualified Test.PgBouncerScramSpec as PgBouncerScramSpec
 import qualified Test.ClickHouseMigrationsSpec as ClickHouseMigrationsSpec
 import qualified Test.HaproxySpec as HaproxySpec
 import qualified Test.MonitoringSpec as MonitoringSpec
+import qualified Test.MonitoringTlsSpec as MonitoringTlsSpec
 import qualified Test.NginxEdgeSpec as NginxEdgeSpec
 import qualified Test.EtcdSpec as EtcdSpec
 import qualified Test.PatroniSpec as PatroniSpec
@@ -252,6 +253,8 @@ main = JWTSigningSpec.unlessSigningChild $ do
                   , -- second, so a -p on it pulls in only the light one above; a
                     -- container of its own, no PATH shim
                     PgBouncerSandboxSpec.tests
+                  , -- a container of its own, no PATH shim: exporters over TLS, Prometheus scraping them
+                    MonitoringTlsSpec.tests
                   , -- an Alpine container and an nft shim on PATH: about ten seconds
                     NetfilterVmsSpec.sandboxTests
                   , PgBouncerScramSpec.tests

@@ -46,6 +46,7 @@ module ControlPlane.Patroni.Seed (
     MonitoringSeed (..),
     PgBouncerMetricsSeed (..),
     AlertsSeed (..),
+    MonitoringSecurity (..),
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -54,6 +55,7 @@ import Data.Text (Text)
 import GHC.Generics (Generic)
 
 import ControlPlane.Seed (AppSeed, DnsSeed, HardwareProfile, LbSeed)
+import ControlPlane.Spec (ScrapeBasicAuth)
 import ControlPlane.Terraform (TerraformAddresses)
 
 -- | One deployment: a Patroni cluster, its bouncers, the applications, the load balancers.
@@ -368,7 +370,10 @@ of their own, only when 'mon_alerts' asks for them.
 Plain HTTP, no authentication, at the addresses the declaration already
 uses (a member's 'cm_address', a box's 'hb_for_bouncers', a bouncer's
 'pb_for_apps', each else its ssh host): the collector must reach them, and
-whatever else reaches them can read them.
+whatever else reaches them can read them, unless 'mon_security' puts
+node_exporter and HAProxy's exporter behind TLS (and basic auth). Patroni's
+@\/metrics@ stays plain HTTP either way: it is its REST API's, which the
+boxes' checks use too.
 -}
 data MonitoringSeed
     = MonitoringSeed
@@ -394,6 +399,11 @@ data MonitoringSeed
     , mon_alerts :: Maybe AlertsSeed
     -- ^ Prometheus alert rules over these targets, in a file of their own
     -- ("ControlPlane.Patroni.Alerts"). Absent: no rules, nothing written.
+    , mon_security :: Maybe MonitoringSecurity
+    -- ^ TLS, and basic auth if wanted, on node_exporter, HAProxy's
+    -- exporter and (with 'mon_pgbouncer') pgbouncer_exporter, and the
+    -- collector's matching scrape configuration. Absent: plain HTTP, as
+    -- before.
     }
     deriving (Eq, Show, Generic)
 
@@ -461,3 +471,50 @@ data AlertsSeed
 
 instance FromJSON AlertsSeed
 instance ToJSON AlertsSeed
+
+{- | TLS and authentication on the exporters, from pre-provisioned files
+only: salmon writes their paths into units, @haproxy.cfg@ and the scrape
+configuration, and never reads them. Three places hold them:
+
+* __every machine__: 'msec_agent_web_config', node_exporter's web
+  configuration (@tls_server_config@ with the machine's certificate and key,
+  and @basic_auth_users@ with a bcrypt hash if 'msec_basic_auth' is set).
+  With 'mon_pgbouncer', every bouncer's pgbouncer_exporter reads the same
+  file, so there it and the key it names must be readable by both
+  exporters' accounts (@prometheus@ and @pgbouncer-exporter@);
+* __every HAProxy box__: 'msec_haproxy_crt' (certificate, chain and key in
+  one PEM) and, with 'msec_basic_auth', 'msec_haproxy_userlist' (a fragment
+  declaring @userlist salmon_metrics@ with a crypt hash);
+* __the collector__: 'msec_ca_file' and 'msec_basic_auth''s password file,
+  named in the scrape configuration written at 'msec_scrape_config_file' on
+  the commanding machine, beside the targets file.
+
+The certificates must name the address each target is scraped at (the
+targets file's hosts). Nothing here checks that the files agree with one
+another: that the web configuration demands the password the collector
+sends is the operator's.
+-}
+data MonitoringSecurity
+    = MonitoringSecurity
+    { msec_scrape_config_file :: FilePath
+    -- ^ the collector's scrape configuration (Prometheus
+    -- @scrape_config_files@), written on the commanding machine. Absolute,
+    -- @.yml@ or @.yaml@.
+    , msec_ca_file :: FilePath
+    -- ^ on the collector: the CA that verifies the exporters' certificates.
+    , msec_basic_auth :: Maybe ScrapeBasicAuth
+    -- ^ on the collector: the username it sends and the file its password
+    -- is in. Absent: TLS only.
+    , msec_agent_web_config :: FilePath
+    -- ^ on every machine: node_exporter's web configuration (and, on a
+    -- bouncer with 'mon_pgbouncer', pgbouncer_exporter's).
+    , msec_haproxy_crt :: Maybe FilePath
+    -- ^ on every box: the exporter's PEM. Required when there are boxes.
+    , msec_haproxy_userlist :: Maybe FilePath
+    -- ^ on every box: the userlist fragment. Required with
+    -- 'msec_basic_auth' when there are boxes, refused without it.
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON MonitoringSecurity
+instance ToJSON MonitoringSecurity

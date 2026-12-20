@@ -57,6 +57,7 @@ tests =
         , testGroup "refusals" refusalTests
         , testGroup "properties" propertyTests
         , testGroup "PgBouncer's own metrics (mon_pgbouncer)" pgbouncerTests
+        , testGroup "TLS and auth (mon_security)" securityTests
         ]
 
 mon0 :: MonitoringSeed
@@ -69,13 +70,18 @@ mon0 =
         , mon_labels = Just (Map.fromList [("env", "prod")])
         , mon_pgbouncer = Nothing
         , mon_alerts = Nothing
+        , mon_security = Nothing
         }
 
 seedM :: PatroniControlPlaneSeed
 seedM = seed0{cp_monitoring = Just mon0}
 
 newKeys :: [ByteString.ByteString]
-newKeys = ["\"ppl_scrape_targets\"", "\"mset_agent\"", "\"hset_metrics_port\"", "\"hset_agent\"", "\"bset_agent\"", "\"cp_monitoring\""]
+newKeys = ["\"ppl_scrape_targets\"", "\"mset_agent\"", "\"hset_metrics_port\"", "\"hset_agent\"", "\"bset_agent\"", "\"cp_monitoring\""] <> securityKeys
+
+-- | The keys 'mon_security' adds to directives (absent without it).
+securityKeys :: [ByteString.ByteString]
+securityKeys = ["\"ag_web_config\"", "\"hset_metrics_crt\"", "\"hset_metrics_userlist\"", "\"cset_scrape_config\"", "\"mon_security\"", "\"bst_web_config\""]
 
 -- | Every directive a plan sends: the deployment's and each machine's.
 directives :: PatroniPlan -> [Spec]
@@ -203,7 +209,7 @@ presentTests =
     , testCase "every machine's agent is the same: Debian's exporter, its systemd collector on the three units" $ do
         let plan = planOf seedM
             agents = nub ([pm.pm_setup.mset_agent | pm <- plan.ppl_members] <> [h.pha_setup.hset_agent | h <- plan.ppl_haproxies] <> [b.pbo_setup.bset_agent | b <- plan.ppl_bouncers])
-        assertEqual "" [Just (AgentSpec "0.0.0.0" 9100 ["patroni.service", "haproxy.service", "pgbouncer.service"])] agents
+        assertEqual "" [Just (AgentSpec "0.0.0.0" 9100 ["patroni.service", "haproxy.service", "pgbouncer.service"] Nothing)] agents
         case agents of
             [Just a] -> do
                 let cfg = agentConfigOf a
@@ -367,7 +373,7 @@ genMonitored = do
     labels <- elements [Nothing, Just Map.empty, Just (Map.fromList [("env", "prod"), ("team", "db \"core\"")])]
     file <- elements ["/etc/prometheus/file_sd/db.json", "/etc/prometheus/targets/db.yml"]
     pgbouncer <- elements [Nothing, Just pgm0, Just pgm0{pgm_port = Just 9300}]
-    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer Nothing)
+    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer Nothing Nothing)
 
 -------------------------------------------------------------------------------
 
@@ -424,7 +430,7 @@ pgbouncerTests =
         assertEqual "" [] [g | g <- collectorGroups seedM, Map.lookup "job" g.sg_labels == Just "pgbouncer"]
         assertEqual "" [] [e.help | b <- (planOf seedM).ppl_bouncers, e <- allExts (foldOf (bouncerTargetOp b.pbo_setup)), mentionsPgBouncerExporter e]
     , testCase "every bouncer carries the stats user and the exporter on node_exporter's address, 9127" $
-        assertEqual "" [Just (BouncerStats "pgbouncer_stats" "/etc/salmon/pg-bouncer-stats/password" "0.0.0.0" 9127)] (nub [b.pbo_setup.bset_stats | b <- (planOf seedP).ppl_bouncers])
+        assertEqual "" [Just (BouncerStats "pgbouncer_stats" "/etc/salmon/pg-bouncer-stats/password" "0.0.0.0" 9127 Nothing)] (nub [b.pbo_setup.bset_stats | b <- (planOf seedP).ppl_bouncers])
     , testCase "the ini gains stats_users and ignore_startup_parameters, nothing else; the auth file gains the stats user, last" $
         mapM_
             ( \(with, without) -> do
@@ -536,3 +542,246 @@ pgbouncerTests =
 
 mentionsPgBouncerExporter :: Extension -> Bool
 mentionsPgBouncerExporter e = any ("prometheus-pgbouncer-exporter" `Text.isInfixOf`) (e.help : e.notes)
+
+-- mon_security
+
+sec0 :: MonitoringSecurity
+sec0 =
+    MonitoringSecurity
+        { msec_scrape_config_file = "/etc/prometheus/scrape/prod-db.yml"
+        , msec_ca_file = "/etc/prometheus/tls/exporters-ca.pem"
+        , msec_basic_auth = Just (ScrapeBasicAuth "prometheus" "/etc/prometheus/secrets/scrape-password")
+        , msec_agent_web_config = "/etc/prometheus/node-exporter-web.yml"
+        , msec_haproxy_crt = Just "/etc/haproxy/metrics.pem"
+        , msec_haproxy_userlist = Just "/etc/haproxy/metrics-users.cfg"
+        }
+
+seedS, seedPS :: PatroniControlPlaneSeed
+seedS = seed0{cp_monitoring = Just mon0{mon_security = Just sec0}}
+-- with PgBouncer's own metrics too
+seedPS = seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just pgm0, mon_security = Just sec0}}
+
+-- | The plan as it would be without 'mon_security'.
+stripSecurity :: PatroniPlan -> PatroniPlan
+stripSecurity plan =
+    plan
+        { ppl_scrape_targets = (\c -> c{cset_scrape_config = Nothing}) <$> plan.ppl_scrape_targets
+        , ppl_members = [pm{pm_setup = pm.pm_setup{mset_agent = unweb <$> pm.pm_setup.mset_agent}} | pm <- plan.ppl_members]
+        , ppl_haproxies = [h{pha_setup = h.pha_setup{hset_metrics_crt = Nothing, hset_metrics_userlist = Nothing, hset_agent = unweb <$> h.pha_setup.hset_agent}} | h <- plan.ppl_haproxies]
+        , ppl_bouncers = [b{pbo_setup = b.pbo_setup{bset_agent = unweb <$> b.pbo_setup.bset_agent, bset_stats = unwebStats <$> b.pbo_setup.bset_stats}} | b <- plan.ppl_bouncers]
+        }
+  where
+    unweb a = a{ag_web_config = Nothing}
+    unwebStats st = st{bst_web_config = Nothing}
+
+securityTests :: [TestTree]
+securityTests =
+    [ testCase "without it, a monitored deployment's directives carry none of its keys" $
+        mapM_ (\d -> assertBool (show (encoded d)) (not (any (`ByteString.isInfixOf` encoded d) securityKeys))) (directives (planOf seedM))
+    , testCase "it only adds: the plan without its fields is the monitored plan without it" $ do
+        assertEqual "" [] (patroniProblems seedS)
+        assertEqual "" (planOf seedM) (stripSecurity (planOf seedS))
+    , testCase "the targets file is the same file with it: host names, ports and labels, no path, no credential" $
+        assertEqual "" (Monitoring.renderTargets (scrapeTargetsOf (collectorSetup seedM)).scrape_groups) (Monitoring.renderTargets (scrapeTargetsOf (collectorSetup seedS)).scrape_groups)
+    , testCase "every machine's node_exporter is started with the web configuration" $ do
+        let plan = planOf seedS
+            agents = nub ([pm.pm_setup.mset_agent | pm <- plan.ppl_members] <> [h.pha_setup.hset_agent | h <- plan.ppl_haproxies] <> [b.pbo_setup.bset_agent | b <- plan.ppl_bouncers])
+        case agents of
+            [Just a] -> do
+                let cfg = agentConfigOf a
+                assertEqual "" [] (Monitoring.validateAgent cfg)
+                assertEqual
+                    ""
+                    ["ExecStart=/usr/bin/prometheus-node-exporter --web.listen-address=0.0.0.0:9100 --web.config.file=/etc/prometheus/node-exporter-web.yml --collector.systemd --collector.systemd.unit-include=(patroni[.]service|haproxy[.]service|pgbouncer[.]service)"]
+                    [l | l <- Text.lines (Systemd.render_config (Monitoring.systemdConfig cfg)), "ExecStart=" `Text.isPrefixOf` l]
+                assertBool "" (any ("web configuration (TLS, auth) from /etc/prometheus/node-exporter-web.yml" `Text.isInfixOf`) [agentNote a])
+            _ -> assertFailure ("one agent: " <> show agents)
+    , testCase "every machine's agent waits for its web configuration to be in place" $ do
+        let plan = planOf seedS
+            ops = [memberTargetOp pm.pm_setup | pm <- plan.ppl_members] <> [haproxyTargetOp h.pha_setup | h <- plan.ppl_haproxies] <> [bouncerTargetOp b.pbo_setup | b <- plan.ppl_bouncers]
+        mapM_ (\o -> assertBool "" (mkRef "monitoring-agent-web-config" ("/etc/prometheus/node-exporter-web.yml" :: FilePath) `elem` Dag.dagOrder (foldOf o))) ops
+    , testCase "every box: the exporter binds with TLS, asks for basic auth, and the unit loads the userlist first" $ do
+        let plan = planOf seedS
+        assertEqual "" 2 (length plan.ppl_haproxies)
+        mapM_
+            ( \h -> do
+                let cfg = haproxyConfigOf h.pha_setup
+                    rendered = Haproxy.renderConfig cfg
+                assertEqual "" [] (Haproxy.validate cfg)
+                assertBool (Text.unpack rendered) ("    bind *:8404 ssl crt /etc/haproxy/metrics.pem\n    http-request auth realm metrics unless { http_auth(salmon_metrics) }\n    http-request use-service prometheus-exporter if { path /metrics }\n" `Text.isInfixOf` rendered)
+                assertEqual "" ["-W", "-db", "-f", "/etc/haproxy/metrics-users.cfg", "-f", "/etc/haproxy/haproxy.cfg"] (Haproxy.haproxyArgs cfg)
+            )
+            plan.ppl_haproxies
+    , testCase "without it, a box's file and command line are what they were" $ do
+        let plan = planOf seedM
+        mapM_ (\h -> assertEqual "" ["-W", "-db", "-f", "/etc/haproxy/haproxy.cfg"] (Haproxy.haproxyArgs (haproxyConfigOf h.pha_setup))) plan.ppl_haproxies
+        mapM_ (\h -> assertBool "" (not (any (`Text.isInfixOf` Haproxy.renderConfig (haproxyConfigOf h.pha_setup)) ["ssl", "http_auth"]))) plan.ppl_haproxies
+    , testCase "the collector's scrape configuration: Patroni plain and without credentials, HAProxy and node over TLS with them" $ do
+        case scrapeConfigOf (collectorSetup seedS) of
+            Nothing -> assertFailure "no scrape configuration"
+            Just sc -> do
+                assertEqual "" "/etc/prometheus/scrape/prod-db.yml" sc.scrape_config_file
+                assertEqual "" [] (Monitoring.validateScrapeConfig sc)
+                assertEqual "" expectedScrapeConfig (Monitoring.renderScrapeConfig sc.scrape_jobs)
+        assertEqual "" Nothing (scrapeConfigOf (collectorSetup seedM))
+    , testCase "TLS without basic auth: no credentials anywhere, no userlist" $ do
+        let seed = seed0{cp_monitoring = Just mon0{mon_security = Just sec0{msec_basic_auth = Nothing, msec_haproxy_userlist = Nothing}}}
+            plan = planOf seed
+        assertEqual "" [] (patroniProblems seed)
+        mapM_ (\h -> assertEqual "" ["-W", "-db", "-f", "/etc/haproxy/haproxy.cfg"] (Haproxy.haproxyArgs (haproxyConfigOf h.pha_setup))) plan.ppl_haproxies
+        case scrapeConfigOf (collectorSetup seed) of
+            Just sc -> assertEqual "" [Nothing, Nothing, Nothing] (map (.sj_basic_auth) sc.scrape_jobs)
+            Nothing -> assertFailure "no scrape configuration"
+    , testCase "the deployment's notes name paths and the username, nothing else" $ do
+        let dag = foldOf (patroniPlanOp program (planOf seedS))
+            ns = concat [e.notes | e <- allExts dag]
+        assertBool (show ns) (any ("scrape configuration in /etc/prometheus/scrape/prod-db.yml: node_exporter and HAProxy over TLS (CA /etc/prometheus/tls/exporters-ca.pem, basic auth as prometheus, password from /etc/prometheus/secrets/scrape-password), Patroni over plain HTTP" ==) ns)
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+    , testCase "run up writes the targets file and the scrape configuration, run down removes both and keeps the directories" $
+        withSystemTempDirectory "cp-monitoring-sec" $ \dir -> do
+            let targets = dir </> "file_sd" </> "prod-db.json"
+                scrape = dir </> "scrape" </> "prod-db.yml"
+                c0 = collectorSetup seedS
+                c = c0{cset_file = targets, cset_scrape_config = (\x -> x{scs_file = scrape}) <$> c0.cset_scrape_config}
+            ok <- UpDown.upTree silent (pure . runIdentity) (targetsFileOp c)
+            assertBool "up" ok
+            written <- Text.readFile scrape
+            assertEqual "" (maybe "" (Monitoring.renderScrapeConfig . (.scrape_jobs)) (scrapeConfigOf c)) written
+            assertBool "the scrape configuration reads the targets file" (Text.pack targets `Text.isInfixOf` written)
+            wentDown <- UpDown.downTree silent (pure . runIdentity) (targetsFileOp c)
+            assertBool "down" wentDown
+            doesFileExist scrape >>= assertBool "the scrape configuration is gone" . not
+            doesFileExist targets >>= assertBool "the targets file is gone" . not
+            doesDirectoryExist (dir </> "scrape") >>= assertBool "the directory stays"
+    , testCase "with mon_pgbouncer: it only adds, the bouncers' exporters are started with the web configuration and wait for it" $ do
+        let plan = planOf seedPS
+        assertEqual "" [] (patroniProblems seedPS)
+        assertEqual "" (planOf seedP) (stripSecurity plan)
+        assertEqual "" [Just "/etc/prometheus/node-exporter-web.yml"] (nub [st.bst_web_config | b <- plan.ppl_bouncers, Just st <- [b.pbo_setup.bset_stats]])
+        mapM_
+            ( \b -> case b.pbo_setup.bset_stats of
+                Nothing -> assertFailure "stats"
+                Just st -> do
+                    let cfg = exporterConfigOf b.pbo_setup.bset_listen_port st
+                        dag = foldOf (bouncerTargetOp b.pbo_setup)
+                    assertEqual "" [] (Exporter.validateExporter cfg)
+                    assertEqual
+                        ""
+                        [ "ExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter --web.listen-address=0.0.0.0:9127 --web.config.file=/etc/prometheus/node-exporter-web.yml --pgBouncer.connectionString=postgres://pgbouncer_stats@127.0.0.1:"
+                            <> Text.pack (show b.pbo_setup.bset_listen_port)
+                            <> "/pgbouncer?sslmode=disable --pgBouncer.pid-file="
+                        ]
+                        [l | l <- Text.lines (Systemd.render_config (Exporter.systemdConfig cfg)), "ExecStart=" `Text.isPrefixOf` l]
+                    assertEqual "" 0 (length (Dag.dagConflicts dag))
+                    -- one node for the file node_exporter and pgbouncer_exporter both read
+                    assertEqual "" 1 (length [r | r <- Dag.dagOrder dag, r == mkRef "monitoring-agent-web-config" ("/etc/prometheus/node-exporter-web.yml" :: FilePath)])
+                    assertBool "" (any (\e -> any ("PgBouncer's own metrics: pgbouncer_exporter on 0.0.0.0:9127, logged in to the admin console as the stats user pgbouncer_stats, web configuration (TLS, auth) from /etc/prometheus/node-exporter-web.yml" ==) e.notes) (allExts dag))
+            )
+            plan.ppl_bouncers
+    , testCase "with mon_pgbouncer: a pgbouncer job over TLS with the credentials, the other jobs as without it" $ do
+        case scrapeConfigOf (collectorSetup seedPS) of
+            Nothing -> assertFailure "no scrape configuration"
+            Just sc -> do
+                assertEqual "" [] (Monitoring.validateScrapeConfig sc)
+                assertEqual "" expectedScrapeConfigPgBouncer (Monitoring.renderScrapeConfig sc.scrape_jobs)
+        let dag = foldOf (patroniPlanOp program (planOf seedPS))
+            ns = concat [e.notes | e <- allExts dag]
+        assertBool (show ns) (any ("scrape configuration in /etc/prometheus/scrape/prod-db.yml: node_exporter, HAProxy and pgbouncer_exporter over TLS (CA /etc/prometheus/tls/exporters-ca.pem, basic auth as prometheus, password from /etc/prometheus/secrets/scrape-password), Patroni over plain HTTP" ==) ns)
+        assertEqual "" 0 (length (Dag.dagConflicts dag))
+    , testCase "with mon_pgbouncer, without mon_security: no directive carries its keys" $
+        mapM_ (\d -> assertBool (show (encoded d)) (not (any (`ByteString.isInfixOf` encoded d) securityKeys))) (directives (planOf seedP))
+    , secRefuses "a scrape configuration Prometheus does not read" "does not end in .yml or .yaml" sec0{msec_scrape_config_file = "/etc/prometheus/scrape/prod.json"}
+    , secRefuses "a relative CA file" "the collector's CA file \"ca.pem\" is not an absolute path" sec0{msec_ca_file = "ca.pem"}
+    , secRefuses "a relative password file" "the collector's password file \"pw\" is not an absolute path" sec0{msec_basic_auth = Just (ScrapeBasicAuth "prometheus" "pw")}
+    , secRefuses "a relative web configuration" "node_exporter's web configuration \"web.yml\" is not an absolute path" sec0{msec_agent_web_config = "web.yml"}
+    , secRefuses "boxes without a certificate" "msec_haproxy_crt is needed" sec0{msec_haproxy_crt = Nothing}
+    , secRefuses "basic auth without the boxes' userlist" "msec_haproxy_userlist is needed with msec_basic_auth" sec0{msec_haproxy_userlist = Nothing}
+    , secRefuses "a userlist without basic auth" "msec_haproxy_userlist is set without msec_basic_auth" sec0{msec_basic_auth = Nothing}
+    , secRefuses "an empty username" "has an empty username" sec0{msec_basic_auth = Just (ScrapeBasicAuth "" "/etc/prometheus/pw")}
+    , secRefuses "a web configuration path with a space" "is not a path systemd passes through untouched" sec0{msec_agent_web_config = "/etc/prometheus/web config.yml"}
+    , testCase "refused: the scrape configuration at the targets file's path" $ do
+        let seed = seed0{cp_monitoring = Just mon0{mon_targets_file = "/etc/prometheus/x.yml", mon_security = Just sec0{msec_scrape_config_file = "/etc/prometheus/x.yml"}}}
+        assertBool (show (patroniProblems seed)) (any ("the scrape configuration and the targets file are the same file" `Text.isInfixOf`) (patroniProblems seed))
+    , testProperty "with it, a generated deployment validates, folds without conflict, and strips back to plain monitoring" $
+        forAll genMonitored $ \(seed, mon) ->
+            let plain = seed{cp_monitoring = Just mon}
+                with = seed{cp_monitoring = Just mon{mon_security = Just sec0}}
+                plan = planOf with
+             in counterexample (show (patroniProblems with)) $
+                    null (patroniProblems with)
+                        .&&. null (Dag.dagConflicts (foldOf (patroniPlanOp program plan)))
+                        .&&. stripSecurity plan === planOf plain
+                        .&&. map (fmap encoded . Aeson.decodeStrict . encoded) (directives plan) === map (Just . encoded) (directives plan)
+    ]
+  where
+    secRefuses name needle sec =
+        testCase ("refused: " <> name) $ do
+            let ps = patroniProblems seed0{cp_monitoring = Just mon0{mon_security = Just sec}}
+            assertBool (show ps) (any (needle `Text.isInfixOf`) ps)
+
+expectedScrapeConfig :: Text
+expectedScrapeConfig =
+    Text.unlines
+        [ "# written by salmon (Salmon.Builtin.Nodes.Monitoring); edits are overwritten"
+        , "scrape_configs:"
+        , "  - job_name: \"prod-patroni\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/prod-db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"patroni\""
+        , "        action: \"keep\""
+        , "  - job_name: \"prod-haproxy\""
+        , "    scheme: \"https\""
+        , "    tls_config:"
+        , "      ca_file: \"/etc/prometheus/tls/exporters-ca.pem\""
+        , "    basic_auth:"
+        , "      username: \"prometheus\""
+        , "      password_file: \"/etc/prometheus/secrets/scrape-password\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/prod-db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"haproxy\""
+        , "        action: \"keep\""
+        , "  - job_name: \"prod-node\""
+        , "    scheme: \"https\""
+        , "    tls_config:"
+        , "      ca_file: \"/etc/prometheus/tls/exporters-ca.pem\""
+        , "    basic_auth:"
+        , "      username: \"prometheus\""
+        , "      password_file: \"/etc/prometheus/secrets/scrape-password\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/prod-db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"node\""
+        , "        action: \"keep\""
+        ]
+
+-- | 'expectedScrapeConfig' with a pgbouncer job between HAProxy's and node_exporter's.
+expectedScrapeConfigPgBouncer :: Text
+expectedScrapeConfigPgBouncer =
+    Text.unlines (before <> pgbouncerJob <> after)
+  where
+    ls = Text.lines expectedScrapeConfig
+    (before, after) = break (== "  - job_name: \"prod-node\"") ls
+    pgbouncerJob =
+        [ "  - job_name: \"prod-pgbouncer\""
+        , "    scheme: \"https\""
+        , "    tls_config:"
+        , "      ca_file: \"/etc/prometheus/tls/exporters-ca.pem\""
+        , "    basic_auth:"
+        , "      username: \"prometheus\""
+        , "      password_file: \"/etc/prometheus/secrets/scrape-password\""
+        , "    file_sd_configs:"
+        , "      - files:"
+        , "          - \"/etc/prometheus/file_sd/prod-db.json\""
+        , "    relabel_configs:"
+        , "      - source_labels: [\"job\"]"
+        , "        regex: \"pgbouncer\""
+        , "        action: \"keep\""
+        ]
