@@ -79,6 +79,8 @@ module Test.Harness (
     vmRootfsUnder,
     defaultVmRootfsBase,
     VmAccess (..),
+    withVmAtSized,
+    defaultVmMemoryMb,
     sshToVm,
     sshArgv,
     quoteForRemoteShell,
@@ -992,7 +994,18 @@ sshd drop-in into it until the guest is down: another run that boots it
 waits.
 -}
 withVmAt :: Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
-withVmAt addr rootfs act = withVmTreesAt [addr] [rootfs] $ do
+withVmAt = withVmAtSized defaultVmMemoryMb
+
+-- | Every guest's memory unless a spec asks for more ('withVmAtSized').
+defaultVmMemoryMb :: Int
+defaultVmMemoryMb = 512
+
+{- | 'withVmAt' with this much memory (MiB) instead of 'defaultVmMemoryMb':
+for a guest that runs more than one service and a salmon binary at once
+("Test.PatroniControlPlaneVmsSpec").
+-}
+withVmAtSized :: Int -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
+withVmAtSized memoryMb addr rootfs act = withVmTreesAt [addr] [rootfs] $ do
     -- Under 'shortTempBase', not @$TMPDIR@: qemu's monitor socket lives in
     -- this directory, and under a long @$TMPDIR@ its path overflows
     -- @sun_path@, qemu exits at once ("UNIX socket path ... is too long") and
@@ -1000,7 +1013,7 @@ withVmAt addr rootfs act = withVmTreesAt [addr] [rootfs] $ do
     base <- shortTempBase
     withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir -> do
         login <- ensureVmSshAccess tmpdir rootfs
-        bootVmAt tmpdir login addr rootfs act
+        bootVmAt memoryMb tmpdir login addr rootfs act
 
 {- | Several guests booted from /one/ rootfs at once, one per address, all
 up before the action runs and all taken down after it, however it exits.
@@ -1022,7 +1035,7 @@ withVmsSharingRootAt addrs rootfs act = withVmTreesAt addrs [rootfs] $ do
         let boot [] acc = act (reverse acc)
             boot (addr : rest) acc =
                 withTempDirectory base "salmon-ops-recipes-test-vm" $ \tmpdir ->
-                    bootVmAt tmpdir login addr rootfs (\access -> boot rest (access : acc))
+                    bootVmAt defaultVmMemoryMb tmpdir login addr rootfs (\access -> boot rest (access : acc))
         boot addrs []
 
 {- | Holds these trees for the length of the action, so that no other run
@@ -1060,8 +1073,8 @@ including 'waitForSsh' timing out: once 'upTree' succeeds, an inner
 @bracket _ (const (void (runDown vmOp)))@ owns teardown outright, and
 'waitForSsh' runs strictly inside that scope.
 -}
-bootVmAt :: FilePath -> VmLogin -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
-bootVmAt tmpdir (VmLogin identityFile caArg) addr rootfs act = do
+bootVmAt :: Int -> FilePath -> VmLogin -> Text.Text -> FilePath -> (VmAccess -> IO a) -> IO a
+bootVmAt memoryMb tmpdir (VmLogin identityFile caArg) addr rootfs act = do
     (vmOp, tapName) <- bringUpVm
     -- Once 'upTree' above has returned successfully, the qemu process
     -- exists — from here on, 'runDown vmOp' must run no matter what,
@@ -1102,7 +1115,7 @@ bootVmAt tmpdir (VmLogin identityFile caArg) addr rootfs act = do
         let cfg =
                 Qemu.VmConfig
                     { Qemu.vm_name = vmName
-                    , Qemu.vm_memory_mb = 512
+                    , Qemu.vm_memory_mb = memoryMb
                     , Qemu.vm_smp = 1
                     , Qemu.vm_rootfs = rootfs
                     , Qemu.vm_kernel = kernel

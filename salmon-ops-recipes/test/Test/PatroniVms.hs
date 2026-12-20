@@ -28,6 +28,7 @@ module Test.PatroniVms (
     patroniAddrs,
     requirePatroniVmPrereqs,
     withPatroniVms,
+    withPatroniVmsSized,
     resetGuest,
     requiredBinaries,
     missingBinaries,
@@ -83,10 +84,14 @@ however the action exits), normalizes each, and hands over their accesses in
 the order of 'patroniAddrs'.
 -}
 withPatroniVms :: ([VmAccess] -> IO a) -> IO a
-withPatroniVms act =
-    withVmAt (patroniAddrs !! 0) (patroniRootfs !! 0) $ \a ->
-        withVmAt (patroniAddrs !! 1) (patroniRootfs !! 1) $ \b ->
-            withVmAt (patroniAddrs !! 2) (patroniRootfs !! 2) $ \c -> do
+withPatroniVms = withPatroniVmsSized defaultVmMemoryMb
+
+-- | 'withPatroniVms' with this much memory (MiB) per guest.
+withPatroniVmsSized :: Int -> ([VmAccess] -> IO a) -> IO a
+withPatroniVmsSized mb act =
+    withVmAtSized mb (patroniAddrs !! 0) (patroniRootfs !! 0) $ \a ->
+        withVmAtSized mb (patroniAddrs !! 1) (patroniRootfs !! 1) $ \b ->
+            withVmAtSized mb (patroniAddrs !! 2) (patroniRootfs !! 2) $ \c -> do
                 let vms = [a, b, c]
                 mapM_ resetGuest vms
                 act vms
