@@ -308,6 +308,11 @@ triggered by pushing a `vX.Y.Z` tag.
   switchover does step by step, when the recipe refuses and why, and how to
   watch a client keep writing across one with the `salmon-toy-qemu-pg-ha`
   demo.
+- [`resources/patroni.md`](resources/patroni.md) — a Patroni cluster where
+  salmon provisions and Patroni decides: who owns what, the builtins that must
+  not run on a member, turning one up with `salmon-control-plane`, settings
+  after bootstrap, rolling maintenance, backups, routing, and what has been
+  run at which layer.
 - [`resources/comparison.md`](resources/comparison.md) — salmon next to
   Ansible/Terraform (general provisioners) and Patroni/repmgr (Postgres HA):
   what each one does that the others do not, and when to choose one of them

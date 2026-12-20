@@ -38,6 +38,7 @@ guide_place() {
     salmon-core) echo "Articles 110" ;;
     serve-supervision) echo "Articles 120" ;;
     postgres-pair) echo "Articles 130" ;;
+    patroni) echo "Articles 135" ;;
     comparison) echo "Articles 140" ;;
     salmon-ops-patterns) echo "Articles 150" ;;
     howto-ops) echo "How-tos 210" ;;

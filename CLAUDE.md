@@ -144,6 +144,9 @@ None enforced by types; every builtin follows them.
   prove it made (exception: a DNS record set's name+type is the effect site and is taken over).
 - **Nothing names a primary or decides a machine is dead.** Patroni/HAProxy nodes render
   members; `PostgresPair` needs the operator's `pair_may_discard`/`pair_reseed` to discard data.
+  Under Patroni the chain is salmon → systemd → Patroni → Postgres: nothing on a member starts,
+  promotes or reconfigures Postgres, and a `run up` after a failover changes nothing (T3;
+  `resources/patroni.md`).
 - **Do not change what existing declarations render.** New options default to rendering nothing
   (same file, `ref`, `help`, `notes`), usually pinned by hash in the specs, because a changed
   representative or unit file restarts running services.
@@ -191,7 +194,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Postgres, replication, templates | `Nodes/Postgres.hs`, `SreBox.PostgresTemplate` | |
 | CDC: logical decoding prerequisites, PeerDB peers and mirrors into ClickHouse | `Nodes/Postgres/Logical.hs`, `Nodes/PeerDB.hs`, `Nodes/ClickHouse.hs` | |
 | Postgres pair / switchover | `SreBox.PostgresPair`, `SreBox.PostgresPairPrereqs` | `specs/pg-switchover.md`, `resources/postgres-pair.md` |
-| Patroni, preferred leader, rolling maintenance, pgBackRest, HAProxy | `Nodes/{Patroni,Patroni/PreferredLeader,Patroni/RollingMaintenance,PgBackRest,Haproxy}.hs` | `specs/pg-patroni.md` |
+| Patroni, etcd, cluster config, preferred leader, rolling maintenance, pgBackRest, HAProxy; `salmon-control-plane`'s `cp_patroni` | `Nodes/{Etcd,Patroni,Patroni/*,PgBackRest,Haproxy}.hs`, `salmon-apps/src/ControlPlane/Patroni/` | `specs/pg-patroni.md`, `resources/patroni.md` |
 | systemd services, jobs, timers | `Nodes/Systemd.hs`, `Nodes/Systemd/Job.hs` | |
 | Podman, quadlets, registry logins | `Nodes/Podman.hs`, `Nodes/Podman/Quadlet.hs` | |
 | Waiting for a service to answer (probe, deadline) | `Nodes/Readiness.hs` | |

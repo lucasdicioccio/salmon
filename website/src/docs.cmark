@@ -47,6 +47,8 @@ canonical source and may be ahead of what is published here.
   API and web UI, pull mode.
 - [**A Postgres pair whose primary is declared, not discovered**](/docs-postgres-pair.html):
   switchover step by step, refused failovers, rejoins.
+- [**A Patroni cluster: salmon provisions, Patroni decides**](/docs-patroni.html):
+  who owns what, turning a cluster up, rolling maintenance, backups, routing.
 - [**Salmon next to Ansible, Terraform, Patroni and repmgr**](/docs-comparison.html):
   what it does that they do not, and when to choose one of them instead.
 - [**Salmon ops patterns**](/docs-salmon-ops-patterns.html): recurring shapes
