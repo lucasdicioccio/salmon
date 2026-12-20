@@ -2129,8 +2129,15 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     This runs __before__ a convergence pass rather than as part of it, and
     the ordering is the point: a daemon's dependencies — its config file, its
     working directory — must not be removed while it is still running, and
-    the down pass is what removes them. 'Upkeep.releaseKept' cancels and
-    waits, so by the time the pass starts the processes really are gone.
+    the down pass is what removes them. 'Upkeep.releaseKeptInOrder' cancels
+    and waits, so by the time the pass starts the processes really are gone.
+
+    And among themselves they go in reverse dependency order, the same as a
+    'Shutdown''s 'standDown': a held node is cancelled only once every going
+    machine standing on it (through any chain of nodes, by 'worldDag', whose
+    retiring declarations still carry their edges at this point) has
+    finished; machines with nothing between them go together. Until feature
+    f7ecb943 this was 'Upkeep.releaseKept', by 'Ref', one at a time.
 
     Recording them down here is exact rather than optimistic: for a node
     whose effect only exists while something holds it, "nothing holds it" is
@@ -2142,7 +2149,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     settleManaged tending world = do
         w <- readIORef world
         kept <- readIORef (tendingKept tending)
-        kept' <- Upkeep.releaseKept releaseReporter (wantedUp w) kept
+        kept' <- Upkeep.releaseKeptInOrder releaseReporter (wantedUp w) (Dag.dependantsOf (worldDag w)) kept
         writeIORef (tendingKept tending) kept'
         let goners =
                 [ rf
@@ -2171,7 +2178,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             Just st -> st.nodeDirection == TurnUp
             Nothing -> False
 
-    -- | Just enough of 'tendReporter' for 'Upkeep.releaseKept', which is
+    -- | Just enough of 'tendReporter' for 'Upkeep.releaseKeptInOrder', which is
     -- called outside any particular pass and so has no 'Rewritten' to
     -- translate through.
     releaseReporter :: Reporter (Upkeep.Report Extension)

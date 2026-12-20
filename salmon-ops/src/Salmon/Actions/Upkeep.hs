@@ -604,8 +604,10 @@ Machines with nothing between them go together, concurrently, a wave at a
 time ('releaseWaves'); each wave's 'Released' reports follow its cancels.
 
 This is the ordered shutdown's teardown (@specs\/salmon-as-init.md@,
-milestone 6): a service must not lose its database while it still runs.
-'releaseKept' itself keeps its order (by 'Ref') for every other caller.
+milestone 6), and the serve loop's for @down@\/@clear@\/@only@ too
+(@settleManaged@): a service must not lose its database while it still
+runs. 'releaseKept' itself keeps its order (by 'Ref') for its other callers
+(the machines a new supervisor does not adopt, and 'withUpkeep''s bracket).
 -}
 releaseKeptInOrder ::
     Reporter (Report ext) ->
