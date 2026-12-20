@@ -1559,7 +1559,9 @@ restartWhenStale r systemctl target files service =
                 , notes = ["watches " <> Text.pack f | f <- files]
                 , ref = mkRef "tunnel-edge-restart-if-stale" target
                 , check = staleness
-                , up = restart (contramap (Systemd.CallSystemCtl (Systemd.Up Systemd.System target)) r)
+                , -- a refusal for the start limit: reset-failed, restart once
+                  -- more (projectz feature 1bec4981)
+                  up = Systemd.pastStartLimit r Systemd.System target (restart (contramap (Systemd.CallSystemCtl (Systemd.Up Systemd.System target)) r))
                 }
   where
     staleness :: IO CheckResult

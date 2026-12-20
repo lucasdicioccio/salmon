@@ -585,7 +585,7 @@ timerUnit r systemctl t tm =
                             , notes = ["unit: " <> FS.hashBytes (Text.encodeUtf8 rendered)]
                             , ref = mkRef "systemd-unit" target
                             , check = Systemd.checkUnit Systemd.interpretShow tm.timerScope target
-                            , up = reload >> enable >> restart
+                            , up = reload >> enable >> Systemd.pastStartLimit r tm.timerScope target restart
                             , down = timerDown disable stop tm
                             }
   where
@@ -660,7 +660,7 @@ runJob r systemctl scope target =
             actions
                 { help = "runs " <> target <> " to completion"
                 , ref = mkRef "systemd-job-run" target
-                , up = start
+                , up = Systemd.pastStartLimit r scope target start
                 }
 
 -------------------------------------------------------------------------------
@@ -853,7 +853,7 @@ completedRun r systemctl c =
                         <> ["stamp: " <> Text.pack s | s <- maybeToList c.completionStamp]
                 , ref = mkRef "systemd-job-run" target
                 , check = checkLastRun c
-                , up = start
+                , up = Systemd.pastStartLimit r c.completionScope target start
                 , down = removeStamps c
                 }
   where
