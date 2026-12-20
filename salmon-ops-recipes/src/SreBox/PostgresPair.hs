@@ -1967,6 +1967,8 @@ bouncerSetupScript pair b =
               -- entry is a SCRAM secret, and a cleartext entry answers a SCRAM
               -- upstream; only an md5 entry needs an md5 hba line.
               PgBouncer.bouncer_auth = PgBouncer.Md5Auth
+            , PgBouncer.bouncer_stats_users = []
+            , PgBouncer.bouncer_ignore_startup_parameters = []
             }
 
 {- | A declaration whose paths would not survive being spliced into a script

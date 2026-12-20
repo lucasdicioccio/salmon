@@ -29,6 +29,8 @@ import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension (Extension, Op, check, down, dynamics, evalDeps, help, notes, ref, up)
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Monitoring as Monitoring
+import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.Actions (Act (..))
@@ -54,6 +56,7 @@ tests =
         , testGroup "present" presentTests
         , testGroup "refusals" refusalTests
         , testGroup "properties" propertyTests
+        , testGroup "PgBouncer's own metrics (mon_pgbouncer)" pgbouncerTests
         ]
 
 mon0 :: MonitoringSeed
@@ -64,6 +67,7 @@ mon0 =
         , mon_agent_port = Nothing
         , mon_haproxy_port = Nothing
         , mon_labels = Just (Map.fromList [("env", "prod")])
+        , mon_pgbouncer = Nothing
         }
 
 seedM :: PatroniControlPlaneSeed
@@ -90,7 +94,7 @@ strip plan =
         { ppl_scrape_targets = Nothing
         , ppl_members = [pm{pm_setup = pm.pm_setup{mset_agent = Nothing}} | pm <- plan.ppl_members]
         , ppl_haproxies = [h{pha_setup = h.pha_setup{hset_metrics_port = Nothing, hset_agent = Nothing}} | h <- plan.ppl_haproxies]
-        , ppl_bouncers = [b{pbo_setup = b.pbo_setup{bset_agent = Nothing}} | b <- plan.ppl_bouncers]
+        , ppl_bouncers = [b{pbo_setup = b.pbo_setup{bset_agent = Nothing, bset_stats = Nothing}} | b <- plan.ppl_bouncers]
         }
 
 -------------------------------------------------------------------------------
@@ -361,7 +365,8 @@ genMonitored = do
     listen <- elements [Nothing, Just "::", Just "0.0.0.0"]
     labels <- elements [Nothing, Just Map.empty, Just (Map.fromList [("env", "prod"), ("team", "db \"core\"")])]
     file <- elements ["/etc/prometheus/file_sd/db.json", "/etc/prometheus/targets/db.yml"]
-    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels)
+    pgbouncer <- elements [Nothing, Just pgm0, Just pgm0{pgm_port = Just 9300}]
+    pure (seed', MonitoringSeed file listen agentPort haproxyPort labels pgbouncer)
 
 -------------------------------------------------------------------------------
 
@@ -392,3 +397,126 @@ reachable dag start = go Set.empty (Dag.dependenciesOf dag start)
 
 reaches :: Dag.Dag Extension -> Ref -> Ref -> Bool
 reaches dag from to = to `elem` reachable dag from
+
+-------------------------------------------------------------------------------
+-- PgBouncer's own metrics (mon_pgbouncer)
+
+pgm0 :: PgBouncerMetricsSeed
+pgm0 = PgBouncerMetricsSeed{pgm_stats_user = "pgbouncer_stats", pgm_password_file = "/etc/salmon/pg-bouncer-stats/password", pgm_port = Nothing}
+
+seedP :: PatroniControlPlaneSeed
+seedP = seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just pgm0}}
+
+-- | A bouncer's auth file users, as (name, password file): 'PgBouncer.AuthUser' has no 'Eq'.
+authUsers :: PgBouncer.BouncerConfig -> [(Text, FilePath)]
+authUsers c = [(u, p) | PgBouncer.AuthUserPasswordFile u p <- c.bouncer_users]
+
+bouncerConfigs :: PatroniControlPlaneSeed -> [PgBouncer.BouncerConfig]
+bouncerConfigs seed = [c | b <- (planOf seed).ppl_bouncers, Right c <- [bouncerConfigOf b.pbo_setup]]
+
+pgbouncerTests :: [TestTree]
+pgbouncerTests =
+    [ testCase "monitoring without mon_pgbouncer: no bset_stats key, every bouncer's ini and auth file users as without monitoring" $ do
+        mapM_ (\d -> assertBool (show (encoded d)) (not ("\"bset_stats\"" `ByteString.isInfixOf` encoded d))) (directives (planOf seedM))
+        assertEqual "" (map PgBouncer.renderIni (bouncerConfigs seed0)) (map PgBouncer.renderIni (bouncerConfigs seedM))
+        assertEqual "" (map authUsers (bouncerConfigs seed0)) (map authUsers (bouncerConfigs seedM))
+        assertEqual "" [] [g | g <- collectorGroups seedM, Map.lookup "job" g.sg_labels == Just "pgbouncer"]
+        assertEqual "" [] [e.help | b <- (planOf seedM).ppl_bouncers, e <- allExts (foldOf (bouncerTargetOp b.pbo_setup)), mentionsPgBouncerExporter e]
+    , testCase "every bouncer carries the stats user and the exporter on node_exporter's address, 9127" $
+        assertEqual "" [Just (BouncerStats "pgbouncer_stats" "/etc/salmon/pg-bouncer-stats/password" "0.0.0.0" 9127)] (nub [b.pbo_setup.bset_stats | b <- (planOf seedP).ppl_bouncers])
+    , testCase "the ini gains stats_users and ignore_startup_parameters, nothing else; the auth file gains the stats user, last" $
+        mapM_
+            ( \(with, without) -> do
+                assertEqual
+                    ""
+                    (PgBouncer.renderIni without <> "stats_users = pgbouncer_stats\nignore_startup_parameters = extra_float_digits\n")
+                    (PgBouncer.renderIni with)
+                assertEqual "" (authUsers without <> [("pgbouncer_stats", "/etc/salmon/pg-bouncer-stats/password")]) (authUsers with)
+            )
+            (zip (bouncerConfigs seedP) (bouncerConfigs seed0))
+    , testCase "the scrape targets: one pgbouncer group per bouncer, at the address the applications use" $ do
+        assertEqual
+            ""
+            [ (Map.fromList [("job", "pgbouncer"), ("cp_deployment", "prod"), ("cp_cluster", "prod-db"), ("cp_bouncer", b), ("env", "prod")], [ScrapeTarget a 9127])
+            | (b, a) <- [("bouncer-a", "bouncer-a.apps"), ("bouncer-b", "10.0.0.5")]
+            ]
+            [(g.sg_labels, g.sg_targets) | g <- collectorGroups seedP, Map.lookup "job" g.sg_labels == Just "pgbouncer"]
+        assertEqual "the other groups are monitoring's without it" (collectorGroups seedM) [g | g <- collectorGroups seedP, Map.lookup "job" g.sg_labels /= Just "pgbouncer"]
+        assertEqual "" [] (Monitoring.validateTargets (scrapeTargetsOf (collectorSetup seedP)))
+    , testCase "the deployment's note counts the bouncers' exporters, only with mon_pgbouncer" $ do
+        let notesOf seed = concat [e.notes | e <- allExts (foldOf (patroniPlanOp program (planOf seed)))]
+        assertBool "" (any ("monitoring: 3 members' Patroni /metrics, 2 HAProxy boxes' exporters, 7 machines' node_exporters, 2 bouncers' PgBouncer exporters, listed in" `Text.isPrefixOf`) (notesOf seedP))
+        assertBool "" (any ("monitoring: 3 members' Patroni /metrics, 2 HAProxy boxes' exporters, 7 machines' node_exporters, listed in" `Text.isPrefixOf`) (notesOf seedM))
+    , testCase "on a bouncer: the exporter waits for PgBouncer, its unit carries no password, its passfile no digest" $
+        mapM_
+            ( \b -> do
+                let dag = foldOf (bouncerTargetOp b.pbo_setup)
+                    exts = allExts dag
+                    unitRef = [r | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], any ("prometheus-pgbouncer-exporter.service" `Text.isInfixOf`) ((extension a).help : (extension a).notes)]
+                    pgbouncerService = [r | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], any ("pgbouncer.service" `Text.isInfixOf`) ((extension a).help : (extension a).notes), not (mentionsPgBouncerExporter (extension a)), not ("node_exporter beside it" `Text.isInfixOf` (extension a).help)]
+                assertEqual "" 0 (length (Dag.dagConflicts dag))
+                assertBool (show unitRef) (not (null unitRef))
+                assertBool (show pgbouncerService) (not (null pgbouncerService))
+                -- the exporter's service node (not its unit file's) waits for PgBouncer's unit
+                assertBool "the exporter waits for PgBouncer's service" (any (\u -> any (reaches dag u) pgbouncerService) unitRef)
+                assertBool "PgBouncer does not wait for the exporter" (not (any (\p -> any (reaches dag p) unitRef) pgbouncerService))
+                assertEqual "" [] [t | e <- exts, t <- e.help : e.notes, "content-hash" `Text.isInfixOf` t, "exporter.pgpass" `Text.isInfixOf` e.help]
+                assertBool "" (any (\e -> any ("PgBouncer's own metrics: pgbouncer_exporter on 0.0.0.0:9127, logged in to the admin console as the stats user pgbouncer_stats" ==) e.notes) exts)
+            )
+            (planOf seedP).ppl_bouncers
+    , testCase "the exporter's unit: env PGPASSFILE, the stats user, the bouncer's own port" $
+        mapM_
+            ( \b -> case b.pbo_setup.bset_stats of
+                Nothing -> assertFailure "stats"
+                Just st ->
+                    assertEqual
+                        ""
+                        [ "ExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter --web.listen-address=0.0.0.0:9127 --pgBouncer.connectionString=postgres://pgbouncer_stats@127.0.0.1:"
+                            <> Text.pack (show b.pbo_setup.bset_listen_port)
+                            <> "/pgbouncer?sslmode=disable --pgBouncer.pid-file="
+                        ]
+                        [l | l <- Text.lines (Systemd.render_config (Exporter.systemdConfig (exporterConfigOf b.pbo_setup.bset_listen_port st))), "ExecStart=" `Text.isPrefixOf` l]
+            )
+            (planOf seedP).ppl_bouncers
+    , testCase "the graph is built without reading the password file (it does not exist here)" $ do
+        let seed = seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just pgm0{pgm_password_file = "/nonexistent/salmon-test/stats"}}}
+        assertEqual "" [] (patroniProblems seed)
+        mapM_ (\b -> assertEqual "" 0 (length (Dag.dagConflicts (foldOf (bouncerTargetOp b.pbo_setup))))) (planOf seed).ppl_bouncers
+        assertEqual "" 0 (length (Dag.dagConflicts (foldOf (patroniPlanOp program (planOf seed)))))
+    , testCase "the bouncers' commanding-side nodes carry the exporter's note; only the bouncers' calls change" $ do
+        let refsOf s = Set.fromList (Dag.dagOrder (foldOf (patroniPlanOp program (planOf s))))
+            removed = Set.toList (refsOf seedM `Set.difference` refsOf seedP)
+        assertEqual (show removed) 2 (length removed)
+        assertBool "" (all (\b -> mkRef "control-plane-patroni-bouncer" ("prod" :: Text, b) `Set.member` refsOf seedP) ["bouncer-a", "bouncer-b" :: Text])
+    , testCase "the directives round-trip through JSON" $
+        mapM_ (\d -> assertEqual "" (Just (encoded d)) (encoded <$> Aeson.decodeStrict (encoded d))) (directives (planOf seedP))
+    , testCase "the example accepted, and a port of its own" $ do
+        assertEqual "" [] (patroniProblems seedP)
+        let seed = seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just pgm0{pgm_port = Just 9300}}}
+        assertEqual "" [] (patroniProblems seed)
+        assertEqual "" [Just 9300] (nub [(.bst_port) <$> b.pbo_setup.bset_stats | b <- (planOf seed).ppl_bouncers])
+    , refusesP "a stats user that is an application's role" "is also an application's role" (\p -> p{pgm_stats_user = appRole})
+    , refusesP "PgBouncer's own console user" "is PgBouncer's own console user" (\p -> p{pgm_stats_user = "pgbouncer"})
+    , refusesP "a stats user that is not an identifier" "is not a plain lower-case identifier" (\p -> p{pgm_stats_user = "Stats"})
+    , refusesP "a relative password file" "is not an absolute path" (\p -> p{pgm_password_file = "stats.pw"})
+    , refusesP "the exporter on node_exporter's port" "PgBouncer's exporter and node_exporter are both on port 9100" (\p -> p{pgm_port = Just 9100})
+    , refusesP "the exporter on HAProxy's exporter's port" "PgBouncer's exporter and HAProxy's exporter are both on port 8404" (\p -> p{pgm_port = Just 8404})
+    , refusesP "the exporter on a bouncer's port" "PgBouncer's exporter is on port 6433, which the deployment already uses for the bouncer \"bouncer-b\"" (\p -> p{pgm_port = Just 6433})
+    , refusesP "the exporter on Postgres' port" "which the deployment already uses for Postgres" (\p -> p{pgm_port = Just 5432})
+    , testCase "the cp_bouncer label: reserved with mon_pgbouncer, accepted without" $ do
+        let labels = Just (Map.fromList [("cp_bouncer", "x")])
+        assertEqual "" [] (patroniProblems seed0{cp_monitoring = Just mon0{mon_labels = labels}})
+        let ps = patroniProblems seed0{cp_monitoring = Just mon0{mon_labels = labels, mon_pgbouncer = Just pgm0}}
+        assertBool (show ps) (any ("the label \"cp_bouncer\" is set by the deployment itself" `Text.isInfixOf`) ps)
+    ]
+  where
+    appRole = case [u.bu_role | b <- (planOf seed0).ppl_bouncers, u <- b.pbo_setup.bset_users] of
+        (r : _) -> r
+        [] -> error "no application role"
+    refusesP name needle f =
+        testCase ("refused: " <> name) $ do
+            let ps = patroniProblems seed0{cp_monitoring = Just mon0{mon_pgbouncer = Just (f pgm0)}}
+            assertBool (show ps) (any (needle `Text.isInfixOf`) ps)
+
+mentionsPgBouncerExporter :: Extension -> Bool
+mentionsPgBouncerExporter e = any ("prometheus-pgbouncer-exporter" `Text.isInfixOf`) (e.help : e.notes)

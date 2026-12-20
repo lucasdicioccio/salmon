@@ -298,6 +298,7 @@ test-suite salmon-ops-recipes-test
                     , Test.ClickHouseBackupSpec
                     , Test.PeerDBSpec
                     , Test.PgBouncerSpec
+                    , Test.PgBouncerExporterSpec
                     , Test.PgBouncerSandboxSpec
                     , Test.PgBouncerScramSpec
                     , Test.ClickHouseMigrationsSpec

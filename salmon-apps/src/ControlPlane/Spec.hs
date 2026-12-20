@@ -52,6 +52,7 @@ module ControlPlane.Spec (
     BouncerUser (..),
     PatroniInstance (..),
     AgentSpec (..),
+    BouncerStats (..),
     CollectorSetup (..),
     ScrapeGroup (..),
     ScrapeTarget (..),
@@ -466,6 +467,9 @@ data BouncerSetup
     , bset_agent :: Maybe AgentSpec
     -- ^ node_exporter on this machine (monitoring only). Absent from the
     -- JSON when 'Nothing'.
+    , bset_stats :: Maybe BouncerStats
+    -- ^ PgBouncer's own metrics (monitoring with @mon_pgbouncer@ only).
+    -- Absent from the JSON when 'Nothing'.
     -- ^ read-only aliases through the boxes' replica listener. Absent from
     -- the JSON when 'Nothing'.
     }
@@ -585,6 +589,23 @@ data CollectorSetup
 
 instance FromJSON CollectorSetup
 instance ToJSON CollectorSetup
+
+{- | PgBouncer's exporter on one bouncer
+("Salmon.Builtin.Nodes.PgBouncer.Exporter"), and the stats user it logs in
+as: in PgBouncer's @stats_users@ and auth file, its password from
+'bst_password_file' on the bouncer (read at @up@\/@check@ only).
+-}
+data BouncerStats
+    = BouncerStats
+    { bst_user :: Text
+    , bst_password_file :: FilePath
+    , bst_listen_addr :: Text
+    , bst_port :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON BouncerStats
+instance ToJSON BouncerStats
 
 -- | Targets sharing their labels.
 data ScrapeGroup

@@ -14,9 +14,12 @@ database tier, plus HAProxy's own exporter and Patroni's own @\/metrics@.
   listener's check, per box.
 * __Every machine__ (members, boxes, bouncers): node_exporter
   ('Monitoring.setup'), with its systemd collector reporting the three units
-  salmon writes ('watchedUnits'). PgBouncer exports nothing without a stats
-  login (a credential), so a bouncer is watched through its unit and its
-  machine only.
+  salmon writes ('watchedUnits').
+* __Bouncers__, with @mon_pgbouncer@ only: PgBouncer's own metrics, from
+  @pgbouncer_exporter@ ("Salmon.Builtin.Nodes.PgBouncer.Exporter") logged in
+  to the admin console as a @stats_users@ user whose password is a
+  pre-provisioned file on the bouncer ('bouncerStatsOf', 'exporterConfigOf').
+  Without it a bouncer is watched through its unit and its machine only.
 * __The collector__: one @file_sd_configs@ file, written on the commanding
   machine by the deployment's own node ('targetsFileOp': no ssh, no sudo),
   listing all of the above with labels saying which deployment, cluster,
@@ -36,6 +39,10 @@ module ControlPlane.Patroni.Monitoring (
     defaultAgentListen,
     defaultAgentPort,
     defaultHaproxyMetricsPort,
+    defaultPgBouncerExporterPort,
+    bouncerStatsOf,
+    exporterConfigOf,
+    exporterNote,
     watchedUnits,
     agentSpecOf,
     haproxyMetricsPortOf,
@@ -60,6 +67,7 @@ import System.FilePath (takeExtension)
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Monitoring as Monitoring
+import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter (reportPrint)
 
@@ -100,6 +108,36 @@ agentSpecOf mon =
 haproxyMetricsPortOf :: MonitoringSeed -> Int
 haproxyMetricsPortOf mon = fromMaybe defaultHaproxyMetricsPort mon.mon_haproxy_port
 
+-- | PgBouncer's exporter on a bouncer: @pgbouncer_exporter@'s registered port.
+defaultPgBouncerExporterPort :: Int
+defaultPgBouncerExporterPort = Exporter.defaultExporterPort
+
+{- | What every bouncer's PgBouncer exporter is, with @mon_pgbouncer@: it
+listens where node_exporter does ('mon_agent_listen').
+-}
+bouncerStatsOf :: MonitoringSeed -> Maybe BouncerStats
+bouncerStatsOf mon =
+    ( \p ->
+        BouncerStats
+            { bst_user = p.pgm_stats_user
+            , bst_password_file = p.pgm_password_file
+            , bst_listen_addr = (agentSpecOf mon).ag_listen_addr
+            , bst_port = fromMaybe defaultPgBouncerExporterPort p.pgm_port
+            }
+    )
+        <$> mon.mon_pgbouncer
+
+-- | The builtin's exporter, for the bouncer listening on the given port.
+exporterConfigOf :: Int -> BouncerStats -> Exporter.ExporterConfig
+exporterConfigOf bouncerPort st =
+    (Exporter.pgbouncerExporter st.bst_listen_addr bouncerPort st.bst_user st.bst_password_file)
+        { Exporter.exporter_listen_port = st.bst_port
+        }
+
+exporterNote :: BouncerStats -> Text
+exporterNote st =
+    "PgBouncer's own metrics: pgbouncer_exporter on " <> Monitoring.hostPort st.bst_listen_addr st.bst_port <> ", logged in to the admin console as the stats user " <> st.bst_user
+
 {- | The scrape-target file: one group per member (Patroni), per box
 (HAProxy) and per machine (node_exporter; a machine is an ssh host, reached
 at the first address the declaration gives it), in declaration order.
@@ -110,7 +148,7 @@ collectorOf name cluster haproxies bouncers mon =
         { cset_name = name
         , cset_scope = cluster.cs_scope
         , cset_file = mon.mon_targets_file
-        , cset_groups = patroni <> haproxy <> nodes
+        , cset_groups = patroni <> haproxy <> pgbouncer <> nodes
         }
   where
     labelled job extra = Map.union (Map.fromList ([("job", job), ("cp_deployment", name), ("cp_cluster", cluster.cs_scope)] <> extra)) (fromMaybe Map.empty mon.mon_labels)
@@ -121,6 +159,12 @@ collectorOf name cluster haproxies bouncers mon =
     haproxy =
         [ ScrapeGroup (labelled "haproxy" [("cp_haproxy_box", h.pha_name)]) [ScrapeTarget h.pha_for_bouncers (haproxyMetricsPortOf mon)]
         | h <- haproxies
+        ]
+    -- empty without mon_pgbouncer, so the file is what it was
+    pgbouncer =
+        [ ScrapeGroup (labelled "pgbouncer" [("cp_bouncer", b.pbo_name)]) [ScrapeTarget b.pbo_for_apps st.bst_port]
+        | Just st <- [bouncerStatsOf mon]
+        , b <- bouncers
         ]
     agent = agentSpecOf mon
     parts =
@@ -135,9 +179,15 @@ collectorOf name cluster haproxies bouncers mon =
         , (address : _) <- [[a | (h, a, _) <- parts, h == host]]
         ]
 
--- | The labels 'collectorOf' sets itself; 'mon_labels' may not name them.
+{- | The labels 'collectorOf' sets itself; 'mon_labels' may not name them,
+nor @cp_bouncer@ with @mon_pgbouncer@ ('bouncerLabel').
+-}
 reservedLabels :: [Text]
 reservedLabels = ["job", "cp_deployment", "cp_cluster", "cp_member", "cp_haproxy_box", "cp_machine", "cp_parts"]
+
+-- | The label of a PgBouncer exporter's group; reserved only with @mon_pgbouncer@, so no existing declaration is refused for it.
+bouncerLabel :: Text
+bouncerLabel = "cp_bouncer"
 
 {- | Everything wrong with a declaration's monitoring, given what the rest of
 it derives (the ports already taken on the tier's machines).
@@ -161,13 +211,38 @@ monitoringProblems name cluster haproxies bouncers replicaPort mon =
           , (taken, q) <- tierPorts
           , p == q
           ]
-        , [who <> "the label " <> quoted l <> " is set by the deployment itself" | l <- userLabels, l `elem` reservedLabels]
+        , [who <> "the label " <> quoted l <> " is set by the deployment itself" | l <- userLabels, l `elem` reservedLabels <> [bouncerLabel | Just _ <- [stats]]]
         , [who <> "the label " <> quoted l <> " starts with __, which Prometheus keeps for itself" | l <- userLabels, "__" `Text.isPrefixOf` l]
+        , pgbouncerProblems
         , map (who <>) (Monitoring.validateAgent (agentConfigOf (agentSpecOf mon)))
         , map (who <>) (Monitoring.validateTargets (scrapeTargetsOf (collectorOf name cluster haproxies bouncers mon)))
         ]
   where
     who = "cp_monitoring: "
+    stats = bouncerStatsOf mon
+    pgbouncerProblems = case stats of
+        Nothing -> []
+        Just st ->
+            concat
+                [ [ who <> "mon_pgbouncer: the stats user " <> quoted st.bst_user <> " is also an application's role"
+                  | st.bst_user `elem` [u.bu_role | b <- bouncers, u <- b.pbo_setup.bset_users]
+                  ]
+                , [ who <> "mon_pgbouncer: PgBouncer's exporter and node_exporter are both on port " <> showT st.bst_port <> " (a bouncer runs both)"
+                  | st.bst_port == agentPort
+                  , not (null bouncers)
+                  ]
+                , [ who <> "mon_pgbouncer: PgBouncer's exporter and HAProxy's exporter are both on port " <> showT st.bst_port <> " (a machine may hold a box and a bouncer)"
+                  | st.bst_port == metricsPort
+                  , not (null haproxies)
+                  , not (null bouncers)
+                  ]
+                , [ who <> "mon_pgbouncer: PgBouncer's exporter is on port " <> showT st.bst_port <> ", which the deployment already uses for " <> taken
+                  | not (null bouncers)
+                  , (taken, q) <- tierPorts
+                  , st.bst_port == q
+                  ]
+                , nub [who <> "mon_pgbouncer: " <> e | b <- bouncers, e <- Exporter.validateExporter (exporterConfigOf b.pbo_setup.bset_listen_port st)]
+                ]
     agentPort = (agentSpecOf mon).ag_port
     metricsPort = haproxyMetricsPortOf mon
     userLabels = maybe [] Map.keys mon.mon_labels
@@ -238,11 +313,12 @@ targetsFileOp s =
 
 collectorNote :: CollectorSetup -> Text
 collectorNote s =
-    Text.intercalate
-        ", "
+    Text.intercalate ", " $
         [ count "patroni" "members' Patroni /metrics"
         , count "haproxy" "HAProxy boxes' exporters"
         , count "node" "machines' node_exporters"
         ]
+            -- only with mon_pgbouncer, so the note is what it was
+            <> [count "pgbouncer" "bouncers' PgBouncer exporters" | any (\g -> Map.lookup "job" g.sg_labels == Just "pgbouncer") s.cset_groups]
   where
     count job what = showT (length [() | g <- s.cset_groups, Map.lookup "job" g.sg_labels == Just job]) <> " " <> what

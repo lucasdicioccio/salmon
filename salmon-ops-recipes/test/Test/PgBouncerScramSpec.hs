@@ -120,6 +120,8 @@ cfg =
         , PgBouncer.bouncer_admin_users = []
         , PgBouncer.bouncer_routing_file = Nothing
         , PgBouncer.bouncer_auth = PgBouncer.Md5Auth
+        , PgBouncer.bouncer_stats_users = []
+        , PgBouncer.bouncer_ignore_startup_parameters = []
         }
 
 run :: String -> IO ()

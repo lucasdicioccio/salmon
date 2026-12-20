@@ -41,7 +41,9 @@ PgBouncer is 'PgBouncer.loadBalanceHostsMinVersion' or later
 ('PgBouncer.versionAtLeast').
 
 With monitoring, each member, box and bouncer target also runs node_exporter
-beside its own graph ("ControlPlane.Patroni.Monitoring".'withAgent').
+beside its own graph ("ControlPlane.Patroni.Monitoring".'withAgent'). With
+@mon_pgbouncer@ too, a bouncer target runs PgBouncer's exporter after
+PgBouncer ("Salmon.Builtin.Nodes.PgBouncer.Exporter".'Exporter.setup').
 
 Nothing here names a leader, in a @ref@, a @help@, a @note@ or a file.
 -}
@@ -73,6 +75,7 @@ import qualified Salmon.Builtin.Nodes.Patroni as Patroni
 import qualified Salmon.Builtin.Nodes.Patroni.ClusterConfig as ClusterConfig
 import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as Rolling
 import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.Exporter as Exporter
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
@@ -87,7 +90,7 @@ import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
 import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf, replicaRole)
-import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, targetsFileOp, withAgent)
+import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, exporterConfigOf, exporterNote, targetsFileOp, withAgent)
 import ControlPlane.Spec
 
 {- | The deployment. The first argument is the program the machines run
@@ -175,6 +178,7 @@ patroniPlanOp self plan =
                            , not (null r.brep_databases)
                            ]
                         <> [agentNote a | Just a <- [b.pbo_setup.bset_agent]]
+                        <> [exporterNote st | Just st <- [b.pbo_setup.bset_stats]]
                 }
       where
         call = selfCall b.pbo_ssh_user b.pbo_ssh_host (PatroniBouncerTarget b.pbo_setup)
@@ -391,10 +395,11 @@ routed to the leader refuses.
 bouncerTargetOp :: BouncerSetup -> Op
 bouncerTargetOp s = case bouncerConfigOf s of
     Right cfg ->
-        withAgent s.bset_scope ("bouncer " <> s.bset_name) s.bset_agent $ op "patroni-control-plane-bouncer" (deps [bouncer cfg]) $ \actions ->
+        withAgent s.bset_scope ("bouncer " <> s.bset_name) s.bset_agent $ op "patroni-control-plane-bouncer" (deps (bouncer cfg : [exporter cfg st | Just st <- [s.bset_stats]])) $ \actions ->
             actions
                 { ref = mkRef "patroni-control-plane-bouncer" (s.bset_scope, s.bset_name)
                 , help = "bouncer " <> s.bset_name <> " of " <> s.bset_scope <> ": PgBouncer, through the HAProxy boxes " <> Text.intercalate ", " s.bset_haproxies <> " in that order, to whichever member leads"
+                , notes = [exporterNote st | Just st <- [s.bset_stats]]
                 }
     Left refusal ->
         op "patroni-control-plane-bouncer" nodeps $ \actions ->
@@ -414,6 +419,14 @@ bouncerTargetOp s = case bouncerConfigOf s of
             Debian.systemctl
             Debian.pgbouncer
             cfg
+    -- after PgBouncer: the exporter exits if PgBouncer does not answer when it starts
+    exporter cfg st =
+        Exporter.setup
+            [bouncer cfg]
+            reportPrint
+            Debian.systemctl
+            (Debian.installWith "prometheus-pgbouncer-exporter")
+            (exporterConfigOf s.bset_listen_port st)
 
 -------------------------------------------------------------------------------
 -- On a HAProxy box
