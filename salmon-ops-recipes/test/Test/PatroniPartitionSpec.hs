@@ -55,6 +55,16 @@ module Test.PatroniPartitionSpec (
     ddlProblems,
     isAdminLine,
     isReadOnlyError,
+
+    -- * Shared with "Test.PatroniHaproxyPartitionSpec"
+    Cut (..),
+    SandboxLab (..),
+    withSandboxLab,
+    sandboxContainerfile,
+    buildImage,
+    superuserPassword,
+    withLabContainer,
+    addressOf,
 ) where
 
 import Control.Concurrent (threadDelay)
@@ -560,20 +570,24 @@ sandboxTests =
 imageTag :: String
 imageTag = "localhost/salmon-test-patroni-lab:1"
 
-containerfile :: String
-containerfile =
+-- | The lab's image, given the Debian packages to add to Patroni's, etcd's and PostgreSQL's.
+sandboxContainerfile :: [String] -> String
+sandboxContainerfile extra =
     unlines
         [ "FROM docker.io/library/debian:trixie"
-        , "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql postgresql-client patroni python3-etcd etcd-server curl procps nftables iproute2 ca-certificates && apt-get clean && pg_dropcluster --stop $(ls /usr/lib/postgresql | sort -n | tail -n1) main"
+        , "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postgresql postgresql-client patroni python3-etcd etcd-server curl procps nftables iproute2 ca-certificates" <> concatMap (' ' :) extra <> " && apt-get clean && pg_dropcluster --stop $(ls /usr/lib/postgresql | sort -n | tail -n1) main"
         ]
 
 -- | The image, built (or found in podman's cache). Left in the cache afterwards, like the other podman specs' images.
 withImage :: (String -> IO a) -> IO a
-withImage act = withTempDir $ \dir -> do
-    writeFile (dir </> "Containerfile") containerfile
-    (code, out, err) <- readProcessWithExitCode "podman" ["build", "-q", "-t", imageTag, "-f", dir </> "Containerfile", dir] ""
+withImage act = buildImage imageTag (sandboxContainerfile []) >> act imageTag
+
+-- | Builds a tagged image from a Containerfile's text (podman's cache makes a second build instant).
+buildImage :: String -> String -> IO ()
+buildImage tag file = withTempDir $ \dir -> do
+    writeFile (dir </> "Containerfile") file
+    (code, out, err) <- readProcessWithExitCode "podman" ["build", "-q", "-t", tag, "-f", dir </> "Containerfile", dir] ""
     unless (code == ExitSuccess) $ assertFailure ("podman build failed:\n" <> out <> err)
-    act imageTag
 
 podman :: [String] -> IO (ExitCode, String, String)
 podman args = readProcessWithExitCode "podman" args ""
@@ -608,7 +622,34 @@ addressOf net name = do
     pure addr
 
 sandboxScenario :: IO ()
-sandboxScenario = requireExecutable "podman" $ requireExecutable "psql" $ withImage $ \img -> withTempDir $ \tmp -> do
+sandboxScenario = requireExecutable "podman" $ requireExecutable "psql" $ withImage $ \img -> withTempDir $ \tmp ->
+    withSandboxLab img $ \sl -> t6ThenT2ThenT6 sl.sl_lab sl.sl_cut tmp
+
+-- | The Layer 2 lab, both members laid and healthy, handed to a scenario.
+data SandboxLab = SandboxLab
+    { sl_lab :: Lab
+    , sl_cut :: Cut
+    -- ^ the partition drops only what comes from the etcd and other-member containers
+    , sl_image :: String
+    , sl_network :: String
+    -- ^ the lab's own podman network, for a scenario's extra containers
+    , sl_base :: String
+    -- ^ the containers' name prefix, for a scenario's extra containers
+    , sl_address :: Text -> Text
+    -- ^ a member's address on that network
+    , sl_dcs_address :: Text
+    -- ^ the etcd container's address on that network
+    , sl_exec :: Text -> [String] -> IO (ExitCode, String, String)
+    -- ^ a command, as root, in the named member's container
+    }
+
+{- | Three containers from the given image on their own podman network (etcd,
+members @a@ and @b@, each member's REST API and Postgres published on host
+ports), the DCS started and both members laid and healthy. Everything is
+removed afterwards.
+-}
+withSandboxLab :: String -> (SandboxLab -> IO a) -> IO a
+withSandboxLab img scenario = do
     base <- Text.unpack . Podman.getContainerName <$> freshContainerName
     restA <- freeTcpPort
     pgA <- freeTcpPort
@@ -707,7 +748,7 @@ sandboxScenario = requireExecutable "podman" $ requireExecutable "psql" $ withIm
                     awaitHealthy lab a
                     lay b
                     awaitHealthy lab b
-                    t6ThenT2ThenT6 lab cut tmp
+                    scenario (SandboxLab lab cut img net base ipOf ipE (\n -> exec (containerOf n) "root"))
   where
     lastLine out = case reverse (filter (not . null) (lines out)) of
         (l : _) -> l

@@ -12,21 +12,22 @@ failover is HAProxy's checks moving the traffic, with no reload, no rewrite
 and no pass of salmon involved; rerunning @run up@ after one changes nothing
 (the spec's T3), because nothing this module writes depended on who led.
 
-__A partitioned old leader keeps passing the @\/primary@ check for about 50s
-after it stops taking writes.__ Measured at Layer 2 (two runs of
-@Test.PatroniPartitionSpec@, Patroni 4.0.7, PostgreSQL 17, the leader cut
-from etcd and the other member): the old leader's last accepted write was
-answered 18-20s after the cut, but its REST API kept reporting @primary@ until
-about 71s after it. Cut off from the DCS, Patroni demotes with a fast
-shutdown, and that shutdown waits for the walsender to the replica it can no
-longer reach (@wal_sender_timeout@, 60s). For routing, this means a listener
-asking 'Primary' can still send connections to the stale primary for that
-window, and whatever reaches it fails or is refused. It accepts nothing, so
-this is no dual write, but it is an outage for those clients that HAProxy's
-checks do not shorten. The new leader was promoted inside the window in both
-runs, so for a while both members may pass the check, and the listener spreads
-connections over the two (inferred from the timings, not observed). HAProxy
-itself was not in the measured setup.
+__After a partition the 'Primary' listener has no server for a while, and
+never two.__ Measured at Layer 2 with HAProxy 3.0 in front
+(@Test.PatroniHaproxyPartitionSpec@, Patroni 4.0.7, PostgreSQL 17, this
+module's rendering of 'patroniRouter', the router reaching both members
+throughout). @GET \/primary@ answers 200 only while the member's /own/ lease
+is unexpired (Patroni's @Ha.is_leader()@), so a cut leader fails the check
+18-23s after the cut and HAProxy marks it DOWN 26-32s after it, though its
+@\/patroni@ still says @primary@ until its Postgres shutdown ends (42s cut from
+etcd only, 65s cut from the other member too: that shutdown waits on the walsender to the unreachable replica,
+@wal_sender_timeout@). The new leader can take the key only once it has expired
+in etcd, and HAProxy put it UP 37-42s after the cut. In between, 10-13s with no
+server: a client connection through the listener fails. Before that, from the
+old leader's last write (12-19s) to its DOWN, the listener still sends clients
+to it, where they are refused (shutting down, or read-only once it has demoted).
+No write landed on two members. An earlier version of this comment inferred an
+overlap from @\/patroni@'s timings: @\/primary@ does not follow @\/patroni@.
 
 Deliberately decoupled from the Patroni module, like
 "Salmon.Builtin.Nodes.PgBouncer" is from Postgres: a 'Member' is a name, an
