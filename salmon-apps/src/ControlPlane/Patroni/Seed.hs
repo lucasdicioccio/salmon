@@ -413,6 +413,13 @@ data MonitoringSeed
     -- exporter and (with 'mon_pgbouncer') pgbouncer_exporter, and the
     -- collector's matching scrape configuration. Absent: plain HTTP, as
     -- before.
+    , mon_agent_hardened :: Maybe Bool
+    -- ^ @true@: every node_exporter's unit carries systemd's sandboxing
+    -- directives ("Salmon.Builtin.Nodes.Monitoring".'Monitoring.hardening':
+    -- a read-only tree, no capability, no new privileges, its own @\/tmp@
+    -- and IPC, four socket families). Absent or @false@: none, the unit as
+    -- before this key existed. Turning it on or off rewrites the unit, so
+    -- every machine's exporter restarts once.
     }
     deriving (Eq, Show, Generic)
 

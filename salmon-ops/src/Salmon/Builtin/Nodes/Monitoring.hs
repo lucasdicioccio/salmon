@@ -55,7 +55,7 @@ import Control.Exception (Exception, throwIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
-import Data.List (group, sort)
+import Data.List (group, isPrefixOf, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -65,7 +65,7 @@ import qualified Data.Text.Encoding as Text
 
 import Control.Monad (unless)
 import System.Directory (doesFileExist)
-import System.FilePath (isAbsolute)
+import System.FilePath (isAbsolute, splitDirectories)
 
 -------------------------------------------------------------------------------
 -- The agent
@@ -103,7 +103,8 @@ data AgentConfig
 
 {- | The exporter as Debian packages it, listening at the given address on
 9100 (its registered port), as the @prometheus@ user the package creates,
-with its default collectors and no sandboxing.
+with its default collectors and no sandboxing ('hardenedExporter' adds
+'hardening').
 -}
 nodeExporter :: Text -> AgentConfig
 nodeExporter addr =
@@ -121,6 +122,62 @@ nodeExporter addr =
         , agent_hardening = Systemd.noHardening
         , agent_web_config = Nothing
         }
+
+{- | A sandbox for the exporter (@systemd.exec(5)@ directives, Tier A of
+@specs\/service-sandboxing.md@), for a caller to opt into with
+'hardenedExporter' or a record update of 'agent_hardening'. 'nodeExporter'
+does not set it: a changed unit file restarts the exporter.
+
+What it is, and why each of the directives a 'Systemd.Hardening' could add
+is in or out:
+
+* @ProtectSystem=strict@: the exporter writes nothing. The whole tree is
+  read-only to it, the API file systems (@\/proc@, @\/sys@, @\/dev@) stay
+  readable, and @statfs@ on a read-only bind of a mount still reports that
+  mount's size and free space, so the filesystem collector's numbers are the
+  host's. Its @node_filesystem_readonly@ comes from the mount list it reads
+  (@\/proc\/1\/mounts@, the host's), not from its own view.
+* @PrivateTmp=yes@, @PrivateIPC=yes@: it uses neither @\/tmp@ nor System V
+  IPC. A private @\/tmp@ is a directory of the host's @\/tmp@ bound in its
+  place, on the same file system, so @statfs@ there still answers for the
+  host's @\/tmp@. With 'agent_web_config', the file and the certificate and
+  key it names are read through the read-only tree (they stay readable to
+  'agent_user'), but none can live under @\/tmp@ or @\/var\/tmp@, which the
+  exporter no longer sees: 'validateAgent' refuses such a web config path;
+  the paths inside the file salmon never reads, so those are the operator's.
+* @NoNewPrivileges=yes@ and an empty @CapabilityBoundingSet=@: it runs as an
+  unprivileged user and needs no capability; what it reads under @\/proc@
+  and @\/sys@ is world-readable.
+* @RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK@: @AF_INET@\/
+  @AF_INET6@ to serve, @AF_UNIX@ for the systemd collector's D-Bus socket
+  (@\/run\/dbus\/system_bus_socket@), @AF_NETLINK@ for the collectors that
+  ask the kernel over rtnetlink rather than parse a file: @netdev@ and @arp@
+  do by default (without it both fail, "address family not supported by
+  protocol"), @netclass@ with @--collector.netclass.netlink@.
+* __Not__ @ProtectHome=yes@: it puts an empty, inaccessible mount over
+  @\/home@, @\/root@ and @\/run\/user@, so a host whose @\/home@ is its
+  own file system would be reported as that empty mount by the filesystem
+  collector (or not at all), with no error to say so.
+* __Not__ @ProtectHostname=yes@: its own UTS namespace is a copy taken at
+  start, so a hostname changed afterwards would not reach @node_uname_info@
+  until the exporter restarts.
+* __Not__ @PrivateNetwork=yes@ or a network namespace: it serves on the
+  host's addresses and reports the host's interfaces.
+-}
+hardening :: Systemd.Hardening
+hardening =
+    Systemd.noHardening
+        { Systemd.harden_protect_system = Just Systemd.ProtectStrict
+        , Systemd.harden_private_tmp = True
+        , Systemd.harden_no_new_privileges = True
+        , Systemd.harden_capability_bounding_set = Just []
+        , Systemd.harden_restrict_address_families = ["AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"]
+        , Systemd.harden_private_ipc = True
+        }
+
+-- | The same exporter, under 'hardening'.
+hardenedExporter :: AgentConfig -> AgentConfig
+hardenedExporter cfg = cfg{agent_hardening = hardening}
 
 -- | @ADDR:PORT@ as @--web.listen-address@ and a scrape target spell it.
 hostPort :: Text -> Int -> Text
@@ -159,6 +216,12 @@ validateAgent cfg =
         , ["extra flag " <> quoted f <> " is not one --flag[=value] word" | f <- cfg.agent_extra_flags, not (validFlag f)]
         , ["web config " <> quoted (Text.pack path) <> " is not an absolute path" | Just path <- [cfg.agent_web_config], not (isAbsolute path)]
         , ["web config " <> quoted (Text.pack path) <> " is not a path systemd passes through untouched" | Just path <- [cfg.agent_web_config], not (validFlag ("--web.config.file=" <> Text.pack path))]
+        , [ "web config " <> quoted (Text.pack path) <> " is under " <> Text.pack d <> ", which the unit's PrivateTmp=yes hides from the exporter"
+          | Just path <- [cfg.agent_web_config]
+          , Systemd.harden_private_tmp cfg.agent_hardening
+          , d <- ["/tmp", "/var/tmp"]
+          , splitDirectories d `isPrefixOf` splitDirectories path
+          ]
         , ["user " <> quoted cfg.agent_user <> " is not one word" | not (oneWord cfg.agent_user)]
         , ["group " <> quoted cfg.agent_group <> " is not one word" | not (oneWord cfg.agent_group)]
         ]

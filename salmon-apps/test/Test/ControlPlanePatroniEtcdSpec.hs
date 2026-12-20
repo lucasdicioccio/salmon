@@ -262,6 +262,7 @@ refusalTests =
                         , mon_pgbouncer = Just PgBouncerMetricsSeed{pgm_stats_user = "pgbouncer_stats", pgm_password_file = "/etc/salmon/pg-bouncer-stats/password", pgm_port = Nothing}
                         , mon_alerts = Nothing
                         , mon_security = Nothing
+                        , mon_agent_hardened = Nothing
                         }
             }
         )

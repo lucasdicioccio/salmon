@@ -8433,8 +8433,34 @@ label (`relabel_configs` keep, the label matched literally; a file's `job` label
 read). `validateScrapeConfig` refuses relative paths, duplicate or empty job names, a job reading no file, an empty
 username, and **basic auth without TLS** (a password in clear). The targets file stays host names, ports and
 labels. No hardening by default
-(`agent_hardening = noHardening`): a profile for node_exporter (it reads `/proc`, `/sys` and statfs's every mount) was
-not worked out. **Run**: Layer 0, `Test/MonitoringSpec.hs` (unit-file and file_sd goldens, refusals, graph shape, a
+(`agent_hardening = noHardening`, so `nodeExporter`'s unit is the bytes it was). `Monitoring.hardening` (feature
+8b42712b) is the profile, opted into with `hardenedExporter` (or a record update): `ProtectSystem=strict`,
+`PrivateTmp=yes`, `NoNewPrivileges=yes`, empty `CapabilityBoundingSet=`, `RestrictAddressFamilies=AF_UNIX AF_INET
+AF_INET6 AF_NETLINK`, `PrivateIPC=yes`. Load-bearing: `AF_NETLINK` (node_exporter 1.9's `netdev` and `arp` read
+rtnetlink by default; without it both fail with "address family not supported by protocol", seen in the lab below);
+`AF_UNIX` (the systemd collector's D-Bus socket). Left out on purpose, by reasoning, **not tested**: `ProtectHome=yes`
+(an inaccessible mount over `/home`, so a host whose `/home` is its own file system would be reported wrongly by the
+filesystem collector; the lab container has no such mount), `ProtectHostname=yes` (a UTS namespace copied at start:
+a later hostname change would not reach `node_uname_info` until a restart), `PrivateNetwork=`/a namespace (it serves
+on, and reports, the host's network). The filesystem collector lists `/proc/1/mounts` (the host's) and statfs's each
+in its own read-only view, which gives the same sizes: same `node_filesystem_size_bytes` series and values in the
+lab. With `agent_web_config` (feature `e1f55a4b`, rebased onto it): the file and the certificate and key it names
+are read through the read-only tree (readable to `prometheus`, which needs no capability for that), but none may
+live under `/tmp` or `/var/tmp`, hidden by `PrivateTmp=yes`: `validateAgent` refuses such a web config path when the
+hardening has `harden_private_tmp` (unhardened, nothing changes); the paths inside the file salmon never reads, so
+those are the operator's. **Run** (hardening): Layer 0 (`Test/MonitoringSpec.hs`: the hardened unit's golden, `nodeExporter` unsandboxed,
+`hardenedExporter` changing nothing else, the four directives left out, the `/tmp` refusal); Layer 2 `Test/MonitoringSystemdSpec.hs`
+(rootless podman, systemd as PID 1, Debian trixie's systemd and `prometheus-node-exporter` 1.9.0, the unit
+`systemdConfig` renders copied in, the exporter with `--collector.systemd` and a unit filter as `cp_monitoring` sets
+one): plain then hardened, the same collectors succeed (36 in that container; bonding, conntrack, nfs, pressure,
+rapl, zfs and a few more fail in both, for want of the kernel feature there), the same metric names and file systems,
+`node_systemd_unit_state{name="dbus.service",state="active"} 1` over D-Bus, `CapBnd` 0, `NoNewPrivs` 1, a read-only
+root, and `systemd-analyze security` 9.2 UNSAFE unhardened, 5.6 MEDIUM hardened (systemd 257); then hardened with a
+web configuration (TLS: certificate and key `root:prometheus` 0640 under `/etc`), served over TLS only, still
+`CapBnd` 0 and `NoNewPrivs` 1 (image tag `:2`, `openssl` added). The spec was seen to
+fail with `AF_NETLINK` taken out (netdev and arp missing). **Not run** (hardening): a real machine or VM, a host with
+a separate `/home`, `run up` writing the unit (the file is copied in), `serve`, other systemd versions. **Run**
+(the builtin, before the hardening): Layer 0, `Test/MonitoringSpec.hs` (unit-file and file_sd goldens, refusals, graph shape, a
 real up/down of the target file in a temp directory; QuickCheck: the file parses back as JSON to the declared labels
 and targets with quotes, backslashes, newlines and non-ASCII in values, generated lists validate and a bad port is
 caught, a target's host/port read back from its rendering, a valid agent's `ExecStart=` is one unquoted word per
@@ -11328,8 +11354,8 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   `file_sd_configs` does not read; a reserved or invalid label; whatever
   `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
 - **Not here** (the spec's §5 stub scope; owner's decisions): alert rules (since done, opt-in: see
-  "`mon_alerts`" below), dashboards, the collector itself, hardening of node_exporter's unit (`noHardening`, as the
-  builtin), TLS or auth on Patroni's `/metrics` (see below).
+  "`mon_alerts`" below), dashboards, the collector itself, node_exporter's sandbox by default
+  (opt-in `mon_agent_hardened`, below), TLS or auth on Patroni's `/metrics` (see below).
 - **TLS and basic auth** (feature `e1f55a4b`, the owner's follow-up on PR 429): opt-in `mon_security`
   (`MonitoringSecurity`; absent, every directive is the bytes it was: `AgentSpec` and `CollectorSetup` switch to
   `omitNothing`, neither had a `Maybe` field, and the new `ag_web_config`, `hset_metrics_crt`,
@@ -11355,6 +11381,33 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   and client certificates too, and `restapi.authentication` does not cover `GET` (an owner question on the PR).
   Bind address: `mon_agent_listen` (from PR 429) already says where node_exporter listens; the box's exporter binds
   every address (`*`), as before.
+- **`mon_agent_hardened`** (feature 8b42712b, after the owner asked on PR 429 for a hardening card): `true` puts
+  `Monitoring.hardening` on every machine's node_exporter unit (see `Nodes/Monitoring.hs` above for the profile and
+  what ran). **Opt-in**, not the default: a declaration without it, or with `false`, renders what it did (the
+  card: do not change what existing declarations render unless the owner agrees), so turning it on rewrites the
+  unit and restarts every exporter once. `AgentSpec` grew `ag_hardened :: Maybe Bool` (only `Just True` or
+  `Nothing`; `false` and absent are one directive), omitted when `Nothing` (`AgentSpec` is `omitNothing`
+  since `mon_security`). The machine calls' notes gain ", sandboxed by systemd" only when set. Pinned by
+  `test/fixtures/control-plane-patroni-monitored-directive-before-hardening.json` (master `03a938a`'s binary, `config
+  --file test/fixtures/control-plane-patroni-declaration-monitored.json`, its `ppl_self` path replaced by the
+  fixture's `/usr/local/bin/salmon-control-plane`; on the rebase, master `934c448b`'s local replication hba line
+  inserted in its four `cs_pg_hba` lists, exactly as that commit updated master's own pinned directives). **Run**: Layer 0 (`-p ControlPlane` in `salmon-apps-test`:
+  that fixture; `false` the same plan; no `ag_hardened` key and no hardening line without it; with it, seven agents
+  each `Just True`, the unit equal to the unhardened one plus exactly the profile's lines, nothing else in the plan
+  changed, the notes, JSON round trip; `genMonitored` draws it). By hand, master `03a938a`'s and this branch's
+  binaries copied in turn to one path: `config`, `run tree`, `run dag` of the pair fixture, the Patroni fixture
+  and the monitored Patroni fixture, byte-identical, and the monitored one with `mon_agent_hardened: false` too;
+  with `true` the seven `ssh:call` nodes change and nothing else. **Not run**: a deployment's machine writing the
+  hardened unit (the Layer 2 spec copies the builtin's unit into a container), the `patroni`/`haproxy`/`pgbouncer`
+  units under the systemd collector.
+  With `mon_security` (rebased onto feature `e1f55a4b`): `AgentSpec` carries both `ag_web_config` and
+  `ag_hardened`, the unit both the `--web.config.file=` flag and the profile; a `msec_agent_web_config` under `/tmp`
+  or `/var/tmp` is refused only when hardened (`validateAgent`, see the builtin above). Layer 0: both together
+  accepted, nothing but the agents changes against `mon_security` alone, the `/tmp` refusal. **Run** on the rebase:
+  `salmon-apps-test -p ControlPlane --quickcheck-tests 1000`, 424 passed; `salmon-ops-recipes-test -p '/Monitoring/ ||
+  /plain and hardened/'`, 71 passed (Layer 2 skipped, no podman on PATH), then with podman the Layer 2 group up to
+  `Test.MonitoringSystemdSpec` (its TLS phase included), 4 passed. **Not run**: a machine of a deployment with both
+  keys; the certificate and key under `/tmp` (only the refusal of the web config path is tested).
 
 **Run** (after the owner's answers, rebased on master `14bd126`): Layer 0, `-p ControlPlane` in `salmon-apps-test`
 at `--quickcheck-tests 1000`: 287 cases, all passed (35 in `Test.ControlPlanePatroniMonitoringSpec`): the byte

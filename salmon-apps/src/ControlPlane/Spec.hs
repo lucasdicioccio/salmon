@@ -603,6 +603,10 @@ data AgentSpec
     -- ^ its pre-provisioned web configuration (TLS, basic auth;
     -- 'Monitoring.agent_web_config'), a path on the machine. Absent from the
     -- JSON when 'Nothing', so an agent without it is the same directive.
+    , ag_hardened :: Maybe Bool
+    -- ^ @Just True@: the unit is sandboxed ('Monitoring.hardening').
+    -- Otherwise 'Nothing' (never @Just False@), left out of the JSON, so a
+    -- directive without it has the bytes it had before the field.
     }
     deriving (Eq, Show, Generic)
 

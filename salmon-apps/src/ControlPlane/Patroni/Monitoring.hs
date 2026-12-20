@@ -115,6 +115,8 @@ agentSpecOf mon =
         , ag_port = fromMaybe defaultAgentPort mon.mon_agent_port
         , ag_units = watchedUnits
         , ag_web_config = (.msec_agent_web_config) <$> mon.mon_security
+        , -- only Just True: absent and false are one directive, the unhardened one
+          ag_hardened = if mon.mon_agent_hardened == Just True then Just True else Nothing
         }
 
 haproxyMetricsPortOf :: MonitoringSeed -> Int
@@ -315,9 +317,10 @@ monitoringProblems name cluster haproxies bouncers replicaPort mon =
 -------------------------------------------------------------------------------
 -- What the machines run
 
--- | The builtin's agent: Debian's exporter, its systemd collector on, limited to 'ag_units'.
+-- | The builtin's agent: Debian's exporter, its systemd collector on, limited to 'ag_units', under 'Monitoring.hardening' when 'ag_hardened'.
 agentConfigOf :: AgentSpec -> Monitoring.AgentConfig
 agentConfigOf a =
+    (if a.ag_hardened == Just True then Monitoring.hardenedExporter else id) $
     (Monitoring.nodeExporter a.ag_listen_addr)
         { Monitoring.agent_listen_port = a.ag_port
         , Monitoring.agent_web_config = a.ag_web_config
@@ -397,6 +400,7 @@ agentNote :: AgentSpec -> Text
 agentNote a =
     "node_exporter on " <> Monitoring.hostPort a.ag_listen_addr a.ag_port <> ", reporting the units " <> Text.intercalate ", " a.ag_units
         <> maybe "" (\f -> ", web configuration (TLS, auth) from " <> Text.pack f) a.ag_web_config
+        <> (if a.ag_hardened == Just True then ", sandboxed by systemd" else "")
 
 {- | The scrape-target file, on the machine evaluating the deployment (the
 commanding one), as the user running it: no ssh, no sudo. @down@ removes the
