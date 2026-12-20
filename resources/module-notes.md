@@ -8060,7 +8060,7 @@ the leader", option 3), in `Nginx.hs`'s shape with `PgBouncer.setup`'s unit: a c
 and salmon's own `haproxy.service` (`-W -db`, as `haproxy_user`) through `Systemd.systemdServiceWatching` on
 `haproxy.cfg`. Load-bearing: **the config names members, never a primary** — every `Member` is rendered under every
 `Listener`, and a listener's `Role` only picks the `option httpchk` path on each member's Patroni REST port
-(`/primary`, `/replica`, `/replica?lag=N`, `/read-only`), so a failover is HAProxy's checks moving traffic with no
+(`/primary`, `/replica`, `/replica?lag=N`, `/read-only`, `/read-only?lag=N`), so a failover is HAProxy's checks moving traffic with no
 reload and a `run up` after one changes nothing; `on-marked-down shutdown-sessions` is what makes a demoted leader's
 clients reconnect. A changed member list *is* a config change and so a restart (connections dropped). `validate`
 collects what HAProxy would refuse (duplicate names/ports, names or hosts that split into words, empty lists) and
@@ -10554,9 +10554,9 @@ below), so nothing restarts. With it:
   explicitly renders the same `pgbouncer.ini` and units but not the same directive bytes (the keys appear).
   `replicaConnstringPath` now takes the `ReplicaConnection`.
 - **Each box's `maxconn`** counts one more pool per bouncer per asking application (only when there is one).
-- **No fallback to the leader** (owner: a separate card): with no replica passing the check (one member, all
-  replicas down or too far behind) the alias's server connections fail; `Haproxy.ReadOnly` (`/read-only`, the
-  leader included) exists but is not offered. Replica lag is the reader's problem beyond the bound. Members'
+- **No fallback to the leader by default** (owner: a separate card, now `rep_leader_fallback`, below): with no
+  replica passing the check (one member, all replicas down or too far behind) the alias's server connections
+  fail. Replica lag is the reader's problem beyond the bound. Members'
   `max_connections` against both listeners is not checked (also a separate card).
 - **Rendering unchanged when absent**: every new field is `Maybe`, and the four directive records that carry one
   (`AppInstanceSetup`, `HaproxySetup`, `BouncerSetup`, `PatroniInstance`) encode with `omitNothingFields` (and
@@ -10610,6 +10610,52 @@ bouncer and app-instance directives changed. The podman stand-in above, rerun on
 the named declaration (alias `internal_tool_ro`; `haproxy.cfg` byte-identical to the earlier run's): the same
 three outcomes (b then a after the swap, about 7 s for the leader alias; the alias failing with no `/replica`).
 **Not run** for the names: the renamed file written on a machine under systemd.
+
+### `rep_leader_fallback`: the replica listener falling back to the leader (feature `a7b7f2f9`)
+
+Follow-up of PR 423. **Opt-in**: `cp_replicas.rep_leader_fallback: true` makes every box's `replicas` listener ask
+`GET /read-only` (`Haproxy.ReadOnly`), or `/read-only?lag=N` with `rep_max_lag_bytes` (`Haproxy.ReadOnlyWithin`,
+new), instead of `/replica`. Patroni answers `/read-only` 200 on the leader as well as on a running replica, so the
+leader is one of the listener's servers and the alias keeps answering when no replica passes. The leader is never
+named: the role only changes the `option httpchk` line (`ControlPlane.Patroni.Gen.replicaRole`).
+
+- **What `lag` does on `/read-only`**: read from Patroni 4.0.7's `api.py` (the copy in the qemu VMs' rootfs, not
+  run): `lag` bounds replicas only, and the leader answers 200 whatever the bound (`status_code = 200 if 200 in
+  (primary_status_code, standby_leader_status_code) else replica_status_code`). Older Patroni was not checked.
+- **The leader takes reads all along, not only as a last resort.** HAProxy has no "only when the others are
+  down" without naming a server (`backup`), which would name the leader. With `balance leastconn` the leader
+  gets its share of server connections whenever replicas are healthy too, and on a tie the first listed member
+  wins whatever its role. Measured in the stand-in below: one client at a time (one pooled server connection)
+  always reached the first listed member; four concurrent transactions split 2/2 between leader and replica.
+  This is why it is opt-in and stays off by default; the seed's haddock says so.
+- **Rendering unchanged when absent or `false`**: the seed field is `Maybe Bool`; `false` is planned as absent.
+  The directive field `HaproxyReplicas.hrep_leader_fallback :: Maybe Bool` is set only to `Just True` and is
+  dropped from the JSON when `Nothing` by a hand `ToJSON` (the record otherwise keeps its generic encoding, in
+  which `hrep_max_lag_bytes` still says `null`), so the box directives and so the self-calls' stdin are the same
+  bytes. The box's `notes` line is the same text without it; with it it names the `/read-only` path and adds
+  "(the leader included)". `help`, `ref`, the bouncers, the instances and the members are unchanged either way
+  (the bouncer's upstream order uses `replicaListener` only for its port and the not-`/primary` check).
+- Refusals: none new; `Haproxy.validate`'s negative-lag refusal covers `ReadOnlyWithin` too.
+
+**Run:** Layer 0: `-p ControlPlane` in `salmon-apps-test`, 294 cases at `--quickcheck-tests 1000`, all passed (new
+group "read traffic falling back to the leader": absent and `false` plan the same, no key in any directive, the
+`haproxy.cfg` with the option differing from the one without only by the check line, `/read-only` without a bound,
+bouncers/instances/members unchanged, fold without conflict, the box's note and unchanged `help`, JSON round trips
+and decoding). `salmon-ops-recipes-test -p /Haproxy/` (podman off `PATH`): 18 cases passed (new: `/read-only?lag=N`
+rendered, balanced, its negative bound refused). By hand, master (`03a938a`) against this branch, same build
+directory and the binary at the same path: `config --file` of `control-plane-declaration.json`,
+`control-plane-patroni-declaration.json`, a declaration with `cp_replicas` (and the same with
+`rep_leader_fallback: false`) gave identical directives, and `run tree`/`run dag` identical text; with `true` only
+the two box directives changed (the key) and so the two boxes' self-call stdin digests. By hand, the PR 423
+stand-in under rootless podman (Debian trixie, HAProxy and PgBouncer from the pgbouncer sandbox image, Postgres
+17; busybox `httpd` answering by file and ignoring the query string; no Patroni, no etcd) on the `haproxy.cfg` and
+`pgbouncer.ini` rendered by this branch from a declaration with `rep_leader_fallback: true`: with a answering
+`/primary`+`/read-only` and b `/replica`+`/read-only`, then b answering nothing, `internal_tool_replica` reached a
+(the leader) while `internal_tool` kept reaching it; after a switchover stand-in and a answering nothing it
+reached b (the new leader, about 7 s); with no member answering `/read-only` it failed ("connection to server was
+lost") as before. Both rendered files (with and without a lag bound) passed `haproxy -c`. **Not run:** Patroni's
+own `/read-only` and `/read-only?lag=N` answers (the stand-in ignores the query string), a real replica's lag, any
+target on a machine, and Layer 3.
 
 ### `cluster_live_settings`: the declared settings after bootstrap (feature `a0bacc4c`)
 

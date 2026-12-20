@@ -406,11 +406,23 @@ data HaproxyReplicas
     { hrep_port :: Int
     , hrep_max_lag_bytes :: Maybe Int
     -- ^ @\/replica?lag=N@; absent: @\/replica@.
+    , hrep_leader_fallback :: Maybe Bool
+    -- ^ @Just True@: @\/read-only@ (@\/read-only?lag=N@) instead, the
+    -- leader included. Absent from the JSON when 'Nothing' (unlike
+    -- 'hrep_max_lag_bytes', which says @null@), so a box without it is the
+    -- same directive as before the field existed.
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON HaproxyReplicas
-instance ToJSON HaproxyReplicas
+
+{- | The generic encoding, less a 'Nothing' 'hrep_leader_fallback'. The
+default 'toEncoding' goes through this 'toJSON', as before the field existed.
+-}
+instance ToJSON HaproxyReplicas where
+    toJSON r = case genericToJSON defaultOptions r of
+        Object o -> Object (maybe (KeyMap.delete "hrep_leader_fallback") (const id) r.hrep_leader_fallback o)
+        v -> v
 
 data PlannedBouncer
     = PlannedBouncer

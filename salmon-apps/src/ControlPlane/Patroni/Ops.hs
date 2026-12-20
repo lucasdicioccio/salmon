@@ -86,7 +86,7 @@ import qualified SreBox.AppInstance as App
 import qualified SreBox.PostgresPairPrereqs as Prereqs
 
 import ControlPlane.Front (dnsNodes, lbNode)
-import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf)
+import ControlPlane.Patroni.Gen (bouncerConfigOf, haproxyConfigOf, hostPort, patroniConfigOf, replicaConnectionOf, replicaRole)
 import ControlPlane.Patroni.Monitoring (agentNote, collectorNote, targetsFileOp, withAgent)
 import ControlPlane.Spec
 
@@ -440,4 +440,5 @@ replicaNote r =
     "replica listener on port "
         <> Text.pack (show r.hrep_port)
         <> ", to whichever members answer "
-        <> maybe "/replica" (\l -> "/replica?lag=" <> Text.pack (show l)) r.hrep_max_lag_bytes
+        <> Haproxy.checkPath (replicaRole r)
+        <> (if r.hrep_leader_fallback == Just True then " (the leader included)" else "")

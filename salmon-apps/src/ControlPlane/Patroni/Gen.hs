@@ -67,6 +67,7 @@ module ControlPlane.Patroni.Gen (
     bouncerConfigOf,
     leaderListener,
     replicaListener,
+    replicaRole,
     replicaApps,
     haproxyOfBouncer,
     haproxiesOfBouncer,
@@ -300,7 +301,7 @@ plannedHaproxies cp =
   where
     cluster = clusterSpecOf cp
     haproxyReplicas :: ReplicasSeed -> HaproxyReplicas
-    haproxyReplicas r = HaproxyReplicas (fromMaybe defaultReplicaPort r.rep_port) r.rep_max_lag_bytes
+    haproxyReplicas r = HaproxyReplicas (fromMaybe defaultReplicaPort r.rep_port) r.rep_max_lag_bytes (if r.rep_leader_fallback == Just True then Just True else Nothing)
 
 {- | The applications that asked for a read-only connection string
 ('rep_apps'), in declaration order; none without 'cp_replicas'. Each adds
@@ -483,10 +484,18 @@ leaderListener :: Int -> Haproxy.Listener
 leaderListener p = Haproxy.Listener "leader" "*" p Haproxy.Primary
 
 {- | A HAProxy box's replica listener, on every address: whichever members
-answer @\/replica@ (@\/replica?lag=N@ with a bound), by least connections.
+answer @\/replica@ (@\/replica?lag=N@ with a bound), by least connections;
+with 'hrep_leader_fallback', @\/read-only@ (@\/read-only?lag=N@), which the
+leader answers too.
 -}
 replicaListener :: HaproxyReplicas -> Haproxy.Listener
-replicaListener r = Haproxy.Listener "replicas" "*" r.hrep_port (maybe Haproxy.Replica Haproxy.ReplicaWithin r.hrep_max_lag_bytes)
+replicaListener r = Haproxy.Listener "replicas" "*" r.hrep_port (replicaRole r)
+
+-- | What a box's replica listener asks each member.
+replicaRole :: HaproxyReplicas -> Haproxy.Role
+replicaRole r
+    | r.hrep_leader_fallback == Just True = maybe Haproxy.ReadOnly Haproxy.ReadOnlyWithin r.hrep_max_lag_bytes
+    | otherwise = maybe Haproxy.Replica Haproxy.ReplicaWithin r.hrep_max_lag_bytes
 
 {- | HAProxy on a box: one listener, to whichever member leads, then the
 replica listener if the box has one. Its connection limit (also each
@@ -516,7 +525,7 @@ bouncerConfigOf s = do
         Just r ->
             -- the lag bound is the box's business; any replica role renders the same alias
             traverse
-                (\d -> PgBouncer.BouncerDatabase (replicaAlias r.brep_alias_suffix d) <$> PgBouncer.replicaUpstreamInOrder s.bset_haproxy_hosts (replicaListener (HaproxyReplicas r.brep_port Nothing)) d)
+                (\d -> PgBouncer.BouncerDatabase (replicaAlias r.brep_alias_suffix d) <$> PgBouncer.replicaUpstreamInOrder s.bset_haproxy_hosts (replicaListener (HaproxyReplicas r.brep_port Nothing Nothing)) d)
                 r.brep_databases
     let dbs = leaderDbs <> readDbs
     pure
