@@ -10832,9 +10832,9 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   the builtin refuses a backslash in a unit's flag). The **same** agent on every machine, so a machine holding a
   box and a bouncer gets one unit from both self-calls (same representative, no fight). On the target it sits
   beside the target's own graph under `patroni-control-plane-monitored` (`withAgent`): neither waits for the other
-  (a failing exporter install holds back no role, no unit). **PgBouncer exports nothing** without a stats login (a
-  credential, so a pre-provisioned file and a new user in `pgbouncer.ini`): a bouncer is watched through its unit
-  and its machine only.
+  (a failing exporter install holds back no role, no unit). PgBouncer's own metrics need a stats login, so they
+  are a separate opt-in, `mon_pgbouncer` (see "`mon_pgbouncer`"); without it a bouncer is watched through its
+  unit and its machine only.
 - **The targets file**: written **on the commanding machine** (owner's answer on PR 429, replacing a first
   version's `PatroniCollectorTarget` self-call to a collector machine over ssh and sudo): the deployment's own
   dependency `control-plane-patroni-scrape-targets` (`targetsFileOp`, ref = deployment name + path) evaluates
@@ -10846,7 +10846,8 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   e.g. `haproxy:haproxy-a,bouncer:bouncer-a`, at the first address the declaration gives it), all with
   `cp_deployment`, `cp_cluster` and `mon_labels` (which may not name those, nor start with `__`). The `job` label
   comes from the file (Prometheus keeps a discovered `job` over the scrape config's). The call waits for nothing
-  and nothing but the deployment's node waits for it: the list is most useful while a member is down.
+  and nothing but the deployment's node waits for it: the list is most useful while a member is down. With `mon_pgbouncer`, also one group
+  per bouncer (`job=pgbouncer`, `cp_bouncer`, at `pb_for_apps`), between the boxes' groups and the machines'.
 - **Rendering unchanged when absent**: `MemberSetup` switches to `omitNothing` (it had no `Maybe` field, so its
   bytes are the same); `mset_agent`, `hset_metrics_port`, `hset_agent`, `bset_agent` are omitted when `Nothing`;
   `PatroniPlan` keeps its generic encoding (`ppl_dns` still says `null`) and drops `ppl_scrape_targets` (and
@@ -10861,7 +10862,7 @@ a declaration without `cp_monitoring` renders exactly what it did. With it:
   `Monitoring.validateAgent`/`validateTargets` refuse on the derived agent and file.
 - **Not here** (the spec's §5 stub scope; owner's decisions): alert rules and their thresholds (lag in bytes or
   seconds, no leader, `/primary` passing on zero or two members per box), dashboards, the collector itself,
-  PgBouncer's own metrics (needs a stats credential), TLS or auth on any exporter, hardening of node_exporter's
+  TLS or auth on any exporter, hardening of node_exporter's
   unit (`noHardening`, as the builtin).
 
 **Run** (after the owner's answers, rebased on master `14bd126`): Layer 0, `-p ControlPlane` in `salmon-apps-test`
@@ -10890,7 +10891,83 @@ the `patroni_xlog_*` series present; `haproxy_backend_active_servers{proxy="lead
 collector parsed the unit filter and failed for want of systemd in the container. That lab was **not** rerun after
 the change. **Not run:** any target on a machine (the agent's unit under systemd, the systemd collector's unit
 states, the box's `haproxy.cfg` under its unit), the file reaching a remote Prometheus (the operator's), a
-replica's lag (one member only), several boxes or members behind one collector, PgBouncer at all, Layer 3.
+replica's lag (one member only), several boxes or members behind one collector, PgBouncer at all (since: see
+"`mon_pgbouncer`"), Layer 3.
+
+### `mon_pgbouncer`: PgBouncer's own metrics (`Nodes/PgBouncer/Exporter.hs`, feature `9818f95d`)
+
+The follow-up card of PR 429 (owner: file a card). An optional `mon_pgbouncer` under `cp_monitoring`
+(`pgm_stats_user`, `pgm_password_file`, `pgm_port`, default 9127) runs Prometheus' `pgbouncer_exporter` (Debian's
+`prometheus-pgbouncer-exporter`, 0.10.2 in trixie) beside every bouncer, logged in to PgBouncer's admin console as a
+`stats_users` user: it may run the read-only `SHOW`s and nothing else (`PAUSE` answers `admin access needed`,
+observed). No Postgres role is made; the user exists in PgBouncer's auth file only.
+
+- **New builtin `Salmon.Builtin.Nodes.PgBouncer.Exporter`**, in `Monitoring`'s shape: `ExporterConfig`
+  (`pgbouncerExporter addr bouncerPort user passwordFile`), `exporterArgs`, `validateExporter`, `systemdConfig` (the
+  package's unit name, in `/etc/systemd/system`, so salmon's takes its place; `After=network-online.target
+  pgbouncer.service`; user `postgres`, as Debian's unit, since the package creates no user), `passfileOp`, and
+  `setup after ...` (install, passfile, unit, after the given nodes). An invalid config is a refusal node and
+  nothing else (no passfile, no install).
+- **The credential.** `lib/pq` (the exporter's driver) takes a password from the connection string (argv or the
+  environment: readable) or from a password file. It **ignores `passfile=` in the URL** and sends it to PgBouncer
+  as a startup parameter, which PgBouncer refuses (observed), but it reads `PGPASSFILE`. So the operator
+  pre-provisions one file holding the password alone (`pgm_password_file`, read verbatim; a newline is refused,
+  the text naming the path only). PgBouncer's auth file gets it as `AuthUserPasswordFile` (`statsAuthUser`, the
+  same path, so the two cannot disagree), and `passfileOp` derives `/etc/pgbouncer/exporter.pgpass`
+  (`127.0.0.1:PORT:pgbouncer:USER:PASSWORD`, `\` and `:` escaped) at `up`/`check` time only, `0600
+  postgres:postgres`, created so (`filecontentsWith`), its contents `IO` so no note carries a digest. The unit's
+  `ExecStart=/usr/bin/env PGPASSFILE=/etc/pgbouncer/exporter.pgpass /usr/bin/prometheus-pgbouncer-exporter
+  --web.listen-address=ADDR:PORT --pgBouncer.connectionString=postgres://USER@127.0.0.1:BOUNCERPORT/pgbouncer?sslmode=disable
+  --pgBouncer.pid-file=`: `env` because `Systemd.Service` has no `Environment=`; the pid file emptied because
+  salmon's PgBouncer unit writes none and the default path could name another process. `/etc/pgbouncer` is
+  already a shared directory holding the pair's console passfile.
+- **PgBouncer gains two fields**, `bouncer_stats_users` and `bouncer_ignore_startup_parameters` (strict, like
+  `bouncer_auth`, so a construction that forgets them does not compile; every existing one says `[]`), each
+  rendering one line after `admin_users`, only when non-empty. `ignore_startup_parameters = extra_float_digits`
+  (`PgBouncer.exporterStartupParameters`) is required: `lib/pq` always sends that parameter and PgBouncer 1.24.1
+  refuses the connection without it (observed: `unsupported startup parameter: extra_float_digits`).
+- **Order.** The exporter **exits** when PgBouncer does not answer at start (observed: `error pinging pgbouncer`,
+  then exit), so on the bouncer target it waits for PgBouncer's own node (`bouncerTargetOp`: the bouncer node's
+  deps are PgBouncer and the exporter, whose `setup` takes PgBouncer's node as `after`). Once up, a stopped
+  PgBouncer is `pgbouncer_up 0` and the exporter reconnects when it is back (observed, no restart). A rotated
+  password needs no exporter restart: `lib/pq` reads the password file per connection, and PgBouncer's own restart
+  on its changed auth file drops the old connection. The unit does not watch the passfile. Debian's package
+  leaves `/etc/systemd/system/pgbouncer.service.wants/prometheus-pgbouncer-exporter.service` (its unit is
+  `WantedBy=pgbouncer.service`), so starting PgBouncer also pulls in salmon's exporter unit, which is ordered
+  after it: harmless, observed.
+- **Control plane.** `bset_stats :: Maybe BouncerStats` (omitted when `Nothing`) carries the user, the password
+  file, the listen address (`mon_agent_listen`, as node_exporter's) and the port. `bouncerConfigOf` adds the
+  stats user to the auth file (last), to `stats_users`, and `ignore_startup_parameters`. The bouncer's notes (both
+  sides) gain `PgBouncer's own metrics: pgbouncer_exporter on ADDR:PORT, logged in to the admin console as the
+  stats user USER`; the deployment's monitoring note gains `, N bouncers' PgBouncer exporters`, only then. Turning
+  it on rewrites each bouncer's ini and auth file, so each PgBouncer **restarts once**, and changes the bouncers'
+  self-call directives. Refused: a stats user that is an application's role, `pgbouncer`, or not a plain
+  lower-case identifier; a relative password file; the exporter's port on node_exporter's, HAProxy's exporter's
+  (a machine may hold a box and a bouncer), Postgres', the REST API's, a box listener's or a bouncer's port; the
+  label `cp_bouncer` in `mon_labels` (reserved only with `mon_pgbouncer`, so no existing declaration is refused).
+- **Rendering unchanged when absent.** `MonitoringSeed` keeps its generic encoding (it is the declaration, not a
+  directive). Checked by hand: master's binary (`03a938a`) and this branch's, copied in turn to one path, on the
+  pair fixture, the Patroni fixture, with `cp_replicas`, with `cp_monitoring`, and with `cp_monitoring` on other
+  ports: `config`, `run tree` and `run dag`, plus each of the seven machine directives (taken from `config`) and
+  their `run tree`/`run dag`: 99 outputs, byte-identical.
+
+**Run**: Layer 0, `salmon-apps-test -p ControlPlane --quickcheck-tests 1000`: 307 passed (20 new, in
+`Test.ControlPlanePatroniMonitoringSpec` "mon_pgbouncer"; `genMonitored` now draws `mon_pgbouncer` too, so the
+fold, round-trip and strip properties cover it). `salmon-ops-recipes-test -p '/PgBouncer/ || /Nodes.Monitoring/ ||
+/SharedDir/ || /PostgresPair/ || /PostgresMultiHost/'`: 323 passed, including the new `Test.PgBouncerExporterSpec`
+(unit bytes, refusals, passfile escaping, the password file read only when rendered) and the podman Layer 2
+`PgBouncerScramSpec`/`PgBouncerSandboxSpec` with the two new fields empty. By hand, rootless podman, Debian trixie
+with systemd as PID 1 (the `PgBouncerSandboxSpec` image), PgBouncer 1.24.1, exporter 0.10.2 from apt: the
+`pgbouncer.ini`, the auth file, the passfile and both unit files **rendered by this code from a declaration with
+`mon_pgbouncer`** (through `bouncerConfigOf`, `renderCleartextUserlist`, `renderPassfile` and `render_config`, with
+a password holding `:` and `\`), installed with salmon's owners and modes, both units enabled and started:
+`pgbouncer_up 1`, `pgbouncer_version_info`, the pools and databases series; the stats user's `SHOW VERSION`
+answered and its `PAUSE` refused; the exporter's cmdline and `Environment=` hold no password; a PgBouncer restart
+left the exporter running (`NRestarts=0`) at `pgbouncer_up 1`. Before that, without systemd, the failure modes
+above (`passfile=` refused, `extra_float_digits` refused, exit when PgBouncer is down at start, `pgbouncer_up 0`
+then recovery). **Not run:** the bouncer target's own `run up` (the binary links glibc 2.43, newer than trixie's),
+so salmon itself did not write the passfile or drive the units; Prometheus scraping the `pgbouncer` group from the
+targets file (same renderer as the groups PR 429's lab scraped); a real machine; Layer 3.
 
 ## ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)
 
