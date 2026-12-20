@@ -5036,6 +5036,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   Patroni's documentation); the node under `run serve`; a member whose Patroni was started by a previous binary and
   then upgraded (the upgrade case above is read from the code); a negative control (the same scenario without the
   node, expected to time out waiting for the probe's refusal).
+  The operator's guide to all of the Patroni nodes and `cp_patroni` is `resources/patroni.md`
+  (feature `ffd6f6e7`); keep its "Run:" lines and its scenario table in step with these notes.
   `Nodes/Patroni/PreferredLeader.hs` (`preferredLeader`) is the **opt-in** exception to "names no
   leader": a separate node, never pulled in by `patroniMember`, because with supervision on it moves
   the leader back after every failover. `ref` is the scope alone (two preferences for one cluster
