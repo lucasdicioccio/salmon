@@ -42,6 +42,7 @@ import Data.List (elemIndex)
 import qualified Data.List as List
 import Data.Maybe (isJust)
 import Data.Text (Text)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import Options.Generic (ParseRecord)
@@ -55,8 +56,9 @@ import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, test
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Upkeep as Upkeep
 import Salmon.Builtin.Extension (Op, Track', deps, down, managed, op, ref, up)
-import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Builtin.Extension (evalDeps, ignoreTrack)
 import qualified Salmon.Builtin.Nodes.ClipCpp as Clip
+import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Gcp.Billing as Billing
 import qualified Salmon.Builtin.Nodes.Gcp.CloudDns as Dns
@@ -98,6 +100,7 @@ tests =
             , testCase "the budget: PID 1's deadline less min(10s, half of it), or the role's own number" budgets
             , testCase "the marker is left out of the representative and is idempotent" markerRendersNothing
             , testCase "the borderline builtins of #442's table are kept too, and render nothing for it" borderlineKept
+            , testCase "a package graph opted in to removal keeps its packages at shutdown; a kept one adds no cone" packagesRemovedKeptAtShutdown
             ]
         , testGroup
             "Layer 1: the serve loop"
@@ -185,8 +188,8 @@ markerRendersNothing = do
     assertEqual "and renders no dynamics for it" [] (Dag.representative scratch).repDynamics
 
 {- | The owner's answer on #442: every borderline node of its "not marked"
-table is kept at shutdown too. @apt-get remove@ is not here: PR #452 makes
-a package node's @down@ remove nothing, so there is nothing to keep. The
+table is kept at shutdown too. @apt-get remove@ is not here: only an
+opted-in removal is kept ('packagesRemovedKeptAtShutdown'). The
 tunnel host's spoke teardown is in the experimental package and is not
 built by this suite.
 -}
@@ -229,6 +232,44 @@ borderlineKept = do
         assertEqual (name <> ": the representative is the unmarked one's") (Dag.representative (unmark a)).repDynamics (Dag.representative a).repDynamics
   where
     unmark a = a{extension = a.extension{dynamics = filter (not . isKeptAtShutdownDynamic) a.extension.dynamics}}
+
+{- | The owner's answer to PR 455's Q3 (2026-12-21): a graph that opted in
+to package removal with 'Debian.packagesRemovedOnDown' removes them on
+@run down@, not at a role's full down at shutdown. Its package node is
+marked, so the shutdown's cone holds the package and its apt index; a
+non-package node of the same graph is not marked; a graph wrapped in
+'Debian.packagesKept' gets no cone from its packages (their @down@ is
+nothing, and what they stand on is not held back). Nothing renders
+differently. This holds with PR 452 as well (there the removal itself is
+opt-in, and its @removedOnDown@ must carry the marker): the case reads the
+marker through the public wrappers only.
+-}
+packagesRemovedKeptAtShutdown :: Assertion
+packagesRemovedKeptAtShutdown = do
+    let pkg = Debian.deb (Debian.Package "hello")
+        actOf :: Op -> Act Extension
+        actOf o = case o.node of
+            Actions a -> a
+            Actionless -> error "a builtin node has actions"
+        coneOf = Serve.keptAtShutdownCone . Dag.foldDag Dag.sameRepresentative . evalDeps
+        removed = Debian.packagesRemovedOnDown pkg
+        keptPkgs = Debian.packagesKept pkg
+        fileRef = mkRef "full-down-plain" ("f" :: Text)
+        plain = op "plain" (deps []) $ \e -> e{ref = fileRef}
+        withPlain = Debian.packagesRemovedOnDown (op "top" (deps [pkg, plain]) $ \e -> e{ref = mkRef "full-down-top" ("t" :: Text)})
+        pkgRef = (actOf pkg).extension.ref
+    assertBool "the opted-in package node is kept at shutdown" (isKeptAtShutdown (actOf removed).extension)
+    assertBool "the kept package node is not marked" (not (isKeptAtShutdown (actOf keptPkgs).extension))
+    assertBool "the plain package node is not marked" (not (isKeptAtShutdown (actOf pkg).extension))
+    let cone = coneOf removed
+    assertBool ("the cone holds the package: " <> show cone) (Set.member pkgRef cone)
+    assertBool ("the cone holds its apt index too: " <> show cone) (Set.size cone >= 2)
+    assertEqual "a kept package graph has no cone" Set.empty (coneOf keptPkgs)
+    let mixed = coneOf withPlain
+    assertBool "in a mixed graph the package is held back" (Set.member pkgRef mixed)
+    assertBool "a non-package node of the opted-in graph is not" (not (Set.member fileRef mixed))
+    assertBool "neither is the node above it" (not (Set.member (mkRef "full-down-top" ("t" :: Text)) mixed))
+    assertEqual "the representative is unchanged" (Dag.representative (actOf pkg)).repDynamics (Dag.representative (actOf removed)).repDynamics
 
 -------------------------------------------------------------------------------
 -- Layer 1: cfg <- svc (held) <- db

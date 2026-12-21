@@ -1,3 +1,4 @@
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -21,13 +22,16 @@ module Test.BinaryOutputSpec (tests) where
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (try)
+import Control.Exception (SomeException, try)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.Functor.Identity (runIdentity)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import System.Directory (doesFileExist)
 import System.Exit (ExitCode (..))
+import System.IO (IOMode (WriteMode), hSetEncoding, mkTextEncoding, withFile)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import System.FilePath ((</>))
 import System.Process (proc)
 import System.Timeout (timeout)
@@ -35,12 +39,14 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Actions.UpDown as UpDown
+import Salmon.Builtin.CommandLine (utf8Console)
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack, nodeps, op)
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Routing (..), Sink (..))
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (ReporterM (..), silent)
+import qualified Salmon.Reporter.Tagged as Tagged
 import Test.Harness (withTempDir)
 
 tests :: TestTree
@@ -64,6 +70,7 @@ tests =
         , testCase "a node's streamed lines are node log lines under its ref, not reports" nodeLinesGoToTheLog
         , testCase "a captured node says nothing to the log" capturedNodeIsSilent
         , testCase "a node's own message is split into lines; a sink stops hearing when it leaves" sayAndLeave
+        , testCase "under an ASCII (LANG=C) handle a non-ASCII streamed line throws, and after utf8Console it is UTF-8" utf8ConsoleWrites
         ]
 
 -------------------------------------------------------------------------------
@@ -274,3 +281,30 @@ sayAndLeave = do
         ""
         [(NodeLog.Message, show t) | t <- ["waiting for ssh", "step 1 of 2", "step 2 of 2" :: String]]
         seen
+
+{- | The owner's answer to PR 455's Q1 (#445): stdout and stderr are UTF-8
+whatever the locale. The process's own handles are shared by every group of
+this suite, so a file handle is given the ASCII encoding a C locale gives
+@stdout@, then driven through 'utf8Console' and the real
+'Tagged.reportNodeLogText' (the node log's text reporter, which runs on the
+node's own thread: its throw was the node's failure).
+-}
+utf8ConsoleWrites :: IO ()
+utf8ConsoleWrites = withTempDir $ \dir -> do
+    ascii <- mkTextEncoding "ASCII"
+    let line = NodeLog.Line (mkRef "binary-output-spec" ("utf8-console" :: String)) NodeLog.Stdout (Text.pack "caf\233 \8212 end")
+        write path prepare = try $ withFile path WriteMode $ \h -> do
+            hSetEncoding h ascii
+            prepare h
+            runReporter (Tagged.reportNodeLogText h) line
+    unprepared <- write (dir </> "before") (\_ -> pure ())
+    case unprepared of
+        Left (_ :: SomeException) -> pure ()
+        Right () -> assertFailure "an ASCII handle was expected to throw on a non-ASCII line (GHC's default)"
+    prepared <- write (dir </> "after") (\h -> utf8Console [h])
+    case prepared of
+        Left (e :: SomeException) -> assertFailure ("the prepared write threw: " <> show e)
+        Right () -> pure ()
+    bytes <- ByteString.readFile (dir </> "after")
+    let expected = TextEncoding.encodeUtf8 (Text.pack "out| caf\233 \8212 end\n")
+    assertBool ("the line is its UTF-8 bytes: " <> show bytes) (expected `ByteString.isSuffixOf` bytes)

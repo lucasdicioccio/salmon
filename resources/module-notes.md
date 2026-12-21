@@ -1587,13 +1587,28 @@ held`.
   `LlamaServer.llamaInstall` and `ClipCpp.clipBuild` (the build trees), `TunnelHost.spokeTeardown` (experimental: the
   spoke and its cache entry), `PgTextSearch.releaseFiles`, `Systemd.Job.completedRun`/`launchedRun` (the stamps).
   Being kept also keeps what each stands on (the cone above): a marked container keeps its image pull and network, a
-  marked extension its database and cluster, a marked job run the unit installing it. `apt-get remove` is **not**
-  marked here: PR #452 (open when this was written) makes a package node's `down` a no-op unless the graph opts in with
-  `packagesRemovedOnDown`, and it edits the same module; whether that opted-in removal is kept at shutdown is left to
-  the owner. Not in #442's inventory either way, and unmarked: `Billing.budget`, `Monitoring.notificationChannel` and
-  its policies, `Uptime.uptimeCheck`, `Dashboard.dashboard`, `CloudRun.cloudRunService`, `Storage.bucketIamBinding`/
-  `bucketLifecycle`/`bucketWebsite`, `SecretManager.secretFile`, `CloudDns` record sets, `Compute.firewallRule`/
-  `subnet`/`instanceGroup`/`instanceGroupMember` (owner question on the bundled PR). **What ran**:
+  marked extension its database and cluster, a marked job run the unit installing it. **Debian packages: only an opted-in
+  removal is kept** (owner's answer to the bundled PR's Q3, 2026-12-21): `Debian.packagesRemovedOnDown` marks every
+  package node it reaches (`isPackageNode`, a `deb`), so a graph that opted in to removal removes on `run down` and
+  `serve`'s `down`/`clear`/`only` but not at a role's full down at shutdown, and its apt index (the cone) is left too.
+  A default package node is not marked: on master it is wrapped in `packagesKept` (its `down` is nothing), and marking
+  it would hold its whole cone back at shutdown for nothing. One line of code. **With PR #452** (open when this was
+  written: a package node's `down` removes nothing unless the graph opts in, `packagesRemovedOnDown` becomes
+  `fmap (fmap removedOnDown)`, and `removedOnDown` also adjusts the removal batch): the two edits are the same line, so
+  whichever merges second resolves one conflict, and the marker belongs in `removedOnDown`
+  (`Just removal -> withKeptAtShutdown ext{…}`), which also covers `debs` and `batchPackages`' removal batch.
+  `Test.FullDownShutdownSpec`'s "package graph opted in to removal" case reads the marker through the public
+  wrappers only, so it fails on a resolution that drops it. **Limit on master alone**: a `debs` node is not
+  `isPackageNode` and is not marked, and `batchPackages`' removal batch (one node replacing its members) carries no
+  marker; the one binary in the tree that both registers `batchPackages` and opts in to removal is the Debian package
+fixture (`fixtures/DebianPackagesFixture.hs`, the Layer 3 smoke), which never runs as a role, so never sees a full down
+at shutdown. A graph wrapped in `packagesKept`
+  outside `packagesRemovedOnDown` keeps the marker (its `down` is nothing; only its cone is held back). Not in #442's
+  inventory either way, and **left unmarked by the owner's answer to Q2 ("mark none")**: `Billing.budget`,
+  `Monitoring.notificationChannel` and its policies, `Uptime.uptimeCheck`, `Dashboard.dashboard`,
+  `CloudRun.cloudRunService`, `Storage.bucketIamBinding`/`bucketLifecycle`/`bucketWebsite`, `SecretManager.secretFile`,
+  `CloudDns` record sets, `Compute.firewallRule`/`subnet`/`instanceGroup`/`instanceGroupMember`: a full down at
+  shutdown runs their `down`. **What ran**:
   `Test.FullDownShutdownSpec`'s "borderline builtins" case (Layer 0): each marked node above, except the experimental
   spoke teardown, carries the marker and has the representative of the same node without it, plus `bucket`, `secret`
   and `managedZone` from #442's own list (before, only `scratchDir`'s marker was asserted); the experimental package
@@ -9025,7 +9040,21 @@ construction: `Salmon.Reporter.Tagged.reportNodeLogText` writes each streamed li
 whose encoding nobody sets (no `hSetEncoding`/`setLocaleEncoding` in the tree), and a compiled GHC 9.10.3 program
 doing that write under `LC_ALL=C` dies with `<stdout>: commitAndReleaseBuffer: invalid argument (cannot encode
 character '\232')` (under `runghc` it prints `?` instead, so check with a compiled binary). No salmon binary was run
-under that locale for this. The fix is an owner question on the bundled PR.
+under that locale for this. **Fixed** (owner's answer to the bundled PR's Q1, 2026-12-21: "force UTF-8 whatever the
+locale"): `CommandLine.utf8Console [stdout, stderr]` is the first thing `execCommandOrSeedHooked` does (every
+`execCommandOrSeed*` binary and the role supervisor): `UTF-8//TRANSLIT` on both, so every character is written as its
+UTF-8 bytes and only a lone surrogate (a non-UTF-8 file name's byte in a `String`) prints `?`. Under a UTF-8 locale no
+byte changes. Kept to what the crash needs: `stdin`, file contents and the file-system encoding keep the locale's.
+PR #458 (open; `Salmon.Builtin.Console.setupConsole`, at the same spot, said to be reworked to the same answer with
+the file-system encoding as well) overlaps: with both, two calls set the same encoding on the same handles and
+`utf8Console` is redundant; if #458 kept the locale's encoding, the later call wins, so a conflict resolution keeps
+`utf8Console` after `setupConsole`. Layer 0: `Test.BinaryOutputSpec`'s "utf8Console" case (a file handle given the
+ASCII encoding a C locale gives `stdout` throws on a node's non-ASCII line through `Tagged.reportNodeLogText`, and after
+`utf8Console` writes its UTF-8 bytes; the process's own handles are shared by the suite's groups and are not switched). A real binary
+too: `salmon-ops-serve-fixture config … --build 2 | run up` under `env -i LC_ALL=C`, a fake `sleep` printing `café —
+end` from the streamed build node: exit 0, the line out as its UTF-8 bytes (same bytes under `C.UTF-8`); an older
+build without the change failed that node with `commitAndReleaseBuffer` and exited 1. Not run: `stdin` or a non-ASCII
+directive path under `C` (untouched here).
 
 Template databases: `Postgres.cloneDatabase` (a `CREATE DATABASE … TEMPLATE` node, whose
 `Retention` says whether `down` drops it — `retainedClone` for an open PR's environment,
@@ -11746,8 +11775,8 @@ real missing file, the shared-group readability above not exercised: the exporte
 `MonitoringSecurity`'s haddock and `exporter_web_config`'s now give one way: a group of the operator's choosing
 holding both accounts (`usermod -aG`), the web configuration and its key `root:GROUP` mode `0640`, the directories
 above them searchable by both, and both exporters restarted after the group change (systemd sets a service's
-supplementary groups at start; `pgbouncer-exporter` exists only after the first `run up`). Not exercised either; a
-separate `msec_bouncer_web_config` key is an owner question on the bundled PR.
+supplementary groups at start; `pgbouncer-exporter` exists only after the first `run up`). Not exercised either. The
+owner kept the shared, documented file (bundled PR's Q4, 2026-12-21): no `msec_bouncer_web_config` key.
 
 ### `mon_pgbouncer`: PgBouncer's own metrics (`Nodes/PgBouncer/Exporter.hs`, feature `9818f95d`)
 
