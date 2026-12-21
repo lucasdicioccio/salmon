@@ -13,12 +13,17 @@ the rest of the control plane, over TLS, instead of taken as running at
 * __The calls are chained__: founders in declaration order, then the
   newcomer, each after the previous one. A member's @up@ waits for its own
   endpoint's health when another member answers
-  ('Etcd.WaitForHealthIfOthersAnswer'), so a change that restarts every
-  member (a newcomer is in every member's @initial-cluster@, see feature
-  @3ab5b375@) restarts them one at a time, each healthy before the next,
-  under @run up@ and under the concurrent driver alike; and the first
-  founder of a new cluster, which nobody answers, does not wait for a
-  quorum only the next call can bring.
+  ('Etcd.WaitForHealthIfOthersAnswer'); and the first founder of a new
+  cluster, which nobody answers, does not wait for a quorum only the next
+  call can bring.
+* __A membership change restarts every running member once, rolling__
+  (feature @3ab5b375@, the owner's answer: accepted). A newcomer is in every
+  member's @initial-cluster@, which etcd ignores once bootstrapped but the
+  unit watches. The chain restarts them one at a time; the builtin's
+  'Etcd.rollingRestart' restarts a healthy member only when the others keep
+  a quorum without it (else it holds, then fails with nothing restarted)
+  and returns only once it is healthy again, so the next call never finds
+  two members down. Under @run up@ and the concurrent driver alike.
 * __Patroni__ is pointed at the founders, over TLS with its own client
   certificate ('cs_etcd_tls', the builtin's @pat_etcd_tls@), and every
   member's call waits for the last etcd call. Patroni learns the rest of the

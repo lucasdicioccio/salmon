@@ -25,9 +25,9 @@ transient unit with its data under @\/dev\/shm@ (the 9p roots cannot hold
 bbolt's @mmap@, see "Test.PatroniArchiveVmsSpec"). The control plane takes
 etcd as existing. A member whose guest was killed comes back with no data; it
 is removed and re-added by hand (@etcdctl member remove@/@add@, then started
-with @--initial-cluster-state=existing@). That is the workaround for the open
-etcd-join question (redeclaring a running member restarts its etcd): no
-etcd member is declared to salmon here at all.
+with @--initial-cluster-state=existing@). Patroni's etcd is not declared to
+salmon. Step (f) deploys a second etcd cluster with salmon's builtin, beside
+it, to show its rolling restart (feature @3ab5b375@).
 
 The scenario, with the client writing throughout:
 
@@ -51,7 +51,12 @@ The scenario, with the client writing throughout:
    reload of Patroni ("Salmon.Builtin.Nodes.Patroni"'s @configReload@,
    feature @bb2a56c9@), while Postgres's and Patroni's start times, Patroni's
    pid and the leader stay as they were and @pg_conf_load_time()@ moves;
-6. (e) a second @run up@ of that directive, which must change nothing, as (c).
+6. (e) a second @run up@ of that directive, which must change nothing, as (c);
+   and at (d)'s return every member's @pg_conf_load_time()@ has already
+   moved, since the reload node waits for Patroni to apply the reload
+   (feature @3ab5b375@);
+7. (f) after the verdicts on the above, with the client stopped: a second
+   etcd cluster, deployed by salmon ('etcdRolling'), restarted rolling.
 
 After each event: the longest time between two acknowledged writes around
 it, the attempts that failed, and every acknowledged write after it routed
@@ -475,12 +480,18 @@ scenario bin dir vm1 vm2 vm3 = do
     dStart <- guestClock vm1
     up3 <- runUp' bin dir wrapperDir directive2 "up-3"
     unless up3 $ diagnose vms >>= \d -> assertFailure ("the run up with the probe line failed (see " <> dir </> "up-3.log)\n" <> d)
+    -- the reload node waits for Patroni to apply the reload (feature 3ab5b375): at run up's return, already done
+    stateAtReturn <- forM vms reloadState
+    dReturn <- guestClock vm1
     awaitUpTo 60 "every member's Postgres refuses the probe by the new line (pg_hba.conf rewritten and reloaded)" $
         all (probeRejected `Text.isInfixOf`) <$> forM vms probeAnswer
     dEnd <- guestClock vm1
     stateAfter <- forM vms reloadState
     leaderD <- awaitHealthyCluster addrs 60
-    reloadsRun <- length . filter ("patroni-config-reload" `Text.isInfixOf`) . Text.lines . Text.pack <$> readFile (dir </> "up-3.log")
+    up3Log <- Text.lines . Text.pack <$> readFile (dir </> "up-3.log")
+    let reloadsRun = length (filter ("patroni-config-reload" `Text.isInfixOf`) up3Log)
+        appliedLines = filter ("Patroni applied the reload" `Text.isInfixOf`) up3Log
+        reloadedAtReturn = [n | (n, b, r) <- zip3 memberNames stateBefore stateAtReturn, rs_conf_load b /= rs_conf_load r]
     -- (e) a second run up of the changed directive changes nothing
     threadDelay 15_000_000
     obs2 <- observeAll vms
@@ -520,6 +531,8 @@ scenario bin dir vm1 vm2 vm3 = do
     forM_ (zip3 memberNames stateBefore stateAfter) $ \(n, b, a) ->
         note ("(d) " <> Text.unpack n <> ": postmaster started " <> Text.unpack (rs_postmaster b) <> " -> " <> Text.unpack (rs_postmaster a) <> "; patroni " <> Text.unpack (rs_patroni b) <> " -> " <> Text.unpack (rs_patroni a) <> "; config loaded " <> Text.unpack (rs_conf_load b) <> " -> " <> Text.unpack (rs_conf_load a))
     note ("(d) probe line added, run up: " <> show (dEnd - dStart) <> " ms until every member refused the probe by it, " <> show (out_failed od) <> " failed attempts, longest gap " <> show (out_gap_ms od) <> " ms, " <> show reloadsRun <> " lines of up-3.log name patroni-config-reload, leader " <> Text.unpack leaderC <> " -> " <> Text.unpack leaderD)
+    note ("(d) at run up's return (" <> show (dReturn - dStart) <> " ms after it started), Postgres's configuration was already reloaded on " <> show reloadedAtReturn <> "; up-3.log lines saying \"Patroni applied the reload\": " <> show (length appliedLines))
+    forM_ (take 6 appliedLines) (note . ("(d) said: " <>) . Text.unpack . Text.takeWhile (/= '"') . Text.take 400 . snd . Text.breakOn "Patroni applied the reload")
     note ("(e) second run up with the probe line: " <> show (eEnd - eStart) <> " ms, longest gap " <> show (out_gap_ms oe) <> " ms, " <> show (out_failed oe) <> " failed attempts, " <> show (length changesE) <> " changed observation lines")
     forM_ (take 40 changesE) (note . ("(e) changed: " <>) . Text.unpack)
     forM_ (take 20 (ledger <> routing)) (note . Text.unpack)
@@ -530,12 +543,15 @@ scenario bin dir vm1 vm2 vm3 = do
     assertBool "a write failed during the second run up" (out_failed oc == 0)
     assertBool ("the hba change restarted Postgres or Patroni on " <> show restarted) (null restarted)
     assertBool ("the hba change did not reload Postgres's configuration on " <> show notReloaded) (null notReloaded)
+    assertBool ("run up returned before the reload was applied on " <> show [n | n <- memberNames, n `notElem` reloadedAtReturn]) (length reloadedAtReturn == length memberNames)
     assertBool "the hba change moved the leader" (leaderD == leaderC && leaderE == leaderC)
     assertBool "the second run up with the probe line changed something (see the NOTE lines)" (null changesE)
     assertBool "a write failed during the second run up with the probe line" (out_failed oe == 0)
     assertBool "the switchover kept writes out for more than 30 s" (out_gap_ms oa <= 30_000)
     assertBool "the failover kept writes out for more than 90 s" (out_gap_ms ob <= 90_000)
     assertBool "no write was acknowledged at all" (length acked > 100)
+    -- (f) etcd deployed by salmon's builtin, restarted rolling (feature 3ab5b375)
+    etcdRolling bin vms
 
 -------------------------------------------------------------------------------
 -- The declaration
@@ -699,6 +715,7 @@ normalize :: VmAccess -> IO ()
 normalize vm =
     void . sh vm . unwords $
         [ "systemctl stop " <> appInstanceUnit <> " pgbouncer nginx haproxy patroni " <> etcdUnit <> " 2>/dev/null;"
+        , rollingCleanup
         , "systemctl disable " <> appInstanceUnit <> " pgbouncer patroni haproxy 2>/dev/null;"
         , "systemctl reset-failed 2>/dev/null;"
         , "rm -f /etc/systemd/system/patroni.service /etc/systemd/system/pgbouncer.service /etc/systemd/system/haproxy.service /etc/systemd/system/salmon-app-*.service;"
@@ -743,6 +760,217 @@ rejoinEtcd vms i = do
     awaitUpTo 60 "etcd's revived member answers" $ do
         (code, _) <- shQuiet (vms !! (i - 1)) (etcdctl "endpoint health")
         pure (code == ExitSuccess)
+
+-------------------------------------------------------------------------------
+-- (f) etcd restarted rolling (feature 3ab5b375)
+
+{- | Step (f): a second etcd cluster, three members (@r1@..@r3@, one per
+guest, client port 2479, peer 2480, TLS), deployed by the
+@salmon-control-plane@ binary itself through its etcd target
+(@PatroniEtcdTarget@, the directive a @cp_etcd@ self-call carries), run on
+each guest in the chain's order as the commander would. Patroni keeps the
+test's own etcd (2379): this cluster serves nobody but the probe.
+
+Three guests cannot hold a fourth member, so the change that rewrites every
+member's @etcd.yml@ is the cluster token rather than a newcomer's
+@initial-cluster@ entry: the same mechanism (a watched file changed, the unit
+restarted), since etcd ignores both once bootstrapped.
+
+1. seed: r1, r2, r3; then a rerun restarts nothing;
+2. rolling: a writer puts a key every 0.3 s through all three endpoints;
+   a new token, run on r1, r2, r3 in turn; each member restarted once, and
+   healthy at the moment its run returns;
+3. held: r3's etcd stopped; another token on r1 is refused by the quorum
+   gate (r2 alone is no quorum of three without r1) and r1 is not
+   restarted, while the writer keeps writing through r1 and r2;
+4. recovered: r3 started again; r1, r2, r3 run with that token and restart
+   in turn.
+-}
+etcdRolling :: FilePath -> [VmAccess] -> IO ()
+etcdRolling bin vms = do
+    let vm1 = head vms
+        names = ["r1", "r2", "r3"] :: [Text]
+        up i token = do
+            let vm = vms !! i
+            writeOn vm "/root/etcd-r.json" (C8.unpack (LByteString.toStrict (Aeson.encode (rollingDirective (names !! i) token))))
+            t0 <- getCurrentTime
+            (code, out) <- shQuiet vm "/root/salmon-cp-etcd run up < /root/etcd-r.json > /root/etcd-r-up.log 2>&1; rc=$?; tail -n 60 /root/etcd-r-up.log; exit $rc"
+            t1 <- getCurrentTime
+            pure (code == ExitSuccess, round (realToFrac (diffUTCTime t1 t0) :: Double) :: Int, out)
+        upOk what i token = do
+            (ok, secs, out) <- up i token
+            unless ok $ assertFailure ("(f) " <> what <> ": run up of " <> Text.unpack (names !! i) <> " failed:\n" <> out)
+            healthyNow <- memberHealthy (vms !! i) i
+            pure (secs, healthyNow, out)
+        starts = forM vms $ \vm -> Text.strip . Text.pack <$> sh vm "systemctl show -p ExecMainStartTimestampMonotonic --value etcd.service"
+        saidIn out = [Text.strip l | l <- Text.lines (Text.pack out), any (`Text.isInfixOf` l) ["restarting this running member", "healthy again after its restart", "holding the restart", "restart of a running member held", "starting it costs no quorum"]]
+    -- certificates for the three addresses, made on guest 1, copied to the others
+    void (sh vm1 rollingCertScript)
+    forM_ ["ca.crt", "node.crt", "node.key"] $ \f -> do
+        contents <- sh vm1 ("cat " <> rollingTlsDir </> f)
+        forM_ (drop 1 vms) $ \vm -> do
+            void (sh vm ("install -d -m 0755 " <> rollingTlsDir))
+            writeOn vm (rollingTlsDir </> f) contents
+    forM_ (drop 1 vms) $ \vm -> void (sh vm ("chmod 0644 " <> rollingTlsDir <> "/*.crt; chmod 0600 " <> rollingTlsDir <> "/node.key"))
+    forM_ vms $ \vm -> scpToVm vm bin "/root/salmon-cp-etcd" >> void (sh vm "chmod 0755 /root/salmon-cp-etcd")
+    -- 1. seed, then a rerun
+    seeded <- forM [0, 1, 2] $ \i -> (\(s, _, _) -> s) <$> upOk "seed" i "salmon-cpe-r1"
+    awaitUpTo 120 "the salmon-deployed etcd answers healthy on all three members" (and <$> forM [0, 1, 2] (\i -> memberHealthy (vms !! i) i))
+    ids <- forM [0, 1, 2] $ \i -> clusterIdOf (vms !! i) i
+    note ("(f) seeded r1, r2, r3 in " <> show seeded <> " s; cluster ids " <> show ids)
+    s0 <- starts
+    rerun <- forM [0, 1, 2] $ \i -> (\(s, _, _) -> s) <$> upOk "rerun" i "salmon-cpe-r1"
+    s1 <- starts
+    note ("(f) rerun in " <> show rerun <> " s; restarted: " <> show [n | (n, a, b) <- zip3 names s0 s1, a /= b])
+    -- 2. rolling, under writes
+    void (sh vm1 rollingWriterStart)
+    threadDelay 3_000_000
+    rolled <- forM [0, 1, 2] $ \i -> do
+        before <- starts
+        (secs, healthyNow, out) <- upOk "rolling" i "salmon-cpe-r2"
+        after <- starts
+        let restartedNow = [n | (n, a, b) <- zip3 names before after, a /= b]
+        note ("(f) rolling: " <> Text.unpack (names !! i) <> " ran in " <> show secs <> " s, restarted " <> show restartedNow <> ", healthy at return: " <> show healthyNow)
+        forM_ (saidIn out) (note . ("(f)   said: " <>) . Text.unpack)
+        pure (names !! i, restartedNow, healthyNow)
+    threadDelay 3_000_000
+    w1 <- rollingWrites vm1
+    -- 3. held: r3 down, r1 must not restart
+    void (sh (vms !! 2) "systemctl stop etcd.service")
+    threadDelay 2_000_000
+    beforeHeld <- starts
+    (heldOk, heldSecs, heldOut) <- up 0 "salmon-cpe-r3"
+    afterHeld <- starts
+    let heldSaid = saidIn heldOut
+        r1Restarted = take 1 beforeHeld /= take 1 afterHeld
+    note ("(f) held: r3 stopped; r1's run " <> (if heldOk then "SUCCEEDED" else "failed") <> " after " <> show heldSecs <> " s; r1 restarted: " <> show r1Restarted)
+    forM_ (take 6 heldSaid) (note . ("(f)   said: " <>) . Text.unpack)
+    w2 <- rollingWrites vm1
+    -- 4. recovered
+    void (sh (vms !! 2) "systemctl start etcd.service")
+    awaitUpTo 60 "r3 healthy again" (memberHealthy (vms !! 2) 2)
+    recovered <- forM [0, 1, 2] $ \i -> do
+        before <- starts
+        (secs, healthyNow, _) <- upOk "recovered" i "salmon-cpe-r3"
+        after <- starts
+        pure (names !! i, secs, [n | (n, a, b) <- zip3 names before after, a /= b], healthyNow)
+    note ("(f) recovered (member, seconds, restarted, healthy at return): " <> show recovered)
+    threadDelay 3_000_000
+    void (sh vm1 "touch /run/etcd-r-stop")
+    threadDelay 1_000_000
+    w3 <- rollingWrites vm1
+    let summary (label, ws) =
+            let oks = [e | (_, _, e, True) <- ws]
+                gaps = zipWith (-) (drop 1 oks) oks
+             in note ("(f) writes " <> label <> ": " <> show (length ws) <> " attempts, " <> show (length [() | (_, _, _, False) <- ws]) <> " failed, longest gap between successful writes " <> show (if null gaps then 0 else maximum gaps) <> " ms")
+    mapM_ summary [("through the rolling restart", w1), ("through the rolling restart and the held one", w2), ("in all", w3)]
+    rollingCleanupAll vms
+    -- the verdicts
+    assertBool ("(f) the seed did not give one cluster id: " <> show ids) (length (filter (/= "") ids) == 3 && all (== head ids) ids)
+    assertBool "(f) the rerun restarted something" (s0 == s1)
+    forM_ rolled $ \(n, restartedNow, healthyNow) -> do
+        assertBool ("(f) the token change restarted " <> show restartedNow <> " during " <> Text.unpack n <> "'s run, not " <> Text.unpack n <> " alone") (restartedNow == [n])
+        assertBool ("(f) " <> Text.unpack n <> "'s run returned before it was healthy") healthyNow
+    assertBool "(f) r1's run succeeded with r3 down: the quorum gate did not hold" (not heldOk)
+    assertBool "(f) r1 was restarted with r3 down" (not r1Restarted)
+    assertBool "(f) the held run does not say why" (any ("held" `Text.isInfixOf`) heldSaid)
+    assertBool ("(f) the held run took " <> show heldSecs <> " s for a 30 s deadline") (heldSecs <= 60)
+    forM_ recovered $ \(n, _, restartedNow, healthyNow) -> do
+        assertBool ("(f) after the recovery, " <> Text.unpack n <> "'s run restarted " <> show restartedNow) (restartedNow == [n])
+        assertBool ("(f) after the recovery, " <> Text.unpack n <> " was not healthy at return") healthyNow
+    assertBool "(f) the writer wrote nothing" (length [() | (_, _, _, True) <- w3] > 50)
+
+rollingTlsDir :: FilePath
+rollingTlsDir = "/etc/salmon-etcd-r"
+
+rollingDataDir :: FilePath
+rollingDataDir = "/dev/shm/salmon-cpe-etcd-r"
+
+-- | The etcd target's directive, as a @cp_etcd@ self-call carries it.
+rollingDirective :: Text -> Text -> Value
+rollingDirective self token =
+    object
+        [ "tag" .= ("PatroniEtcdTarget" :: Text)
+        , "contents"
+            .= object
+                [ "eset_scope" .= ("e2e-db" :: Text)
+                , "eset_member" .= self
+                , "eset_members" .= [object ["ems_name" .= n, "ems_address" .= a, "ems_join" .= False] | (n, a) <- zip ["r1", "r2", "r3" :: Text] patroniAddrs]
+                , "eset_client_port" .= (2479 :: Int)
+                , "eset_peer_port" .= (2480 :: Int)
+                , "eset_cluster_token" .= token
+                , "eset_data_dir" .= rollingDataDir
+                , "eset_config_file" .= ("/etc/etcd/salmon-etcd.yml" :: Text)
+                , "eset_user" .= ("etcd" :: Text)
+                , "eset_peer_tls" .= tls
+                , "eset_server_tls" .= tls
+                , "eset_ready_timeout_seconds" .= (30 :: Int)
+                ]
+        ]
+  where
+    tls = object ["tp_ca" .= (rollingTlsDir </> "ca.crt"), "tp_cert" .= (rollingTlsDir </> "node.crt"), "tp_key" .= (rollingTlsDir </> "node.key")]
+
+-- | A throwaway CA (with @keyUsage@, which Python 3.13's strict verification wants) and one certificate for every address.
+rollingCertScript :: String
+rollingCertScript =
+    unwords
+        [ "set -e; install -d -m 0755 " <> rollingTlsDir <> "; cd " <> rollingTlsDir <> ";"
+        , "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=salmon-test-etcd-ca"
+        , "-addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null;"
+        , "openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout node.key -out node.csr -subj /CN=salmon-test-etcd 2>/dev/null;"
+        , "printf 'subjectAltName=" <> sans <> "\\nextendedKeyUsage=serverAuth,clientAuth\\nkeyUsage=critical,digitalSignature,keyEncipherment\\nbasicConstraints=CA:FALSE\\n' > ext;"
+        , "openssl x509 -req -in node.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out node.crt -days 2 -extfile ext 2>/dev/null;"
+        , "chmod 0644 ca.crt node.crt; chmod 0600 node.key ca.key; rm -f node.csr ca.srl ext"
+        ]
+  where
+    sans = Text.unpack (Text.intercalate "," (["IP:" <> a | a <- patroniAddrs] <> ["IP:127.0.0.1"]))
+
+rollingEtcdctl :: [Int] -> String -> String
+rollingEtcdctl members args =
+    "ETCDCTL_API=3 etcdctl --endpoints=" <> eps <> " --cacert=" <> rollingTlsDir <> "/ca.crt --cert=" <> rollingTlsDir <> "/node.crt --key=" <> rollingTlsDir <> "/node.key --command-timeout=5s " <> args
+  where
+    eps = Text.unpack (Text.intercalate "," ["https://" <> (patroniAddrs !! i) <> ":2479" | i <- members])
+
+-- | @endpoint health@ of member @i@, asked on its own guest.
+memberHealthy :: VmAccess -> Int -> IO Bool
+memberHealthy vm i = (\(c, _) -> c == ExitSuccess) <$> shQuiet vm (rollingEtcdctl [i] "endpoint health >/dev/null 2>&1")
+
+-- | The cluster id member @i@ reports (@endpoint status@), as text; empty when unreadable.
+clusterIdOf :: VmAccess -> Int -> IO Text
+clusterIdOf vm i = do
+    (_, out) <- shQuiet vm (rollingEtcdctl [i] "endpoint status -w json")
+    pure $ case eitherDecodeStrict (C8.pack out) :: Either String Value of
+        Right (Array xs)
+            | (Object o : _) <- foldr (:) [] xs
+            , Just (Object st) <- KeyMap.lookup "Status" o
+            , Just (Object h) <- KeyMap.lookup "header" st
+            , Just v <- KeyMap.lookup "cluster_id" h ->
+                Text.pack (show v)
+        _ -> ""
+
+-- | A put every 0.3 s through all three endpoints, until @/run/etcd-r-stop@ appears: @SEQ START END ok|fail@ per line.
+rollingWriterStart :: String
+rollingWriterStart =
+    "rm -f /run/etcd-r-stop /run/etcd-r-writes; nohup sh -c 'i=0; while [ ! -e /run/etcd-r-stop ]; do i=$((i+1)); s=$(date +%s%3N); if "
+        <> rollingEtcdctl [0, 1, 2] "put /rolling/$i x"
+        <> " >/dev/null 2>&1; then r=ok; else r=fail; fi; echo \"$i $s $(date +%s%3N) $r\" >> /run/etcd-r-writes; sleep 0.3; done' >/dev/null 2>&1 &"
+
+rollingWrites :: VmAccess -> IO [(Int, Integer, Integer, Bool)]
+rollingWrites vm = do
+    out <- sh vm "cat /run/etcd-r-writes 2>/dev/null; true"
+    pure [(n, a, b, r == "ok") | l <- lines out, [n', a', b', r] <- [words l], Just n <- [readMaybe n'], Just a <- [readMaybe a'], Just b <- [readMaybe b']]
+
+-- | What step (f) leaves on a guest, removed (also run by 'normalize', in case a run stopped half-way).
+rollingCleanup :: String
+rollingCleanup =
+    unwords
+        [ "touch /run/etcd-r-stop 2>/dev/null; systemctl disable --now etcd.service 2>/dev/null;"
+        , "rm -f /etc/systemd/system/etcd.service /etc/etcd/salmon-etcd.yml /root/salmon-cp-etcd /root/etcd-r.json /root/etcd-r-up.log;"
+        , "rm -rf " <> rollingTlsDir <> " " <> rollingDataDir <> "; systemctl daemon-reload;"
+        ]
+
+rollingCleanupAll :: [VmAccess] -> IO ()
+rollingCleanupAll vms = forM_ vms $ \vm -> void (shQuiet vm rollingCleanup)
 
 -- | Every row of the table, as (sequence number, how many times).
 storedRows :: VmAccess -> IO [(Int, Int)]

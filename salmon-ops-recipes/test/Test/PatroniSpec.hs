@@ -24,8 +24,8 @@ import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (mkRef)
-import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, try)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception (IOException, SomeException, displayException, try)
 import qualified Data.ByteString as ByteString
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
@@ -109,6 +109,7 @@ tests =
         , testCase "patroni.yml stands on a shared configuration directory, which also holds the pre-provisioned secrets" $
             assertOnSharedDir "/etc/patroni" (patroniMember silent ignoreTrack ignoreTrack cfg)
         , reloadTests
+        , reloadConfirmTests
         ]
   where
     rendered = Text.unpack (renderPatroni cfg)
@@ -218,6 +219,69 @@ reloadTests =
     argvOf call = case cmdspec (Binary.prepare Systemd.callSystemctl call) of
         RawCommand exe args -> exe : args
         ShellCommand line -> [line]
+
+{- | The wait after the reload's signal, and its report (feature 3ab5b375,
+the owner's answer on PR 450): against real files, with Patroni's rewrite
+of @postgresql.conf@ played by the test and @GET /patroni@ given.
+-}
+reloadConfirmTests :: TestTree
+reloadConfirmTests =
+    testGroup
+        "configReload waits for Patroni to apply the reload, then reports pending_restart (feature 3ab5b375)"
+        [ testCase "a rewritten postgresql.conf confirms the reload; the report names the pending parameters, never their values" $
+            withSystemTempDirectory "patroni-confirm" $ \tmp -> do
+                let conf = tmp </> "postgresql.conf"
+                ByteString.writeFile conf "include 'postgresql.base.conf'\n"
+                said <- newIORef []
+                wait <- confirmReloadAt 10 0 conf (pure (Right ["archive_mode", "shared_buffers"])) (\t -> modifyIORef' said (t :))
+                -- Patroni's cycle comes round a second later and rewrites the file
+                _ <- forkIO (threadDelay 1100000 >> ByteString.writeFile conf "include 'postgresql.base.conf'\nwork_mem = '8MB'\n")
+                wait
+                lines' <- readIORef said
+                assertEqual "one line said" 1 (length lines')
+                let [l] = lines'
+                assertBool ("applied: " <> Text.unpack l) ("Patroni applied the reload after " `Text.isPrefixOf` l)
+                assertBool ("names: " <> Text.unpack l) ("pending_restart: yes (archive_mode, shared_buffers)" `Text.isInfixOf` l)
+                assertBool ("says the etcd3 section waits for a start: " <> Text.unpack l) ("read only at Patroni's start" `Text.isInfixOf` l)
+                assertBool "no value" (not ("8MB" `Text.isInfixOf` l))
+        , testCase "an untouched postgresql.conf is not confirmed: the wait throws at its deadline and up records no marker" $
+            withSystemTempDirectory "patroni-confirm" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.reloaded"
+                    conf = tmp </> "postgresql.conf"
+                ByteString.writeFile yml "scope: demo\n"
+                ByteString.writeFile conf "include 'postgresql.base.conf'\n"
+                signals <- newIORef (0 :: Int)
+                r <- try (reloadAtConfirming yml marker (confirmReloadAt 2 0 conf (pure (Right [])) (const (pure ()))) (modifyIORef' signals (+ 1)))
+                case r of
+                    Left (e :: SomeException) -> assertBool (displayException e) ("did not rewrite" `isInfixOf` displayException e)
+                    Right () -> assertFailure "confirmed without a rewrite"
+                assertEqual "signalled once" 1 =<< readIORef signals
+                assertBool "no marker: the next pass signals again" . not =<< doesFileExist marker
+        , testCase "the order: the confirmation observes before the signal, waits after it, and the marker comes last" $
+            withSystemTempDirectory "patroni-confirm" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.reloaded"
+                ByteString.writeFile yml "scope: demo\n"
+                events <- newIORef []
+                let ev e = modifyIORef' events (e :)
+                    markerThere = doesFileExist marker
+                reloadAtConfirming yml marker (ev "observe" >> pure (markerThere >>= \m -> ev (if m then "wait (marker)" else "wait"))) (ev "signal")
+                assertEqual "" ["observe", "signal", "wait"] . reverse =<< readIORef events
+                assertBool "marker written" =<< markerThere
+        , testCase "pending_restart from GET /patroni: the reasons' names sorted, a bare flag, none, garbage" $ do
+            assertEqual "reasons" (Right ["archive_mode", "shared_buffers"]) (parsePending "{\"state\":\"running\",\"pending_restart\":true,\"pending_restart_reason\":{\"shared_buffers\":{\"old_value\":\"128MB\",\"new_value\":\"256MB\"},\"archive_mode\":{\"old_value\":\"off\",\"new_value\":\"on\"}}}")
+            assertEqual "flag without reasons" (Right ["?"]) (parsePending "{\"state\":\"running\",\"pending_restart\":true}")
+            assertEqual "none" (Right []) (parsePending "{\"state\":\"running\",\"role\":\"replica\"}")
+            assertBool "garbage" (either (const True) (const False) (parsePending "<html>"))
+        , testCase "the report: none, unknown" $ do
+            assertBool "none" ("pending_restart: no." `Text.isInfixOf` reloadReport 4 (Right []))
+            assertBool "unknown" ("pending_restart: unknown (REST API not answering" `Text.isInfixOf` reloadReport 4 (Left "REST API not answering: x"))
+            assertBool "seconds" ("after 4 s" `Text.isInfixOf` reloadReport 4 (Right []))
+        , testCase "the deadline is above Patroni's loop_wait plus one cycle; the settling time above Patroni's one-second sleep" $ do
+            assertBool "deadline" (reloadConfirmSeconds >= 10 + 10 + 10)
+            assertBool "settle" (reloadSettleMicros > 1000000)
+        ]
 
 foldOf :: Op -> Dag.Dag Extension
 foldOf = Dag.foldDag Dag.sameRepresentative . evalDeps

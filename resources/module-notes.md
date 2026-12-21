@@ -5158,9 +5158,55 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   parameter Postgres takes only at start is left pending (`pending_restart` in `GET /patroni`, not judged by
   `checkMember`); restarting a pending member is `ClusterConfig`'s (replicas first) or the operator's, never this
   node's. The node's `notes` carry `patroni.yml`'s `content-hash` (the file node's), so under `run serve` a
-  re-declaration with another `patroni.yml` makes it `Stale` and its check runs in that pass. `up` does not wait for
-  Patroni to apply the reload (it does at its next cycle, within `loop_wait`); `patroni-member`'s `waitReady` runs
-  after it as before.
+  re-declaration with another `patroni.yml` makes it `Stale` and its check runs in that pass.
+  **`up` waits for Patroni to apply the reload, and says what is pending** (feature `3ab5b375`, the owner's answer
+  on PR 450; `Patroni.confirmReloadAt`, `reloadAtConfirming`). Before the signal it reads the mtime of
+  `<pgConfigDir>/postgresql.conf`; after it, it polls every second, for at most `reloadConfirmSeconds` (60: Patroni
+  applies a `SIGHUP` at the top of its next cycle, so within `loop_wait`, 10, plus one cycle that `retry_timeout`,
+  10, bounds), until that mtime moved. On every reload Patroni rewrites `postgresql.conf` and `pg_hba.conf` and
+  reloads Postgres, changed or not (Patroni 4.0.7 `postgresql/config.py`, `reload_config`: `if conf_changed or
+  sighup: self.write_postgresql_conf()` ... `self._postgresql.reload()`), after it re-read its own files, so the
+  rewrite says the reload ran; it needs no credential, where `pg_conf_load_time()` would need a connection that a
+  declaration's `pg_hba` need not allow. Then it waits `reloadSettleMicros` (3 s: Patroni sleeps one second after
+  the Postgres reload, then reads `pg_settings ... pending_restart`) and reads `GET /patroni`
+  (`pending_restart_reason`'s keys, `parsePending`), and says one line through `NodeLog.say` on its ref: the time
+  it took, `pending_restart: no` or `yes (names)` or `unknown (why)`, parameter **names only** (their values may hold
+  anything), "nothing restarts here", and that `etcd3` hosts and TLS paths are read only at Patroni's start. A
+  reload not applied in time throws `ReloadNotConfirmed` and **records nothing** (the marker is now written after the
+  wait, not after the signal), so the next pass signals again; a `SIGHUP` more is harmless. Still never a restart.
+  The deadline is a constant: a cluster whose `loop_wait` was raised past ~50 s through the DCS times out here.
+  `patroni-member`'s `waitReady` runs after it as before.
+  **What a reload does not apply** (the open question of PR 439, answered from Patroni 4.0.7's source, the version
+  in the Debian 13 guests, not run): the DCS client is built once, at start, from `etcd3.hosts`, `protocol`,
+  `cacert`, `cert` and `key` (`dcs/etcd.py`, `AbstractEtcdClientWithFailover.__init__`); a reload calls
+  `dcs.reload_config` (`__main__.py`, `Patroni.reload_config`), which sets `loop_wait`, `ttl` and `retry_timeout`
+  (`dcs/__init__.py`, `AbstractDCS.reload_config`) and hands the `etcd3` section to the client, whose
+  `reload_config` takes only `username` and `password` (`dcs/etcd.py`). So new etcd hosts or TLS paths reach a
+  running Patroni **only at its next start**. While it runs, Patroni follows etcd's own member list (refreshed from
+  `/v3/cluster/member/list` every `cache_ttl`, 300 s: `dcs/etcd.py` `api_execute`, `dcs/etcd3.py` `_get_members`),
+  so a member added to etcd is found without a restart; the configured hosts matter at start and when every member
+  it knew has failed. **Decision (with the owner's rule for item 1): no Patroni restart is added.** A membership
+  change does not touch `patroni.yml` under `cp_etcd` (founders only), so nothing on the Patroni side needs one; a
+  changed founder set or TLS path is rare, and restarting Patroni stops its Postgres (on the leader: a failover),
+  which would need `RollingMaintenance`'s replicas-first, leader-by-switchover, `Window.disruptive` machinery for the
+  Patroni daemon, not just Postgres. Such a change takes effect at each member's next Patroni start; the reload's
+  report line says so every time. Listed for the owner in the PR.
+  **What existing declarations render differently (this change)**: nothing. The reload node's ref, help and notes
+  are unchanged (pinned in `Test/PatroniSpec.hs`), as is every file; only its `up` differs, which no representative
+  compares, so no node is `Stale` and nothing restarts on upgrade. What an operator sees: a `run up` that reloads a
+  member takes up to `loop_wait` plus 3 s longer, one more report line, and a failure where Patroni did not apply
+  the reload within a minute (before: success, and nothing known).
+  Layer 0 (`Test/PatroniSpec.hs`, "configReload waits ..."): against real files, a `postgresql.conf` rewritten a
+  second after the signal confirms and the line names the pending parameters, no value; an untouched one throws at
+  the deadline and leaves no marker; the order observe, signal, wait, marker; `parsePending` (reasons, a bare flag,
+  none, garbage); the report's three forms. **Run on the three VMs (2026-12-21)**, step (d) of
+  `Test.PatroniControlPlaneVmsSpec` with this node, passing: at `run up`'s return every member's `pg_conf_load_time()`
+  had already moved (asserted; before, the test had to poll for it), and each member's call said "Patroni applied the
+  reload after 9 s / 3 s / 4 s ...; pending_restart: no" (both runs). The calls are sequential under `run up`, so (d) took 40.0 s
+  from the start of `run up` to the last member refusing the probe (13.1 s before this change, which did not wait);
+  postmaster and Patroni unchanged, 0 failed client writes, leader unchanged. **Not run**: a reload that leaves a
+  parameter pending (the control plane renders none; the `yes (names)` form is Layer 0 only), a reload Patroni fails
+  to apply (the timeout), `run serve`.
   **What existing declarations render differently**: one node more per member (`patroni-config-reload`, ref
   `patroni-config-reload <pat_config_dir>/patroni.yml`, the help and three notes pinned in `Test/PatroniSpec.hs`),
   and `patroni-member` now stands on it rather than directly on the service node. No other node's ref, help or
@@ -5498,11 +5544,12 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   and `checkMember`'s IO is mirrored (`askVia`, `checkVia`: the builtin's argv run on the machine, its pure
   decisions on the answers); the nodes `etcdMember`/`etcdJoinMember`/`seedGuard`/`joinGuard` are not run
   by `upTree`, nor is any unit (no systemd: etcd runs `unitConfig`'s ExecStart words under `nohup`).
-  **Finding, pinned not fixed (Layer 0 and Layer 2):** declaring the newcomer changes every running
+  **Finding, pinned (Layer 0 and Layer 2):** declaring the newcomer changes every running
   member's `etcd.yml` (`initial-cluster`, which etcd ignores once bootstrapped), and `etcdMember` watches
   that file, so redeclaring the running members restarts their etcd; leaving their declaration alone makes
   their `checkMember` fail (`unexpected in the cluster: <newcomer's peer URL>`). The same holds for
-  Patroni's `pat_etcd_hosts`. A decision for the owner (see the PR). **Layer 3, written, never run**: the
+  Patroni's `pat_etcd_hosts`. The owner accepted one restart per member per change, made rolling by
+  feature `3ab5b375` (see "`cp_etcd`"); a changed `pat_etcd_hosts` reaches Patroni only at its start. **Layer 3, written, never run**: the
   same scenario on the three-VM harness, guests 1-2 the running cluster (etcd seeded from two, Patroni on
   both) and guest 3 the newcomer (so a *third* member, not a fourth); certificates made on the host for the
   three addresses, etcd under `systemd-run` with its data in `/dev/shm`, the repository copied guest 1 ->
@@ -11557,6 +11604,16 @@ attempts, longest gap 321 ms, postmaster start and Patroni pid/start identical o
 load time moved on each (to 14:10:21.8, 14:10:23.4, 14:10:22.3 UTC), `n1` leading before and after, 3 lines of `up-3.log` naming `patroni-config-reload`;
 (e) 10.2 s, 0 failed, 0 changed observation lines; no acknowledged write lost, doubled or misrouted.
 
+**Feature `3ab5b375`: (d) asserts the reload was applied at `run up`'s return, and step (f)** deploys a second etcd
+cluster with salmon's builtin beside the test's own and restarts it rolling (details under the Patroni builtin and
+"`cp_etcd`"; the guests' `etcd.service`, `/etc/etcd/salmon-etcd.yml`, the certificates and `/dev/shm` data are
+removed at the end and by `normalize`). **Run (2026-12-21, this branch, the `vms-cpe` trees, a freshly
+container-built `salmon-control-plane`)**: twice, both passing (921 s and 1017 s in all). (a)-(c) and (e) as before (switchover gaps 8.2 s / 10.0 s,
+failover 36.7 s / 34.2 s, (c) and (e) 0 failed attempts and 0 changed observation lines). (d): every member's
+configuration already reloaded when `run up` returned (37.9 s / 37.8 s after it started), each call saying "Patroni
+applied the reload after 9 s / 3 s / 4 s; pending_restart: no", postmaster and Patroni unchanged, leader unchanged,
+0 failed writes. (f): see "`cp_etcd`". VMs stopped and removed by the harness; no `salmon-vm-*` unit file left.
+
 **Run (2026-12-20, the rework, rebased on master after PR 440's tree locks)**: Layer 0, the whole `salmon-apps`
 suite (597 tests, including the five re-pinned directives and the new `localReplicationHba`/`coversLocalReplication`
 cases) and the scenario's verdict tests; Layer 3, the scenario twice on the previous run's trees with a freshly
@@ -12020,9 +12077,11 @@ truth) and:
   below Patroni's pid did not change through a join), so a join leaves the `patroni-config-reload` node (merged
   after this was written, PR 450) satisfied. A change that does rewrite `patroni.yml` (turning `cp_etcd` on, a
   changed founder set or TLS path, flipping a joined member's `em_join` off) is a reload through that node
-  (`SIGHUP`, never a restart: the unit watches only the secrets file). Whether Patroni takes new `etcd3` hosts or
-  TLS paths on a reload rather than only at its next start has **not been run**: until it has, count on such a
-  change taking effect at each Patroni's next start (the operator's restart, or systemd's).
+  (`SIGHUP`, never a restart: the unit watches only the secrets file). **Patroni takes new `etcd3` hosts or TLS
+  paths only at its next start**, not on a reload: read in Patroni 4.0.7's source (feature `3ab5b375`, see
+  "`Nodes/Patroni.hs`", not run); such a change takes effect at each member's next Patroni start (the operator's
+  restart, or systemd's), and the reload node's report says so. No Patroni restart is added for it (the decision
+  and why are under "`Nodes/Patroni.hs`").
 - **Order**: the etcd calls are chained, founders in declaration order then the newcomer, each after the
   previous; every member's call waits for all of them; boxes, bouncers and apps wait for none.
 - **The builtin gained `etcdMemberWith MemberOptions`** (`etcdMember`/`etcdJoinMember` are
@@ -12043,11 +12102,54 @@ truth) and:
   remaining members' `check` reports `unexpected in the cluster: <peer URL>` until an operator runs `etcdctl
   member remove`. The seed guard is the identity check (a running cluster that does not list the member refuses
   `new`); no node removes a data directory (`dir`'s `down` refuses a non-empty one).
-- **Known, not fixed here (feature `3ab5b375`)**: a newcomer is in every member's `initial-cluster`, so declaring
-  one rewrites every running member's `etcd.yml` and restarts it. The chain plus the health wait make that one
-  restart at a time. **The owner accepted this** (escalation answer, at the rebase onto master of PR 439): adding
-  or removing an etcd member may cause one restart of each running member. Making those restarts rolling by
-  design is separate, later work.
+- **A membership change restarts every running member once, rolling** (feature `3ab5b375`; the owner's answer:
+  accept one rolling restart per membership change, keep `initial-cluster` watched). A newcomer is in every
+  member's `initial-cluster`, which etcd ignores once bootstrapped, so declaring one rewrites every running
+  member's `etcd.yml` and the unit restarts. `Etcd.rollingRestart` (in the builtin, for every caller: it amends only
+  the service node's `up`) makes that restart rolling by design: before the unit's `up`, a **quorum gate** asks this
+  member's `endpoint health`; if healthy, its `member list` and every other listed member's health (an added,
+  unstarted member counts in the cluster and is not healthy); `restartDecision` (pure) allows the restart when the
+  other healthy members are a quorum of the cluster (`n/2+1`) without this one, or when this member is not healthy
+  (stopping it costs nothing; holding it would keep a broken member down), or in a cluster of one or two when every
+  other member is healthy (no restart keeps a quorum of so few: the quorum is lost for the restart's seconds);
+  otherwise it asks again every 2 s for up to `etcd_ready_timeout_seconds`, then throws `RestartHeld` with nothing
+  restarted (the unit's `up` fails, its dependants are blocked, the next pass asks again). After a restart of a
+  member that was healthy it waits for its health (`waitHealthyIfOthersAnswer`) before returning. `endpoint
+  health` is a quorum read, so "healthy" also says the cluster has its quorum. Each step is one report line
+  (`NodeLog.say`, counts only). With the control plane's chain this is one member at a time, each healthy before
+  the next is asked, and a membership change can never take a majority down. **Not covered**: two independent
+  drivers running their own `up` at the same instant can both pass the gate before either stops (the chain is what
+  serializes `cp_etcd`); the gate trusts `endpoint health`, so a member that is up but partitioned from the others
+  reads as unhealthy and is counted out, the safe direction. **What an operator sees when a member joins**: the
+  newcomer's declaration (`em_join: true`) is a new `config`; `run up` calls the founders one after the other, each
+  says "restarting this running member: 2 other member(s) healthy, a quorum of 2 of 3 kept without it", restarts
+  (the cluster keeps its quorum: on the VMs, a writer through all three endpoints saw no failed write and no gap
+  over 662 ms through three such restarts), then "healthy again after its restart"; then the newcomer is added (`member
+  add`) and started with `existing`; Patroni sees nothing (its `patroni.yml` is unchanged and its pid stays). With a
+  member already down, the next founder's call holds for `etcd_ready_timeout_seconds` (120 s by default) and fails
+  with "restart of a running member held: only 1 other member(s) healthy, and a quorum of 3 members is 2", which
+  blocks the rest of the chain: bring the member back (or remove it) and run again.
+  **What existing declarations render differently**: nothing (the service node's ref, help and notes are the
+  unit's own, pinned in `Test/EtcdSpec.hs`; `etcd.yml` and the unit file unchanged); nothing restarts on upgrade.
+  Layer 0: the decision table, three properties (from three members up an allowed restart leaves a quorum
+  healthy; an unhealthy member is never held; a held verdict says so), `parsePeers`, the rendering pin. **Run on the three VMs (2026-12-21)**,
+  step (f) of `Test.PatroniControlPlaneVmsSpec`: a second etcd cluster (3 members, TLS, ports 2479/2480) deployed by
+  the container-built `salmon-control-plane` through its `PatroniEtcdTarget` directive, run on each guest in the
+  chain's order (the directive fed on the guest, not through ssh self-calls). The change that rewrites every
+  `etcd.yml` was the cluster token, not a newcomer (three guests hold no fourth member; same mechanism, a watched
+  line etcd ignores once bootstrapped). Seed 38/23/13 s, one cluster id; a rerun restarted nothing; the token change
+  under a writer (a put every 0.3 s through all three endpoints): each member's run restarted that member and no
+  other, 11/10/11 s, healthy at the moment its run returned, each saying "restarting this running member: 2 other
+  member(s) healthy, a quorum of 2 of 3 kept without it" then "healthy again after its restart"; with r3's etcd
+  stopped, r1's run was **held** (said "holding the restart: only 1 other member(s) healthy, and a quorum of 3 members
+  is 2", then failed with `RestartHeld`) and r1 was **not restarted**; r3 started again, the three runs restarted one
+  member each (9/9/10 s), healthy at return. Writes: 485 attempts, **0 failed**, longest gap between successful
+  writes 662 ms. That run counted the hold's deadline in attempts rather than seconds (one attempt took ~7 s while
+  r3 refused connections), so the 30 s hold lasted 111 s; the deadline is now on the clock, and the second run held for 29 s (asserted <= 60 s). The second run otherwise
+  repeated the first: seed 38/23/14 s, rolling 10/10/11 s, recovered 10/10/11 s, every restart alone and healthy at
+  return, writes 276 attempts, 0 failed, longest gap 620 ms.
+  **Not run**: a real newcomer through the gate on machines (the join itself ran in PR 439's Layer 2 by hand and
+  in T7), the ssh self-calls, two independent drivers at once, `run serve`.
 - Refused besides: client = peer port, an etcd port that a co-located Postgres, Patroni REST API, HAProxy listener
   or exporter, bouncer, pgbouncer_exporter (`mon_pgbouncer`, added at the rebase) or node_exporter already uses on that ssh host, duplicate names or addresses, bad names,
   relative paths, a token that is not a plain word, a non-positive timeout.
