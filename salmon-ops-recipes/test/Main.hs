@@ -247,7 +247,22 @@ main = JWTSigningSpec.unlessSigningChild $ do
         testGroup
             "salmon-ops-recipes"
             $ [ heavy
-                [ sequentialTestGroup "containers (Layer 2)" AllFinish
+                [ -- the user's own systemd manager and podman. First in 'heavy', and
+                  -- the plain systemd specs first in it, so a -p on
+                  -- SystemdSpec.userTests pulls in nothing (no podman, no
+                  -- container), and a full run reaches them before any container spec
+                  sequentialTestGroup
+                    "user scope"
+                    AllFinish
+                    [ SystemdSpec.userTests
+                    , -- feature 1bec4981: the other restart paths past the start limit
+                      SystemdSpec.startLimitPathTests
+                    , QuadletUserSpec.tests
+                    , SystemdJobSpec.userTests
+                    , QuadletUserSpec.startLimitTests
+                    , BwrapSpec.userTests
+                    ]
+                , sequentialTestGroup "containers (Layer 2)" AllFinish
                   [ -- first, so a -p on it pulls in nothing before it: one
                     -- cached postgres:16-alpine, a few seconds; shims sudo on PATH
                     PeerDBSpec.logicalSandboxTests
@@ -308,18 +323,6 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , WireGuardMeshVmsSpec.vmTests
                         , NetfilterVmsSpec.vmTests
                         ]
-                , -- the user's own systemd manager and podman
-                  sequentialTestGroup
-                    "user scope"
-                    AllFinish
-                    [ QuadletUserSpec.tests
-                    , SystemdJobSpec.userTests
-                    , SystemdSpec.userTests
-                    , -- feature 1bec4981: the other restart paths past the start limit
-                      QuadletUserSpec.startLimitTests
-                    , SystemdSpec.startLimitPathTests
-                    , BwrapSpec.userTests
-                    ]
                 ]
               ]
                 <> fmap bounded
