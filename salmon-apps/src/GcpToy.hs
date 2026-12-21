@@ -1052,6 +1052,7 @@ peerInstance spec vm peer =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 {- | Serves one page naming the project, under a transient systemd unit so it
@@ -1115,6 +1116,7 @@ gceInstance spec vm =
         , Compute.instanceRunLimit = Compute.NoRunLimit
         , Compute.instanceOwner = Nothing
         , Compute.instanceGpu = Compute.NoGpu
+        , Compute.instanceTermination = Compute.defaultTermination
         }
 
 -------------------------------------------------------------------------------

@@ -14,9 +14,10 @@ refusals and the order of the nodes are pinned by
 = The graph
 
 @
-admission ─┐
-stage ─────┼─▶ instance ─▶ train ─▶ copy-out ─▶ teardown ─▶ finish
-script ────┘                         (output dir)
+admission ───────┐
+stage ───────────┤
+start-up script ─┼─▶ instance ─▶ train ─▶ copy-out ─▶ teardown ─▶ finish
+shutdown script ─┘                         (output dir)
 @
 
 * __admission__ refuses before anything is created: a declaration problem
@@ -27,12 +28,18 @@ script ────┘                         (output dir)
 * __instance__ is 'Compute.gceInstance' with the GPUs of the declared
   'GpuSize', the owner label @salmon-training=RUN@, a GCP-side run limit
   ('Compute.MaxRunDuration' of 'tsMaxDurationSeconds' plus 'runLimitSlack')
-  and the rendered 'startupScript' as @startup-script@.
+  whose termination action is @DELETE@ (GCP deletes the instance and its
+  boot disk at the limit, so nothing keeps billing if salmon is gone), spot
+  provisioning when 'tsSpot' asks for it, and the rendered 'startupScript'
+  and 'shutdownScript'. It is created once: after that the node never
+  creates or starts an instance again (@STATE\/RUN\/instance-created@).
 * __train__ waits for the instance to write @done@ (the container's exit
   code) next to the outputs, polling every 'tsPollSeconds', until the
-  deadline; between polls it asks the 'BudgetGate' whether to continue. It
-  /records/ an 'Outcome' and succeeds whether the training completed, timed
-  out or was stopped for budget, so that copy-out and teardown still run.
+  deadline; between polls it looks at the instance (gone, or for a spot
+  instance stopped: preempted) and asks the 'BudgetGate' whether to
+  continue. It /records/ an 'Outcome' and succeeds whether the training
+  completed, timed out, lost its instance or was stopped for budget, so
+  that copy-out and teardown still run.
 * __copy-out__ is @gcloud storage rsync --recursive@ of the run's @out@
   prefix into @OUTPUT\/RUN@. The instance syncs @\/out@ there every five
   minutes and once more at the end, so a timed-out run copies its last
@@ -40,12 +47,16 @@ script ────┘                         (output dir)
 * __teardown__ deletes the instance only if it carries the owner label
   ('Compute.ownedDown'), then proves that no instance of the name, no disk of
   the name (the boot disk is deleted with the instance) and no instance
-  carrying the label is left. It refuses to run before copy-out has
+  carrying the label is left. Then it deletes the objects under the run's
+  prefix that carry the run's mark ('objectMarkArg', 'ownedObjects': each
+  by the generation it was listed with) and proves none is left. It
+  refuses to run before copy-out has
   recorded its success, so __a failed copy-out blocks teardown__ twice:
   by the edge, and by that refusal.
-* __finish__ writes the run's final record and fails unless the training
-  completed with exit code 0: a timed-out or budget-stopped run is torn
-  down and then reported as a failure.
+* __finish__ tells the gate the run is over ('GateFinish'), writes the
+  run's final record and fails unless the training completed with exit
+  code 0: a timed-out, preempted or budget-stopped run is torn down and
+  then reported as a failure.
 
 A finished run is not run again: every node's check answers 'Success' once
 @STATE\/RUN\/finished@ exists (the instance's and the waits' as soon as an
@@ -55,10 +66,15 @@ is the operator's escape hatch when copy-out keeps failing.
 
 = What is left behind
 
-The staged dataset and the outputs stay in the operator's bucket under the
-run's prefix (nothing here can prove which objects it wrote; a lifecycle rule
-on the bucket is the way to expire them), and the local state directory
-stays. Nothing else the run made outlives teardown.
+Every object the run uploads carries the custom metadata
+@salmon-training=RUN@ (the staging, and the instance's uploads), and
+teardown deletes exactly those. An object under the prefix without the mark
+(put there by somebody else) is not the run's to delete and stays. (One with
+the same bytes as a staged file may get the mark from @rsync@'s mtime patch:
+the run's prefix is the run's effect site.) The local state
+directory and the copied outputs stay. @run down@ deletes the instance only
+(still only with the label) and no object: when copy-out keeps failing the
+bucket holds the only copy.
 
 = Budget: what is assumed
 
@@ -67,11 +83,11 @@ currency units per hour, for the machine type and its GPUs: there is no
 price lookup here) times the run limit, rounded up. It covers the instance's
 own billed time only; disk, egress and storage are not counted.
 
-The 'BudgetGate' is __a proposal awaiting the owner__: the owner asked for
-budget control through Buckette, and what Buckette exposes for this has not
-been confirmed, so no Buckette API is called. The gate is any program the
-operator declares; its contract is 'GateRequest' and 'GateAnswer'. A wrapper
-around Buckette (or anything else) can implement it without salmon knowing.
+The 'BudgetGate' is any program the operator declares (the owner confirmed
+the shape); its contract is 'GateRequest' and 'GateAnswer'.
+"SreBox.Gcp.BucketteGate" implements it against a Buckette bucket (the
+@salmon-buckette-gate@ binary): a hold of the estimate at admission, the
+hold's refresh while training, its commit at the end.
 
 = Secrets and data
 
@@ -97,14 +113,17 @@ module SreBox.Gcp.TrainingRun (
     admissionDecision,
     trainingInstance,
     startupScript,
+    shutdownScript,
     stagingFailedCode,
+    objectMarkArg,
 
-    -- * the budget gate (a proposal)
+    -- * the budget gate
     BudgetGate (..),
     GatePhase (..),
     GateRequest (..),
     GateAnswer (..),
     gateRequestJson,
+    parseGateRequest,
     askGate,
 
     -- * waiting for the run
@@ -113,8 +132,16 @@ module SreBox.Gcp.TrainingRun (
     Outcome (..),
     renderOutcome,
     parseOutcome,
+    InstanceSeen (..),
+    interpretInstanceSeen,
     WaitEnv (..),
     waitForTraining,
+
+    -- * objects in the bucket
+    StoredObject (..),
+    parseObjectList,
+    ownedObjects,
+    deletionInput,
 
     -- * teardown verification
     Leftovers (..),
@@ -137,6 +164,8 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, SomeException, displayException, throwIO, try)
 import Control.Monad (forM_, unless, when)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
@@ -239,6 +268,10 @@ data TrainingSpec = TrainingSpec
     , tsBudgetCapMinor :: Integer
     -- ^ the most this run may be estimated to cost
     , tsBudgetGate :: Maybe BudgetGate
+    , tsSpot :: Bool
+    -- ^ spot provisioning: cheaper, and GCP may preempt the instance at any
+    -- time. A preemption is an outcome like a timeout: what the instance
+    -- synced is copied out, everything is torn down, and the run fails.
     }
     deriving (Eq, Show)
 
@@ -354,7 +387,9 @@ admissionDecision spec =
 renderMinor :: TrainingSpec -> Integer -> Text
 renderMinor spec n = Text.pack (show n) <> " " <> spec.tsCurrency <> " minor units"
 
--- | The instance the run declares; @script@ is the start-up script's path.
+{- | The instance the run declares; @script@ is the start-up script's path,
+and the shutdown script is @shutdown-script.sh@ next to it.
+-}
 trainingInstance :: TrainingSpec -> FilePath -> Compute.Instance
 trainingInstance spec script =
     Compute.Instance
@@ -368,7 +403,7 @@ trainingInstance spec script =
         , Compute.instanceSubnet = spec.tsSubnet
         , Compute.instanceServiceAccount = spec.tsServiceAccount
         , Compute.instanceMetadata = spec.tsVmMetadata
-        , Compute.instanceMetadataFiles = Map.singleton "startup-script" script
+        , Compute.instanceMetadataFiles = Map.fromList [("startup-script", script), ("shutdown-script", takeDirectory script </> "shutdown-script.sh")]
         , -- to pull the container from its registry; no firewall rule is declared
           Compute.instanceExternalAddress = Compute.EphemeralExternal
         , Compute.instanceInternalAddress = Compute.EphemeralInternal
@@ -379,14 +414,27 @@ trainingInstance spec script =
         , Compute.instanceRunLimit = runLimitOf spec
         , Compute.instanceOwner = Just (ownerLabelOf spec)
         , Compute.instanceGpu = snd (shape spec)
+        , -- GCP deletes it at the run limit (and at a preemption): nothing
+          -- of it keeps billing if salmon is gone
+          Compute.instanceTermination =
+            Compute.Termination
+                (if spec.tsSpot then Compute.SpotProvisioning else Compute.StandardProvisioning)
+                Compute.DeleteOnTermination
         }
 
 -- | The exit code the start-up script records when staging the dataset onto the instance failed.
 stagingFailedCode :: Int
 stagingFailedCode = 199
 
+{- | @--custom-metadata=salmon-training=RUN@: the mark every object the run
+writes to the bucket carries, and the only objects teardown deletes.
+-}
+objectMarkArg :: TrainingSpec -> Text
+objectMarkArg spec = "--custom-metadata=" <> (ownerLabelOf spec).ownerKey <> "=" <> (ownerLabelOf spec).ownerValue
+
 {- | The instance's start-up script. It holds the run's prefix, the image and
 its arguments, and nothing else of the operator's: no secret, no data.
+Everything it uploads carries the run's mark ('objectMarkArg').
 
 It does nothing once @done@ is there (a reboot does not train again). It
 uploads @out\/STARTED@ first, so that copy-out always has a source once the
@@ -403,15 +451,16 @@ startupScript spec =
         , "set -u"
         , "export CLOUDSDK_CORE_DISABLE_PROMPTS=1"
         , "P=" <> shellQuote (runPrefix spec)
+        , "M=" <> shellQuote (objectMarkArg spec)
         , "W=/var/lib/salmon-training"
         , "if gcloud storage cat \"$P/done\" >/dev/null 2>&1; then exit 0; fi"
         , "mkdir -p \"$W/in\" \"$W/out\""
         , "date -u +%Y-%m-%dT%H:%M:%SZ > \"$W/out/STARTED\""
-        , "gcloud storage cp \"$W/out/STARTED\" \"$P/out/STARTED\""
+        , "gcloud storage cp \"$M\" \"$W/out/STARTED\" \"$P/out/STARTED\""
         , "finish() {"
         , "  echo \"$1\" > \"$W/done\""
-        , "  gcloud storage rsync --recursive \"$W/out\" \"$P/out\""
-        , "  gcloud storage cp \"$W/done\" \"$P/done\""
+        , "  gcloud storage rsync --recursive \"$M\" \"$W/out\" \"$P/out\""
+        , "  gcloud storage cp \"$M\" \"$W/done\" \"$P/done\""
         , "}"
         , "if ! gcloud storage rsync --recursive \"$P/in\" \"$W/in\"; then finish " <> Text.pack (show stagingFailedCode) <> "; exit 1; fi"
         ]
@@ -419,7 +468,7 @@ startupScript spec =
                | let host = Text.takeWhile (/= '/') spec.tsImage
                , "-docker.pkg.dev" `Text.isSuffixOf` host
                ]
-            <> [ "( while sleep 300; do gcloud storage rsync --recursive \"$W/out\" \"$P/out\"; done ) &"
+            <> [ "( while sleep 300; do gcloud storage rsync --recursive \"$M\" \"$W/out\" \"$P/out\"; done ) &"
                , "SYNC=$!"
                , Text.unwords (["docker", "run", "--rm", "--gpus", "all", "-v", "\"$W/in:/data:ro\"", "-v", "\"$W/out:/out\"", shellQuote spec.tsImage] <> map shellQuote spec.tsArgs)
                , "CODE=$?"
@@ -427,21 +476,36 @@ startupScript spec =
                , "finish \"$CODE\""
                ]
 
+{- | The instance's shutdown script: one last sync of @\/out@, marked, when
+GCP stops or deletes the instance (a spot preemption gives about thirty
+seconds; GCP runs it best effort). It never writes @done@.
+-}
+shutdownScript :: TrainingSpec -> Text
+shutdownScript spec =
+    Text.unlines
+        [ "#!/bin/bash"
+        , "# salmon training run " <> spec.tsRunId <> ", rendered by SreBox.Gcp.TrainingRun"
+        , "export CLOUDSDK_CORE_DISABLE_PROMPTS=1"
+        , "W=/var/lib/salmon-training"
+        , "if [ -d \"$W/out\" ]; then gcloud storage rsync --recursive " <> shellQuote (objectMarkArg spec) <> " \"$W/out\" " <> shellQuote (runPrefix spec <> "/out") <> "; fi"
+        ]
+
 shellQuote :: Text -> Text
 shellQuote t = "'" <> Text.replace "'" "'\\''" t <> "'"
 
 -------------------------------------------------------------------------------
 -- the budget gate
 
-{- | __A proposal awaiting the owner__: how a run asks an outside budget
-authority (Buckette, as the owner asked, or anything else) whether it may
-start and whether it may go on. No Buckette API is assumed; a small wrapper
-the operator writes implements this contract.
+{- | How a run asks an outside budget authority (Buckette, as the owner
+asked, through "SreBox.Gcp.BucketteGate", or anything else) whether it may
+start and whether it may go on, and tells it when the run is over.
 
 * salmon runs @gateProgram gateArgs...@ with no inherited standard input,
   descriptors or credentials of salmon's, and writes one 'GateRequest' as a
   JSON object ('gateRequestJson') to its standard input.
-* Exit code 0 is yes (start; continue), 1 is no (refuse; stop). Any other
+* Exit code 0 is yes (start; continue), 1 is no (refuse; stop). For
+  @finish@ the answer is ignored. A gate given a phase it does not know
+  must not answer 1 (a later phase must not stop a run). Any other
   exit code, a program that cannot be started, or one still running after
   'gateTimeoutSeconds' (it is then killed) is 'GateUndetermined'.
 * Its standard output and error are read and discarded: nothing it prints
@@ -466,6 +530,12 @@ data GatePhase
       GateAdmit
     | -- | between two polls of a running training
       GateContinue
+    | -- | once, after teardown: the run is over and @spent_minor@ is what it
+      -- is estimated to have cost (the rate times the time since the
+      -- instance was created). The answer is ignored: a gate settles its
+      -- books here (the Buckette gate commits its hold), and must be
+      -- idempotent, since a pass that fails after asking asks again.
+      GateFinish
     deriving (Eq, Show)
 
 {- | What the gate is told. Amounts are integers in minor units of
@@ -494,7 +564,7 @@ gateRequestJson :: GateRequest -> Aeson.Value
 gateRequestJson req =
     Aeson.object
         [ "contract" Aeson..= ("salmon-budget-gate/0" :: Text)
-        , "phase" Aeson..= (case req.reqPhase of GateAdmit -> "admit" :: Text; GateContinue -> "continue")
+        , "phase" Aeson..= phaseName req.reqPhase
         , "run" Aeson..= req.reqRun
         , "estimate_minor" Aeson..= req.reqEstimateMinor
         , "spent_minor" Aeson..= req.reqSpentMinor
@@ -502,6 +572,43 @@ gateRequestJson req =
         , "elapsed_seconds" Aeson..= req.reqElapsedSeconds
         , "max_duration_seconds" Aeson..= req.reqMaxSeconds
         ]
+
+phaseName :: GatePhase -> Text
+phaseName phase = case phase of
+    GateAdmit -> "admit"
+    GateContinue -> "continue"
+    GateFinish -> "finish"
+
+{- | A gate's side of 'gateRequestJson': the request it was given, or why it
+cannot be read. An unknown @contract@ or @phase@ is refused (a gate should
+then answer something other than yes or no).
+-}
+parseGateRequest :: Aeson.Value -> Either Text GateRequest
+parseGateRequest v = case v of
+    Aeson.Object o -> do
+        contract <- text o "contract"
+        unless (contract == "salmon-budget-gate/0") (Left ("unknown contract " <> contract))
+        phaseText <- text o "phase"
+        phase <- case phaseText of
+            "admit" -> Right GateAdmit
+            "continue" -> Right GateContinue
+            "finish" -> Right GateFinish
+            other -> Left ("unknown phase " <> other)
+        GateRequest phase
+            <$> text o "run"
+            <*> int o "estimate_minor"
+            <*> int o "spent_minor"
+            <*> text o "currency"
+            <*> int o "elapsed_seconds"
+            <*> int o "max_duration_seconds"
+    _ -> Left "the request is not a JSON object"
+  where
+    text o k = case KeyMap.lookup (Key.fromText k) o of
+        Just (Aeson.String t) -> Right t
+        _ -> Left ("no text " <> k)
+    int o k = case KeyMap.lookup (Key.fromText k) o of
+        Just (Aeson.Number n) | n == fromInteger (round n) -> Right (round n)
+        _ -> Left ("no integer " <> k)
 
 {- | Runs the gate once (see 'BudgetGate'). The gate runs in a process group
 of its own, its output goes to @/dev/null@, and at the timeout the whole group
@@ -560,6 +667,9 @@ data Outcome
     = ExitedWith Int
     | TimedOut
     | BudgetStopped
+    | -- | the instance went away before writing @done@: a spot preemption,
+      -- GCP's run limit (which deletes it), or somebody else
+      InstanceGone
     deriving (Eq, Show)
 
 renderOutcome :: Outcome -> Text
@@ -567,13 +677,40 @@ renderOutcome o = case o of
     ExitedWith n -> "completed " <> Text.pack (show n)
     TimedOut -> "timed-out"
     BudgetStopped -> "budget-stopped"
+    InstanceGone -> "instance-gone"
 
 parseOutcome :: Text -> Maybe Outcome
 parseOutcome t = case Text.words t of
     ["completed", n] -> ExitedWith <$> readMaybe (Text.unpack n)
     ["timed-out"] -> Just TimedOut
     ["budget-stopped"] -> Just BudgetStopped
+    ["instance-gone"] -> Just InstanceGone
     _ -> Nothing
+
+-- | What the train node sees of the instance between two reads of @done@.
+data InstanceSeen
+    = -- | there, and not stopping (@PROVISIONING@, @STAGING@, @RUNNING@, ...)
+      InstanceUp
+    | -- | there, and stopping or stopped (@STOPPING@, @TERMINATED@, @SUSPENDING@, @SUSPENDED@)
+      InstanceStopped Text
+    | -- | GCP said not found
+      InstanceAbsent
+    | -- | could not tell; the text says why
+      InstanceUnseen Text
+    deriving (Eq, Show)
+
+{- | @compute instances describe NAME --format=value(status)@: its exit code,
+standard output and standard error.
+-}
+interpretInstanceSeen :: ExitCode -> Text -> ByteString.ByteString -> InstanceSeen
+interpretInstanceSeen code out err = case Core.describePresence code err of
+    Core.Absent -> InstanceAbsent
+    Core.Undetermined why -> InstanceUnseen why
+    Core.Present
+        | status `elem` ["STOPPING", "TERMINATED", "SUSPENDING", "SUSPENDED"] -> InstanceStopped status
+        | otherwise -> InstanceUp
+  where
+    status = Text.strip out
 
 outcomeVerdict :: TrainingSpec -> Outcome -> Either Text ()
 outcomeVerdict spec o = case o of
@@ -583,6 +720,9 @@ outcomeVerdict spec o = case o of
         | otherwise -> Left ("training exited " <> Text.pack (show n) <> "; outputs copied, torn down")
     TimedOut -> Left ("training did not finish within " <> Text.pack (show spec.tsMaxDurationSeconds) <> "s; outputs so far copied, torn down")
     BudgetStopped -> Left "the budget gate said stop; outputs so far copied, torn down"
+    InstanceGone
+        | spec.tsSpot -> Left "the instance went away before training finished (a spot preemption, GCP's run limit, or somebody else); what it synced was copied, torn down"
+        | otherwise -> Left "the instance went away before training finished (GCP's run limit, or somebody else); what it synced was copied, torn down"
 
 -- | What 'waitForTraining' needs, so that a test can give it a fake clock.
 data WaitEnv = WaitEnv
@@ -592,14 +732,22 @@ data WaitEnv = WaitEnv
     , weReadDone :: IO DoneRead
     , weContinue :: Integer -> IO GateAnswer
     -- ^ asked with the seconds since 'weStarted'
+    , weInstance :: IO InstanceSeen
+    , weStoppedIsGone :: Bool
+    -- ^ whether a stopped instance has ended the training: true for a spot
+    -- instance, which never restarts after a preemption; false otherwise,
+    -- since GCP restarts a GPU instance it stopped for host maintenance
     , weStarted :: UTCTime
     , weDeadline :: UTCTime
     , wePollSeconds :: Int
     }
 
-{- | Polls until @done@, the deadline, or a gate that says stop, in that
-order of precedence at each poll: a @done@ found after the deadline still
-counts as completed.
+{- | Polls until @done@, the instance going away, the deadline, or a gate
+that says stop, in that order of precedence at each poll: a @done@ found
+after the deadline still counts as completed, and @done@ is read once more
+after the instance is seen gone (it may have written it just before). An
+instance that could not be seen is waited for, like an undetermined gate:
+the deadline bounds it.
 -}
 waitForTraining :: WaitEnv -> IO Outcome
 waitForTraining env = loop
@@ -609,14 +757,102 @@ waitForTraining env = loop
         case d of
             DoneWith n -> pure (ExitedWith n)
             NotDone -> do
-                t <- env.weNow
-                if t >= env.weDeadline
-                    then pure TimedOut
+                seen <- env.weInstance
+                let gone = case seen of
+                        InstanceAbsent -> True
+                        InstanceStopped _ -> env.weStoppedIsGone
+                        _ -> False
+                if gone
+                    then do
+                        d' <- env.weReadDone
+                        pure (case d' of DoneWith n -> ExitedWith n; NotDone -> InstanceGone)
                     else do
-                        answer <- env.weContinue (floor (diffUTCTime t env.weStarted))
-                        case answer of
-                            GateNo -> pure BudgetStopped
-                            _ -> env.weSleep env.wePollSeconds >> loop
+                        t <- env.weNow
+                        if t >= env.weDeadline
+                            then pure TimedOut
+                            else do
+                                answer <- env.weContinue (floor (diffUTCTime t env.weStarted))
+                                case answer of
+                                    GateNo -> pure BudgetStopped
+                                    _ -> env.weSleep env.wePollSeconds >> loop
+
+-------------------------------------------------------------------------------
+-- objects in the bucket
+
+{- | One object under the run's prefix, as @gcloud storage objects list
+--raw --format=json@ shows it: its name in the bucket, its generation, and
+whether it carries the run's mark (custom metadata @salmon-training=RUN@,
+see 'objectMarkArg').
+-}
+data StoredObject = StoredObject
+    { objName :: Text
+    , objGeneration :: Text
+    , objMarked :: Bool
+    }
+    deriving (Eq, Show)
+
+{- | The listing: its exit code, standard output and standard error. GCS
+answers a prefix with nothing under it with a failure saying that the URL
+matched no objects, which is an empty list here; any other failure, or an
+output that cannot be read, is a 'Left'. An item without a name or a
+generation makes the whole listing unreadable: a listing half understood
+must not be taken for "nothing of ours is left".
+
+The custom metadata is read from @metadata@ (the API's field, what @--raw@
+prints) or @custom_fields@ (gcloud's own rendering); neither was checked
+against a real listing.
+-}
+parseObjectList :: TrainingSpec -> ExitCode -> Text -> ByteString.ByteString -> Either Text [StoredObject]
+parseObjectList spec code out err = case code of
+    ExitFailure n
+        | "matched no objects" `ByteString.isInfixOf` err || "One or more URLs matched no" `ByteString.isInfixOf` err -> Right []
+        | otherwise -> Left ("listing the run's objects exited " <> Text.pack (show n) <> Core.errorLine err)
+    ExitSuccess
+        | Text.null (Text.strip out) -> Right []
+        | otherwise -> case Aeson.decodeStrict (Text.encodeUtf8 out) of
+            Just (Aeson.Array items) -> traverse item (foldr (:) [] items)
+            _ -> Left "the listing of the run's objects is not a JSON array"
+  where
+    owner = ownerLabelOf spec
+    item v = case v of
+        Aeson.Object o -> do
+            name <- case KeyMap.lookup "name" o of
+                Just (Aeson.String t) | not (Text.null t) -> Right t
+                _ -> Left "an object without a name in the listing"
+            generation <- case KeyMap.lookup "generation" o of
+                Just (Aeson.String t) | Text.all isDigit t, not (Text.null t) -> Right t
+                Just (Aeson.Number n) | n >= 0, n == fromInteger (round n) -> Right (Text.pack (show (round n :: Integer)))
+                _ -> Left ("no generation for object " <> name)
+            let marked = any (markedIn o) ["metadata", "custom_fields"]
+            Right (StoredObject name generation marked)
+        _ -> Left "an item of the listing is not an object"
+    markedIn o k = case KeyMap.lookup k o of
+        Just (Aeson.Object m) -> KeyMap.lookup (Key.fromText owner.ownerKey) m == Just (Aeson.String owner.ownerValue)
+        _ -> False
+
+{- | The objects teardown may delete: under the run's prefix and carrying its
+mark. An object without the mark is not salmon's to delete, whatever its
+name: it stays, and teardown does not count it as left over.
+-}
+ownedObjects :: TrainingSpec -> [StoredObject] -> [StoredObject]
+ownedObjects spec = filter (\o -> o.objMarked && (prefix <> "/") `Text.isPrefixOf` o.objName)
+  where
+    prefix = "salmon-training/" <> spec.tsRunId
+
+{- | What @gcloud storage rm --read-paths-from-stdin@ reads: one
+@gs:\/\/BUCKET\/NAME#GENERATION@ per line, so that the generation listed
+(and seen marked) is the one deleted, and nothing else if it was replaced
+since. The names go to standard input, not argv. A name holding a line
+break cannot be given this way and is left out (it then stays, marked,
+and teardown's proof names it).
+-}
+deletionInput :: TrainingSpec -> [StoredObject] -> ByteString.ByteString
+deletionInput spec objs =
+    Text.encodeUtf8 . Text.concat $
+        [ "gs://" <> spec.tsBucket <> "/" <> o.objName <> "#" <> o.objGeneration <> "\n"
+        | o <- ownedObjects spec objs
+        , not (Text.any (`elem` ['\n', '\r']) o.objName)
+        ]
 
 -------------------------------------------------------------------------------
 -- teardown verification
@@ -627,6 +863,9 @@ data Leftovers = Leftovers
     , leftDisk :: Core.Presence
     , leftLabelled :: Either Text [Text]
     -- ^ names of instances carrying the owner label, or why they could not be listed
+    , leftObjects :: Either Text [Text]
+    -- ^ names of objects under the run's prefix still carrying its mark, or
+    -- why they could not be listed
     }
     deriving (Eq, Show)
 
@@ -643,10 +882,14 @@ judgeLeftovers spec l =
         ["instance " <> name | l.leftInstance == Core.Present]
             <> ["disk " <> name | l.leftDisk == Core.Present]
             <> ["instance " <> n <> " (labelled " <> Core.renderOwnerLabel (ownerLabelOf spec) <> ")" | Right ns <- [l.leftLabelled], n <- ns, n /= name || l.leftInstance /= Core.Present]
+            <> [ Text.pack (show (length os)) <> " marked object(s) under " <> runPrefix spec <> " (" <> Text.intercalate ", " (take 3 os) <> (if length os > 3 then ", ..." else "") <> ")"
+               | Right os@(_ : _) <- [l.leftObjects]
+               ]
     undetermined =
         [() | Core.Undetermined _ <- [l.leftInstance]]
             <> [() | Core.Undetermined _ <- [l.leftDisk]]
             <> [() | Left _ <- [l.leftLabelled]]
+            <> [() | Left _ <- [l.leftObjects]]
 
 -------------------------------------------------------------------------------
 -- the graph
@@ -662,6 +905,11 @@ data Effects = Effects
     , effDeleteInstance :: IO ()
     -- ^ guarded by the owner label
     , effLeftovers :: IO Leftovers
+    , effInstanceSeen :: IO InstanceSeen
+    , effListObjects :: IO (Either Text [StoredObject])
+    -- ^ every object under the run's prefix, marked or not
+    , effDeleteObjects :: [StoredObject] -> IO ()
+    -- ^ given only marked objects ('ownedObjects')
     , effGate :: BudgetGate -> GateRequest -> IO GateAnswer
     , effNow :: IO UTCTime
     , effSleep :: Int -> IO ()
@@ -670,6 +918,10 @@ data Effects = Effects
 -- | The run's local records, under @STATE/RUN@.
 data StatePaths = StatePaths
     { spScript :: FilePath
+    , spShutdownScript :: FilePath
+    , spCreated :: FilePath
+    -- ^ written when the instance was created (its time): from then on the
+    -- instance node never creates or starts one again
     , spStarted :: FilePath
     , spOutcome :: FilePath
     , spCopied :: FilePath
@@ -683,6 +935,8 @@ statePaths :: TrainingSpec -> StatePaths
 statePaths spec =
     StatePaths
         { spScript = base </> "startup-script.sh"
+        , spShutdownScript = base </> "shutdown-script.sh"
+        , spCreated = base </> "instance-created"
         , spStarted = base </> "started-at"
         , spOutcome = base </> "outcome"
         , spCopied = base </> "copied"
@@ -721,6 +975,7 @@ gcloudEffects r gcloudTrack spec =
             (ic, _, ie) <- readCompute (Compute.InstancesDescribeStatus inst)
             (dc, _, de) <- readCmd (DescribeDisk spec)
             (lc, lo, _) <- readCmd (ListLabelled spec)
+            objects <- listObjects
             pure
                 Leftovers
                     { leftInstance = Core.describePresence ic ie
@@ -728,7 +983,16 @@ gcloudEffects r gcloudTrack spec =
                     , leftLabelled = case lc of
                         ExitSuccess -> Right (filter (not . Text.null) (map Text.strip (Text.lines (Text.decodeUtf8Lenient lo))))
                         ExitFailure n -> Left ("listing exited " <> Text.pack (show n))
+                    , leftObjects = map (.objName) . ownedObjects spec <$> objects
                     }
+        , effInstanceSeen = do
+            (code, out, err) <- readCompute (Compute.InstancesDescribeStatus inst)
+            pure (interpretInstanceSeen code (Text.decodeUtf8Lenient out) err)
+        , effListObjects = listObjects
+        , effDeleteObjects = \objs -> do
+            let input = deletionInput spec objs
+            unless (ByteString.null input) $
+                untrackedExec trainingCommand (DeleteObjects spec) input (contramap (RunTrainingCommand (DeleteObjects spec)) r)
         , effGate = askGate
         , effNow = getCurrentTime
         , effSleep = \s -> threadDelay (s * 1000000)
@@ -738,6 +1002,9 @@ gcloudEffects r gcloudTrack spec =
     run cmd = untrackedExec trainingCommand cmd "" (contramap (RunTrainingCommand cmd) r)
     readCmd cmd = readCreateProcessWithExitCode (prepare trainingCommand cmd) ""
     readCompute cmd = readCreateProcessWithExitCode (prepare Compute.computeCommand cmd) ""
+    listObjects = do
+        (code, out, err) <- readCmd (ListObjects spec)
+        pure (parseObjectList spec code (Text.decodeUtf8Lenient out) err)
 
 {- | The whole run; its root is the finish node. See the module's
 documentation for the shape and what each node does.
@@ -778,7 +1045,7 @@ trainingRun eff spec = finishOp
                     [ "estimate: " <> renderMinor spec (estimateMinor spec) <> ", cap: " <> renderMinor spec spec.tsBudgetCapMinor
                     , case spec.tsBudgetGate of
                         Nothing -> "no budget gate declared: the cap alone decides"
-                        Just g -> "budget gate: " <> Text.pack g.gateProgram <> " (salmon-budget-gate/0, a proposal)"
+                        Just g -> "budget gate: " <> Text.pack g.gateProgram <> " (salmon-budget-gate/0)"
                     ]
                 , ref = mkRef "gpu-training-admission" key
                 , -- admitted once training started; the gate is then asked between polls
@@ -799,6 +1066,7 @@ trainingRun eff spec = finishOp
 
     -- in a shared directory: the run's records live next to it and stay
     scriptOp = Filesystem.filecontentsInSharedDir (Filesystem.FileContents paths.spScript (startupScript spec))
+    shutdownScriptOp = Filesystem.filecontentsInSharedDir (Filesystem.FileContents paths.spShutdownScript (shutdownScript spec))
 
     stageOp =
         op "gpu-training-stage" (deps [admissionOp]) $ \actions ->
@@ -811,20 +1079,33 @@ trainingRun eff spec = finishOp
                 }
 
     -- the instance's own node, made to wait for admission, the staged data
-    -- and the script, and left alone once the training's outcome is recorded
+    -- and the scripts. Created once: after that (and once the training's
+    -- outcome is recorded) it is left alone, so an instance GCP deleted at
+    -- its run limit or preempted is never made or started again; the train
+    -- node then sees it gone.
+    createdOnce = (||) <$> recorded <*> doesFileExist paths.spCreated
     instanceOp =
         amendNode
             ( \e ->
                 e
                     { check = do
-                        done <- recorded
+                        done <- createdOnce
                         if done then pure Success else e.check
                     , up = do
-                        done <- recorded
-                        unless done e.up
+                        done <- createdOnce
+                        unless done $ do
+                            e.up
+                            markCreated
                     }
             )
-            (foldl inject (eff.effInstance (trainingInstance spec paths.spScript)) [admissionOp, stageOp, scriptOp])
+            (foldl inject (eff.effInstance (trainingInstance spec paths.spScript)) [admissionOp, stageOp, scriptOp, shutdownScriptOp])
+
+    markCreated = do
+        present <- doesFileExist paths.spCreated
+        unless present $ do
+            createDirectoryIfMissing True (takeDirectory paths.spCreated)
+            t <- eff.effNow
+            Text.writeFile paths.spCreated (Text.pack (iso8601Show t) <> "\n")
 
     trainOp =
         op "gpu-training-train" (deps [instanceOp]) $ \actions ->
@@ -840,6 +1121,9 @@ trainingRun eff spec = finishOp
                     pure (if done then Success else Failure "training not finished")
                 , up = do
                     createDirectoryIfMissing True (takeDirectory paths.spOutcome)
+                    -- the instance node succeeded, so an instance was there
+                    -- (made by a pass that did not get to record it, perhaps)
+                    markCreated
                     started <- readStarted
                     outcome <-
                         waitForTraining
@@ -850,12 +1134,20 @@ trainingRun eff spec = finishOp
                                 , weContinue = \elapsed -> case spec.tsBudgetGate of
                                     Nothing -> pure GateYes
                                     Just g -> eff.effGate g (request GateContinue elapsed)
+                                , weInstance = eff.effInstanceSeen
+                                , weStoppedIsGone = spec.tsSpot
                                 , weStarted = started
                                 , weDeadline = addUTCTime (fromIntegral spec.tsMaxDurationSeconds) started
                                 , wePollSeconds = spec.tsPollSeconds
                                 }
                     Text.writeFile paths.spOutcome (renderOutcome outcome <> "\n")
                 }
+
+    readTime path = do
+        present <- doesFileExist path
+        if present
+            then iso8601ParseM . Text.unpack . Text.strip <$> Text.readFile path
+            else pure Nothing
 
     -- the first wait's time, kept so that a second pass does not move the deadline
     readStarted = do
@@ -895,6 +1187,7 @@ trainingRun eff spec = finishOp
                 { help = "deletes the instance of training run " <> spec.tsRunId <> " and proves nothing is left"
                 , notes =
                     [ "deletes only an instance carrying the label " <> Core.renderOwnerLabel (ownerLabelOf spec)
+                    , "then only the objects under " <> runPrefix spec <> " carrying the custom metadata " <> Core.renderOwnerLabel (ownerLabelOf spec)
                     , "never before the outputs are copied out"
                     ]
                 , ref = mkRef "gpu-training-teardown" key
@@ -905,6 +1198,13 @@ trainingRun eff spec = finishOp
                     c <- doesFileExist paths.spCopied
                     unless c (refuse "the outputs are not copied out; refusing to tear down")
                     eff.effDeleteInstance
+                    -- after the instance: nothing of the run writes any more
+                    listed <- eff.effListObjects
+                    case listed of
+                        Left why -> refuse ("could not list the run's objects: " <> why)
+                        Right objs -> case ownedObjects spec objs of
+                            [] -> pure ()
+                            owned -> eff.effDeleteObjects owned
                     verdict <- judgeLeftovers spec <$> eff.effLeftovers
                     case verdict of
                         Success -> pure ()
@@ -925,6 +1225,13 @@ trainingRun eff spec = finishOp
                         else either Failure (const Success) <$> verdictFrom paths.spFinished
                 , up = do
                     outcome <- Text.readFile paths.spOutcome
+                    -- the gate settles its books; its answer changes nothing
+                    forM_ spec.tsBudgetGate $ \g -> do
+                        now <- eff.effNow
+                        since <- readTime paths.spCreated
+                        let elapsed = maybe 0 (\t -> max 0 (floor (diffUTCTime now t))) since
+                        _ <- eff.effGate g (request GateFinish elapsed)
+                        pure ()
                     Text.writeFile paths.spFinished outcome
                     verdict <- verdictFrom paths.spFinished
                     either refuse pure verdict
@@ -945,12 +1252,15 @@ data TrainingCommand
     | CopyOut TrainingSpec
     | DescribeDisk TrainingSpec
     | ListLabelled TrainingSpec
+    | ListObjects TrainingSpec
+    | -- | the objects' URLs on standard input ('deletionInput')
+      DeleteObjects TrainingSpec
     deriving (Show)
 
 trainingCommand :: Command "gcloud" TrainingCommand
 trainingCommand = Command $ \cmd -> case cmd of
     StageDataset spec ->
-        gcloudProc (withProject spec.tsProject ["storage", "rsync", "--recursive", spec.tsDatasetDir, Text.unpack (runPrefix spec <> "/in")])
+        gcloudProc (withProject spec.tsProject ["storage", "rsync", "--recursive", Text.unpack (objectMarkArg spec), spec.tsDatasetDir, Text.unpack (runPrefix spec <> "/in")])
     ReadDone spec ->
         gcloudProc (withProject spec.tsProject ["storage", "cat", Text.unpack (runPrefix spec <> "/done")])
     CopyOut spec ->
@@ -968,3 +1278,7 @@ trainingCommand = Command $ \cmd -> case cmd of
                 , "--format=value(name)"
                 ]
             )
+    ListObjects spec ->
+        gcloudProc (withProject spec.tsProject ["storage", "objects", "list", Text.unpack (runPrefix spec <> "/**"), "--raw", "--format=json"])
+    DeleteObjects spec ->
+        gcloudProc (withProject spec.tsProject ["storage", "rm", "--read-paths-from-stdin"])

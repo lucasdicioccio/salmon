@@ -20,10 +20,18 @@ module Salmon.Builtin.Nodes.Gcp.Compute (
     runLimitGrace,
     runLimitProblems,
     runLimitArgs,
+    Termination (..),
+    Provisioning (..),
+    TerminationAction (..),
+    defaultTermination,
+    terminationActionName,
+    terminationProblems,
+    schedulingArgs,
     renderRunLimit,
     renderDeadline,
     parseLiveRunLimit,
     judgeRunLimit,
+    judgeRunLimitWith,
     interpretInstanceRun,
     BootDisk (..),
     GpuAttachment (..),
@@ -306,10 +314,88 @@ renderRunLimit limit = case limit of
 for 'NoRunLimit'.
 -}
 runLimitArgs :: RunLimit -> [String]
-runLimitArgs limit = case limit of
-    NoRunLimit -> []
-    MaxRunDuration seconds -> ["--max-run-duration", show seconds <> "s", "--instance-termination-action", "STOP"]
-    RunUntil date -> ["--termination-time", Text.unpack (renderDeadline date), "--instance-termination-action", "STOP"]
+runLimitArgs limit = schedulingArgs limit defaultTermination
+
+{- | How GCP provisions an instance, and what it does when it ends one by
+itself: at its 'RunLimit', or, for a spot instance, when it preempts it.
+
+'defaultTermination' (standard provisioning, @STOP@) renders exactly what
+every instance rendered before this type existed: no
+@--provisioning-model@, and @--instance-termination-action STOP@ only next
+to a declared run limit.
+
+* 'SpotProvisioning' is @--provisioning-model SPOT@: cheaper, and GCP may
+  preempt the instance at any time (about thirty seconds of notice, which a
+  @shutdown-script@ gets). A spot instance cannot restart on its own after
+  a preemption.
+* 'DeleteOnTermination' is @--instance-termination-action DELETE@: at the
+  limit (or the preemption) GCP deletes the instance and its auto-delete
+  disks instead of stopping it, so nothing of it is left billing if
+  whoever declared it is gone. GCP accepts the action only with a run
+  limit or spot provisioning ('terminationProblems').
+
+Like the GPUs, both are create-time only as far as the check goes: an
+existing instance provisioned otherwise is neither noticed nor changed
+(@set-scheduling@, when a changed run limit plans one, passes the declared
+ones too). __An instance GCP deleted at its limit is absent__, and absent
+is what a 'PoweredOn' declaration creates: a caller that must not get a
+second instance guards that itself (see "SreBox.Gcp.TrainingRun"). With a
+'RunUntil' that has passed, 'planAbsentInstance' already creates nothing.
+-}
+data Termination = Termination
+    { terminationProvisioning :: Provisioning
+    , terminationAction :: TerminationAction
+    }
+    deriving (Eq, Show)
+
+data Provisioning
+    = StandardProvisioning
+    | -- | @--provisioning-model SPOT@
+      SpotProvisioning
+    deriving (Eq, Show)
+
+data TerminationAction
+    = StopOnTermination
+    | -- | GCP deletes the instance and its auto-delete disks
+      DeleteOnTermination
+    deriving (Eq, Show)
+
+-- | Standard provisioning, @STOP@: renders nothing beyond what a run limit renders.
+defaultTermination :: Termination
+defaultTermination = Termination StandardProvisioning StopOnTermination
+
+-- | @STOP@ or @DELETE@, as gcloud takes it and the instance reports it.
+terminationActionName :: TerminationAction -> Text
+terminationActionName action = case action of
+    StopOnTermination -> "STOP"
+    DeleteOnTermination -> "DELETE"
+
+-- | Everything wrong with a 'Termination' next to a run limit.
+terminationProblems :: RunLimit -> Termination -> [Text]
+terminationProblems limit t =
+    [ "a DELETE termination action needs a run limit or spot provisioning"
+    | t.terminationAction == DeleteOnTermination
+    , t.terminationProvisioning == StandardProvisioning
+    , limit == NoRunLimit
+    ]
+
+{- | The create flags of a run limit and a 'Termination' (and the
+@set-scheduling@ ones, see 'computeCommand'). With 'defaultTermination'
+they are exactly 'runLimitArgs'.
+-}
+schedulingArgs :: RunLimit -> Termination -> [String]
+schedulingArgs limit t = provisioning <> limited
+  where
+    action = Text.unpack (terminationActionName t.terminationAction)
+    provisioning = case t.terminationProvisioning of
+        StandardProvisioning -> []
+        SpotProvisioning -> ["--provisioning-model", "SPOT"]
+    limited = case limit of
+        NoRunLimit -> case t.terminationProvisioning of
+            StandardProvisioning -> []
+            SpotProvisioning -> ["--instance-termination-action", action]
+        MaxRunDuration seconds -> ["--max-run-duration", show seconds <> "s", "--instance-termination-action", action]
+        RunUntil date -> ["--termination-time", Text.unpack (renderDeadline date), "--instance-termination-action", action]
 
 {- | What an instance says of its own run limit, from @describe
 --format=json(lastStartTimestamp,scheduling.maxRunDuration.seconds,scheduling.terminationTime,scheduling.instanceTerminationAction)@.
@@ -413,10 +499,16 @@ A declared date that has passed is 'RunEnding'/'RunExpired' whatever limit
 the instance holds: nothing may start it any more, and GCP itself refuses to.
 -}
 judgeRunLimit :: RunLimit -> UTCTime -> ExitCode -> Text -> RunLimitVerdict
-judgeRunLimit NoRunLimit _ _ _ = RunUnlimited
-judgeRunLimit _ _ (ExitFailure n) _ =
+judgeRunLimit = judgeRunLimitWith StopOnTermination
+
+{- | 'judgeRunLimit' for an instance declared with another termination
+action: the limit is held only with that action.
+-}
+judgeRunLimitWith :: TerminationAction -> RunLimit -> UTCTime -> ExitCode -> Text -> RunLimitVerdict
+judgeRunLimitWith _ NoRunLimit _ _ _ = RunUnlimited
+judgeRunLimitWith _ _ _ (ExitFailure n) _ =
     RunLimitUndetermined ("could not describe the run limit (exit " <> Text.pack (show n) <> ")")
-judgeRunLimit limit now ExitSuccess out =
+judgeRunLimitWith declaredAction limit now ExitSuccess out =
     case parseLiveRunLimit out of
         Left why -> RunLimitUndetermined why
         Right live -> case limit of
@@ -439,7 +531,7 @@ judgeRunLimit limit now ExitSuccess out =
     seconds :: UTCTime -> Integer
     seconds = floor . utcTimeToPOSIXSeconds
     holds :: LiveRunLimit -> Bool
-    holds live = live.liveTerminationAction == Just "STOP"
+    holds live = live.liveTerminationAction == Just (terminationActionName declaredAction)
     passed deadline
         | now < addUTCTime runLimitGrace deadline = RunEnding deadline
         | otherwise = RunExpired deadline
@@ -828,6 +920,10 @@ data Instance = Instance
     , instanceGpu :: GpuAttachment
     -- ^ the GPUs it is created with ('NoGpu' renders nothing); create time
     -- only, see 'GpuAttachment'
+    , instanceTermination :: Termination
+    -- ^ spot or standard, and whether GCP stops or deletes it at its limit
+    -- ('defaultTermination' renders nothing); create time only, see
+    -- 'Termination'
     }
     deriving (Eq, Show)
 
@@ -871,7 +967,7 @@ gceInstance r gcloudTrack inst =
                                     op "gcp-instance" nodeps $ \actions ->
                                         actions
                                             { help = Text.unwords [verb, "GCE instance", inst.instanceName]
-                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes <> ownerNotes <> gpuNotes
+                                            , notes = actions.notes <> scopeNotes <> rescopeNotes <> resizeNotes <> runLimitNotes <> ownerNotes <> gpuNotes <> terminationNotes
                                             , ref = instanceRef inst
                                             , up = bringUp create start resume stop setType setScopes setScheduling
                                             , -- presence, not state: a stopped instance is still there to delete
@@ -919,6 +1015,11 @@ gceInstance r gcloudTrack inst =
         NoGpu -> []
         gpu -> ["gpus: " <> renderGpu gpu <> " (create time only)"]
 
+    -- nothing at all for 'defaultTermination'
+    terminationNotes =
+        ["provisioning: spot (GCP may preempt it)" | inst.instanceTermination.terminationProvisioning == SpotProvisioning]
+            <> ["termination action: DELETE (GCP deletes it and its auto-delete disks)" | inst.instanceTermination.terminationAction == DeleteOnTermination]
+
     -- nothing at all when no owner is declared
     ownerNotes =
         [ "owned through the label " <> renderOwnerLabel owner <> ": an instance of this name without it is neither managed nor deleted"
@@ -953,6 +1054,7 @@ gceInstance r gcloudTrack inst =
         ["scopes cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [scopeProblems inst.instanceScopes]]
             <> ["run limit cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [runLimitProblems inst.instanceRunLimit]]
             <> ["gpus cannot be declared: " <> Text.intercalate "; " problems | problems@(_ : _) <- [gpuProblems inst.instanceGpu]]
+            <> terminationProblems inst.instanceRunLimit inst.instanceTermination
 
     -- the clock is read here and nowhere else; with no limit declared
     -- neither it nor the instance is asked anything
@@ -965,7 +1067,7 @@ gceInstance r gcloudTrack inst =
                     (prepare computeCommand (InstancesDescribeRunLimit inst))
                     ""
             now <- getCurrentTime
-            pure (judgeRunLimit limit now code (Text.decodeUtf8 out))
+            pure (judgeRunLimitWith inst.instanceTermination.terminationAction limit now code (Text.decodeUtf8 out))
 
     -- the status first, as before; the scopes, the machine type and the run
     -- limit are only asked of an instance that is there: the scopes and the
@@ -2171,7 +2273,7 @@ computeCommand = Command $ \cmd -> case cmd of
                         DeclaredScopes [] -> ["--no-scopes"]
                         DeclaredScopes scopes -> ["--scopes", Text.unpack (Text.intercalate "," scopes)]
                    )
-                <> runLimitArgs inst.instanceRunLimit
+                <> schedulingArgs inst.instanceRunLimit inst.instanceTermination
                 <> maybe [] (\owner -> ["--labels", Text.unpack (renderOwnerLabel owner)]) inst.instanceOwner
                 <> gpuArgs inst.instanceGpu
     InstancesDescribeLabels inst ->
@@ -2284,7 +2386,7 @@ computeCommand = Command $ \cmd -> case cmd of
                       , "set-scheduling"
                       , Text.unpack inst.instanceName
                       ]
-                        <> runLimitArgs inst.instanceRunLimit
+                        <> schedulingArgs inst.instanceRunLimit inst.instanceTermination
                         <> ( case inst.instanceRunLimit of
                                 NoRunLimit -> ["--clear-max-run-duration", "--clear-termination-time"]
                                 MaxRunDuration _ -> ["--clear-termination-time"]

@@ -251,6 +251,7 @@ instanceTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 -------------------------------------------------------------------------------
@@ -373,6 +374,7 @@ instanceScopeTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 -------------------------------------------------------------------------------
@@ -660,6 +662,7 @@ instanceMachineTypeTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 -------------------------------------------------------------------------------
@@ -874,6 +877,7 @@ instanceScopeChangeTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 -------------------------------------------------------------------------------
@@ -1371,6 +1375,7 @@ instanceRunLimitTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 bucketTests :: [TestTree]
@@ -2721,6 +2726,7 @@ instanceOwnerTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
     owned = inst{Compute.instanceOwner = Just (Core.OwnerLabel "salmon-tunnel" "tun")}
     only o = case Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps o))) of
@@ -5195,6 +5201,7 @@ vmTests =
             , Compute.instanceRunLimit = Compute.NoRunLimit
             , Compute.instanceOwner = Nothing
             , Compute.instanceGpu = Compute.NoGpu
+            , Compute.instanceTermination = Compute.defaultTermination
             }
 
 -------------------------------------------------------------------------------
