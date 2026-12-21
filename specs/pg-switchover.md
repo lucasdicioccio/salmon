@@ -338,16 +338,17 @@ Checked in order, first match wins:
 | Observed A | Observed B | Step |
 |---|---|---|
 | any sysid ≠ B's sysid | | `Refuse "not the same cluster"` |
-| Standby streaming from B | Primary | bouncers point at B and are unpaused? `Done` : `RepointBouncers B` |
+| Primary, not `may_discard` | Primary | `Refuse "two primaries"`, before any bouncer is looked at |
+| Primary, `may_discard = A` | Primary | `StopMember A`, then `Rejoin A`: A's divergent writes are lost, as declared. The bouncers are repointed only once A has stopped |
+| anything else | Primary, a bouncer not pointed at B or paused | `RepointBouncers B` |
+| Standby streaming from B | Primary | `Done` |
 | Standby or Stopped, and B's slot for A is `lost` | Primary | `Degraded "the slot is lost"`: the WAL it needs has been recycled, so waiting produces nothing and a rewind changes nothing. Only a re-seed helps, and that is an operator's call |
 | Standby, pointed at B, not streaming | Primary | `AwaitStreaming A`, and `Unknown` once the waiting runs out |
 | Standby, pointed anywhere else | Primary | `Rejoin A` (the rewind is a no-op if nothing diverged) |
 | Stopped, crashed, `standby.signal` | Primary | `StartMember A`: it comes back in recovery, a standby; the rows above take it from there |
 | Stopped, crashed, no `standby.signal`, not `may_discard` | Primary | `Degraded`: it went down as a primary and may hold writes B never had; a rewind would throw them away, so it waits for the operator |
 | Stopped (cleanly, or `may_discard = A`) | Primary | `Rejoin A` |
-| Unreachable | Primary | `RepointBouncers B` if needed, else `Degraded` |
-| Primary, not `may_discard` | Primary | `Refuse "two primaries"` |
-| Primary, `may_discard = A` | Primary | `StopMember A`, then `Rejoin A`: A's divergent writes are lost, as declared |
+| Unreachable | Primary | `Degraded` |
 | Primary | Standby of A, streaming | `PauseBouncers`, then `StopMember A` |
 | Primary | Standby of A, not streaming | `AwaitStreaming B`: a clean stop hands the tail over through that connection, so stopping A without one strands whatever B has not got |
 | Stopped, `may_discard = A` | Standby | `Promote B`: the loss is already accepted, and waiting on a machine that will send nothing more is a slower way to the same place |
@@ -432,6 +433,18 @@ The same flag covers two cases:
 
 At `configure` time it must name the side that is *not* the declared
 primary; any other value is rejected there.
+
+It is read on every pass, not remembered from the failover. Since feature
+`4aafc015` a machine that died as the primary comes back with its cluster
+stopped (`start.conf` `manual`), and it is rewound only by a pass that still
+has `may_discard` naming it; with the flag removed after the failover and
+before the machine returned, it waits, `Degraded` (owner's answer of
+2026-12-21: keep this rule). S3 and S5 keep the flag until the rejoin. A
+drill that drops it early must put it back for the rejoin. The per-pair
+`pair_start_at_boot` opt-out brings back booting at `auto`: the returning
+machine is then a second running primary, which meets the two-primary row
+instead (refused, or stopped under `may_discard`; no bouncer repointed while
+both run).
 
 ### What a stopped peer proves
 

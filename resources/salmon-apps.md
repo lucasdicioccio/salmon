@@ -115,7 +115,10 @@ old primary cleanly, promote the other, repoint the bouncer, rejoin the old one
 through `pg_rewind`). A failover with a lost member is refused unless
 `--may-discard` names the side whose writes may be lost; `--seed` builds one
 side from the other the first time; `--reseed` allows re-cloning a standby that
-has fallen too far behind. Run it from a machine that is neither member.
+has fallen too far behind. A member's cluster is not started at boot (the
+next pass starts it); `--start-at-boot` restores that per pair, at the cost of a
+returning former primary booting as a second primary. Run it from a machine
+that is neither member.
 
 It assumes what it does not provision, because a recipe that ships secrets
 picks a transport for everybody: a cluster on both machines, pgbouncer and its

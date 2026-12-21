@@ -393,7 +393,7 @@ A refusal is the recipe saying it cannot prove the next step is safe:
 | It says | Because |
 |---|---|
 | the two machines hold different clusters | their system identifiers differ, so every step below would be applied to somebody else's data. Checked before anything else, and `--may-discard` does not override it |
-| both machines are primaries | resolving a split brain means rewinding one onto the other, which is a loss. Name the side |
+| both machines are primaries | resolving a split brain means rewinding one onto the other, which is a loss. Name the side. Checked before the bouncers are looked at: while two primaries run, no bouncer is repointed (sending clients to the declared one would pick a side for you, and clients already on the other would keep writing there) |
 | the peer did not stop cleanly | a crashed cluster's `pg_controldata` records its last *checkpoint*, not the end of its WAL: the standby may be missing anything written after it |
 | cannot confirm the peer has stopped | it is unreachable, and promoting without fencing is how two primaries happen |
 | the peer standby is ahead | promoting the declared side would lose the difference |
@@ -440,6 +440,29 @@ role node's check under `run serve`). The member node has to treat both
 machines alike, so there is no exception for the primary. A unit enabled by
 hand (`systemctl enable postgresql@V-NAME`) bypasses `start.conf`; salmon
 does not enable one, and does not check for one.
+
+**The opt-out, and what it brings back.** `--start-at-boot`
+(`pair_start_at_boot: true`) writes `auto` instead, for a pair whose
+primary's planned reboots must not wait for a pass. It is per pair and off by
+default; off, nothing renders differently. On, the second-primary risk is
+back: a machine that died as the primary and returns after a failover boots
+as a primary while the other machine serves as one. The next pass sees two
+primaries and refuses (or stops it, if `--may-discard` names it), and it
+repoints no bouncer while both run; but until then a client that reaches that
+machine directly, not through a bouncer, can write to it, and those writes go
+in the rewind. Its crash recovery's checkpoint also recycles WAL the rewind
+may need, so with the opt-out set `wal_keep_size` (through
+`pair_server_settings`) or use `--keep-lost-member-slot`.
+
+**Dropping `--may-discard` before the dead machine is back.** The licence is
+read when the machine returns, not when the failover happens. If it is taken
+off once the failover is done (as "Driving it live" below recommends) and the
+former primary's machine comes back after that, it stays stopped, and the
+pass reports `Degraded` with "pair_may_discard names A" in the message. Put
+`--may-discard` back for the rejoin pass, then take it off again. A failover
+drill that kills the primary's machine, fails over, drops the flag and only
+then restarts the machine sees this wait; one that keeps the flag until the
+rejoin (S3, S5) does not.
 
 ## The slot budget
 
@@ -589,6 +612,12 @@ Things worth knowing before a session:
 - A guest killed outright needs no seed: `systemctl --user kill -s KILL
   salmon-vm-salmon-toy-a` is a machine losing power, the unit is
   `Restart=on-failure`, and the nodes standing on it are tended as it boots.
+  Its cluster does not start with it ("When a machine comes back"): killed
+  as the primary and failed over from, it waits, `Degraded`, until
+  `pair B --may-discard A` is in force, so keep the licence until it has
+  rejoined, *then* `pair B`. A frozen guest (`freeze`, `thaw`) is not this
+  case: its cluster never stopped, so it is a second running primary and
+  meets the two-primary rule instead.
 
 What has been run: the declarations' shapes (Layer 0), qemu's pause, resume
 and run state against a real qemu process with no guest, and the server, the

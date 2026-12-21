@@ -84,6 +84,7 @@ data Seed
     , seedTlsServerCert :: Maybe FilePath
     , seedTlsServerKey :: Maybe FilePath
     , seedKeepLostMemberSlot :: Bool
+    , seedStartAtBoot :: Bool
     }
 
 {- | @--conn-security@'s three words. The weakest is the default and has the
@@ -168,6 +169,7 @@ instance ParseRecord Seed where
                 <*> optional (strOption (long "tls-server-cert" <> help "the certificate each machine serves TLS with, pre-provisioned at this path on both; without it the cluster's TLS settings are left as found"))
                 <*> optional (strOption (long "tls-server-key" <> help "its key, readable by postgres alone"))
                 <*> switch (long "keep-lost-member-slot" <> help "when a standby is promoted, first give it a replication slot for the member it replaces, so that member can be rewound and rejoin rather than be re-seeded; bounded by max_slot_wal_keep_size (10GB)")
+                <*> switch (long "start-at-boot" <> help "start each member's cluster when its machine boots (start.conf auto) rather than leaving it for the next pass; brings back the risk that a machine that died as the primary returns, after a failover, as a second primary")
 
 toPair :: Seed -> Either String Pair.Pair
 toPair seed = do
@@ -240,6 +242,8 @@ plainPair seed =
           -- flag configures to the directive it always did
           Pair.pair_keep_lost_member_slot = if seed.seedKeepLostMemberSlot then Just True else Nothing
         , Pair.pair_server_settings = Nothing
+        , -- likewise Nothing without the flag
+          Pair.pair_start_at_boot = if seed.seedStartAtBoot then Just True else Nothing
         }
   where
     machine identity sshHost host =

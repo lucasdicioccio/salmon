@@ -400,6 +400,7 @@ pair =
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
         , Pair.pair_server_settings = Nothing
+        , Pair.pair_start_at_boot = Nothing
         , Pair.pair_repl_role = "replicator"
         , Pair.pair_repl_passfile = "/etc/postgresql/repl.pgpass"
         , Pair.pair_rewind_role = "rewinder"

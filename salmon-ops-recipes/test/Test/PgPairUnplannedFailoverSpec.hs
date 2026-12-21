@@ -297,6 +297,7 @@ declare lab primary mayDiscard seed =
           -- checkpoint recycled the WAL, so the rejoin failed with "could not
           -- find previous WAL record".
           Pair.pair_server_settings = Nothing
+        , Pair.pair_start_at_boot = Nothing
         }
   where
     (bouncerHost, bouncerKey) = lab.lab_bouncerSsh
@@ -963,7 +964,7 @@ tests =
                 -- still declared from the pair's first pass
                 let p = (basePair Pair.B){Pair.pair_may_discard = Just Pair.A, Pair.pair_seed = Just Pair.B}
                     dead = Pair.Unreachable "no route to host"
-                    crashed = Pair.Stopped "1" 1 (Pair.Lsn 10) False
+                    crashed = Pair.Stopped "1" 1 (Pair.Lsn 10) False False
                     standby = Pair.Standby "1" 1 Nothing (Just "10.0.0.1") (Pair.Lsn 10) (Pair.Lsn 10)
                     primaryB = Pair.Primary "1" 2 (Pair.Lsn 20) []
                 assertEqual "A's machine dead, B still a standby" (Just (Pair.A, dead)) (Pair.seedLeftToRole p dead standby)

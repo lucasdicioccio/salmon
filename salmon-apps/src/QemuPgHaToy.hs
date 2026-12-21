@@ -455,6 +455,7 @@ thePair root =
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
         , Pair.pair_server_settings = Nothing
+        , Pair.pair_start_at_boot = Nothing
         , Pair.pair_bouncers = [theBouncer root]
         }
   where
