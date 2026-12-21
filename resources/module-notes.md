@@ -12384,6 +12384,17 @@ Runs that booted one stateful tree at once corrupted each other (three Patroni r
   normalize on the way in, the own-tree specs clear what an earlier run left, `PgPairDemoSpec`'s failover case
   provisions its own secrets; none reads what another spec wrote, and none builds a tree for another (trees are
   built out of band). The top group's name is unchanged, so `-p '!/containers and VMs/'` still selects the rest.
+- **`user scope` first in `heavy`, the plain systemd specs first in it (feature `153b9632`, owner's decision on PR
+  #414).** Order now: `user scope`, `containers (Layer 2)`, the qemu tier. Inside `user scope` (still a
+  `sequentialTestGroup`, so a `-p` pulls in every earlier member): `SystemdSpec.userTests`,
+  `SystemdSpec.startLimitPathTests`, then `QuadletUserSpec.tests`, `SystemdJobSpec.userTests`,
+  `QuadletUserSpec.startLimitTests`, `BwrapSpec.userTests`. Before, `SystemdSpec.userTests` sat third, after the
+  podman quadlet spec, so a `-p` on it ran that first (and, before `heavy` became ordered, every container spec).
+  The two systemd specs read nothing another spec wrote (fresh unit names, cleaned by exact name). Order only, no
+  test changed. *Run (2026-12-21, systemd 259, user manager, no podman involved):* `--list-tests` shows the order
+  above; `-p '/systemdServiceWatchingFresh (user scope, Layer 2)/' --num-threads 2` once: 4 of 4 pass, 12.9 s wall,
+  nothing else ran, no unit left behind. *Not run:* the rest of `user scope` in the new order (quadlet, job,
+  bwrap specs), the container and qemu tiers, and a full heavy run; the old order was not timed for comparison.
 - **Layer 0** (`Test.TreeLockSpec`, 8 cases): names (examples, a QuickCheck that they never collide or contain
   `/`), the order, two threads on one tree never inside together and the second printing the note, two trees not
   waiting on each other, release on exception and re-entrance, an out-of-order nested take refused when busy and an
