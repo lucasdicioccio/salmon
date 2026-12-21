@@ -99,7 +99,8 @@ import qualified System.Posix.Files as Posix
 import qualified System.Posix.Types as Posix
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.Process (CreateProcess (env), proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (env), proc)
+import System.Process.ByteString (readCreateProcessWithExitCode)
 import Data.Time.Clock.POSIX (POSIXTime)
 import qualified Data.Text.Encoding.Error as TextError
 
@@ -705,7 +706,7 @@ checkReload c = do
             ""
     case code of
         ExitFailure _ -> pure Unknown
-        ExitSuccess -> reloadVerdict <$> observeReloadAt (patroniFile c) (reloadMarkerFile c) (Text.lines (Text.pack out))
+        ExitSuccess -> reloadVerdict <$> observeReloadAt (patroniFile c) (reloadMarkerFile c) (Text.lines (Text.decodeUtf8With TextError.lenientDecode out))
 
 {- | What 'configReload''s check reads, given what @systemctl show@ printed
 (@ActiveState@ and @ExecMainStartTimestamp@), the configuration file and the

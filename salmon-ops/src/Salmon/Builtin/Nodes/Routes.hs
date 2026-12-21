@@ -14,7 +14,10 @@ import Control.Exception (throwIO)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.Process (readProcess)
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import System.Exit (ExitCode (..))
+import System.Process.ByteString (readProcessWithExitCode)
 import System.Process.ListLike (CreateProcess, proc)
 
 -------------------------------------------------------------------------------
@@ -167,11 +170,17 @@ destined to the VPN server's own endpoint keeps using the physical uplink).
 -}
 discoverGatewayFor :: Text -> IO (Maybe GatewayAddr, DevName)
 discoverGatewayFor host = do
-    out <- readProcess "ip" ["route", "get", Text.unpack host] ""
-    let ws = Text.words (Text.pack out)
+    -- bytes decoded leniently, not in the locale's encoding (an interface
+    -- name need not be ASCII); a failing @ip@ throws, as 'readProcess' did
+    (code, out, err) <- readProcessWithExitCode "ip" ["route", "get", Text.unpack host] ""
+    case code of
+        ExitSuccess -> pure ()
+        ExitFailure n -> ioError (userError ("ip route get " <> Text.unpack host <> " exited " <> show n <> ": " <> Text.unpack (lenient err)))
+    let ws = Text.words (lenient out)
     pure (findAfter "via" ws, maybe (error $ "no `dev` in `ip route get " <> Text.unpack host <> "` output") id (findAfter "dev" ws))
   where
     findAfter tok (a : b : rest)
         | a == tok = Just b
         | otherwise = findAfter tok (b : rest)
     findAfter _ _ = Nothing
+    lenient = Text.decodeUtf8With Text.lenientDecode

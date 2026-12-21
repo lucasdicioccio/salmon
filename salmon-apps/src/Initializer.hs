@@ -7,7 +7,7 @@ import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Options.Applicative (execParser, fullDesc, header, helper, info, long, optional, progDesc, strOption, (<**>))
+import Options.Applicative (fullDesc, header, helper, info, long, optional, progDesc, strOption, (<**>))
 import qualified Options.Applicative
 import Options.Generic (ParseRecord (..))
 
@@ -24,7 +24,7 @@ main :: IO ()
 main = do
     let desc = fullDesc <> progDesc "Runs the local-machine salmon setup (sudoers, salmon user/group)" <> header "for Salmon"
     let opts = info parseRecord desc
-    cmd <- execParser opts
+    cmd <- CLI.parseCommandLine opts
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 newtype Seed = Seed

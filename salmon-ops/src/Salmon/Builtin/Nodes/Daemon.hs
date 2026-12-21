@@ -87,10 +87,13 @@ module Salmon.Builtin.Nodes.Daemon (
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
-import Control.Exception (Exception, SomeException, bracket, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, fromException, throwIO, try)
 import Control.Monad (void)
+import qualified Data.ByteString.Char8 as C8
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hIsEOF)
@@ -246,23 +249,35 @@ runDaemon r d out =
 
     pump :: Handle -> IO ()
     pump h = do
-        -- a process writing invalid UTF-8, or a handle closed under us, must
-        -- not take the node down with it.
+        -- a handle closed under us must not take the node down with it.
         _ <- try @SomeException go
         pure ()
       where
         go = do
             IO.hSetBuffering h IO.LineBuffering
             loop
+        -- Lines are read as bytes and decoded as UTF-8 leniently, never in
+        -- the locale's encoding: a byte that does not decode (any non-ASCII
+        -- byte under @LANG=C@) used to throw out of 'IO.hGetLine', which
+        -- ended the pump, so the pipe stopped being drained and the service
+        -- blocked on its next write once the pipe buffer filled. What
+        -- happens to one line (an 'Output' or a reporter that throws) does
+        -- not stop the reading either.
         loop = do
             eof <- hIsEOF h
             if eof
                 then pure ()
                 else do
-                    line <- Text.pack <$> IO.hGetLine h
-                    out line
-                    runReporter r (Wrote name line)
+                    line <- decodeOutputLine <$> C8.hGetLine h
+                    syncOnly (out line >> runReporter r (Wrote name line))
                     loop
+        -- an asynchronous exception (the bracket cancelling the reader)
+        -- still ends the pump
+        syncOnly act = do
+            res <- try @SomeException act
+            case res of
+                Left e | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+                _ -> pure ()
 
     {- | @SIGTERM@ the group, wait, then @SIGKILL@ it and wait again.
 
@@ -316,3 +331,11 @@ waitGone ph grace = do
                 if now >= deadline
                     then pure False
                     else threadDelay (unMicros (millis 20)) >> go deadline
+
+{- | A line a daemon printed, as text: UTF-8, a byte that does not decode
+replaced by U+FFFD, whatever the locale. 'Binary.decodeLine' does the same
+for a one-shot command's streamed lines (it also drops a trailing @\\r@,
+which this keeps, as the 'IO.hGetLine' it replaces did).
+-}
+decodeOutputLine :: C8.ByteString -> Text
+decodeOutputLine = Text.decodeUtf8With Text.lenientDecode

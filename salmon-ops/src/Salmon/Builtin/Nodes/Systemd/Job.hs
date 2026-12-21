@@ -143,7 +143,8 @@ import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, getSymbolicLinkTarget, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (proc)
+import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
@@ -816,7 +817,7 @@ readRun properties c = do
             )
             ""
     pure $ case code of
-        ExitSuccess -> Just (RunEvidence written succeeded started, Text.lines (Text.pack out))
+        ExitSuccess -> Just (RunEvidence written succeeded started, Text.lines (Text.decodeUtf8Lenient out))
         ExitFailure _ -> Nothing
   where
     modified :: FilePath -> IO (Maybe UTCTime)

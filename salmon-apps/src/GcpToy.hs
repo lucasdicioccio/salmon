@@ -87,7 +87,7 @@ import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Options.Applicative (auto, execParser, flag', fullDesc, header, helper, info, long, metavar, option, optional, progDesc, strOption, switch, value, (<**>), (<|>))
+import Options.Applicative (auto, flag', fullDesc, header, helper, info, long, metavar, option, optional, progDesc, strOption, switch, value, (<**>), (<|>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, makeAbsolute)
@@ -134,7 +134,7 @@ import qualified SreBox.Gcp.VmProvision as VmProvision
 main :: IO ()
 main = do
     let desc = fullDesc <> progDesc "Tiered throwaway validation of salmon's GCP builtins" <> header "salmon-gcp-toy"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -------------------------------------------------------------------------------

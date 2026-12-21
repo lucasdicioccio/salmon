@@ -201,7 +201,7 @@ import qualified Network.HTTP.Client as HTTP
 import qualified Network.HTTP.Client.TLS as HTTPS
 import qualified Network.HTTP.Types.Status as Status
 import Numeric (showOct)
-import Options.Applicative (command, execParser, fullDesc, header, helper, hsubparser, info, long, metavar, progDesc, strOption, (<**>), (<|>))
+import Options.Applicative (command, fullDesc, header, helper, hsubparser, info, long, metavar, progDesc, strOption, (<**>), (<|>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removeFile, renameFile)
@@ -258,7 +258,7 @@ main = do
             fullDesc
                 <> progDesc "a self-hosted tunnel: a WireGuard edge with wildcard HTTPS, its host spokes and join kits, from one file"
                 <> header "salmon-tunnel"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
 
 -- | What an operator types after @config@.

@@ -164,7 +164,9 @@ None enforced by types; every builtin follows them.
 
 ## The seed → directive → ops CLI
 
-Every binary uses `CommandLine.execCommandOrSeed` (`salmon-apps/src/Migrator.hs` is the worked example):
+Every binary reads its command with `CommandLine.parseCommandLine` (not `execParser`: it sets UTF-8 on the
+console, file names and argv first, `Salmon.Builtin.Console`) and runs it with `CommandLine.execCommandOrSeed`
+(`salmon-apps/src/Migrator.hs` is the worked example):
 
 ```sh
 my-salmon config <seed-args...>     # seed -> JSON directive on stdout

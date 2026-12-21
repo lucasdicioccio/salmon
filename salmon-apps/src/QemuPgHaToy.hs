@@ -124,7 +124,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Options.Applicative (auto, command, execParser, fullDesc, header, helper, info, long, option, optional, progDesc, strOption, subparser, value, (<**>))
+import Options.Applicative (auto, command, fullDesc, header, helper, info, long, option, optional, progDesc, strOption, subparser, value, (<**>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Exit (ExitCode (..))
@@ -164,7 +164,7 @@ main = do
             fullDesc
                 <> progDesc "A Postgres pair on qemu guests, with a client that keeps writing while the primary moves"
                 <> header "salmon-toy-qemu-pg-ha"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -------------------------------------------------------------------------------

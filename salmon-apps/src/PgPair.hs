@@ -23,7 +23,7 @@ import Control.Applicative (many, (<|>))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Control.Exception (throwIO)
-import Options.Applicative (auto, execParser, fullDesc, header, help, helper, info, long, option, optional, progDesc, strOption, switch, value, (<**>))
+import Options.Applicative (auto, fullDesc, header, help, helper, info, long, option, optional, progDesc, strOption, switch, value, (<**>))
 import Options.Generic (ParseRecord (..))
 
 import qualified Salmon.Actions.Serve as Serve
@@ -41,7 +41,7 @@ main = do
             fullDesc
                 <> progDesc "A Postgres primary and standby, with the primary's location declared rather than discovered"
                 <> header "salmon-pgpair"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
 
 -- | The directive is the pair itself: there is nothing to resolve later.

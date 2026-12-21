@@ -67,7 +67,9 @@ import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode)
+import qualified Data.Text.Encoding as TextEncoding
+import System.Process (proc)
+import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
@@ -424,11 +426,13 @@ applicationsScript setup =
 -- | @sh -s@ with the script on standard input (never this process's own).
 runScript :: String -> IO ()
 runScript script = do
-    (code, out, err) <- readCreateProcessWithExitCode (proc "sh" ["-s"]) script
+    -- bytes both ways, UTF-8, never the locale's encoding (which under
+    -- LANG=C throws on a non-ASCII byte of the script or of its output)
+    (code, out, err) <- readCreateProcessWithExitCode (proc "sh" ["-s"]) (TextEncoding.encodeUtf8 (Text.pack script))
     case code of
         ExitSuccess -> pure ()
         ExitFailure n ->
-            throwIO (userError ("the applications' script exited " <> show n <> ": " <> err <> out))
+            throwIO (userError ("the applications' script exited " <> show n <> ": " <> Text.unpack (TextEncoding.decodeUtf8Lenient (err <> out))))
 
 -------------------------------------------------------------------------------
 -- On a bouncer machine

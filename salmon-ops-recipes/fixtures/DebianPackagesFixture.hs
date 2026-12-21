@@ -29,6 +29,7 @@ import System.Environment (getArgs)
 
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
+import qualified Salmon.Builtin.Console as Console
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import Salmon.Reporter (reportPrint)
 
@@ -36,6 +37,8 @@ import qualified SreBox.DebianPackageSmoke as Smoke
 
 main :: IO ()
 main = do
+    -- before argv is read: UTF-8 whatever the locale ("Salmon.Builtin.Console")
+    Console.setupConsole
     args <- getArgs
     let (rewrites, rest) = case args of
             ("--unbatched" : more) -> ([], more)

@@ -131,7 +131,7 @@ import qualified Data.Map as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Options.Applicative (execParser, fullDesc, header, help, helper, info, long, metavar, progDesc, strOption, (<**>))
+import Options.Applicative (fullDesc, header, help, helper, info, long, metavar, progDesc, strOption, (<**>))
 import Options.Generic (ParseRecord (..))
 import System.Directory (makeAbsolute)
 import System.FilePath (isAbsolute, takeDirectory, (</>))
@@ -162,7 +162,7 @@ main = do
             fullDesc
                 <> progDesc "Cloud Run services, their secrets and environment, and a load balancer in front, from one declarative file"
                 <> header "salmon-cloudrun"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
 
 -- | The directive is the declaration itself: there is nothing to resolve later.

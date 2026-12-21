@@ -56,7 +56,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (defaultTimeLocale, formatTime, getCurrentTime)
 import GHC.Generics (Generic)
-import Options.Applicative (auto, execParser, fullDesc, header, helper, info, long, metavar, option, optional, progDesc, strOption, value, (<**>), (<|>))
+import Options.Applicative (auto, fullDesc, header, helper, info, long, metavar, option, optional, progDesc, strOption, value, (<**>), (<|>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.FilePath ((</>))
@@ -82,7 +82,7 @@ import qualified SreBox.PostgresBackup as Backup
 main :: IO ()
 main = do
     let desc = fullDesc <> progDesc "Take or schedule a Postgres backup, here or over ssh" <> header "salmon-pg-backup"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -------------------------------------------------------------------------------

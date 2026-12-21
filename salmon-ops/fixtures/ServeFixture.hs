@@ -132,7 +132,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text.IO
 import GHC.Generics (Generic)
-import Options.Applicative (auto, execParser, fullDesc, header, info, long, many, metavar, option, progDesc, strOption, switch, value)
+import Options.Applicative (auto, fullDesc, header, info, long, many, metavar, option, progDesc, strOption, switch, value)
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Directory (doesFileExist, removeFile)
@@ -416,5 +416,5 @@ buildOp root n =
 main :: IO ()
 main = do
     let desc = fullDesc <> progDesc "play with `run serve` against files in a directory" <> header "salmon-ops-serve-fixture"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd

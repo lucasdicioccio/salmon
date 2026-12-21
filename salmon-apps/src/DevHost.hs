@@ -78,7 +78,7 @@ import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Options.Applicative (command, execParser, fullDesc, header, helper, info, long, metavar, optional, progDesc, strOption, subparser, switch, value, (<**>))
+import Options.Applicative (command, fullDesc, header, helper, info, long, metavar, optional, progDesc, strOption, subparser, switch, value, (<**>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Environment (lookupEnv)
@@ -105,7 +105,7 @@ main = do
             fullDesc
                 <> progDesc "Installs what this repository's test layers need on a development host (run up as root)"
                 <> header "salmon-dev-host"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -------------------------------------------------------------------------------

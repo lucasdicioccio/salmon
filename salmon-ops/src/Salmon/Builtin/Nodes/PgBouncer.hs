@@ -31,7 +31,9 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
 import System.FilePath (takeDirectory, (</>))
-import System.Process (proc, readProcess)
+import System.Exit (ExitCode (..))
+import System.Process (proc)
+import qualified System.Process.ByteString as ProcessBytes
 
 -------------------------------------------------------------------------------
 
@@ -616,8 +618,14 @@ renderAuthQueryUserlist cfg aq users =
 
 md5AuthHash :: Text -> Text -> IO Text
 md5AuthHash password username = do
-    out <- readProcess "openssl" ["dgst", "-md5", "-r"] (Text.unpack (password <> username))
-    pure $ "md5" <> Text.takeWhile (/= ' ') (Text.pack out)
+    -- the password goes in as UTF-8 bytes, not in the locale's encoding
+    -- (which under LANG=C throws on a non-ASCII password); the digest is hex.
+    -- A failing openssl throws, as 'readProcess' did, without its output.
+    (code, out, _err) <- ProcessBytes.readProcessWithExitCode "openssl" ["dgst", "-md5", "-r"] (Text.encodeUtf8 (password <> username))
+    case code of
+        ExitSuccess -> pure ()
+        ExitFailure n -> throwIO (userError ("openssl dgst -md5 exited " <> show n))
+    pure $ "md5" <> Text.takeWhile (/= ' ') (Text.decodeUtf8Lenient out)
 
 -------------------------------------------------------------------------------
 

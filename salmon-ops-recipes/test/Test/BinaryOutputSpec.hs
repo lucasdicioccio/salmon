@@ -39,7 +39,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Actions.UpDown as UpDown
-import Salmon.Builtin.CommandLine (utf8Console)
+import qualified Salmon.Builtin.Console as Console
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack, nodeps, op)
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), Routing (..), Sink (..))
@@ -70,7 +70,7 @@ tests =
         , testCase "a node's streamed lines are node log lines under its ref, not reports" nodeLinesGoToTheLog
         , testCase "a captured node says nothing to the log" capturedNodeIsSilent
         , testCase "a node's own message is split into lines; a sink stops hearing when it leaves" sayAndLeave
-        , testCase "under an ASCII (LANG=C) handle a non-ASCII streamed line throws, and after utf8Console it is UTF-8" utf8ConsoleWrites
+        , testCase "under an ASCII (LANG=C) handle a non-ASCII streamed line throws, and after Console.prepareOutputHandle it is UTF-8" utf8ConsoleWrites
         ]
 
 -------------------------------------------------------------------------------
@@ -283,9 +283,10 @@ sayAndLeave = do
         seen
 
 {- | The owner's answer to PR 455's Q1 (#445): stdout and stderr are UTF-8
-whatever the locale. The process's own handles are shared by every group of
+whatever the locale ("Salmon.Builtin.Console", PR 458 folded 455's
+@utf8Console@ into it). The process's own handles are shared by every group of
 this suite, so a file handle is given the ASCII encoding a C locale gives
-@stdout@, then driven through 'utf8Console' and the real
+@stdout@, then driven through 'Console.prepareOutputHandle' and the real
 'Tagged.reportNodeLogText' (the node log's text reporter, which runs on the
 node's own thread: its throw was the node's failure).
 -}
@@ -301,7 +302,7 @@ utf8ConsoleWrites = withTempDir $ \dir -> do
     case unprepared of
         Left (_ :: SomeException) -> pure ()
         Right () -> assertFailure "an ASCII handle was expected to throw on a non-ASCII line (GHC's default)"
-    prepared <- write (dir </> "after") (\h -> utf8Console [h])
+    prepared <- write (dir </> "after") Console.prepareOutputHandle
     case prepared of
         Left (e :: SomeException) -> assertFailure ("the prepared write threw: " <> show e)
         Right () -> pure ()
