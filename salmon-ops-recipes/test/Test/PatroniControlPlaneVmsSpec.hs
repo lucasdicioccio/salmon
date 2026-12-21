@@ -60,7 +60,8 @@ The scenario, with the client writing throughout:
    second if the first stopped at the leader ("replicas first"): Patroni is
    restarted on every member, the replicas before the old leader, which
    Patroni switches over first ("Salmon.Builtin.Nodes.Patroni"'s
-   @startSettingsRestart@, the owner's answer on PR 453); a third @run up@
+   @startSettingsRestart@, the owner's answer on PR 453), the leader moving
+   once (its timeline one more); a third @run up@
    restarts nothing;
 8. (f) after the verdicts on the above, with the client stopped: a second
    etcd cluster, deployed by salmon ('etcdRolling'), restarted rolling, and
@@ -516,6 +517,8 @@ scenario bin dir vm1 vm2 vm3 = do
     (cfgCode3, directive3, cfgErr3) <- runBinary bin dir wrapperDir ["config", "--file", declFile3] ""
     unless (cfgCode3 == ExitSuccess) $ assertFailure ("config (with the etcd hosts reversed) failed:\n" <> cfgErr3)
     stateG0 <- forM vms reloadState
+    -- the leader's timeline: one promotion per leader change, so "moved once" is one more
+    timelineG0 <- leaderTimeline (addrOf leaderE)
     gStart <- guestClock vm1
     up5 <- runUp' bin dir wrapperDir directive3 "up-5"
     stateG1 <- forM vms reloadState
@@ -528,6 +531,7 @@ scenario bin dir vm1 vm2 vm3 = do
             else Just <$> runUp' bin dir wrapperDir directive3 "up-6"
     stateG2 <- forM vms reloadState
     leaderG <- awaitHealthyCluster addrs 180
+    timelineG <- leaderTimeline (addrOf leaderG)
     awaitAckedVia vm1 (addrOf leaderG) 120
     gEnd <- guestClock vm1
     threadDelay 10_000_000
@@ -583,6 +587,7 @@ scenario bin dir vm1 vm2 vm3 = do
     note ("(g) etcd hosts reversed: up-5 " <> (if up5 then "succeeded" else "failed") <> ", up-6 " <> maybe "not needed" (\o -> if o then "succeeded" else "failed") up6 <> ", up-7 " <> (if up7 then "succeeded" else "failed") <> "; Patroni restarted on " <> show restartedG <> " (after up-5: " <> show (restartedSince stateG0 stateG1) <> "); leader " <> Text.unpack leaderE <> " -> " <> Text.unpack leaderG <> "; " <> show (out_failed og) <> " failed attempts, longest gap " <> show (out_gap_ms og) <> " ms, window " <> show (gEnd - gStart) <> " ms")
     forM_ (zip3 memberNames stateG0 stateG2) $ \(n, b, a) ->
         note ("(g) " <> Text.unpack n <> ": postmaster started " <> Text.unpack (rs_postmaster b) <> " -> " <> Text.unpack (rs_postmaster a) <> "; patroni " <> Text.unpack (rs_patroni b) <> " -> " <> Text.unpack (rs_patroni a))
+    note ("(g) the leader's timeline " <> show timelineG0 <> " -> " <> show timelineG <> " (one more per leader change)")
     forM_ (take 30 gSaid) $ \(l, x) -> note ("(g) " <> l <> " said: " <> Text.unpack (Text.take 300 x))
     forM_ (take 20 (ledger <> routing)) (note . Text.unpack)
     assertBool "the second run up moved the leader" (leaderC == leaderB)
@@ -602,6 +607,7 @@ scenario bin dir vm1 vm2 vm3 = do
     assertBool ("(g) the etcd hosts change restarted Patroni on " <> show restartedG <> ", not on every member") (length restartedG == length memberNames)
     assertBool "(g) the second pass (or the first) did not finish" (up5 || up6 == Just True)
     assertBool "(g) the leader did not move by the switchover" (leaderG /= leaderE)
+    assertBool ("(g) the leader did not move exactly once: timeline " <> show timelineG0 <> " -> " <> show timelineG) (isJust timelineG0 && timelineG == fmap (+ 1) timelineG0)
     assertBool "(g) the old leader's Postgres did not start again after every replica's: not replicas first" leaderLast
     assertBool "(g) the third run up failed" up7
     assertBool ("(g) the third run up restarted Patroni on " <> show (restartedSince stateG2 stateG3)) (null (restartedSince stateG2 stateG3))
@@ -1165,6 +1171,14 @@ httpGet hostPort path = fmap (maybe Nothing id) . timeout 6_000_000 $ do
         resp <- httpLbs req mgr
         pure (statusCode (responseStatus resp), LByteString.toStrict (responseBody resp))
     pure (either (\(_ :: SomeException) -> Nothing) Just r)
+
+-- | The @timeline@ in a member's @GET \/patroni@ (Patroni 4.0.7 gives it for a running member).
+leaderTimeline :: Text -> IO (Maybe Integer)
+leaderTimeline addr = do
+    r <- httpGet (addr <> ":8008") "/patroni"
+    pure $ case r of
+        Just (200, b) | Right (Object o) <- eitherDecodeStrict b, Just (Number t) <- KeyMap.lookup "timeline" o -> Just (round t)
+        _ -> Nothing
 
 -- | The one member answering @GET \/leader@ 200 among these, if exactly one does.
 leaderAmong :: [(Text, Text)] -> IO (Maybe Text)
