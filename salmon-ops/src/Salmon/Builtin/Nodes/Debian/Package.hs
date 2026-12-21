@@ -129,12 +129,20 @@ packagesKeptTracked t = t{track = packagesKeptTrack t.track}
 
 {- | The explicit opt-in for the other choice: this graph's Debian packages
 are its own, and @run down@ removes them (guarded by 'removePackages').
-Changes nothing; it is there so the choice is written down where the graph
-is declared, which is what @Test.PackagesKeptLintSpec@ looks for. Used by the
-Debian package smoke recipe and its fixture, whose point is the removal.
+It is there so the choice is written down where the graph is declared,
+which is what @Test.PackagesKeptLintSpec@ looks for. Used by the Debian
+package smoke recipe and its fixture, whose point is the removal.
+
+Opting in is about @run down@, not about reboots (the owner's answer to
+PR 455's Q3, 2026-12-21): every package node it reaches is also marked
+"Salmon.Op.KeptAtShutdown", so a role's full down at shutdown
+(@roleDownAtShutdown@) removes nothing, and leaves what the package stands
+on (its apt index). The marker renders nothing
+('Salmon.Op.Dag.Representative' leaves it out), so no representative
+changes; @run down@ and @serve@'s @down@\/@clear@\/@only@ still remove.
 -}
 packagesRemovedOnDown :: Op -> Op
-packagesRemovedOnDown = id
+packagesRemovedOnDown = fmap (fmap (\ext -> if isPackageNode ext then withKeptAtShutdown ext else ext))
 
 -- | A 'deb' node: one that carries its 'Package' on @dynamics@.
 isPackageNode :: Extension -> Bool
