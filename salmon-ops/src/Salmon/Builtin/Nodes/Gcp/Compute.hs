@@ -1467,6 +1467,8 @@ address r gcloudTrack addr =
                     , ref = mkRef "gcp-address" (addr.addressProject.projectId, addr.addressRegion.regionName, addr.addressName)
                     , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askForUp (create (rFor' (AddressesCreate addr)))
                     , down = Core.downUnlessAbsent askForDown (delete (rFor' (AddressesDelete addr)))
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     , check = snd <$> readAddressState
                     }
   where

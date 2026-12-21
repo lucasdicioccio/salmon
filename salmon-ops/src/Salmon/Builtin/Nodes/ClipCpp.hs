@@ -130,6 +130,7 @@ import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.Package as Debian
 import Salmon.Builtin.Nodes.Filesystem (Directory (..), dir)
 import Salmon.Builtin.Nodes.LlamaServer (ModelFile (..), dimensionNote, ggufModel)
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -276,6 +277,8 @@ clipBuild r tools src =
                 ByteString.writeFile part (Text.encodeUtf8 (buildStamp src))
                 renameFile part (stampPath src)
             , down = removeIfThere (buildDir src) >> removeIfThere (sourceDir src)
+            , -- borderline, kept at shutdown too (owner's answer on #442)
+              dynamics = [keptAtShutdown]
             }
   where
     removeIfThere d = do

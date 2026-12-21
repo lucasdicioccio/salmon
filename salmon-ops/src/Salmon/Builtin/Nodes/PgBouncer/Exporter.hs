@@ -120,6 +120,11 @@ data ExporterConfig
     -- ^ a pre-provisioned exporter-toolkit web configuration
     -- (@--web.config.file@), readable by 'exporter_user', as are the
     -- certificate and key it names. 'Nothing' renders nothing (plain HTTP).
+    -- When it is node_exporter's file too (the control plane's
+    -- @mon_security@ on a bouncer), the file and the key must be readable by
+    -- both accounts: for example a shared group holding both, mode @0640@
+    -- @root:GROUP@, with the exporters restarted after the group change
+    -- (@ControlPlane.Patroni.Seed.MonitoringSecurity@).
     -- salmon never reads it: 'setup' only waits for it to exist
     -- ('Monitoring.webConfigInPlace').
     }

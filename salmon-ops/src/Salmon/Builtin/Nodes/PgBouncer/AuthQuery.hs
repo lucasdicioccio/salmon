@@ -57,6 +57,7 @@ import Salmon.Builtin.Nodes.Postgres (
     quoteLiteral,
  )
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -123,6 +124,8 @@ lookupFunctionAs r psql port mkdb mkrole db aq =
                     , check = checkLookupFunctionAs psql port db aq
                     , up = refuseNames >> apply (contramap (AQLookupFunction db) r)
                     , down = refuseNames >> dropIt (contramap (AQDropLookupFunction db) r)
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     }
   where
     refuseNames =

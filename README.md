@@ -104,8 +104,10 @@ cabal build all
 cabal build salmon-core salmon-ops salmon-ops-recipes salmon-apps   # individual packages
 cabal build salmon-migrator                                          # a single executable
 
-# experimental/personal packages aren't in cabal.project's package set:
-cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental salmon-personal-apps
+# the experimental package isn't in cabal.project's package set. cabal.perso.project is
+# gitignored: create it with the one line
+#   packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental
+cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental
 ```
 
 ## Testing

@@ -100,6 +100,7 @@ import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Daemon as Daemon
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -155,6 +156,8 @@ llamaInstall rel =
                 _ <- run' "tar" ["xzf", archive, "-C", rel.llamaInstallDir]
                 removeFile archive
             , down = removeDirectoryRecursive (takeDirectory (llamaBinary rel))
+            , -- borderline, kept at shutdown too (owner's answer on #442)
+              dynamics = [keptAtShutdown]
             }
 
 -------------------------------------------------------------------------------
