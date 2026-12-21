@@ -1112,26 +1112,18 @@ policyScenario tree g = do
     statusLines <- filter (Text.isInfixOf "\"kind\":\"status\"") <$> g.linesAfter at6
     assertBool ("a status report naming the crasher and top: " <> show statusLines) (any (\l -> all (`Text.isInfixOf` l) ["svc-crasher", "svc-top"]) statusLines)
 
-    {- NOT ASSERTED, reported: that @ctl status@ is a command, so the loop
-    stood its machines down first and started them again after; the two
-    that were not holding a process (top, the crasher) were let go and
-    tended afresh. Run on 2026-12-19, top (Never) was started again and the
-    crasher looped and gave up a second time. Whether a command may undo a
-    Never or a give-up is the owner's call (resources/module-notes.md,
-    "Test.InitReattachVmSpec: PolicyBoot"); until it is answered this says
-    what it saw rather than failing. -}
+    {- A @ctl status@ is a command: the loop stands its machines down first
+    and starts them again after. Run on 2026-12-19 (before feature
+    10b75fd6), the two not holding a process (top, the crasher) were let go
+    and tended afresh: top (Never) was started again and the crasher looped
+    and gave up a second time. The owner's answer (2026-12-20): a bug; the
+    latch and the failure count are carried across the command, so neither
+    starts again. Asserted since, and not yet run in a VM (the Layer 0 half
+    is "Test.ServeLatchSpec"). -}
     threadDelay 6000000
     afterCommand <- g.linesAfter at6
-    let topAgain = startsOf "top" afterCommand
-        crasherAgain = startsOf "crasher" afterCommand
-    unless (null topAgain && null crasherAgain) $
-        hPutStrLn stderr $
-            "NOTE (not asserted, owner decision pending): after one `ctl status`, top (Never) was started again "
-                <> show topAgain
-                <> " and the parked crasher was started "
-                <> show (length crasherAgain)
-                <> " more time(s) "
-                <> show crasherAgain
+    assertEqual "top (Never) was not started again by ctl status" [] (startsOf "top" afterCommand)
+    assertEqual "the given-up crasher was not started again by ctl status" [] (startsOf "crasher" afterCommand)
     g.powerOff at7
     standDownOrder =<< g.linesAfter at7
 

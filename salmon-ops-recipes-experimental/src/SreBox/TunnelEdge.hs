@@ -895,15 +895,17 @@ edgeKeptNote = "kept by `run down`: every spoke and kit holds the edge's public 
 
 {- | The nodes 'keptOnDown' keeps: the WireGuard private key (@wg-write-pk@,
 which has no @down@ already) and its directory, the ACME account key
-(@jwk@, no @down@ either) and its directory. The two directories are plain
-'FS.dir's, whose @down@ refuses a non-empty directory: without this a
-@run down@ of the edge reported both as failed, and a failed @down@ blocks
-the nodes it stands on.
+(@jwk@, no @down@ either) and its directory. The account key's directory is
+a plain 'FS.dir', whose @down@ refuses a non-empty directory: without this a
+@run down@ of the edge reported it as failed, and a failed @down@ blocks
+the nodes it stands on. The WireGuard key's directory was one too; since
+feature @4c2a80a0@ the mesh host under the hub declares it as a
+@shared-directory@ (no @down@), and it is that node which carries the note.
 -}
 keptRefs :: EdgeSpec -> [Ref]
 keptRefs s =
     [ mkRef "wg-write-pk" p.path_wg_private_key
-    , mkRef "directory" (takeDirectory p.path_wg_private_key)
+    , mkRef "shared-directory" (takeDirectory p.path_wg_private_key)
     , mkRef "jwk" (p.path_acme_account_dir, accountKeyName)
     , mkRef "directory" p.path_acme_account_dir
     ]

@@ -28,8 +28,8 @@ down, which is why "Salmon.Builtin.Nodes.WireGuard"'s @peer@ has a @down@.
 = What this recipe does not do
 
 * It ships no secret. Each host generates its own private key where it is
-  (@WG.privateKey@, kept, never sent); a public key is not a secret and is
-  carried inline in the seed.
+  (@WG.privateKeyKept@, kept through @run down@ with its directory, never
+  sent); a public key is not a secret and is carried inline in the seed.
 * A peer with no endpoint dials out and sets a persistent keepalive (25 s,
   or its 'peer_keepalive'); it is reached only through peers that have one. Two peers that both lack an
   endpoint have no link. There is no NAT traversal and no roaming.
@@ -552,11 +552,16 @@ if absent, never sent anywhere), the peers, the routes, and the forwarding
 and nft rules the 'HostSpec' asks for.
 -}
 hostOp :: Reporter Report -> Binaries -> HostSpec -> Op
-hostOp r bins = hostOpWith r bins (Track $ WG.privateKey bins.binWg)
+hostOp r bins = hostOpWith r bins (Track $ WG.privateKeyKept bins.binWg)
 
 {- | 'hostOp' with the node that provides the private key at
-'host_privkey_path' given by the caller. 'hostOp' gives @WG.privateKey@,
-which generates a key when the file is absent; a host whose key was issued
+'host_privkey_path' given by the caller. 'hostOp' gives @WG.privateKeyKept@,
+which generates a key when the file is absent and keeps it, with its
+directory (a @shared-directory@ node, never removed), through @run down@:
+a later @up@ reuses it, so the peers that carry its public half still
+match (feature @4c2a80a0@, the owner's answer). Until then the directory
+was a plain @directory@ node, whose @down@ failed on the key left in it.
+A host whose key was issued
 elsewhere (the tunnel's salmon-binary kit, whose public key the edge
 already carries) gives a node that refuses a missing key instead, since a
 key generated here would be one the far side does not know.

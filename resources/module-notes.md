@@ -241,6 +241,28 @@ its own private key and public keys travel in the seed. Policies are an input ch
 node, a `salmon-apps` binary, a Layer 2 test. See `specs/wireguard-mesh.md` (written after the fact, F13 of the
 tunnel spec; its section 6 is the run/not-run table).
 
+**`WireGuardMesh` down keeps the private key (feature `4c2a80a0`).** The first end-to-end run of
+`Test.WireGuardMeshVmsSpec` (below) failed only at its last step: `run down` of `hostOp` ran the `FS.dir` `down` of the
+key's directory, which throws on the key `WG.privateKey` (no `down`) leaves in it. The owner's answer (2026-12-20):
+keep the key and its directory, as a shared directory that is created and never removed; a later `up` reuses the key.
+`hostOp` now gives `WG.privateKeyKept`: the same key node (ref `wg-write-pk` PATH, `help`, `check` "file exists",
+`up` writing 0600, no `down`) standing on `FS.sharedDir` of the key's directory instead of `FS.dir`
+(`WG.privateKeyOn` is the shared body; `WG.privateKey` is unchanged for its other callers: `WireGuardVpn`, the mesh
+fixture's `pubkey`). **What an existing mesh renders differently**: one node, `directory` DIR becomes
+`shared-directory` DIR (its notes say "shared with what salmon does not declare: down leaves it"); the key node and
+every other node keep their refs, help and notes. Nothing restarts: the new directory node's `up` is `mkdir -p` on a
+directory that exists, the key node's representative is unchanged, and the interface, server and peers do not stand
+on the directory node. A `serve` that is restarted on the new binary starts from the new graph, so no running loop
+ever retires the old `directory` node (whose `down` would fail the same way). `TunnelTurnup.spokeOp` blanked that
+node's `down` by ref; that override matched nothing any more and is removed (its Layer 0 case now finds the
+`shared-directory` node). No key bytes or digest appear anywhere new: the notes and help name paths only.
+**Run**: Layer 0, `Test.WrapperOrderingSpec` "hostOp: down keeps the private key and its directory" (the key node's
+ref/help/notes equal `WG.privateKey`'s, it waits for `shared-directory` DIR, no `directory` DIR node; on a real temp
+directory holding a stand-in key the key node's and the directory node's `down` both succeed, key and directory stay,
+the directory's `up` leaves the key) and the updated "hostOpWith" case. **Not run**: the VM spec's new last
+assertions (the key file still there after `down`, `pubkey` afterwards printing the same key): no VM run for this
+change; `WireGuardVpn.serverVpn` has the same `FS.dir` under its key and is unchanged (not in this feature).
+
 **The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`) is written and has never run.** Two qemu guests
 (`testVmAddr5`/`testVmAddr6`, new, so it shares no address with the Postgres specs) run
 `salmon-wireguard-mesh-fixture` (`salmon-ops-recipes/fixtures/`, on the suite's PATH via `build-tool-depends`) copied over
@@ -1279,17 +1301,18 @@ rootless guest, `PolicyBoot`.
   Then `serve: svc-crasher gave up after 3 consecutive failures` and exactly three crasher starts; `middle`
   `kill -9`: its `Exited ... (Signaled 9)`, a new pid, PID 1's child, and `top` still the same process (OneForOne);
   `top` `kill -9`: its exit, and no new start of `top` within 6 s, the crasher still at three; `ctl status` names both.
-- **Found, not asserted (owner decision pending)**: any serve **command** (`ctl status` included) runs `stopTending`;
+- **Found, then fixed (feature `10b75fd6`, see "serve keeps a latch across commands" below)**: any serve **command** (`ctl status` included) runs `stopTending`;
   a machine holding a process is kept, but one that is not (an exited `Never` node, a given-up node) is `let go`, and
   the next `startTending` tends it afresh from a `Converged` node whose check says `Failure`. Seen in every run: after
   one `ctl status`, `top` (Never) was spawned again and the crasher looped and gave up a second time (three more
-  starts, PID 1 now deferring them on its own backoff). So under a role supervisor a `Never` or a give-up holds only
-  until somebody types anything. The case prints a `NOTE (not asserted, ...)` line with the pids rather than failing.
+  starts, PID 1 now deferring them on its own backoff). So under a role supervisor a `Never` or a give-up held only
+  until somebody typed anything. The case printed a `NOTE (not asserted, ...)` line; since the fix it **asserts**
+  that neither `top` nor the crasher starts again after the `ctl status`. That assertion has **not run in a VM**.
 - **Order caveat**: Upkeep marks a managed node `Up` as soon as its action's thread starts, before PID 1 has
   answered the spawn; a dependant's own spawn goes after its check (a `query` round trip on the same connection),
   so in practice the dependency's request is first, but nothing orders the two requests. Four runs agreed. Owner's
   answer (PR #424): `Up` does **not** wait for `Spawned`/`Started`; ordering in practice is enough. No code change.
-- The `stopTending` finding above stays a printed `NOTE`, not an assertion, until its escalation is decided.
+- The `stopTending` finding above is an assertion since feature `10b75fd6` (not yet run in a VM).
 - **Layer 0** (in the same group): the fixture's dag (refs `salmon-init:SLOT`, shorthands, `Reattach`, `managed`,
   each policy as declared, the chain's dependencies); `Help.dagLines` of it parsed; `configure` refusing a zero or
   negative limit or duration; the boot document and placements; QuickCheck: node lines (`Spawned`/`Started`/
@@ -1307,6 +1330,48 @@ rootless guest, `PolicyBoot`.
 - **What was not run**: `force`/`recheck` of the parked crasher (the documented way out of a give-up); `RestForOne`;
   a watchdog; `supStableAfter` resetting a tally; the supervisor itself killed while a node is parked (milestone 5);
   TCG.
+
+### serve keeps a latch across commands (feature `10b75fd6`)
+
+Every serve command (`status`, `history`, a socket or HTTP command alike) runs `stopTending` first and the loop
+starts a new supervisor once idle. A machine that is not holding a process is not `Kept`, so a node that had **given
+up** (`supGiveUpAfter`) or whose **`Never` process had exited** (or an `OnFailure` one that exited 0) was tended
+afresh: started again, its failure count at zero. Found by PolicyBoot (above). The owner's answer (2026-12-20): a
+bug; only `force`, `recheck` and `resume` may restart such a node, no other command.
+
+- **`Upkeep.Carried`**: each machine writes a `Carry` (a `Latch`, `GaveUpLatch verdict n` or `StoppedLatch
+  verdict`, and its restart `Tally`) to a `TVar` on its `Machine` as it changes: on a failure (`failed`), on giving
+  up, on a held process stopping by policy (`afterExit`), on reaching `Up`, and cleared at the top of every attempt
+  and by `satisfy`. `supervisorCarried` reads them after `stopUpkeep` (machines wanted `TurnUp` only).
+  `startUpkeepCarrying` (what `startUpkeepWith` now calls with `noCarried`, so every other caller is unchanged)
+  starts a node's machine from its carry: a give-up goes straight to the parked loop (status settled at the old
+  verdict, marked failing, no second `GaveUp` report), a stop to `Up` watching (as `afterExit` left it), a bare
+  tally to `WaitUp` with that tally. A machine restarted after an escape reads its own carry too.
+- **What a changed declaration does**: a carry is used only for the **same representative**
+  (`Dag.sameRepresentative`) still wanted `TurnUp`. An `up`/`only` that changes the node's representative is new
+  work: fresh tally, no latch (its machine's carry then replaces the entry). A node taken down (`down`/`clear`/an
+  `only` dropping every seed wanting it) loses its entry at the next pass or tending start (`pruneCarried`), so a
+  later `up` of it starts fresh. An `up`/`only`/`down`/`converge` that leaves the node wanted up as it was keeps it.
+- **Serve**: `Tending.tendingCarried`, merged after each `stopTending` (newer wins, so nodes a supervisor did not
+  tend, e.g. with `autoconverge off`, keep theirs). A **convergence pass** would otherwise retry a parked one-shot
+  node (it is `Errored`), so `refuseLatched` replaces that node's `up` in the pass's dag by a refusal: the pass
+  reports it `Failed` ("gave up after N consecutive failures under supervision; not retried by a pass: force or
+  recheck it"), it stays `Errored`, and its dependants are `Blocked`, as the parked machine holds them. Managed
+  nodes are outside the pass anyway. The text is printed by every pass while the node stays parked.
+- **What each instruction does** is the machine's, unchanged: `force` restarts a parked or stopped node, `recheck`
+  restarts a parked one (on a stopped `Never` node it asks the check, and the policy still says leave it), `resume`
+  only lifts a `pause` (it never restarted a parked node, before or now). Instructions still go through
+  `tendingPending` to the next supervisor's machine.
+- Nothing rendered changes; no report, route or JSON changes (no OpenAPI or golden change).
+- **Not carried**: the backoff's remaining wait (a carried tally retries as soon as the new machine's dependencies
+  allow, then backs off from its count); a pass's own failed attempt does not count toward `supGiveUpAfter`; a
+  node coming down has no tally. The carry lives in the process: a restarted `serve` starts every node fresh.
+- **Run**: Layer 0, in-process serve loop, `Test.ServeLatchSpec` (3 cases: an exited `Never` node through
+  `status`, `history`, `converge`, `up other`, `only never`, then `force`; a crasher with `supGiveUpAfter 3` given a
+  `status` mid-loop gives up after 3 starts in all, stays parked through five commands, `recheck` gives 3 more; a
+  one-shot node with `supGiveUpAfter 2` and a dependant: 3 `up`s, then `converge`/`status`/`up other`/`converge` run
+  none and the dependant never comes up, `force` retries). All three fail with the carry disabled (5, 10 and 11
+  starts instead of 1, 3 and 3). **Not run**: the PolicyBoot VM case's new assertions (no VM run for this change).
 
 ### Ordered shutdown: the supervisor stands down first (feature `c05432a7`, milestone 6)
 
@@ -1395,10 +1460,11 @@ graph).
   now orders them too: see "Changed-action services are released in the same order" below. `releaseWaves` walks each
   going ref's transitive dependants, so its cost is going-held-refs times graph size; held nodes are few in every
   declaration in this repository (the fixture graphs hold none). The owner: "fine for now".
-- **`stopTending` escalation (`9018d913`)**: untouched. Every command still runs `stopTending` first, which lets go of a
-  machine holding no process (an exited `Never` node, one that gave up); `stopUpkeep` does not keep such a machine
-  (its thread has ended), so it is not among what `settleManaged` releases, in either order, and this neither fixes
-  nor worsens the escalation.
+- **`stopTending` escalation (`9018d913`)**: untouched here. Every command still runs `stopTending` first, which lets
+  go of a machine holding no process (an exited `Never` node, one that gave up); `stopUpkeep` does not keep such a
+  machine (its thread has ended), so it is not among what `settleManaged` releases, in either order. *Later (feature
+  `10b75fd6`):* such a node's latch and failure count are carried to the next machine instead; see "serve keeps a
+  latch across commands".
 - **What was run**: `Test.OrderedShutdownSpec`, new group "Layer 1: down/clear/only let go in the same order", in-process
   serve loop, two declarations `x` and `y` of the `base` <- `middle` <- {`a`, `b`} chain over a file node:
   `down x` (leaves together, `middle` after both, `base` after `middle`, `base` gone before the down pass removed the
@@ -1647,7 +1713,11 @@ kept, by reading: the certificate, its key and CSR, and microdns's self-signed k
 `Certificates`' `retainedDir`s, so `down` renames them aside (a later `run up` orders a new certificate); the microdns
 copies, the zone, nginx's files and the peers go. (Corrected by the Layer 2 run, "`Test.TunnelLayer2Spec`": the nft
 rule and the interface have no `down` and stay; microdns's secret and certificate were not renamed aside but left in
-place, and `microdns/` is now kept and its certificate removed; packages are kept.) `tunnel-edge-serve-binary` now has a
+place, and `microdns/` is now kept and its certificate removed; packages are kept.) *Since feature `4c2a80a0`* the
+WireGuard key's directory comes from the mesh host under the hub as a `shared-directory` node (no `down`), so
+`keptRefs` names `shared-directory` DIR instead of `directory` DIR: the edge renders that one node differently (its
+kind, `sharedDir`'s notes plus `edgeKeptNote`); nothing restarts (its `up` is `mkdir -p`, nothing that runs stands
+on it). Layer 0 only (`Test.TunnelEdgeSpec` "run down keeps", updated). `tunnel-edge-serve-binary` now has a
 `down` that removes the copy (its notes say so instead of "kept by run down"), after the unit's `down` has stopped the
 loop, so that `serve/`'s own `down` can find it empty. The serve unit's `down` was `Systemd`'s `stop`, which left the
 `multi-user.target.wants` link dangling once the unit file was removed; since feature `c4633739` it is
@@ -2201,7 +2271,8 @@ whitespace in a path, which rsync's `--rsh` would split; the edge's messages are
   and `Self.remoteDirectory`, the same nodes, see "The self upload's directory"). (2) **The spoke directive's `run down` ran `apt-get remove -q` for `wireguard`, `iproute2` and
   `nftables`** (the mesh host's `deb` nodes have a `down`; it failed only because apt asked for confirmation) and tried
   to remove the directory holding the key the host keeps. `spokeOp` (what `DirSpoke` now builds) applies
-  `Edge.packagesKept` and keeps the key's directory: only `down`s change, help, notes and refs are the mesh's
+  `Edge.packagesKept` and keeps the key's directory (since feature `4c2a80a0` the mesh keeps it itself and `spokeOp`
+  only applies `packagesKept`): only `down`s change, help, notes and refs are the mesh's
   (compared in Layer 0), so a host already following its document re-applies nothing. A pull-mode host dropping its
   document under `serve` would have done the same before. `specs/wireguard-mesh.md` section 2 ("only the peers have a
   `down`") is wrong about the packages and the key's directory for `WireGuardMesh.hostOp` itself, which is unchanged
@@ -5549,10 +5620,11 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   obeyed. `Force` does not bypass preconditions (it overrides the check, `up` asks again). One side effect on
   existing nodes: a node that has given up now honours `Pause` like every other state (it used to ignore it), so
   a hold can count on it.
-  **Not done, and it matters under `run serve`:** the park lives in the node's machine, and `serve` rebuilds
-  one-shot machines on every command (`stopTending`), so there the latch lasts until the next command, after
-  which the node gets a fresh tally; a convergence pass is one-shot, so it pauses nobody and its failed attempt
-  is `Errored`, not parked. Preconditions are enforced on both paths. Making the park survive a command needs a
+  **Under `run serve`** the park used to last only until the next command (`stopTending` rebuilds one-shot
+  machines), after which the node got a fresh tally. Since feature `10b75fd6` the give-up is carried to the next
+  machine and a convergence pass refuses a parked one-shot node's `up` (reported `Failed`, dependants
+  `Blocked`); see "serve keeps a latch across commands". A pass's own failed attempt at a node that has not parked
+  is still `Errored`, not parked, and pauses nobody. Preconditions are enforced on both paths. Making the park survive a command needs a
   `serve`-side record and a gate verdict that blocks dependants (a `Skip` would let them proceed), which is its
   own piece of work, as is showing "parked" as its own state in `status`/the status sink. No report says *why* a
   sibling was paused. `managed` nodes are not guarded. No builtin uses `guarded` yet.
@@ -12373,7 +12445,9 @@ tunnel, handshakes, TCP allowed one way and refused the other, a second `up` cha
 at the bridge followed by a fresh handshake); the **final `down` failed**, on the recipe, not the tree:
 `WireGuard.privateKey` has no `down`, so the key stays in `/root/salmon-wg-mesh` and that directory's `FS.dir`
 node throws `removeDirectory: ... Directory not empty`. This is the first time the spec ran end to end; whether
-`down` should delete the mesh's private key, or the key's directory should not be removed, is the owner's call.
+`down` should delete the mesh's private key, or the key's directory should not be removed, was the owner's call.
+*Later (feature `4c2a80a0`, the owner's answer: keep the key):* the mesh's key directory is a `shared-directory`
+node and `down` keeps both; see "`WireGuardMesh` down keeps the private key". Not re-run in a VM.
 Every other Layer 3 spec in the same run skipped loudly, naming a path under `SALMON_TEST_VMS_ROOT`.
 **Not run:** any other builder under `salmon-qemu-rootless-rootfs` (smoke, init, Patroni, the hand-made Postgres
 trees, whose recipes were `sudo` shell steps rather than one builder command; they have one now, see the next entry), any spec other than the WireGuard

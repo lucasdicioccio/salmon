@@ -200,7 +200,7 @@ import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isSpace)
 import Data.Foldable (traverse_)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub, sortOn)
 import qualified Data.List as List
@@ -443,6 +443,12 @@ data Tending = Tending
     , tendingPassed :: !(IORef Bool)
     -- ^ set when a convergence pass has reported its 'ConvergeStop': what
     -- 'AfterFirstPass' ends the loop on
+    , tendingCarried :: !(IORef (Upkeep.Carried Extension))
+    -- ^ what the stopped supervisors' machines remembered about the nodes
+    -- they tended wanted up: a give-up, a 'Salmon.Op.Supervision.Never'
+    -- process that exited, a failure count. Read back by 'startTending'
+    -- and by a convergence pass, so that no command but @force@\/@recheck@
+    -- undoes a latch (feature @10b75fd6@). See 'Upkeep.Carried'.
     }
 
 {- | A representative that lost to the magma's current one, kept for as
@@ -1957,7 +1963,7 @@ serveLoop ::
 serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeReporter parseSeed configure program onFetch producers = do
     world <- newIORef emptyWorld
     observe (readIORef world)
-    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending /= AfterFirstPass) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False
+    tending <- Tending <$> newIORef Nothing <*> newIORef Upkeep.noKept <*> newIORef (ending /= AfterFirstPass) <*> newIORef autoConverge0 <*> newIORef Map.empty <*> newIORef False <*> newIORef Upkeep.noCarried
     inbox <- newTChanIO
     readers <- traverse (\p -> forkIO (produceInto p inbox)) producers
     runReporter r Started
@@ -2087,12 +2093,14 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                     -- terms.
                     let computed = Rewrite.rewrite rewrites (phaseOf w Nothing) (worldDag w)
                     kept <- readIORef (tendingKept tending)
+                    carried <- pruneCarried tending w computed
                     forced <- Map.keysSet <$> readIORef (tendingPending tending)
                     sup <-
-                        Upkeep.startUpkeepWith
+                        Upkeep.startUpkeepCarrying
                             windows
                             (tendReporter world computed)
                             kept
+                            carried
                             (tendOf auto forced w computed)
                             (Rewrite.computedDag computed)
                     -- the supervisor owns them now: it adopted what it could
@@ -2151,7 +2159,57 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             snapshotStatuses world (Upkeep.supervisorStatuses sup)
             kept <- Upkeep.stopUpkeep sup
             writeIORef (tendingKept tending) kept
+            -- read once every machine has stood down, so nothing writes
+            -- after it; merged over the older entries, which hold the
+            -- nodes this supervisor did not tend (autoconverge off, say).
+            carried <- Upkeep.supervisorCarried sup
+            modifyIORef' (tendingCarried tending) (Upkeep.mergeCarried carried)
         writeIORef (tendingSup tending) Nothing
+
+    {- | Forget what the stopped machines remembered about every node no
+    longer wanted up (a @down@ or @clear@ took it down, an @only@ dropped
+    the seed that wanted it), and return the rest. A node taken down and
+    later wanted up again is new work and starts with a clean tally. A
+    node whose representative changed is not dropped here: the next
+    supervisor starts it afresh ('Upkeep.startUpkeepCarrying' compares)
+    and its own machine's carry replaces the entry. A 'Ref' this world
+    has no state for at all (a rewrite's collection node outside a
+    restricted pass's computed dag) is kept: nothing says it went down,
+    and a node that did go down was wanted 'TurnDown' at the start of the
+    pass that took it down, which is when this runs. -}
+    pruneCarried :: Tending -> World seed directive -> Rewritten Extension -> IO (Upkeep.Carried Extension)
+    pruneCarried tending w computed = do
+        let wantedUpNow aref =
+                case [st | rf <- Set.toList (Rewrite.membersOf computed aref), Just st <- [Map.lookup rf w.worldNodes]] of
+                    [] -> True
+                    sts -> any (\st -> st.nodeDirection == TurnUp) sts
+        atomicModifyIORef' (tendingCarried tending) $ \c ->
+            let c' = Upkeep.pruneCarried wantedUpNow c in (c', c')
+
+    {- | The pass's dag with the @up@ of every one-shot node that gave up
+    under supervision (same representative, still wanted up) replaced by a
+    refusal. The pass then runs no @up@ for it: it is reported 'UpDown.Failed'
+    (so 'Errored', which it already was) with a text saying how to retry,
+    and its dependants are 'UpDown.Blocked', as its parked machine holds
+    them. A @converge@, or the pass after an @up@\/@only@\/@down@\/@clear@,
+    would otherwise retry it, undoing the give-up (feature @10b75fd6@);
+    @force@\/@recheck@ reach its machine instead. A managed node is not this
+    pass's business anyway ('gateFor'). -}
+    refuseLatched :: Upkeep.Carried Extension -> Dag Extension -> Dag Extension
+    refuseLatched carried dag =
+        dag{Dag.dagNodes = Map.mapWithKey refuse (Dag.dagNodes dag)}
+      where
+        latched = Upkeep.carriedLatches carried
+        refuse aref a = case Map.lookup aref latched of
+            Just (was, Upkeep.GaveUpLatch _ n)
+                | isNothing a.extension.managed
+                , Dag.sameRepresentative was a ->
+                    a{extension = a.extension{up = ioError (userError (gaveUpText n))}}
+            _ -> a
+        gaveUpText n =
+            "gave up after "
+                <> show n
+                <> " consecutive failures under supervision; not retried by a pass: force or recheck it"
 
     -- | Read every machine's live 'Status' and file it on its node. See
     -- 'stopTending'.
@@ -2658,7 +2716,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         -- what they partition on ('Ledger.desired') is a property of the
         -- whole ledger at this moment, not of any one declaration.
         let computed = Rewrite.rewrite rewrites (phaseOf w restriction) (worldDag w)
-        let dag = Rewrite.computedDag computed
+        carried <- pruneCarried tending w computed
+        let dag = refuseLatched carried (Rewrite.computedDag computed)
         let (nup, ndown) = pendingCounts w
         runReporter r (ConvergeStart ndown nup)
         -- teardown first: a node being replaced by an incompatible one

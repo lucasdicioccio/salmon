@@ -468,7 +468,7 @@ downTests =
     , testCase "the kept refs are the default paths' key file, account key and directories" $ do
         let expected =
                 [ mkRef "wg-write-pk" ("/var/lib/salmon-tunnel/tun/wireguard/private.key" :: FilePath)
-                , mkRef "directory" ("/var/lib/salmon-tunnel/tun/wireguard" :: FilePath)
+                , mkRef "shared-directory" ("/var/lib/salmon-tunnel/tun/wireguard" :: FilePath)
                 , mkRef "jwk" ("/var/lib/salmon-tunnel/tun/acme/account" :: FilePath, "account.jwk" :: Text)
                 , mkRef "directory" ("/var/lib/salmon-tunnel/tun/acme/account" :: FilePath)
                 ]

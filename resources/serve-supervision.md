@@ -295,8 +295,16 @@ What each buys you, beyond the default:
 - **`supGiveUpAfter = Just n`**: stop restarting after `n` *consecutive*
   failures (a service that crashes once a week never latches off, because
   `supStableAfter` forgets the streak once it's run that long between
-  crashes). A node that's given up says so in `status`/a `force` starts it
-  over; nothing else touches it until you do.
+  crashes). A node that's given up says so in `status`/a `force` or
+  `recheck` starts it over; nothing else touches it until you do. That holds
+  across commands: `status`, `history`, `converge`, or an `up`/`only`/`down`
+  that leaves the node wanted up as it was, neither restart it nor reset its
+  count (a convergence pass reports a parked one-shot node failed, with how to
+  retry, and leaves its dependants blocked). A changed declaration of the node
+  is new work and starts with a clean count, as does a node taken down and
+  wanted up again. The same goes for a `managed` node whose process exited and
+  whose `supRestart` said to leave it (`Never`): only `force` starts it again.
+  None of this survives a restart of `serve` itself.
 - **`supWatchdog = Just (seconds n)`**: report a node as possibly-wedged if
   it's gone this long without doing anything observable. Reports only —
   nothing kills a wedged `up`, since not every node has a bracket to kill it

@@ -199,6 +199,7 @@ module Salmon.Actions.Upkeep (
     Supervisor,
     startUpkeep,
     startUpkeepWith,
+    startUpkeepCarrying,
     stopUpkeep,
     withUpkeep,
     supervisorStatuses,
@@ -215,6 +216,15 @@ module Salmon.Actions.Upkeep (
     releaseKept,
     releaseKeptInOrder,
     releaseWaves,
+
+    -- * What a stopped supervisor remembers about its nodes
+    Carried,
+    Latch (..),
+    noCarried,
+    supervisorCarried,
+    mergeCarried,
+    pruneCarried,
+    carriedLatches,
 
     -- * Reporting
     Report (..),
@@ -452,6 +462,9 @@ data Machine ext = Machine
     -- only inside the machine's own closure, so that a supervisor adopting
     -- the machine can hand it its own. See 'Under'.
     , machineThread :: !(Async ())
+    , machineCarry :: !(TVar Carry)
+    -- ^ what this machine would want a successor to know about its node:
+    -- its failure count and whether it has latched off. See 'Carried'.
     }
 
 {- | Everything about a machine that belongs to its /supervisor/ rather than
@@ -664,6 +677,85 @@ releaseWaves dependants refs = go (Set.fromList refs)
                 wave = if Set.null free then remaining else free
              in Set.toList wave : go (remaining `Set.difference` wave)
 
+{- | Why a node wanted up has stopped being acted on, until an operator says
+otherwise.
+
+Two states a machine settles into on purpose and that a /new/ machine for
+the same node would otherwise undo at once:
+
+* 'GaveUpLatch': 'Salmon.Op.Supervision.supGiveUpAfter' consecutive
+  failures. The node is parked; 'Salmon.Op.Mailbox.Force' and
+  'Salmon.Op.Mailbox.Recheck' start it over with a clean tally.
+* 'StoppedLatch': a node holding a 'Salmon.Builtin.Extension.managed'
+  action whose process exited, and whose policy
+  ('Salmon.Op.Supervision.supRestart', 'Salmon.Op.Supervision.Never' or an
+  'Salmon.Op.Supervision.OnFailure' that read @exit 0@) says to leave it.
+  Watched, not restarted; 'Salmon.Op.Mailbox.Force' starts it again.
+
+Each carries the 'CheckResult' the node was settled at.
+-}
+data Latch
+    = GaveUpLatch !CheckResult !Int
+    | StoppedLatch !CheckResult
+    deriving (Show, Eq)
+
+-- | One machine's memory: its latch, if any, and its restart tally.
+data Carry = Carry
+    { carryLatch :: !(Maybe Latch)
+    , carryTally :: !Tally
+    }
+
+freshCarry :: Carry
+freshCarry = Carry Nothing freshTally
+
+{- | What stopped supervisors knew about the nodes they tended, for the next
+one: per node, the representative it was tending and its 'Carry'.
+
+The serve loop stops its supervisor before every command it is handed
+(@status@ included) and starts a new one once it is idle. A one-shot
+machine is not 'Kept', and neither is a holding machine whose process is
+gone; so before this existed, a node that had given up, or whose 'Never'
+process had exited, was tended afresh by the next supervisor: started
+again, its failure count back at zero (feature @10b75fd6@). A machine now
+writes its latch and tally to 'machineCarry' as they change; 'stopUpkeep'
+leaves them readable ('supervisorCarried'), and 'startUpkeepCarrying'
+starts a node's machine from them, so that only an operator's
+'Salmon.Op.Mailbox.Force' or 'Salmon.Op.Mailbox.Recheck' undoes a latch.
+
+A node is started from its carry only if it is still wanted 'TurnUp' and its
+representative has not changed ('Dag.sameRepresentative'): a changed
+declaration is new work, and starts with a clean tally. A node adopted
+from 'Kept' keeps its own machine, so its carry is not consulted.
+-}
+newtype Carried ext = Carried (Map Ref (Act ext, Carry))
+
+-- | Nothing remembered: what a first supervisor is given.
+noCarried :: Carried ext
+noCarried = Carried Map.empty
+
+{- | Every machine's carry, as it stands. Meant to be read after
+'stopUpkeep', when no machine writes any more; only machines wanted
+'TurnUp' are in it (a machine coming down has no tally).
+-}
+supervisorCarried :: Supervisor ext -> IO (Carried ext)
+supervisorCarried sup =
+    Carried
+        <$> traverse
+            (\m -> (,) (machineAct m) <$> readTVarIO (machineCarry m))
+            (Map.filter (\m -> machineDirection m == TurnUp) (supMachines sup))
+
+-- | The first argument's entries win: it is the newer.
+mergeCarried :: Carried ext -> Carried ext -> Carried ext
+mergeCarried (Carried new) (Carried old) = Carried (Map.union new old)
+
+-- | Keep the entries whose 'Ref' the predicate accepts.
+pruneCarried :: (Ref -> Bool) -> Carried ext -> Carried ext
+pruneCarried keep (Carried m) = Carried (Map.filterWithKey (\aref _ -> keep aref) m)
+
+-- | The latched nodes, with the representative each latched under.
+carriedLatches :: Carried ext -> Map Ref (Act ext, Latch)
+carriedLatches (Carried m) = Map.mapMaybe (\(a, c) -> (,) a <$> carryLatch c) m
+
 -- | The live state of every node being tended.
 supervisorStatuses :: Supervisor ext -> Map Ref (TVar Status)
 supervisorStatuses = fmap machineStatus . supMachines
@@ -752,7 +844,33 @@ startUpkeepWith ::
     (Ref -> Maybe Tend) ->
     Dag ext ->
     IO (Supervisor ext)
-startUpkeepWith windows report (Kept prior) tend dag = do
+startUpkeepWith windows report kept = startUpkeepCarrying windows report kept noCarried
+
+{- | 'startUpkeepWith', starting each node's machine from what an earlier
+supervisor's machine for it remembered ('Carried'): a node that had given
+up or stopped stays so, and a failing one keeps counting from where it was.
+A node whose representative changed, or that is not wanted 'TurnUp', starts
+afresh. With 'noCarried' this is 'startUpkeepWith'.
+-}
+startUpkeepCarrying ::
+    forall ext.
+    ( HasField "up" ext (IO ())
+    , HasField "down" ext (IO ())
+    , HasField "managed" ext (Maybe ((Text -> IO ()) -> IO ExitCode))
+    , HasField "check" ext (IO CheckResult)
+    , HasField "ref" ext Ref
+    , HasField "help" ext Text
+    , HasField "notes" ext [Text]
+    , HasField "dynamics" ext [Dynamic]
+    ) =>
+    Windows ->
+    Reporter (Report ext) ->
+    Kept ext ->
+    Carried ext ->
+    (Ref -> Maybe Tend) ->
+    Dag ext ->
+    IO (Supervisor ext)
+startUpkeepCarrying windows report (Kept prior) (Carried remembered) tend dag = do
     -- reports are serialised for the same reason the concurrent one-shot
     -- driver serialises them: the caller's reporter is not assumed
     -- thread-safe, and interleaved multi-line reports are unreadable.
@@ -854,6 +972,15 @@ startUpkeepWith windows report (Kept prior) tend dag = do
         let Peer box still = freshPeers Map.! aref
         drops <- newTVarIO 0
         under' <- newTVarIO (under aref)
+        -- what the last machine for this node had latched into, or how
+        -- many times in a row it had failed; only for the same
+        -- representative, still wanted up. See 'Carried'.
+        carry <- newTVarIO $ case Map.lookup aref remembered of
+            Just (was, c)
+                | t.tendDirection == TurnUp
+                , Dag.sameRepresentative was act ->
+                    c
+            _ -> freshCarry
         let status = statuses Map.! aref
         let holds = isJust (getField @"managed" act.extension)
         let ctx =
@@ -873,6 +1000,7 @@ startUpkeepWith windows report (Kept prior) tend dag = do
                     , ctxHold = holdOf windows act.extension
                     , ctxReattach = holds && reattaches act.extension
                     , ctxRecheck = windowsRecheck windows
+                    , ctxCarry = carry
                     }
         -- A 'Settled' claim is about an effect that persists on its own, and
         -- a managed effect does not persist without a machine holding it. So
@@ -892,6 +1020,7 @@ startUpkeepWith windows report (Kept prior) tend dag = do
                 , machineHolds = holds
                 , machineUnder = under'
                 , machineThread = thread
+                , machineCarry = carry
                 }
             )
 
@@ -1027,6 +1156,9 @@ data Ctx ext = Ctx
     -- 'Salmon.Op.Window.disruptive', and for all of them under 'noWindows'.
     , ctxRecheck :: !Micros
     -- ^ the longest a held node sleeps before asking 'ctxHold' again.
+    , ctxCarry :: !(TVar Carry)
+    -- ^ this machine's latch and tally, written as they change, read once
+    -- when the machine (re)starts. See 'Carried'.
     , ctxReattach :: !Bool
     -- ^ a managed node whose action attaches to an effect already in place
     -- ("Salmon.Op.Reattach"): held even when its check is satisfied on the
@@ -1244,9 +1376,23 @@ upkeep ::
     Standing ->
     Ctx ext ->
     IO ()
-upkeep standing ctx =
-    case standing of
-        Unsettled -> waitUp freshTally Consult []
+upkeep standing ctx = do
+    carried <- readTVarIO (ctxCarry ctx)
+    case (carryLatch carried, standing) of
+        -- a node an earlier machine latched off stays off: parked, or
+        -- stopped and watched, exactly where that machine left it, and
+        -- without saying so again. See 'Carried'.
+        (Just (GaveUpLatch why _), _) -> do
+            markFailed ctx
+            settle status why
+            parked why
+        (Just (StoppedLatch final), _) -> do
+            case final of
+                Completed -> markOk ctx
+                _ -> markFailed ctx
+            settle status final
+            entering final (relaxed initialDelay) carried.carryTally
+        (Nothing, Unsettled) -> waitUp carried.carryTally Consult []
         -- Already up: settle so dependants may go, and start watching. The
         -- verdict is 'Skipped' because that is exactly what it is — nobody
         -- looked, somebody said — and the first 'look' replaces it.
@@ -1255,7 +1401,8 @@ upkeep standing ctx =
         -- action, because a 'Settled' claim is about an effect that persists
         -- on its own and a managed effect does not persist without the
         -- machine holding it.
-        Settled -> do
+        (Nothing, Settled) -> do
+            remember Nothing freshTally
             markOk ctx
             settle status Skipped
             say (Upkeep act Up)
@@ -1265,6 +1412,11 @@ upkeep standing ctx =
     say = ctxSay ctx
     status = ctxStatus ctx
     policy = ctxPolicy ctx
+
+    -- | File this machine's latch and tally where a successor will find
+    -- them. See 'Carried'.
+    remember :: Maybe Latch -> Tally -> IO ()
+    remember latch tally = atomically (writeTVar (ctxCarry ctx) (Carry latch tally))
 
     -- | The action, if this node owns one.
     holding :: Maybe ((Text -> IO ()) -> IO ExitCode)
@@ -1317,6 +1469,8 @@ upkeep standing ctx =
     attemptFrom d told intent tally
         | Just Satisfy <- override told = satisfy
         | otherwise = do
+            -- whatever latched this node before, it is being tried again
+            remember Nothing tally
             -- a 'Force' is the operator meaning it, windows or not.
             windowed <- if told `has` Force then pure Free else ctxHold ctx
             -- a held node is still asked: an effect already in place has
@@ -1606,6 +1760,7 @@ upkeep standing ctx =
                         case final of
                             Completed -> markOk ctx
                             _ -> markFailed ctx
+                        remember (Just (StoppedLatch final)) tally
                         settle status final
                         say (NextLook act final (delayMicros (relaxed initialDelay)))
                         entering final (relaxed initialDelay) tally
@@ -1627,6 +1782,7 @@ upkeep standing ctx =
     reached verdict tally = do
         releaseHolds ctx
         now <- getMonotonicTimeNSec
+        remember Nothing tally{tallyUpSince = Just now}
         markOk ctx
         settle status verdict
         say (Upkeep act Up)
@@ -1794,6 +1950,7 @@ upkeep standing ctx =
     failed why tally = do
         now <- getMonotonicTimeNSec
         let tally' = countFailure policy now tally
+        remember Nothing tally'
         markFailed ctx
         settle status why
         if exhausted policy tally'
@@ -1831,9 +1988,15 @@ upkeep standing ctx =
     other, so a sibling's guarded operation can count on it. -}
     gaveUp :: CheckResult -> Tally -> IO ()
     gaveUp why tally = do
+        remember (Just (GaveUpLatch why tally.tallyFailures)) tally
         releaseHolds ctx
         say (GaveUp act tally.tallyFailures)
-        loop
+        parked why
+
+    -- | 'gaveUp''s parking, also where a machine starting from a carried
+    -- give-up goes straight to ('Carried').
+    parked :: CheckResult -> IO ()
+    parked why = loop
       where
         loop = do
             w <- atomically (halting HeedHalt ctx (listen ctx retry))
@@ -1861,6 +2024,7 @@ upkeep standing ctx =
     does that. -}
     satisfy :: IO ()
     satisfy = do
+        remember Nothing freshTally
         releaseHolds ctx
         say (Acted (UpDown.Skip act))
         markOk ctx

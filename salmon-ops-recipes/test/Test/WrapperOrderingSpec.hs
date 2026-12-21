@@ -21,6 +21,8 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
+import System.FilePath ((</>))
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
 import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack, nodeps, op)
@@ -44,6 +46,7 @@ import qualified SreBox.PostgresTls as Tls
 import qualified SreBox.Postgrest as Postgrest
 import qualified SreBox.WireGuardMesh as Mesh
 import qualified SreBox.WireGuardVpn as Vpn
+import Test.Harness (withTempDir)
 
 tests :: TestTree
 tests =
@@ -54,6 +57,7 @@ tests =
         , testCase "PostgresTls.postgresClientCertAuth: the TLS settings and the reload wait for the material" serverTlsOrder
         , testCase "WireGuardMesh.hostOp: every peer waits for the interface's key and port" meshPeersOrder
         , testCase "WireGuardMesh.hostOpWith: the caller's key node replaces WG.privateKey, nothing else moves; hostOp still generates" meshKeyNode
+        , testCase "WireGuardMesh.hostOp: down keeps the private key and its directory; the key node renders as WG.privateKey's (feature 4c2a80a0)" meshKeyKept
         , testCase "WireGuardVpn.serverVpn: every peer waits for the interface's key and port" vpnPeersOrder
         , testCase "WireGuardVpn.clientVpn: both full-tunnel routes wait for the server pin" vpnClientRouteOrder
         , testCase "Gcp.PostgrestCloudRun: the build waits for the entrypoint, the deploy for secrets and grants" cloudRunOrder
@@ -213,7 +217,9 @@ meshPeersOrder = do
 {- | 'Mesh.hostOpWith' (the salmon-binary kit's way to give a key it did not
 make): the given node stands where @WG.privateKey@ stood, the server waits
 for it, and every other node is the one 'Mesh.hostOp' declares. 'Mesh.hostOp'
-still declares @WG.privateKey@ (ref @wg-write-pk@) with its directory.
+still declares the generating key node (ref @wg-write-pk@,
+@WG.privateKeyKept@) with its directory, a @shared-directory@ since feature
+@4c2a80a0@ (no @directory@ node for it any more).
 -}
 meshKeyNode :: IO ()
 meshKeyNode = do
@@ -236,12 +242,55 @@ meshKeyNode = do
         provided = dagOf (Mesh.hostOpWith silent binaries (Track (const given)) h)
         refs d = Set.fromList (Map.keys (Dag.dagNodes d))
         keyRef = mkRef "wg-write-pk" ("/etc/wireguard/wg0.key" :: FilePath)
-        dirRef = mkRef "directory" ("/etc/wireguard" :: FilePath)
+        dirRef = mkRef "shared-directory" ("/etc/wireguard" :: FilePath)
+        oldDirRef = mkRef "directory" ("/etc/wireguard" :: FilePath)
         givenRef = mkRef "given-key" ("/etc/wireguard/wg0.key" :: Text)
     assertBool "hostOp generates the key" (keyRef `Set.member` refs generated)
+    assertBool "the key's directory is a shared-directory node" (dirRef `Set.member` refs generated)
+    assertBool "and no directory node removes it" (not (oldDirRef `Set.member` refs generated))
     assertEqual "only the key node (and its directory) differ" (Set.insert givenRef (Set.delete dirRef (Set.delete keyRef (refs generated)))) (refs provided)
     assertAllWaitFor "the server waits for the given key" provided (short "wireguard-server") (short "given-key")
     assertNoConflicts provided
+
+{- | Feature @4c2a80a0@ (the owner's answer: keep the key). Every node of a
+mesh host's key cone (the key and its directory) is brought down, in
+order, on a real directory holding a stand-in key: nothing throws, the key
+and the directory stay. The key node has 'WG.privateKey''s @ref@, @help@
+and @notes@, so only its directory node is rendered differently.
+-}
+meshKeyKept :: IO ()
+meshKeyKept = withTempDir $ \root -> do
+    let keyDir = root </> "salmon-wg-mesh"
+        keyPath = keyDir </> "mesh.key"
+        seed =
+            Mesh.MeshSeed
+                { Mesh.mesh_subnet = "10.66.0.0/24"
+                , Mesh.mesh_iface = "wg0"
+                , Mesh.mesh_port = 51820
+                , Mesh.mesh_privkey_path = keyPath
+                , Mesh.mesh_peers = [Mesh.PeerDecl "a" "10.66.0.1" "a-key=" (Just "a.example:51820") [] Nothing Nothing]
+                , Mesh.mesh_policies = []
+                , Mesh.mesh_routers = []
+                }
+        h = either (error . show) id (Mesh.genHost seed "a")
+        dag = dagOf (Mesh.hostOp silent binaries h)
+        node r = maybe (error ("no node " <> show r)) id (Map.lookup r (Dag.dagNodes dag))
+        keyRef = mkRef "wg-write-pk" keyPath
+        dirRef = mkRef "shared-directory" keyDir
+        shown :: Act Extension -> (Ref, Text, [Text])
+        shown a = (a.extension.ref, a.extension.help, a.extension.notes)
+        plain = dagOf (WG.privateKey ignoreTrack keyPath)
+    assertEqual "the key node is WG.privateKey's" (shown <$> Map.lookup keyRef (Dag.dagNodes plain)) (Just (shown (node keyRef)))
+    assertEqual "the key waits for its shared directory" [dirRef] (Dag.dependenciesOf dag keyRef)
+    assertBool "no directory node for the key's directory" (Map.notMember (mkRef "directory" keyDir) (Dag.dagNodes dag))
+    createDirectoryIfMissing True keyDir
+    writeFile keyPath "stand-in, not a key\n"
+    (node keyRef).extension.down
+    (node dirRef).extension.down
+    doesFileExist keyPath >>= assertBool "the key is kept"
+    doesDirectoryExist keyDir >>= assertBool "its directory is kept"
+    (node dirRef).extension.up
+    doesFileExist keyPath >>= assertBool "a later up leaves the key where it is"
 
 vpnPeersOrder :: IO ()
 vpnPeersOrder = do
