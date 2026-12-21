@@ -224,6 +224,7 @@ module Salmon.Actions.Upkeep (
     supervisorCarried,
     mergeCarried,
     pruneCarried,
+    releaseLatched,
     carriedLatches,
 
     -- * Reporting
@@ -684,13 +685,19 @@ Two states a machine settles into on purpose and that a /new/ machine for
 the same node would otherwise undo at once:
 
 * 'GaveUpLatch': 'Salmon.Op.Supervision.supGiveUpAfter' consecutive
-  failures. The node is parked; 'Salmon.Op.Mailbox.Force' and
-  'Salmon.Op.Mailbox.Recheck' start it over with a clean tally.
+  failures. The node is parked; 'Salmon.Op.Mailbox.Force' starts it over
+  with a clean tally, and 'Salmon.Op.Mailbox.Recheck' asks the check and
+  does so if the effect is missing.
 * 'StoppedLatch': a node holding a 'Salmon.Builtin.Extension.managed'
   action whose process exited, and whose policy
   ('Salmon.Op.Supervision.supRestart', 'Salmon.Op.Supervision.Never' or an
   'Salmon.Op.Supervision.OnFailure' that read @exit 0@) says to leave it.
-  Watched, not restarted; 'Salmon.Op.Mailbox.Force' starts it again.
+  Watched, not restarted; 'Salmon.Op.Mailbox.Force' starts it again, and
+  'Salmon.Op.Mailbox.Recheck' asks the check and starts it again with a
+  clean tally if the effect is missing ('recheckStopped' in 'upkeep').
+
+Under @serve@, a @converge --select@ that names a latched node drops its
+entry ('releaseLatched'), so the next machine starts it afresh.
 
 Each carries the 'CheckResult' the node was settled at.
 -}
@@ -720,7 +727,8 @@ again, its failure count back at zero (feature @10b75fd6@). A machine now
 writes its latch and tally to 'machineCarry' as they change; 'stopUpkeep'
 leaves them readable ('supervisorCarried'), and 'startUpkeepCarrying'
 starts a node's machine from them, so that only an operator's
-'Salmon.Op.Mailbox.Force' or 'Salmon.Op.Mailbox.Recheck' undoes a latch.
+'Salmon.Op.Mailbox.Force', 'Salmon.Op.Mailbox.Recheck' or (under @serve@) a
+@converge --select@ naming the node undoes a latch.
 
 A node is started from its carry only if it is still wanted 'TurnUp' and its
 representative has not changed ('Dag.sameRepresentative'): a changed
@@ -751,6 +759,15 @@ mergeCarried (Carried new) (Carried old) = Carried (Map.union new old)
 -- | Keep the entries whose 'Ref' the predicate accepts.
 pruneCarried :: (Ref -> Bool) -> Carried ext -> Carried ext
 pruneCarried keep (Carried m) = Carried (Map.filterWithKey (\aref _ -> keep aref) m)
+
+{- | Drop the entry, latch and tally alike, of every latched node the
+predicate accepts, so that its next machine starts it afresh. What
+@serve@'s @converge --select@ does to the nodes it names (the owner's
+answer, 2026-12-21). An entry with no latch is kept.
+-}
+releaseLatched :: (Ref -> Bool) -> Carried ext -> Carried ext
+releaseLatched named (Carried m) =
+    Carried (Map.filterWithKey (\aref (_, c) -> not (named aref && isJust (carryLatch c))) m)
 
 -- | The latched nodes, with the representative each latched under.
 carriedLatches :: Carried ext -> Map Ref (Act ext, Latch)
@@ -1846,11 +1863,38 @@ upkeep standing ctx = do
                     case override told of
                         Just Force -> attempt told (Regardless (Failure "forced")) tally
                         Just Satisfy -> satisfy
+                        _
+                            | told `has` Recheck -> do
+                                latch <- carryLatch <$> readTVarIO (ctxCarry ctx)
+                                case latch of
+                                    Just (StoppedLatch _) -> recheckStopped told d tally armed
+                                    _ -> onElapsed (soonIf told d) tally armed
                         -- 'Recheck' on a 'Reapply' node means the same thing
                         -- it always meant — "do the thing you'd do sooner" —
                         -- which for this node is re-applying, not asking.
                         _ -> onElapsed (soonIf told d) tally armed
             Elapsed -> onElapsed d tally armed
+
+    {- | An operator's 'Recheck' of a node whose held process stopped and
+    whose policy said to leave it ('StoppedLatch'): ask the check, and if
+    the effect is missing, start it again with a fresh tally, whatever the
+    policy says (the owner's answer, 2026-12-21: @recheck@ is an operator
+    naming the node, like @force@, but only acts on a missing effect). A
+    check that says the effect is there (something else holds it up) leaves
+    the node stopped and latched, as 'look' would. A node with no @check@
+    answers 'Immaterial', which says nothing is there, so it starts, as a
+    parked node's 'Recheck' does through 'Consult'. -}
+    recheckStopped :: [Instruction] -> Delay -> Tally -> Armed -> IO ()
+    recheckStopped told d tally armed = do
+        verdict <- runCheck act
+        touch status
+        if satisfiedBy verdict
+            then do
+                remember (Just (StoppedLatch verdict)) tally
+                markOk ctx
+                settle status verdict
+                resting verdict (relaxed d) tally armed
+            else attempt told (Regardless verdict) freshTally
 
     {- | 'resting' for a 'Reapply' node: re-run @up@ instead of asking, and
     fold the outcome back into the ordinary machinery rather than inventing

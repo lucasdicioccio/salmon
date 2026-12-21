@@ -447,8 +447,9 @@ data Tending = Tending
     -- ^ what the stopped supervisors' machines remembered about the nodes
     -- they tended wanted up: a give-up, a 'Salmon.Op.Supervision.Never'
     -- process that exited, a failure count. Read back by 'startTending'
-    -- and by a convergence pass, so that no command but @force@\/@recheck@
-    -- undoes a latch (feature @10b75fd6@). See 'Upkeep.Carried'.
+    -- and by a convergence pass, so that no command but @force@,
+    -- @recheck@ and a @converge --select@ naming the node undoes a latch
+    -- (feature @10b75fd6@). See 'Upkeep.Carried'.
     }
 
 {- | A representative that lost to the magma's current one, kept for as
@@ -958,7 +959,7 @@ renderTended t =
                 <> act.shorthand
                 <> " gave up after "
                 <> tshow n
-                <> " consecutive failures; force or recheck it to try again"
+                <> " consecutive failures; force, recheck or converge --select it to try again"
             ]
         -- a machine taken over from the previous supervisor: worth a line,
         -- because the alternative (a restart) would have been visible and an
@@ -1193,6 +1194,11 @@ convergeHelp =
     , "  The report's headline (`converged` vs. `converge incomplete`) reflects how many nodes are"
     , "  still left afterwards, not just whether anything attempted this pass failed — a"
     , "  restricted pass can report no failure while still leaving excluded nodes pending."
+    , ""
+    , "  A node that gave up under supervision, or whose process exited under a policy that"
+    , "  leaves it stopped, stays so through every command, a bare `converge` included. A"
+    , "  `converge --select` whose selection names such a node restarts it, with a fresh failure"
+    , "  count. `force` and `recheck` (see `help force`) are the other ways."
     ]
 
 statusHelp :: [Text]
@@ -1340,8 +1346,11 @@ instructHelp =
     , ""
     , "    force    run `up` even though the check says not to — the operator knows something"
     , "             it does not. For a node that owns a process, this is how to restart one"
-    , "             that is healthy, which is otherwise not sayable at all."
-    , "    recheck  look now instead of waiting out the current delay."
+    , "             that is healthy, which is otherwise not sayable at all. Also restarts a"
+    , "             node that gave up or stopped, with a fresh count."
+    , "    recheck  look now instead of waiting out the current delay. A node that gave up, or"
+    , "             whose process exited under a policy that leaves it stopped, is asked its"
+    , "             check and, if the effect is missing, started again with a fresh count."
     , "    pause    stop tending, without touching the effect. For a node that owns a process,"
     , "             this leaves it running, unwatched — the operational verb for \"stop caring"
     , "             about this without stopping it\"."
@@ -2186,6 +2195,32 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         atomicModifyIORef' (tendingCarried tending) $ \c ->
             let c' = Upkeep.pruneCarried wantedUpNow c in (c', c')
 
+    {- | Forget the latch (and the tally with it) of every node a
+    @converge --select@ named, given up or stopped alike: the pass then
+    retries a one-shot node like any other 'Errored' one ('refuseLatched'
+    finds nothing to refuse), and the next supervisor starts the node's
+    machine afresh, which for a managed node means starting its process
+    again. A node of the selection that has not latched keeps its tally.
+    A rewrite's collection node counts as named when any node it stands in
+    for is ('Rewrite.membersOf'). Only a restricted pass calls this: a bare
+    @converge@ is not an operator naming a node.
+
+    A managed node's machine that stopped by policy can still be alive and
+    'Upkeep.Kept' (a holding machine outlives its supervisor), and the next
+    supervisor would adopt it, latch and all, without reading the carry. So
+    such a machine is released here too: it holds no process, so releasing
+    it tears nothing down, and the next supervisor starts the node fresh. -}
+    releaseLatched :: Tending -> IORef (World seed directive) -> Rewritten Extension -> Set Ref -> IO ()
+    releaseLatched tending world computed named = do
+        let isNamed aref = not (Set.null (Set.intersection named (Rewrite.membersOf computed aref)))
+        latched <- Map.keysSet . Map.filterWithKey (\aref _ -> isNamed aref) . Upkeep.carriedLatches <$> readIORef (tendingCarried tending)
+        unless (Set.null latched) $ do
+            w <- readIORef world
+            kept <- readIORef (tendingKept tending)
+            kept' <- Upkeep.releaseKeptInOrder releaseReporter (`Set.notMember` latched) (Dag.dependantsOf (worldDag w)) kept
+            writeIORef (tendingKept tending) kept'
+        modifyIORef' (tendingCarried tending) (Upkeep.releaseLatched isNamed)
+
     {- | The pass's dag with the @up@ of every one-shot node that gave up
     under supervision (same representative, still wanted up) replaced by a
     refusal. The pass then runs no @up@ for it: it is reported 'UpDown.Failed'
@@ -2193,7 +2228,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
     and its dependants are 'UpDown.Blocked', as its parked machine holds
     them. A @converge@, or the pass after an @up@\/@only@\/@down@\/@clear@,
     would otherwise retry it, undoing the give-up (feature @10b75fd6@);
-    @force@\/@recheck@ reach its machine instead. A managed node is not this
+    @force@\/@recheck@ reach its machine instead, and a @converge --select@
+    naming it has already dropped its latch ('releaseLatched'). A managed node is not this
     pass's business anyway ('gateFor'). -}
     refuseLatched :: Upkeep.Carried Extension -> Dag Extension -> Dag Extension
     refuseLatched carried dag =
@@ -2209,7 +2245,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         gaveUpText n =
             "gave up after "
                 <> show n
-                <> " consecutive failures under supervision; not retried by a pass: force or recheck it"
+                <> " consecutive failures under supervision; not retried by a pass: force, recheck or converge --select it"
 
     -- | Read every machine's live 'Status' and file it on its node. See
     -- 'stopTending'.
@@ -2716,6 +2752,10 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         -- what they partition on ('Ledger.desired') is a property of the
         -- whole ledger at this moment, not of any one declaration.
         let computed = Rewrite.rewrite rewrites (phaseOf w restriction) (worldDag w)
+        -- a @converge --select@ that names a given-up or stopped node
+        -- restarts it with a fresh count (the owner's answer, 2026-12-21);
+        -- a bare @converge@ (no restriction) releases nothing.
+        traverse_ (releaseLatched tending world computed) restriction
         carried <- pruneCarried tending w computed
         let dag = refuseLatched carried (Rewrite.computedDag computed)
         let (nup, ndown) = pendingCounts w
