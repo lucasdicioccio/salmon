@@ -5299,6 +5299,17 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   (uninitialized)`, 200 s of `creating replica`, 110 s of `starting`, then running) is `Ready`; `starting` after a
   long backup gets 120 s; a member stuck `restarting` gives up at 120 s naming the state; flapping is not progress;
   an API that never answers keeps its reason; an endless backup stops at the overall limit.
+  **Third Layer 3 run (2026-12-21, head 0dc75059, ac8c2dc3 after a rebase onto master that the VMs did not run; a freshly container-built binary from that head; 1492 s):
+  passed.** Turn-up: the first `run up` took 347 s, every `patroni-member` `Done` (the reports carry no times, so
+  whether `n2`'s wait went past 120 s is not known). (g): `up-5` restarted the replicas `n2` (postmaster 10:34:18)
+  and `n3` (10:34:37) and failed with the leader `n1` held ("replicas first: n2's Postgres has not started since this
+  change"): the control plane runs `n1` first, so a leader's change takes a second pass. `up-6` switched over and
+  restarted `n1` (10:35:08), after both replicas; the leader moved once, `n1 -> n2`, timeline 3 -> 4; 21 failed
+  write attempts, longest gap 9.1 s over 151 s; `up-7` restarted nothing and moved no leader. (f): rolling `r1`..`r3`
+  each under the lock; `r3` stopped holds `r1` on quorum; a lock held by a hand-run `etcdctl lock` on `r2`'s guest
+  fails `r1`'s run after 32 s with "held by another driver" and nothing restarted; released, `r1` restarts in 10 s;
+  a holder killed `-9`, 35 s later `r1` restarts in 9 s; 602 writes, 0 failed, longest gap 1.5 s. Not shown on
+  VMs: the strict/relaxed distinction (both replicas restarted after the change, so either rule gives this order).
   **What existing declarations render differently (the reload's wait)**: nothing. The reload node's ref, help and notes
   are unchanged (pinned in `Test/PatroniSpec.hs`), as is every file; only its `up` differs, which no representative
   compares, so no node is `Stale` and nothing restarts on upgrade. What an operator sees: a `run up` that reloads a
