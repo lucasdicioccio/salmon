@@ -67,6 +67,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, Command (..), untrackedExec, withBin
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc, withProject)
 import Salmon.Builtin.Nodes.Gcp.Monitoring (Lookup (..), firstLine, textField)
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -119,6 +120,8 @@ logMetric r gcloudTrack m =
                 , ref = mkRef "gcp-log-metric" (m.lmProject.projectId, m.lmName)
                 , up = upMetric
                 , down = downMetric
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 , check = interpretMetricList m <$> list
                 }
   where

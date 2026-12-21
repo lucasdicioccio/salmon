@@ -151,6 +151,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -855,6 +856,8 @@ completedRun r systemctl c =
                 , check = checkLastRun c
                 , up = Systemd.pastStartLimit r c.completionScope target start
                 , down = removeStamps c
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 }
   where
     target = c.completionUnit
@@ -1184,6 +1187,8 @@ launchedRun r systemctl polling c =
                 , check = runVerdict <$> readRunState c
                 , up = launch start
                 , down = removeStamps c
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 }
   where
     target = c.completionUnit

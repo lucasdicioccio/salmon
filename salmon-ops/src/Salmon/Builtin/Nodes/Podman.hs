@@ -6,6 +6,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, Command (..), CommandIO (..), checkE
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -758,6 +759,8 @@ runContainer r podman reg img cname opts =
                         Binary.untrackedExec podmanCommand (RmStopped cname) "" r''
                     run r'
                 , down = Binary.untrackedExec podmanCommand (Rm cname) "" r''
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 }
   where
     r' = contramap (RunContainer reg img cname opts) r

@@ -464,6 +464,11 @@ and `constraints: kitchen-sink ==0.2.0.0` (from when kitchen-sink-0.3.0.0 broke
 `SreBox.KitchenSinkMultiSites`; the `^>=0.2` bound now excludes it too): both are harmless and
 unneeded. With `--project-file`, cabal reads `cabal.perso.project.local`, not the tracked
 `cabal.project.local`. `salmon-personal-apps` cannot be built from this repository.
+Docs brought in line (bundled card `4bb919a8`): `resources/tunnel-first-try.md`'s project file is now that one line,
+the README's build line no longer names `salmon-personal-apps`, and `CLAUDE.md` no longer claims `dhall-json`
+`allow-newer` pins (they left `cabal.project.local` in `08081ae`; it holds only `ignore-project: False`, and no
+package depends on `dhall-json`). The generated site (`docs/`) still shows the old runbook until it is next
+regenerated.
 
 Every external `build-depends` of the four released packages (every component) is `^>=` the
 version the solver picked on GHC 9.10.3 on 2026-10-31 (`base` keeps its own range), so a new
@@ -1573,11 +1578,26 @@ held`.
   `Filesystem.scratchDir` (`rm -r` of a claimed tree), `Gcp.Compute.gceInstance` (deletes the instance and its
   auto-delete disks; owner-label guarded when `instanceOwner` is set), `Gcp.ResourceManager.project`,
   `Gcp.SecretManager.secret`, `Gcp.ArtifactRegistry.artifactRepository`, `Gcp.Storage.bucket`,
-  `Gcp.Storage.bucketContents` with `EmptyDestination`, `Gcp.CloudDns.managedZone`. **Not marked** (borderline, their
-  `down` removes no stored data or only what can be rebuilt): `podman rm -f` of a container, IAM roles/accounts/
-  bindings, `serviceAccountKey`'s local file, a released static address, `logMetric`, billing unlink,
-  `DROP EXTENSION`/`DROP FUNCTION`, llama/clip build trees, the tunnel spoke cache, pg_textsearch files, job stamps,
-  `apt-get remove`. The data-destroying Postgres steps guarded by the system identifier (standby clone, pair reseed)
+  `Gcp.Storage.bucketContents` with `EmptyDestination`, `Gcp.CloudDns.managedZone`. **The borderline ones are marked
+  too** (owner's answer on #442, bundled card `4bb919a8`; their `down` removes no stored data or only what can be
+  rebuilt, but nobody shutting a machine down asked for it): `Podman.runContainer` (`podman rm -f`),
+  `Gcp.Iam.serviceAccount`/`iamBinding`/`iamBindingAtRunTime`/`customRole`, `Iam.serviceAccountKey` (its local file),
+  `Gcp.Compute.address`, `Gcp.Logging.logMetric`, `Gcp.Billing.linkBillingAccount` (the unlink),
+  `Postgres.extension(As)` (`DROP EXTENSION`), `PgBouncer.AuthQuery.lookupFunction(As)` (`DROP FUNCTION`),
+  `LlamaServer.llamaInstall` and `ClipCpp.clipBuild` (the build trees), `TunnelHost.spokeTeardown` (experimental: the
+  spoke and its cache entry), `PgTextSearch.releaseFiles`, `Systemd.Job.completedRun`/`launchedRun` (the stamps).
+  Being kept also keeps what each stands on (the cone above): a marked container keeps its image pull and network, a
+  marked extension its database and cluster, a marked job run the unit installing it. `apt-get remove` is **not**
+  marked here: PR #452 (open when this was written) makes a package node's `down` a no-op unless the graph opts in with
+  `packagesRemovedOnDown`, and it edits the same module; whether that opted-in removal is kept at shutdown is left to
+  the owner. Not in #442's inventory either way, and unmarked: `Billing.budget`, `Monitoring.notificationChannel` and
+  its policies, `Uptime.uptimeCheck`, `Dashboard.dashboard`, `CloudRun.cloudRunService`, `Storage.bucketIamBinding`/
+  `bucketLifecycle`/`bucketWebsite`, `SecretManager.secretFile`, `CloudDns` record sets, `Compute.firewallRule`/
+  `subnet`/`instanceGroup`/`instanceGroupMember` (owner question on the bundled PR). **What ran**:
+  `Test.FullDownShutdownSpec`'s "borderline builtins" case (Layer 0): each marked node above, except the experimental
+  spoke teardown, carries the marker and has the representative of the same node without it, plus `bucket`, `secret`
+  and `managedZone` from #442's own list (before, only `scratchDir`'s marker was asserted); the experimental package
+  built from the one-line `cabal.perso.project`. No full down was run with any of them, and no mutation check. The data-destroying Postgres steps guarded by the system identifier (standby clone, pair reseed)
   are in `up`, not `down`, and ClickHouse, PeerDB, pgBackRest, Patroni and the Postgres database/user nodes have a
   no-op `down`: nothing to mark.
 - **The loop** (`Serve.fullDown`, then the usual `standDown`, then `Stopped`): every seed retired as `clear` does
@@ -8999,7 +9019,13 @@ non-UTF-8 locale (an image's default `POSIX`), `run up`'s printed report died on
 (digest and fingerprint pinned; a key rotation by PGDG needs a salmon release). The guard **keeps refusing** a machine
 that already has another source for `apt.postgresql.org` (no `ignoreTrack` + version-check variant). Merge once the
 answers are recorded. The two pre-existing problems above (the distribution path's first `run up`, the non-UTF-8
-report crash) got no decision here and stay as they are.
+report crash) got no decision here and stay as they are. **Checked again** (bundled card `4bb919a8`, 2026-12-21):
+(1) is what open PR #452 fixes (the files wait for the install), not redone here. (2) still holds on master by
+construction: `Salmon.Reporter.Tagged.reportNodeLogText` writes each streamed line with `Text.hPutStrLn` to a handle
+whose encoding nobody sets (no `hSetEncoding`/`setLocaleEncoding` in the tree), and a compiled GHC 9.10.3 program
+doing that write under `LC_ALL=C` dies with `<stdout>: commitAndReleaseBuffer: invalid argument (cannot encode
+character '\232')` (under `runghc` it prints `?` instead, so check with a compiled binary). No salmon binary was run
+under that locale for this. The fix is an owner question on the bundled PR.
 
 Template databases: `Postgres.cloneDatabase` (a `CREATE DATABASE … TEMPLATE` node, whose
 `Retention` says whether `down` drops it — `retainedClone` for an open PR's environment,
@@ -11716,6 +11742,12 @@ served over plain HTTP; Prometheus reported `lab-pgbouncer` up and `wrong-pgboun
 a 401. Negative control: the same with `exporter_web_config = Nothing` timed out waiting for the exporter over
 TLS. **Not run**: the bouncer target's `run up` with `mon_security` (no systemd, no `webConfigInPlace` against a
 real missing file, the shared-group readability above not exercised: the exporter ran as root in the container).
+**The shared file's permissions, spelled out** (bundled card `4bb919a8`, docs only, nothing renders differently):
+`MonitoringSecurity`'s haddock and `exporter_web_config`'s now give one way: a group of the operator's choosing
+holding both accounts (`usermod -aG`), the web configuration and its key `root:GROUP` mode `0640`, the directories
+above them searchable by both, and both exporters restarted after the group change (systemd sets a service's
+supplementary groups at start; `pgbouncer-exporter` exists only after the first `run up`). Not exercised either; a
+separate `msec_bouncer_web_config` key is an owner question on the bundled PR.
 
 ### `mon_pgbouncer`: PgBouncer's own metrics (`Nodes/PgBouncer/Exporter.hs`, feature `9818f95d`)
 

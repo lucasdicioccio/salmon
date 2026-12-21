@@ -2163,6 +2163,8 @@ extensionAs r psql port mkdb e =
                     , check = either (const Unknown) (interpretExtensionRow e) <$> psqlQueryInAs psql port e.extDatabase (inspectExtensionSql e)
                     , up = create (contramap (PGExtension e) r)
                     , down = dropIt (contramap (PGExtension e) r)
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     }
 
 -------------------------------------------------------------------------------

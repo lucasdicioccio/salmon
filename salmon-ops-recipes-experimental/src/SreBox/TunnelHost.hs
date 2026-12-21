@@ -104,6 +104,7 @@ import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import qualified Salmon.Builtin.Nodes.Deferred as Deferred
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
@@ -374,6 +375,8 @@ spokeTeardown spokeOf h =
                     Just checkout -> do
                         there <- doesDirectoryExist checkout
                         when there (removeDirectoryRecursive checkout)
+            , -- borderline, kept at shutdown too (owner's answer on #442)
+              dynamics = [keptAtShutdown]
             }
   where
     p = hostPaths h

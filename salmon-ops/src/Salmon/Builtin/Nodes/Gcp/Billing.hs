@@ -77,6 +77,7 @@ import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc)
 import Salmon.Builtin.Nodes.Gcp.Iam (readProjectNumber)
 import Salmon.Builtin.Nodes.Gcp.Monitoring (Lookup (..), firstLine, textField)
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -109,6 +110,8 @@ linkBillingAccount r gcloudTrack project account =
                     , ref = mkRef "gcp-billing-link" project.projectId
                     , up = link r'
                     , down = unlink r'
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     , check = checkLink
                     }
   where

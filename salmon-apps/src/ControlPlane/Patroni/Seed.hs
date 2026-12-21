@@ -497,7 +497,16 @@ configuration, and never reads them. Three places hold them:
   and @basic_auth_users@ with a bcrypt hash if 'msec_basic_auth' is set).
   With 'mon_pgbouncer', every bouncer's pgbouncer_exporter reads the same
   file, so there it and the key it names must be readable by both
-  exporters' accounts (@prometheus@ and @pgbouncer-exporter@);
+  exporters' accounts (@prometheus@ and @pgbouncer-exporter@). Salmon
+  creates neither the group nor the files. One way: a group of the
+  operator's choosing with both accounts in it (@usermod -aG GROUP
+  prometheus@, the same for @pgbouncer-exporter@), the web configuration and
+  the key @root:GROUP@ with mode @0640@, and every directory above them
+  searchable by both (@0750 root:GROUP@, or @0755@). systemd reads a
+  service's supplementary groups when the service starts, so restart both
+  exporters after the @usermod@ (@pgbouncer-exporter@ is a system account
+  salmon creates at the first @run up@; @prometheus@ is the package's).
+  The certificate itself may be world-readable. Not exercised under systemd;
 * __every HAProxy box__: 'msec_haproxy_crt' (certificate, chain and key in
   one PEM) and, with 'msec_basic_auth', 'msec_haproxy_userlist' (a fragment
   declaring @userlist salmon_metrics@ with a crypt hash);

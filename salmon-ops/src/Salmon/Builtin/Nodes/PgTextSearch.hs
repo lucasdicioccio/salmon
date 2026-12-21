@@ -134,6 +134,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import Salmon.Builtin.Nodes.LlamaServer (sha256File)
 import Salmon.Builtin.Nodes.Postgres (ClusterName, DatabaseName, PgExtension (..), Port)
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track
@@ -535,6 +536,8 @@ releaseFiles major pgConfig rel =
             , check = chk
             , up = install
             , down = uninstall
+            , -- borderline, kept at shutdown too (owner's answer on #442)
+              dynamics = [keptAtShutdown]
             }
   where
     lib = Text.unpack libraryName

@@ -47,6 +47,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary, withBinary
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc, retryingIO, withProject)
 import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
+import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -97,6 +98,8 @@ serviceAccount r gcloudTrack project accountId =
                     , ref = mkRef "gcp-service-account" (project.projectId, accountId)
                     , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askServiceAccount (create r') >> awaitVisible 30
                     , down = Core.downUnlessAbsent askServiceAccount (delete r')
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     , check = checkServiceAccount
                     }
   where
@@ -160,6 +163,8 @@ iamBinding r gcloudTrack binding =
                     , ref = mkRef "gcp-iam-binding" (renderPrincipal binding.iamPrincipal, binding.iamRole, binding.iamResource)
                     , up = retryingIO 5 3000000 (add r')
                     , down = Core.downIfPresent checkBinding (remove r')
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     , check = checkBinding
                     }
   where
@@ -279,6 +284,8 @@ iamBindingAtRunTime r gcloudTrack rtb =
                 , down = do
                     binding <- resolved
                     Core.downIfPresent (checkResolved binding) (reported runCmd (IamPolicyRemoveBinding binding))
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 , check = do
                     eb <- try resolved
                     case eb of
@@ -341,6 +348,8 @@ customRole r gcloudTrack role =
                     , ref = mkRef "gcp-custom-role" (role.roleProject.projectId, role.roleId)
                     , up = Core.ensurePresent Core.afterEnableRetries Core.afterEnableDelay askRole (create r')
                     , down = Core.downUnlessAbsent askRole (delete r')
+                    , -- borderline, kept at shutdown too (owner's answer on #442)
+                      dynamics = [keptAtShutdown]
                     , check = (\(code, _out, err) -> interpretRoleDescribe role.roleId code err) <$> describeRole
                     }
   where
@@ -408,6 +417,8 @@ serviceAccountKey r gcloudTrack key =
                 , ref = mkRef "gcp-service-account-key" (key.sakProject.projectId, key.sakAccountId, key.sakPath)
                 , up = create r'
                 , down = removeIfPresent key.sakPath
+                , -- borderline, kept at shutdown too (owner's answer on #442)
+                  dynamics = [keptAtShutdown]
                 , check = skipIfFileExists key.sakPath
                 }
   where

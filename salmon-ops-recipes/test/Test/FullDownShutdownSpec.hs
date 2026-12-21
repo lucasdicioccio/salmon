@@ -34,11 +34,12 @@ import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.STM (atomically, newTChanIO, readTChan, writeTChan)
 import Control.Exception (bracket, onException)
-import Control.Monad (forever, when)
+import Control.Monad (forM_, forever, when)
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Functor.Contravariant (contramap)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List (elemIndex)
+import qualified Data.List as List
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -54,7 +55,25 @@ import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, test
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.Upkeep as Upkeep
 import Salmon.Builtin.Extension (Op, Track', deps, down, managed, op, ref, up)
+import Salmon.Builtin.Extension (ignoreTrack)
+import qualified Salmon.Builtin.Nodes.ClipCpp as Clip
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Gcp.Billing as Billing
+import qualified Salmon.Builtin.Nodes.Gcp.CloudDns as Dns
+import qualified Salmon.Builtin.Nodes.Gcp.Compute as Compute
+import qualified Salmon.Builtin.Nodes.Gcp.Core as Core
+import qualified Salmon.Builtin.Nodes.Gcp.Iam as Iam
+import qualified Salmon.Builtin.Nodes.Gcp.Logging as Logging
+import qualified Salmon.Builtin.Nodes.Gcp.SecretManager as Secrets
+import qualified Salmon.Builtin.Nodes.Gcp.Storage as Storage
+import qualified Salmon.Builtin.Nodes.LlamaServer as Llama
+import qualified Salmon.Builtin.Nodes.PgBouncer as PgBouncer
+import qualified Salmon.Builtin.Nodes.PgBouncer.AuthQuery as AuthQuery
+import qualified Salmon.Builtin.Nodes.PgTextSearch as TextSearch
+import qualified Salmon.Builtin.Nodes.Podman as Podman
+import qualified Salmon.Builtin.Nodes.Postgres as Postgres
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
 import Salmon.Builtin.Extension (Extension (..), amendNode, withKeptAtShutdown)
 import Salmon.Op.Actions (Act (..), Actions (..))
 import Salmon.Builtin.RoleSupervisor (FullDown (..), Role (..), defaultRole, fullDownBudget, readDeadline, standDown, standDownMessage, standDownOrigin, standDownProducer, superviseRoleWith)
@@ -78,6 +97,7 @@ tests =
             , testCase "on: the producer pushes ShutdownFullDown with the budget and says so" flagOn
             , testCase "the budget: PID 1's deadline less min(10s, half of it), or the role's own number" budgets
             , testCase "the marker is left out of the representative and is idempotent" markerRendersNothing
+            , testCase "the borderline builtins of #442's table are kept too, and render nothing for it" borderlineKept
             ]
         , testGroup
             "Layer 1: the serve loop"
@@ -163,6 +183,52 @@ markerRendersNothing = do
     let scratch = actOf (FS.scratchDir (FS.Directory "/nonexistent/full-down-scratch"))
     assertBool "scratchDir is kept at shutdown" (isKeptAtShutdown scratch.extension)
     assertEqual "and renders no dynamics for it" [] (Dag.representative scratch).repDynamics
+
+{- | The owner's answer on #442: every borderline node of its "not marked"
+table is kept at shutdown too. @apt-get remove@ is not here: PR #452 makes
+a package node's @down@ remove nothing, so there is nothing to keep. The
+tunnel host's spoke teardown is in the experimental package and is not
+built by this suite.
+-}
+borderlineKept :: Assertion
+borderlineKept = do
+    let actOf :: Op -> Act Extension
+        actOf o = case o.node of
+            Actions a -> a
+            Actionless -> error "a builtin node has actions"
+        project = Core.Project "p"
+        completion = Job.Completion Systemd.System "j.service" [] (Just "/nonexistent/j.stamp")
+        aq = PgBouncer.AuthQuery "lookup" "/nonexistent/pw" Nothing "pgbouncer" "user_lookup"
+        nodes =
+            [ ("podman-run", Podman.runContainer silent ignoreTrack Podman.dockerRegistry (Podman.Image "img") (Podman.ContainerName "c") Podman.noRunOptions)
+            , ("gcp-service-account", Iam.serviceAccount silent ignoreTrack project "sa")
+            , ("gcp-iam-binding", Iam.iamBinding silent ignoreTrack (Iam.IamBinding (Iam.User "u@example.org") "roles/viewer" "p"))
+            , ("gcp-custom-role", Iam.customRole silent ignoreTrack (Iam.CustomRole "r" project "/nonexistent/role.yaml"))
+            , ("gcp-service-account-key", Iam.serviceAccountKey silent ignoreTrack (Iam.ServiceAccountKey project "sa" "/nonexistent/key.json"))
+            , ("gcp-address", Compute.address silent ignoreTrack (Compute.Address "a" project (Core.Region "r") Compute.ExternalAddress))
+            , ("gcp-log-metric", Logging.logMetric silent ignoreTrack (Logging.LogMetric project "m" "" "severity>=ERROR"))
+            , ("gcp-billing-link", Billing.linkBillingAccount silent ignoreTrack project (Billing.BillingAccount "000000-000000-000000"))
+            , ("pg-extension", Postgres.extension silent ignoreTrack 5432 ignoreTrack (Postgres.PgExtension "vector" "db" Nothing False))
+            , ("pgbouncer-auth-query-function", AuthQuery.lookupFunction silent ignoreTrack 5432 ignoreTrack ignoreTrack "db" aq)
+            , ("llama-install", Llama.llamaInstall (Llama.LlamaRelease "b1" "https://example.org/llama.tar.gz" (Text.replicate 64 "0") "/nonexistent/llama"))
+            , ("clip-cpp-build", Clip.clipBuild silent (Clip.ClipTools ignoreTrack ignoreTrack (FS.dir (FS.Directory "/nonexistent/cc"))) (Clip.ClipSource "https://example.org/clip.git" (Text.replicate 40 "0") "/nonexistent/clip" False Nothing))
+            , ("pg-textsearch-files", TextSearch.releaseFiles 17 "/nonexistent/pg_config" (TextSearch.Release "0.1.0" "/nonexistent/x.zip" (Text.replicate 64 "0")))
+            , ("systemd-job-completed", Job.completedRun silent ignoreTrack completion)
+            , ("systemd-job-launched", Job.launchedRun silent ignoreTrack Job.noWait completion)
+            ]
+        -- marked by #442 itself, asserted here for the first time (#442 tested scratchDir's alone)
+        destroying =
+            [ ("gcp-bucket", Storage.bucket silent ignoreTrack (Storage.Bucket "b" project (Core.Region "r") True))
+            , ("gcp-secret", Secrets.secret silent ignoreTrack (Secrets.Secret "s" project "automatic"))
+            , ("gcp-managed-zone", Dns.managedZone silent ignoreTrack (Dns.ManagedZone "z" project "example.org." "zone"))
+            ]
+    forM_ (nodes <> destroying) $ \(name, o) -> do
+        let a = actOf o
+        assertBool (name <> " is kept at shutdown") (isKeptAtShutdown a.extension)
+        assertEqual (name <> " renders no dynamics for it") [] (filter ("KeptAtShutdown" `List.isInfixOf`) (Dag.representative a).repDynamics)
+        assertEqual (name <> ": the representative is the unmarked one's") (Dag.representative (unmark a)).repDynamics (Dag.representative a).repDynamics
+  where
+    unmark a = a{extension = a.extension{dynamics = filter (not . isKeptAtShutdownDynamic) a.extension.dynamics}}
 
 -------------------------------------------------------------------------------
 -- Layer 1: cfg <- svc (held) <- db
