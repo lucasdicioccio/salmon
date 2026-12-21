@@ -17,6 +17,8 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import Salmon.Builtin.Nodes.Patroni
+import qualified Salmon.Builtin.Nodes.Patroni.PreferredLeader as PL
+import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as RM
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Builtin.Nodes.Systemd (interpretIsEnabled)
 import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
@@ -110,6 +112,7 @@ tests =
             assertOnSharedDir "/etc/patroni" (patroniMember silent ignoreTrack ignoreTrack cfg)
         , reloadTests
         , reloadConfirmTests
+        , startSettingsTests
         ]
   where
     rendered = Text.unpack (renderPatroni cfg)
@@ -135,8 +138,10 @@ reloadTests =
                 memberRef = mkRef "patroni-member" ("demo" :: Text, "n2" :: Text)
                 serviceRef = mkRef "systemd-unit" ("patroni.service" :: Text)
                 reloads = [a | a <- Map.elems (Dag.dagNodes dag), a.shorthand == "patroni-config-reload"]
+                restartRef = mkRef "patroni-start-settings-restart" ("/etc/patroni/patroni.yml" :: FilePath)
             assertEqual "nodes" [reloadRef] [a.extension.ref | a <- reloads]
-            assertEqual "the member stands on the reload, and only on it" [reloadRef] (Dag.dependenciesOf dag memberRef)
+            assertEqual "the member stands on the start-settings restart, and only on it" [restartRef] (Dag.dependenciesOf dag memberRef)
+            assertEqual "which stands on the reload, and only on it" [reloadRef] (Dag.dependenciesOf dag restartRef)
             assertEqual "the reload stands on the service" [serviceRef] (Dag.dependenciesOf dag reloadRef)
             assertEqual "no conflict" 0 (length (Dag.dagConflicts dag))
         , testCase "its help and notes: a reload, never a restart; pending parameters left pending; patroni.yml's content-hash, the file node's" $ do
@@ -282,6 +287,150 @@ reloadConfirmTests =
             assertBool "deadline" (reloadConfirmSeconds >= 10 + 10 + 10)
             assertBool "settle" (reloadSettleMicros > 1000000)
         ]
+
+{- | The rolling Patroni restart for the settings a reload does not apply
+(feature 3ab5b375, the owner's answer on PR 453): the node, the section and
+its fingerprint, the verdict, the record against real files, and the step
+over a cluster given.
+-}
+startSettingsTests :: TestTree
+startSettingsTests =
+    testGroup
+        "startSettingsRestart: a changed etcd3 section restarts Patroni, rolling (feature 3ab5b375)"
+        [ testCase "its help and notes: only etcd3, one at a time, never a leader named; the etcd3 section's content-hash" $ do
+            let [n] = [a | a <- graphNodes (patroniMember silent ignoreTrack ignoreTrack cfg), a.shorthand == "patroni-start-settings-restart"]
+            assertEqual "help" "restarts Patroni, rolling (replicas first, the leader after a switchover by Patroni), when the etcd3 section of /etc/patroni/patroni.yml changed after Patroni started" n.extension.help
+            assertEqual
+                "notes"
+                [ "only etcd3 hosts, protocol and TLS paths, which a reload does not apply; everything else is reloaded"
+                , "one member at a time; never names a leader, never decides a member is dead"
+                , "etcd3 content-hash: " <> startSettingsFingerprint (renderPatroni cfg)
+                ]
+                n.extension.notes
+            assertBool "no leader named" (not (any ("n1" `Text.isInfixOf`) (n.extension.help : n.extension.notes)))
+        , testCase "patroni.yml and every other node render as before: the file node's ref, help and notes are the file's own" $ do
+            let fileNodes o = [(a.extension.ref, a.extension.help, a.extension.notes) | a <- graphNodes o, a.extension.ref == mkRef "file-contents" ("/etc/patroni/patroni.yml" :: FilePath)]
+            assertEqual "one file node" 1 (length (fileNodes (patroniMember silent ignoreTrack ignoreTrack cfg)))
+            assertEqual "options change nothing rendered" (fileNodes (patroniMember silent ignoreTrack ignoreTrack cfg)) (fileNodes (patroniMemberWith defaultMemberOptions{mo_rest_credentials_file = Just "/etc/patroni/rest.cred"} silent ignoreTrack ignoreTrack cfg))
+        , testCase "the section is etcd3 alone: hosts and TLS paths change its fingerprint, an hba line, a tag or the scope do not" $ do
+            let fp c = startSettingsFingerprint (renderPatroni c)
+            assertEqual
+                "the section"
+                (Text.unlines ["etcd3:", "  hosts: \"10.0.0.1:2379,10.0.0.2:2379\"", "  protocol: \"https\"", "  cacert: \"/pki/ca.crt\"", "  cert: \"/pki/c.crt\"", "  key: \"/pki/c.key\""])
+                (startSettingsSection (renderPatroni cfg))
+            assertBool "hosts" (fp cfg /= fp cfg{pat_etcd_hosts = ["10.0.0.1:2379", "10.0.0.3:2379"]})
+            assertBool "TLS paths" (fp cfg /= fp cfg{pat_etcd_tls = Just (TlsFiles "/pki/ca.crt" "/pki/c2.crt" "/pki/c2.key")})
+            assertBool "TLS off" (fp cfg /= fp cfg{pat_etcd_tls = Nothing})
+            assertEqual "hba" (fp cfg) (fp cfg{pat_pg_hba = ["host all all 127.0.0.1/32 scram-sha-256"]})
+            assertEqual "tags" (fp cfg) (fp cfg{pat_tags = dedicatedMember "backup"})
+            assertEqual "no etcd3 section" "" (startSettingsSection "scope: demo\nname: n2\n")
+        , testCase "the verdict: unchanged since the start, the same section recorded, no record, not running: Success; a different section recorded for this start: Failure" $ do
+            let obs = StartSettingsObservation (Just "active") (Just "T100") (Just 100) (Just (150, "e2")) (Just ("T100", "e1"))
+            assertBool "changed after the start, recorded with another section" (isFailure (startSettingsVerdict obs))
+            assertEqual "recorded with the same section (an hba change)" Success (startSettingsVerdict obs{sso_recorded = Just ("T100", "e2")})
+            assertEqual "written before Patroni started" Success (startSettingsVerdict obs{sso_config = Just (50, "e2")})
+            assertEqual "a record for an earlier process: nothing proven, no restart" Success (startSettingsVerdict obs{sso_recorded = Just ("T90", "e1")})
+            assertEqual "no record: nothing proven, no restart" Success (startSettingsVerdict obs{sso_recorded = Nothing})
+            assertEqual "not running" Success (startSettingsVerdict obs{sso_active_state = Just "inactive"})
+            assertEqual "starting" Unknown (startSettingsVerdict obs{sso_active_state = Just "activating"})
+            assertEqual "start unreadable" Unknown (startSettingsVerdict obs{sso_started = Nothing})
+            assertBool "no patroni.yml" (isFailure (startSettingsVerdict obs{sso_config = Nothing}))
+        , testCase "on real files: the record made before a rewrite; an hba change needs no restart, an etcd3 change does, a restart satisfies it" $
+            withSystemTempDirectory "patroni-start" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.started"
+                    shown t = ["ActiveState=active", "ExecMainStartTimestamp=" <> showTimestamp t]
+                    verdictAt t = startSettingsVerdict <$> observeStartSettingsAt yml marker (shown t)
+                    -- what the amended file node does: record, then write
+                    rewrite t c = recordStartSettingsAt yml marker (shown t) >> ByteString.writeFile yml (Text.encodeUtf8 (renderPatroni c))
+                ByteString.writeFile yml (Text.encodeUtf8 (renderPatroni cfg))
+                threadDelay 20000
+                started <- getPOSIXTime
+                threadDelay 20000
+                assertEqual "Patroni started after the file" Success =<< verdictAt started
+                assertBool "no record before any rewrite" . not =<< doesFileExist marker
+                rewrite started cfg{pat_pg_hba = ["host all all 127.0.0.1/32 scram-sha-256"]}
+                assertBool "recorded" =<< doesFileExist marker
+                assertEqual "an hba change: the record says the same etcd3 section" Success =<< verdictAt started
+                rewrite started cfg{pat_etcd_hosts = ["10.0.0.9:2379"]}
+                assertBool "an etcd3 change after the start: a restart is due" . isFailure =<< verdictAt started
+                rewrite started cfg{pat_etcd_hosts = ["10.0.0.8:2379"]}
+                assertBool "the record for this process is kept: still due" . isFailure =<< verdictAt started
+                rewrite started cfg
+                assertEqual "back to what Patroni started with: nothing due" Success =<< verdictAt started
+                rewrite started cfg{pat_etcd_hosts = ["10.0.0.9:2379"]}
+                threadDelay 20000
+                restarted <- getPOSIXTime
+                assertEqual "Patroni restarted after the file: nothing due" Success =<< verdictAt restarted
+        , testCase "no record when Patroni is not running, or when the file on disk is newer than its process (it may not have read it)" $
+            withSystemTempDirectory "patroni-start" $ \tmp -> do
+                let yml = tmp </> "patroni.yml"
+                    marker = tmp </> ".patroni.yml.started"
+                ByteString.writeFile yml (Text.encodeUtf8 (renderPatroni cfg))
+                now <- getPOSIXTime
+                recordStartSettingsAt yml marker ["ActiveState=inactive", "ExecMainStartTimestamp=" <> showTimestamp (now + 5)]
+                assertBool "inactive" . not =<< doesFileExist marker
+                recordStartSettingsAt yml marker ["ActiveState=active", "ExecMainStartTimestamp=" <> showTimestamp (now - 60)]
+                assertBool "file newer than the process" . not =<< doesFileExist marker
+        , testCase "the restart is systemctl restart patroni.service; the marker is a dot file Patroni does not load" $ do
+            assertEqual "" ["systemctl", "restart", "patroni.service"] (argvOf (Systemd.Up Systemd.System "patroni.service"))
+            assertEqual "" "/etc/patroni/.patroni.yml.started" (startSettingsMarkerFile cfg)
+        , testCase "GET /cluster's api_url as host:port; https and a missing one left out" $
+            assertEqual
+                ""
+                [("n1", "10.0.0.1:8008"), ("n2", "10.0.0.2:8008")]
+                (parseApiAddresses "{\"members\":[{\"name\":\"n1\",\"api_url\":\"http://10.0.0.1:8008/patroni\"},{\"name\":\"n2\",\"api_url\":\"http://10.0.0.2:8008/patroni\"},{\"name\":\"n3\",\"api_url\":\"https://10.0.0.3:8008/patroni\"},{\"name\":\"n4\"}]}")
+        , testCase "postmaster_start_time as Patroni writes it" $ do
+            assertEqual "" (Just 1798096916.5) (parsePostmasterStart "{\"postmaster_start_time\":\"2026-12-24 07:21:56.5+00:00\"}")
+            assertEqual "another offset" (Just 1798096916) (parsePostmasterStart "{\"postmaster_start_time\":\"2026-12-24 08:21:56+01:00\"}")
+            assertEqual "absent" Nothing (parsePostmasterStart "{\"state\":\"running\"}")
+        , testCase "the step: a stale replica restarts itself, when every member is healthy" $ do
+            assertEqual "" (RM.Restart "n2") (startSettingsStep "demo" "n2" (Just 1000) (view [("n1", "leader", 10), ("n2", "replica", 10), ("n3", "replica", 10)]))
+            assertEqual "another member restarting: hold" True (isHold (startSettingsStep "demo" "n2" (Just 1000) (view [("n1", "leader", 10), ("n2", "replica", 10), ("n3", "starting", 10)])))
+            assertEqual "no leader: hold" True (isHold (startSettingsStep "demo" "n2" (Just 1000) (view [("n1", "replica", 10), ("n2", "replica", 10)])))
+        , testCase "the step: the leader waits for every replica to restart after the given time, then switches over, never to a replica not restarted" $ do
+            assertEqual "a replica not restarted since: wait for it" (RM.Restart "n3") (startSettingsStep "demo" "n1" (Just 1000) (view [("n1", "leader", 10), ("n2", "replica", 2000), ("n3", "replica", 10)]))
+            assertEqual "every replica restarted since: switch over" (RM.SwitchOverTo "n1" "n2") (startSettingsStep "demo" "n1" (Just 1000) (view [("n1", "leader", 10), ("n2", "replica", 2000), ("n3", "replica", 2100)]))
+            assertEqual "the leader's start unreadable: hold" True (isHold (startSettingsStep "demo" "n1" Nothing (view [("n1", "leader", 10), ("n2", "replica", 2000)])))
+            assertEqual "a lone leader: no candidate, left alone" True (isHold (startSettingsStep "demo" "n1" (Just 1000) (view [("n1", "leader", 10)])))
+        , testCase "the time a replica must have restarted after: this member's patroni.yml change, or its Patroni start once it held for that file" $ do
+            -- Patroni started at 100, patroni.yml changed at 5000
+            assertEqual "strict: the file's change" (Just 5000) (replicasRestartedAfter (Just (5000, "fp")) Nothing (Just 100))
+            assertEqual "held for this file: relaxed, Patroni's start" (Just 100) (replicasRestartedAfter (Just (5000, "fp")) (Just (ctimeKey 5000)) (Just 100))
+            assertEqual "held for an earlier file: strict" (Just 5000) (replicasRestartedAfter (Just (5000, "fp")) (Just (ctimeKey 4000)) (Just 100))
+            assertEqual "no file: nothing (holds)" Nothing (replicasRestartedAfter Nothing Nothing (Just 100))
+            assertEqual "the held file's path" "/etc/patroni/.patroni.yml.restart-held" (startSettingsHeldFile cfg)
+        , testCase "the step, as on the three VMs: replicas whose Postgres restarted after the leader's Patroni (a switchover, a rejoin) but before this change are not counted as restarted" $ do
+            -- the leader's Patroni started at 100; n2's and n3's Postgres at 3000 and 3100 (step (b)); patroni.yml changed at 5000
+            let vms = view [("n1", "leader", 10), ("n2", "replica", 3000), ("n3", "replica", 3100)]
+            assertEqual "strict: wait for n2" (RM.Restart "n2") (startSettingsStep "demo" "n1" (replicasRestartedAfter (Just (5000, "fp")) Nothing (Just 100)) vms)
+            assertEqual "after a hold for this file: switch over" (RM.SwitchOverTo "n1" "n2") (startSettingsStep "demo" "n1" (replicasRestartedAfter (Just (5000, "fp")) (Just (ctimeKey 5000)) (Just 100)) vms)
+        ]
+  where
+    isFailure (Failure _) = True
+    isFailure _ = False
+    isHold (RM.Hold _) = True
+    isHold _ = False
+    showTimestamp :: POSIXTime -> Text
+    showTimestamp t = Text.pack (formatTime defaultTimeLocale "%a %Y-%m-%d %H:%M:%S%Q UTC" (posixSecondsToUTCTime t))
+    argvOf call = case cmdspec (Binary.prepare Systemd.callSystemctl call) of
+        RawCommand exe args -> exe : args
+        ShellCommand line -> [line]
+    -- members by name, role (or a state other than running for a replica) and postmaster start
+    view :: [(Text, Text, POSIXTime)] -> StartSettingsView
+    view ms =
+        StartSettingsView
+            { ssv_observation =
+                RM.Observation
+                    (PL.ClusterView (Just "demo") [PL.Member n (roleOf r) (Just (stateOf r)) (Just 0) False | (n, r, _) <- ms] False)
+                    [(n, Right (RM.MemberStatus (Just n) (Just "demo") (Just 170000) False)) | (n, _, _) <- ms]
+            , ssv_postmaster_started = [(n, Just t) | (n, _, t) <- ms]
+            , ssv_addresses = [(n, n <> ":8008") | (n, _, _) <- ms]
+            }
+    roleOf r = if r == "leader" then "leader" else "replica"
+    stateOf r
+        | r `elem` ["leader", "replica"] = if r == "leader" then "running" else "streaming"
+        | otherwise = r
 
 foldOf :: Op -> Dag.Dag Extension
 foldOf = Dag.foldDag Dag.sameRepresentative . evalDeps

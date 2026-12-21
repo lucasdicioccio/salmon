@@ -502,15 +502,14 @@ genTests :: [TestTree]
 genTests =
     [ testCase "the example unfolds" $
         assertEqual "" [] (patroniProblems seed0)
-    , testCase "every member renders one cluster, the declared hba lines first, Patroni's local replication line, then one per role and HAProxy box" $ do
+    , testCase "every member renders one cluster, the declared hba lines first (Patroni's local replication line among them), then one per role and HAProxy box" $ do
         let c = (planOf seed0).ppl_cluster
         assertEqual "" ["pg1", "pg2", "pg3"] (map (.ms_name) c.cs_members)
         assertEqual "" ["10.0.0.1", "10.0.0.2", "pg3.db"] (map (.ms_address) c.cs_members)
         assertEqual
             ""
             ( hba0
-                <> [ "host replication all 127.0.0.1/32 scram-sha-256"
-                   , "host internal_tool internal_tool 10.0.0.60/32 scram-sha-256"
+                <> [ "host internal_tool internal_tool 10.0.0.60/32 scram-sha-256"
                    , "host internal_tool internal_tool 10.0.0.7/32 scram-sha-256"
                    , "host reporting reports 10.0.0.60/32 scram-sha-256"
                    , "host reporting reports 10.0.0.7/32 scram-sha-256"
@@ -520,12 +519,14 @@ genTests =
         assertEqual "" (Map.fromList [("wal_log_hints", "on")]) c.cs_bootstrap_parameters
         assertEqual "" ["postgresql-16", "python3-etcd"] c.cs_packages
         assertEqual "" ("/service/", "main", 5432, 8008, "/etc/patroni") (c.cs_namespace, c.cs_pg_cluster, c.cs_pg_port, c.cs_rest_port, c.cs_config_dir)
-    , testCase "Patroni's local replication line takes the declaration's hba method" $
-        assertEqual
-            ""
-            (hba0 <> ["host replication all 127.0.0.1/32 md5"])
-            (take (length hba0 + 1) (planOf seed0{cp_hba_method = "md5"}).ppl_cluster.cs_pg_hba)
-    , testCase "a declared line that already lets local replication in is not doubled" $ do
+    , testCase "a declaration without Patroni's local replication line is refused, the refusal naming the line with the declaration's hba method; nothing is added (feature 3ab5b375)" $ do
+        let without = seed0{cp_hba_method = "md5", cp_patroni = cluster0{cluster_pg_hba = init hba0}}
+            ps = patroniProblems without
+        assertBool (show ps) (any ("cluster_pg_hba has no local replication line" `Text.isInfixOf`) ps)
+        assertBool (show ps) (any ("add \"host replication all 127.0.0.1/32 md5\"" `Text.isInfixOf`) ps)
+        assertEqual "the only refusal" 1 (length ps)
+        assertBool "genPatroni refuses it" (either (const True) (const False) (genPatroni self0 without))
+    , testCase "any declared line that lets local replication in is accepted, and rendered as declared" $ do
         let covering =
                 [ "host replication replicator 127.0.0.1/32 scram-sha-256"
                 , "hostnossl replication,postgres all 127.0.0.0/8 md5"
@@ -533,10 +534,10 @@ genTests =
                 ]
         mapM_
             ( \l -> do
-                let hba = hba0 <> [l]
+                let hba = init hba0 <> [l]
                     c = (planOf seed0{cp_patroni = cluster0{cluster_pg_hba = hba}}).ppl_cluster
                 assertBool (Text.unpack l) (coversLocalReplication l)
-                assertEqual (Text.unpack l) [] (localReplicationHba seed0{cp_patroni = cluster0{cluster_pg_hba = hba}})
+                assertEqual (Text.unpack l) [] (patroniProblems seed0{cp_patroni = cluster0{cluster_pg_hba = hba}})
                 assertEqual (Text.unpack l) hba (take (length hba) c.cs_pg_hba)
                 assertBool (Text.unpack l) (not (any ("127.0.0.1/32 scram-sha-256" `Text.isSuffixOf`) (drop (length hba) c.cs_pg_hba)))
             )
@@ -728,6 +729,7 @@ refusalTests =
     , refuses "a secrets file outside the config directory" "the cluster's secrets file \"/etc/secrets.yml\" is not a file of its config directory \"/etc/patroni\"" seed0{cp_patroni = cluster0{cluster_secrets_file = "/etc/secrets.yml"}}
     , refuses "the secrets file as patroni.yml" "is not a file of its config directory" seed0{cp_patroni = cluster0{cluster_secrets_file = "/etc/patroni/patroni.yml"}}
     , refuses "no local peer line for the superuser" "cluster_pg_hba has no \"local all postgres peer\" line" seed0{cp_patroni = cluster0{cluster_pg_hba = drop 1 hba0}}
+    , refuses "no local replication line for Patroni" "cluster_pg_hba has no local replication line" seed0{cp_patroni = cluster0{cluster_pg_hba = init hba0}}
     , refuses "a setting Patroni owns" "the bootstrap parameter \"port\" is Patroni's own" seed0{cp_patroni = cluster0{cluster_bootstrap_parameters = Just (Map.fromList [("port", "5433")])}}
     , refuses "a namespace that is not a path" "the cluster's namespace \"service\" is not a /path/" seed0{cp_patroni = cluster0{cluster_namespace = Just "service"}}
     , refuses "the same port for Postgres and the REST API" "cluster_pg_port and cluster_rest_port are both 8008" seed0{cp_patroni = cluster0{cluster_pg_port = Just 8008}}
@@ -1101,8 +1103,7 @@ propertyTests =
             let plan = planOf seed
                 hba = plan.ppl_cluster.cs_pg_hba
              in take (length hba0) hba === hba0
-                    .&&. take 1 (drop (length hba0) hba) === ["host replication all 127.0.0.1/32 " <> seed.cp_hba_method]
-                    .&&. length (drop (length hba0 + 1) hba) === length seed.cp_apps * length (nub [fromMaybe h.hb_ssh_host h.hb_for_members | h <- seed.cp_haproxy_boxes])
+                    .&&. length (drop (length hba0) hba) === length seed.cp_apps * length (nub [fromMaybe h.hb_ssh_host h.hb_for_members | h <- seed.cp_haproxy_boxes])
                     .&&. all (\b -> sort b.pbo_setup.bset_databases == sort (nub (map databaseOf seed.cp_apps))) plan.ppl_bouncers
                     .&&. nub (map roleOf seed.cp_apps) === map roleOf seed.cp_apps
     , testProperty "every member renders the same patroni.yml but for itself" $
@@ -1198,6 +1199,7 @@ hba0 =
     [ "local all postgres peer"
     , "host replication replicator 10.0.0.0/24 scram-sha-256"
     , "host all postgres 10.0.0.0/24 scram-sha-256"
+    , "host replication all 127.0.0.1/32 scram-sha-256"
     ]
 
 members0 :: [ClusterMemberSeed]

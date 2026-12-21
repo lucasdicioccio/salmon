@@ -73,6 +73,7 @@ module Salmon.Builtin.Nodes.Patroni.PreferredLeader (
     switchoverCandidate,
 
     -- * The request
+    switchToPreferred,
     switchoverBody,
     parseCredentials,
 

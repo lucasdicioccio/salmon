@@ -5185,13 +5185,90 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   running Patroni **only at its next start**. While it runs, Patroni follows etcd's own member list (refreshed from
   `/v3/cluster/member/list` every `cache_ttl`, 300 s: `dcs/etcd.py` `api_execute`, `dcs/etcd3.py` `_get_members`),
   so a member added to etcd is found without a restart; the configured hosts matter at start and when every member
-  it knew has failed. **Decision (with the owner's rule for item 1): no Patroni restart is added.** A membership
-  change does not touch `patroni.yml` under `cp_etcd` (founders only), so nothing on the Patroni side needs one; a
-  changed founder set or TLS path is rare, and restarting Patroni stops its Postgres (on the leader: a failover),
-  which would need `RollingMaintenance`'s replicas-first, leader-by-switchover, `Window.disruptive` machinery for the
-  Patroni daemon, not just Postgres. Such a change takes effect at each member's next Patroni start; the reload's
-  report line says so every time. Listed for the owner in the PR.
-  **What existing declarations render differently (this change)**: nothing. The reload node's ref, help and notes
+  it knew has failed.
+  **A changed `etcd3` section restarts Patroni, rolling** (feature `3ab5b375`, the owner's answer on PR 453: "an
+  automatic rolling Patroni restart: replicas first, then the leader after a switchover", reusing RollingMaintenance
+  and PreferredLeader, only for those settings and only when they actually changed; `Patroni.startSettingsRestart`).
+  One node more per member, `patroni-start-settings-restart` (ref: the `patroni.yml` path), between `patroni-member`
+  and `patroni-config-reload`. **What changed is proven, not guessed**: Patroni does not say which etcd hosts it
+  started with, so the `patroni.yml` file node's `up` (amended, its ref/help/notes untouched) first calls
+  `recordStartSettings`: when `patroni.service` is active, nothing is recorded for its current process
+  (`ExecMainStartTimestamp`, as `systemctl show` prints it, is the process's identity) and the file on disk is older
+  than that process (so the process read it), it writes `<pat_config_dir>/.patroni.yml.started` (a dot file: Patroni
+  loads only `*.yml`) with that start and the fingerprint of the old file's `etcd3` block (`startSettingsSection`:
+  the `etcd3:` line and its indented lines, `FS.hashBytes`; hosts and paths only, no credential). The check
+  (`startSettingsVerdict`, pure): a file not changed since Patroni started is `Success`; a record for the current
+  start with a different fingerprint is the `Failure` that asks for the restart; the same fingerprint (an hba line, a
+  tag, a parameter) is `Success`; **no record for the current start is `Success`**, i.e. no restart on a guess (a
+  file rewritten under a Patroni started before this node existed, by PR 449's hba line for one, or by something
+  other than the file node); a unit not running is `Success`; transitional states and an unreadable start are
+  `Unknown`, which `up` re-checks and leaves alone. `up` (`rollingPatroniRestart`) takes one step per observation:
+  `GET /cluster` and `/config` on the member's own REST API, then each member's `GET /patroni` at its `api_url`
+  (`parseApiAddresses`; `postmaster_start_time`, `parsePostmasterStart`), and **RollingMaintenance's own step**
+  (`RM.stepWith`, `step` generalised over what "stale" means; `step` is now `stepWith` with `stale target`, the same
+  function), so its order and doubts hold: any member not `running`/`streaming`, unreadable, answering under another
+  name or scope, no leader, a standby cluster, is a `Hold` (one restart at a time). "Stale" for this node: this member
+  is (its check said so); another member is not, when this one is a replica (a replica restarts itself as soon as
+  the cluster is healthy); when this one leads, another member is stale while its Postgres started before
+  `replicasRestartedAfter`, which is what puts the replicas first: their own nodes restart them. That time is the
+  change of this member's `patroni.yml` (its ctime), **strict**; once this member has held for that same file (it
+  writes the ctime to `<pat_config_dir>/.patroni.yml.restart-held` when it gives up waiting), it is this member's
+  Patroni start, **relaxed**. Why both: a replica's `postmaster_start_time` is all the leader can see of it. The
+  first version used only the relaxed time, and the VM run below showed it wrong: the replicas' Postgres had
+  restarted after the leader's Patroni (steps (a) and (b), a switchover and a rejoin), so the leader counted them as
+  restarted, switched over to a replica still on its old settings, restarted first, and that new leader switched
+  over again (the leader moved twice; writes paused 10 s). Strict alone fails the other order: a replica whose own
+  call came first restarted before the leader's file changed, its node will not restart it again, and the leader
+  would wait for ever. After one hold every member's call has run (the control plane's member calls are siblings:
+  a held leader blocks none of them), so relaxed then counts it. Clocks: the leader compares its own file's ctime
+  with the replicas' Postgres start times, so the members' clocks must agree to within the time between a member's
+  call and the next (NTP; the qemu guests take the host's). A replica's step is `Restart self`: `systemctl restart
+  patroni.service` (Patroni stops its Postgres and starts again with the file on disk; `KillMode=process` is
+  unchanged), then `waitReady`. The leader's step, once every replica restarted, is a switchover to the best
+  up-to-date candidate (`PreferredLeader.switchoverCandidates` through `stepWith`), sent by **PreferredLeader's own
+  `switchToPreferred`** (now exported: its decision, `POST /switchover` to the candidate's API, the wait on its
+  `/leader`), then `Restart self` as a replica. With no safe candidate (`synchronous_mode` with no sync standby, a lone
+  member) the leader is left alone. **Nothing names a primary or decides a member is dead**: Patroni chooses, a
+  member that does not answer holds. A hold lasting `mo_restart_hold_seconds` (300) throws `PatroniRestartHeld`
+  (nothing restarted; a switchover already done stays done); the leader waiting for a replica that is healthy, so
+  whose own node has not run yet (a sequential `run up` calling the leader's member first), gives up after
+  `replicasFirstPatienceSeconds` (60) the same way, and the next pass, after the replicas' calls, finds them
+  restarted. Options: `patroniMemberWith MemberOptions{mo_rest_credentials_file, mo_restart_hold_seconds}`
+  (`patroniMember` = `defaultMemberOptions`: no credential, 300 s); the credentials file is a member-side
+  `user:password` file, read at `up` time for the switchover only. The control plane passes the defaults: **with
+  `restapi.authentication` in the secrets fragment the leader's switchover is refused (401) and its node fails saying
+  so** (the replicas still restart); the control plane has no member-side credentials path to pass yet. Each step is
+  one report line (`NodeLog.say`). **Known limits**: two replicas whose nodes run at the same instant (the concurrent
+  driver, two `serve`s) can both pass the health check and restart together; the leader keeps serving, but it is not
+  one at a time (the control plane's sequential `run up` never does it); a replica whose `etcd3` section did not
+  change (a change made to the leader alone) never restarts, and the leader's node then fails every pass naming it,
+  until that replica's Patroni is restarted by hand; Patroni in pause mode keeps its Postgres on a restart, so
+  `postmaster_start_time` does not move and the leader waits the same way; a certificate rotated at the same path is
+  not a change here. The reload's report line no longer says hosts and TLS paths wait for the next start.
+  **What existing declarations render differently (the restart node)**: one node more per member (ref
+  `patroni-start-settings-restart <pat_config_dir>/patroni.yml`, help and three notes pinned in `Test/PatroniSpec.hs`,
+  the third the `etcd3` block's content-hash so a changed section is `Stale` under `run serve`), and `patroni-member`
+  stands on it rather than on the reload node. Every other node's ref, help and notes, `patroni.yml`, the unit file,
+  every control-plane directive fixture: unchanged. **On upgrade** nothing restarts: a member with no record is
+  `Success`; the first record is written at the next rewrite of `patroni.yml`, from the file Patroni actually read.
+  **Layer 0** (`Test/PatroniSpec.hs`, "startSettingsRestart"): node shape, help/notes, the file node unchanged by the
+  options, the section and its fingerprint (hosts, TLS paths, TLS off change it; hba, tags do not), the verdict
+  table, the record against real files (an hba change needs nothing, an `etcd3` change is due, the record for a
+  process is kept, back to the started section is nothing due, a restart satisfies it; no record for an inactive unit
+  or a file newer than the process), the restart argv, `parseApiAddresses`, `parsePostmasterStart`, and the step over
+  given clusters (a stale replica restarts itself only with every member healthy; the leader waits for each replica
+  whose Postgres started before the given time, then switches over; an unreadable time or a lone leader holds),
+  `replicasRestartedAfter` (strict, relaxed after a hold for the same file, strict again for a later file), and the
+  VM run's cluster as a regression (strict waits for `n2`; relaxed switches over).
+  **Layer 3, once (2026-12-21), `Test.PatroniControlPlaneVmsSpec` step (g), with the first version (relaxed time
+  only)**: the declaration with Patroni's etcd hosts reversed, `config` and `run up` (up-5): Patroni restarted on
+  all three members in that one pass (`n1`, the leader, first at 07:40:22, then `n2` 07:41:06 and `n3` 07:41:25),
+  the leader back on `n1` at the end (switched to a replica and back, as above), 49 failed client attempts and a
+  longest gap of 10 s over the 113 s window; a third `run up` (up-7) restarted nothing and moved no leader. The test
+  failed on "the leader did not move by the switchover" (its `n1 -> n1`), which is how the wrong order showed. **The
+  strict/relaxed rule is Layer 0 only: it has not run on the VMs** (one run was allowed). Step (f)'s lock sub-steps
+  come after the verdicts and did not run either.
+  **What existing declarations render differently (the reload's wait)**: nothing. The reload node's ref, help and notes
   are unchanged (pinned in `Test/PatroniSpec.hs`), as is every file; only its `up` differs, which no representative
   compares, so no node is `Stale` and nothing restarts on upgrade. What an operator sees: a `run up` that reloads a
   member takes up to `loop_wait` plus 3 s longer, one more report line, and a failure where Patroni did not apply
@@ -5251,7 +5328,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   and with the GETs' 10 s one run reported a switchover Patroni carried out as "REST API not
   answering". The POST now waits `postTimeoutSeconds` (30, as `RollingMaintenance`), and a timed-out
   POST goes on to the `/leader` wait instead of failing. The `/switchover` auth behaviour is still
-  taken from the docs, not observed.
+  taken from the docs, not observed. `switchToPreferred` (the node's `up`) is exported since PR 453: the member's
+  rolling restart for a changed `etcd3` section switches its leader over with it, the candidate as `pl_member`.
   `Nodes/Patroni/RollingMaintenance.hs` (`rollingMaintenance`, spec "Rolling maintenance of
   members") restarts every member that needs it: `pending_restart`, or a running `server_version`
   (from each member's own `GET /patroni`) below the declared `rm_server_version`. Two nodes, so the
@@ -5274,6 +5352,9 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   and `/restart`'s `role` condition are from Patroni's docs, not observed.
   `rollingMaintenanceAfter`/`rollingReplicasAfter` put the replicas node after given nodes; with `[]`
   they are the old functions node for node (pinned in `Test/PatroniClusterConfigSpec.hs`).
+  `stepWith` (feature `3ab5b375`, PR 453) is `step` with what makes a member stale given (by its name and its
+  `/patroni`); `step` is `stepWith` with `stale target`, so the rolling maintenance is unchanged (its specs pass
+  as they were). The Patroni member's rolling restart for a changed `etcd3` section uses it (above).
   `Nodes/Patroni/ClusterConfig.hs` (`clusterConfig`, spec "The cluster-wide config node", feature
   `faf72bf8`) is `ALTER SYSTEM`'s replacement: declared DCS keys (`Setting`: a path and a value,
   `Null` = absent; `parameter`, `dcsKey`, `absent`). Three layers, so the owner's 2026-09-26
@@ -11263,10 +11344,12 @@ declaration (`ControlPlane.Gen`'s derivations, now taking their parts: `lbSetupF
   `pg_is_in_recovery()` answers `f`; `t` does nothing and succeeds (as the pair's replica does), anything else (no
   answer) fails. Each role's `pg_hba.conf` line per HAProxy box (as the members see it, `Prereqs.hbaLines`) is appended
   to the declared `cluster_pg_hba`, which Patroni writes on every member; the declaration must hold `local all
-  postgres peer` (refused otherwise). Between the declared lines and the roles' lines the control plane adds
-  `host replication all 127.0.0.1/32 <cp_hba_method>` (`localReplicationHba`, feature `27f85646`, the owner's answer
-  on PR 449), unless a declared `host`/`hostnossl` line for `replication` from `127.0.0.1/32`, `127.0.0.0/8` or
-  `samehost` is already there (`coversLocalReplication`); see "`cp_patroni` end to end on three qemu guests".
+  postgres peer` (refused otherwise) **and a local replication line for Patroni** (refused otherwise, feature
+  `3ab5b375`, the owner's follow-up on PR 449 applied in PR 453): a declared `host`/`hostnossl` line for
+  `replication` from `127.0.0.1/32`, `127.0.0.0/8` or `samehost` (`coversLocalReplication`); the refusal names the
+  line to add, `host replication all 127.0.0.1/32 <cp_hba_method>`. PR 449 added that line itself
+  (`localReplicationHba`, now removed); nothing is added behind the declaration's back any more. See "`cp_patroni`
+  end to end on three qemu guests".
 - **Bouncer choice by label hash** (`labelHashBouncer`, owner's decision): rendezvous hashing, FNV-1a 64 of
   `APP.LABEL`, NUL, bouncer name, written out so a dependency cannot move it; pins win. Adding/removing instances
   moves none; removing a bouncer moves only its instances (properties). The pair variant chooses the same way since
@@ -11561,8 +11644,16 @@ every `run up` re-sent each pushed binary and rewrote the app's binary with the 
 Patroni was still carrying the switchover out (30 s now, and a timeout goes on to the `/leader` wait). The
 declaration needs `host replication replicator 127.0.0.1/32` in `cluster_pg_hba`: without it Patroni on each
 replica logs "Can not fetch local timeline and lsn from replication connection" at every REST call (each HAProxy
-check, every 3 s) and `/cluster` shows no timeline for it. **The control plane now adds that line itself** (the
-owner's answer on PR 449: add it, accepting that existing members' hba changes): `ControlPlane.Patroni.Gen.localReplicationHba`
+check, every 3 s) and `/cluster` shows no timeline for it. **Since PR 453 the control plane refuses a declaration
+without such a line** (the owner's follow-up on PR 449: "refuse a Patroni declaration that has no local replication
+line in pg_hba, with a clear error"; `patroniProblems` names the line to add, with the declaration's `cp_hba_method`).
+Every example declaration lacked it (the three seed fixtures under `salmon-apps/test/fixtures/`, the one in
+`resources/patroni.md`, this test's and the unit tests' `hba0`): each now declares `host replication all 127.0.0.1/32
+scram-sha-256` as its **last** declared line, which is where PR 449 put it, so the directives they configure to are
+byte for byte what they were (the fixture tests that pin them pass unchanged) and no running member's `pg_hba.conf`
+changes. A declaration of an operator's own that relied on PR 449's line is now refused by `config` with that
+message; adding the line as its last declared one keeps its directive unchanged. What PR 449 did, before:
+`ControlPlane.Patroni.Gen.localReplicationHba`
 renders `host replication all 127.0.0.1/32 <cp_hba_method>` right after the declared `cluster_pg_hba` and before the
 roles' lines, unless a declared line already covers a TCP replication connection from `127.0.0.1`
 (`coversLocalReplication`: `host`/`hostnossl`, `replication` among the databases, `127.0.0.1/32`, `127.0.0.0/8` or
@@ -11570,9 +11661,9 @@ roles' lines, unless a declared line already covers a TCP replication connection
 fragment, which salmon never reads; the connection still needs that role's password and its `REPLICATION`
 attribute. Why `127.0.0.1`: `renderPatroni` has `postgresql.listen` on `0.0.0.0` and no `use_unix_socket_repl`, and
 Patroni then makes its local replication connection to `127.0.0.1` (the line this test used to declare, and which
-the earlier runs showed is enough). The test's declaration no longer has the line, and the scenario checks after
-turn-up that every member's `/etc/postgresql/17/main/pg_hba.conf` holds the control plane's line and that `/cluster`
-gives every replica a `timeline` (`awaitReplicaTimelines`).
+the earlier runs showed is enough). The test's declaration declares the line again (last), and the scenario checks
+after turn-up that every member's `/etc/postgresql/17/main/pg_hba.conf` holds it and that `/cluster` gives every
+replica a `timeline` (`awaitReplicaTimelines`).
 
 **What an existing member sees when a declaration without such a line is configured again with this binary**
 (read from the code; **not run** on an existing cluster): the member's directive changes (`cs_pg_hba` gains the line;
@@ -12117,10 +12208,30 @@ truth) and:
   member that was healthy it waits for its health (`waitHealthyIfOthersAnswer`) before returning. `endpoint
   health` is a quorum read, so "healthy" also says the cluster has its quorum. Each step is one report line
   (`NodeLog.say`, counts only). With the control plane's chain this is one member at a time, each healthy before
-  the next is asked, and a membership change can never take a majority down. **Not covered**: two independent
-  drivers running their own `up` at the same instant can both pass the gate before either stops (the chain is what
-  serializes `cp_etcd`); the gate trusts `endpoint health`, so a member that is up but partitioned from the others
-  reads as unhealthy and is counted out, the safe direction. **What an operator sees when a member joins**: the
+  the next is asked, and a membership change can never take a majority down. **Two independent drivers are held
+  apart by an etcd lock** (the owner's answer on PR 453: "take an etcdctl lock around each restart"; before, the PR
+  relied on the chain): a member that is healthy takes `restartLockName` (`salmon/etcd-rolling-restart/<cluster
+  token>`, scoped to the cluster) with `etcdctl lock --ttl=30` (`restartLockTtlSeconds`, the lease) against every
+  declared member's client URL, so the session survives this member's own restart, **before** it asks the gate, and
+  holds it through the restart and the wait for health (`withRestartLock`/`withLockProcess`: the process prints the
+  lock's key once it holds it; afterwards it gets a `SIGINT`, which makes `etcdctl` release the lock and exit, and a
+  `SIGTERM` five seconds later if it has not). A second driver restarting another member of the same cluster waits
+  for the lock, then its gate sees the first member healthy again. **If the lock cannot be taken** (held elsewhere
+  for `etcd_ready_timeout_seconds`, or `etcdctl lock` exits first: TLS, no quorum) `RestartHeld` is thrown with
+  nothing restarted ("the lock ... is held by another driver restarting a member of this cluster; waited N s", or
+  "etcdctl lock ... failed: <its stderr>"): the unit's `up` fails, its dependants are blocked, the next pass asks
+  again. **A driver that crashes holding it** loses it when the lease lapses, 30 s after its `etcdctl` stopped
+  keeping it alive (above a member's ~10 s restart, so the lock does not lapse under a restart). A member that is not
+  healthy takes no lock (stopping it costs nothing, and without quorum no lock could be granted) and restarts as
+  before. The lock's name follows the token, so two drivers applying *different* tokens to one cluster use two
+  names; the token changes only by a declaration's change, and the chain still orders one driver's calls.
+  **Clusters of one or two members** (the owner's answer on PR 453: allow it when the others are healthy) cannot keep
+  a quorum through any restart: the gate allows a restart there only when every other member is healthy
+  (`RestartSmallCluster`), and the cluster then has no quorum for the few seconds the member takes to come back
+  (writes and quorum reads fail meanwhile; Patroni rides it out within its `retry_timeout`, or, with
+  `failsafe_mode`, keeps its leader while it reaches every member). With another member down it holds, as above.
+  The gate trusts `endpoint health`, so a member that is up but partitioned from the others reads as unhealthy and is
+  counted out, the safe direction. **What an operator sees when a member joins**: the
   newcomer's declaration (`em_join: true`) is a new `config`; `run up` calls the founders one after the other, each
   says "restarting this running member: 2 other member(s) healthy, a quorum of 2 of 3 kept without it", restarts
   (the cluster keeps its quorum: on the VMs, a writer through all three endpoints saw no failed write and no gap
@@ -12149,7 +12260,14 @@ truth) and:
   repeated the first: seed 38/23/14 s, rolling 10/10/11 s, recovered 10/10/11 s, every restart alone and healthy at
   return, writes 276 attempts, 0 failed, longest gap 620 ms.
   **Not run**: a real newcomer through the gate on machines (the join itself ran in PR 439's Layer 2 by hand and
-  in T7), the ssh self-calls, two independent drivers at once, `run serve`.
+  in T7), the ssh self-calls, two salmon drivers at once, the lock on real etcd (step (f)'s sub-step 5, which holds
+  it with a hand-run `etcdctl lock`, is written but did not run: the one VM run allowed stopped at step (g)'s
+  verdict before it), `run serve`.
+  **The lock** (PR 453), Layer 0 (`Test/EtcdSpec.hs`, "the restart lock"): the name, the argv (every member's client
+  URL, the client TLS files, `lock --ttl=30 NAME`, no `--command-timeout`), and `withLockProcess` with `sh` standing
+  in for `etcdctl`: the action runs once a line is printed and the process is interrupted afterwards; a process that
+  prints nothing for the wait throws "held by another driver" with nothing run; one that exits first throws with its
+  stderr; an action that throws still releases.
 - Refused besides: client = peer port, an etcd port that a co-located Postgres, Patroni REST API, HAProxy listener
   or exporter, bouncer, pgbouncer_exporter (`mon_pgbouncer`, added at the rebase) or node_exporter already uses on that ssh host, duplicate names or addresses, bad names,
   relative paths, a token that is not a plain word, a non-positive timeout.
