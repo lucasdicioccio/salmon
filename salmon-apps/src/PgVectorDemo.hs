@@ -50,6 +50,7 @@ import System.IO (hPutStrLn, stderr)
 import Text.Printf (printf)
 
 import qualified Salmon.Builtin.CommandLine as CLI
+import qualified Salmon.Builtin.Console as Console
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import qualified Salmon.Builtin.Nodes.ClipCpp as ClipCpp
@@ -65,6 +66,8 @@ import SreBox.PgVectorDemo (Demo (..), Embedder, Hit (..), Input (..), clipEmbed
 
 main :: IO ()
 main = do
+    -- before argv is read: UTF-8 whatever the locale ("Salmon.Builtin.Console")
+    Console.setupConsole
     args <- getArgs
     case args of
         ("search" : rest) -> withArgs rest searchMain

@@ -27,7 +27,7 @@ import qualified Options.Applicative
 import Options.Generic
 import System.Exit (exitFailure)
 import Control.Exception (IOException, try)
-import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, hSetEncoding, mkTextEncoding, openFile, stderr, stdin, stdout)
+import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, openFile, stderr, stdin, stdout)
 import qualified System.Posix.IO as Posix
 
 import Salmon.Op.Actions (Act (..))
@@ -66,6 +66,7 @@ import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 -- matches on. Nothing here needs a 'CheckResult'.
 import Salmon.Actions.UpDown as UpDown hiding (Failure, Success)
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Console as Console
 import qualified Salmon.Op.Window as Window
 import Salmon.Reporter
 import qualified Salmon.Builtin.NodeLog as NodeLog
@@ -831,10 +832,33 @@ instance (ToJSON seed) => ToJSON (Command seed)
 instance FromJSON BaseCommand
 instance ToJSON BaseCommand
 
+{- | Read the command line with this parser, after 'Console.setupConsole':
+what every binary's @main@ reads its 'Command' with, in place of
+'Options.Applicative.execParser'.
+
+Setting the console up here, and not in 'execCommandOrSeed', is the point:
+GHC decodes @argv@ with the file-system encoding of the moment it is read,
+so under @LANG=C@ a seed argument such as @--dir \/srv\/r\233@ read before
+'Console.setupConsole' is two undecodable bytes, and two U+FFFD once it is
+'Text' in the directive. Here it reads as UTF-8 whatever the locale, and
+stdout, stderr, stdin and file names are UTF-8 from the first line printed
+(see "Salmon.Builtin.Console"). This is the only call in a binary built this
+way; the role supervisor ('Salmon.Builtin.RoleSupervisor.roleMainWith') makes
+its own, for the same reason.
+-}
+parseCommandLine :: ParserInfo a -> IO a
+parseCommandLine pinfo = do
+    Console.setupConsole
+    execParser pinfo
+
 {- | Function to combine a configuration system (based on a seed).
 todo: consider adding some non-det when the graph depends not just on a seed but also on reading a variable in the directive
 - either at the configure step: then the seed must contain enough to build the ops
 - either in the expand phase from the directive
+
+The console's encodings are set before the command line is read, by
+'parseCommandLine', not here: by the time a 'Command' reaches this function
+@argv@ has already been decoded.
 -}
 execCommandOrSeed ::
     forall directive seed.
@@ -917,29 +941,6 @@ data ServeHooks = ServeHooks
 defaultServeHooks :: ServeHooks
 defaultServeHooks = ServeHooks [] Nothing True []
 
-{- | UTF-8 on these handles whatever the locale (the owner's answer to PR
-455's Q1, 2026-12-21). GHC gives the standard handles the locale's encoding
-and throws on a character it cannot carry: under @LANG=C@ (ASCII, the
-default of many container images) the first non-ASCII character in a
-report, or in a node's streamed line ("Salmon.Reporter.Tagged"'s
-'Tagged.reportNodeLogText', which runs on the node's own thread), threw
-@commitAndReleaseBuffer: invalid argument@, and the node failed (#445).
-
-@//TRANSLIT@ only matters for a lone surrogate (a byte of a non-UTF-8 file
-name in a 'String'), which prints as @?@ instead of throwing; every other
-character is written as its UTF-8 bytes. Under a UTF-8 locale this changes
-no byte. Only the two output handles: @stdin@ and the file-system encoding
-keep the locale's here. PR 458 ("Salmon.Builtin.Console", reworked to the
-same answer) also sets UTF-8 on these two handles, first thing in this same
-function, and covers @stdin@ and file names besides: with both in, the
-second call sets the encoding the first already set, and this one is
-redundant. A handle that is closed or not a text handle is left as it is.
--}
-utf8Console :: [Handle] -> IO ()
-utf8Console hs = do
-    enc <- mkTextEncoding "UTF-8//TRANSLIT"
-    forM_ hs $ \h -> void (try (hSetEncoding h enc) :: IO (Either IOException ()))
-
 -- | 'execCommandOrSeedWithRewrites' with 'ServeHooks' for @run serve@; the
 -- other commands ignore them.
 execCommandOrSeedHooked ::
@@ -954,10 +955,6 @@ execCommandOrSeedHooked ::
     Command seed ->
     IO ()
 execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
-    -- before anything is printed: UTF-8 on stdout and stderr whatever the
-    -- locale (PR 455, Q1), so a non-ASCII character no longer throws out of
-    -- a reporter under LANG=C ('utf8Console')
-    utf8Console [stdout, stderr]
     case cmd of
         (Run (RunUp Nothing _ fmt wins override phase)) -> do
             (upR, sayContained) <- countingContained (updownFor fmt)

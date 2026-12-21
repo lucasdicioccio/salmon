@@ -3,7 +3,7 @@
 module Migrator where
 
 import qualified Data.Text as Text
-import Options.Applicative (execParser, fullDesc, header, info, progDesc)
+import Options.Applicative (fullDesc, header, info, progDesc)
 import Options.Generic (ParseRecord (..))
 
 import qualified Salmon.Actions.Serve as Serve
@@ -27,7 +27,7 @@ main :: IO ()
 main = do
     let desc = fullDesc <> progDesc "Standalone db migration tool" <> header "for Postgres"
     let opts = info parseRecord desc
-    cmd <- execParser opts
+    cmd <- CLI.parseCommandLine opts
     -- the apt-get collection is a registered rewrite rather than an
     -- `Op -> Op` applied inside `program` below: a rewrite runs after the
     -- fold, so it sees every declaration `run serve` currently holds and

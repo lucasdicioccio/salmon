@@ -72,6 +72,7 @@ library
                    , Salmon.Builtin.Cards.Postgres
                    , Salmon.Builtin.Guarded
                    , Salmon.Builtin.CommandLine
+                   , Salmon.Builtin.Console
                    , Salmon.Builtin.RoleSupervisor
                    , Salmon.Builtin.Helpers
                    , Salmon.Builtin.Migrations

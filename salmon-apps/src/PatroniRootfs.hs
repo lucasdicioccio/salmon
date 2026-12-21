@@ -40,7 +40,7 @@ import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
-import Options.Applicative (auto, command, execParser, fullDesc, header, helper, info, long, many, optional, option, progDesc, strOption, subparser, value, (<**>))
+import Options.Applicative (auto, command, fullDesc, header, helper, info, long, many, optional, option, progDesc, strOption, subparser, value, (<**>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Environment (lookupEnv)
@@ -66,7 +66,7 @@ main = do
             fullDesc
                 <> progDesc "Root filesystems for the three-VM Patroni test harness"
                 <> header "salmon-patroni-rootfs"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -- | The root, the guests to build (none: all three), and who owns @\/etc\/ssh@ (none: 'unprivilegedUser').

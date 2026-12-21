@@ -21,7 +21,7 @@ module Main (main) where
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Options.Applicative (execParser, fullDesc, header, hsubparser, info, long, metavar, progDesc, strOption, value, command, (<**>), helper)
+import Options.Applicative (fullDesc, header, hsubparser, info, long, metavar, progDesc, strOption, value, command, (<**>), helper)
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 
@@ -103,5 +103,5 @@ program = Track $ \case
 
 main :: IO ()
 main = do
-    cmd <- execParser (info parseRecord (fullDesc <> header "salmon-ops-self-upload-fixture"))
+    cmd <- CLI.parseCommandLine (info parseRecord (fullDesc <> header "salmon-ops-self-upload-fixture"))
     CLI.execCommandOrSeed reportPrint configure program cmd

@@ -28,7 +28,7 @@ import qualified Data.Aeson.Types as Aeson
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
-import Options.Applicative (execParser, fullDesc, header, info, progDesc)
+import Options.Applicative (fullDesc, header, info, progDesc)
 import Options.Generic (ParseRecord (..))
 import System.Directory (makeAbsolute)
 import System.FilePath (isAbsolute, takeDirectory, (</>))
@@ -56,7 +56,7 @@ main = do
             fullDesc
                 <> progDesc "A Postgres pair, its bouncers, application instances, load balancers and DNS, from one declaration"
                 <> header "salmon-control-plane"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
 
 {- | Reads the declaration and derives the directive, refusing (with every

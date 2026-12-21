@@ -110,7 +110,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import GHC.Generics (Generic)
-import Options.Applicative (command, execParser, fullDesc, header, help, helper, info, long, many, optional, progDesc, strOption, subparser, switch, value, (<**>))
+import Options.Applicative (command, fullDesc, header, help, helper, info, long, many, optional, progDesc, strOption, subparser, switch, value, (<**>))
 import Options.Generic (ParseRecord (..))
 import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, doesFileExist, getXdgDirectory, makeAbsolute, renameFile)
 import System.Exit (ExitCode (..))
@@ -146,7 +146,7 @@ main = do
             fullDesc
                 <> progDesc "A ClickHouse cluster under rootless podman: Keeper, replicas, migrations ON CLUSTER, scheduled backups and a restore drill"
                 <> header "salmon-toy-clickhouse"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 -------------------------------------------------------------------------------

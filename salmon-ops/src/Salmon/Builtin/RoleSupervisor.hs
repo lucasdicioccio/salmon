@@ -115,6 +115,7 @@ import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
+import qualified Salmon.Builtin.Console as Console
 import Salmon.Builtin.Extension (Extension, Track')
 import qualified Salmon.Builtin.Nodes.SalmonInit as SalmonInit
 import qualified Salmon.Builtin.Nodes.SalmonInit.Protocol as P
@@ -254,6 +255,9 @@ roleMainWith ::
     (SalmonInit.Client -> Track' directive) ->
     IO ()
 roleMainWith role serveR r rewrites configure mkProgram = do
+    -- before argv is read, and once for every personality: UTF-8 whatever
+    -- the locale ("Salmon.Builtin.Console")
+    Console.setupConsole
     prog <- getProgName
     args <- getArgs
     underInit <- isJust <$> lookupEnv P.channelEnv

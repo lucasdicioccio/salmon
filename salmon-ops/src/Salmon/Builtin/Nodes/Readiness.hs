@@ -58,7 +58,10 @@ import qualified Data.Text as Text
 import GHC.Clock (getMonotonicTimeNSec)
 import qualified Network.Socket as Net
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (proc)
+-- bytes, not the locale's encoding: the output is not read, but decoding it
+-- would throw on a non-ASCII byte under LANG=C and fail a probe that passed
+import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Timeout (timeout)
 
 import Salmon.Actions.UpDown (CheckResult (..))

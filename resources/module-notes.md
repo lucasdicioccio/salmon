@@ -9045,12 +9045,11 @@ locale"): `CommandLine.utf8Console [stdout, stderr]` is the first thing `execCom
 `execCommandOrSeed*` binary and the role supervisor): `UTF-8//TRANSLIT` on both, so every character is written as its
 UTF-8 bytes and only a lone surrogate (a non-UTF-8 file name's byte in a `String`) prints `?`. Under a UTF-8 locale no
 byte changes. Kept to what the crash needs: `stdin`, file contents and the file-system encoding keep the locale's.
-PR #458 (open; `Salmon.Builtin.Console.setupConsole`, at the same spot, said to be reworked to the same answer with
-the file-system encoding as well) overlaps: with both, two calls set the same encoding on the same handles and
-`utf8Console` is redundant; if #458 kept the locale's encoding, the later call wins, so a conflict resolution keeps
-`utf8Console` after `setupConsole`. Layer 0: `Test.BinaryOutputSpec`'s "utf8Console" case (a file handle given the
+**Folded into `Salmon.Builtin.Console.setupConsole` by PR #458** (owner's answers on #458, 2026-12-21): `utf8Console` and
+its call in `execCommandOrSeedHooked` are gone; the same encoding is set once per process, before `argv` is read (see
+the `Salmon.Builtin.Console` section). Layer 0: `Test.BinaryOutputSpec`'s "utf8Console" case (a file handle given the
 ASCII encoding a C locale gives `stdout` throws on a node's non-ASCII line through `Tagged.reportNodeLogText`, and after
-`utf8Console` writes its UTF-8 bytes; the process's own handles are shared by the suite's groups and are not switched). A real binary
+`utf8Console`, now `Console.prepareOutputHandle`, writes its UTF-8 bytes; the process's own handles are shared by the suite's groups and are not switched). A real binary
 too: `salmon-ops-serve-fixture config … --build 2 | run up` under `env -i LC_ALL=C`, a fake `sleep` printing `café —
 end` from the streamed build node: exit 0, the line out as its UTF-8 bytes (same bytes under `C.UTF-8`); an older
 build without the change failed that node with `commitAndReleaseBuffer` and exited 1. Not run: `stdin` or a non-ASCII
@@ -13236,3 +13235,93 @@ family having driver + docker with `--gpus` + gcloud, `install-nvidia-driver`, `
 and an empty or absent prefix, the label filter syntax, the boot disk being deleted with the instance (the teardown
 check is what would notice). No binary yet (`config`/`run` CLI); no JSON instances for the spec.
 
+
+## `Salmon.Builtin.Console`: a non-UTF-8 locale and non-ASCII text (feature `2d47b5ea`)
+
+**The defect (#445, reproduced on master with `salmon-ops-serve-fixture`).** GHC gives `stdout`/`stderr`/`stdin` the
+locale's encoding and throws on a character it cannot carry. Under `LANG=C`/`LC_ALL=C`/`POSIX` (ASCII), a node's
+streamed line with a non-ASCII character threw `<stdout>: commitAndReleaseBuffer: invalid argument (cannot encode
+character …)` from `Tagged.reportNodeLogText` *inside that node's `up`* (the `NodeLog` sink runs on the node's thread):
+the node failed and its dependants were `Blocked`. A non-ASCII path in a report line ended the whole `run`
+(`commitBuffer`, exit 1).
+
+**UTF-8 whatever the locale (owner's answers on #458, 2026-12-21; first pushed as option (a), the locale's encoding
+with `?`, and reworked).** `Console.setupConsole` sets, once per process: `stdout`/`stderr` `UTF-8//TRANSLIT` (every
+character as its UTF-8 bytes; only a lone surrogate prints `?`), `stdin` `UTF-8//ROUNDTRIP`, and the **file-system
+encoding** (`GHC.IO.Encoding.setFileSystemEncoding`: file names, this process's `argv` and environment) and the
+**foreign encoding** (`setForeignEncoding`: what "System.Process" encodes a child's argv with, and C strings handed to
+foreign libraries) `UTF-8//ROUNDTRIP`. **Where it is called, and why not in `execCommandOrSeed`**: GHC decodes `argv` with the file-system
+encoding in force when `getArgs` runs, and every binary parses its command line in its own `main` before calling
+`execCommandOrSeed`, so a call inside `execCommandOrSeedHooked` (where #455's `utf8Console` was) is too late for `argv`:
+under `C` the seed argument `--marker /srv/café` would be two undecodable bytes, U+FFFD twice in the directive. So
+it is called by `CommandLine.parseCommandLine` (`setupConsole` then `execParser`), which every in-tree binary's `main`
+now reads its `Command` with instead of `execParser`; by `RoleSupervisor.roleMainWith` (first line, before `getArgs`,
+every personality); and directly by the two mains that read `getArgs` first (`PgVectorDemo`,
+`DebianPackagesFixture`). #455's `CommandLine.utf8Console` and its call are removed: one function, one call per
+process. **Consequence**: a binary outside this tree (the personal apps) that still calls `execParser` itself no
+longer gets UTF-8 output from #455's call; it needs `CLI.parseCommandLine` (one word). Binaries not built on
+`execCommandOrSeed` (`salmon-report`, `salmon-fleet`, `salmon-tui`, the fixtures that only read `getArgs`) are
+unchanged. **stdin**: `UTF-8//ROUNDTRIP`, the same as `argv`, so a `serve` seed line reads exactly like the same seed
+given as arguments; an invalid byte neither ends the command channel (`hGetLine` used to throw) nor changes (a path
+holding it opens the same file). `TRANSLIT` there would turn it into U+FFFD and name another file. **A file name
+that is not valid UTF-8 round-trips**: each undecodable byte is a lone surrogate (U+DC80–U+DCFF) in the `String`,
+encoded back to the same byte, so salmon opens/lists/removes the right file; printed on the console it is `?`; once
+in `Text` (a seed field of type `Text`, any JSON directive) it is U+FFFD, so a directive cannot name such a file.
+**Not changed**: the locale encoding (`setLocaleEncoding`), which every other handle is opened with: file contents a
+node reads/writes as `String` or `Data.Text.IO` (under `C` a non-ASCII one still fails, as on master), the
+`--listen` socket's lines, child pipes read as text. Under a UTF-8 locale no output byte changes but a lone surrogate's (`?` where it used to throw),
+and `argv`/file names decode as before; a child's argv now keeps a stray byte (lone surrogate) it used to drop. `--json`/`--json-log` (`Tagged.reportJSONLines`) were already safe: aeson's
+UTF-8 bytes through `hPut`. Node log files (`Binary` `AppendTo`, `Detached`'s log) are written by the child on an
+inherited fd: no decoding involved.
+
+**Child output is never decoded with the locale's decoder now** (bytes, then `decodeUtf8Lenient`, as
+`Binary.decodeLine` already did): `Daemon`'s pump (it read with `IO.hGetLine`; the first undecodable byte ended the
+pump, the pipe was no longer drained, and the service blocked for ever once it had written a pipe buffer more; one
+line's `Output` or reporter throwing no longer stops the reading either, asynchronous exceptions still do),
+`Readiness.runProbe`'s command (a probe that exited 0 but printed a byte that does not decode was failed), `getcap`
+(`Capabilities`), `ip route get` (`Routes`), `systemctl show` (`Patroni.checkReload`, `Systemd.Job`), the `systemctl`
+and `podman` reads and the `chown`/`pull` failure text of `Podman.Quadlet`, `PgBouncer.md5AuthHash` (the password now
+goes in as UTF-8 bytes; openssl's stderr is now captured and dropped instead of inherited), `ControlPlane.Patroni.Ops.runScript`
+(script in as UTF-8) and `Report.run` (salmon-report). Nothing that was `captured` became streamed. `salmon-apps` now
+depends on `process-extras` (already in the plan through `salmon-ops`). No rendered `ref`/`help`/`notes`/unit
+changes.
+
+**Not changed:** the toys' and `DocsSync`'s String reads (`GcpToy`, `QemuPgHaToy`, `ClickHouseToy`; `DocsSync` reads
+`git ls-files` paths, in the locale encoding of its pipe); `Serve.loadFile` (`readFile` of a seed file, in
+the locale's encoding); the `--listen` socket's `hGetLine` (an undecodable line drops that client, it does not crash);
+binaries that do not go through `execCommandOrSeed` (`salmon-report`, `salmon-fleet`, `salmon-tui`) keep GHC's
+default handles; the experimental package was not swept.
+
+**What ran (first push, option (a)).** `salmon-ops-serve-fixture` (a fake `sleep` on `PATH` makes its streamed
+`--build` node print `café — bytes \377 end`) under `env -i LC_ALL=C`/`LANG=C`: before, the build node failed and
+the run exited 1; after, exit 0. `run serve` with a non-ASCII seed line on stdin: before, `<stdin>: hGetLine: invalid
+argument`; after, read. `--json` outputs unchanged. **What ran (rework, UTF-8 whatever the locale).** Found while
+testing it: "System.Process" encodes a child's argv with GHC's *foreign* encoding (the locale's, with a failure
+mode that drops what it cannot encode), not the file-system encoding: a compiled GHC 9.10.3 program under
+`env -i LC_ALL=C` passing `caf\233` to `sh` gave the child `caf`, and a lone surrogate is dropped under any locale;
+so `setupConsole` sets the foreign encoding too. `Test.ConsoleEncodingSpec` (`-p '/non-UTF-8 locale/'`, 12 cases):
+6 Layer 0 (file handles given the ASCII encoding a C locale gives `stdout`: an unprepared one throws; prepared, a
+node's line is its UTF-8 bytes; same bytes on a UTF-8 handle; a lone surrogate prints `?`; a `stdin` line `caf\303\251
+\377` reads as `café` plus U+DCFF; `fileNameEncoding` decodes `r\377\303\251` to `r`, U+DCFF, `é` and encodes it back to
+the same bytes) and 6 Layer 1: four run the real `salmon-ops-self-upload-fixture` (`cabal test` puts it on `PATH`)
+under an environment of `LC_ALL=C` only, arguments made by `printf` in `/bin/sh` (this process cannot pass a stray
+byte through "System.Process", above): `config push --marker /srv/café` puts `"/srv/café"` in the directive; `run up`
+of a `DirMark` directive for `DIR/café` exits 0 and the file is named `caf\303\251`; `run up --plan 'plan\377'` of a
+file of that name that does not parse prints `failed to json-parse plan plan?:` (found, so the byte round-tripped,
+and printed `?`); `run up` of a push with `--remote-dir ré`, stand-in `ssh`/`rsync` recording their argv and a
+`dpkg-query` saying both packages are installed: `ssh` gets `mkdir -p r\303\251`. The other two are the daemon pump
+and probe cases. **Against a fixture built with only #455's `utf8Console` behaviour** (stdout/stderr): 3 of the 4
+binary cases fail: the directive holds `/srv/caf` U+FFFD U+FFFD, `run up` fails, and `ssh` gets `mkdir -p r`
+(silently). The `plan\377` case passes there too: GHC's default file-system encoding already round-trips a stray
+byte, and #455 already printed it `?`. `Test.BinaryOutputSpec`'s case (#455's, now on `Console.prepareOutputHandle`)
+passes. Regressions, podman not on `PATH`: `-p '/non-UTF-8/ || /Layer 0/ || /Daemon/ || /Readiness/ || /Quadlet/ ||
+/quadlet/ || /Patroni/ || /PgBouncer/ || /Job/ || /Binary/ || /Capabilit/ || /Routes/ || /ReportJson/ || /Serve/ ||
+/serve/ || /RoleSupervisor/ || /CommandLine/'`: 1783 passed (40 container/VM cases among them skip loudly).
+`cabal build all` succeeds. **Not run:** a real non-ASCII `apt-get`
+run; an ISO-8859 locale (none installed here: glibc falls back to C); a binary other than the self-upload fixture
+under `C` after the rework (every in-tree binary goes through the same `parseCommandLine`; the role supervisor's
+`roleMainWith` call and the two direct calls in `PgVectorDemo`/`DebianPackagesFixture` only build; the experimental
+`TunnelTurnup`'s one-word change was not built, the package being outside `cabal.project`); `run serve` with a
+non-ASCII seed on stdin after the rework (Layer 0 only: the `stdin` case); the converted `getcap`, `ip route get`,
+`systemctl show`, `podman`, `openssl` and `sh -s` reads against their real tools under a C locale (they build, and
+their modules' existing cases pass).

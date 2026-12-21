@@ -241,7 +241,10 @@ import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, (</>))
 import System.Posix.Files (setFileMode)
 import System.Posix.Types (FileMode)
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (proc)
+-- bytes, decoded as UTF-8 leniently: never the locale's encoding, which
+-- throws on a non-ASCII byte under LANG=C
+import System.Process.ByteString (readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -1119,7 +1122,7 @@ checkJobInstalled c = do
                     )
                     ""
             pure $ case code of
-                ExitSuccess -> interpretGenerated declared (Text.pack out)
+                ExitSuccess -> interpretGenerated declared (Text.decodeUtf8Lenient out)
                 ExitFailure _ -> Unknown
         other -> pure other
 
@@ -1306,7 +1309,7 @@ hostDirNode c b d =
         Just o -> do
             (code, _out, err) <- readCreateProcessWithExitCode (proc "chown" (chownArgs o path)) ""
             when (code /= ExitSuccess) $
-                throwIO (HostDirFailed path ("chown " <> o <> ": " <> Text.strip (Text.pack err)))
+                throwIO (HostDirFailed path ("chown " <> o <> ": " <> Text.strip (Text.decodeUtf8Lenient err)))
 
 -- | @chown -- OWNER PATH@, on the directory alone.
 chownArgs :: Text -> FilePath -> [String]
@@ -1374,7 +1377,7 @@ imageNode c =
                 (code, _out, err) <- readCreateProcessWithExitCode (proc "podman" (imagePullArgs c)) ""
                 case code of
                     ExitSuccess -> pure ()
-                    ExitFailure n -> throwIO (ImageUnavailable c.containerImage n (Text.strip (Text.pack err)))
+                    ExitFailure n -> throwIO (ImageUnavailable c.containerImage n (Text.strip (Text.decodeUtf8Lenient err)))
             }
 
 -- | @podman image exists IMAGE@: exits 0 when the local store has it, 1 when not.
@@ -1456,7 +1459,7 @@ runningLabel c = do
             )
             ""
     pure $ case code of
-        ExitSuccess -> Just (Text.pack out)
+        ExitSuccess -> Just (Text.decodeUtf8Lenient out)
         ExitFailure _ -> Nothing
 
 {- | 'interpretRunning', also satisfied by a container whose label is the
@@ -1542,7 +1545,7 @@ sampleUnit :: Container -> IO (Maybe UnitSample)
 sampleUnit c = do
     (code, out, _err) <- readCreateProcessWithExitCode (proc "systemctl" (sampleArgs c)) ""
     pure $ case code of
-        ExitSuccess -> Just (parseSample (Text.lines (Text.pack out)))
+        ExitSuccess -> Just (parseSample (Text.lines (Text.decodeUtf8Lenient out)))
         ExitFailure _ -> Nothing
 
 {- | Is a unit that @systemctl restart@ just reported started still the

@@ -29,7 +29,7 @@ module GuestFixtures (
 import Data.Aeson (FromJSON, ToJSON (..), defaultOptions, genericToEncoding, genericToJSON, omitNothingFields)
 import Data.Text (Text)
 import GHC.Generics (Generic)
-import Options.Applicative (command, execParser, fullDesc, header, helper, info, long, many, metavar, optional, progDesc, strOption, subparser, switch, (<**>))
+import Options.Applicative (command, fullDesc, header, helper, info, long, many, metavar, optional, progDesc, strOption, subparser, switch, (<**>))
 import qualified Options.Applicative as Opt
 import Options.Generic (ParseRecord (..))
 import System.Directory (doesFileExist, makeAbsolute)
@@ -50,7 +50,7 @@ main = do
             fullDesc
                 <> progDesc "Builds the Layer 3 guest fixtures in a container of the guests' Debian release (rootless podman)"
                 <> header "salmon-guest-fixtures"
-    cmd <- execParser (info parseRecord desc)
+    cmd <- CLI.parseCommandLine (info parseRecord desc)
     CLI.execCommandOrSeed reportPrint configure program cmd
 
 data Seed = SeedBuild

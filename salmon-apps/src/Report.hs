@@ -144,7 +144,8 @@ import qualified Options.Applicative as O
 import System.Exit (ExitCode (..))
 import System.IO (IOMode (ReadMode), hFlush, stdout, withBinaryFile)
 import System.IO.Error (ioeGetErrorString)
-import System.Process (readProcessWithExitCode)
+import qualified Data.Text.Encoding as TextEncoding
+import System.Process.ByteString (readProcessWithExitCode)
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
@@ -398,7 +399,8 @@ run cmd args = do
     r <- try (readProcessWithExitCode cmd args "")
     pure $ case r of
         Left (e :: IOError) -> Left (Text.pack cmd <> " could not run: " <> Text.pack (ioeGetErrorString e))
-        Right (code, out, err) -> Right (code, Text.pack (out <> err))
+        -- bytes decoded as UTF-8 leniently, not in the locale's encoding
+        Right (code, out, err) -> Right (code, TextEncoding.decodeUtf8Lenient (out <> err))
 
 upnpProbe :: IO Finding
 upnpProbe = do

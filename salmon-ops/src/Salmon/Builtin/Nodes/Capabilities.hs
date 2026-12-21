@@ -19,7 +19,9 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 
 import GHC.IO.Exception (ExitCode (..))
-import System.Process (readProcessWithExitCode)
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import System.Process.ByteString (readProcessWithExitCode)
 import System.Process.ListLike (proc)
 
 -------------------------------------------------------------------------------
@@ -65,7 +67,10 @@ grantCapabilities r setcapBin path caps =
 -}
 skipIfCapabilitiesGranted :: FilePath -> [Capability] -> IO CheckResult
 skipIfCapabilitiesGranted path caps = do
-    (code, out, _err) <- readProcessWithExitCode "getcap" [path] ""
+    -- bytes decoded leniently: the output names the path, which under
+    -- LANG=C would not decode in the locale's encoding if it is not ASCII
+    (code, outBytes, _err) <- readProcessWithExitCode "getcap" [path] ""
+    let out = Text.unpack (Text.decodeUtf8With Text.lenientDecode outBytes)
     pure $ case code of
         ExitSuccess | all (\c -> Text.unpack c `isInfixOf` out) caps -> Success
         _ -> Failure ("capabilities not granted on " <> Text.pack path)
