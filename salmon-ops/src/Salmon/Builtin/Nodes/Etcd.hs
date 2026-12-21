@@ -33,13 +33,14 @@ module Salmon.Builtin.Nodes.Etcd where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, SomeException, throwIO, try)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:?))
 import qualified Data.ByteString as ByteString
 import Data.List (nub, sort, sortOn, (\\))
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import GHC.Clock (getMonotonicTime)
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
 import System.Process.ListLike (proc)
@@ -47,6 +48,7 @@ import qualified System.Posix.Types as Posix
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), justInstall)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -388,6 +390,11 @@ isBootstrapped cfg = doesDirectoryExist (cfg.etcd_data_dir </> "member")
 and on top a node whose @check@ is 'checkMember'.
 
 The unit watches the config file, so a changed config restarts the service.
+That restart is __rolling__ ('rollingRestart', projectz feature @3ab5b375@):
+a member that is running and healthy is restarted only when the other
+members keep a quorum without it, and the unit's @up@ returns only once it
+is healthy again, so a driver that calls the members one after the other
+(the control plane's chain) never has two of them down at once.
 @down@ stops the service (through the unit node) and deliberately leaves the
 data directory alone: it is the cluster's memory, and removing it is how a
 member comes back claiming to be somebody else.
@@ -504,8 +511,14 @@ etcdMemberWith opts phase r systemctl etcdBin etcdctlBin cfg =
             , down = pure ()
             }
   where
+    -- the unit's @up@ (a restart once the watched config changed) goes
+    -- through the quorum gate and waits for health afterwards: 'rollingRestart'.
+    -- Only @up@ is amended: the node's ref, help and notes are the unit's own.
     service :: Op
-    service = serviceNode [cfg.etcd_config_file] r systemctl (Track $ \_ -> prereqs) (unitConfig cfg)
+    service =
+        amendNode
+            (\e -> e{up = rollingRestart (NodeLog.say e.ref) cfg e.up})
+            (serviceNode [cfg.etcd_config_file] r systemctl (Track $ \_ -> prereqs) (unitConfig cfg))
 
     serviceNode
         | opts.mo_fresh_unit = Systemd.systemdServiceWatchingFresh Systemd.PlainDigest
@@ -576,3 +589,156 @@ waitHealthy cfg = go (max 1 cfg.etcd_ready_timeout_seconds)
                 when (left <= 1) $ throwIO (NotHealthy "no verdict")
                 threadDelay 1000000
                 go (left - 1)
+
+-------------------------------------------------------------------------------
+
+{- | Thrown instead of restarting a running member whose absence would cost
+the cluster its quorum.
+-}
+newtype RestartHeld = RestartHeld Text
+
+instance Show RestartHeld where
+    show (RestartHeld why) = "etcd: restart of a running member held: " <> Text.unpack why
+
+instance Exception RestartHeld
+
+{- | What 'restartDecision' allows, and why. The counts are: healthy
+/other/ members, the cluster's size (this member included), its quorum.
+-}
+data RestartVerdict
+    = -- | this member is not healthy (stopped, failing, or not this unit's yet): restarting it costs no quorum
+      RestartNotRunning
+    | -- | the other healthy members are a quorum of the cluster without this one
+      RestartKeepsQuorum Int Int Int
+    | -- | a cluster of one or two members, which no restart leaves a quorum: allowed only with every other member healthy, so the quorum is lost for the restart's few seconds and no longer (size)
+      RestartSmallCluster Int
+    | -- | held: restarting now would leave fewer healthy members than a quorum
+      RestartWouldLoseQuorum Int Int Int
+    deriving (Eq, Show)
+
+-- | Whether a verdict lets the restart go.
+restartAllowed :: RestartVerdict -> Bool
+restartAllowed RestartWouldLoseQuorum{} = False
+restartAllowed _ = True
+
+-- | A quorum of a cluster of @n@ members: a majority.
+quorumOf :: Int -> Int
+quorumOf n = n `div` 2 + 1
+
+{- | The rolling-restart decision, pure: is this member healthy, how many
+members the cluster lists (this one included, an added-but-unstarted one
+included: it counts in the quorum), and how many of the /others/ answered
+healthy.
+
+Never restarts a member whose absence leaves fewer healthy members than a
+quorum, so a majority is never down at once through this node; a member
+that is not healthy is never held (stopping it changes nothing, and holding
+it would keep a broken member down).
+-}
+restartDecision :: Bool -> Int -> Int -> RestartVerdict
+restartDecision selfHealthy size healthyOthers
+    | not selfHealthy = RestartNotRunning
+    | healthyOthers >= quorumOf size = RestartKeepsQuorum healthyOthers size (quorumOf size)
+    | size <= 2 && healthyOthers >= size - 1 = RestartSmallCluster size
+    | otherwise = RestartWouldLoseQuorum healthyOthers size (quorumOf size)
+
+-- | The report text of a verdict (public: counts only).
+renderRestartVerdict :: RestartVerdict -> Text
+renderRestartVerdict v = case v of
+    RestartNotRunning -> "this member is not healthy: starting it costs no quorum"
+    RestartKeepsQuorum h n q -> "restarting this running member: " <> showT h <> " other member(s) healthy, a quorum of " <> showT q <> " of " <> showT n <> " kept without it"
+    RestartSmallCluster n -> "restarting this running member of a cluster of " <> showT n <> ": no restart keeps a quorum of so few, every other member is healthy, the quorum is lost until it is back"
+    RestartWouldLoseQuorum h n q -> "only " <> showT h <> " other member(s) healthy, and a quorum of " <> showT n <> " members is " <> showT q <> ": restarting this one now would lose it"
+  where
+    showT :: Int -> Text
+    showT = Text.pack . show
+
+-- | One member as @member list -w json@ reports it, for its client URLs.
+data Peer = Peer {peer_urls :: [Text], peer_client_urls :: [Text]}
+    deriving (Eq, Show)
+
+newtype Peers = Peers [Peer]
+
+instance FromJSON Peer where
+    parseJSON = withObject "member" $ \o ->
+        Peer <$> o .:? "peerURLs" .!= [] <*> o .:? "clientURLs" .!= []
+
+instance FromJSON Peers where
+    parseJSON = withObject "member list" $ \o -> Peers <$> o .:? "members" .!= []
+
+parsePeers :: ByteString.ByteString -> Either Text [Peer]
+parsePeers bs = case eitherDecodeStrict bs of
+    Left e -> Left (Text.pack e)
+    Right (Peers ps) -> Right ps
+
+{- | What 'restartDecision' is given, asked of the cluster: this member's
+health; if healthy, the member list it serves and the health of every
+other listed member at its first client URL (none, for a member added and
+not started: not healthy). A member list that cannot be read while this
+member is healthy is a 'Left', which holds the restart.
+-}
+observeRestart :: EtcdConfig -> IO (Either Text RestartVerdict)
+observeRestart cfg = do
+    selfHealthy <- either (\(_ :: SomeException) -> False) id <$> try (askHealth cfg selfUrl)
+    if not selfHealthy
+        then pure (Right (restartDecision False 0 0))
+        else do
+            listed <- try (askMembers cfg selfUrl)
+            case either (Left . shortErr) parsePeers listed of
+                Left e -> pure (Left ("member list: " <> e))
+                Right peers -> do
+                    let others = [p | p <- peers, cfg.etcd_self.member_peer_url `notElem` p.peer_urls]
+                    healths <- mapM healthOf others
+                    pure (Right (restartDecision True (length peers) (length (filter id healths))))
+  where
+    selfUrl = cfg.etcd_self.member_client_url
+    healthOf :: Peer -> IO Bool
+    healthOf p = case p.peer_client_urls of
+        [] -> pure False
+        (u : _) -> either (\(_ :: SomeException) -> False) id <$> try (askHealth cfg u)
+
+{- | The unit's @up@ ('etcdMemberWith' amends the service node with it): the
+quorum gate, the unit's own @up@ (a restart), then, if the member was
+running and healthy before, a wait for its health ('waitHealthyIfOthersAnswer').
+
+The gate asks again every two seconds while it is held, until
+'etcd_ready_timeout_seconds' have passed, and then throws 'RestartHeld' with nothing
+restarted: the unit's @up@ fails, its dependants are blocked, and the next
+pass (or @serve@'s next attempt) asks again. A member that is not healthy
+goes straight to the unit's @up@, as before (a first start, a seed, a
+crashed member, the packaged instance standing in for this one).
+
+@etcdctl endpoint health@ is a quorum read (a linearizable @get@ through
+the leader), so a member that answers healthy also says that the cluster
+has its quorum.
+
+What this does not do: hold two /independent/ drivers apart. Two machines
+running their own @up@ at the same instant may both pass the gate before
+either has stopped; the control plane chains its etcd calls, so that its
+driver never does.
+-}
+rollingRestart :: (Text -> IO ()) -> EtcdConfig -> IO () -> IO ()
+rollingRestart say cfg restart = do
+    t0 <- getMonotonicTime
+    verdict <- gate (t0 + fromIntegral (max 1 cfg.etcd_ready_timeout_seconds)) True
+    say (renderRestartVerdict verdict)
+    restart
+    unless (verdict == RestartNotRunning) $ do
+        waitHealthyIfOthersAnswer cfg
+        say "healthy again after its restart"
+  where
+    -- the deadline is on the clock, not a count of attempts: one observation
+    -- can take several seconds when a member does not answer (etcdctl's own timeouts)
+    gate :: Double -> Bool -> IO RestartVerdict
+    gate deadline first = do
+        o <- observeRestart cfg
+        case o of
+            Right v | restartAllowed v -> pure v
+            _ -> do
+                now <- getMonotonicTime
+                if now + 2 >= deadline
+                    then throwIO (RestartHeld (either id renderRestartVerdict o))
+                    else do
+                        when first $ say ("holding the restart: " <> either id renderRestartVerdict o)
+                        threadDelay 2000000
+                        gate deadline False

@@ -11,11 +11,16 @@ import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (choose, counterexample, forAll, testProperty, (==>))
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Etcd
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
-import Salmon.Builtin.Extension (ignoreTrack)
+import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
+import qualified Data.Map.Strict as Map
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+
 import Salmon.Reporter (silent)
 import Test.SystemdSpec (authoredServiceNotes)
 
@@ -76,6 +81,7 @@ tests =
             assertEqual "" (Right AlreadyListed) (joinDecision self [(head others, Just (fmap listedOf members))])
         , testCase "join: skips unreachable members and uses one that answers" $
             assertEqual "" (Right (AddVia (others !! 1))) (joinDecision self [(head others, Nothing), (others !! 1, Just (fmap listedOf others))])
+        , rollingTests
         ]
   where
     cfgText = Text.unpack (renderConfig cfg)
@@ -110,3 +116,46 @@ cfg =
         , etcd_peer_tls = TlsFiles "/pki/ca.crt" "/pki/peer.crt" "/pki/peer.key"
         , etcd_ready_timeout_seconds = 30
         }
+
+{- | The rolling restart of a running member (feature 3ab5b375): the quorum
+gate's decision, the member list it reads, and that the service node it
+amends renders as before.
+-}
+rollingTests :: TestTree
+rollingTests =
+    testGroup
+        "rolling restart: a running member restarts only when the others keep a quorum (feature 3ab5b375)"
+        [ testCase "the decision table" $ do
+            assertEqual "not healthy: never held" RestartNotRunning (restartDecision False 3 0)
+            assertEqual "three, both others healthy" (RestartKeepsQuorum 2 3 2) (restartDecision True 3 2)
+            assertEqual "three, one other down: held" (RestartWouldLoseQuorum 1 3 2) (restartDecision True 3 1)
+            assertEqual "four (a newcomer added, not started), two others healthy: held" (RestartWouldLoseQuorum 2 4 3) (restartDecision True 4 2)
+            assertEqual "four, three others healthy" (RestartKeepsQuorum 3 4 3) (restartDecision True 4 3)
+            assertEqual "five, one other down" (RestartKeepsQuorum 3 5 3) (restartDecision True 5 3)
+            assertEqual "one member" (RestartSmallCluster 1) (restartDecision True 1 0)
+            assertEqual "two, the other healthy" (RestartSmallCluster 2) (restartDecision True 2 1)
+            assertEqual "two, the other down: held" (RestartWouldLoseQuorum 0 2 2) (restartDecision True 2 0)
+        , testProperty "from three members up, an allowed restart of a healthy member leaves a quorum healthy" $
+            forAll (choose (3, 9)) $ \n -> forAll (choose (0, n - 1)) $ \h ->
+                let v = restartDecision True n h
+                 in counterexample (show v) (restartAllowed v == (h >= n `div` 2 + 1))
+        , testProperty "a member that is not healthy is never held" $
+            forAll (choose (0, 9)) $ \n -> forAll (choose (0, 9)) $ \h -> restartAllowed (restartDecision False n h)
+        , testProperty "a held restart says so with counts only" $
+            forAll (choose (3, 9)) $ \n -> forAll (choose (0, 9)) $ \h ->
+                h < n `div` 2 + 1 ==> "would lose it" `Text.isInfixOf` renderRestartVerdict (restartDecision True n h)
+        , testCase "the member list's client URLs; an added, unstarted member has none" $
+            assertEqual
+                ""
+                (Right [Peer ["https://10.0.0.1:2380"] ["https://10.0.0.1:2379"], Peer ["https://10.0.0.9:2380"] []])
+                (parsePeers "{\"header\":{},\"members\":[{\"ID\":1,\"name\":\"a\",\"peerURLs\":[\"https://10.0.0.1:2380\"],\"clientURLs\":[\"https://10.0.0.1:2379\"]},{\"ID\":2,\"peerURLs\":[\"https://10.0.0.9:2380\"]}]}")
+        , testCase "the amended service node renders as the unit's own (ref, help, notes): nothing restarts on upgrade" $ do
+            let plain = Systemd.systemdServiceWatching [etcd_config_file cfg] silent ignoreTrack ignoreTrack (unitConfig cfg)
+                rootOf o = [(a.extension.ref, a.extension.help, a.extension.notes) | a <- nodesOf o, a.shorthand == "systemd-service"]
+                member = etcdMember silent ignoreTrack ignoreTrack ignoreTrack cfg
+            assertEqual "" (rootOf plain) (rootOf member)
+            assertEqual "one service node" 1 (length (rootOf member))
+        ]
+  where
+    nodesOf :: Op -> [Act Extension]
+    nodesOf = Map.elems . Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . evalDeps

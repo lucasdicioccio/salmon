@@ -48,11 +48,20 @@ What follows from it, in the code:
   fragment. The node `patroni-config-reload`, between the unit and
   `patroni-member`, sends `SIGHUP` to Patroni's main process (not to Postgres)
   when the file changed after Patroni's current start, and records the file's
-  hash in `.patroni.yml.reloaded` beside it. Patroni then rewrites
-  `pg_hba.conf`/`postgresql.conf` and reloads Postgres; a parameter Postgres
-  takes only at start is left as `pending_restart`, for the
-  [cluster config node](#settings-after-bootstrap) or the operator. Nothing
-  switches over.
+  hash in `.patroni.yml.reloaded` beside it once Patroni has applied the
+  reload. Patroni then rewrites `pg_hba.conf`/`postgresql.conf` and reloads
+  Postgres; a parameter Postgres takes only at start is left as
+  `pending_restart`, for the [cluster config node](#settings-after-bootstrap)
+  or the operator. Nothing switches over. The node waits (at most a minute)
+  until Patroni has rewritten `postgresql.conf`, which it does on every reload,
+  then says in one report line how long that took and which parameters, by
+  name, are `pending_restart`; a reload not applied in time fails the node and
+  the next pass signals again. A reload does **not** apply `etcd3` hosts or TLS
+  paths: Patroni 4.0.7 builds its etcd client once, at start, and its reload
+  takes only the etcd user name and password (`dcs/etcd.py`), so such a change
+  takes effect at each member's next Patroni start (nothing restarts Patroni
+  for it). While it runs, Patroni follows etcd's own member list, so a member
+  added to etcd needs no Patroni change.
 - Debian's `postgresql-V` package creates and starts a `V/main` cluster on
   install, whose data directory Patroni would then adopt.
   `salmon-control-plane` installs the packages after a postgresql-common
@@ -300,16 +309,28 @@ later) refuses one without it.
 - Patroni lists the founders only and learns the rest from etcd's member list,
   so adding an etcd member (one `em_join: true` newcomer per declaration)
   changes no `patroni.yml`. It does rewrite every running etcd member's
-  `etcd.yml`, so each restarts once, one at a time.
+  `etcd.yml` (`initial-cluster`), so each restarts once, **rolling**: a member
+  that is healthy restarts only when the other healthy members are a quorum
+  without it, and its call returns only once it is healthy again, so the chain
+  never has two members down. Each founder's call says so in its output
+  ("restarting this running member: 2 other member(s) healthy, a quorum of 2
+  of 3 kept without it", then "healthy again after its restart"); the
+  newcomer is then added and started; Patroni sees nothing. With another
+  member already down, the call holds for `etcd_ready_timeout_seconds` (120 s)
+  and fails with "restart of a running member held", restarting nothing and
+  blocking the rest of the chain: bring the member back and run again.
 - Nothing removes an etcd member, and nothing restarts etcd or Patroni when a
   certificate changes.
 
 **Run:** Layer 0, and once by hand at Layer 2 (Ubuntu 26.04 containers under systemd standing in for Debian,
 the binary fed each machine's directive): three founders seeded, a Patroni member on TLS came up, a fourth
 member joined under a writer with no failed write and Patroni's pid unchanged, a fifth "founder" beside the
-running cluster refused by the seed guard. **Not run:** the ssh self-calls, `run down`, certificate rotation,
-Debian itself, Layer 3. Whether Patroni takes changed etcd hosts or TLS paths on a reload rather than at its
-next start has not been run either: count on such a change taking effect at Patroni's next start.
+running cluster refused by the seed guard. **Not run:** the ssh self-calls, `run down`, certificate rotation.
+That Patroni takes changed etcd hosts or TLS paths only at its next start is read from its source, not run.
+**Layer 3 (2026-12-21)**: the builtin, through the control plane's etcd target fed
+on each of the three VMs (not through the ssh self-calls): three members seeded; a change to every `etcd.yml`
+restarted them one at a time, each healthy when its call returned, under a writer that saw 0 failed writes of
+485; with one member stopped, the next restart was held and nothing restarted.
 
 **Run (the control plane):** Layer 0 for the derivation, every refusal and the rendered files
 (`Test.ControlPlanePatroni*Spec`, `Test.ControlPlaneTerraformSpec`). **Layer 3, end to end on three qemu
@@ -334,16 +355,18 @@ A binary of your own composes the same builtins. What to keep in mind:
   data directory.
 - **`etcdMember`** seeds a new etcd cluster only when no declared member
   answers; a member added later is `etcdJoinMember`. Two things to know before
-  adding a member to a running cluster, both pinned in `Test/PatroniJoinSpec.hs`
-  and not fixed: declaring the newcomer changes every running member's
-  `etcd.yml` (`initial-cluster`, which etcd ignores once bootstrapped), and the
-  unit watches that file, so redeclaring the running members restarts their
-  etcd (the owner accepted one restart of each running member per change);
-  and a changed `pat_etcd_hosts` rewrites `patroni.yml`, which is a reload of
-  Patroni whose effect on the etcd hosts has not been run (`cp_etcd` lists
-  only the founders to avoid it). Leaving their declarations alone instead
-  makes their checks fail on the newcomer. A binary that calls members one at
-  a time can use `etcdMemberWith` and its `MemberOptions`, as `cp_etcd` does.
+  adding a member to a running cluster, both pinned in `Test/PatroniJoinSpec.hs`:
+  declaring the newcomer changes every running member's `etcd.yml`
+  (`initial-cluster`, which etcd ignores once bootstrapped), and the unit
+  watches that file, so redeclaring the running members restarts their etcd
+  once (the owner's decision); the builtin's quorum gate makes that restart
+  rolling, but only one member at a time **per driver**: call the members one
+  after the other, as `cp_etcd`'s chain does, never all at once. And a
+  changed `pat_etcd_hosts` rewrites `patroni.yml`, which Patroni applies only
+  at its next start (`cp_etcd` lists only the founders, which a join does not
+  change). Leaving their declarations alone instead makes their checks fail on
+  the newcomer. A binary that calls members one at a time can use
+  `etcdMemberWith` and its `MemberOptions`, as `cp_etcd` does.
 - **Admin nodes** (`database`, `user`, templates, clones) go through
   a routed admin, `Remote.routedAdmin (MultiHost.leader members) connstring`,
   not `sudo -u postgres` on a machine.
@@ -636,7 +659,9 @@ What those runs are and are not worth:
 - `restapi.authentication` is exercised only against in-process fakes.
 - The rolling maintenance's version path has never met a real Patroni; the
   preferred leader met one only without authentication.
-- etcd deployed by `cp_etcd` has run only by hand in containers.
+- etcd deployed by `cp_etcd` has run by hand in containers, and its builtin
+  through the control plane's etcd target on the three VMs (step (f) of `Test.PatroniControlPlaneVmsSpec`, the rolling restart and the held one);
+  never through the ssh self-calls.
 
 Every builtin above is also covered at Layer 0 (rendered files, parsers, the
 pure decisions, QuickCheck properties). The per-scenario details, timings and

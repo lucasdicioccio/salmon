@@ -72,9 +72,12 @@ module Salmon.Builtin.Nodes.Patroni where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, IOException, SomeException, throwIO, try)
-import Control.Monad (when)
+import Control.Monad (unless, when)
 import Data.Char (isAlphaNum)
-import Data.Aeson (FromJSON (..), eitherDecodeStrict, encode, withObject, (.!=), (.:?))
+import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict, encode, withObject, (.!=), (.:?))
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.List (sort)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
@@ -102,10 +105,12 @@ import System.Exit (ExitCode (..))
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import Data.Time.Clock.POSIX (POSIXTime)
+import GHC.Clock (getMonotonicTime)
 import qualified Data.Text.Encoding.Error as TextError
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall, withBinary)
 import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -621,11 +626,35 @@ there is nothing to reload, and its next start reads the file.
 'Salmon.Builtin.Nodes.Filesystem.filecontents' rewrites @patroni.yml@ only
 when its bytes change, so an unchanged declaration never reloads.
 
-__@up@__ reads the file's fingerprint, signals, then records the fingerprint.
-A file rewritten between the read and the signal is reloaded in its newer
-form and recorded in its older one, so the next pass reloads once more (the
-safe direction). Patroni applies the reload at its next cycle (within
-@loop_wait@); @up@ does not wait for it.
+__@up@__ reads the file's fingerprint, signals, __waits for Patroni to
+apply the reload__, then records the fingerprint (projectz feature
+@3ab5b375@, the owner's answer on PR 450). Patroni applies a reload at its
+next cycle (within @loop_wait@); the wait ('confirmReloadAt', at most
+'reloadConfirmSeconds') ends when Patroni has rewritten @postgresql.conf@,
+which it does on every reload. The node then says, in one line of its
+report ("Salmon.Builtin.NodeLog"), how long that took and whether any
+parameter is @pending_restart@ (names only), and that @etcd3@ hosts and TLS
+paths take effect only at Patroni's next start. A reload not applied in
+time throws 'ReloadNotConfirmed' and records nothing, so the next pass
+signals again. A file rewritten between the read and the signal is reloaded
+in its newer form and recorded in its older one, so the next pass reloads
+once more (the safe direction).
+
+__What a reload does not apply__ (read in Patroni 4.0.7's source, the
+version in the Debian 13 guests): the DCS client is built once, at start,
+from @etcd3.hosts@, @protocol@, @cacert@, @cert@ and @key@
+(@dcs\/etcd.py@, @AbstractEtcdClientWithFailover.__init__@); a reload calls
+@dcs.reload_config@ (@__main__.py@, @Patroni.reload_config@), which sets
+@loop_wait@, @ttl@ and @retry_timeout@ (@dcs\/__init__.py@,
+@AbstractDCS.reload_config@) and passes the @etcd3@ section to the client,
+whose @reload_config@ takes only @username@ and @password@ (@dcs\/etcd.py@).
+So a new etcd host list or new TLS paths reach a running Patroni only at
+its next start. While it runs, Patroni follows etcd's own member list (it
+refreshes its list of etcd members from @\/v3\/cluster\/member\/list@
+every @cache_ttl@, 300 s, @dcs\/etcd.py@ @api_execute@ and
+@dcs\/etcd3.py@ @_get_members@), so a member added to etcd is found
+without any of this; the configured hosts matter when it starts, and when
+every member it knew has failed.
 
 The fingerprint is 'FS.hashBytes' of the file, the same @content-hash@
 the file node shows in its @notes@: @patroni.yml@ carries no credential. It
@@ -645,12 +674,18 @@ configReload r systemctl c service =
                     , "a parameter that needs a restart is left pending (pending_restart); nothing here restarts"
                     , "patroni.yml content-hash: " <> FS.hashBytes (Text.encodeUtf8 (renderPatroni c))
                     ]
-                , ref = mkRef "patroni-config-reload" (patroniFile c)
+                , ref = reloadRef
                 , check = checkReload c
-                , up = reloadAt (patroniFile c) (reloadMarkerFile c) (signal (contramap (Systemd.CallSystemCtl hup) r))
+                , up =
+                    reloadAtConfirming
+                        (patroniFile c)
+                        (reloadMarkerFile c)
+                        (confirmReloadAt reloadConfirmSeconds reloadSettleMicros (pgConfigDir c </> "postgresql.conf") (askPending c) (NodeLog.say reloadRef))
+                        (signal (contramap (Systemd.CallSystemCtl hup) r))
                 , down = pure ()
                 }
   where
+    reloadRef = mkRef "patroni-config-reload" (patroniFile c)
     hup = Systemd.SignalMain Systemd.System unitName "SIGHUP"
     unitName = (unitConfig c).config_target
 
@@ -732,15 +767,149 @@ observeReloadAt config marker ls = do
         bytes <- ByteString.readFile config
         pure (Posix.statusChangeTimeHiRes st, FS.hashBytes bytes)
 
-{- | 'configReload''s @up@, with its paths and its signal given: the
-configuration's fingerprint read, the signal sent (it throws to fail, and
-then nothing is recorded), the fingerprint recorded in the marker.
+{- | The reload without its confirmation: the configuration's fingerprint
+read, the signal sent (it throws to fail, and then nothing is recorded), the
+fingerprint recorded in the marker. 'reloadAtConfirming' with nothing to
+wait for.
 -}
 reloadAt :: FilePath -> FilePath -> IO () -> IO ()
-reloadAt config marker signal = do
+reloadAt config marker = reloadAtConfirming config marker (pure (pure ()))
+
+{- | 'configReload''s @up@, with its paths, its confirmation and its signal
+given: the configuration's fingerprint read; the confirmation prepared (it
+observes what the signal must change, and returns the wait); the signal
+sent; the wait (it throws when Patroni did not apply the reload in time);
+and only then the fingerprint recorded in the marker. A signal or a wait
+that fails records nothing, so the next pass signals again (a @SIGHUP@ more
+is harmless).
+-}
+reloadAtConfirming :: FilePath -> FilePath -> IO (IO ()) -> IO () -> IO ()
+reloadAtConfirming config marker prepare signal = do
     current <- FS.hashBytes <$> ByteString.readFile config
+    confirm <- prepare
     signal
+    confirm
     ByteString.writeFile marker (Text.encodeUtf8 (current <> "\n"))
+
+{- | How long 'configReload' waits for Patroni to apply its reload: a minute.
+Patroni applies a @SIGHUP@ at the top of its next cycle (its main loop
+checks the flag between cycles, Patroni 4.0.7 @daemon.py@ @run@), so within
+@loop_wait@ (10 s as 'renderPatroni' bootstraps it) plus one cycle, which
+@retry_timeout@ (10 s) bounds when the DCS is slow. A cluster whose
+@loop_wait@ was raised past ~50 s through the DCS times out here.
+-}
+reloadConfirmSeconds :: Int
+reloadConfirmSeconds = 60
+
+{- | How long 'configReload' waits, once Patroni has rewritten
+@postgresql.conf@, before it reads @pending_restart@: Patroni reloads
+Postgres, sleeps one second, then asks @pg_settings@ which parameters are
+pending (Patroni 4.0.7 @postgresql\/config.py@, @reload_config@), and only
+then does @GET \/patroni@ show them.
+-}
+reloadSettleMicros :: Int
+reloadSettleMicros = 3000000
+
+-- | Thrown when Patroni did not apply a reload in time.
+data ReloadNotConfirmed = ReloadNotConfirmed FilePath Int
+
+instance Show ReloadNotConfirmed where
+    show (ReloadNotConfirmed conf secs) =
+        "patroni: SIGHUP sent, but Patroni did not rewrite "
+            <> conf
+            <> " within "
+            <> show secs
+            <> " s (it applies a reload at its next cycle, within loop_wait; see its log for 'Failed to reload config_file'). Nothing recorded: the next pass signals again."
+
+instance Exception ReloadNotConfirmed
+
+{- | The confirmation of 'configReload', with its deadline (seconds), its
+settling time (microseconds), the @postgresql.conf@ Patroni writes, how to
+read @pending_restart@ and where to say what happened given.
+
+Prepared before the signal: @postgresql.conf@'s modification time.
+Afterwards, polled every second until the deadline: a modification time
+that differs. On a reload Patroni __always__ rewrites @postgresql.conf@
+(and @pg_hba.conf@) and reloads Postgres, changed or not (Patroni 4.0.7,
+@postgresql\/config.py@ @reload_config@: @if conf_changed or sighup:
+self.write_postgresql_conf()@), after it has re-read its own configuration
+files; so a rewritten @postgresql.conf@ says the reload ran, and is read
+without credentials (Postgres's @pg_conf_load_time()@ would need a
+connection, and a declaration's @pg_hba@ need not allow one). Then, after
+the settling time, @pending_restart@, said in one line with the parameter
+/names/ (never their values, which may hold anything) and the time it took.
+A deadline passed throws 'ReloadNotConfirmed'. An unreadable
+@pending_restart@ is said, not thrown: the reload itself was confirmed.
+-}
+confirmReloadAt :: Int -> Int -> FilePath -> IO (Either Text [Text]) -> (Text -> IO ()) -> IO (IO ())
+confirmReloadAt deadline settle conf pending say = do
+    before <- mtimeOf
+    pure $ do
+        t0 <- getMonotonicTime
+        let go :: Int -> IO Bool
+            go left = do
+                now <- mtimeOf
+                if isJustDifferent before now
+                    then pure True
+                    else
+                        if left <= 0
+                            then pure False
+                            else threadDelay 1000000 >> go (left - 1)
+        applied <- go (max 1 deadline)
+        unless applied $ throwIO (ReloadNotConfirmed conf deadline)
+        t1 <- getMonotonicTime
+        threadDelay settle
+        p <- pending
+        say (reloadReport (round (t1 - t0)) p)
+  where
+    mtimeOf :: IO (Maybe POSIXTime)
+    mtimeOf = either (\(_ :: IOException) -> Nothing) (Just . Posix.modificationTimeHiRes) <$> try (Posix.getFileStatus conf)
+    isJustDifferent b n = case n of
+        Nothing -> False
+        Just t -> Just t /= b
+
+{- | What 'configReload' says once Patroni applied its reload (public:
+parameter names, no value). @pending@ is 'Right' the parameters Postgres
+takes only at a restart (empty: none), or 'Left' why it could not be read.
+-}
+reloadReport :: Int -> Either Text [Text] -> Text
+reloadReport secs pending =
+    "Patroni applied the reload after "
+        <> Text.pack (show secs)
+        <> " s (postgresql.conf rewritten, Postgres reloaded); "
+        <> pendingText
+        <> ". Nothing restarts here. etcd3 hosts and TLS paths in patroni.yml are read only at Patroni's start (Patroni 4.0.7 reloads only the etcd user name and password)."
+  where
+    pendingText = case pending of
+        Right [] -> "pending_restart: no"
+        Right ps -> "pending_restart: yes (" <> Text.intercalate ", " ps <> "), applied only when Postgres restarts: the cluster config node's rolling restart or the operator's"
+        Left e -> "pending_restart: unknown (" <> e <> ")"
+
+{- | @pending_restart@ from a @GET \/patroni@ body: 'Right' the names under
+@pending_restart_reason@, sorted (a @pending_restart@ with no reason, from
+an older Patroni, is @["?"]@), or no name; 'Left' when the body is not
+understood.
+-}
+parsePending :: ByteString.ByteString -> Either Text [Text]
+parsePending bs = case eitherDecodeStrict bs of
+    Left e -> Left ("GET /patroni not understood: " <> Text.take 120 (Text.pack e))
+    Right (Object o) -> Right $ case KeyMap.lookup "pending_restart_reason" o of
+        Just (Object reasons) | not (KeyMap.null reasons) -> sort (map Key.toText (KeyMap.keys reasons))
+        _ -> case KeyMap.lookup "pending_restart" o of
+            Just (Bool True) -> ["?"]
+            _ -> []
+    Right _ -> Left "GET /patroni is not an object"
+
+-- | @GET \/patroni@ on the member's own REST address, then 'parsePending'.
+askPending :: PatroniConfig -> IO (Either Text [Text])
+askPending c = do
+    r <- try $ do
+        mgr <- newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 5000000}
+        req <- parseRequest (Text.unpack ("http://" <> c.pat_rest_connect_address <> "/patroni"))
+        LByteString.toStrict . responseBody <$> httpLbs req mgr
+    pure $ case r of
+        Left (e :: HttpException) -> Left ("REST API not answering: " <> Text.take 150 (Text.pack (show e)))
+        Right body -> parsePending body
 
 {- | @failsafe_mode: true@ in @bootstrap.dcs@, for a cluster that does not
 exist yet (the module's header says why). A YAML fragment beside

@@ -78,6 +78,15 @@ See "Reaching the leader".
   Ubuntu's `etcd-server`, which start a packaged `etcd.service` at installation
   that the plain service check takes for the member. The Patroni control plane
   (`cp_etcd`, `pg-ha-control-plane.md`) uses both; see the module notes.
+- **A change to every member's config is a rolling restart** (feature
+  `3ab5b375`, the owner's decision: one rolling restart per membership change,
+  `initial-cluster` kept watched). A newcomer rewrites every member's
+  `initial-cluster`; the builtin restarts a healthy member only when the other
+  healthy members keep a quorum without it (else it holds, then fails with
+  nothing restarted) and returns only once it is healthy again. Patroni needs
+  no change for a join: it follows etcd's member list, and reads `etcd3`
+  hosts and TLS paths only at its start (Patroni 4.0.7's source), so a change
+  to those waits for each member's next Patroni start.
 - Several Patroni clusters can share one etcd (each has its own `scope`
   and `namespace`). This is how `pg-ha-control-plane.md`'s cross-replicated
   pair becomes safe: two Postgres machines plus a small third one running
