@@ -5277,6 +5277,28 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   no second run was made (one was allowed). The run directory was removed with the guests, so the exact time the
   wait gave up is not known. Step (g) now also asserts the leader moved **once**: the leader's `timeline` from
   `GET /patroni` is one more after (g) than before.
+  **The readiness wait no longer gives up on a replica still building its data** (the owner's answer after the
+  second run: "raise or fix the turn-up readiness wait in this PR"). "no verdict" was `waitReady` reaching
+  `pat_ready_timeout_seconds` polls with the last check `Unknown`: a transitional state (`creating replica`,
+  `starting`, ...) or an uninitialized member, i.e. Patroni still working. A base backup lasts as long as the data
+  takes to copy, and `pg_basebackup` first waits for the leader's checkpoint, spread by default (`n3`'s backup in
+  that run started from a checkpoint at 09:43:07; that this is what held `n2` is a guess, the run's logs are gone),
+  so a fixed wait cannot fit it. Now
+  (`readyStep`, pure): the wait gives up after `pat_ready_timeout_seconds` **without progress**, on the monotonic
+  clock instead of a poll count. Progress is a phase (`GET /patroni`'s `state`, marked `(uninitialized)` for that
+  role; `Nothing` for an API that does not answer) not seen before in this wait, which restarts the clock once, so a
+  member flapping between two phases does not keep it alive; and every poll in a bootstrapping state (`creating
+  replica`, `initializing new cluster`, `running custom bootstrap script`, `starting after custom bootstrap`).
+  `starting` is not held: it gets one full quiet window when it begins. The whole wait is bounded by
+  `mo_bootstrap_wait_seconds` (`MemberOptions`, default 3600 s). The reason given names the last failure, or the
+  phase ("no verdict, the member is still starting, with no progress for 120 s"). The rolling restart's own wait
+  after restarting a replica uses the same rule. **Renders nothing new**: `pat_ready_timeout_seconds` and the
+  option are in no file, ref, help or notes (Layer 0 compares every node's ref, help and notes with the option
+  changed), so nothing restarts on upgrade; what changes is how long a `run up` may wait before failing. Layer 0
+  (`Test/PatroniSpec.hs`, "waitReady: ..."): the second run's `n2` as a timeline (API late, `stopped
+  (uninitialized)`, 200 s of `creating replica`, 110 s of `starting`, then running) is `Ready`; `starting` after a
+  long backup gets 120 s; a member stuck `restarting` gives up at 120 s naming the state; flapping is not progress;
+  an API that never answers keeps its reason; an endless backup stops at the overall limit.
   **What existing declarations render differently (the reload's wait)**: nothing. The reload node's ref, help and notes
   are unchanged (pinned in `Test/PatroniSpec.hs`), as is every file; only its `up` differs, which no representative
   compares, so no node is `Stale` and nothing restarts on upgrade. What an operator sees: a `run up` that reloads a
