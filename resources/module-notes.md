@@ -5268,6 +5268,15 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   failed on "the leader did not move by the switchover" (its `n1 -> n1`), which is how the wrong order showed. **The
   strict/relaxed rule is Layer 0 only: it has not run on the VMs** (one run was allowed). Step (f)'s lock sub-steps
   come after the verdicts and did not run either.
+  **Second Layer 3 run (2026-12-21, head c4b0e458 plus a test-only commit, a freshly container-built binary),
+  failed at the turn-up, before (a)**: the first `run up` failed on `n2`'s `patroni-member`, "member did not become
+  healthy: no verdict", i.e. its 120 s readiness wait (`pat_ready_timeout_seconds`, `ControlPlane.Patroni.Gen`, not
+  changed by this PR) saw only a transitional or uninitialized state; `n2`'s journal shows it a streaming secondary
+  following `n1` from 09:43:06, just after, and `n3` bootstrapped from `n1` at 09:43:21. `n2`'s
+  `patroni-start-settings-restart` was `Skip`ped. So (g) and the lock sub-steps of (f) **still have not run on VMs**;
+  no second run was made (one was allowed). The run directory was removed with the guests, so the exact time the
+  wait gave up is not known. Step (g) now also asserts the leader moved **once**: the leader's `timeline` from
+  `GET /patroni` is one more after (g) than before.
   **What existing declarations render differently (the reload's wait)**: nothing. The reload node's ref, help and notes
   are unchanged (pinned in `Test/PatroniSpec.hs`), as is every file; only its `up` differs, which no representative
   compares, so no node is `Stale` and nothing restarts on upgrade. What an operator sees: a `run up` that reloads a
