@@ -59,6 +59,7 @@ tests =
         , testCase "WireGuardMesh.hostOpWith: the caller's key node replaces WG.privateKey, nothing else moves; hostOp still generates" meshKeyNode
         , testCase "WireGuardMesh.hostOp: down keeps the private key and its directory; the key node renders as WG.privateKey's (feature 4c2a80a0)" meshKeyKept
         , testCase "WireGuardVpn.serverVpn: every peer waits for the interface's key and port" vpnPeersOrder
+        , testCase "WireGuardVpn.serverVpn: down keeps the private key and its directory; the key node renders as WG.privateKey's (owner's answer 2026-12-21)" vpnKeyKept
         , testCase "WireGuardVpn.clientVpn: both full-tunnel routes wait for the server pin" vpnClientRouteOrder
         , testCase "Gcp.PostgrestCloudRun: the build waits for the entrypoint, the deploy for secrets and grants" cloudRunOrder
         ]
@@ -283,6 +284,46 @@ meshKeyKept = withTempDir $ \root -> do
     assertEqual "the key node is WG.privateKey's" (shown <$> Map.lookup keyRef (Dag.dagNodes plain)) (Just (shown (node keyRef)))
     assertEqual "the key waits for its shared directory" [dirRef] (Dag.dependenciesOf dag keyRef)
     assertBool "no directory node for the key's directory" (Map.notMember (mkRef "directory" keyDir) (Dag.dagNodes dag))
+    createDirectoryIfMissing True keyDir
+    writeFile keyPath "stand-in, not a key\n"
+    (node keyRef).extension.down
+    (node dirRef).extension.down
+    doesFileExist keyPath >>= assertBool "the key is kept"
+    doesDirectoryExist keyDir >>= assertBool "its directory is kept"
+    (node dirRef).extension.up
+    doesFileExist keyPath >>= assertBool "a later up leaves the key where it is"
+
+{- | The owner's answer (2026-12-21) to PR #454: 'Vpn.serverVpn' keeps its
+key and the key's directory through @run down@, as 'meshKeyKept' does for
+the mesh. Same checks: the key node renders as 'WG.privateKey''s, it stands
+on a @shared-directory@, no @directory@ node is left for that path, and on a
+real directory holding a stand-in key every @down@ of the key's cone
+succeeds and leaves the key.
+-}
+vpnKeyKept :: IO ()
+vpnKeyKept = withTempDir $ \root -> do
+    let keyDir = root </> "wireguard"
+        keyPath = keyDir </> "wg0.key"
+        dag =
+            dagOf . Vpn.serverVpn silent binaries $
+                Vpn.ServerVpnSpec
+                    { Vpn.server_wg_iface = "wg0"
+                    , Vpn.server_wg_port = 51820
+                    , Vpn.server_wg_privkey_path = keyPath
+                    , Vpn.server_vpn_net = WG.Ipv4Cidr "10.0.3.1" 24
+                    , Vpn.server_clients = [Vpn.ClientPeer (WG.Ipv4Cidr "10.0.3.2" 32) (keyDir </> "client-a.pub")]
+                    }
+        node r = maybe (error ("no node " <> show r)) id (Map.lookup r (Dag.dagNodes dag))
+        keyRef = mkRef "wg-write-pk" keyPath
+        dirRef = mkRef "shared-directory" keyDir
+        shown :: Act Extension -> (Ref, Text, [Text])
+        shown a = (a.extension.ref, a.extension.help, a.extension.notes)
+        plain = dagOf (WG.privateKey ignoreTrack keyPath)
+    assertEqual "the key node is WG.privateKey's" (shown <$> Map.lookup keyRef (Dag.dagNodes plain)) (Just (shown (node keyRef)))
+    assertEqual "the key waits for its shared directory" [dirRef] (Dag.dependenciesOf dag keyRef)
+    assertBool "no directory node for the key's directory" (Map.notMember (mkRef "directory" keyDir) (Dag.dagNodes dag))
+    assertAllWaitFor "the server still waits for the key" dag (short "wireguard-server") (\a -> a.extension.ref == keyRef)
+    assertNoConflicts dag
     createDirectoryIfMissing True keyDir
     writeFile keyPath "stand-in, not a key\n"
     (node keyRef).extension.down

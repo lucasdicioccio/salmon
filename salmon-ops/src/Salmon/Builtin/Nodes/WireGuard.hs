@@ -68,7 +68,8 @@ the directory the key is still in.
 The key node itself is 'privateKey''s exactly (@ref@ @wg-write-pk@, @help@,
 @check@, @up@, no @down@); only its predecessor differs, @shared-directory@
 instead of @directory@ for the same path. "SreBox.WireGuardMesh"'s host key
-(feature @4c2a80a0@, the owner's answer: keep the key).
+(feature @4c2a80a0@, the owner's answer: keep the key), and
+"SreBox.WireGuardVpn"'s server key (the owner's answer, 2026-12-21).
 -}
 privateKeyKept ::
     Track' (Binary "wg") ->

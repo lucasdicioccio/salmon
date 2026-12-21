@@ -79,6 +79,12 @@ data ServerVpnSpec
 {- | Sets up the server side: WireGuard interface + peers, IPv4 forwarding,
 NAT masquerade for VPN-subnet traffic leaving any non-VPN interface, and a
 forward chain restricted to VPN-interface traffic only.
+
+The private key at 'server_wg_privkey_path' is generated if absent and kept,
+with its directory, through @run down@ (@WG.privateKeyKept@): the directory
+is a @shared-directory@ node, created and never removed, so @run down@
+succeeds instead of failing on the key left in it, and a later @up@ finds
+the same key.
 -}
 serverVpn :: Reporter Report -> Binaries -> ServerVpnSpec -> Op
 serverVpn r bins spec =
@@ -91,8 +97,12 @@ serverVpn r bins spec =
     ifaceTrack :: Track' WG.WgName
     ifaceTrack = Track $ \name -> WG.iface wg_r bins.binIp name spec.server_vpn_net
 
+    -- The key and its directory are kept through @run down@ (a
+    -- @shared-directory@, never removed), so the down succeeds and a later
+    -- @up@ reuses the key the clients already carry the public half of
+    -- (the owner's answer, 2026-12-21, as for "SreBox.WireGuardMesh").
     privkeyTrack :: Track' FilePath
-    privkeyTrack = Track $ WG.privateKey bins.binWg
+    privkeyTrack = Track $ WG.privateKeyKept bins.binWg
 
     -- Each peer is injected the interface's key and port, not only the
     -- grouping node: that one has no effect, and what is injected onto it

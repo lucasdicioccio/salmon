@@ -261,7 +261,22 @@ ref/help/notes equal `WG.privateKey`'s, it waits for `shared-directory` DIR, no 
 directory holding a stand-in key the key node's and the directory node's `down` both succeed, key and directory stay,
 the directory's `up` leaves the key) and the updated "hostOpWith" case. **Not run**: the VM spec's new last
 assertions (the key file still there after `down`, `pubkey` afterwards printing the same key): no VM run for this
-change; `WireGuardVpn.serverVpn` has the same `FS.dir` under its key and is unchanged (not in this feature).
+change.
+
+**`WireGuardVpn.serverVpn` keeps its key too** (the owner's answer of 2026-12-21 to PR #454): its key node is
+`WG.privateKeyKept` now, so the key's directory is a `shared-directory` node and `run down` succeeds and leaves the
+key for a later `up`. **What an existing VPN server renders differently**: one node, `directory` DIR (DIR the
+directory of `server_wg_privkey_path`) becomes `shared-directory` DIR; the key node and every other node keep their
+refs, help and notes. **Nothing restarts**: the interface, peers, sysctl and nft rules do not stand on the directory
+node, the key node's representative is unchanged, and the new directory node's `up` is `mkdir -p` of a directory
+that exists. A `serve` restarted on the new binary starts from the new graph, so no running loop ever retires the
+old `directory` node (whose `down` would fail the same way). No binary in this
+repository declares `serverVpn` (only tests). `clientVpn` still has the plain `FS.dir` under its key (not asked;
+its `run down` likely fails the same way). No key bytes or digests anywhere: the notes and help name paths only.
+**Run**: Layer 0, `Test.WrapperOrderingSpec` "WireGuardVpn.serverVpn: down keeps the private key and its directory"
+(the key node renders as `WG.privateKey`'s, waits for `shared-directory`, no `directory` node for that path, the
+server still waits for the key, no conflict; on a real temp directory the key node's and the directory node's
+`down` both succeed and the key stays). **Not run**: `serverVpn` against a host (never was).
 
 **The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`) is written and has never run.** Two qemu guests
 (`testVmAddr5`/`testVmAddr6`, new, so it shares no address with the Postgres specs) run
@@ -1337,7 +1352,11 @@ Every serve command (`status`, `history`, a socket or HTTP command alike) runs `
 starts a new supervisor once idle. A machine that is not holding a process is not `Kept`, so a node that had **given
 up** (`supGiveUpAfter`) or whose **`Never` process had exited** (or an `OnFailure` one that exited 0) was tended
 afresh: started again, its failure count at zero. Found by PolicyBoot (above). The owner's answer (2026-12-20): a
-bug; only `force`, `recheck` and `resume` may restart such a node, no other command.
+bug; only an operator naming the node may restart it. The owner's answers of 2026-12-21 (to the PR's form) name the
+commands: `force`; `recheck`, which asks the check and restarts the node if the effect is missing; and a
+`converge --select` whose selection names the node, which restarts it with a fresh count. A bare `converge`,
+`status`, `history`, `up`, `only`, `down` and `clear` never reset it. The latch not surviving a restart of `serve`
+itself is accepted for now.
 
 - **`Upkeep.Carried`**: each machine writes a `Carry` (a `Latch`, `GaveUpLatch verdict n` or `StoppedLatch
   verdict`, and its restart `Tally`) to a `TVar` on its `Machine` as it changes: on a failure (`failed`), on giving
@@ -1355,23 +1374,44 @@ bug; only `force`, `recheck` and `resume` may restart such a node, no other comm
 - **Serve**: `Tending.tendingCarried`, merged after each `stopTending` (newer wins, so nodes a supervisor did not
   tend, e.g. with `autoconverge off`, keep theirs). A **convergence pass** would otherwise retry a parked one-shot
   node (it is `Errored`), so `refuseLatched` replaces that node's `up` in the pass's dag by a refusal: the pass
-  reports it `Failed` ("gave up after N consecutive failures under supervision; not retried by a pass: force or
-  recheck it"), it stays `Errored`, and its dependants are `Blocked`, as the parked machine holds them. Managed
-  nodes are outside the pass anyway. The text is printed by every pass while the node stays parked.
-- **What each instruction does** is the machine's, unchanged: `force` restarts a parked or stopped node, `recheck`
-  restarts a parked one (on a stopped `Never` node it asks the check, and the policy still says leave it), `resume`
-  only lifts a `pause` (it never restarted a parked node, before or now). Instructions still go through
-  `tendingPending` to the next supervisor's machine.
-- Nothing rendered changes; no report, route or JSON changes (no OpenAPI or golden change).
+  reports it `Failed` ("gave up after N consecutive failures under supervision; not retried by a pass: force,
+  recheck or converge --select it"), it stays `Errored`, and its dependants are `Blocked`, as the parked machine
+  holds them. Managed nodes are outside the pass anyway. The text is printed by every pass while the node stays
+  parked. The `GaveUp` line says "force, recheck or converge --select it to try again".
+- **What each command does to a latched node**: `force` restarts a parked or stopped node (fresh tally). `recheck`
+  of a parked node asks the check (`Consult`) and applies if it is not satisfied, fresh tally (unchanged). `recheck`
+  of a stopped node (`StoppedLatch`) is new, `recheckStopped` in `upkeep`'s `resting`: it asks the check; satisfied,
+  the node stays stopped and latched (re-settled at that verdict); not satisfied (`Failure`, `Unknown`, or
+  `Immaterial` for a node with no check, as `satisfiedBy` reads them), it is started again with a fresh tally,
+  whatever the policy. `resume` only lifts a `pause`. Instructions still go through `tendingPending` to the next
+  supervisor's machine. **`converge --select`** (a restricted pass) calls `Serve.releaseLatched` before the pass:
+  every latched entry of `tendingCarried` the selection names (a rewrite's collection node counts when any member is
+  named) is dropped (`Upkeep.releaseLatched`), so `refuseLatched` refuses nothing, the pass retries a one-shot node,
+  and the next supervisor starts the node with a fresh tally; a named node that has not latched keeps its tally.
+  A managed node's machine that stopped by policy can still be alive in `tendingKept` (a holding machine outlives
+  its supervisor; whether it is still alive when the next supervisor starts is a race), and an adopted machine does
+  not read the carry, so `releaseLatched` also releases the named latched machines from `tendingKept` (they hold no
+  process; nothing is torn down). Found by the first run of the new test, which failed once in three runs before
+  that. A bare `converge` calls none of this.
+- Nothing rendered changes; no report constructor, route or JSON shape changes (no OpenAPI or golden change). Two
+  report texts change: the `GaveUp` line and the pass's refusal text above, and the `help converge`/`help force`
+  texts say which commands restart a latched node.
 - **Not carried**: the backoff's remaining wait (a carried tally retries as soon as the new machine's dependencies
   allow, then backs off from its count); a pass's own failed attempt does not count toward `supGiveUpAfter`; a
   node coming down has no tally. The carry lives in the process: a restarted `serve` starts every node fresh.
-- **Run**: Layer 0, in-process serve loop, `Test.ServeLatchSpec` (3 cases: an exited `Never` node through
-  `status`, `history`, `converge`, `up other`, `only never`, then `force`; a crasher with `supGiveUpAfter 3` given a
-  `status` mid-loop gives up after 3 starts in all, stays parked through five commands, `recheck` gives 3 more; a
-  one-shot node with `supGiveUpAfter 2` and a dependant: 3 `up`s, then `converge`/`status`/`up other`/`converge` run
-  none and the dependant never comes up, `force` retries). All three fail with the carry disabled (5, 10 and 11
-  starts instead of 1, 3 and 3). **Not run**: the PolicyBoot VM case's new assertions (no VM run for this change).
+- **Run**: Layer 0, in-process serve loop, `Test.ServeLatchSpec`, 4 cases. An exited `Never` node through `status`,
+  `history`, `converge`, `up other`, `only never`, a `converge --select` of another node (1 start), then `recheck`
+  (2), `status`/`converge` (still 2), `converge --select` of it (3), `force` (4). A `Never` node whose check reads a
+  flag: with the flag saying the effect is there, `recheck`, `status` and `converge` start nothing; with it cleared,
+  `status` still starts nothing and `recheck` starts it. A crasher with `supGiveUpAfter 3` given a `status` mid-loop
+  gives up after 3 starts in all, stays parked through five commands, `recheck` gives 3 more, a bare `converge` none,
+  `converge --select` 3 more (a fresh count). A one-shot node with `supGiveUpAfter 2` and a dependant: 3 `up`s, then
+  `converge`/`status`/`up other`/`converge` run none and the dependant never comes up; `force` 2 more, `converge
+  --select` 3 more (the pass's and two under supervision), a bare `converge` none, `recheck` 2 more; the dependant
+  never comes up. Five runs in a row of the group passed; with `recheckStopped` and `releaseLatched` disabled all
+  four fail. The first version of these PR's 3 cases failed with the carry disabled (5, 10 and 11 starts instead of
+  1, 3 and 3). Whole `salmon-ops-recipes` suite with no podman on `PATH`: 4403 passed. **Not run**: the PolicyBoot
+  VM case's assertions (no VM run for this change).
 
 ### Ordered shutdown: the supervisor stands down first (feature `c05432a7`, milestone 6)
 
