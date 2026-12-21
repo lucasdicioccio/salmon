@@ -158,9 +158,13 @@ as itself. Either goes before the pair's nodes; the recipe still only sees a
 path.
 
 `--seed B` is the first clone of a pair's life. It is safe to leave declared —
-the clone does nothing once the two sides share a system identifier, and
-refuses a machine holding a cluster it does not recognise. It is *not* the way
-back from a standby that has fallen too far behind (see the slot budget
+the clone does nothing once the two sides share a system identifier (it does
+not even start a stopped member: the role node decides that), and refuses a
+machine holding a cluster it does not recognise. Left declared through an
+unplanned failover, it cannot read the machine that died; when that machine
+is the one named in `--may-discard`, the seed node says so (`SeedLeftToRole`)
+and the pass goes on to the role node, as the member nodes do. It is *not* the
+way back from a standby that has fallen too far behind (see the slot budget
 below): that is `--reseed`.
 
 ## Where to run it

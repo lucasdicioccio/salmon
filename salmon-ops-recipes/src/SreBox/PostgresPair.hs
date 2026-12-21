@@ -105,6 +105,7 @@ module SreBox.PostgresPair (
     member,
     memberLeftToRole,
     seedMember,
+    seedLeftToRole,
     seedScript,
     bouncerSetup,
     bouncerSetupScript,
@@ -392,7 +393,10 @@ data Pair
     -- whatever is on that machine, which is the same class of decision as
     -- 'pair_may_discard'. Safe to leave declared: the clone refuses a data
     -- directory holding a cluster it does not recognise, and does nothing at
-    -- all once the two sides share a system identifier.
+    -- all once the two sides share a system identifier (it does not even
+    -- start a stopped one: that is the role node's). Left declared through
+    -- an unplanned failover, the clone cannot read a dead peer, and
+    -- 'seedLeftToRole' lets the pass go on to the role node.
     , pair_bouncers :: [Bouncer]
     -- ^ the bouncers whose clients follow the declared primary. Empty is a
     -- pair nothing routes through: the two bouncer steps then cannot arise,
@@ -1656,6 +1660,10 @@ data Report
     -- ^ a member node that could not configure its machine, and did not
     -- fail, because 'memberLeftToRole' says that machine is the role node's
     -- to deal with: what it saw there.
+    | SeedLeftToRole !Side !Side !Observed
+    -- ^ the seed node of the first side, which could not run its clone and
+    -- did not fail, because 'seedLeftToRole' says the second side is the
+    -- role node's to deal with: what it saw there.
     deriving (Show)
 
 {- | Where this pair's primary is.
@@ -1792,12 +1800,45 @@ seedMember r pair side =
                 runReporter r (Acted m.member_host code (Text.strip (out <> err)))
                 case code of
                     ExitSuccess -> pure ()
-                    ExitFailure _ ->
-                        throwIO (userError (Text.unpack ("seeding " <> m.member_host <> ": " <> Text.strip (err <> out))))
+                    ExitFailure _ -> do
+                        -- asked only once the clone has failed, as the member
+                        -- node does: a healthy pass costs what it always did
+                        seenA <- observe pair A
+                        seenB <- observe pair B
+                        case seedLeftToRole pair seenA seenB of
+                            Just (left, seen) -> runReporter r (SeedLeftToRole side left seen)
+                            Nothing -> throwIO (userError (Text.unpack ("seeding " <> m.member_host <> ": " <> Text.strip (err <> out))))
             }
   where
     m = memberOn pair side
     peer = memberOn pair (other side)
+
+{- | Whether a seed node whose clone failed may let the pass go on, and if so
+which side it leaves to the role node and what was seen there: exactly when
+'memberLeftToRole' would leave one of the two sides (given what each was
+seen to be), so one rule decides both nodes.
+
+The seed node, like the member nodes, is injected before the role node, and
+its clone reads from the peer (@IDENTIFY_SYSTEM@ first, before anything is
+touched). So a @--seed@ left declared -- which 'pair_seed' says is safe --
+fails whenever either machine is down: the peer it reads from, or the machine
+it seeds. During an unplanned failover one of them is, and without this the
+role node was 'Blocked' and the failover could not happen, the same defect
+'memberLeftToRole' fixed for the member nodes. Letting the pass go on
+destroys nothing: a clone that could not read the peer has not touched the
+data directory, and the role node takes its own guarded steps. A seed that
+fails with both sides serving, or with the side that is down not declared
+in 'pair_may_discard', still fails the node: a refused data directory, say.
+A clone cut off half-way by the expendable side dying leaves the seeded
+side with no cluster, and that side is then the declared primary (the
+expendable side never is), so the role node refuses loudly ("the declared
+primary has no cluster") rather than act.
+-}
+seedLeftToRole :: Pair -> Observed -> Observed -> Maybe (Side, Observed)
+seedLeftToRole pair seenA seenB =
+    case [(s, o) | (s, o) <- [(A, seenA), (B, seenB)], memberLeftToRole pair s o] of
+        (x : _) -> Just x
+        [] -> Nothing
 
 -- | The script 'seedMember' runs.
 seedScript :: Pair -> Side -> String
@@ -1811,7 +1852,13 @@ seedScriptWith :: [String] -> Pair -> Side -> String
 seedScriptWith between pair side =
     unlines $
         sslEnvironment pair
-            <> [ Postgres.cloneFromPrimaryScript setup
+            <> [ -- a data directory that already holds the pair's cluster is
+                 -- left as it is, running or not: whether it runs, and as
+                 -- what, is the role node's ('nextStep'). A stopped one may
+                 -- be a primary that crashed, and the builtin's default
+                 -- (start it) would bring back a second primary before the
+                 -- role node is even asked.
+                 Postgres.cloneFromPrimaryScriptWith Postgres.LeaveAsIs setup
                , -- the clone leaves it running and streaming with whatever
           -- pg_basebackup's -R wrote; from here it is this pair's standby,
           -- with this pair's slot, which nothing else would give it.

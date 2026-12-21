@@ -214,8 +214,28 @@ cluster and asking it: starting somebody else's cluster to find out whether
 it is somebody else's is already the side effect worth avoiding.
 -}
 cloneFromPrimaryScript :: StandbySetup -> String
-cloneFromPrimaryScript setup =
-    unlines
+cloneFromPrimaryScript = cloneFromPrimaryScriptWith StartIfStopped
+
+{- | What the clone does with a data directory that already holds the
+primary's cluster (the same system identifier): nothing to clone, so the
+only question is whether a stopped one is started.
+-}
+data WhenAlreadyCloned
+    = -- | start it if it is down: 'cloneFromPrimaryScript', for a standby
+      -- that nothing else starts
+      StartIfStopped
+    | -- | leave it exactly as it is, running or not: for a caller where
+      -- something else decides whether this cluster runs, and as what
+      -- ("SreBox.PostgresPair"'s role node). A stopped copy of the primary's
+      -- cluster may be a primary that crashed, and starting it brings back
+      -- a second primary.
+      LeaveAsIs
+    deriving (Eq, Show)
+
+-- | 'cloneFromPrimaryScript', saying what to do when it is already cloned.
+cloneFromPrimaryScriptWith :: WhenAlreadyCloned -> StandbySetup -> String
+cloneFromPrimaryScriptWith already setup =
+    unlines $
         [ "set -e"
         , detectVersion
         , -- pg_controldata is a server program: postgresql-common puts a
@@ -233,8 +253,11 @@ cloneFromPrimaryScript setup =
         , "  local_sysid=$(\"$pg_controldata\" -D \"$datadir\" | sed -n 's/^Database system identifier: *//p')"
         , "fi"
         , "if [ \"$local_sysid\" = \"$primary_sysid\" ]; then"
-        , "  " <> pgctl "status" <> " >/dev/null || " <> pgctl "start"
-        , "  exit 0"
+        ]
+            <> [ "  " <> pgctl "status" <> " >/dev/null || " <> pgctl "start"
+               | already == StartIfStopped
+               ]
+            <> [ "  exit 0"
         , "fi"
         , "if [ -n \"$local_sysid\" ]; then"
         , "  others=$(ls \"$datadir/base\" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $1+0 >= 16384' | wc -l)"
@@ -256,7 +279,7 @@ cloneFromPrimaryScript setup =
             <> slotArg
         , "chown -R postgres:postgres \"$datadir\""
         , pgctl "start"
-        ]
+               ]
   where
     cluster = Text.unpack setup.standby_cluster
     pgctl action = "pg_ctlcluster \"$version\" " <> cluster <> " " <> action

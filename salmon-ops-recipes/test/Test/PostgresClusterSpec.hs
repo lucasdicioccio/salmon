@@ -87,7 +87,19 @@ cloneGuardTests =
         assertBool script ("-S replica_slot" `isInfixOf` script)
     , testCase "no slot declared, no -S" $
         assertBool "" (not ("-S " `isInfixOf` Postgres.cloneFromPrimaryScript setup{Postgres.standby_slot = Nothing}))
+    , -- the builtin's standby has nothing else to start it
+      testCase "by default, a matching identifier starts a stopped copy" $
+        assertBool script (startLine `elem` lines script && at startLine < at "  exit 0")
+    , -- SreBox.PostgresPair's seed: whether the copy runs, and as what, is
+      -- its role node's, and a stopped copy may be a crashed primary
+      testCase "LeaveAsIs: the same script without that one line, and nothing else" $
+        assertEqual
+            ""
+            (filter (/= startLine) (lines script))
+            (lines (Postgres.cloneFromPrimaryScriptWith Postgres.LeaveAsIs setup))
     ]
+  where
+    startLine = "  pg_ctlcluster \"$version\" replica status >/dev/null || pg_ctlcluster \"$version\" replica start"
 
 -------------------------------------------------------------------------------
 

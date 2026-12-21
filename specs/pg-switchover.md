@@ -565,6 +565,20 @@ found that a machine that comes back boots as the stale primary and its crash
 recovery recycles the WAL its rewind needs, unless `wal_keep_size` is set
 (not fixed; see the module notes).
 
+The same scenario with `--seed B` left declared from the first pass to the
+last (`seedLeftDeclared`, Layer 2, no clients) found the same block one node
+over: the seed node is injected before the role node too, and its clone reads
+the peer's system identifier before anything else, so with A's machine dead
+it failed and the failover could not happen. A seed node now leaves the pass
+to the role node exactly when `memberLeftToRole` would leave one of the two
+sides (`seedLeftToRole`, report `SeedLeftToRole`). Reading the seed's clone
+for the second crash also showed that, on a matching system identifier, it
+*started* a stopped cluster: with `--seed B` naming the side whose primary
+had just crashed, the seed node would have brought B back as a second
+primary before the role node was asked. The pair's seed now leaves a
+matching data directory exactly as it is (`Postgres.LeaveAsIs`); starting a
+member is the role node's (`StartMember`, `Rejoin`).
+
 Writing S3 alone
 turned up six defects: the two positions that were not what their names said
 (see "Observation, then a pure verdict"), the crashed peer treated as a clean
