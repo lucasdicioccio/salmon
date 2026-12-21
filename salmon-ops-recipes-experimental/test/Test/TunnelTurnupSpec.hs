@@ -1356,7 +1356,7 @@ hostSshTests =
                 h = h0{Mesh.host_privkey_path = dir </> "wireguard" </> "private.key"}
                 shown o = [(r, a.extension.help, a.extension.notes) | (r, a) <- Map.toList (Dag.dagNodes (foldOp o))]
             assertEqual "" (shown (Mesh.hostOp silent Edge.debianBinaries.bin_mesh h)) (shown (spokeOp h))
-            act <- maybe (assertFailure "no key directory node") pure (Map.lookup (mkRef "directory" (dir </> "wireguard")) (Dag.dagNodes (foldOp (spokeOp h))))
+            act <- maybe (assertFailure "no key directory node") pure (Map.lookup (mkRef "shared-directory" (dir </> "wireguard")) (Dag.dagNodes (foldOp (spokeOp h))))
             createDirectoryIfMissing True (dir </> "wireguard")
             ByteString.writeFile (dir </> "wireguard" </> "private.key") "stand-in"
             act.extension.down

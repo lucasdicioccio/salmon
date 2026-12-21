@@ -369,22 +369,22 @@ program = packagesKeptTrack $ Track $ \case
 
 {- | The @spoke@ directive's graph: the mesh host ("SreBox.WireGuardMesh"),
 with every Debian package node's @down@ a no-op ('Edge.packagesKept', as
-on the edge) and the private key's directory kept. Only @down@ changes:
-help, notes and refs are the mesh's, so a host already following its
-document re-applies nothing. Found by the first @run down@ of a spoke over
-ssh ("Test.TunnelSshDeliverySpec"): it ran @apt-get remove -q@ for
-@wireguard@, @iproute2@ and @nftables@ (which failed only because apt asked
-for confirmation) and tried to remove the directory holding the key the
-host keeps; a pull-mode host dropping its document would have done the
-same under @serve@. What @run down@ removes is the host's peers.
+on the edge). Only @down@ changes: help, notes and refs are the mesh's, so
+a host already following its document re-applies nothing. Found by the
+first @run down@ of a spoke over ssh ("Test.TunnelSshDeliverySpec"): it ran
+@apt-get remove -q@ for @wireguard@, @iproute2@ and @nftables@ (which
+failed only because apt asked for confirmation) and tried to remove the
+directory holding the key the host keeps; a pull-mode host dropping its
+document would have done the same under @serve@. What @run down@ removes
+is the host's peers.
+
+The key's directory used to be kept here too, by blanking the @down@ of
+the mesh's @directory@ node. Since feature @4c2a80a0@ the mesh itself
+keeps it ('Mesh.hostOp' gives @WG.privateKeyKept@, a @shared-directory@
+node with no @down@), so there is nothing left to blank.
 -}
 spokeOp :: Mesh.HostSpec -> Op
-spokeOp h = fmap (fmap keepKeyDir) (Edge.packagesKept (Mesh.hostOp reportPrint (Edge.debianBinaries.bin_mesh) h))
-  where
-    keyDir = mkRef "directory" (takeDirectory h.host_privkey_path)
-    keepKeyDir ext
-        | ext.ref == keyDir = ext{down = pure ()}
-        | otherwise = ext
+spokeOp h = Edge.packagesKept (Mesh.hostOp reportPrint (Edge.debianBinaries.bin_mesh) h)
 
 {- | Reads the file, refuses a declaration with anything wrong in it, and for
 the kit seeds refuses a peer that is not a @kit@ peer of it.

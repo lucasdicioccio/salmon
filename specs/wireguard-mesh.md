@@ -150,9 +150,16 @@ the mesh:
   the sysctl and every nft rule have none: `run down` leaves them in place. **Not quite (found
   2026-12-13, feature `f9c8d9ba`):** the Debian package nodes the host declares (`wireguard`,
   `iproute2`, `nftables`) have the `deb` builtin's `down`, `apt-get remove -q PKG`, and the private
-  key's directory node its `FS.dir` `down`; a spoke's first `run down` over ssh ran both (apt failed
-  only because it asked for confirmation). `hostOp` is unchanged; the tunnel's `spoke` directive
-  wraps it (`TunnelTurnup.spokeOp`) to keep both, as the edge keeps its packages.
+  key's directory node had its `FS.dir` `down`; a spoke's first `run down` over ssh ran both (apt failed
+  only because it asked for confirmation). The tunnel's `spoke` directive wraps `hostOp`
+  (`TunnelTurnup.spokeOp`) to keep the packages, as the edge keeps its own.
+- **The private key and its directory are kept** (feature `4c2a80a0`, the owner's answer, after the
+  first end-to-end Layer 3 run failed on the key's directory): `hostOp` declares the key with
+  `WG.privateKeyKept`, which stands on a `shared-directory` node for the key's directory, created if
+  missing and never removed. `run down` succeeds and leaves the key; a later `up` finds it (its
+  check is the file being there) and reuses it, so the public key in the seed still matches. An
+  existing mesh renders one node differently (`directory` DIR becomes `shared-directory` DIR) and
+  nothing restarts. Run at Layer 0 only; the VM spec asserts it but has not been re-run.
 - A peer dropped from the seed is removed by `run serve`'s ledger (its node is retracted, so its
   `down` runs) or by a `run down` of the old directive. **Under a plain `run up` of the new
   directive it stays on the interface**; `WG.peersExactly` (section 4) is the node that fixes
@@ -272,7 +279,7 @@ enrols the machine with `netbird up --setup-key-file FILE [--management-url U] [
 | Piece | Run | Not run |
 |---|---|---|
 | `WireGuardMesh` generator | Layer 0, `Test.WireGuardMeshSpec`: full mesh, a peer without an endpoint, two endpoint-less peers, renumbering, a router, an exit node, policy rendering (single port, ranges, ICMP, any), every refusal, JSON round-trips | — |
-| `WireGuardMesh.hostOp` | Layer 0, `Test.WrapperOrderingSpec`: the folded graph of a three-peer host, every peer waiting for `wireguard-server`, no conflict | **never run against a host**: no `wg`, `ip` or `nft` command of the recipe has been executed by a test; no Layer 2 test; a Layer 3 test (`Test.WireGuardMeshVmsSpec`, two qemu guests, real ping/TCP, a bridge partition) is written but **has never run** (no qemu on the machine it was written on); the nft text matching `nft list chain`'s output was written from nft's format, not checked on a host; no binary uses the recipe |
+| `WireGuardMesh.hostOp` | Layer 0, `Test.WrapperOrderingSpec`: the folded graph of a three-peer host, every peer waiting for `wireguard-server`, no conflict; the key on a `shared-directory` node whose `down`, with the key node's, leaves a key and its directory in place (feature `4c2a80a0`). Layer 3, `Test.WireGuardMeshVmsSpec`, once on 2026-12-19 on rootless trees (see `resources/module-notes.md`): every step passed but the final `down`, which failed on the key's directory; that is what feature `4c2a80a0` changed, and the spec has not been re-run since | no Layer 2 test; the Layer 3 run above is the only time the recipe's commands ran on a host (it was written without qemu, which is why this cell used to say "never run"); the nft text matching `nft list chain`'s output was written from nft's format, not checked on a host; no binary uses the recipe |
 | `hostDocument` | JSON round-trip of the `HostSpec` | never published, signed or followed |
 | `WG.peersExactly` | Layer 0, `Test.WireGuardSpec`: hand-written dumps (keep, remove, empty declared set, no peers), refusals on another port, another address and a missing interface line, no private key in any plan, `help`/`notes` of the built node | against a real `wg` interface; not wired into the mesh or the tunnel edge yet (F5) |
 | `PortMapping` | Layer 0, `Test.PortMappingSpec`; two real `upnpc` captures (no device answered; a device that is not an IGD) | the IGD listings are written from `upnpc.c`'s format and were never captured from a live router; no mapping was ever added or deleted on a gateway |

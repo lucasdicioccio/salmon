@@ -24,7 +24,9 @@ copied over ssh, since the guests have no salmon of their own. What
   Reject-After-Time (180 s) the session is dead, so once healed the traffic
   comes back only through a /new/ handshake, which the spec checks the
   timestamp of;
-* @down@ removes the peers, and the traffic stops.
+* @down@ removes the peers, and the traffic stops; it keeps the private key
+  and its directory (feature @4c2a80a0@), and the key read afterwards is the
+  same.
 
 Needs what every spec of this tier needs ("Test.QemuSmokeSpec") and two
 rootfses with @wireguard-tools@, @nftables@ and @ping@ baked in (the test
@@ -357,6 +359,14 @@ passesTraffic = requireWgVmPrereqs $ \fixture ->
             assertEqual "left still has peers after down" [] peersAfter
             (downCode, _, _) <- ping1 vmL r.guest_mesh_addr
             assertBool "left still reaches right after down" (downCode /= ExitSuccess)
+
+            -- the down succeeded (fixtureOrDie) and kept the private key with
+            -- its directory (feature 4c2a80a0, the owner's answer): the next
+            -- key read is the same key, which a later up reuses
+            (keyCode, _, _) <- sshToVm vmL ["test", "-f", meshKeyPath]
+            assertEqual "left's private key was kept by down" ExitSuccess keyCode
+            pkL' <- publicKeyOf vmL
+            assertEqual "the kept key is the key the peers carry" pkL pkL'
   where
     fixtureOrDie vm mode = sshOrDie vm ["/root/wg-mesh-fixture", mode, "/root/wg-mesh-host.json"]
 

@@ -56,7 +56,33 @@ privateKey ::
     Track' (Binary "wg") ->
     FilePath ->
     Op
-privateKey wg path =
+privateKey wg path = privateKeyOn (FS.dir (FS.Directory $ takeDirectory path)) wg path
+
+{- | 'privateKey' standing on a 'FS.sharedDir' of its directory instead of a
+'FS.dir': created if missing, never removed. For a key that outlives a
+@run down@, so that a later @up@ finds it (its @check@ is the file being
+there) and the peers that already carry its public half still match.
+'privateKey' has no @down@, so with a 'FS.dir' under it a @down@ fails on
+the directory the key is still in.
+
+The key node itself is 'privateKey''s exactly (@ref@ @wg-write-pk@, @help@,
+@check@, @up@, no @down@); only its predecessor differs, @shared-directory@
+instead of @directory@ for the same path. "SreBox.WireGuardMesh"'s host key
+(feature @4c2a80a0@, the owner's answer: keep the key).
+-}
+privateKeyKept ::
+    Track' (Binary "wg") ->
+    FilePath ->
+    Op
+privateKeyKept wg path = privateKeyOn (FS.sharedDir (FS.Directory $ takeDirectory path)) wg path
+
+-- | 'privateKey' on the given node for its directory.
+privateKeyOn ::
+    Op ->
+    Track' (Binary "wg") ->
+    FilePath ->
+    Op
+privateKeyOn enclosingdir wg path =
     withBinaryIO wg genkeycommand GenKey $ \writePK ->
         op "wg-private-key" (deps [enclosingdir]) $ \actions ->
             actions
@@ -65,9 +91,6 @@ privateKey wg path =
                 , check = skipIfFileExists path
                 , up = writePrivateKey writePK path
                 }
-  where
-    enclosingdir :: Op
-    enclosingdir = FS.dir (FS.Directory $ takeDirectory path)
 
 {- | 'privateKey''s @up@: runs the key writer with its standard output on
 the key file, opened by 'withOwnerOnlyFile', so the key bytes only ever land
