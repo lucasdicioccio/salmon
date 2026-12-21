@@ -9728,6 +9728,35 @@ death is `podman kill -s KILL`. Run: Layer 0 and Layer 2 on this host. The Layer
 (`PgPairDemoSpec.clientsAcrossAFailover`, death = cluster killed + guest partitioned from
 everything until it heals itself) is written and **not run**: no Postgres or bouncer rootfs here.
 
+**`--seed` left declared through an unplanned failover (`seedLeftDeclared`, feature `cb5155ce`).**
+The same lab, no clients: the pair stands up with `pair_seed = B` and keeps it declared on every
+pass; A's machine dies (`primary = B, may_discard = A`), A comes back and is rewound, then B's
+cluster is killed (`primary = A, may_discard = B`). Found and fixed: **the seed node blocked the
+failover exactly as the member nodes had.** It is injected before the role node, and its clone
+reads the peer's system identifier (`IDENTIFY_SYSTEM`) before anything else, so with A dead it
+failed ("cannot read the primary system identifier") and the role node was `Blocked`. Reproduced
+at Layer 2 with the fix disabled (the pass reported `LeftToRole A`, then the seed's failure, and
+no `Deciding` at all). `seedLeftToRole` (pure): after the seed script fails, both sides are
+observed, and the node reports `SeedLeftToRole seeded left seen` and succeeds exactly when
+`memberLeftToRole` would leave one of the two sides; one rule for both nodes, so a change to
+`memberLeftToRole` (open PR #451 widens it to any stopped cluster) carries over. A seed that
+could not read the peer has touched nothing; a clone cut off half-way by the expendable side
+dying leaves the seeded side `Absent`, and that side is then the declared primary, so the role
+node refuses. Found by reading the script for the second crash, and fixed (not reproduced
+before the fix): on a matching system identifier the clone *started* a stopped cluster, so
+with `--seed B` naming the side whose primary had just crashed, the seed node would have
+brought B back as a second primary before the role node was asked (and, after #451, would
+undo "a returning member is not started at boot" whenever the returning machine is the seeded
+one). `Postgres.cloneFromPrimaryScriptWith LeaveAsIs` drops that one line; the pair's seed uses
+it, and `cloneFromPrimaryScript` (`StartIfStopped`) renders byte-for-byte as before for the
+builtin standby (pinned in `Test.PostgresClusterSpec`). What existing declarations see: no
+`ref`/`help`/`notes` changes and no restarts; the seed script loses the start line, so a
+stopped member under a declared seed is now started by the role node (`StartMember`,
+`Rejoin`) instead. Run: Layer 0, and this Layer 2 test once before the fix (failed as above)
+and once after (passed, 162 s; the failback's decisions were `Promote A, RepointBouncers A,
+Rejoin B, Done`, never `StopMember B`). Not run: the clients variant, Layer 3, the
+`salmon-pgpair` binary, and the combination with #451.
+
 ## Conventions for node authors
 
 None of this is enforced by the type system — these are conventions every existing builtin

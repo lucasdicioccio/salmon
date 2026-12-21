@@ -74,6 +74,7 @@ module Test.PgPairUnplannedFailoverSpec (
     Lab (..),
     Machine (..),
     unplannedFailover,
+    seedLeftDeclared,
 
     -- * Reading the clients' logs (pure)
     Attempt (..),
@@ -427,6 +428,67 @@ unplannedFailover lab = do
     isReseed (Pair.Deciding (Pair.Reseed _)) = True
     isReseed _ = False
 
+{- | The same two crashes with @--seed B@ left declared from the pair's first
+pass to its last, as 'Pair.pair_seed' says is safe, and without clients:
+what is asked is only whether each pass gets through.
+
+The seed node is injected before the role node, like the member nodes, and
+its clone reads the peer's system identifier first. Before
+'Pair.seedLeftToRole' the failover pass failed at the seed node (it could
+not read A, whose machine was dead) and the role node was 'Blocked': no
+failover. And before the seed's clone left a matching data directory as it
+was (@LeaveAsIs@), the second crash would have had the seed node
+start B's crashed cluster -- a second primary -- before the role node was
+asked, so that pass would have been a switchover from a resurrected B
+rather than the failover the operator declared; asserted here as "promoted
+A, and never stopped B".
+-}
+seedLeftDeclared :: Lab -> IO ()
+seedLeftDeclared lab = do
+    prepare lab
+    let withSeed primary mayDiscard = declare lab primary mayDiscard (Just Pair.B)
+    _ <- pass "standing the pair up" (withSeed Pair.A Nothing)
+    awaitStandbyOf lab Pair.B Pair.A
+    identityA <- dataDirectoryIdentity lab MachineA
+
+    -- A's machine dies; the failover is declared with --seed B still there
+    lab.lab_crashMachine MachineA
+    failover <- pass "the failover to B, --seed B still declared" (withSeed Pair.B (Just Pair.A))
+    assertLeftToRole Pair.A failover
+    assertSeedLeftToRole Pair.A failover
+    assertPrimary lab Pair.B
+
+    -- A comes back and is rewound; the seed reads A again and finds B is
+    -- already its cluster
+    lab.lab_restoreMachine MachineA
+    rejoin <- pass "A's return, --seed B still declared" (withSeed Pair.B (Just Pair.A))
+    awaitStandbyOf lab Pair.A Pair.B
+    assertEqual ("A's data directory was replaced, not rewound:\n" <> unlines (map show rejoin)) identityA =<< dataDirectoryIdentity lab MachineA
+
+    -- B's cluster crashes; --seed B now names the crashed side
+    identityB <- dataDirectoryIdentity lab MachineB
+    crashCluster lab MachineB
+    failback <- pass "the failover back to A, --seed B still declared" (withSeed Pair.A (Just Pair.B))
+    assertPrimary lab Pair.A
+    awaitStandbyOf lab Pair.B Pair.A
+    assertEqual "B's data directory was replaced, not rewound" identityB =<< dataDirectoryIdentity lab MachineB
+    assertBool
+        ("the failback was not a failover from a crashed B (promote A, never stop B):\n" <> unlines (map show failback))
+        (any (isStep (Pair.Promote Pair.A)) failback && not (any (isStep (Pair.StopMember Pair.B)) failback))
+    hPutStrLn stderr ("  decisions in the failback: " <> show [st | Pair.Deciding st <- failback])
+  where
+    isStep want (Pair.Deciding st) = st == want
+    isStep _ _ = False
+
+assertSeedLeftToRole :: Pair.Side -> [Pair.Report] -> IO ()
+assertSeedLeftToRole side reports =
+    assertBool
+        ("the seed node did not leave the dead machine " <> show side <> " to the role node:\n" <> unlines (map show reports))
+        (any leftHere reports)
+  where
+    leftHere (Pair.SeedLeftToRole _ s _) = s == side
+    leftHere _ = False
+
 assertLeftToRole :: Pair.Side -> [Pair.Report] -> IO ()
 assertLeftToRole side reports =
     assertBool
@@ -728,6 +790,8 @@ sandboxTests =
         "Postgres pair: clients through pgbouncer and PostgREST across an unplanned failover (Layer 2, three podman containers)"
         [ testCase "a primary's machine dies, then a primary's cluster: the declared failover takes both clients across, and pgbouncer is never restarted" $
             requireExecutable "podman" (withPodmanLab unplannedFailover)
+        , testCase "--seed left declared through both crashes: every pass gets through, and the seed never starts a crashed primary" $
+            requireExecutable "podman" (withPodmanLab seedLeftDeclared)
         ]
 
 podman :: [String] -> IO (ExitCode, String, String)
@@ -860,6 +924,37 @@ tests =
                 assertBool "a primary still serving" (not (Pair.memberLeftToRole p Pair.A (Pair.Primary "1" 1 (Pair.Lsn 10) [])))
                 assertBool "the other side" (not (Pair.memberLeftToRole p Pair.B (Pair.Unreachable "x")))
                 assertBool "nothing declared" (not (Pair.memberLeftToRole (basePair Pair.B) Pair.A (Pair.Unreachable "x")))
+            ]
+        , testGroup
+            "Pair.seedLeftToRole"
+            [ testProperty "leaves a side to the role node exactly when memberLeftToRole would, and says which and what was seen" $
+                forAll genDeclaration $ \(primary, mayDiscard) ->
+                    forAll genObserved $ \seenA ->
+                        forAll genObserved $ \seenB ->
+                            let p = (basePair primary){Pair.pair_may_discard = mayDiscard}
+                                expected =
+                                    case [(s, o) | (s, o) <- [(Pair.A, seenA), (Pair.B, seenB)], Pair.memberLeftToRole p s o] of
+                                        (x : _) -> Just x
+                                        [] -> Nothing
+                             in counterexample (show (primary, mayDiscard, seenA, seenB)) (Pair.seedLeftToRole p seenA seenB === expected)
+            , testCase "--seed left declared through a failover: the dead machine it reads from, or the one it seeds, is the role node's; anything else still fails" $ do
+                -- the failover: primary B, A's writes expendable, --seed B
+                -- still declared from the pair's first pass
+                let p = (basePair Pair.B){Pair.pair_may_discard = Just Pair.A, Pair.pair_seed = Just Pair.B}
+                    dead = Pair.Unreachable "no route to host"
+                    crashed = Pair.Stopped "1" 1 (Pair.Lsn 10) False
+                    standby = Pair.Standby "1" 1 Nothing (Just "10.0.0.1") (Pair.Lsn 10) (Pair.Lsn 10)
+                    primaryB = Pair.Primary "1" 2 (Pair.Lsn 20) []
+                assertEqual "A's machine dead, B still a standby" (Just (Pair.A, dead)) (Pair.seedLeftToRole p dead standby)
+                assertEqual "A's cluster crashed" (Just (Pair.A, crashed)) (Pair.seedLeftToRole p crashed standby)
+                assertEqual "A back as a stopped former primary, B promoted" (Just (Pair.A, crashed)) (Pair.seedLeftToRole p crashed primaryB)
+                assertEqual "both serving: the seed's own failure" Nothing (Pair.seedLeftToRole p (Pair.Primary "1" 1 (Pair.Lsn 10) []) standby)
+                assertEqual "the seeded side has no cluster" Nothing (Pair.seedLeftToRole p (Pair.Primary "1" 1 (Pair.Lsn 10) []) Pair.Absent)
+                assertEqual "the declared primary dead is never left" Nothing (Pair.seedLeftToRole p standby dead)
+                assertEqual "nothing declared expendable" Nothing (Pair.seedLeftToRole (basePair Pair.B){Pair.pair_seed = Just Pair.B} dead standby)
+                -- --seed A after the failover (rebuild A from B) while A is still dead
+                let reseedA = p{Pair.pair_seed = Just Pair.A}
+                assertEqual "seeding the dead expendable side" (Just (Pair.A, dead)) (Pair.seedLeftToRole reseedA dead primaryB)
             ]
         , testGroup
             "the ssh stand-in"
