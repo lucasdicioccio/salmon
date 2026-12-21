@@ -45,6 +45,13 @@ parsed and /not/ judged -- whether a pending restart is the member's problem is
 the cluster-wide config node's question, not this one's. The REST API is
 spoken over plain HTTP; the unauthenticated @GET@s are all this needs.
 
+__@up@ waits for the check__ ('waitReady', 'readyStep'). A base backup lasts
+as long as the data takes to copy (and @pg_basebackup@ first waits for the
+leader's checkpoint, spread by default), so the wait gives up only after
+'pat_ready_timeout_seconds' with no progress: a phase not seen before
+restarts that clock once, and so does every observation in a
+'bootstrapping' state. 'mo_bootstrap_wait_seconds' bounds the whole wait.
+
 __@failsafe_mode@ is on for a new cluster, and only for a new one__
 (@specs\/pg-patroni.md@, T5; the owner's decision after PR 401). With it on,
 a leader that loses the DCS keeps writing while it can reach every member;
@@ -520,7 +527,13 @@ interpretMember scope health body = case parseStatus body of
 
 -- | Asks the member's own REST API; an API that does not answer is a failure, and says so.
 checkMember :: PatroniConfig -> IO CheckResult
-checkMember c = do
+checkMember c = fst <$> observeMember c
+
+{- | 'checkMember''s verdict, with the member's phase ('memberPhase'):
+'Nothing' when the API does not answer or says nothing readable.
+-}
+observeMember :: PatroniConfig -> IO (CheckResult, Maybe Text)
+observeMember c = do
     r <- try $ do
         mgr <- newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 5000000}
         let get path = parseRequest (Text.unpack ("http://" <> c.pat_rest_connect_address <> path))
@@ -531,8 +544,38 @@ checkMember c = do
         p <- httpLbs pReq mgr
         pure (statusCode (responseStatus h), LByteString.toStrict (responseBody p))
     pure $ case r of
-        Left (e :: HttpException) -> Failure ("REST API not answering: " <> Text.take 150 (Text.pack (show e)))
-        Right (health, body) -> interpretMember c.pat_scope health body
+        Left (e :: HttpException) -> (Failure ("REST API not answering: " <> Text.take 150 (Text.pack (show e))), Nothing)
+        Right (health, body) -> (interpretMember c.pat_scope health body, memberPhase body)
+
+{- | The phase a member is in, as 'waitReady' tells phases apart: the @state@
+of @GET \/patroni@, with @(uninitialized)@ after it while Patroni has not
+made the member part of a cluster yet. 'Nothing' for a body without a state.
+-}
+memberPhase :: ByteString.ByteString -> Maybe Text
+memberPhase body = case parseStatus body of
+    Left _ -> Nothing
+    Right st -> case st.ps_state of
+        Nothing -> Nothing
+        Just s
+            | st.ps_role == Just "uninitialized" -> Just (s <> " (uninitialized)")
+            | otherwise -> Just s
+
+{- | The states in which Patroni is building this member's data: a replica's
+base backup or restore, a new cluster's @initdb@, a custom bootstrap. They
+last as long as the data takes to copy, which no fixed readiness wait can
+know, so 'readyStep' counts them as progress.
+-}
+bootstrapping :: [Text]
+bootstrapping =
+    [ "creating replica"
+    , "initializing new cluster"
+    , "running custom bootstrap script"
+    , "starting after custom bootstrap"
+    ]
+
+-- | Whether a phase is one of the 'bootstrapping' states, whatever the role.
+isBootstrapping :: Maybe Text -> Bool
+isBootstrapping = maybe False (\p -> any (\s -> p == s || p == s <> " (uninitialized)") bootstrapping)
 
 -- | Thrown when the member does not become healthy in time.
 newtype NotRunning = NotRunning Text
@@ -542,20 +585,73 @@ instance Show NotRunning where
 
 instance Exception NotRunning
 
--- | Polls until the check passes; throws 'NotRunning' with the last reason at the deadline.
-waitReady :: PatroniConfig -> IO ()
-waitReady c = go (max 1 c.pat_ready_timeout_seconds)
+-- | Where 'waitReady' is: when it started, since when it has seen no progress, and the phases seen so far.
+data ReadyWait
+    = ReadyWait
+    { rw_started :: Double
+    , rw_quiet_since :: Double
+    , rw_seen :: [Maybe Text]
+    }
+    deriving (Eq, Show)
+
+-- | A wait that starts at the given time.
+readyWaitFrom :: Double -> ReadyWait
+readyWaitFrom t = ReadyWait{rw_started = t, rw_quiet_since = t, rw_seen = []}
+
+-- | What 'readyStep' decides.
+data ReadyStep
+    = Ready
+    | KeepWaiting ReadyWait
+    | GiveUp Text
+    deriving (Eq, Show)
+
+{- | One observation of 'waitReady', pure: the quiet limit
+('pat_ready_timeout_seconds'), the overall limit ('mo_bootstrap_wait_seconds'),
+the wait so far, the time (seconds, monotonic) and what the member said.
+
+A member that passes its check is 'Ready'. Otherwise the wait gives up when it
+has seen no progress for the quiet limit, or when the overall limit has passed
+since it started. Progress is a phase not seen before in this wait (the API
+answering at last, @creating replica@, then @starting@: each restarts the quiet
+clock once, so a member that flaps between two phases does not keep the wait
+alive), and every observation in a 'bootstrapping' state (a base backup lasts
+as long as the data takes to copy). The reason given names the last verdict,
+or the phase when the member gave no verdict.
+-}
+readyStep :: Int -> Int -> ReadyWait -> Double -> CheckResult -> Maybe Text -> ReadyStep
+readyStep quietLimit overallLimit w now v phase = case v of
+    Success -> Ready
+    _
+        | now - w.rw_started >= fromIntegral overall -> GiveUp (why <> " after " <> secs (now - w.rw_started) <> ", the longest a member may take (bootstrap included)")
+        | isBootstrapping phase -> KeepWaiting w'{rw_quiet_since = now}
+        | phase `notElem` w.rw_seen -> KeepWaiting w'{rw_quiet_since = now}
+        | now - w.rw_quiet_since >= fromIntegral quiet -> GiveUp (why <> ", with no progress for " <> secs (now - w.rw_quiet_since))
+        | otherwise -> KeepWaiting w'
   where
-    go :: Int -> IO ()
-    go left = do
-        v <- checkMember c
-        case v of
-            Success -> pure ()
-            Failure why | left <= 1 -> throwIO (NotRunning why)
-            _ -> do
-                when (left <= 1) $ throwIO (NotRunning "no verdict")
-                threadDelay 1000000
-                go (left - 1)
+    quiet = max 1 quietLimit
+    overall = max quiet overallLimit
+    w' = if phase `elem` w.rw_seen then w else w{rw_seen = phase : w.rw_seen}
+    why = case v of
+        Failure t -> t
+        _ -> "no verdict, the member is " <> maybe "in no readable state" (\p -> "still " <> p) phase
+    secs :: Double -> Text
+    secs d = Text.pack (show (round d :: Int)) <> " s"
+
+{- | Polls until the check passes; throws 'NotRunning' with the last reason
+when 'readyStep' gives up. 'pat_ready_timeout_seconds' bounds the time
+without progress, 'mo_bootstrap_wait_seconds' the whole wait.
+-}
+waitReady :: MemberOptions -> PatroniConfig -> IO ()
+waitReady opts c = getMonotonicTime >>= go . readyWaitFrom
+  where
+    go :: ReadyWait -> IO ()
+    go w = do
+        (v, phase) <- observeMember c
+        now <- getMonotonicTime
+        case readyStep c.pat_ready_timeout_seconds opts.mo_bootstrap_wait_seconds w now v phase of
+            Ready -> pure ()
+            GiveUp why -> throwIO (NotRunning why)
+            KeepWaiting w' -> threadDelay 1000000 >> go w'
 
 -------------------------------------------------------------------------------
 
@@ -586,12 +682,15 @@ data MemberOptions
     -- by 'startSettingsRestart''s switchover only; 'Nothing' sends no credential
     , mo_restart_hold_seconds :: Int
     -- ^ how long 'startSettingsRestart' waits for its turn before it gives up with nothing restarted
+    , mo_bootstrap_wait_seconds :: Int
+    -- ^ the longest 'waitReady' waits in all, a replica's base backup included
+    -- ('readyStep'); 'pat_ready_timeout_seconds' bounds only the time without progress
     }
     deriving (Eq, Show)
 
--- | No credential (a REST API without @restapi.authentication@), five minutes for a restart's turn.
+-- | No credential (a REST API without @restapi.authentication@), five minutes for a restart's turn, an hour for a member to come up.
 defaultMemberOptions :: MemberOptions
-defaultMemberOptions = MemberOptions{mo_rest_credentials_file = Nothing, mo_restart_hold_seconds = 300}
+defaultMemberOptions = MemberOptions{mo_rest_credentials_file = Nothing, mo_restart_hold_seconds = 300, mo_bootstrap_wait_seconds = 3600}
 
 -- | 'patroniMember' with its options.
 patroniMemberWith ::
@@ -608,7 +707,7 @@ patroniMemberWith opts r systemctl patroniBin c =
             , notes = ["role is reported, never judged", "etcd v3 only", "Postgres layout: postgresql-common"]
             , ref = mkRef "patroni-member" (c.pat_scope, c.pat_name)
             , check = checkMember c
-            , up = waitReady c
+            , up = waitReady opts c
             , down = pure ()
             }
   where
@@ -1348,7 +1447,7 @@ rollingPatroniRestart say opts c restart = do
                 | n == c.pat_name -> do
                     say "restarting Patroni on this member (a replica): it stops its Postgres and starts again with patroni.yml's etcd3 section"
                     restart
-                    waitReady c
+                    waitReady opts c
                     say "Patroni restarted and the member is running again"
             RM.SwitchOverTo from to
                 | from == c.pat_name

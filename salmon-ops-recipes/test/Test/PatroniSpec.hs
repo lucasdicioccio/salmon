@@ -110,6 +110,7 @@ tests =
             assertEqual "nothing said" Unknown (interpretIsEnabled "")
         , testCase "patroni.yml stands on a shared configuration directory, which also holds the pre-provisioned secrets" $
             assertOnSharedDir "/etc/patroni" (patroniMember silent ignoreTrack ignoreTrack cfg)
+        , readyWaitTests
         , reloadTests
         , reloadConfirmTests
         , startSettingsTests
@@ -122,6 +123,75 @@ tests =
     isFailure _ = False
     breakOn needle hay = case Text.breakOn needle (Text.pack hay) of
         (a, b) -> (Text.unpack a, Text.unpack b)
+
+{- | 'readyStep', the member's readiness wait, on timed observations
+(seconds, health, @GET \/patroni@ body; 'Nothing' for an API that does not
+answer). The quiet limit is 120 s, as the control plane declares it, and the
+overall limit is 'defaultMemberOptions''s.
+-}
+readyWaitTests :: TestTree
+readyWaitTests =
+    testGroup
+        "waitReady: a member gives up only after the quiet limit with no progress (PR 453's turn-up)"
+        [ testCase "a replica whose base backup outlasts the quiet limit is waited for (the 3-VM turn-up that failed)" $
+            -- n2 of the second 3-VM run of PR 453: the API answers late, the replica waits for its
+            -- leader, then pg_basebackup waits for the leader's spread checkpoint (200 s here),
+            -- then Postgres replays and starts streaming; the old fixed 120 s gave up with "no verdict"
+            assertEqual "" (Just Ready) . fmap fst . run $
+                [(t, Nothing) | t <- [0 .. 4]]
+                    <> [(t, Just (503, body "stopped" "uninitialized")) | t <- [5 .. 9]]
+                    <> [(t, Just (503, body "creating replica" "uninitialized")) | t <- [10 .. 210]]
+                    <> [(t, Just (503, body "starting" "replica")) | t <- [211 .. 320]]
+                    <> [(321, Just (200, body "running" "replica"))]
+        , testCase "each new phase restarts the quiet clock: starting gets the full quiet limit after the base backup" $
+            case run ([(t, Just (503, body "creating replica" "uninitialized")) | t <- [0 .. 500]] <> [(t, Just (503, body "starting" "replica")) | t <- [501 .. 700]]) of
+                Just (GiveUp why, t) -> do
+                    assertEqual "gave up 120 s after starting began" 621 t
+                    assertBool (Text.unpack why) ("still starting" `Text.isInfixOf` why)
+                    assertBool (Text.unpack why) ("no progress for 120 s" `Text.isInfixOf` why)
+                other -> assertFailure (show other)
+        , testCase "a member stuck in a transitional state gives up after the quiet limit, naming the state, not \"no verdict\" alone" $
+            case run [(t, Just (503, body "restarting" "master")) | t <- [0 .. 300]] of
+                Just (GiveUp why, t) -> do
+                    assertEqual "" 120 t
+                    assertBool (Text.unpack why) ("still restarting" `Text.isInfixOf` why)
+                other -> assertFailure (show other)
+        , testCase "flapping between two seen phases is not progress" $
+            case run [(t, Just (503, body (if even t then "starting" else "crashed") "replica")) | t <- [0 .. 300 :: Int]] of
+                Just (GiveUp _, t) -> assertEqual "120 s after the second phase was first seen" 121 t
+                other -> assertFailure (show other)
+        , testCase "a failure keeps its own reason at the deadline" $
+            case run [(t, Nothing) | t <- [0 .. 300]] of
+                Just (GiveUp why, t) -> do
+                    assertEqual "" 120 t
+                    assertBool (Text.unpack why) ("not answering" `Text.isInfixOf` why)
+                other -> assertFailure (show other)
+        , testCase "a base backup that never ends gives up at the overall limit" $
+            case run [(t, Just (503, body "creating replica" "uninitialized")) | t <- [0, 10 .. 4000]] of
+                Just (GiveUp why, t) -> do
+                    assertEqual "" 3600 t
+                    assertBool (Text.unpack why) ("creating replica" `Text.isInfixOf` why)
+                other -> assertFailure (show other)
+        , testCase "a running, healthy member is ready on the first look" $
+            assertEqual "" (Just (Ready, 0)) (run [(0, Just (200, body "running" "master"))])
+        , testCase "the overall limit is an option: the default is an hour, and it renders nothing" $ do
+            assertEqual "" 3600 (mo_bootstrap_wait_seconds defaultMemberOptions)
+            let shown o = [(a.extension.ref, a.extension.help, a.extension.notes) | a <- graphNodes o]
+            assertEqual "every node's ref, help and notes" (shown (patroniMember silent ignoreTrack ignoreTrack cfg)) (shown (patroniMemberWith defaultMemberOptions{mo_bootstrap_wait_seconds = 60} silent ignoreTrack ignoreTrack cfg))
+        ]
+  where
+    -- the first verdict that is not KeepWaiting, with its time; Nothing when the observations run out first
+    run :: [(Int, Maybe (Int, ByteString))] -> Maybe (ReadyStep, Int)
+    run = go (readyWaitFrom 0)
+      where
+        go _ [] = Nothing
+        go w ((t, o) : rest) =
+            let (v, phase) = case o of
+                    Nothing -> (Failure "REST API not answering: connection refused", Nothing)
+                    Just (h, b) -> (interpretMember "demo" h b, memberPhase b)
+             in case readyStep 120 (mo_bootstrap_wait_seconds defaultMemberOptions) w (fromIntegral t) v phase of
+                    KeepWaiting w' -> go w' rest
+                    done -> Just (done, t)
 
 {- | The reload of a running Patroni when @patroni.yml@ changed under it
 (feature bb2a56c9): where it sits in the member's graph, what it shows, its
