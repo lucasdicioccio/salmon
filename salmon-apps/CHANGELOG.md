@@ -5,6 +5,8 @@
 * `salmon-control-plane` (new): a Postgres pair with its prerequisites, application instances spread over its
   bouncers, nginx load balancers and an optional Cloud DNS fan-out, unfolded from one JSON declaration
   (`config --file F`; `ControlPlane.*`). Layer 0 only.
+* `salmon-pgpair --start-at-boot`: `SreBox.PostgresPair`'s `pair_start_at_boot`. Without the flag the
+  directive is the one it was.
 
 ## 0.5.0.0 -- 2026-12-13
 

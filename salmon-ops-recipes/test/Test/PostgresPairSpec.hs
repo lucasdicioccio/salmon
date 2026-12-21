@@ -61,6 +61,7 @@ tests =
         , testGroup "a machine reached as a login that is not root (member_ssh_user)" sshUserTests
         , testGroup "how the two members talk to each other (pair_conn_security)" securityTests
         , testGroup "more server settings on both members (pair_server_settings)" serverSettingsTests
+        , testGroup "starting the clusters at boot (pair_start_at_boot, opt-out)" startAtBootTests
         ]
 
 {- | What a step actually does to a machine. Pure, so the destructive half of
@@ -336,6 +337,7 @@ pair =
         , Pair.pair_conn_security = Nothing
         , Pair.pair_keep_lost_member_slot = Nothing
         , Pair.pair_server_settings = Nothing
+        , Pair.pair_start_at_boot = Nothing
         , Pair.pair_repl_role = "replicator"
         , Pair.pair_repl_passfile = "/etc/postgresql/repl.pgpass"
         , Pair.pair_rewind_role = "rewinder"
@@ -902,6 +904,29 @@ stepTests =
             ""
             (Pair.StopMember Pair.A)
             (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (primaryAt "0/6") (primaryAt "0/5") settled)
+    , -- the bouncers are never pointed while two primaries run: sending the
+      -- clients to the declared one would pick a side of a split brain for
+      -- the operator, and the clients already on the peer keep writing there.
+      testCase "two primaries and the clients not on the declared one: refuse, do not repoint" $
+        mapM_
+            ( \bs -> do
+                assertBool (show bs) (refuses (step (primaryAt "0/6") (primaryAt "0/5") bs))
+                assertBool (show bs) (refuses (Pair.nextStep pair{Pair.pair_primary = Pair.A} (primaryAt "0/6") (primaryAt "0/5") bs))
+            )
+            [atOldPrimary, paused, settled <> atOldPrimary, [Pair.BouncerState Nothing False]]
+    , testCase "two primaries, A's writes expendable, clients still on A: stop A before any repoint" $ do
+        assertEqual "" (Pair.StopMember Pair.A) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (primaryAt "0/6") (primaryAt "0/5") atOldPrimary)
+        assertEqual "" (Pair.StopMember Pair.A) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (primaryAt "0/6") (primaryAt "0/5") paused)
+        -- and once A has stopped, the clients follow B
+        assertEqual "" (Pair.RepointBouncers Pair.B) (Pair.nextStep pair{Pair.pair_may_discard = Just Pair.A} (stoppedAt "0/6") (primaryAt "0/5") atOldPrimary)
+    , testProperty "two primaries never repoint a bouncer, whatever the bouncers are doing" $
+        forAll (listOf genBouncerState) $ \bs ->
+            all
+                (\st -> st /= Pair.RepointBouncers Pair.A && st /= Pair.RepointBouncers Pair.B)
+                [ Pair.nextStep pair{Pair.pair_primary = side, Pair.pair_may_discard = discard} (primaryAt "0/6") (primaryAt "0/5") bs
+                | side <- [Pair.A, Pair.B]
+                , discard <- [Nothing, Just (Pair.other side)]
+                ]
     , -- the ordinary switchover, step by step
       testCase "switchover: hold the clients before stopping anything" $
         assertEqual "" Pair.PauseBouncers (step (primaryAt "0/5") (streamingFrom "10.0.0.1" "0/5") atOldPrimary)
@@ -1009,6 +1034,12 @@ stepTests =
 written in terms of "the declared primary" and "the peer", and these say so:
 a rule that reached for @pair_a@ by accident would show up here.
 -}
+genBouncerState :: Gen Pair.BouncerState
+genBouncerState =
+    Pair.BouncerState
+        <$> elements [Nothing, Just "10.0.0.1", Just "10.0.0.2", Just "10.0.0.9"]
+        <*> elements [False, True]
+
 mirrorTests :: [TestTree]
 mirrorTests =
     [ testCase "A primary, B streaming from it, clients on A: nothing to do" $
@@ -1543,3 +1574,53 @@ genSettings = Map.fromList <$> listOf ((,) <$> name <*> value)
     name = elements ["shared_buffers", "max_connections", "work_mem", "effective_cache_size", "max_wal_senders", "max_replication_slots", "max_slot_wal_keep_size", "auto_explain.log_min_duration"]
     value :: Gen Text
     value = (\n u -> Text.pack (show (n :: Int)) <> u) <$> choose (1, 4096) <*> elements ["", "MB", "GB", "kB", "s"]
+
+{- | 'Pair.pair_start_at_boot': the per-pair opt-out from the clusters being
+left for the role node after a reboot. Off, nothing renders differently from
+a declaration without the field; on, @start.conf@ says @auto@.
+-}
+startAtBootTests :: [TestTree]
+startAtBootTests =
+    [ testCase "absent or false: every script, the member notes and the directive are the ones without the field" $ do
+        let off = pair{Pair.pair_start_at_boot = Just False}
+        assertEqual "" (scriptsOf pair) (scriptsOf off)
+        assertEqual "" (memberNotes pair) (memberNotes off)
+        assertBool "" (not (Pair.startsAtBoot pair) && not (Pair.startsAtBoot off))
+        assertBool "" ("grep -qx manual \"$startconf\"" `isInfixOf` Pair.memberScript pair Pair.A)
+        case Aeson.toJSON pair of
+            Aeson.Object o -> assertBool "pair_start_at_boot written" (not (KeyMap.member "pair_start_at_boot" o))
+            other -> assertFailure (show other)
+    , testCase "a directive without the field parses as off" $
+        case Aeson.fromJSON (Aeson.toJSON pair) of
+            Aeson.Success p -> assertEqual "" pair p >> assertBool "" (not (Pair.startsAtBoot p))
+            Aeson.Error why -> assertFailure why
+    , testCase "on: start.conf says auto, still before the first psql, and the notes say what it costs" $ do
+        mapM_
+            ( \side -> do
+                let s' = Pair.memberScript booting side
+                assertBool s' ("grep -qx auto \"$startconf\" 2>/dev/null || printf" `isInfixOf` s')
+                assertBool s' (" auto > \"$startconf\"" `isInfixOf` s')
+                assertBool s' (not ("manual" `isInfixOf` s'))
+                assertBool s' (at "startconf=" s' < at "sudo -u postgres psql" s')
+            )
+            [Pair.A, Pair.B]
+        assertBool "" (any ("second primary" `Text.isInfixOf`) (memberNotes booting))
+        assertBool "" (not ("not started at boot: the role node starts it (start.conf manual)" `elem` memberNotes booting))
+    , testCase "on: only the member script changes" $ do
+        let differing = [n | ((n, a), (_, b)) <- zip (scriptsOf pair) (scriptsOf booting), a /= b]
+        assertEqual "" ["member A", "member B"] differing
+    , testCase "on: round-trips through the directive" $
+        case Aeson.fromJSON (Aeson.toJSON booting) of
+            Aeson.Success p -> assertEqual "" booting p
+            Aeson.Error why -> assertFailure why
+    , -- what the opt-out brings back: the former primary boots as one. The
+      -- pass refuses, and does not send clients to either side meanwhile.
+      testCase "on: a former primary that booted as one meets the two-primary rule, not a repoint" $
+        assertBool "" (refuses (Pair.nextStep booting (primaryAt "0/6") (primaryAt "0/5") atOldPrimary))
+    ]
+  where
+    booting = pair{Pair.pair_start_at_boot = Just True}
+    memberNotes p = maybe [] (\a -> a.extension.notes) (opAct (Pair.member silent p Pair.A))
+    at needle hay = length (takeWhile (not . isPrefixOf needle) (tails' hay))
+    tails' [] = [[]]
+    tails' xs@(_ : rest) = xs : tails' rest

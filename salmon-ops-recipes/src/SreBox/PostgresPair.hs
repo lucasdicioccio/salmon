@@ -62,6 +62,7 @@ module SreBox.PostgresPair (
     remoteCommand,
     slotNameFor,
     keepsLostMemberSlot,
+    startsAtBoot,
     serverSettings,
     memberSettings,
     settingsProblems,
@@ -466,8 +467,37 @@ data Pair
     -- notes are the ones written before this field existed; absent, the
     -- field is also left out of the JSON, so a directive is the same bytes
     -- as before. Read it through 'serverSettings'.
+    , pair_start_at_boot :: Maybe Bool
+    -- ^ "start this pair's clusters when their machines boot", the opt-out
+    -- from 'memberScript' making them @manual@ in @start.conf@.
+    --
+    -- Off (absent, or @false@), a member's cluster is never started at boot:
+    -- after any reboot, the primary's included, it stays down until the next
+    -- pass's role node starts it, rewinds it or reseeds it ('nextStep').
+    -- That is the default because it is the safe one: a machine that died
+    -- as the primary and comes back after a failover cannot return as a
+    -- second primary.
+    --
+    -- On, 'memberScript' writes @auto@ instead, and a reboot brings the
+    -- cluster back without waiting for salmon. __That brings the
+    -- second-primary risk back__: such a machine boots as a primary while
+    -- the other one serves as one, until a pass sees two primaries and
+    -- refuses (or stops it, when 'pair_may_discard' names it); the bouncers
+    -- are never repointed while two primaries run, but a client connected
+    -- to that machine directly writes to it. Its crash recovery's checkpoint
+    -- also recycles WAL a later rewind may need (set @wal_keep_size@ through
+    -- 'pair_server_settings', or 'pair_keep_lost_member_slot'). For pairs
+    -- whose primary's planned reboots must not wait for a pass.
+    --
+    -- Absent, the field is left out of the JSON and nothing renders
+    -- differently from a declaration without it. Read it through
+    -- 'startsAtBoot'.
     }
     deriving (Eq, Show, Generic)
+
+-- | 'pair_start_at_boot', absent meaning no.
+startsAtBoot :: Pair -> Bool
+startsAtBoot pair = pair.pair_start_at_boot == Just True
 
 -- | 'pair_keep_lost_member_slot', absent meaning no.
 keepsLostMemberSlot :: Pair -> Bool
@@ -475,11 +505,19 @@ keepsLostMemberSlot pair = pair.pair_keep_lost_member_slot == Just True
 
 instance FromJSON Pair
 
--- | Generic, but without @pair_server_settings@ when it is absent.
+-- | Generic, but without @pair_server_settings@ or @pair_start_at_boot@ when
+-- they are absent, so that a directive written before them is the same bytes.
 instance ToJSON Pair where
     toJSON pair = case genericToJSON defaultOptions pair of
-        Aeson.Object o | pair.pair_server_settings == Nothing -> Aeson.Object (KeyMap.delete "pair_server_settings" o)
+        Aeson.Object o ->
+            Aeson.Object
+                ( dropAbsent "pair_server_settings" (pair.pair_server_settings == Nothing)
+                    . dropAbsent "pair_start_at_boot" (pair.pair_start_at_boot == Nothing)
+                    $ o
+                )
         v -> v
+      where
+        dropAbsent k absent o = if absent then KeyMap.delete k o else o
 
 -- | 'pair_server_settings', absent meaning none.
 serverSettings :: Pair -> Map Text Text
@@ -1191,6 +1229,14 @@ nextStep :: Pair -> Observed -> Observed -> [BouncerState] -> Step
 nextStep pair obsA obsB bouncers
     | mismatchedCluster = Refuse "the two machines hold different clusters"
     | otherwise = case (p, q) of
+        -- Two primaries come before anything about the bouncers: pointing
+        -- clients at the declared primary while the peer also takes writes
+        -- would be a pass choosing a side of a split brain, and the clients
+        -- already on the peer would keep writing there. Only once one side
+        -- has stopped are the bouncers repointed.
+        (Primary{}, Primary{})
+            | discardable peerSide -> StopMember peerSide
+            | otherwise -> Refuse "both machines are primaries; say which side's writes may be discarded"
         -- The declared primary is the primary. Everything from here is about
         -- the peer, and about where clients are being sent.
         (Primary{}, _) | not bouncersReady -> RepointBouncers primarySide
@@ -1244,9 +1290,6 @@ nextStep pair obsA obsB bouncers
         (Primary{}, Unreachable why)
             | reseeding -> Reseed peerSide
             | otherwise -> Degraded ("the peer is unreachable: " <> why <> heldFor)
-        (Primary{}, Primary{})
-            | discardable peerSide -> StopMember peerSide
-            | otherwise -> Refuse "both machines are primaries; say which side's writes may be discarded"
         -- The declared primary is a standby: this is the switchover, and what
         -- it costs depends on what the peer is doing.
         (Standby _ _ up _ _ _, Primary{})
@@ -1762,7 +1805,9 @@ member r pair side =
                   "those connections: " <> securityNote (connSecurity pair)
                 , -- and so that an existing pair's member is re-applied once
                   -- under `run serve`, which writes start.conf
-                  "not started at boot: the role node starts it (start.conf manual)"
+                  if startsAtBoot pair
+                    then "started at boot (start.conf auto, pair_start_at_boot): a machine that comes back as a primary is a second primary until a pass refuses or stops it"
+                    else "not started at boot: the role node starts it (start.conf manual)"
                 ]
                     <> [ "server settings: " <> Text.intercalate ", " [k <> " = " <> v | (k, v) <- Map.toList (serverSettings pair)]
                        | not (null (serverSettings pair))
@@ -1873,6 +1918,10 @@ destroys nothing: a clone that could not read the peer has not touched the
 data directory, and the role node takes its own guarded steps. A seed that
 fails with both sides serving, or with the side that is down not declared
 in 'pair_may_discard', still fails the node: a refused data directory, say.
+A side whose cluster is /stopped/ is left too, whichever side and whatever
+is declared, because 'memberLeftToRole' leaves it (a member is never started
+at boot, so every machine that reboots comes back that way, unless
+'pair_start_at_boot'): starting it, or not, is the role node's.
 A clone cut off half-way by the expendable side dying leaves the seeded
 side with no cluster, and that side is then the declared primary (the
 expendable side never is), so the role node refuses loudly ("the declared
@@ -2142,6 +2191,11 @@ owner and mode are postgresql-common's) only when it does not already say
 @manual@; nothing is restarted, and no @daemon-reload@ is needed, since
 generators run at boot.
 
+'pair_start_at_boot' writes @auto@ instead, for a pair whose operator wants
+reboots to bring the cluster back without a pass, and accepts that a
+returning former primary is then a second primary until a pass refuses or
+stops it. Absent, the script is the one above, byte for byte.
+
 = What it does to @pg_hba.conf@
 
 It removes the lines the pair's /other/ 'ConnSecurity' choices would have
@@ -2174,7 +2228,7 @@ memberScript pair side =
         , "version=$(pg_lsclusters --no-header | awk -v c=" <> shQuote cluster <> " '$2==c {print $1}' | head -n1)"
         , "hba=/etc/postgresql/$version/" <> cluster <> "/pg_hba.conf"
         , "startconf=/etc/postgresql/$version/" <> cluster <> "/start.conf"
-        , "grep -qx manual \"$startconf\" 2>/dev/null || printf '%s\\n' " <> shQuote startConfComment <> " manual > \"$startconf\""
+        , "grep -qx " <> startMode <> " \"$startconf\" 2>/dev/null || printf '%s\\n' " <> shQuote startConfComment <> " " <> startMode <> " > \"$startconf\""
         ]
             <> map setting (memberSettings pair)
             <> servesTls
@@ -2216,7 +2270,9 @@ memberScript pair side =
     port = show m.member_port
     security = connSecurity pair
     wantedConninfo = primaryConninfo pair (other side)
-    startConfComment = "# salmon PostgresPair: started by the pair's role node, never at boot, so that a machine that comes back cannot return as a second primary"
+    (startMode, startConfComment)
+        | startsAtBoot pair = ("auto", "# salmon PostgresPair: started at boot (pair_start_at_boot), so a machine that comes back as a primary is a second primary until a pass refuses or stops it")
+        | otherwise = ("manual", "# salmon PostgresPair: started by the pair's role node, never at boot, so that a machine that comes back cannot return as a second primary")
 
     setting (k, v) = psql' ("ALTER SYSTEM SET " <> Text.unpack k <> " = " <> Text.unpack (quoteSql v))
     quoteSql v = "'" <> Text.replace "'" "''" v <> "'"

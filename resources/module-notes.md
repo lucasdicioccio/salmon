@@ -9502,6 +9502,37 @@ argument. What follows is the list of things that are load-bearing; each was a d
   (S3/S5/S7, `PgPairDemoSpec`), a real machine's reboot (the containers' `podman kill`/`podman start` stand in),
   the crashed-standby `StartMember` path against a live cluster (single-user mode refusing a standby is from the
   PostgreSQL source).
+  **The owner's answers of 2026-12-21 to the PR's form**, applied in the same PR:
+  (1) *Per-pair opt-out keeping auto-start*: `pair_start_at_boot :: Maybe Bool` (`--start-at-boot` on
+  `salmon-pgpair`; `startsAtBoot`), off by default. Off (absent or `false`) renders nothing new: the member
+  script, every other script, the member notes and the JSON directive are the ones without the field (the key is
+  dropped from the JSON when absent, like `pair_server_settings`; pinned in `Test.PostgresPairSpec`, "starting
+  the clusters at boot"). On, the member script writes `auto` (same `grep -qx || printf >` shape, so a pair
+  switching either way rewrites the file once) and the member's notes line becomes "started at boot (start.conf
+  auto, pair_start_at_boot): ..."; nothing else changes (pinned: only `member A`/`member B` differ among all
+  scripts). The trade-off, written on the field, in the guide and in the spec: auto-start brings back the
+  second-primary risk; the returning former primary is a running primary until a pass refuses or (under
+  `pair_may_discard`) stops it, a client reaching it directly can write to it, and its crash recovery recycles
+  WAL a rewind may need (`wal_keep_size` through `pair_server_settings`, or `pair_keep_lost_member_slot`).
+  (2) *Keep the new rule* that a crashed former primary is rewound only while `pair_may_discard` names it:
+  documented in the operator guide ("When a machine comes back", and the "Driving it live" drill list: a guest
+  killed as the primary waits for `pair B --may-discard A`; keep the licence until it has rejoined) and in
+  `specs/pg-switchover.md` ("Failover and split brain": the flag is read on every pass, not remembered).
+  (3) *Fix the existing ordering bug*: `nextStep` checked `(Primary, _) | not bouncersReady -> RepointBouncers`
+  before `(Primary, Primary)`, so with two running primaries and the clients not on the declared one, a pass
+  repointed the bouncers to the declared primary while the peer still took writes. The two-primary case now comes
+  first (refuse, or `StopMember` the `pair_may_discard` side); the bouncers are repointed only once one side has
+  stopped. Spec table reordered. Tests: two primaries with bouncers at the old primary, paused, mixed or
+  unpointed refuse in both mirrors; with the peer discardable it is `StopMember` first and `RepointBouncers` after
+  it stopped; a property over arbitrary bouncer states that two primaries never yield `RepointBouncers`. These
+  fail with the old order (checked by restoring it; see the PR). The first write of a *new* bouncer's routing
+  file (`bouncerSetupScript`, only when the file is missing) still names the declared primary whatever runs;
+  unchanged. **Combined with #456** (`seedLeftToRole`, merged first; this PR rebased on it): `seedLeftToRole`
+  reuses `memberLeftToRole`, so the seed node now also leaves a side whose cluster is stopped to the role node;
+  its haddock says so. Run for (1)-(3): Layer 0 only (`Test.PostgresPairSpec`, `AppInstance`, the failover
+  spec's Layer 0 group; `Test.ControlPlaneSpec` and the PgPair/QemuPgHaToy specs). Not run: any Layer 2 or 3 test
+  with `pair_start_at_boot` on, the two-primary ordering against live clusters, and `seedLeftDeclared` (#456's
+  Layer 2 test) on the combination.
 - **A lost slot is diagnosed always and acted on only when declared.** The role node reports a
   standby whose slot is `lost` as `Degraded` and does nothing; `pair_reseed` (`--reseed SIDE`) is
   the operator saying that side may be rebuilt, and only then does `nextStep` say `Reseed`. The
@@ -9779,7 +9810,7 @@ at Layer 2 with the fix disabled (the pass reported `LeftToRole A`, then the see
 no `Deciding` at all). `seedLeftToRole` (pure): after the seed script fails, both sides are
 observed, and the node reports `SeedLeftToRole seeded left seen` and succeeds exactly when
 `memberLeftToRole` would leave one of the two sides; one rule for both nodes, so a change to
-`memberLeftToRole` (open PR #451 widens it to any stopped cluster) carries over. A seed that
+`memberLeftToRole` carries over (#451 widens it to any stopped cluster). A seed that
 could not read the peer has touched nothing; a clone cut off half-way by the expendable side
 dying leaves the seeded side `Absent`, and that side is then the declared primary, so the role
 node refuses. Found by reading the script for the second crash, and fixed (not reproduced
@@ -9795,7 +9826,7 @@ stopped member under a declared seed is now started by the role node (`StartMemb
 `Rejoin`) instead. Run: Layer 0, and this Layer 2 test once before the fix (failed as above)
 and once after (passed, 162 s; the failback's decisions were `Promote A, RepointBouncers A,
 Rejoin B, Done`, never `StopMember B`). Not run: the clients variant, Layer 3, the
-`salmon-pgpair` binary, and the combination with #451.
+`salmon-pgpair` binary, and the combination with #451 at Layer 2 (Layer 0 passed on it).
 
 ## Conventions for node authors
 
