@@ -33,7 +33,7 @@ The scenario, with the client writing throughout:
 
 1. turn-up: @config@ then @run up@; one leader and two streaming replicas,
    every replica reporting its timeline (over the local replication line the
-   control plane adds; the declaration does not have it), and the client's
+   declaration carries; the control plane refuses one without it), and the client's
    acknowledged writes reach the leader;
 2. (a) a planned switchover, through
    "Salmon.Builtin.Nodes.Patroni.PreferredLeader" run from the host against
@@ -55,8 +55,16 @@ The scenario, with the client writing throughout:
    and at (d)'s return every member's @pg_conf_load_time()@ has already
    moved, since the reload node waits for Patroni to apply the reload
    (feature @3ab5b375@);
-7. (f) after the verdicts on the above, with the client stopped: a second
-   etcd cluster, deployed by salmon ('etcdRolling'), restarted rolling.
+7. (g) the declaration with Patroni's etcd hosts in the reverse order (only
+   the @etcd3@ section of @patroni.yml@ changes), @config@ and @run up@, a
+   second if the first stopped at the leader ("replicas first"): Patroni is
+   restarted on every member, the replicas before the old leader, which
+   Patroni switches over first ("Salmon.Builtin.Nodes.Patroni"'s
+   @startSettingsRestart@, the owner's answer on PR 453); a third @run up@
+   restarts nothing;
+8. (f) after the verdicts on the above, with the client stopped: a second
+   etcd cluster, deployed by salmon ('etcdRolling'), restarted rolling, and
+   held by its restart lock.
 
 After each event: the longest time between two acknowledged writes around
 it, the attempts that failed, and every acknowledged write after it routed
@@ -502,6 +510,37 @@ scenario bin dir vm1 vm2 vm3 = do
     threadDelay 10_000_000
     obs3 <- observeAll vms
     leaderE <- awaitHealthyCluster addrs 60
+    -- (g) the etcd3 hosts changed: a rolling Patroni restart, replicas first, the leader after a switchover (feature 3ab5b375, PR 453)
+    let declFile3 = dir </> "declaration-hosts.json"
+    LByteString.writeFile declFile3 (Aeson.encode (declarationHosts [probeHbaLine] (reverse [a <> ":2379" | a <- addrs]) addrs writer))
+    (cfgCode3, directive3, cfgErr3) <- runBinary bin dir wrapperDir ["config", "--file", declFile3] ""
+    unless (cfgCode3 == ExitSuccess) $ assertFailure ("config (with the etcd hosts reversed) failed:\n" <> cfgErr3)
+    stateG0 <- forM vms reloadState
+    gStart <- guestClock vm1
+    up5 <- runUp' bin dir wrapperDir directive3 "up-5"
+    stateG1 <- forM vms reloadState
+    _ <- awaitHealthyCluster addrs 180
+    let restartedSince a b = [n | (n, x, y) <- zip3 memberNames a b, rs_patroni x /= rs_patroni y]
+    -- a leader called before its replicas holds ("replicas first") and fails; the next pass finishes
+    up6 <-
+        if length (restartedSince stateG0 stateG1) == length memberNames
+            then pure Nothing
+            else Just <$> runUp' bin dir wrapperDir directive3 "up-6"
+    stateG2 <- forM vms reloadState
+    leaderG <- awaitHealthyCluster addrs 180
+    awaitAckedVia vm1 (addrOf leaderG) 120
+    gEnd <- guestClock vm1
+    threadDelay 10_000_000
+    up7 <- runUp' bin dir wrapperDir directive3 "up-7"
+    stateG3 <- forM vms reloadState
+    leaderG3 <- awaitHealthyCluster addrs 60
+    gLogs <- forM (["up-5"] <> ["up-6" | Just _ <- [up6]] <> ["up-7"]) $ \l -> (,) l . Text.lines . Text.pack <$> readFile (dir </> l <> ".log")
+    let gSaid =
+            [ (l, Text.strip (snd (Text.breakOn "patroni-start-settings-restart" x)))
+            | (l, ls) <- gLogs
+            , x <- concatMap (Text.splitOn "\\n") ls
+            , any (`Text.isInfixOf` x) ["restarting Patroni on this member", "Patroni restarted and the member", "asking Patroni to switch over", "leads; restarting this member", "waiting: replicas first", "restart for the etcd3 settings held"]
+            ]
     -- the client stopped, then the verdicts
     void (sh vm1 ("systemctl stop " <> appInstanceUnit))
     attempts <- mapMaybe parseAttempt . Text.lines . Text.pack <$> sh vm1 ("cat " <> attemptsLog)
@@ -514,11 +553,17 @@ scenario bin dir vm1 vm2 vm3 = do
         routing =
             routingProblems (addrOf leader0) 0 (aStart - 1) acked
                 <> routingProblems (addrOf target) (aEnd + 1) (bStart - 1) acked
-                <> routingProblems (addrOf leaderB) (bEnd + 1) (10 ^ (15 :: Int)) acked
+                <> routingProblems (addrOf leaderB) (bEnd + 1) (gStart - 1) acked
+                <> routingProblems (addrOf leaderG) (gEnd + 1) (10 ^ (15 :: Int)) acked
         changes = observationChanges obs0 obs1
         changesE = observationChanges obs2 obs3
         od = outageIn dStart dEnd attempts
         oe = outageIn eStart eEnd attempts
+        og = outageIn gStart gEnd attempts
+        restartedG = restartedSince stateG0 stateG2
+        postmasterOf st n = maybe "?" rs_postmaster (lookup n (zip memberNames st))
+        -- the old leader's Postgres started again after every replica's (ISO timestamps, one time zone)
+        leaderLast = and [postmasterOf stateG2 leaderE > postmasterOf stateG2 n | n <- memberNames, n /= leaderE]
         restarted = [n | (n, b, a) <- zip3 memberNames stateBefore stateAfter, rs_postmaster b /= rs_postmaster a || rs_patroni b /= rs_patroni a]
         notReloaded = [n | (n, b, a) <- zip3 memberNames stateBefore stateAfter, rs_conf_load b == rs_conf_load a]
         ledger = ledgerProblems attempts rows
@@ -535,6 +580,10 @@ scenario bin dir vm1 vm2 vm3 = do
     forM_ (take 6 appliedLines) (note . ("(d) said: " <>) . Text.unpack . Text.takeWhile (/= '"') . Text.take 400 . snd . Text.breakOn "Patroni applied the reload")
     note ("(e) second run up with the probe line: " <> show (eEnd - eStart) <> " ms, longest gap " <> show (out_gap_ms oe) <> " ms, " <> show (out_failed oe) <> " failed attempts, " <> show (length changesE) <> " changed observation lines")
     forM_ (take 40 changesE) (note . ("(e) changed: " <>) . Text.unpack)
+    note ("(g) etcd hosts reversed: up-5 " <> (if up5 then "succeeded" else "failed") <> ", up-6 " <> maybe "not needed" (\o -> if o then "succeeded" else "failed") up6 <> ", up-7 " <> (if up7 then "succeeded" else "failed") <> "; Patroni restarted on " <> show restartedG <> " (after up-5: " <> show (restartedSince stateG0 stateG1) <> "); leader " <> Text.unpack leaderE <> " -> " <> Text.unpack leaderG <> "; " <> show (out_failed og) <> " failed attempts, longest gap " <> show (out_gap_ms og) <> " ms, window " <> show (gEnd - gStart) <> " ms")
+    forM_ (zip3 memberNames stateG0 stateG2) $ \(n, b, a) ->
+        note ("(g) " <> Text.unpack n <> ": postmaster started " <> Text.unpack (rs_postmaster b) <> " -> " <> Text.unpack (rs_postmaster a) <> "; patroni " <> Text.unpack (rs_patroni b) <> " -> " <> Text.unpack (rs_patroni a))
+    forM_ (take 30 gSaid) $ \(l, x) -> note ("(g) " <> l <> " said: " <> Text.unpack (Text.take 300 x))
     forM_ (take 20 (ledger <> routing)) (note . Text.unpack)
     assertBool "the second run up moved the leader" (leaderC == leaderB)
     assertBool ("acknowledged writes lost, doubled or invented:\n" <> Text.unpack (Text.unlines ledger)) (null ledger)
@@ -550,6 +599,14 @@ scenario bin dir vm1 vm2 vm3 = do
     assertBool "the switchover kept writes out for more than 30 s" (out_gap_ms oa <= 30_000)
     assertBool "the failover kept writes out for more than 90 s" (out_gap_ms ob <= 90_000)
     assertBool "no write was acknowledged at all" (length acked > 100)
+    assertBool ("(g) the etcd hosts change restarted Patroni on " <> show restartedG <> ", not on every member") (length restartedG == length memberNames)
+    assertBool "(g) the second pass (or the first) did not finish" (up5 || up6 == Just True)
+    assertBool "(g) the leader did not move by the switchover" (leaderG /= leaderE)
+    assertBool "(g) the old leader's Postgres did not start again after every replica's: not replicas first" leaderLast
+    assertBool "(g) the third run up failed" up7
+    assertBool ("(g) the third run up restarted Patroni on " <> show (restartedSince stateG2 stateG3)) (null (restartedSince stateG2 stateG3))
+    assertBool "(g) the third run up moved the leader" (leaderG3 == leaderG)
+    assertBool "(g) the rolling restart kept writes out for more than 30 s" (out_gap_ms og <= 30_000)
     -- (f) etcd deployed by salmon's builtin, restarted rolling (feature 3ab5b375)
     etcdRolling bin vms
 
@@ -561,21 +618,27 @@ declaration = declarationWith []
 
 -- | 'declaration' with more @pg_hba.conf@ lines after the declared ones.
 declarationWith :: [Text] -> [Text] -> FilePath -> Value
-declarationWith extraHba addrs writer =
+declarationWith extraHba addrs = declarationHosts extraHba [a <> ":2379" | a <- addrs] addrs
+
+-- | 'declarationWith' with Patroni's etcd hosts given.
+declarationHosts :: [Text] -> [Text] -> [Text] -> FilePath -> Value
+declarationHosts extraHba etcdHosts addrs writer =
     object
         [ "cp_name" .= ("e2e" :: Text)
         , "cp_patroni"
             .= object
                 [ "cluster_scope" .= ("e2e-db" :: Text)
-                , "cluster_etcd_hosts" .= [a <> ":2379" | a <- addrs]
+                , "cluster_etcd_hosts" .= etcdHosts
                 , "cluster_pg_version" .= ("17" :: Text)
                 , "cluster_secrets_file" .= ("/etc/patroni/secrets.yml" :: Text)
                 , "cluster_pg_hba"
                     .= ( [ "local all postgres peer" :: Text
                          , "host replication replicator " <> bridgeNet <> " scram-sha-256"
-                         , -- no line for Patroni's own replication connection from 127.0.0.1: the
-                           -- control plane adds it ('awaitReplicaTimelines' proves it does)
-                           "host all postgres " <> bridgeNet <> " scram-sha-256"
+                         , "host all postgres " <> bridgeNet <> " scram-sha-256"
+                         , -- Patroni's own replication connection from 127.0.0.1: the control
+                           -- plane refuses a declaration without it ('awaitReplicaTimelines'
+                           -- proves it reaches every member)
+                           "host replication all 127.0.0.1/32 scram-sha-256"
                          ]
                             <> extraHba
                        )
@@ -784,7 +847,12 @@ restarted), since etcd ignores both once bootstrapped.
    gate (r2 alone is no quorum of three without r1) and r1 is not
    restarted, while the writer keeps writing through r1 and r2;
 4. recovered: r3 started again; r1, r2, r3 run with that token and restart
-   in turn.
+   in turn;
+5. locked (the owner's answer on PR 453): @etcdctl lock@ on the restart
+   lock's name held on guest 2; r1's run with a new token waits for it and
+   fails, r1 not restarted; the holder interrupted, r1's run restarts it;
+   a holder killed with @-9@, 35 s later (its lease is 30 s) r1's run
+   restarts it again.
 -}
 etcdRolling :: FilePath -> [VmAccess] -> IO ()
 etcdRolling bin vms = do
@@ -803,7 +871,7 @@ etcdRolling bin vms = do
             healthyNow <- memberHealthy (vms !! i) i
             pure (secs, healthyNow, out)
         starts = forM vms $ \vm -> Text.strip . Text.pack <$> sh vm "systemctl show -p ExecMainStartTimestampMonotonic --value etcd.service"
-        saidIn out = [Text.strip l | l <- Text.lines (Text.pack out), any (`Text.isInfixOf` l) ["restarting this running member", "healthy again after its restart", "holding the restart", "restart of a running member held", "starting it costs no quorum"]]
+        saidIn out = [Text.strip l | l <- Text.lines (Text.pack out), any (`Text.isInfixOf` l) ["restarting this running member", "healthy again after its restart", "holding the restart", "restart of a running member held", "starting it costs no quorum", "holding the lock"]]
     -- certificates for the three addresses, made on guest 1, copied to the others
     void (sh vm1 rollingCertScript)
     forM_ ["ca.crt", "node.crt", "node.key"] $ \f -> do
@@ -855,6 +923,42 @@ etcdRolling bin vms = do
         after <- starts
         pure (names !! i, secs, [n | (n, a, b) <- zip3 names before after, a /= b], healthyNow)
     note ("(f) recovered (member, seconds, restarted, healthy at return): " <> show recovered)
+    -- 5. locked (the owner's answer on PR 453): another driver holds the restart lock, r1 waits and is not
+    -- restarted; released, r1 restarts; a holder killed with -9 frees it when its lease lapses
+    let lockPid = "/run/etcd-r-lock.pid"
+        holdLock vm tok =
+            Text.pack
+                <$> sh
+                    vm
+                    ( "rm -f " <> lockPid <> " /run/etcd-r-lock.out; nohup env "
+                        <> rollingEtcdctl [0, 1, 2] ("lock --ttl=30 salmon/etcd-rolling-restart/" <> tok)
+                        <> " > /run/etcd-r-lock.out 2>&1 < /dev/null & echo $! > "
+                        <> lockPid
+                        <> "; sleep 3; cat /run/etcd-r-lock.out"
+                    )
+        holder = vms !! 1
+    heldBy <- holdLock holder "salmon-cpe-r4"
+    beforeLocked <- starts
+    (lockedOk, lockedSecs, lockedOut) <- up 0 "salmon-cpe-r4"
+    afterLocked <- starts
+    let r1RestartedLocked = take 1 beforeLocked /= take 1 afterLocked
+        lockedHeld = "held by another driver" `Text.isInfixOf` Text.pack lockedOut
+    note ("(f) locked: the lock held on r2's guest (" <> Text.unpack (Text.strip heldBy) <> "); r1's run " <> (if lockedOk then "SUCCEEDED" else "failed") <> " after " <> show lockedSecs <> " s; r1 restarted: " <> show r1RestartedLocked <> "; says held by another driver: " <> show lockedHeld)
+    void (sh holder ("kill -INT $(cat " <> lockPid <> "); sleep 1"))
+    beforeUnlocked <- starts
+    (unlockedSecs, unlockedHealthy, unlockedOut) <- upOk "unlocked" 0 "salmon-cpe-r4"
+    afterUnlocked <- starts
+    let unlockedRestarted = [n | (n, a, b) <- zip3 names beforeUnlocked afterUnlocked, a /= b]
+    note ("(f) released: r1's run took " <> show unlockedSecs <> " s, restarted " <> show unlockedRestarted <> ", healthy at return: " <> show unlockedHealthy)
+    forM_ (saidIn unlockedOut) (note . ("(f)   said: " <>) . Text.unpack)
+    _ <- holdLock holder "salmon-cpe-r5"
+    void (sh holder ("kill -9 $(cat " <> lockPid <> ")"))
+    threadDelay 35_000_000
+    beforeLapsed <- starts
+    (lapsedSecs, lapsedHealthy, _) <- upOk "lease lapsed" 0 "salmon-cpe-r5"
+    afterLapsed <- starts
+    let lapsedRestarted = [n | (n, a, b) <- zip3 names beforeLapsed afterLapsed, a /= b]
+    note ("(f) a holder killed -9, 35 s later: r1's run took " <> show lapsedSecs <> " s, restarted " <> show lapsedRestarted <> ", healthy at return: " <> show lapsedHealthy)
     threadDelay 3_000_000
     void (sh vm1 "touch /run/etcd-r-stop")
     threadDelay 1_000_000
@@ -879,6 +983,14 @@ etcdRolling bin vms = do
         assertBool ("(f) after the recovery, " <> Text.unpack n <> "'s run restarted " <> show restartedNow) (restartedNow == [n])
         assertBool ("(f) after the recovery, " <> Text.unpack n <> " was not healthy at return") healthyNow
     assertBool "(f) the writer wrote nothing" (length [() | (_, _, _, True) <- w3] > 50)
+    assertBool ("(f) the lock was not held on r2's guest: " <> Text.unpack heldBy) ("salmon/etcd-rolling-restart/salmon-cpe-r4" `Text.isInfixOf` heldBy)
+    assertBool "(f) r1's run succeeded while another driver held the lock" (not lockedOk)
+    assertBool "(f) r1 was restarted while another driver held the lock" (not r1RestartedLocked)
+    assertBool "(f) the locked run does not say the lock is held elsewhere" lockedHeld
+    assertBool ("(f) the locked run took " <> show lockedSecs <> " s for a 30 s wait") (lockedSecs <= 75)
+    assertBool ("(f) released, r1's run restarted " <> show unlockedRestarted) (unlockedRestarted == ["r1"] && unlockedHealthy)
+    assertBool "(f) released, r1's run does not say it took the lock" (any ("holding the lock" `Text.isInfixOf`) (saidIn unlockedOut))
+    assertBool ("(f) after a holder killed -9 and its lease lapsed, r1's run restarted " <> show lapsedRestarted) (lapsedRestarted == ["r1"] && lapsedHealthy)
 
 rollingTlsDir :: FilePath
 rollingTlsDir = "/etc/salmon-etcd-r"
@@ -1143,8 +1255,9 @@ holdOnFailure dir = do
             wait secs
         _ -> pure ()
 
-{- | The line the control plane adds for Patroni's own replication connection
-('ControlPlane.Patroni.Gen.localReplicationHba', not declared here) is in
+{- | The line for Patroni's own replication connection (declared above; the
+control plane refuses a declaration without it,
+'ControlPlane.Patroni.Gen.coversLocalReplication') is in
 every member's @pg_hba.conf@, and @GET \/cluster@ gives every replica a
 @timeline@: Patroni gets a replica's timeline over that connection, and
 without the line it reports none (and logs an error at each REST call).

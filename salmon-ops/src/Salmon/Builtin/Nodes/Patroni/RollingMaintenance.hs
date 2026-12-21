@@ -77,6 +77,7 @@ module Salmon.Builtin.Nodes.Patroni.RollingMaintenance (
     Phase (..),
     Step (..),
     step,
+    stepWith,
     stepVerdict,
 
     -- * Requests
@@ -272,7 +273,16 @@ name; then (for 'AllMembers') a stale leader is switched away from, or held
 when no candidate is safe.
 -}
 step :: Phase -> Text -> Maybe Int -> Observation -> Step
-step phase scope target ob
+step phase scope target = stepWith phase scope (const (stale target))
+
+{- | 'step' with what makes a member stale given (by its name and its own
+@\/patroni@): the same order and the same doubts. What
+"Salmon.Builtin.Nodes.Patroni"'s rolling Patroni restart uses, where what is
+stale is the Patroni daemon's start-only settings rather than Postgres
+(projectz feature @3ab5b375@).
+-}
+stepWith :: Phase -> Text -> (Text -> MemberStatus -> Either Text Bool) -> Observation -> Step
+stepWith phase scope staleOf ob
     | Just s <- cv.cv_scope, s /= scope = Hold ("cluster reports scope " <> s <> ", declared " <> scope)
     | (why : _) <- unsure = Hold why
     | otherwise = case leaderOf cv of
@@ -292,7 +302,7 @@ step phase scope target ob
     statusOf n = lookup n ob.ob_members
     isStale :: Member -> Bool
     isStale m = case statusOf m.m_name of
-        Just (Right s) -> stale target s == Right True
+        Just (Right s) -> staleOf m.m_name s == Right True
         _ -> False
     unsure =
         concatMap memberDoubt cv.cv_members
@@ -305,7 +315,7 @@ step phase scope target ob
         Just (Right s)
             | Just n <- s.ms_name, n /= m.m_name -> [m.m_name <> "'s address answers as " <> n]
             | Just sc <- s.ms_scope, sc /= scope -> [m.m_name <> " reports scope " <> sc]
-            | Left why <- stale target s -> [m.m_name <> ": " <> why]
+            | Left why <- staleOf m.m_name s -> [m.m_name <> ": " <> why]
             | maybe True (`notElem` healthyStates) m.m_state ->
                 [m.m_name <> " is " <> fromMaybe "in no reported state" m.m_state <> "; waiting for it"]
             | otherwise -> []

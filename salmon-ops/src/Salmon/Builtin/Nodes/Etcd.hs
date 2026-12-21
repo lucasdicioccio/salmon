@@ -31,8 +31,9 @@ intended and not what is.
 -}
 module Salmon.Builtin.Nodes.Etcd where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
+import Control.Exception (Exception, IOException, SomeException, bracket, throwIO, try)
 import Control.Monad (unless, when)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict, withObject, (.!=), (.:?))
 import qualified Data.ByteString as ByteString
@@ -43,8 +44,12 @@ import qualified Data.Text as Text
 import GHC.Clock (getMonotonicTime)
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
-import System.Process.ListLike (proc)
+import System.IO (hClose, hGetLine)
+import System.Posix.Signals (signalProcess, sigINT)
 import qualified System.Posix.Types as Posix
+import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, getPid, getProcessExitCode, terminateProcess, waitForProcess)
+import System.Process.ListLike (proc)
+import System.Timeout (timeout)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
@@ -172,6 +177,10 @@ data EtcdctlCall
     | MemberList TlsFiles Text
     | MemberAdd TlsFiles Text Member
     -- ^ against this endpoint, add this member
+    | -- | @etcdctl lock --ttl=N NAME@ against these endpoints: holds the lock
+      -- (printing its key once taken) until interrupted, in a session whose
+      -- lease expires N seconds after the process stops keeping it alive
+      RestartLock TlsFiles [Text] Text Int
     deriving (Show)
 
 etcdctl :: Command "etcdctl" EtcdctlCall
@@ -181,6 +190,9 @@ etcdctl = Command go
     go (MemberList tls ep) = proc "etcdctl" (common tls ep <> ["member", "list", "-w", "json"])
     go (MemberAdd tls ep m) =
         proc "etcdctl" (common tls ep <> ["member", "add", Text.unpack m.member_name, "--peer-urls=" <> Text.unpack m.member_peer_url])
+    -- no --command-timeout: the lock is held for as long as the process runs
+    go (RestartLock tls eps name ttl) =
+        proc "etcdctl" (take 4 (common tls (Text.intercalate "," eps)) <> ["lock", "--ttl=" <> show ttl, Text.unpack name])
     common :: TlsFiles -> Text -> [String]
     common tls ep =
         [ "--endpoints=" <> Text.unpack ep
@@ -697,35 +709,58 @@ observeRestart cfg = do
         [] -> pure False
         (u : _) -> either (\(_ :: SomeException) -> False) id <$> try (askHealth cfg u)
 
-{- | The unit's @up@ ('etcdMemberWith' amends the service node with it): the
-quorum gate, the unit's own @up@ (a restart), then, if the member was
-running and healthy before, a wait for its health ('waitHealthyIfOthersAnswer').
+{- | The unit's @up@ ('etcdMemberWith' amends the service node with it):
+the cluster-wide lock, the quorum gate, the unit's own @up@ (a restart),
+then, if the member was running and healthy before, a wait for its health
+('waitHealthyIfOthersAnswer'), and the lock released.
 
-The gate asks again every two seconds while it is held, until
-'etcd_ready_timeout_seconds' have passed, and then throws 'RestartHeld' with nothing
-restarted: the unit's @up@ fails, its dependants are blocked, and the next
-pass (or @serve@'s next attempt) asks again. A member that is not healthy
+__The lock__ (projectz feature @3ab5b375@, the owner's answer on PR 453:
+two independent drivers must not both pass the gate). A member that is
+healthy takes 'restartLockName' (scoped to the cluster by its token) with
+@etcdctl lock --ttl='restartLockTtlSeconds'@ against every declared member's
+client URL, so the session survives this member's own restart, before it
+asks the gate, and holds it through the restart and the wait for health. A
+second driver restarting another member of the same cluster waits for it,
+and its gate then sees this member healthy again. The lock lives in a
+lease: a driver that crashes holding it loses it 'restartLockTtlSeconds'
+after its @etcdctl@ stops keeping the lease alive; one that finishes
+interrupts its @etcdctl@, which releases it at once. __If the lock cannot
+be taken__ (another driver holds it for 'etcd_ready_timeout_seconds', or
+@etcdctl lock@ fails: TLS, no quorum), 'RestartHeld' is thrown and nothing
+is restarted: the unit's @up@ fails, its dependants are blocked, and the
+next pass asks again. A member that is not healthy takes no lock (stopping
+it costs nothing, and a cluster without quorum could not grant one) and
 goes straight to the unit's @up@, as before (a first start, a seed, a
 crashed member, the packaged instance standing in for this one).
+
+__The gate__ asks again every two seconds while it is held, until
+'etcd_ready_timeout_seconds' have passed, and then throws 'RestartHeld'
+with nothing restarted, as above.
 
 @etcdctl endpoint health@ is a quorum read (a linearizable @get@ through
 the leader), so a member that answers healthy also says that the cluster
 has its quorum.
 
-What this does not do: hold two /independent/ drivers apart. Two machines
-running their own @up@ at the same instant may both pass the gate before
-either has stopped; the control plane chains its etcd calls, so that its
-driver never does.
+__A cluster of one or two members__ cannot keep a quorum through any
+restart: the gate allows it when every other member is healthy
+('RestartSmallCluster', the owner's answer on PR 453), and the cluster has
+no quorum for the few seconds the member takes to come back.
 -}
 rollingRestart :: (Text -> IO ()) -> EtcdConfig -> IO () -> IO ()
 rollingRestart say cfg restart = do
-    t0 <- getMonotonicTime
-    verdict <- gate (t0 + fromIntegral (max 1 cfg.etcd_ready_timeout_seconds)) True
-    say (renderRestartVerdict verdict)
-    restart
-    unless (verdict == RestartNotRunning) $ do
-        waitHealthyIfOthersAnswer cfg
-        say "healthy again after its restart"
+    selfHealthy <- either (\(_ :: SomeException) -> False) id <$> try (askHealth cfg cfg.etcd_self.member_client_url)
+    if not selfHealthy
+        then do
+            say (renderRestartVerdict RestartNotRunning)
+            restart
+        else withRestartLock say cfg $ do
+            t0 <- getMonotonicTime
+            verdict <- gate (t0 + fromIntegral (max 1 cfg.etcd_ready_timeout_seconds)) True
+            say (renderRestartVerdict verdict)
+            restart
+            unless (verdict == RestartNotRunning) $ do
+                waitHealthyIfOthersAnswer cfg
+                say "healthy again after its restart"
   where
     -- the deadline is on the clock, not a count of attempts: one observation
     -- can take several seconds when a member does not answer (etcdctl's own timeouts)
@@ -742,3 +777,79 @@ rollingRestart say cfg restart = do
                         when first $ say ("holding the restart: " <> either id renderRestartVerdict o)
                         threadDelay 2000000
                         gate deadline False
+
+{- | The lock 'rollingRestart' takes: one per cluster, named after its
+token, so that two clusters on the same machines do not wait for each other.
+-}
+restartLockName :: EtcdConfig -> Text
+restartLockName cfg = "salmon/etcd-rolling-restart/" <> cfg.etcd_cluster_token
+
+{- | The lease of 'restartLockName': how long a lock outlives a driver that
+stopped keeping it alive (crashed, killed, its machine gone). Above a
+member's restart (about ten seconds on the three qemu guests), so that the
+lock does not lapse while the member that the session talked to restarts.
+-}
+restartLockTtlSeconds :: Int
+restartLockTtlSeconds = 30
+
+-- | The @etcdctl lock@ call of 'withRestartLock': every declared member's client URL, the client TLS files.
+restartLockCall :: EtcdConfig -> EtcdctlCall
+restartLockCall cfg = RestartLock cfg.etcd_client_tls (nub (fmap (.member_client_url) cfg.etcd_cluster <> [cfg.etcd_self.member_client_url])) (restartLockName cfg) restartLockTtlSeconds
+
+{- | Runs the action holding 'restartLockName' ('rollingRestart' says why).
+@etcdctl lock@ prints the lock's key once it holds it and keeps it until
+interrupted; this waits for that line for at most
+'etcd_ready_timeout_seconds', and throws 'RestartHeld' when it does not
+come (the lock is held elsewhere) or @etcdctl@ exits first (it could not
+ask for it). Afterwards, whatever the action did, @etcdctl@ gets a
+@SIGINT@ (it releases the lock and exits), then, if it has not exited
+within five seconds, is terminated (the lease then lapses by itself).
+-}
+withRestartLock :: (Text -> IO ()) -> EtcdConfig -> IO a -> IO a
+withRestartLock say cfg =
+    withLockProcess say (restartLockName cfg) (max 1 cfg.etcd_ready_timeout_seconds) (Binary.prepare etcdctl (restartLockCall cfg))
+
+{- | 'withRestartLock' with the lock's name, how long to wait for it
+(seconds) and the process that holds it given: a process that prints a line
+once it holds the lock and keeps it until it gets a @SIGINT@.
+-}
+withLockProcess :: (Text -> IO ()) -> Text -> Int -> CreateProcess -> IO a -> IO a
+withLockProcess say name waitSeconds p0 act =
+    bracket start stop $ \(out, ph, errVar) -> do
+        got <- timeout (waitSeconds * 1000000) (try (hGetLine out))
+        case got of
+            Nothing ->
+                throwIO (RestartHeld ("the lock " <> name <> " is held by another driver restarting a member of this cluster; waited " <> Text.pack (show waitSeconds) <> " s"))
+            Just (Left (_ :: IOException)) -> do
+                _ <- timeout 5000000 (waitForProcess ph)
+                -- the reader has the whole of stderr once the process is gone
+                err <- timeout 2000000 (readMVar errVar)
+                throwIO (RestartHeld ("etcdctl lock " <> name <> " failed: " <> Text.take 200 (Text.strip (maybe "" decodeErr err))))
+            Just (Right _) -> do
+                say ("holding the lock " <> name)
+                act
+  where
+    decodeErr = Text.pack . map (toEnum . fromIntegral) . ByteString.unpack
+    start = do
+        (_, mout, merr, ph) <- Binary.detachedStdin p0{std_out = CreatePipe, std_err = CreatePipe, close_fds = True} createProcess
+        case (mout, merr) of
+            (Just out, Just err) -> do
+                errVar <- newEmptyMVar
+                _ <- forkIO (try (ByteString.hGetContents err) >>= putMVar errVar . either (\(_ :: IOException) -> "") id)
+                pure (out, ph, errVar)
+            _ -> terminateProcess ph >> throwIO (RestartHeld "etcdctl lock: no pipes")
+    stop (out, ph, _) = do
+        release ph
+        hClose out
+    release :: ProcessHandle -> IO ()
+    release ph = do
+        running <- getProcessExitCode ph
+        case running of
+            Just _ -> pure ()
+            Nothing -> do
+                mpid <- getPid ph
+                mapM_ (\pid -> try (signalProcess sigINT pid) >>= either (\(_ :: IOException) -> pure ()) pure) mpid
+                done <- timeout 5000000 (waitForProcess ph)
+                case done of
+                    Just _ -> pure ()
+                    Nothing -> terminateProcess ph >> () <$ waitForProcess ph

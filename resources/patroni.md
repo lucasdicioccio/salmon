@@ -58,10 +58,26 @@ What follows from it, in the code:
   name, are `pending_restart`; a reload not applied in time fails the node and
   the next pass signals again. A reload does **not** apply `etcd3` hosts or TLS
   paths: Patroni 4.0.7 builds its etcd client once, at start, and its reload
-  takes only the etcd user name and password (`dcs/etcd.py`), so such a change
-  takes effect at each member's next Patroni start (nothing restarts Patroni
-  for it). While it runs, Patroni follows etcd's own member list, so a member
-  added to etcd needs no Patroni change.
+  takes only the etcd user name and password (`dcs/etcd.py`). Such a change is
+  applied by **a rolling restart of Patroni** (`patroni-start-settings-restart`,
+  the owner's answer on PR 453), and only when the `etcd3` section actually
+  changed under the running Patroni: the file node records the section Patroni
+  started with before it rewrites `patroni.yml`, and a member with no such
+  record is left alone. A replica restarts itself (`systemctl restart
+  patroni.service`) once every member is healthy; the leader waits until every
+  replica's Postgres has started since the leader's own `patroni.yml` changed
+  (or, after it held once for that change, since its Patroni started: a
+  replica whose call came first), asks Patroni for a
+  switchover (the preferred-leader node's request), then restarts as a
+  replica. One member at a time, nothing named leader, nothing decided dead;
+  a hold of five minutes (one minute when the leader waits for replicas whose
+  calls have not run yet, as under a sequential `run up`) fails the member's
+  call with nothing restarted, and the next pass goes on. With
+  `restapi.authentication`, the leader's switchover needs a member-side
+  credentials file (`patroniMemberWith`'s `mo_rest_credentials_file`), which
+  the control plane does not pass yet: there it is refused and says so. While
+  it runs, Patroni follows etcd's own member list, so a member added to etcd
+  needs no Patroni change.
 - Debian's `postgresql-V` package creates and starts a `V/main` cluster on
   install, whose data directory Patroni would then adopt.
   `salmon-control-plane` installs the packages after a postgresql-common
@@ -199,7 +215,8 @@ declares `cp_bouncers`, `cp_apps`, `cp_lb` and the passfile directories):
   "cluster_pg_hba": [
     "local all postgres peer",
     "host replication replicator 10.0.0.0/24 scram-sha-256",
-    "host all postgres 10.0.0.0/24 scram-sha-256"
+    "host all postgres 10.0.0.0/24 scram-sha-256",
+    "host replication all 127.0.0.1/32 scram-sha-256"
   ],
   "cluster_members": [
     {"cm_name": "pg1", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.1"},
@@ -229,13 +246,14 @@ What each machine runs:
   answers `pg_is_in_recovery() = f` when the node runs, and does nothing (and
   succeeds) on a replica, so whichever member leads at the time makes them.
   Each role gets a `pg_hba.conf` line per HAProxy box, appended to
-  `cluster_pg_hba`, which must hold `local all postgres peer`. Between the
-  declared lines and the roles' lines the control plane adds
-  `host replication all 127.0.0.1/32 <cp_hba_method>`, unless a declared
-  `host`/`hostnossl` replication line from `127.0.0.1/32`, `127.0.0.0/8` or
-  `samehost` already covers it: without it Patroni on a replica cannot read
+  `cluster_pg_hba`, which must hold `local all postgres peer` **and a local
+  replication line for Patroni**, e.g. `host replication all 127.0.0.1/32
+  scram-sha-256` (any `host`/`hostnossl` replication line from `127.0.0.1/32`,
+  `127.0.0.0/8` or `samehost`): without it Patroni on a replica cannot read
   its own timeline over its local replication connection, and `/cluster`
-  shows none for it.
+  shows none for it. `config` refuses a declaration without one and names the
+  line to add (PR 449 added it silently; since PR 453 the declaration carries
+  it). Declare it last to keep the directive PR 449 produced.
 - **A HAProxy box**: `Haproxy.setup`, one listener on every address asking
   every member's `/primary`. Every box renders the same file apart from its
   name and port. A failover changes no file.
@@ -319,14 +337,26 @@ later) refuses one without it.
   member already down, the call holds for `etcd_ready_timeout_seconds` (120 s)
   and fails with "restart of a running member held", restarting nothing and
   blocking the rest of the chain: bring the member back and run again.
+- Each restart of a healthy member holds an **etcd lock** for the cluster
+  (`etcdctl lock salmon/etcd-rolling-restart/<token>`, a 30 s lease), so two
+  drivers (two operators, two `serve`s) never restart two members at once: the
+  second waits. If it cannot take the lock within `etcd_ready_timeout_seconds`,
+  or `etcdctl lock` fails, the call fails with "restart of a running member
+  held: the lock ... is held by another driver" (or etcdctl's error) and
+  restarts nothing; a driver that crashed holding the lock frees it when its
+  lease lapses, 30 s later.
+- A cluster of **one or two** etcd members cannot keep a quorum through a
+  restart: the restart goes ahead only when every other member is healthy,
+  and the cluster has no quorum for the few seconds it takes (the owner's
+  answer on PR 453).
 - Nothing removes an etcd member, and nothing restarts etcd or Patroni when a
-  certificate changes.
+  certificate changes in place (same path).
 
 **Run:** Layer 0, and once by hand at Layer 2 (Ubuntu 26.04 containers under systemd standing in for Debian,
 the binary fed each machine's directive): three founders seeded, a Patroni member on TLS came up, a fourth
 member joined under a writer with no failed write and Patroni's pid unchanged, a fifth "founder" beside the
 running cluster refused by the seed guard. **Not run:** the ssh self-calls, `run down`, certificate rotation.
-That Patroni takes changed etcd hosts or TLS paths only at its next start is read from its source, not run.
+That Patroni takes changed etcd hosts or TLS paths only at its next start is read from its source.
 **Layer 3 (2026-12-21)**: the builtin, through the control plane's etcd target fed
 on each of the three VMs (not through the ssh self-calls): three members seeded; a change to every `etcd.yml`
 restarted them one at a time, each healthy when its call returned, under a writer that saw 0 failed writes of
@@ -360,11 +390,12 @@ A binary of your own composes the same builtins. What to keep in mind:
   (`initial-cluster`, which etcd ignores once bootstrapped), and the unit
   watches that file, so redeclaring the running members restarts their etcd
   once (the owner's decision); the builtin's quorum gate makes that restart
-  rolling, but only one member at a time **per driver**: call the members one
-  after the other, as `cp_etcd`'s chain does, never all at once. And a
-  changed `pat_etcd_hosts` rewrites `patroni.yml`, which Patroni applies only
-  at its next start (`cp_etcd` lists only the founders, which a join does not
-  change). Leaving their declarations alone instead makes their checks fail on
+  rolling, and its etcd lock keeps two drivers from restarting two members
+  at once; still call the members one after the other, as `cp_etcd`'s chain
+  does. And a changed `pat_etcd_hosts` rewrites `patroni.yml`, which Patroni
+  applies only at its next start: the member's start-settings node restarts
+  Patroni for it, rolling (`cp_etcd` lists only the founders, which a join does
+  not change, so a join restarts no Patroni). Leaving their declarations alone instead makes their checks fail on
   the newcomer. A binary that calls members one at a time can use
   `etcdMemberWith` and its `MemberOptions`, as `cp_etcd` does.
 - **Admin nodes** (`database`, `user`, templates, clones) go through

@@ -83,10 +83,21 @@ See "Reaching the leader".
   `initial-cluster` kept watched). A newcomer rewrites every member's
   `initial-cluster`; the builtin restarts a healthy member only when the other
   healthy members keep a quorum without it (else it holds, then fails with
-  nothing restarted) and returns only once it is healthy again. Patroni needs
-  no change for a join: it follows etcd's member list, and reads `etcd3`
-  hosts and TLS paths only at its start (Patroni 4.0.7's source), so a change
-  to those waits for each member's next Patroni start.
+  nothing restarted) and returns only once it is healthy again. Each such
+  restart holds an etcd lock scoped to the cluster (`etcdctl lock`, 30 s
+  lease), so two drivers never restart two members at once; a lock not taken
+  in time fails the call with nothing restarted (the owner's answer on PR
+  453). A cluster of one or two members restarts a member only when the
+  others are healthy, and has no quorum for those seconds (same answer).
+  Patroni needs no change for a join: it follows etcd's member list.
+- **A changed `etcd3` section is a rolling Patroni restart** (the owner's
+  answer on PR 453). Patroni reads `etcd3` hosts and TLS paths only at its
+  start (Patroni 4.0.7's source), so when they changed under a running
+  Patroni (proven by a record of what it started with, never guessed) each
+  member's node restarts it: replicas first, one at a time, then the leader
+  after Patroni switches it over (RollingMaintenance's step,
+  PreferredLeader's switchover). Everything else in `patroni.yml` stays a
+  reload.
 - Several Patroni clusters can share one etcd (each has its own `scope`
   and `namespace`). This is how `pg-ha-control-plane.md`'s cross-replicated
   pair becomes safe: two Postgres machines plus a small third one running

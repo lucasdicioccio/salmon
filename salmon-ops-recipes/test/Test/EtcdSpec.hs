@@ -7,7 +7,11 @@ is not here.
 -}
 module Test.EtcdSpec (tests) where
 
+import Control.Exception (SomeException, displayException, try)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
+import System.Process (CmdSpec (..), CreateProcess (..), proc)
 import qualified Data.Text as Text
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -82,6 +86,7 @@ tests =
         , testCase "join: skips unreachable members and uses one that answers" $
             assertEqual "" (Right (AddVia (others !! 1))) (joinDecision self [(head others, Nothing), (others !! 1, Just (fmap listedOf others))])
         , rollingTests
+        , lockTests
         ]
   where
     cfgText = Text.unpack (renderConfig cfg)
@@ -159,3 +164,60 @@ rollingTests =
   where
     nodesOf :: Op -> [Act Extension]
     nodesOf = Map.elems . Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . evalDeps
+
+{- | The lock around a restart (feature 3ab5b375, the owner's answer on PR
+453): its name, lease and argv, and what the lock's process does to the
+restart, with @sh@ standing in for @etcdctl lock@.
+-}
+lockTests :: TestTree
+lockTests =
+    testGroup
+        "the restart lock: one driver at a time per cluster, in a lease (feature 3ab5b375)"
+        [ testCase "the lock is named after the cluster's token" $ do
+            assertEqual "" "salmon/etcd-rolling-restart/tok" (restartLockName cfg)
+            assertBool "another cluster, another lock" (restartLockName cfg /= restartLockName cfg{etcd_cluster_token = "other"})
+        , testCase "etcdctl lock against every member's client URL, over the client TLS files, with the lease's TTL and no command timeout" $
+            assertEqual
+                ""
+                [ "etcdctl"
+                , "--endpoints=https://10.0.0.1:2379,https://10.0.0.2:2379,https://10.0.0.3:2379"
+                , "--cacert=/pki/ca.crt"
+                , "--cert=/pki/client.crt"
+                , "--key=/pki/client.key"
+                , "lock"
+                , "--ttl=30"
+                , "salmon/etcd-rolling-restart/tok"
+                ]
+                (argvOf (Binary.prepare etcdctl (restartLockCall cfg)))
+        , testCase "the lease outlives a member's restart (about ten seconds), so the lock does not lapse under it" $
+            assertBool "" (restartLockTtlSeconds >= 20)
+        , testCase "held: the action runs once the process says it holds the lock, and the process is interrupted afterwards" $ do
+            ran <- newIORef (0 :: Int)
+            said <- newIORef []
+            withLockProcess (\t -> modifyIORef' said (t :)) "n" 5 (proc "sh" ["-c", "echo /n/1234; exec sleep 60"]) (modifyIORef' ran (+ 1))
+            assertEqual "ran once" 1 =<< readIORef ran
+            assertBool "said it holds the lock" . any ("holding the lock n" `Text.isPrefixOf`) =<< readIORef said
+        , testCase "held elsewhere: nothing runs, and RestartHeld says the lock is held" $ do
+            ran <- newIORef (0 :: Int)
+            r <- try (withLockProcess (const (pure ())) "n" 1 (proc "sh" ["-c", "exec sleep 60"]) (modifyIORef' ran (+ 1)))
+            case r of
+                Left (e :: SomeException) -> assertBool (displayException e) ("held by another driver" `isInfixOf` displayException e)
+                Right () -> assertFailure "ran without the lock"
+            assertEqual "nothing ran" 0 =<< readIORef ran
+        , testCase "etcdctl failing: nothing runs, and RestartHeld carries its error" $ do
+            ran <- newIORef (0 :: Int)
+            r <- try (withLockProcess (const (pure ())) "n" 5 (proc "sh" ["-c", "echo 'context deadline exceeded' >&2; exit 1"]) (modifyIORef' ran (+ 1)))
+            case r of
+                Left (e :: SomeException) -> assertBool (displayException e) ("context deadline exceeded" `isInfixOf` displayException e)
+                Right () -> assertFailure "ran without the lock"
+            assertEqual "nothing ran" 0 =<< readIORef ran
+        , testCase "an action that throws still releases the lock (the process is interrupted, the error comes through)" $ do
+            r <- try (withLockProcess (const (pure ())) "n" 5 (proc "sh" ["-c", "echo /n/1; exec sleep 60"]) (ioError (userError "restart failed")))
+            case r of
+                Left (e :: SomeException) -> assertBool (displayException e) ("restart failed" `isInfixOf` displayException e)
+                Right () -> assertFailure "no error"
+        ]
+  where
+    argvOf p = case cmdspec p of
+        RawCommand exe args -> exe : args
+        ShellCommand line -> [line]

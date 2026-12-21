@@ -23,7 +23,9 @@ the rest of the control plane, over TLS, instead of taken as running at
   'Etcd.rollingRestart' restarts a healthy member only when the others keep
   a quorum without it (else it holds, then fails with nothing restarted)
   and returns only once it is healthy again, so the next call never finds
-  two members down. Under @run up@ and the concurrent driver alike.
+  two members down. Under @run up@ and the concurrent driver alike. Each
+  such restart holds the cluster's etcd lock ('Etcd.withRestartLock', the
+  owner's answer on PR 453), so a second driver waits for it.
 * __Patroni__ is pointed at the founders, over TLS with its own client
   certificate ('cs_etcd_tls', the builtin's @pat_etcd_tls@), and every
   member's call waits for the last etcd call. Patroni learns the rest of the

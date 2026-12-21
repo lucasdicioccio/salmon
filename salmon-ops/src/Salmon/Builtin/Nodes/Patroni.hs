@@ -75,10 +75,12 @@ import Control.Exception (Exception, IOException, SomeException, throwIO, try)
 import Control.Monad (unless, when)
 import Data.Char (isAlphaNum)
 import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict, encode, withObject, (.!=), (.:?))
+import qualified Data.Aeson.Types as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.List (sort)
 import qualified Data.ByteString as ByteString
+import Data.Maybe (fromMaybe)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -104,7 +106,8 @@ import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.Process (CreateProcess (env), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
-import Data.Time.Clock.POSIX (POSIXTime)
+import Data.Time (defaultTimeLocale, parseTimeM)
+import Data.Time.Clock.POSIX (POSIXTime, utcTimeToPOSIXSeconds)
 import GHC.Clock (getMonotonicTime)
 import qualified Data.Text.Encoding.Error as TextError
 
@@ -114,6 +117,8 @@ import qualified Salmon.Builtin.NodeLog as NodeLog
 import Salmon.Builtin.Nodes.Binary (Binary, justInstall, withBinary)
 import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Patroni.PreferredLeader as PL
+import qualified Salmon.Builtin.Nodes.Patroni.RollingMaintenance as RM
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
@@ -557,7 +562,9 @@ waitReady c = go (max 1 c.pat_ready_timeout_seconds)
 {- | One Patroni member: the binary, the configuration directory, @patroni.yml@,
 the credentials file's ownership, Debian's cluster unit masked, the unit, a
 reload of the running Patroni when @patroni.yml@ changed under it
-('configReload'), and on top a node whose @check@ is 'checkMember'.
+('configReload'), a rolling restart of Patroni when the settings a reload
+does not apply changed under it ('startSettingsRestart'), and on top a node
+whose @check@ is 'checkMember'.
 
 @down@ stops the service (through the unit node) and leaves Postgres' data
 directory alone: it is the member's memory, and whether to destroy it is not a
@@ -569,8 +576,33 @@ patroniMember ::
     Track' (Binary "patroni") ->
     PatroniConfig ->
     Op
-patroniMember r systemctl patroniBin c =
-    op "patroni-member" (deps [configReload r systemctl c service]) $ \actions ->
+patroniMember = patroniMemberWith defaultMemberOptions
+
+-- | What 'patroniMemberWith' takes beside the member's configuration; none of it is rendered anywhere.
+data MemberOptions
+    = MemberOptions
+    { mo_rest_credentials_file :: Maybe FilePath
+    -- ^ a pre-provisioned @user:password@ file on the member for @restapi.authentication@, read at @up@ time
+    -- by 'startSettingsRestart''s switchover only; 'Nothing' sends no credential
+    , mo_restart_hold_seconds :: Int
+    -- ^ how long 'startSettingsRestart' waits for its turn before it gives up with nothing restarted
+    }
+    deriving (Eq, Show)
+
+-- | No credential (a REST API without @restapi.authentication@), five minutes for a restart's turn.
+defaultMemberOptions :: MemberOptions
+defaultMemberOptions = MemberOptions{mo_rest_credentials_file = Nothing, mo_restart_hold_seconds = 300}
+
+-- | 'patroniMember' with its options.
+patroniMemberWith ::
+    MemberOptions ->
+    Reporter Systemd.Report ->
+    Track' (Binary "systemctl") ->
+    Track' (Binary "patroni") ->
+    PatroniConfig ->
+    Op
+patroniMemberWith opts r systemctl patroniBin c =
+    op "patroni-member" (deps [startSettingsRestart opts r systemctl c (configReload r systemctl c service)]) $ \actions ->
         actions
             { help = "a Patroni cluster member, answering on its REST API"
             , notes = ["role is reported, never judged", "etcd v3 only", "Postgres layout: postgresql-common"]
@@ -590,7 +622,13 @@ patroniMember r systemctl patroniBin c =
             (deps ([justInstall patroniBin, configFile, secrets, mask, pgConfSeed c] <> [newClusterDefaults c | c.pat_failsafe_at_bootstrap]))
             id
 
-    configFile = FS.filecontentsInSharedDir (FS.FileContents (patroniFile c) (renderPatroni c))
+    -- before patroni.yml is rewritten, what the running Patroni started with is
+    -- written down ('recordStartSettings'); only up is amended, the file node's
+    -- ref, help and notes are the file's own
+    configFile =
+        amendNode
+            (\e -> e{up = recordStartSettings c >> e.up})
+            (FS.filecontentsInSharedDir (FS.FileContents (patroniFile c) (renderPatroni c)))
 
     -- the credentials file is somebody else's to write; failing when it is missing is this node's job
     secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode))
@@ -634,7 +672,8 @@ next cycle (within @loop_wait@); the wait ('confirmReloadAt', at most
 which it does on every reload. The node then says, in one line of its
 report ("Salmon.Builtin.NodeLog"), how long that took and whether any
 parameter is @pending_restart@ (names only), and that @etcd3@ hosts and TLS
-paths take effect only at Patroni's next start. A reload not applied in
+paths take effect only at Patroni's next start ('startSettingsRestart'
+restarts it, rolling, when they changed). A reload not applied in
 time throws 'ReloadNotConfirmed' and records nothing, so the next pass
 signals again. A file rewritten between the read and the signal is reloaded
 in its newer form and recorded in its older one, so the next pass reloads
@@ -654,7 +693,9 @@ refreshes its list of etcd members from @\/v3\/cluster\/member\/list@
 every @cache_ttl@, 300 s, @dcs\/etcd.py@ @api_execute@ and
 @dcs\/etcd3.py@ @_get_members@), so a member added to etcd is found
 without any of this; the configured hosts matter when it starts, and when
-every member it knew has failed.
+every member it knew has failed. A change to them is 'startSettingsRestart''s:
+a rolling restart of Patroni (projectz feature @3ab5b375@, the owner's
+answer on PR 453).
 
 The fingerprint is 'FS.hashBytes' of the file, the same @content-hash@
 the file node shows in its @notes@: @patroni.yml@ carries no credential. It
@@ -730,6 +771,17 @@ reloadVerdict o = case o.ro_config of
 -- | One @systemctl show@, then 'observeReloadAt'; judged by 'reloadVerdict'. A @systemctl@ that fails is 'Unknown'.
 checkReload :: PatroniConfig -> IO CheckResult
 checkReload c = do
+    shown <- showUnit c
+    case shown of
+        Nothing -> pure Unknown
+        Just ls -> reloadVerdict <$> observeReloadAt (patroniFile c) (reloadMarkerFile c) ls
+
+{- | @systemctl show patroni.service@'s @ActiveState@ and
+@ExecMainStartTimestamp@ (microseconds, under @TZ=UTC@), as lines; 'Nothing'
+when @systemctl@ fails.
+-}
+showUnit :: PatroniConfig -> IO (Maybe [Text])
+showUnit c = do
     environment <- getEnvironment
     let utc = ("TZ", "UTC") : ("LC_ALL", "C") : [kv | kv@(k, _) <- environment, k /= "TZ", k /= "LC_ALL"]
     (code, out, _err) <-
@@ -739,9 +791,15 @@ checkReload c = do
                 }
             )
             ""
-    case code of
-        ExitFailure _ -> pure Unknown
-        ExitSuccess -> reloadVerdict <$> observeReloadAt (patroniFile c) (reloadMarkerFile c) (Text.lines (Text.decodeUtf8With TextError.lenientDecode out))
+    pure $ case code of
+        ExitFailure _ -> Nothing
+        ExitSuccess -> Just (Text.lines (Text.decodeUtf8With TextError.lenientDecode out))
+
+-- | A property of 'showUnit''s lines; an empty value is none.
+showProperty :: Text -> [Text] -> Maybe Text
+showProperty name ls = case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
+    (x : _) | not (Text.null x) -> Just x
+    _ -> Nothing
 
 {- | What 'configReload''s check reads, given what @systemctl show@ printed
 (@ActiveState@ and @ExecMainStartTimestamp@), the configuration file and the
@@ -753,15 +811,12 @@ observeReloadAt config marker ls = do
     recorded <- either (\(_ :: IOException) -> Nothing) (Just . Text.strip . Text.decodeUtf8With TextError.lenientDecode) <$> try (ByteString.readFile marker)
     pure
         ReloadObservation
-            { ro_active_state = property "ActiveState"
-            , ro_started = Systemd.parseShowTimestamp =<< property "ExecMainStartTimestamp"
+            { ro_active_state = showProperty "ActiveState" ls
+            , ro_started = Systemd.parseShowTimestamp =<< showProperty "ExecMainStartTimestamp" ls
             , ro_config = current
             , ro_recorded = recorded
             }
   where
-    property name = case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
-        (x : _) | not (Text.null x) -> Just x
-        _ -> Nothing
     readConfig = do
         st <- Posix.getFileStatus config
         bytes <- ByteString.readFile config
@@ -878,7 +933,7 @@ reloadReport secs pending =
         <> Text.pack (show secs)
         <> " s (postgresql.conf rewritten, Postgres reloaded); "
         <> pendingText
-        <> ". Nothing restarts here. etcd3 hosts and TLS paths in patroni.yml are read only at Patroni's start (Patroni 4.0.7 reloads only the etcd user name and password)."
+        <> ". Nothing restarts here. etcd3 hosts and TLS paths in patroni.yml are read only at Patroni's start (Patroni 4.0.7 reloads only the etcd user name and password); a change to them is patroni-start-settings-restart's, a rolling restart."
   where
     pendingText = case pending of
         Right [] -> "pending_restart: no"
@@ -910,6 +965,430 @@ askPending c = do
     pure $ case r of
         Left (e :: HttpException) -> Left ("REST API not answering: " <> Text.take 150 (Text.pack (show e)))
         Right body -> parsePending body
+
+-------------------------------------------------------------------------------
+-- The settings a reload does not apply: a rolling Patroni restart
+
+{- | Has the running Patroni started with the @etcd3@ section on disk? If
+not, a __rolling restart of Patroni__: replicas first, one at a time, then
+the leader once Patroni has switched it over (projectz feature @3ab5b375@,
+the owner's answer on PR 453).
+
+A reload does not apply @etcd3@'s @hosts@, @protocol@, @cacert@, @cert@ or
+@key@ ('configReload' says why, from Patroni 4.0.7's source): they reach a
+running Patroni only at its next start. This node restarts Patroni for
+those, __only those__ ('startSettingsSection'), and only when they
+__actually changed__ under the running process. Everything else in
+@patroni.yml@ stays the reload's.
+
+__What the running Patroni started with__ is written down by the
+@patroni.yml@ file node, just before it rewrites the file
+('recordStartSettings', 'startSettingsMarkerFile'): if Patroni is running,
+nothing is recorded for its current process yet, and the file on disk is
+older than that process (so the process read it), the @etcd3@ section's
+fingerprint is recorded with the process's start time. __The check__
+('startSettingsVerdict') then compares: a file not changed since Patroni
+started is satisfied (a start read it); a record for the current process
+compares fingerprints, and a difference is the 'Failure' that asks for the
+restart; with no record for the current process (the file changed under a
+Patroni started before this node existed, or rewritten by something else),
+nothing proves a change, and the node is satisfied: __no restart on a
+guess__. A unit not running is satisfied (its start reads the file).
+
+__@up@__ ('rollingPatroniRestart') asks the check again (it does nothing
+unless it is a 'Failure'), then takes one step per observation of the
+cluster, chosen by "Salmon.Builtin.Nodes.Patroni.RollingMaintenance"'s
+'RM.stepWith', the rolling maintenance's own order and doubts, with "stale"
+meaning:
+
+* this member: stale (its check said so);
+* another member, when this one is a replica: not stale (a replica restarts
+  itself, and waits for nobody but the cluster's health);
+* another member, when this one leads: stale while its Postgres
+  (@postmaster_start_time@) started before 'replicasRestartedAfter': this
+  member's @patroni.yml@ change, or, after one hold for that file, this
+  member's Patroni start. This is what makes the replicas go first: their
+  own nodes restart them.
+
+So: any doubt (a member not running or streaming, unreadable, no leader, a
+standby cluster) holds, which keeps restarts one at a time; this member, a
+replica, is restarted (@systemctl restart patroni.service@: Patroni stops
+its Postgres, starts again with the file on disk, and rejoins as a replica),
+and @up@ waits for 'checkMember'; this member, the leader, waits for the
+replicas, then asks Patroni for a switchover to the best up-to-date
+candidate ("Salmon.Builtin.Nodes.Patroni.PreferredLeader"'s policy and its
+@POST \/switchover@, 'PL.switchToPreferred'), and once Patroni has moved
+the leader, restarts as a replica. With no safe candidate the leader is
+left alone. __Nothing here names a primary or decides a member is dead__:
+Patroni chooses, a member that does not answer holds everything. A hold
+lasting 'mo_restart_hold_seconds' throws 'PatroniRestartHeld' (nothing
+restarted; a switchover already done stays done), the member's dependants
+are blocked, and the next pass asks again. The leader waiting for a replica
+that is healthy (so its own node has not run: a sequential @run up@ calls
+the leader's member first) gives up sooner, after
+'replicasFirstPatienceSeconds', the same way.
+
+__Known limits__: two replicas whose nodes run at the same instant (the
+concurrent driver) may restart together, the leader serving meanwhile; a
+replica whose @etcd3@ section did not change never restarts, and the
+leader's node then holds every pass naming it; Patroni in pause mode keeps
+its Postgres on a restart, so the leader waits the same way.
+
+The fingerprint is 'FS.hashBytes' of the @etcd3@ section (hosts and paths,
+no credential: Patroni's etcd user and password are in the secrets
+fragment), shown in this node's @notes@, so a re-declaration that changes it
+is @Stale@ under @run serve@. A certificate rotated in place (same path) is
+not a change here. @down@ does nothing.
+-}
+startSettingsRestart :: MemberOptions -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> PatroniConfig -> Op -> Op
+startSettingsRestart opts r systemctl c reload =
+    withBinary systemctl Systemd.callSystemctl restartCall $ \restart ->
+        op "patroni-start-settings-restart" (deps [reload]) $ \actions ->
+            actions
+                { help = "restarts Patroni, rolling (replicas first, the leader after a switchover by Patroni), when the etcd3 section of " <> Text.pack (patroniFile c) <> " changed after Patroni started"
+                , notes =
+                    [ "only etcd3 hosts, protocol and TLS paths, which a reload does not apply; everything else is reloaded"
+                    , "one member at a time; never names a leader, never decides a member is dead"
+                    , "etcd3 content-hash: " <> startSettingsFingerprint (renderPatroni c)
+                    ]
+                , ref = restartRef
+                , check = checkStartSettings c
+                , up = rollingPatroniRestart (NodeLog.say restartRef) opts c (restart (contramap (Systemd.CallSystemCtl restartCall) r))
+                , down = pure ()
+                }
+  where
+    restartRef = mkRef "patroni-start-settings-restart" (patroniFile c)
+    restartCall = Systemd.Up Systemd.System (unitConfig c).config_target
+
+-- | Where the file node records what the running Patroni started with: a dot file, which Patroni does not load.
+startSettingsMarkerFile :: PatroniConfig -> FilePath
+startSettingsMarkerFile c = c.pat_config_dir </> ".patroni.yml.started"
+
+{- | Where the leader's node notes that it gave up waiting for its replicas
+for the current @patroni.yml@ (its ctime, as text): on a later call,
+'replicasRestartedAfter' then counts a replica whose Postgres started after
+this member's Patroni as restarted (see 'startSettingsStep').
+-}
+startSettingsHeldFile :: PatroniConfig -> FilePath
+startSettingsHeldFile c = c.pat_config_dir </> ".patroni.yml.restart-held"
+
+{- | The time a replica's Postgres must have started after to count as
+restarted on the new settings, for the leader: the change of this member's
+@patroni.yml@ (strict), or, once this member held for that same file
+('startSettingsHeldFile'), this member's Patroni start (relaxed).
+
+Why two: a replica's @postmaster_start_time@ is all the leader can see of
+it, and it moves on any restart. Strict, a replica whose Postgres restarted
+for another reason before this change (a switchover, a rejoin) is not
+counted, which keeps the replicas first when the leader's call comes first;
+but a replica whose own call came first, and restarted it, before this
+member's file changed, is not counted either. That one's own node will not
+restart it again, so after one hold the relaxed time counts it: by then the
+replicas' calls have run (a sequential @run up@ runs every member's call in a
+pass, the leader's failure blocks none of them).
+-}
+replicasRestartedAfter :: Maybe (POSIXTime, Text) -> Maybe Text -> Maybe POSIXTime -> Maybe POSIXTime
+replicasRestartedAfter config held selfStarted = case config of
+    Just (ctime, _)
+        | held == Just (ctimeKey ctime) -> selfStarted
+        | otherwise -> Just ctime
+    Nothing -> Nothing
+
+-- | A @patroni.yml@ ctime as 'startSettingsHeldFile' holds it.
+ctimeKey :: POSIXTime -> Text
+ctimeKey t = Text.pack (show t)
+
+{- | The part of a rendered @patroni.yml@ that a reload does not apply: the
+@etcd3@ block, its header and its indented lines ('renderPatroni' writes it
+at the top level). Empty when there is none.
+-}
+startSettingsSection :: Text -> Text
+startSettingsSection yml = case break (== "etcd3:") (Text.lines yml) of
+    (_, h : rest) -> Text.unlines (h : takeWhile (Text.isPrefixOf " ") rest)
+    _ -> ""
+
+-- | The fingerprint of 'startSettingsSection'.
+startSettingsFingerprint :: Text -> Text
+startSettingsFingerprint = FS.hashBytes . Text.encodeUtf8 . startSettingsSection
+
+-- | What 'startSettingsRestart''s check reads, before judging it ('startSettingsVerdict').
+data StartSettingsObservation
+    = StartSettingsObservation
+    { sso_active_state :: Maybe Text
+    , sso_started_raw :: Maybe Text
+    -- ^ @ExecMainStartTimestamp@ as @systemctl show@ printed it: the process's identity in the record
+    , sso_started :: Maybe POSIXTime
+    , sso_config :: Maybe (POSIXTime, Text)
+    -- ^ @patroni.yml@'s ctime and 'startSettingsFingerprint'; 'Nothing' when it is absent
+    , sso_recorded :: Maybe (Text, Text)
+    -- ^ the record: the start it was made for, and the fingerprint that process started with
+    }
+    deriving (Eq, Show)
+
+{- | The verdict, pure ('startSettingsRestart' says why): a missing file is a
+'Failure'; a unit not running is 'Success'; a transitional state, or a
+start that cannot be read, is 'Unknown' (@up@ asks again and does nothing);
+a file not changed since the start is 'Success'; a record for this start is
+'Success' when its fingerprint is the file's and a 'Failure' otherwise; no
+record for this start is 'Success' (no change proven).
+-}
+startSettingsVerdict :: StartSettingsObservation -> CheckResult
+startSettingsVerdict o = case o.sso_config of
+    Nothing -> Failure "patroni.yml is missing"
+    Just (ctime, digest) -> case o.sso_active_state of
+        Just "active" -> case (o.sso_started, o.sso_started_raw) of
+            (Just started, Just raw)
+                | ctime <= started -> Success
+                | Just (recordedStart, recorded) <- o.sso_recorded
+                , recordedStart == raw
+                , recorded /= digest ->
+                    Failure ("the etcd3 section of patroni.yml (content-hash " <> digest <> ") changed after Patroni started with " <> recorded <> "; a reload does not apply it, a rolling restart does")
+                | otherwise -> Success
+            _ -> Unknown
+        Just s | s `elem` ["activating", "deactivating", "reloading"] -> Unknown
+        _ -> Success
+
+-- | 'showUnit', then 'observeStartSettingsAt'; judged by 'startSettingsVerdict'. A @systemctl@ that fails is 'Unknown'.
+checkStartSettings :: PatroniConfig -> IO CheckResult
+checkStartSettings c = do
+    shown <- showUnit c
+    case shown of
+        Nothing -> pure Unknown
+        Just ls -> startSettingsVerdict <$> observeStartSettingsAt (patroniFile c) (startSettingsMarkerFile c) ls
+
+-- | What the check reads, given 'showUnit''s lines, the configuration file and the marker. Reads only.
+observeStartSettingsAt :: FilePath -> FilePath -> [Text] -> IO StartSettingsObservation
+observeStartSettingsAt config marker ls = do
+    current <- either (\(_ :: IOException) -> Nothing) Just <$> try readConfig
+    recorded <- either (\(_ :: IOException) -> Nothing) parseRecord <$> try (ByteString.readFile marker)
+    pure
+        StartSettingsObservation
+            { sso_active_state = showProperty "ActiveState" ls
+            , sso_started_raw = raw
+            , sso_started = Systemd.parseShowTimestamp =<< raw
+            , sso_config = current
+            , sso_recorded = recorded
+            }
+  where
+    raw = showProperty "ExecMainStartTimestamp" ls
+    readConfig = do
+        st <- Posix.getFileStatus config
+        bytes <- ByteString.readFile config
+        pure (Posix.statusChangeTimeHiRes st, startSettingsFingerprint (Text.decodeUtf8With TextError.lenientDecode bytes))
+    parseRecord bs = case Text.lines (Text.decodeUtf8With TextError.lenientDecode bs) of
+        (start : digest : _) | not (Text.null start), not (Text.null digest) -> Just (Text.strip start, Text.strip digest)
+        _ -> Nothing
+
+{- | Before @patroni.yml@ is rewritten: 'recordStartSettingsAt' with
+'showUnit''s lines. Never fails the write: what cannot be read is not
+recorded, and then the check proves no change.
+-}
+recordStartSettings :: PatroniConfig -> IO ()
+recordStartSettings c = do
+    r <- try $ do
+        shown <- showUnit c
+        mapM_ (recordStartSettingsAt (patroniFile c) (startSettingsMarkerFile c)) shown
+    either (\(_ :: SomeException) -> pure ()) pure r
+
+{- | The record, given 'showUnit''s lines: written only when Patroni is
+running, nothing is recorded for its current process yet, and the file on
+disk is older than that process (so that process read it). A record for an
+earlier process is replaced; one for the current process is kept, whatever
+the file has become since.
+-}
+recordStartSettingsAt :: FilePath -> FilePath -> [Text] -> IO ()
+recordStartSettingsAt config marker ls = do
+    o <- observeStartSettingsAt config marker ls
+    case (o.sso_active_state, o.sso_started_raw, o.sso_started, o.sso_config) of
+        (Just "active", Just raw, Just started, Just (ctime, digest))
+            | maybe True ((/= raw) . fst) o.sso_recorded
+            , ctime <= started ->
+                ByteString.writeFile marker (Text.encodeUtf8 (raw <> "\n" <> digest <> "\n"))
+        _ -> pure ()
+
+-- | Thrown by 'startSettingsRestart''s @up@ when its turn did not come in time.
+newtype PatroniRestartHeld = PatroniRestartHeld Text
+
+instance Show PatroniRestartHeld where
+    show (PatroniRestartHeld why) = "patroni: restart for the etcd3 settings held, this member not restarted: " <> Text.unpack why
+
+instance Exception PatroniRestartHeld
+
+{- | How long the leader waits for a replica that has not restarted while
+every member is healthy (so its own node is not running yet: under a
+sequential @run up@, its call comes later): a minute, then
+'PatroniRestartHeld', and the next pass, after the replicas' calls, finds
+them restarted. A replica restarting (not healthy) is waited for up to
+'mo_restart_hold_seconds'.
+-}
+replicasFirstPatienceSeconds :: Int
+replicasFirstPatienceSeconds = 60
+
+-- | One turn's view of the cluster: what 'RM.stepWith' takes, and each member's @postmaster_start_time@.
+data StartSettingsView
+    = StartSettingsView
+    { ssv_observation :: RM.Observation
+    , ssv_postmaster_started :: [(Text, Maybe POSIXTime)]
+    , ssv_addresses :: [(Text, Text)]
+    -- ^ each member's REST @host:port@, from its @api_url@
+    }
+    deriving (Eq, Show)
+
+{- | The step, pure: 'RM.stepWith' over the view, with "stale" as
+'startSettingsRestart' says, given the declared scope, this member's name
+and the time another member's Postgres must have started after to count as
+restarted ('replicasRestartedAfter').
+-}
+startSettingsStep :: Text -> Text -> Maybe POSIXTime -> StartSettingsView -> RM.Step
+startSettingsStep scope self restartedAfter v = RM.stepWith RM.AllMembers scope staleOf v.ssv_observation
+  where
+    selfLeads = maybe False ((== self) . PL.m_name) (PL.leaderOf v.ssv_observation.ob_cluster)
+    staleOf :: Text -> RM.MemberStatus -> Either Text Bool
+    staleOf n _
+        | n == self = Right True
+        | not selfLeads = Right False
+        | otherwise = case (lookup n v.ssv_postmaster_started, restartedAfter) of
+            (Just (Just pm), Just s) -> Right (pm < s)
+            (_, Nothing) -> Left "this member's patroni.yml change or Patroni start is not readable"
+            _ -> Left "postmaster_start_time not reported"
+
+{- | @api_url@ of each @GET \/cluster@ member as @host:port@ (Patroni gives
+@http:\/\/host:port\/patroni@); a member without one, or over @https@, is
+left out (then it has no address, which holds).
+-}
+parseApiAddresses :: ByteString.ByteString -> [(Text, Text)]
+parseApiAddresses bs = case eitherDecodeStrict bs >>= Aeson.parseEither p of
+    Left _ -> []
+    Right xs -> [(n, a) | (n, Just u) <- xs, Just a <- [address u]]
+  where
+    p = withObject "cluster" $ \o -> do
+        ms <- o .:? "members" .!= []
+        traverse (withObject "member" (\m -> (,) <$> m Aeson..: "name" <*> m .:? "api_url")) ms
+    address :: Text -> Maybe Text
+    address u = do
+        rest <- Text.stripPrefix "http://" u
+        let a = Text.takeWhile (/= '/') rest
+        if Text.null a then Nothing else Just a
+
+-- | Patroni's @postmaster_start_time@ (@2026-12-21 06:41:56.123456+00:00@) from a member's @GET \/patroni@.
+parsePostmasterStart :: ByteString.ByteString -> Maybe POSIXTime
+parsePostmasterStart bs = do
+    v <- either (const Nothing) Just (eitherDecodeStrict bs)
+    t <- Aeson.parseMaybe (withObject "patroni" (\o -> o Aeson..: "postmaster_start_time")) v
+    utcTimeToPOSIXSeconds <$> parseTimeM True defaultTimeLocale "%Y-%m-%d %H:%M:%S%Q%Ez" (Text.unpack t)
+
+-- | @\/cluster@ and @\/config@ on this member's REST API, then each member's @\/patroni@ at its @api_url@.
+observeStartSettings :: PatroniConfig -> IO (Either Text StartSettingsView)
+observeStartSettings c = do
+    mgr <- newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutMicro 10000000}
+    let get addr path = do
+            req <- parseRequest (Text.unpack ("http://" <> addr <> path))
+            rsp <- httpLbs req mgr
+            pure (statusCode (responseStatus rsp), LByteString.toStrict (responseBody rsp))
+        httpErr (e :: HttpException) = "REST API not answering: " <> Text.take 150 (Text.pack (show e))
+    r <- try ((,) <$> get c.pat_rest_connect_address "/cluster" <*> get c.pat_rest_connect_address "/config")
+    case r of
+        Left e -> pure (Left (httpErr e))
+        Right ((cs, cb), (fs, fb))
+            | cs /= 200 -> pure (Left ("GET /cluster answers " <> Text.pack (show cs)))
+            | fs /= 200 -> pure (Left ("GET /config answers " <> Text.pack (show fs)))
+            | otherwise -> case (PL.parseCluster cb, PL.parseSynchronousMode fb) of
+                (Left e, _) -> pure (Left ("GET /cluster not understood: " <> Text.take 120 e))
+                (_, Left e) -> pure (Left ("GET /config not understood: " <> Text.take 120 e))
+                (Right cv0, Right sync) -> do
+                    let cv = cv0{PL.cv_synchronous = sync}
+                        addrs = parseApiAddresses cb
+                    statuses <- traverse (memberAt get httpErr addrs) [m.m_name | m <- cv.cv_members]
+                    pure . Right $
+                        StartSettingsView
+                            { ssv_observation = RM.Observation cv [(n, fst <$> st) | (n, st) <- statuses]
+                            , ssv_postmaster_started = [(n, either (const Nothing) snd st) | (n, st) <- statuses]
+                            , ssv_addresses = addrs
+                            }
+  where
+    memberAt get httpErr addrs n = case lookup n addrs of
+        Nothing -> pure (n, Left "no http api_url in GET /cluster")
+        Just a -> do
+            r <- try (get a "/patroni")
+            pure . (,) n $ case r of
+                Left e -> Left (httpErr e)
+                Right (s, b)
+                    | s /= 200 -> Left ("GET /patroni answers " <> Text.pack (show s))
+                    | otherwise -> case RM.parseMemberStatus b of
+                        Left e -> Left ("GET /patroni not understood: " <> Text.take 120 e)
+                        Right st -> Right (st, parsePostmasterStart b)
+
+{- | 'startSettingsRestart''s @up@, with where to say what happens and the
+restart (@systemctl restart@) given. Asks the check first; then one
+'startSettingsStep' per observation until this member is restarted.
+-}
+rollingPatroniRestart :: (Text -> IO ()) -> MemberOptions -> PatroniConfig -> IO () -> IO ()
+rollingPatroniRestart say opts c restart = do
+    v <- checkStartSettings c
+    case v of
+        Failure why -> do
+            say why
+            now <- getMonotonicTime
+            loop (now + holdFor) Nothing Nothing
+        _ -> pure ()
+  where
+    holdFor = fromIntegral (max 1 opts.mo_restart_hold_seconds)
+
+    -- @waitingSince@: when this member, leading, started waiting for a replica that every
+    -- member's health says is not restarting; such a wait ends after 'replicasFirstPatienceSeconds'
+    loop :: Double -> Maybe Text -> Maybe Double -> IO ()
+    loop deadline saidHold waitingSince = do
+        shown <- showUnit c
+        own <- observeStartSettingsAt (patroniFile c) (startSettingsMarkerFile c) (fromMaybe [] shown)
+        held <- either (\(_ :: IOException) -> Nothing) (Just . Text.strip . Text.decodeUtf8With TextError.lenientDecode) <$> try (ByteString.readFile (startSettingsHeldFile c))
+        let after = replicasRestartedAfter own.sso_config held own.sso_started
+        view <- observeStartSettings c
+        case either RM.Hold (startSettingsStep c.pat_scope c.pat_name after) view of
+            RM.Restart n
+                | n == c.pat_name -> do
+                    say "restarting Patroni on this member (a replica): it stops its Postgres and starts again with patroni.yml's etcd3 section"
+                    restart
+                    waitReady c
+                    say "Patroni restarted and the member is running again"
+            RM.SwitchOverTo from to
+                | from == c.pat_name
+                , Right vw <- view
+                , Just addr <- lookup to vw.ssv_addresses -> do
+                    say ("this member leads and every other member has restarted since this change: asking Patroni to switch over to " <> to <> " first")
+                    PL.switchToPreferred
+                        PL.PreferredLeader
+                            { PL.pl_scope = c.pat_scope
+                            , PL.pl_member = to
+                            , PL.pl_rest_address = addr
+                            , PL.pl_credentials_file = opts.mo_rest_credentials_file
+                            , PL.pl_settle_seconds = PL.defaultSettleSeconds
+                            }
+                    say (to <> " leads; restarting this member as a replica next")
+                    now <- getMonotonicTime
+                    loop (now + holdFor) Nothing Nothing
+            RM.Finished -> pure ()
+            s -> do
+                let why = holdReason s
+                now <- getMonotonicTime
+                let since = case s of
+                        RM.Restart _ -> Just (maybe now id waitingSince)
+                        _ -> Nothing
+                    patienceOver = maybe False (\t -> now - t >= fromIntegral replicasFirstPatienceSeconds) since
+                when (patienceOver && now + 2 < deadline) $ do
+                    -- the next call counts a replica restarted since this member's Patroni started
+                    _ <- try (mapM_ (\(ctime, _) -> writeFile (startSettingsHeldFile c) (Text.unpack (ctimeKey ctime))) own.sso_config) :: IO (Either IOException ())
+                    pure ()
+                when (now + 2 >= deadline || patienceOver) $ throwIO (PatroniRestartHeld why)
+                when (saidHold /= Just why) $ say ("waiting: " <> why)
+                threadDelay 2000000
+                loop deadline (Just why) since
+
+    holdReason :: RM.Step -> Text
+    holdReason s = case s of
+        RM.Hold why -> why
+        RM.Restart n -> "replicas first: " <> n <> "'s Postgres has not started since this change; its own node restarts it"
+        RM.SwitchOverTo from to -> "a switchover from " <> from <> " to " <> to <> " is due, which is not this member's (or " <> to <> " has no REST address)"
+        RM.Finished -> "finished"
 
 {- | @failsafe_mode: true@ in @bootstrap.dcs@, for a cluster that does not
 exist yet (the module's header says why). A YAML fragment beside

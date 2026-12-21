@@ -8,7 +8,8 @@
     "cluster_pg_hba": [
       "local all postgres peer",
       "host replication replicator 10.0.0.0/24 scram-sha-256",
-      "host all postgres 10.0.0.0/24 scram-sha-256"
+      "host all postgres 10.0.0.0/24 scram-sha-256",
+      "host replication all 127.0.0.1/32 scram-sha-256"
     ],
     "cluster_members": [
       {"cm_name": "pg1", "cm_ssh_user": "admin", "cm_ssh_host": "10.0.0.1"},
