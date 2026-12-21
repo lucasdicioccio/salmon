@@ -4,6 +4,7 @@ import Test.Tasty (defaultMain, testGroup)
 
 import qualified Test.ClickHouseToySpec as ClickHouseToySpec
 import qualified Test.CloudrunSpec as CloudrunSpec
+import qualified Test.GpuTrainSpec as GpuTrainSpec
 import qualified Test.ControlPlanePatroniAlertsSpec as ControlPlanePatroniAlertsSpec
 import qualified Test.ControlPlanePatroniMonitoringSpec as ControlPlanePatroniMonitoringSpec
 import qualified Test.ControlPlanePatroniEtcdSpec as ControlPlanePatroniEtcdSpec
@@ -28,6 +29,7 @@ main =
             "salmon-apps"
             [ ClickHouseToySpec.tests
             , CloudrunSpec.tests
+            , GpuTrainSpec.tests
             , ControlPlaneSpec.tests
             , ControlPlanePatroniSpec.tests
             , ControlPlanePatroniMonitoringSpec.tests

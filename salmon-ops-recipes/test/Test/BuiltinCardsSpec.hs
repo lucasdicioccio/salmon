@@ -161,6 +161,7 @@ demoInstance =
         , Compute.instanceRunLimit = Compute.NoRunLimit
         , Compute.instanceOwner = Nothing
         , Compute.instanceGpu = Compute.NoGpu
+        , Compute.instanceTermination = Compute.defaultTermination
         }
 
 pgCases :: [Case]

@@ -37,6 +37,7 @@ module Salmon.Builtin.Nodes.Gcp.Core (
     Presence (..),
     isNotFound,
     describePresence,
+    errorLine,
     presenceCheck,
     ensurePresent,
     downUnlessAbsent,

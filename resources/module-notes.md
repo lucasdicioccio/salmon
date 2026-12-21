@@ -8013,7 +8013,9 @@ an argument; the clock is read in `gceInstance` only. Decisions, each load-beari
 - An unreadable limit (`parseLiveRunLimit`: not a JSON object, or a field present and not a number / RFC 3339 date; the
   describe failed; no `lastStartTimestamp` on an instance holding the duration) is `RunLimitUndetermined`: a
   `Failure`/throw, never "expired" and never a reason to start or set anything.
-- `DELETE` as the action is not offered. An instance holding it reads as a differing limit.
+- `DELETE` as the action is offered since feature `6d375e23` through `instanceTermination` (below); a declaration
+  with the default still reads an instance holding `DELETE` as a differing limit (`judgeRunLimitWith` compares the
+  action the declaration names).
 Layer 0 only (`Test/GcpSpec.hs`, "Compute.instanceRunLimit": HUnit cases and QuickCheck properties over the rendered
 arguments, the parser, the verdict over time, the check and the plan, including "before the deadline the verdict is
 today's for every status" and "without a limit, for every status, exit code and time"). **Not run**: anything against
@@ -8032,6 +8034,23 @@ type=TYPE,count=N`, `BundledGpu` (A2/G2/A3 machine types, whose GPUs come with t
 `--maintenance-policy TERMINATE` (gcloud's help says a GPU instance cannot live-migrate; not observed) and a `gpus: ...`
 note. Create time only, like the network interface: an existing instance with other GPUs is neither noticed nor changed.
 `gpuProblems` (plain type, count >= 1) joins the declaration problems. **Layer 0 only**: no GPU instance was ever created.
+
+`Gcp.Compute.Instance` carries `instanceTermination :: Termination` (feature `6d375e23`): a `Provisioning`
+(`StandardProvisioning`, or `SpotProvisioning` = `--provisioning-model SPOT`) and a `TerminationAction`
+(`StopOnTermination`, or `DeleteOnTermination` = `--instance-termination-action DELETE`: GCP deletes the instance and
+its auto-delete disks at the run limit or a preemption). `defaultTermination` (standard, STOP) renders exactly what
+was rendered before (`runLimitArgs` is now `schedulingArgs limit defaultTermination`, same argv; no note), and every
+existing construction site got it. Non-default ones add a `provisioning: spot` / `termination action: DELETE` note.
+A spot instance with no run limit passes `--instance-termination-action` on its own. `DELETE` with standard
+provisioning and no limit is a declaration problem (gcloud refuses the flag there; from its help, not observed).
+`set-scheduling` (planned only for a differing limit) passes the declared provisioning and action too. Create time
+only for the check: the provisioning model of an existing instance is neither read nor changed. **Load-bearing for
+callers: an instance GCP deleted at its limit is absent, and a `PoweredOn` declaration creates it again** on the next
+`up`; `TrainingRun` guards that with its created-once record, a generic caller must do the same (a passed `RunUntil`
+already creates nothing). **Layer 0 only** (`Test.GpuTrainingRunSpec` "Compute termination"; GcpSpec's existing
+argv/notes goldens for default instances still pass): unverified are that gcloud sets `automaticRestart=false` itself
+for SPOT, that a GPU spot instance accepts `--maintenance-policy TERMINATE` beside it, and what `describe` prints for
+`instanceTerminationAction` after a `DELETE` limit.
 
 **A failed describe is not "not found"** (`Gcp.Core.Presence`), for `Compute.subnet`, `firewallRule`, `instanceGroup`
 and `instanceGroupMember`. These used to read *any* non-zero exit of `describe` (`list-instances` for a membership) as
@@ -13485,54 +13504,139 @@ fixture the static (musl) build of the same day. With `PATH` lacking `podman`: t
 heavy case before it skipped (no podman, no tree). Afterwards the tree held none of `scrubPaths` and no qemu process
 was left. Layer 0 (4 cases) passed. The negative control was not re-run after the move.
 
-## `SreBox.Gcp.TrainingRun`: a disposable GPU training run (feature `fff760ac`)
+## `SreBox.Gcp.TrainingRun`: a disposable GPU training run (features `fff760ac`, `6d375e23`)
 
 **Layer 0 only. No gcloud ran, no GCP API was called, nothing was created or billed; Buckette was not called.**
 A run is one `TrainingSpec` (run id, project, zone, `SmallGpu` = `n1-standard-8` + one `nvidia-tesla-t4`, `LargeGpu` =
 `a2-highgpu-1g`, or a `tsShape` override; VM image family/project with **no default**; a container image and its args;
 an existing staging bucket of the operator's; local dataset, output and state directories; max training time, poll
-interval, the operator's hourly rate in minor units, a per-run cap, an optional budget gate). The graph:
-`admission` + `stage` (`gcloud storage rsync --recursive EXPORT gs://B/salmon-training/RUN/in`) + the rendered
-start-up script (`filecontentsInSharedDir`) -> the instance (`gceInstance`: label `salmon-training=RUN`, GCP-side
-`MaxRunDuration` of max + `runLimitSlack` 1800 s, the GPUs, `DeclaredScopes`, script via `--metadata-from-file`) ->
-`train` (polls `gcloud storage cat .../done` for the container's exit code; asks the gate `continue` between polls) ->
-`copy-out` (`gcloud storage rsync --recursive .../out OUTPUT/RUN`) -> `teardown` (`Compute.ownedDown` delete, then
-instance and disk of the name absent and `instances list --filter=labels.salmon-training=RUN` empty, else it fails) ->
-`finish` (writes `STATE/RUN/finished`, fails unless the exit code was 0). Load-bearing:
-- **The train node records the outcome and succeeds** on completion, timeout and a gate's stop, so copy-out and
-  teardown still run; the run's failure is reported by `finish`, after teardown. Only a failure to write the record
-  blocks the rest.
+interval, the operator's hourly rate in minor units, a per-run cap, an optional budget gate; `tsSpot`). The graph:
+`admission` + `stage` (`gcloud storage rsync --recursive --custom-metadata=salmon-training=RUN EXPORT
+gs://B/salmon-training/RUN/in`) + the rendered start-up and shutdown scripts (`filecontentsInSharedDir`) -> the instance
+(`gceInstance`: label `salmon-training=RUN`, GCP-side `MaxRunDuration` of max + `runLimitSlack` 1800 s with
+termination action **DELETE**, spot when `tsSpot`, the GPUs, `DeclaredScopes`, both scripts via `--metadata-from-file`)
+-> `train` (polls `gcloud storage cat .../done` for the container's exit code; between polls describes the instance and
+asks the gate `continue`) -> `copy-out` (`gcloud storage rsync --recursive .../out OUTPUT/RUN`) -> `teardown`
+(`Compute.ownedDown` delete; then lists `gs://B/salmon-training/RUN/**` (`storage objects list --raw --format=json`) and
+deletes the objects carrying the mark (`storage rm --read-paths-from-stdin`, each as `gs://B/NAME#GENERATION`); then
+instance and disk of the name absent, `instances list --filter=labels.salmon-training=RUN` empty and no marked object
+listed, else it fails) -> `finish` (asks the gate `finish`, writes `STATE/RUN/finished`, fails unless the exit code was
+0). Load-bearing:
+- **The train node records the outcome and succeeds** on completion, timeout, a gate's stop and the instance going
+  away (`InstanceGone`), so copy-out and teardown still run; the run's failure is reported by `finish`, after
+  teardown. Only a failure to write the record blocks the rest.
+- **The instance going away ends the wait** (feature `6d375e23`): describe says not found (GCP's DELETE at the limit, a
+  spot preemption with DELETE, somebody else), or, **for a spot instance only**, `STOPPING`/`TERMINATED`/`SUSPEND*`
+  (a spot instance never restarts after a preemption; a standard GPU instance stopped for host maintenance is
+  restarted by GCP, so there the deadline decides). `done` is read once more first, since the instance may have written
+  it just before. An unreadable describe is waited for, like an undetermined gate.
+- **The instance is created once** (`STATE/RUN/instance-created`, written after the create and again by `train`): from
+  then on its node is `Success` and its `up` does nothing, so an instance GCP deleted or preempted is never made or
+  started again; `train` then sees it gone. Before, a second pass would have started a stopped instance.
 - **A failed copy-out blocks teardown** twice: the edge, and `teardown`'s `up` refusing without `STATE/RUN/copied`
   (its check is a `Failure` until then, so a driver that checks eagerly cannot find "nothing left" before the instance
-  exists and skip it). `run down` is the escape hatch: it deletes the instance, still only with the label.
+  exists and skip it). So no object is deleted before the outputs are copied. `run down` is the escape hatch: it
+  deletes the instance, still only with the label, and **no object** (the bucket may hold the only copy).
+- **Objects are deleted by their mark, never by their name** (feature `6d375e23`): every upload carries custom metadata
+  `salmon-training=RUN` (the staging rsync; in the start-up script `"$M"` on both `cp` and every `rsync` of `/out`; the
+  shutdown script). Teardown deletes only marked objects under the run's own prefix (`ownedObjects`: `RUN/`, not
+  `RUN10/`), each by the generation listed, the URLs on stdin (no object name in argv; a name holding a line break is
+  left out and then fails the proof). An unmarked object under the prefix (somebody else's, or one `rsync` skipped as
+  identical) stays and is not a leftover. A listing that fails (other than "matched no objects", which is empty) or
+  has an item without name or generation refuses teardown rather than read as "nothing left". The deletion runs after
+  the instance's delete, so nothing of the run writes any more.
 - **A finished run is not run again**: every check answers `Success` once `finished` exists (the instance's and the
   waits' once `outcome` exists). A new run is a new run id. These local records are progress, not a guard: every
-  delete is guarded by the label.
+  delete is guarded by the label or the mark.
 - The deadline is the train node's first wait (`started-at`, kept), so a second pass does not move it; boot, driver
   set-up and staging onto the instance count against it. The start-up script uploads `out/STARTED` first (copy-out
   always has a source once the instance ran), syncs `/out` every 300 s and at the end, writes `done` last, does nothing
   once `done` exists, records `stagingFailedCode` (199) if it cannot pull the dataset, and runs `gcloud auth
-  configure-docker HOST` for a `*-docker.pkg.dev` image. Container contract: `/data` read-only in, `/out` out.
+  configure-docker HOST` for a `*-docker.pkg.dev` image. The shutdown script syncs `/out` once more, best effort (GCP
+  gives a preempted spot instance about 30 s), and never writes `done`. Container contract: `/data` read-only in,
+  `/out` out.
 - **Budget**: estimate = rate x (max + slack), rounded up (the instance's own time only: no disk, egress or storage).
-  Above `tsBudgetCapMinor` admission refuses before anything is created. The **budget gate is a proposal awaiting the
-  owner** (what Buckette exposes was asked and not answered, so no Buckette API is assumed): an absolute program path,
-  run with a JSON object on stdin (`contract: salmon-budget-gate/0`, `phase` `admit`/`continue`, `run`,
-  `estimate_minor`, `spent_minor`, `currency`, `elapsed_seconds`, `max_duration_seconds`); exit 0 yes, 1 no, anything
-  else / unstartable / past `gateTimeoutSeconds` undetermined. Its own process group (killed whole at the timeout: a
-  `sh` gate's `sleep` otherwise held the wait for its full length), output to `/dev/null` unread. Undetermined at
-  admission refuses; while training it continues (bounded by the deadline and GCP's run limit).
-- Left behind on purpose: the staged dataset and outputs under the run's prefix (nothing proves which objects salmon
-  wrote; a bucket lifecycle rule expires them), the state directory, the output directory (`sharedDir`).
+  Above `tsBudgetCapMinor` admission refuses before anything is created. The gate is a program (the owner confirmed
+  the shape), run with a JSON object on stdin (`contract: salmon-budget-gate/0`, `phase` `admit`/`continue`/`finish`,
+  `run`, `estimate_minor`, `spent_minor`, `currency`, `elapsed_seconds`, `max_duration_seconds`); exit 0 yes, 1 no,
+  anything else / unstartable / past `gateTimeoutSeconds` undetermined. Its own process group (killed whole at the
+  timeout), output to `/dev/null` unread. Undetermined at admission refuses; while training it continues (bounded by
+  the deadline and GCP's run limit). `finish` (feature `6d375e23`) is asked once by the finish node, before `finished`
+  is written, with `spent_minor` = rate x time since `instance-created`; its answer is ignored, and a gate must be
+  idempotent there (a pass failing after asking asks again). A run that fails before `finish` (say the create fails)
+  never says `finish`: a hold then lapses at its expiry. `parseGateRequest` is the gate's side of the JSON.
+- Left behind on purpose: the state directory, the output directory (`sharedDir`), unmarked objects.
+- **Flags read in the local SDK's sources, gcloud not run** (`/snap/google-cloud-cli/current/lib`, 2026-12-21):
+  `--custom-metadata KEY=VALUE` is one of the object-metadata flags `cp`, `mv` and `rsync` share
+  (`add_cp_mv_rsync_flags`); `storage rm` has `--read-paths-from-stdin`/`-I`; `storage objects list` has `--raw`; "One
+  or more URLs matched no objects" / "The following URLs matched no objects or files" are its no-match errors. A caveat
+  found there: when an object under the prefix has the same content as the local file and only the mtime differs,
+  `rsync` patches it with the request's arguments, so **the patch likely carries the mark**: an object somebody else
+  put under the run's own prefix (`salmon-training/RUN/`, named after the run) with the same bytes may then be taken
+  as the run's and deleted. Accepted, like a DNS record set's name+type: the run's prefix is the run's effect site.
 `Effects` makes every side effect injectable (`gcloudEffects` is the real one), which is what lets
-`Test.GpuTrainingRunSpec` (28 cases) run the **whole graph through `upTree` against fakes**: completed run in order;
-second pass does nothing; timeout and gate stop still copy out and delete, then fail; failed copy-out deletes nothing;
-over-cap and gate refusal/undetermined create nothing; a disk left after the delete fails. Also argv (all `--quiet`),
-the script, refusals, the estimate, `askGate` against stand-in `sh` programs (yes/no/odd exit/missing/slow), the wait
-against a fake clock. **Not run:** any of it against GCP, so unverified: the shapes' availability and quota, the image
-family having driver + docker with `--gpus` + gcloud, `install-nvidia-driver`, `gcloud storage cat`/`rsync` exit codes
-and an empty or absent prefix, the label filter syntax, the boot disk being deleted with the instance (the teardown
-check is what would notice). No binary yet (`config`/`run` CLI); no JSON instances for the spec.
+`Test.GpuTrainingRunSpec` (48 cases) run the **whole graph through `upTree` against fakes**: completed run in order;
+second pass does nothing; timeout, gate stop and a spot preemption still copy out and delete, then fail; an instance
+created once is not created again (and the first creation is recorded); failed copy-out deletes nothing (no instance,
+no object); teardown deletes the marked objects only, after the instance; a marked object left fails teardown; the
+gate hears `finish` once, after teardown, and a "no" there changes nothing; over-cap and gate refusal/undetermined
+create nothing; a disk left after the delete fails. Also argv (all `--quiet`; DELETE, spot, the shutdown script, the
+marks, list and rm), both scripts (every upload line carries `"$M"`), the listing parser (marks from `metadata` or
+`custom_fields`, empty prefix, half-read listing refused), `ownedObjects`/`deletionInput`, `interpretInstanceSeen`,
+the wait's instance precedence, the request JSON round trip, `askGate` against stand-in `sh` programs, the wait against
+a fake clock. **Not run:** any of it against GCP, so unverified: the shapes' availability and quota, spot capacity, the
+image family having driver + docker with `--gpus` + gcloud, `install-nvidia-driver`, `gcloud storage cat`/`rsync` exit
+codes and an empty or absent prefix, **the JSON of `storage objects list --raw`** (field names `name`, `generation`,
+`metadata` assumed from the JSON API), `rm --read-paths-from-stdin` with `#GENERATION` URLs on a bucket without
+versioning, the label filter syntax, the boot
+disk being deleted with the instance, the shutdown script running on a DELETE at the limit and on a preemption, and the
+status a preempted spot instance shows while GCP deletes it.
 
+### `salmon-gpu-train` and `salmon-buckette-gate` (feature `6d375e23`)
+
+`GpuTrain` (salmon-apps) is the seed -> directive -> ops binary for one `TrainingSpec`: `config --file run.json`
+prints the declaration back with every default written out and the three directories made absolute (relative to the
+file), `run up|down|tree` reads it. JSON keys are snake_case, an unknown key is refused (top level and nested), the VM
+image has no default, defaults: `disk_gb` 100, `network`/`subnet` `default`, `scopes` `["storage-rw"]`, `poll_seconds`
+60, `spot` false, a gate's `timeout_seconds` 30. `configure` refuses on `trainingProblems`. `main` reads its command with
+`CLI.parseCommandLine` (UTF-8 console and `argv`, see `Salmon.Builtin.Console` below); `salmon-buckette-gate`, not
+built on `execCommandOrSeed`, keeps `execParser` like `salmon-fleet` and `salmon-report`.
+
+`SreBox.Gcp.BucketteGate` + `BucketteGateCli` (`salmon-buckette-gate --base-url URL --bucket ID --key-file PATH
+[--dimension money] [--class C] [--hold-margin-seconds 3600]`) is the `salmon-budget-gate/0` program against one
+Buckette bucket. No state of its own: the run's hold is found by `GET /buckets/B/reservations?status=active&metadata=
+salmon-training:RUN` each call. admit: a hold already active is yes; else `POST .../reservations` (`rrvAmounts {DIM:
+estimate}`, `Strict`, `rrvExpiresAt` now + max + margin, `rrvMetadata {salmon-training: RUN}`, `rrvTransactionId
+salmon-training:RUN:admit`, `rrvClass` if given); `ReserveSuccess` yes, `ReserveShortfall` / 422 `depleted` /
+`transaction_id_used` no, anything else undetermined. continue: no active hold is **no** (expired, or released or
+committed in Buckette: the operator's stop button), spent above the hold is no, else `POST .../R/refresh`
+(`rfrExpiresAt` now + rest + margin), 400/404 no, other undetermined. finish: `POST .../R/commit` (`crqAmounts {DIM:
+min spent held}`; Buckette releases the rest), no hold is yes. Exit 0/1/2. The key is read from its file per call,
+sent only as the bearer header; failures are described by HTTP status and Buckette's `errCode`, never the body, and a
+transport failure by its kind only (the http-client exception's `show` holds the request, and the first version of
+this classification matched `ResponseTimeout` *in the request's own timeout field* and called a refused connection
+"timeout"; it now matches the exception's constructor). Routes and bodies were read from the agents-exe Buckette
+client and budgetz's own request types on 2026-12-21, **not checked against a running instance**.
+
+What ran (2026-12-21, Layer 0, `PATH` without `gcloud` or `podman`): the recipes suite's "GPU training run" and
+"Buckette budget gate" groups (59 cases, the gate against a fake transport); the apps suite's "salmon-gpu-train" group
+(7 cases: defaults, unknown keys, round trip, anchoring, the graph's nodes, the gate's flags); `salmon-gpu-train config`
+and `run tree` on a sample file (the tree shows admission, stage, both scripts, the instance, train, copy-out,
+teardown, finish); `salmon-buckette-gate` with a missing key file, garbage on stdin, and a refused local connection
+(each exit 2, undetermined); the whole non-heavy recipes suite (4315/4316: the one failure, `HeavyLeaseSpec` "waits
+through a shortfall", is a load-sensitive refresh count against an in-process fake, untouched here, and passed 3/3
+alone); the whole apps suite (684); `cabal build all`; the experimental library (TunnelTurnup's `Instance` got
+`defaultTermination`). **Not run**: `run up`/`down` (they would call gcloud), the gate against Buckette.
+
+**Owed: the real-GCP run** (card 509aaac7's opt-in tier). It needs from the owner: a project id with the Compute and
+Storage APIs on and GPU quota in one zone (`NVIDIA_T4_GPUS` >= 1 for `small`, plus `PREEMPTIBLE_NVIDIA_T4_GPUS` for a
+spot run), an existing staging bucket in that project, a service account for the instance with
+`roles/storage.objectAdmin` on it, the path of a key (or an ADC login) for the operator's gcloud, the zone, a budget
+cap and hourly rate, a VM image family (e.g. a Deep Learning VM with CUDA), a small training image in Artifact
+Registry, and an explicit go. Then `salmon-gpu-train config --file run.json | salmon-gpu-train run up`, followed by
+`gcloud storage objects list gs://BUCKET/salmon-training/RUN/**` and `gcloud compute instances list
+--filter=labels.salmon-training=RUN` (both empty) as the independent check; once with `"spot": true` and a forced
+`gcloud compute instances simulate-maintenance-event`/stop to see the preemption path.
 
 ## `Salmon.Builtin.Console`: a non-UTF-8 locale and non-ASCII text (feature `2d47b5ea`)
 
