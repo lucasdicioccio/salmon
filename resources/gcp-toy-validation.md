@@ -30,7 +30,8 @@ left behind.
 For a repeatable, automated run, there is also an opt-in test tier (tier 0 of
 the toy and a `salmon-cloudrun` turnup, in a disposable project someone else
 provides, through a service-account key): `resources/gcp-real-tests.md` is its
-setup guide. It has not run against a real project yet.
+setup guide. Its runs are recorded under "Recorded runs of the opt-in test
+tier" below.
 
 ## What the toy declares
 
@@ -527,6 +528,29 @@ leftover.
   script waits up to five minutes for the page rather than fetching once. If
   it never arrives, the script prints the backend's health, because the
   cause is nearly always a firewall rule rather than the balancer.
+
+## Recorded runs of the opt-in test tier
+
+**2026-12-22, `europe-west1`, 298 s: passed, no problem listed.** Master
+`399eec7`, gcloud 596.0.0, a disposable project set up with
+`resources/gcp-real-tests.md`, acting as its service account with the guide's
+seven roles.
+
+| Step | Result |
+|---|---|
+| toy tier 0 (`--existing-project`), first `up` | 7 applied, 4 skipped; bucket, service account and repository listed |
+| toy, second `up` | 9 skipped, 2 applied: `gcloud` (on `PATH`) and the empty root, the two nodes with no check |
+| toy, `down` | bucket, service account and repository gone |
+| `salmon-cloudrun` (Google's `hello` image, a created account, one secret as a variable), first `up` | 7 applied, 3 skipped; service (labelled), account and secret listed |
+| `salmon-cloudrun`, second `up` | 8 skipped, 2 applied: `gcloud` and the empty root |
+| `salmon-cloudrun`, `down` | service gone; account and secret kept, as declared |
+| unlabeled service of the same name | left in place by `down`; `up` failed on it and did not deploy |
+| clean-up and sweep | nothing of the run left; confirmed by a separate listing under the owner's account |
+
+The API nodes were always skipped (the owner had enabled the APIs), so
+`enableService`'s `up` was not exercised. Cost was not measured. Not part of
+this tier: the toy's tiers 1 to 3, load balancers, Compute, DNS, and a mounted
+secret file.
 
 ## Gaps this does not cover
 

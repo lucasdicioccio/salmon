@@ -193,14 +193,14 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   `secretAccessor` on each bound secret unless `grant_secret_access: false`; every node sits on the optional
   `account` assertion. No secret byte is in the file, the directive, a node's text or argv. **Layer 0 only**
   (`Test/CloudrunSpec.hs`: parser, refusals, folded graph, the deploy's argv; `config` and `run tree` were run by hand
-  on the documented example). No node's `up`, `check` or `down` has been run, with or without a stand-in, so the kept
-  `down`s are asserted through their notes, not by running them. **Not run against a real project**; a live run still
-  has to cover: `--update-labels` on a first deploy and the label showing in `metadata.labels`; `run services list
-  --filter metadata.name=N --format=json --region R` returning `[]` for an absent service; several plain variables
-  through one `--set-env-vars` per variable; a mounted file and a variable from secrets, with the grant landing before
-  the deploy reads them (IAM propagation); the deployer's `actAs` on a created account; a serverless NEG behind the
-  regional balancer end to end, HTTPS with an existing certificate included; `run down` then a second `run up`
-  finding the kept secrets, accounts and subnet; and a foreign service of the same name being refused.
+  on the documented example). No node's `up`, `check` or `down` is run in that spec, even with a stand-in, so the kept
+  `down`s are asserted there through their notes, not by running them. **Run against a real project once**
+  (2026-12-22, through `Test.GcpLive`, below): one service on a created account with one secret as a variable went
+  through `up`, an idle `up` and `down`; the label showed in `metadata.labels`, the account and secret were kept, and a
+  foreign service of the same name was neither deleted nor deployed over. A live run still has to cover: several plain
+  variables through one `--set-env-vars` per variable; a secret mounted as a file; a serverless NEG behind the
+  regional balancer end to end, HTTPS with an existing certificate included; and `run down` then a second `run up`
+  redeploying over the kept secrets, accounts and subnet.
   Not done: building/pushing the image (`SreBox.Gcp.CloudRunDeploy`), Certificate Manager certificates and their DNS
   records, alerts, ownership marks on secrets and accounts (which is what would let `down` remove them).
   `Test.GcpLive` / `Test.GcpLiveSpec` (in `salmon-apps-test`, feature `509aaac7`) are **Layer 4**: tier 0 of
@@ -222,15 +222,16 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   the label (deployed by the harness) must survive a `run down` and make `run up` fail; then clean-up (the kept two and
   the decoy are expected, anything else is a problem) and a final sweep. Every step runs after a failure; the test
   fails at the end with every problem. `build-tool-depends` puts both binaries on `cabal test`'s PATH.
-  **Run: Layer 0 only** (`Test.GcpLiveSpec`, 28 cases: opt-in and skip, names, child environment, argv `--quiet` and
+  **Run: Layer 0** (`Test.GcpLiveSpec`, 28 cases: opt-in and skip, names, child environment, argv `--quiet` and
   key-free, redaction, key mode/location refusals, `liveRun` refusing an absent and a group-readable key before any
   child, the toy's own parser/configure and both folded graphs, the guide's API list equal to what the graphs enable
   plus Service Usage, `--json` pass lines encoded by `Salmon.Reporter.Tagged` from real `Act`s, listings, ownership,
-  clean-up scope). The live case was run only on its skip path. **Not run: anything against GCP** (no gcloud call to
-  any project, no credential read). Unverified until the first run: the roles (derived from the calls, not checked),
-  the listing JSON shapes (written from the APIs' resource docs, not captured), whether `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`
-  covers `gcloud storage` and `artifacts` as it does the rest, the check-less allowlists, the decoy deploy needing no
-  `run.services.setIamPolicy`, cost and duration.
+  clean-up scope). **Run: Layer 4 once, passed** (2026-12-22, `europe-west1`, 298 s, gcloud 596.0.0; the step table is
+  in `resources/gcp-toy-validation.md`). That run settled what was assumed before it: the guide's seven roles are
+  enough (not that each is needed), the listings parse, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` covers `gcloud storage`
+  and `artifacts` too, the check-less allowlists hold (`gcloud` and the root re-apply, nothing else), and the decoy
+  deploys without `run.services.setIamPolicy`. Still unverified: cost, the enable-API step (the owner had enabled them),
+  the failure paths (a step failing half-way, leftovers of an earlier run) and any other region.
 
 `SreBox.WireGuardMesh` (in `salmon-ops-recipes`) is a WireGuard mesh declared once (`MeshSeed`: peers with declared
 addresses, inline public keys, optional endpoints, groups; policies; routers) and unfolded by the pure `genHost`/`genAll`

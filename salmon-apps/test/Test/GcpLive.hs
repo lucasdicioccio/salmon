@@ -9,7 +9,8 @@ check) is @resources/gcp-real-tests.md@.
 This module is the harness: what is read from the environment, what is run
 and with which environment, and how a run's output is read. Everything pure
 here is exercised at Layer 0 by "Test.GcpLiveSpec"; 'liveRun' is the only
-part that calls GCP, and __it has never been run against a real project__.
+part that calls GCP. Its runs are recorded in
+@resources/gcp-toy-validation.md@.
 
 How the credential is handled:
 
@@ -646,7 +647,7 @@ data Ctx = Ctx
     , cProblems :: IORef [String]
     }
 
-{- | The whole run. __Never run against a real project.__ Every step is
+{- | The whole run. Every step is
 attempted even after a failure, so that teardown and the sweep always
 happen; the test fails at the end with every problem found.
 -}

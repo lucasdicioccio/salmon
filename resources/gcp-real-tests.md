@@ -23,12 +23,12 @@ This guide is for the person who provides the project. Every step uses
 placeholders: `PROJECT_ID`, `BILLING_ACCOUNT_ID`, `ORG_ID`, `REGION`, and a
 key path you choose. None of them goes in the repository.
 
-**Status: the harness is written and has never run against a real
-project.** Its Layer 0 tests (in `salmon-apps/test/Test/GcpLiveSpec.hs`)
+**Status: run once against a real project, on 2026-12-22, and it passed**
+(the record is in `resources/gcp-toy-validation.md`). The harness's Layer 0 tests (in `salmon-apps/test/Test/GcpLiveSpec.hs`)
 check the skip, the environment and command lines it builds, how it reads
 results, and what it is allowed to delete. The roles below come from
-reading what the two binaries call. They have not been checked against a
-real project, so the first run is also a test of this guide.
+reading what the two binaries call; they were enough for that run. Whether
+each one is strictly needed was not tested.
 
 ## 1. Create a project used only for these tests
 
@@ -46,15 +46,26 @@ create, link or delete the project. The toy runs with `--existing-project`.
 ## 2. Set a budget with alerts
 
 ```sh
+gcloud services enable billingbudgets.googleapis.com --project=PROJECT_ID
 gcloud billing budgets create \
+  --billing-project=PROJECT_ID \
   --billing-account=BILLING_ACCOUNT_ID \
   --display-name="salmon real-GCP tests" \
-  --budget-amount=5USD \
+  --budget-amount=5EUR \
   --filter-projects=projects/PROJECT_ID \
   --threshold-rule=percent=0.5 \
   --threshold-rule=percent=0.9 \
   --threshold-rule=percent=1.0
+gcloud services disable billingbudgets.googleapis.com --project=PROJECT_ID
 ```
+
+The amount must be in the billing account's own currency
+(`gcloud billing accounts describe BILLING_ACCOUNT_ID
+--format='value(currencyCode)'`): write `5USD` for an account billed in
+dollars. The Budgets API is only needed to create the budget, through a
+project that has it enabled (`--billing-project`); the tests do not use it.
+In a project a few minutes old the command can fail with
+`USER_PROJECT_DENIED` or `SERVICE_DISABLED`: wait a little and retry.
 
 (The console equivalent: Billing → Budgets & alerts → Create budget, scoped
 to this project.) **A budget only alerts; it does not stop spending.** The
@@ -70,7 +81,7 @@ What a run should cost, from list prices and not measured: no request
 ever reaches the Cloud Run service, so with no minimum instances it costs
 nothing at rest. The bucket and the repository stay empty. The secret has
 one version for a few minutes. Expect a few cents at most per run. A
-$5 budget with alerts at 50/90/100% is plenty.
+€5 budget with alerts at 50/90/100% is plenty.
 
 ## 3. Enable exactly these APIs
 
@@ -162,10 +173,33 @@ that:
 - lies inside the checkout it runs from (any directory with a
   `cabal.project` above the test's working directory).
 
-An organization policy (`iam.disableServiceAccountKeyCreation`, which new
-organizations enforce by default) may refuse to create the key. In that
-case either make an exception for this project only, or tell the maintainers
-so they can add another way to authenticate. No other way exists yet.
+An organization policy may refuse to create the key: new organizations
+enforce `iam.managed.disableServiceAccountKeyCreation` by default (older
+ones may have `iam.disableServiceAccountKeyCreation`). In that case either
+make an exception for this project only, or tell the maintainers so they can
+add another way to authenticate. No other way exists yet.
+
+The exception, for someone allowed to administer organization policies.
+Lift it, create the key, then remove the exception. The key keeps working,
+since the policy only blocks creating new ones:
+
+```sh
+gcloud services enable orgpolicy.googleapis.com --project=PROJECT_ID
+cat > key-exception.yaml <<'YAML'
+name: projects/PROJECT_ID/policies/iam.managed.disableServiceAccountKeyCreation
+spec:
+  rules:
+  - enforce: false
+YAML
+gcloud org-policies set-policy key-exception.yaml
+# create the key as above; the change can take a minute or two to apply, so retry
+gcloud org-policies delete iam.managed.disableServiceAccountKeyCreation --project=PROJECT_ID
+gcloud org-policies describe iam.managed.disableServiceAccountKeyCreation \
+  --project=PROJECT_ID --effective             # must say enforce: true again
+gcloud services disable orgpolicy.googleapis.com --project=PROJECT_ID
+```
+
+Under such a policy, every new key needs the exception again (section 8).
 
 How the key is used:
 
@@ -250,8 +284,7 @@ name. The steps run in that order and nothing runs in parallel. A failure
 does not stop the later steps: `down`, clean-up and the sweep always run,
 and the test fails at the end listing every problem.
 
-Duration: not measured yet. The slow parts should be the three Cloud Run
-deploys and the repository's create and delete, so a few minutes.
+Duration: 298 seconds for the one recorded run, in `europe-west1`.
 
 Each child process gets an empty pipe on standard input, never the
 terminal's. The salmon binaries read their directive from that pipe.
@@ -310,5 +343,4 @@ the service account and every key it had.
 After a real run, record what ran (resources, region, duration, which
 steps passed) and what did not in `resources/gcp-toy-validation.md` and in
 the module notes' `salmon-cloudrun` and `Test.GcpLive` entries. The
-website's GCP article and the maturity matrix read from those. Until such
-a record exists, this tier is "written, never run".
+website's GCP article is written from those records.
