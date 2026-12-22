@@ -19,7 +19,7 @@ Every secret is pre-provisioned on the machine that reads it: the pair's
 passfiles where "SreBox.PostgresPairPrereqs" says, and each application
 role's @.pgpass@ under the declared directories. This binary moves none.
 -}
-module ControlPlane (main, configure, Declaration (..), loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith, loadPatroniWith) where
+module ControlPlane (main, configure, Declaration (..), declarationWarnings, loadDeclaration, loadDeclarationWith, loadSeed, loadSeedWith, loadPatroniWith) where
 
 import Control.Exception (throwIO)
 import qualified Data.Aeson as Aeson
@@ -27,11 +27,14 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as LByteString
+import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as Text
 import Options.Applicative (fullDesc, header, info, progDesc)
 import Options.Generic (ParseRecord (..))
 import System.Directory (makeAbsolute)
 import System.FilePath (isAbsolute, takeDirectory, (</>))
+import System.IO (stderr)
 
 import qualified Salmon.Actions.Serve as Serve
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -60,16 +63,20 @@ main = do
     CLI.execCommandOrSeedWith Serve.reportText reportPrint configure program cmd
 
 {- | Reads the declaration and derives the directive, refusing (with every
-problem) before anything is printed that a @run up@ could act on.
+problem) before anything is printed that a @run up@ could act on. What is
+only worth a warning ('declarationWarnings') goes to stderr, and the
+directive is printed all the same.
 -}
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> do
     result <- loadDeclarationWith seed.seedTerraformOutputs seed.seedFile
     decl <- either (\why -> throwIO (userError ("salmon-control-plane: " <> why))) pure result
     self <- Self.readSelfPath_linux
-    case decl of
+    spec <- case decl of
         PairDeclaration cp -> either refuse (pure . ControlPlane) (Gen.gen self cp)
         PatroniDeclaration cp -> either refuse (pure . PatroniControlPlane) (PatroniGen.genPatroni self cp)
+    mapM_ (Text.hPutStrLn stderr . ("salmon-control-plane: warning: " <>)) (declarationWarnings decl)
+    pure spec
   where
     refuse problems = throwIO (userError ("salmon-control-plane: " <> Text.unpack (Text.intercalate "; " problems)))
 
@@ -78,6 +85,11 @@ data Declaration
     = PairDeclaration ControlPlaneSeed
     | PatroniDeclaration PatroniControlPlaneSeed
     deriving (Eq, Show)
+
+-- | What an accepted declaration is worth warning about; it is unfolded all the same.
+declarationWarnings :: Declaration -> [Text]
+declarationWarnings (PairDeclaration _) = []
+declarationWarnings (PatroniDeclaration cp) = PatroniGen.memberConnectionWarnings cp
 
 -- | 'loadDeclarationWith' with the declaration's own Terraform outputs, if any.
 loadDeclaration :: FilePath -> IO (Either String Declaration)

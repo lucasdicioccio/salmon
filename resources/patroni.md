@@ -272,6 +272,11 @@ What each machine runs:
 Order: each instance after every member's call and its own bouncer's; each
 bouncer after the box it tries first. Members and boxes wait for nothing.
 
+`config` warns on stderr when the bouncers' pools, all full, would exceed the
+members' `max_connections` less the reserved slots: the pool sizes added up,
+times the applications, plus the same again for those in `rep_apps`. The
+directive is printed all the same.
+
 ### What it needs first
 
 Like every salmon recipe, it moves no secret and starts nothing it does not

@@ -70,6 +70,9 @@ module ControlPlane.Patroni.Gen (
     replicaListener,
     replicaRole,
     replicaApps,
+    memberPoolConnections,
+    memberConnectionLimit,
+    memberConnectionWarnings,
     haproxyOfBouncer,
     haproxiesOfBouncer,
     defaultLeaderPort,
@@ -87,6 +90,7 @@ import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.FilePath (takeDirectory, takeFileName, (</>))
+import Text.Read (readMaybe)
 
 import qualified Salmon.Builtin.Nodes.Haproxy as Haproxy
 import qualified Salmon.Builtin.Nodes.Patroni as Patroni
@@ -321,7 +325,7 @@ plannedHaproxies cp =
                 , hset_pg_port = cluster.cs_pg_port
                 , hset_rest_port = cluster.cs_rest_port
                 , hset_listen_port = fromMaybe defaultLeaderPort h.hb_listen_port
-                , hset_maxconn = max 100 (sum [poolSizeOf cp b * (length cp.cp_apps + length (replicaApps cp)) | b <- cp.cp_bouncers])
+                , hset_maxconn = max 100 (uncurry (+) (memberPoolConnections cp))
                 , hset_replicas = haproxyReplicas <$> cp.cp_replicas
                 , hset_metrics_port = haproxyMetricsPortOf <$> cp.cp_monitoring
                 , hset_metrics_crt = haproxyMetricsCrtOf =<< cp.cp_monitoring
@@ -345,6 +349,80 @@ replicaApps :: PatroniControlPlaneSeed -> [AppSeed]
 replicaApps cp = case cp.cp_replicas of
     Nothing -> []
     Just r -> [app | app <- cp.cp_apps, app.app_name `elem` map (.ra_app) r.rep_apps]
+
+{- | The server connections the bouncers' pools may open on one member, as
+(through the leader listener, through the replica listener): every bouncer's
+'poolSizeOf' times the applications it routes through each ('cp_apps', and
+'replicaApps', none without 'cp_replicas'). Their sum is also every box's
+'hset_maxconn', before its floor of 100. The number of boxes does not
+multiply it: a pool is PgBouncer's, whichever box each of its connections
+goes through.
+
+Both land on one member in the worst case: any member may lead, a single
+replica left gets every replica pool, and with 'rep_leader_fallback' the
+leader passes the replica listener's check too. Without the fallback the two
+only overlap around a promotion, until HAProxy's checks have marked the new
+leader down on the replica listener; they are summed all the same.
+-}
+memberPoolConnections :: PatroniControlPlaneSeed -> (Int, Int)
+memberPoolConnections cp = (pools * length cp.cp_apps, pools * length (replicaApps cp))
+  where
+    pools = sum [poolSizeOf cp b | b <- cp.cp_bouncers]
+
+{- | What a member is declared to accept, as (@max_connections@, the slots of
+it the applications' roles cannot use): the cluster's bootstrap parameters
+(its own, then the profile's), else PostgreSQL's and Patroni's defaults, 100
+and @superuser_reserved_connections@ 3, plus @reserved_connections@
+(PostgreSQL 16) when declared. The roles are never superusers
+('patroniProblems' refuses @postgres@). 'Nothing' when a declared value is
+not a plain integer: there is nothing to compare.
+-}
+memberConnectionLimit :: PatroniControlPlaneSeed -> Maybe (Int, Int)
+memberConnectionLimit cp = do
+    maxConn <- setting "max_connections" 100
+    superuser <- setting "superuser_reserved_connections" 3
+    reserved <- setting "reserved_connections" 0
+    pure (maxConn, superuser + reserved)
+  where
+    params = (clusterSpecOf cp).cs_bootstrap_parameters
+    setting :: Text -> Int -> Maybe Int
+    setting k def = maybe (Just def) (readMaybe . Text.unpack . Text.strip) (Map.lookup k params)
+
+{- | Says so when the bouncers' pools, all full ('memberPoolConnections'),
+exceed what a member's @max_connections@ leaves the applications' roles
+('memberConnectionLimit'): PostgreSQL then refuses connections under load
+("too many clients already"), which no PgBouncer or HAProxy limit prevents.
+
+A warning (@config@ prints it on stderr), deliberately not one of
+'patroniProblems': pools larger than the server's limit are a legitimate
+choice when they are not expected to fill together, declarations that do so
+were accepted before this check, and the running value may differ from the
+declared one, since a bootstrap parameter is read once and @patronictl
+edit-config@ changes it afterwards.
+-}
+memberConnectionWarnings :: PatroniControlPlaneSeed -> [Text]
+memberConnectionWarnings cp =
+    [ "the bouncers' pools may open "
+        <> showT demand
+        <> " connections on one member ("
+        <> showT leader
+        <> " through the leader listener, "
+        <> showT replica
+        <> " through the replica listener), but its max_connections "
+        <> showT maxConn
+        <> " leaves the applications' roles "
+        <> showT (maxConn - kept)
+        <> " ("
+        <> showT kept
+        <> " are reserved): raise max_connections to at least "
+        <> showT (demand + kept)
+        <> " (a running cluster takes it through cluster_live_settings or patronictl edit-config), or lower the bouncers' default pool size"
+    | Just (maxConn, kept) <- [memberConnectionLimit cp]
+    , demand > maxConn - kept
+    ]
+  where
+    (leader, replica) = memberPoolConnections cp
+    demand = leader + replica
 
 {- | The HAProxy box a bouncer tries first: its pin, else the one with the
 highest 'rendezvousScore' of the bouncer's name and the box's. Removing a box
