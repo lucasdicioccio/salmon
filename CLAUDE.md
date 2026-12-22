@@ -29,7 +29,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
   on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
-  test layers need on a dev host).
+  test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation).
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
   half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
@@ -209,6 +209,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | AppArmor local overrides (relax/tighten a shipped profile; Layer 0 only) | `Nodes/AppArmor.hs` | |
 | GCP (compute, DNS, load balancer, storage, secrets) | `Nodes/Gcp/` | `specs/gcloud-support.md`, `resources/gcp-toy-validation.md` |
 | Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified) | `Nodes/{Self,Bootstrap}.hs` | |
+| arm64: the emulator registered with the kernel, a static arm64 build through it (`salmon-arm64-build`) | `Nodes/Arm64Emulation.hs`, `SreBox.Arm64Build` | |
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
 | kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |

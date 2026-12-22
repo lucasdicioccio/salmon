@@ -131,7 +131,12 @@ containerName = "salmon-arm64-build"
 renderContainerfile :: Text
 renderContainerfile = GuestFixtures.muslContainerfileOn arm64Base "aarch64" ghcupArm64Sha256
 
--- | What runs in the container; the binary is left stripped at @\/out\/TARGET@.
+{- | What runs in the container; the binary is left stripped at
+@\/out\/TARGET@. @--semaphore@: the modules of one package are compiled in
+parallel too, by as many jobs in all as the machine has processors. Salmon's
+own packages are long chains of one package each, and it is them that take
+the time.
+-}
 buildScript :: Text -> Text
 buildScript target =
     Text.unlines
@@ -139,7 +144,7 @@ buildScript target =
         , "cd /src"
         , "b='--builddir=/cabal/builddir --enable-executable-static'"
         , "cabal build $b --dry-run " <> t <> " || (cd / && cabal update)"
-        , "cabal build $b " <> t
+        , "cabal build $b -j --semaphore " <> t
         , "strip -o /out/" <> t <> " \"$(cabal list-bin $b " <> t <> " | tail -n 1)\""
         ]
   where

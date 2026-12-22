@@ -1092,8 +1092,8 @@ withVmOnDisk vm rootfs act = withVmTreesAt [] [rootfs] $ do
   where
     ontoDisk access = do
         (code, _, err) <-
-            sshToVm access . pure . quoteForRemoteShell $
-                "set -e; mkfs.ext4 -q /dev/vda; mkdir -p /run/nextroot; mount /dev/vda /run/nextroot; cp -ax / /run/nextroot/;"
+            sshToVm access . pure $
+                "set -e; mkfs.ext4 -q /dev/vda; mkdir -p /run/nextroot; mount /dev/vda /run/nextroot; tar -C / --one-file-system -cf - . | tar -C /run/nextroot -xpf -;"
                     <> " rm -f /run/nextroot/etc/resolv.conf; echo nameserver 10.0.2.3 > /run/nextroot/etc/resolv.conf; sync"
         unless (code == ExitSuccess) $ fail ("withVmOnDisk: copying the tree to the disk: " <> err)
         -- it takes the connection down with it
