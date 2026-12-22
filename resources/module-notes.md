@@ -13983,3 +13983,57 @@ watch restarts), system scope, `ListenLoopback` behind a real edge, a real Googl
 `--github-user` alone restricting logins is read in oauth2-proxy's docs, not seen), a real `run serve --http`
 behind it (the page, `/events` and commands through the front), agents-exe serve (whether it listens on a unix socket was not checked; a TCP-only upstream is not supported here), PKCE (`--code-challenge-method`, not set: whether
 every provider here takes it was not checked).
+
+## `SreBox.BucketteNotifier`: a self-hosted buckette notifier (feature `0f43bc7c`)
+
+One `buckette-co/buckette-notifier` (Apache-2.0) on a machine: image, environment file, database, migration, service,
+`/health`, in that order (`bucketteNotifier`). A new module; nothing existing renders differently. It is built from
+`Quadlet.quadletContainer`, `Quadlet.completedQuadletJob`, `Podman.buildImageWith`, `FS.filecontentsWith`,
+`Readiness.waitUntil` and the three `Postgres.*As` admin nodes; the caller says what makes the database (`Provided`:
+`localDatabase`, or `ignoreTrack` when it is there).
+
+**Delivery: an image built on the machine from a pinned commit.** Upstream publishes no release, binary, Dockerfile or
+image (checked 2026-12-22, commit `20422637`, 0.1.0.0). `containerfile` fetches that full sha and checks it, on base
+images named by digest; upstream's `cabal.project.freeze` pins the Haskell side; the Debian packages of both stages are
+not pinned. The tag holds the commit and a digest of the Containerfile, the build node's `check` is "that tag is here",
+and `down` leaves the image. `Prebuilt` takes an image by digest instead (refused without one). The build's context is
+a directory holding the Containerfile alone, never the state directory with the environment file.
+
+**Decisions that look odd until one reads upstream.**
+- `DATABASE_URL` has no password; it goes in `PGPASSWORD`. `Notifier.Migrate` runs `psql DATABASE_URL ...` at every
+  start (the pending-migrations check) and on `migrate`, so a password in the URL is in argv. This is why the recipe
+  takes the role's password file and not a ready-made `DATABASE_URL`.
+- The admin secret is required, always. The program binds every interface (Warp's `run port`, no option), so in a
+  shared podman network its neighbours reach it whatever address the port is published on. `host` networking is
+  refused for the same reason: the published address would say nothing.
+- `tini` in the image: the program installs no `SIGTERM` handler, and process 1 without one ignores it (ten seconds,
+  then a kill).
+- The master key is never made (a missing file fails) and never swapped: `environmentFile` refuses a key that differs
+  from the one in the environment file already there, or none where there was one. The guard lives in that file, so it
+  is gone after a `down`; the database cannot be asked (the key is not recognisable from the sealed channel secrets
+  without trying it).
+- The password file is refused with a trailing line break: `Postgres.userPassFile` gives the role the whole file.
+- The migration is stamped (`STATE/migrated`), rerun when its quadlet (the image) or the environment file is newer. A
+  database restored from before a migration is not seen by it; the service then refuses to start ("pending
+  migrations"), and removing the stamp is the fix.
+- `localDatabase` does not touch `listen_addresses` or `pg_hba.conf`: letting the container in is the cluster's
+  declaration.
+- An admin secret rotation is a restart with the old one refused at once; upstream's `NOTIFIER_ADMIN_SECRET_PREVIOUS`
+  is not exposed.
+- `LC_ALL=C.UTF-8` in the environment file: `notifier migrate` decodes its SQL byte by byte and writes it to `psql` in
+  the locale's encoding, so in a container's C locale it dies on the first non-ASCII comment (seen on the first run).
+
+**Run (2026-12-22).** Layer 0, `Test.BucketteNotifierSpec` `tests` (12 cases): the golden quadlet, the migration job,
+the Containerfile and its tag, every refusal, the order of the nodes, the environment file (mode, rotations, unusable
+secrets, the master key guard; real files, no container), no secret or plain digest in help, notes, quadlet or
+fingerprint. Layer 2, `userTests` (in "user scope"; skipped unless the image is there or
+`SALMON_TEST_BUCKETTE_NOTIFIER_BUILD=1`): the recipe as declared, `BuildFrom pinnedSource` included (15 minutes, 8
+cores), rootless, against a throwaway `postgres:16-alpine` on its own podman network, with a password full of URL and
+shell characters: role, database, nine migrations, `/health`; channel creation 403 without the admin secret, a plain
+and a signed channel with it; a second pass that skips the image, the files, the role, the migration, the service and
+the wait and keeps the invocation; another master key refused with the service untouched; password and admin secret
+rotated in one pass; `down` in under two seconds with the channels kept; `up` again over them. No secret in the reports of any pass. The container's
+process list was read once, with the service at rest: the `psql` it starts at boot was not caught in the act, its
+argument (`DATABASE_URL`) was. **Not run**: system scope, `Prebuilt`, `host.containers.internal` to a cluster on the
+machine, `localDatabase` through the default `postgres` account, `run serve`, an arm64 build, a delivery to a channel,
+any forwarder (Slack, Discord, PagerDuty), an upgrade from one commit to another (upstream has one).

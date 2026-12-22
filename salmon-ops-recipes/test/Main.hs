@@ -165,6 +165,7 @@ import qualified Test.QuadletSpec as QuadletSpec
 import qualified Test.QuadletUserSpec as QuadletUserSpec
 import qualified Test.TunnelSidecarSpec as TunnelSidecarSpec
 import qualified Test.SsoFrontSpec as SsoFrontSpec
+import qualified Test.BucketteNotifierSpec as BucketteNotifierSpec
 import qualified Test.SharedDirSpec as SharedDirSpec
 import qualified Test.SystemdJobSpec as SystemdJobSpec
 import qualified Test.SystemdSpec as SystemdSpec
@@ -268,6 +269,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     , QuadletUserSpec.tests
                     , SystemdJobSpec.userTests
                     , QuadletUserSpec.startLimitTests
+                    , BucketteNotifierSpec.userTests
                     , BwrapSpec.userTests
                     ]
                 , sequentialTestGroup "containers (Layer 2)" AllFinish
@@ -492,6 +494,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , QuadletSpec.tests
             , TunnelSidecarSpec.tests
             , SsoFrontSpec.tests
+            , BucketteNotifierSpec.tests
             , SharedDirSpec.tests
             , SystemdJobSpec.tests
             , SystemdSpec.tests

@@ -44,6 +44,7 @@ library
                    , SreBox.PinnedEgress
                    , SreBox.TunnelSidecar
                    , SreBox.SsoFront
+                   , SreBox.BucketteNotifier
                    , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision
                    , SreBox.Gcp.CloudRunDeploy
@@ -406,6 +407,7 @@ test-suite salmon-ops-recipes-test
                     , Test.QuadletUserSpec
                     , Test.TunnelSidecarSpec
                     , Test.SsoFrontSpec
+                    , Test.BucketteNotifierSpec
                     , Test.SharedDirSpec
                     , Test.SystemdJobSpec
                     , Test.SystemdSpec
