@@ -125,6 +125,7 @@ library
                    , Salmon.Builtin.Nodes.User.Identity
                    , Salmon.Builtin.Nodes.Keys
                    , Salmon.Builtin.Nodes.Deferred
+                   , Salmon.Builtin.Nodes.Arm64Emulation
                    , Salmon.Builtin.Nodes.Bootstrap
                    , Salmon.Builtin.Nodes.Bwrap
                    , Salmon.Builtin.Nodes.LinuxBridge

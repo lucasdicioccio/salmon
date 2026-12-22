@@ -87,6 +87,7 @@ module SreBox.GuestFixtures (
     flavourContainerName,
     releaseDir,
     renderContainerfileFor,
+    muslContainerfileOn,
     staticBuildScript,
 
     -- * The build
@@ -222,14 +223,20 @@ same static one the Debian builder checks, and on Alpine it installs GHC's
 Alpine bindist.
 -}
 renderMuslContainerfile :: Text
-renderMuslContainerfile =
+renderMuslContainerfile = muslContainerfileOn muslBase "x86_64" ghcupSha256
+
+{- | That file on another Alpine base image, with the ghcup of another
+architecture and its SHA-256: "SreBox.Arm64Build" has the arm64 one.
+-}
+muslContainerfileOn :: Text -> Text -> Text -> Text
+muslContainerfileOn base ghcupArch sha256 =
     Text.unlines
-        [ "FROM " <> muslBase
+        [ "FROM " <> base
         , "RUN apk add --no-cache bash binutils build-base ca-certificates curl git gmp-dev gmp-static libffi-dev ncurses-dev ncurses-static numactl-dev perl pkgconf tar xz zlib-dev zlib-static"
         , "ENV GHCUP_INSTALL_BASE_PREFIX=/opt"
         , "ENV PATH=/opt/.ghcup/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        , "RUN curl -fsSL -o /usr/local/bin/ghcup https://downloads.haskell.org/~ghcup/" <> ghcupVersion <> "/x86_64-linux-ghcup-" <> ghcupVersion <> " \\"
-        , " && echo '" <> ghcupSha256 <> "  /usr/local/bin/ghcup' | sha256sum -c - \\"
+        , "RUN curl -fsSL -o /usr/local/bin/ghcup https://downloads.haskell.org/~ghcup/" <> ghcupVersion <> "/" <> ghcupArch <> "-linux-ghcup-" <> ghcupVersion <> " \\"
+        , " && echo '" <> sha256 <> "  /usr/local/bin/ghcup' | sha256sum -c - \\"
         , " && chmod +x /usr/local/bin/ghcup"
         , "RUN ghcup install ghc " <> ghcVersion <> " --set \\"
         , " && ghcup install cabal " <> cabalVersion <> " --set \\"

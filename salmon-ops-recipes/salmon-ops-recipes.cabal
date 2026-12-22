@@ -54,6 +54,7 @@ library
                    , SreBox.Gcp.TrainingRun
                    , SreBox.Gcp.BucketteGate
                    , SreBox.TerraformState
+                   , SreBox.Arm64Build
                    , SreBox.GuestFixtures
                    , SreBox.CertClock
                    , SreBox.PostgresVmRootfs
@@ -293,6 +294,8 @@ test-suite salmon-ops-recipes-test
                     , Test.PathListReference
                     , Test.DeferredSpec
                     , Test.SelfUploadSpec
+                    , Test.Arm64BuildSpec
+                    , Test.Arm64EmulationVmSpec
                     , Test.BootstrapSpec
                     , Test.DownTreeSpec
                     , Test.FilesystemSpec

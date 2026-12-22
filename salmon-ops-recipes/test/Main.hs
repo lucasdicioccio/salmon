@@ -54,6 +54,8 @@ import qualified Test.PortMappingSpec as PortMappingSpec
 import qualified Test.RsyncSpec as RsyncSpec
 import qualified Test.DebootstrapSpec as DebootstrapSpec
 import qualified Test.DeferredSpec as DeferredSpec
+import qualified Test.Arm64BuildSpec as Arm64BuildSpec
+import qualified Test.Arm64EmulationVmSpec as Arm64EmulationVmSpec
 import qualified Test.BootstrapSpec as BootstrapSpec
 import qualified Test.SelfUploadSpec as SelfUploadSpec
 import qualified Test.DownTreeSpec as DownTreeSpec
@@ -314,6 +316,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
                         , InterruptedUpVmSpec.vmTests
                         , DebianPackageVmSpec.vmTests
                         , CronTaskVmSpec.vmTests
+                        , Arm64EmulationVmSpec.vmTests
                         , HardResetVmSpec.vmTests
                         , PostgresReplicationSpec.tests
                         , PostgresSwitchoverSpec.tests
@@ -390,6 +393,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , DeferredSpec.tests
             , SelfUploadSpec.tests
             , BootstrapSpec.tests
+            , Arm64BuildSpec.tests
             , DownTreeSpec.tests
             , FilesystemSpec.tests
             , FollowCacheSpec.tests
