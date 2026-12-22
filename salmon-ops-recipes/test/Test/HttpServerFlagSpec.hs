@@ -68,7 +68,7 @@ stubCoversCommandLine = do
         -- the text from a module's name to its "where", and, for HttpBind
         -- (which the stub re-exports whole), everything it declares
         exports src = Set.fromList (Text.split (not . nameChar) (fst (Text.breakOn ") where" (snd (Text.breakOn "\nmodule " src)))))
-        known = exports stub <> exports bind <> Set.fromList (Text.split (not . nameChar) (Text.unlines (filter ("    " `Text.isPrefixOf`) (Text.lines bind))))
+        known = exports stub <> exports bind <> Set.fromList (Text.split (not . nameChar) (Text.unlines (filter (\l -> any (`Text.isPrefixOf` l) ["    ", "data "]) (Text.lines bind))))
     assertBool "CommandLine uses Http.withHttpServerAccess" (Set.member "withHttpServerAccess" used)
     assertEqual "names CommandLine uses that the stub lacks" [] (Set.toList (used `Set.difference` known))
   where

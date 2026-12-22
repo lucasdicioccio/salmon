@@ -54,6 +54,7 @@ import qualified Test.PortMappingSpec as PortMappingSpec
 import qualified Test.RsyncSpec as RsyncSpec
 import qualified Test.DebootstrapSpec as DebootstrapSpec
 import qualified Test.DeferredSpec as DeferredSpec
+import qualified Test.BootstrapSpec as BootstrapSpec
 import qualified Test.SelfUploadSpec as SelfUploadSpec
 import qualified Test.DownTreeSpec as DownTreeSpec
 import qualified Test.FilesystemSpec as FilesystemSpec
@@ -388,6 +389,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , RsyncSpec.tests
             , DeferredSpec.tests
             , SelfUploadSpec.tests
+            , BootstrapSpec.tests
             , DownTreeSpec.tests
             , FilesystemSpec.tests
             , FollowCacheSpec.tests

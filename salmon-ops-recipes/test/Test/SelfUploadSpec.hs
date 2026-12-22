@@ -31,7 +31,17 @@ Needs, else skipped loudly (reported as passing): @podman@, the image
 (@SALMON_TEST_SELF_UPLOAD_BIN@, else the PATH, where @cabal test@ puts it).
 It pulls nothing and builds nothing.
 -}
-module Test.SelfUploadSpec (tests) where
+module Test.SelfUploadSpec (
+    tests,
+
+    -- * The two containers, for "Test.BootstrapSpec"
+    Env (..),
+    acquire,
+    release,
+    fixtureName,
+    podman,
+    podmanOut,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, try)
