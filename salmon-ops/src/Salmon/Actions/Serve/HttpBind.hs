@@ -11,6 +11,7 @@ flags mean and refuses them, rather than not knowing them at all.
 module Salmon.Actions.Serve.HttpBind (
     Bind (..),
     TlsBind (..),
+    Access (..),
     SessionPolicy (..),
     defaultSessionPolicy,
     TokenError (..),
@@ -51,6 +52,19 @@ data TlsBind = TlsBind
     }
     deriving (Show)
 
+
+{- | What the HTTP surface lets a client do. 'ReadWrite' is every version of
+@--http@ before the choice existed; 'ReadOnly' (@run serve --http-read-only@)
+answers every @POST \/command@ with @403@ whatever the line, before the body
+is read or anything is queued, on every listener of the server alike, so no
+HTTP request can change what the loop converges towards, its supervision,
+or end it. The reads, @\/events@ and the page are unchanged, and the page
+asks @GET \/access@ to hide its buttons. The loop's other inputs (stdin,
+@--listen@'s socket) are not this server's to restrict: the operator who
+started the loop keeps control of it.
+-}
+data Access = ReadWrite | ReadOnly
+    deriving (Eq, Show)
 
 {- | How long a session lasts. Two limits, each 'Nothing' for none, because
 they guard against different things. The __lifetime__ counts from sign-in
