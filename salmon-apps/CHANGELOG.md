@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-arm64-build` (new): one of this repository's executables built for arm64, static, in an emulated
+  container (`config build`), and the emulation itself (`config emulation`, root: a setting of the host's kernel).
 * `salmon-microdns-zone` (new): microdns serving one delegated DNS zone on the machine's public address
   (`SreBox.MicroDNSZone`).
 * `salmon-control-plane` (new): a Postgres pair with its prerequisites, application instances spread over its

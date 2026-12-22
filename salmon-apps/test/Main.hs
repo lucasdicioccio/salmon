@@ -12,6 +12,7 @@ import qualified Test.ControlPlanePatroniSpec as ControlPlanePatroniSpec
 import qualified Test.ControlPlaneSpec as ControlPlaneSpec
 import qualified Test.ControlPlaneTerraformSpec as ControlPlaneTerraformSpec
 import qualified Test.DevHostSpec as DevHostSpec
+import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
 import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpLiveSpec as GcpLiveSpec
@@ -37,6 +38,7 @@ main =
             , ControlPlanePatroniEtcdSpec.tests
             , ControlPlaneTerraformSpec.tests
             , DevHostSpec.tests
+            , Arm64BuildSpec.tests
             , GuestFixturesSpec.tests
             , FleetSpec.tests
             , GcpLiveSpec.tests

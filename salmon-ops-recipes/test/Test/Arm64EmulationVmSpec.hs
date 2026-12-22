@@ -14,7 +14,7 @@ guest installs packages and pulls an image, so it also needs the internet.
 module Test.Arm64EmulationVmSpec (vmTests) where
 
 import Control.Monad (unless)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Text as Text
 import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
@@ -57,7 +57,7 @@ requireGuest act = do
 emulation :: Assertion
 emulation = requireGuest $ \fixture -> withVmOnDisk (DiskVm 2048 2 8) rootfs $ \vm -> do
     scpToVm vm fixture "/usr/local/bin/salmon-arm64-build"
-    _ <- ok vm "podman" "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman"
+    _ <- ok vm "podman" "apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman && systemctl start dbus.socket" -- crun asks systemd for cgroups over it
     _ <- ok vm "the directive" "salmon-arm64-build config emulation > /root/emulation.json"
     _ <- ok vm "the image" ("podman pull -q --platform linux/arm64 " <> image)
     entries vm >>= (@?= [])
@@ -104,7 +104,8 @@ emulation = requireGuest $ \fixture -> withVmOnDisk (DiskVm 2048 2 8) rootfs $ \
     image = Text.unpack Build.arm64Base
     said what out = assertBool ("no " <> what <> " in:\n" <> out) (what `isInfixOf` out)
     pass vm verb = ok vm ("run " <> verb) ("salmon-arm64-build run " <> verb <> " < /root/emulation.json 2>&1")
-    entries vm = filter (`notElem` ["register", "status"]) . lines <$> ok vm "the entries" ("ls " <> misc)
+    -- Debian's python registers its own, for .pyc files
+    entries vm = filter (`notElem` ["register", "status"]) . filter (not . ("python" `isPrefixOf`)) . lines <$> ok vm "the entries" ("ls " <> misc)
 
     -- what `uname -m` says in an arm64 container, if one runs
     container :: VmAccess -> IO (Maybe String)
