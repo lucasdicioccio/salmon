@@ -42,6 +42,7 @@ library
                    , SreBox.WireGuardMesh
                    , SreBox.PinnedEgress
                    , SreBox.TunnelSidecar
+                   , SreBox.SsoFront
                    , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision
                    , SreBox.Gcp.CloudRunDeploy
@@ -398,6 +399,7 @@ test-suite salmon-ops-recipes-test
                     , Test.QuadletSpec
                     , Test.QuadletUserSpec
                     , Test.TunnelSidecarSpec
+                    , Test.SsoFrontSpec
                     , Test.SharedDirSpec
                     , Test.SystemdJobSpec
                     , Test.SystemdSpec
