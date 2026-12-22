@@ -6411,8 +6411,13 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   the TLS *client* too would cost https pull and is a separate decision). Nothing in the repo
   builds it off, and there is no CI: `SALMON_TEST_NO_HTTP_SERVER_BUILD=1` makes
   `Test/HttpServerFlagSpec.hs` build the library off into a temp `--builddir` and check its plan
-  (run once, passing, when the flag was added); otherwise it skips loudly. The flag-off
-  refusal path itself was not run as a binary.
+  (run once, passing, when the flag was added); otherwise it skips loudly. **It broke unseen**
+  when `--http-read-only` made `CommandLine` use `Http.ReadOnly`/`ReadWrite`/`withHttpServerAccess`
+  and the stub did not follow (feature `84c2e2cc`: reproduced, then fixed; `Access` is now in
+  `HttpBind`, shared by both builds). The default run now compares the names `CommandLine` takes
+  from `Http` with the stub's (names only: a changed type still needs the opt-in build).
+  A flag-off binary was run once (2026-12-22): `run serve --http` exits 1 with the refusal, and
+  `run serve` over stdin works.
   **`Actions/Serve/Http.hs`** is milestone 3: `run serve --http PATH` serves HTTP (warp) on a
   *second* unix socket, bound through the same `withUnixListener` (owner-only, live path
   refused) — its own path rather than protocol detection on `--listen`'s, because the line
@@ -7429,6 +7434,37 @@ wrote the root-owned marker; a second run passed; `--remote-dir tmp/a/b` was mad
 key. With the mkdir taken out the same test failed with rsync's `change_dir "/home/salmon/tmp" failed` (exit 3).
 `Test.TunnelSshDeliverySpec` re-run against the shared node passed. **Not run:** `VmProvision` against a real VM;
 any of it under `run serve`; a non-default ssh port.
+
+**The bootstrap node** (`Nodes/Bootstrap.hs`, feature `84c2e2cc`): `Self`'s upload-and-call for a target that may be
+of another architecture. `deliverBinary` asks the target `uname -s -m` (or takes `bootPlatform` at its word), picks a
+binary (`ThisPlatformOnly`, this one for a target like this machine; or `FromManifest`, a JSON file of one build's
+`OS-ARCH` -> path and SHA-256), refuses a platform it has none for before anything but the `mkdir -p` has happened,
+sends the bytes, and has the target compare their SHA-256 before they get their name. `bootstrapAndCallSelfOpts` adds
+the ordinary `Self` call. Load-bearing:
+- **The asking is in `up`/`check`, so the graph cannot know the stored name** (`NAME-PLATFORM-SHA12`). `NAME` is a
+  link to it, replaced by a rename only after the digest matched, and the call runs `DIR/NAME`. A refusal or a cut
+  transfer leaves the link where it was.
+- The bytes hashed locally are the ones sent (read once), and a file that is not what its manifest says is refused here.
+- The transport is `cat` over the ssh connection, not rsync (the study's sketch had rsync): one round trip to copy,
+  verify and link, and the target needs no rsync. No resume and no delta; `Compression yes` goes in `optExtra`.
+- The binary is held in memory while it is sent.
+- `check` reads the target's whole copy (`sha256sum`) and, for `ThisPlatformOnly`, this binary too. No answer from the
+  target is `Unknown`; no binary for it is `Failure`, so `up` runs and says why.
+- The commit in a manifest is compared with the one the *declaration* asks for, on this side. **The remote salmon does
+  not refuse a directive of another commit**: no salmon binary knows its own commit.
+- `removeOldBinaries` is a node of its own and nothing declares it. `down` of the delivery does nothing.
+- `Self` is untouched and no recipe was moved to this node: existing declarations render as before.
+`Test/BootstrapSpec.hs`. Run (2026-12-22, podman): Layer 0; the scripts under a local `sh` (a damaged
+copy, a cut transfer, a directory in the way, prune); Layer 2 over ssh to `Test.SelfUploadSpec`'s sshd with rsync
+removed from the target: placed and run, not sent again when intact, sent again when damaged, four refusals that left
+the target as it was, the manifest's `linux-aarch64` entry chosen when `uname` says so, the old binary pruned.
+**Never run:** a target that is not x86_64 (the aarch64 one is a `uname` that says
+so); `bootPlatform` against a target; busybox; under `run serve`; `callAsSudo`.
+
+**A static arm64 build was not made** (same feature). The build machine (x86_64) has no aarch64 binfmt handler and no
+qemu-user: `podman run --platform linux/arm64 alpine:3.22 uname -m` ends in `Exec format error` (2026-12-22). The time
+and the size stay unknown. (`podman run --platform` also moves the local tag to the other architecture's image: pull by
+digest when trying again.)
 
 **An ssh call's standard input is not public** (`Ssh.callTapped`, so every `Ssh.call*` and every `Self` call;
 feature 0d034411). It used to be in `help` verbatim and in the `ref`'s key, which for a self-call is the machine's

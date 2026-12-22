@@ -293,6 +293,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PathListReference
                     , Test.DeferredSpec
                     , Test.SelfUploadSpec
+                    , Test.BootstrapSpec
                     , Test.DownTreeSpec
                     , Test.FilesystemSpec
                     , Test.FollowCacheSpec

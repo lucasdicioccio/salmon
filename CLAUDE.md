@@ -208,6 +208,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Waiting for a service to answer (probe, deadline) | `Nodes/Readiness.hs` | |
 | AppArmor local overrides (relax/tighten a shipped profile; Layer 0 only) | `Nodes/AppArmor.hs` | |
 | GCP (compute, DNS, load balancer, storage, secrets) | `Nodes/Gcp/` | `specs/gcloud-support.md`, `resources/gcp-toy-validation.md` |
+| Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified) | `Nodes/{Self,Bootstrap}.hs` | |
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
 | kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
