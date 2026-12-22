@@ -357,8 +357,9 @@ cache or the follower's cache can read the document. **So a secret never goes in
   document shows its public half. The signing key cannot serve: it is the operator's, and signs only.
 - **The box** is HPKE (RFC 9180), from the `hpke` package, which `tls` already brings into the build. It is bound to the
   label, host, question, `about`, field and `at`, so it cannot be moved to another entry. The value is padded first, so
-  its length does not show. It does not say who sealed it, since the key is public: the document's signature does. Sealing is randomised: nobody can test a guess against it, and the document's published
-  `sha256` is a digest of ciphertext.
+  its length does not show. It does not say who sealed it, since the key is public: the document's signature does.
+  Sealing is randomised: nobody can test a guess against it, and the document's published `sha256` is a digest of
+  ciphertext.
 - **`salmon-fleet answer --secret client_secret --host web-3 --host-key FILE`** asks masked, seals, and forgets the
   value. The key comes from the operator's own file, not from the status document. **The sink is not authenticated, so
   someone who can write to it could otherwise publish their own key and be sent the secret.** A key there that differs
@@ -540,9 +541,9 @@ options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/); G
 **Tried**: a shell stand-in that reads a piped directive, points stdin at `/dev/null`, then opens `/dev/tty`. It asks
 and reads the answer under a pseudo-terminal, and fails to open the device under `setsid`.
 
-Also aeson's `eitherDecode` (2.2.5.1 and 2.3.3.0) on malformed bodies holding a made-up secret: two of three error messages repeated
-it, for instance `Unexpected "GOCSPX-hunter2", expecting JSON value`. `hpke` 0.4.0 was seen in an existing build plan,
-as a dependency of `tls`.
+Also aeson's `eitherDecode` (2.2.5.1 and 2.3.3.0) on malformed bodies holding a made-up secret: two of three error
+messages repeated it, for instance `Unexpected "GOCSPX-hunter2", expecting JSON value`. `hpke` 0.4.0 was seen in an
+existing build plan, as a dependency of `tls`.
 
 **Inferred, not run**: every statement about how the new outcome will behave in the drivers; that `serve` blocks behind
 a waiting `up`; that older followers and clients ignore the additions; `ssh -L` to the page; everything about secret
