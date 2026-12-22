@@ -89,6 +89,7 @@ ending with what has actually been run. [All log articles](/log.html).
 - [**Google Cloud coverage**](/log-gcp-coverage.html)
 - [**Fleet mode**](/log-fleet-mode.html)
 - [**The tunnel's modes**](/log-tunnel-modes.html)
+- [**Salmon's tests meet the real Google Cloud**](/log-gcp-real-run.html)
 
 ## For contributors
 

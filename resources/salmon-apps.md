@@ -62,7 +62,8 @@ entry says so, and says against what.
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
-| `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
+| `salmon-gcp-test-env` | the project the real-GCP tests run in: billing, budget, APIs, roles, key | no | on an existing project; creating one is Layer 0 only |
+| `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | one service against a real project; the load balancer Layer 0 only |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
@@ -332,6 +333,31 @@ eventual-consistency retries and the authfile fix the
 yet:** the one-pass tier 2, the peer, the secret delivery, tier 3's container,
 the DNS zone and the HTTPS balancer; the playbook lists each gap and what was
 run instead. Code: [`GcpToy.hs`](../salmon-apps/src/GcpToy.hs).
+
+### salmon-gcp-test-env
+
+The disposable project salmon's opt-in real-GCP tests run in, from an account,
+a billing account and a project name: the project, its billing link, a budget
+that alerts, the APIs, the service account the tests act as with its roles and
+key, and a file to source before `cabal test`. Its last node asks GCP, as that
+account, whether the tests could start.
+
+```sh
+salmon-apps/scripts/gcp-test-env.sh \
+  --account YOU@EXAMPLE.ORG --billing-account BILLING_ACCOUNT_ID --project PROJECT_ID
+```
+
+The script sets up, then runs the tests. A project the binary did not create is
+refused unless `--adopt`. `run down` keeps everything unless the declaration
+says `--delete-on-down`, and then deletes only a project carrying the binary's
+label. An organization's block on service-account keys is lifted only with
+`--lift-key-policy`. See the [setup guide](gcp-real-tests.md).
+
+**Run:** `up` twice on an existing project (`--adopt`), where the first pass
+wrote the env file and enabled one API and the second changed nothing; the
+refusal of that project without `--adopt`. **Not run:** creating a project,
+its key, the policy exception, and `run down`. Code:
+[`GcpTestEnv.hs`](../salmon-apps/src/GcpTestEnv.hs).
 
 ### salmon-cloudrun
 

@@ -110,8 +110,9 @@ reach each builtin and recipe.
 
 **Log.** [How we test recipes](/log-how-we-test.html),
 [Google Cloud coverage](/log-gcp-coverage.html),
-[fleet mode](/log-fleet-mode.html) and
-[the tunnel's modes](/log-tunnel-modes.html): how far each part has been
+[fleet mode](/log-fleet-mode.html),
+[the tunnel's modes](/log-tunnel-modes.html) and
+[the first real Google Cloud test runs](/log-gcp-real-run.html): how far each part has been
 taken, and what has actually been run.
 
 **Sponsors.** [Koli SAS and Buckette](/sponsors.html).

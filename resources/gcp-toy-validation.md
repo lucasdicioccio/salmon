@@ -552,6 +552,11 @@ The API nodes were always skipped (the owner had enabled the APIs), so
 this tier: the toy's tiers 1 to 3, load balancers, Compute, DNS, and a mounted
 secret file.
 
+**2026-12-22, `europe-west1`, 195 s: passed, no problem listed.** The same
+project and steps, with the same results. The project had since been through
+`salmon-gcp-test-env run up` (`--adopt`), the variables came from the env file
+it wrote, and the account also held the two Compute roles.
+
 ## Gaps this does not cover
 
 - **The DNS zone has not been run against a real project yet.** The `gcloud

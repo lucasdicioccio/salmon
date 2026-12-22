@@ -24,7 +24,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `acme-not-a-joke`). **Not** in `cabal.project`; built only via a local `cabal.perso.project` (below).
 - `salmon-apps`: binaries. `salmon-migrator`, `salmon-pgpair`, `salmon-report` (read-only
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
-  client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
+  client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-gcp-test-env`
+  (sets up the project the real-GCP tests run in), `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-control-plane` (a Postgres pair, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the

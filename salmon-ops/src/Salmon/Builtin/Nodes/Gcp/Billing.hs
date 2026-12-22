@@ -39,6 +39,8 @@ module Salmon.Builtin.Nodes.Gcp.Billing (
     ThresholdRule (..),
     Budget (..),
     budget,
+    budgetThrough,
+    throughProject,
     budgetProblems,
     budgetAmountArg,
     thresholdArg,
@@ -67,6 +69,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import GHC.IO.Exception (ExitCode (..))
 import System.IO.Error (userError)
+import System.Process (CmdSpec (..), cmdspec)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import Text.Printf (printf)
 
@@ -74,7 +77,7 @@ import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary, Command (..), untrackedExec, withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
-import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc)
+import Salmon.Builtin.Nodes.Gcp.Core (Project (..), gcloudProc, retryingIO)
 import Salmon.Builtin.Nodes.Gcp.Iam (readProjectNumber)
 import Salmon.Builtin.Nodes.Gcp.Monitoring (Lookup (..), firstLine, textField)
 import Salmon.Op.KeptAtShutdown (keptAtShutdown)
@@ -211,8 +214,31 @@ project scope to be cleared, cannot be updated and is refused); @down@
 deletes one that matches the declaration.
 -}
 budget :: Reporter Report -> Track' (Binary "gcloud") -> Budget -> Op
-budget r gcloudTrack b =
-    withBinary gcloudTrack billingCommand (BudgetsList b.bgAccount) $ \_list ->
+budget = budgetWith billingCommand id
+
+{- | 'budget', with the Budgets API called through this project
+(@--billing-project@), which must have 'budgetsApi' enabled. For an operator
+logged in as a user: gcloud then has no quota project of its own, and the API
+refuses the call (@SERVICE_DISABLED@ on gcloud's shared project).
+
+The node is 'budget''s ('ref', @help@, @notes@). Its @up@ retries for about
+two minutes: in a project just created or an API just enabled the first calls
+fail with @USER_PROJECT_DENIED@ or @SERVICE_DISABLED@.
+-}
+budgetThrough :: Project -> Reporter Report -> Track' (Binary "gcloud") -> Budget -> Op
+budgetThrough quota = budgetWith (throughProject quota billingCommand) (retryingIO 12 10000000)
+
+-- | The same commands, each with @--billing-project@.
+throughProject :: Project -> Command "gcloud" a -> Command "gcloud" a
+throughProject quota command = Command $ \cmd ->
+    let p = prepare command cmd
+     in case cmdspec p of
+            RawCommand exe args -> p{cmdspec = RawCommand exe (args <> ["--billing-project", Text.unpack quota.projectId])}
+            ShellCommand _ -> p
+
+budgetWith :: Command "gcloud" BillingCommand -> (IO () -> IO ()) -> Reporter Report -> Track' (Binary "gcloud") -> Budget -> Op
+budgetWith command patiently r gcloudTrack b =
+    withBinary gcloudTrack command (BudgetsList b.bgAccount) $ \_list ->
         op "gcp-billing-budget" nodeps $ \actions ->
             actions
                 { help = Text.unwords ["budget", b.bgDisplayName, "of", Text.pack (budgetAmountArg b), "on billing account", b.bgAccount.billingAccountId]
@@ -221,16 +247,16 @@ budget r gcloudTrack b =
                     , "scope: " <> maybe "every project of the account" (\p -> "project " <> p.projectId) b.bgProject
                     ]
                 , ref = mkRef "gcp-billing-budget" (b.bgAccount.billingAccountId, b.bgDisplayName)
-                , up = upBudget
+                , up = patiently upBudget
                 , down = downBudget
                 , check = checkBudget
                 }
   where
     run :: BillingCommand -> IO ()
-    run cmd = untrackedExec billingCommand cmd "" (contramap (RunBillingCommand cmd) r)
+    run cmd = untrackedExec command cmd "" (contramap (RunBillingCommand cmd) r)
 
     list :: IO (ExitCode, ByteString, ByteString)
-    list = readCreateProcessWithExitCode (prepare billingCommand (BudgetsList b.bgAccount)) ""
+    list = readCreateProcessWithExitCode (prepare command (BudgetsList b.bgAccount)) ""
 
     refuse :: Text -> IO a
     refuse why = throwIO (userError (Text.unpack ("budget " <> b.bgDisplayName <> ": " <> why)))
