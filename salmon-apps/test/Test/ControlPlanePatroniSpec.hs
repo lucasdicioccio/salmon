@@ -39,7 +39,7 @@ import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 
-import ControlPlane (Declaration (..), loadDeclaration, loadDeclarationWith)
+import ControlPlane (Declaration (..), declarationWarnings, loadDeclaration, loadDeclarationWith)
 import ControlPlane.Gen (databaseOf, roleOf)
 import ControlPlane.Ops (program)
 import ControlPlane.Patroni.Gen
@@ -62,6 +62,7 @@ tests =
         , testGroup "declarations" declarationTests
         , testGroup "read traffic (cp_replicas)" replicaTests
         , testGroup "read traffic falling back to the leader (rep_leader_fallback)" fallbackTests
+        , testGroup "the bouncers' pools against the members' max_connections" connectionTests
         , testGroup "profile settings after bootstrap (cluster_live_settings)" liveSettingsTests
         , testGroup "properties" propertyTests
         , testGroup "failsafe_mode at a new cluster's bootstrap (cluster_failsafe_at_bootstrap)" failsafeTests
@@ -342,6 +343,59 @@ fallbackTests =
   where
     fallback v = seedR{cp_replicas = (\r -> r{rep_leader_fallback = v}) <$> seedR.cp_replicas}
     seedF = fallback (Just True)
+
+-------------------------------------------------------------------------------
+
+connectionTests :: [TestTree]
+connectionTests =
+    [ testCase "what one member can receive: every bouncer's pool per application, plus the replica aliases'" $ do
+        -- two bouncers at PgBouncer's 20, two applications, one of them reading replicas
+        assertEqual "leader only" (80, 0) (memberPoolConnections seed0)
+        assertEqual "with a replica alias" (80, 40) (memberPoolConnections seedR)
+        assertEqual "a third HAProxy box adds none" (80, 40) (memberPoolConnections seedR{cp_haproxy_boxes = haproxyA{hb_name = "haproxy-c"} : seedR.cp_haproxy_boxes})
+        assertEqual "a declared size" (60, 30) (memberPoolConnections seedR{cp_bouncers = [bouncerA{pb_default_pool_size = Just 10}, bouncerB]})
+    , testCase "the limit: 100 less 3 undeclared, the declared values otherwise" $ do
+        let limit = memberConnectionLimit . params seed0
+        assertEqual "" (Just (100, 3)) (memberConnectionLimit seed0)
+        assertEqual "" (Just (200, 15)) (limit [("max_connections", "200"), ("superuser_reserved_connections", "5"), ("reserved_connections", "10")])
+        assertEqual "not an integer" Nothing (limit [("max_connections", "many")])
+        assertEqual "nothing to compare" [] (memberConnectionWarnings (params seedR [("max_connections", "many")]))
+    , testCase "the leader's pools fit the default, the replica alias's on top do not: one warning, with the numbers" $ do
+        assertEqual "" [] (memberConnectionWarnings seed0)
+        case memberConnectionWarnings seedR of
+            [w] ->
+                mapM_
+                    (\n -> assertBool (Text.unpack w) (n `Text.isInfixOf` w))
+                    ["may open 120 connections", "80 through the leader listener", "40 through the replica listener", "max_connections 100 leaves the applications' roles 97", "at least 123"]
+            ws -> assertFailure (show ws)
+    , testCase "the bound is exact, reserved slots included" $ do
+        assertEqual "123" [] (memberConnectionWarnings (params seedR [("max_connections", "123")]))
+        assertEqual "122" 1 (length (memberConnectionWarnings (params seedR [("max_connections", "122")])))
+        assertEqual "123, two more reserved" 1 (length (memberConnectionWarnings (params seedR [("max_connections", "123"), ("reserved_connections", "2")])))
+    , testCase "the profile's max_connections and pool size count; the cluster's own max_connections wins" $ do
+        let profiled = seedR{cp_profile = Just (HardwareProfile Shared (Just (Map.fromList [("max_connections", "500")])) Nothing (Just 50) Nothing)}
+        assertEqual "" (200, 100) (memberPoolConnections profiled)
+        assertEqual "300 of 500" [] (memberConnectionWarnings profiled)
+        assertEqual "300 of 250" 1 (length (memberConnectionWarnings (params profiled [("max_connections", "250")])))
+    , testCase "a warning refuses nothing: the declaration still unfolds, and its warnings are what config prints" $ do
+        assertEqual "" [] (patroniProblems seedR)
+        assertBool "" (either (const False) (const True) (genPatroni self0 seedR))
+        assertEqual "" (memberConnectionWarnings seedR) (declarationWarnings (PatroniDeclaration seedR))
+        assertEqual "" 1 (length (declarationWarnings (PatroniDeclaration seedR)))
+    , testProperty "the pools' sum is every box's maxconn, above its floor; max_connections at the sum plus the reserved is enough, one less is not" $
+        forAll genSeed $ \seed ->
+            let asking = [ReplicaAppSeed a.app_name "--read-db=" | a <- take 1 seed.cp_apps]
+                seed' = seed{cp_replicas = Just (ReplicasSeed Nothing Nothing asking Nothing Nothing Nothing)}
+                total = uncurry (+) (memberPoolConnections seed')
+                warnedAt n = not (null (memberConnectionWarnings (params seed' [("max_connections", Text.pack (show (n :: Int)))])))
+             in counterexample (show total) $
+                    all (\h -> h.pha_setup.hset_maxconn == max 100 total) (plannedHaproxies seed')
+                        && not (warnedAt (total + 3))
+                        && warnedAt (total + 2)
+    ]
+  where
+    params :: PatroniControlPlaneSeed -> [(Text, Text)] -> PatroniControlPlaneSeed
+    params seed kvs = seed{cp_patroni = seed.cp_patroni{cluster_bootstrap_parameters = Just (Map.fromList kvs)}}
 
 -- | The example, its reports application asking for a read-only connection string, replicas at most 1 MiB behind.
 -------------------------------------------------------------------------------

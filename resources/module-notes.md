@@ -11541,7 +11541,7 @@ below), so nothing restarts. With it:
 - **No fallback to the leader by default** (owner: a separate card, now `rep_leader_fallback`, below): with no
   replica passing the check (one member, all replicas down or too far behind) the alias's server connections
   fail. Replica lag is the reader's problem beyond the bound. Members'
-  `max_connections` against both listeners is not checked (also a separate card).
+  `max_connections` against both listeners: "the bouncers' pools against `max_connections`" below.
 - **Rendering unchanged when absent**: every new field is `Maybe`, and the four directive records that carry one
   (`AppInstanceSetup`, `HaproxySetup`, `BouncerSetup`, `PatroniInstance`) encode with `omitNothingFields` (and
   decode with the field omitted), so the directives are the same bytes; new notes, and the box target's note,
@@ -11640,6 +11640,36 @@ reached b (the new leader, about 7 s); with no member answering `/read-only` it 
 lost") as before. Both rendered files (with and without a lag bound) passed `haproxy -c`. **Not run:** Patroni's
 own `/read-only` and `/read-only?lag=N` answers (the stand-in ignores the query string), a real replica's lag, any
 target on a machine, and Layer 3.
+
+### The bouncers' pools against `max_connections` (feature `0a5c5bee`)
+
+Follow-up of PR 423. `config` adds up what the bouncers' pools may open on one member and compares it with the
+declared `max_connections` (`ControlPlane.Patroni.Gen.memberConnectionWarnings`, pure).
+
+- **The sum** (`memberPoolConnections`): the bouncers' pool sizes added up, times the applications (leader
+  listener), plus the same times the `rep_apps` (replica listener). HAProxy boxes do not multiply it: a pool is
+  PgBouncer's, whichever box carries its connections. Each box's `maxconn` is now computed from the same function
+  (same number). Both listeners are summed with or without `rep_leader_fallback`: without it they overlap on one
+  member only around a promotion, so the sum is then an upper bound rather than a steady state.
+- **The limit** (`memberConnectionLimit`): `max_connections` from `cluster_bootstrap_parameters`, else the profile,
+  else 100, less `superuser_reserved_connections` (else 3) and `reserved_connections` (else 0). A value that is not
+  a plain integer is not compared, and nothing is said.
+- **A warning on stderr, not a refusal** (`ControlPlane.declarationWarnings`, printed by `configure`): the directive
+  is printed all the same. Pools that are not expected to fill together may be larger than the server on purpose;
+  three bouncers and two applications at the default pool size (120) already exceed the default limit (97) and were
+  accepted before; and the running value may not be the declared one (a bootstrap parameter is read once, then
+  `patronictl edit-config`).
+- **Not counted**: connections that do not come through the bouncers (an operator's `psql`, a monitoring role, a
+  backup tool) and Patroni's own, which are a superuser's. The operator-driven pair (`cp_pair`) is not checked.
+
+**Run:** Layer 0 only: `-p ControlPlane` in `salmon-apps-test`, 434 cases at `--quickcheck-tests 1000`, all passed
+(new group: the sums, the limit, the exact bound, profile against cluster values, a warned declaration still
+unfolding, and a property that the sum is each box's `maxconn` above its floor); the suite's other 260 cases
+passed (the ClickHouse toy and real-GCP ones skipped, opt-in).
+By hand, master (`399eec7`) against this branch, same build directory: `config --file`, `run tree` and `run dag` of
+the four `control-plane*declaration*` fixtures and of one with `cp_replicas` identical, stderr empty; a declaration
+with pools of 60 printed the warning on stderr, exited 0 and its directive read back with `run tree`; with
+`max_connections` 400 it printed none. **Not run:** a real Postgres brought to its limit through the bouncers.
 
 ### `cluster_live_settings`: the declared settings after bootstrap (feature `a0bacc4c`)
 
