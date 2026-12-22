@@ -1,0 +1,213 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Layer 0 for "SreBox.SsoFront": the front's quadlet as rendered (argv,
+binds, the keyed watch of the secrets), what is refused, and the graph's
+shape (the quadlet stands on the allow-list file and on a refusal). Nothing
+here starts a container; the run against a stub OIDC provider is in
+@resources/module-notes.md@ ("@SreBox.SsoFront@").
+-}
+module Test.SsoFrontSpec (tests) where
+
+import qualified Crypto.Hash.SHA256 as SHA256
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Char8 as C8
+import Data.Foldable (toList)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import qualified Salmon.Builtin.Nodes.Podman as Podman
+import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
+import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Ref (Ref, mkRef)
+import Salmon.Reporter (silent)
+import qualified SreBox.SsoFront as Sso
+import Test.Harness (withTempDir)
+
+tests :: TestTree
+tests =
+    testGroup
+        "SreBox.SsoFront"
+        [ testCase "Google, emails, TLS: the quadlet" $ do
+            let c = Sso.frontContainer googleFront
+            assertEqual "" [] (Quadlet.containerProblems c)
+            assertEqual "" [] (Sso.frontProblems googleFront)
+            assertEqual
+                ""
+                ( Text.unlines
+                    [ "[Unit]"
+                    , "Description=sso front serve-sso (salmon)"
+                    , ""
+                    , "[Container]"
+                    , "ContainerName=serve-sso"
+                    , "Image=quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+                    , "Exec=--provider=google --client-id=123.apps.googleusercontent.com --client-secret-file=/run/secrets/sso/client-secret --cookie-secret-file=/run/secrets/sso/cookie-secret --cookie-secure=true --cookie-samesite=lax --redirect-url=https://ops.example.net/oauth2/callback --upstream=unix:///run/upstream/serve.sock --skip-provider-button=true --authenticated-emails-file=/etc/sso/allowed-emails --https-address=0.0.0.0:4180 --tls-cert-file=/run/tls/cert.pem --tls-key-file=/run/tls/key.pem"
+                    , "PublishPort=443:4180/tcp"
+                    , "Volume=/srv/sso/client-secret:/run/secrets/sso/client-secret:ro"
+                    , "Volume=/srv/sso/cookie-secret:/run/secrets/sso/cookie-secret:ro"
+                    , "Volume=/etc/tls/ops.pem:/run/tls/cert.pem:ro"
+                    , "Volume=/etc/tls/ops.key:/run/tls/key.pem:ro"
+                    , "Volume=/etc/salmon-sso/serve-sso/allowed-emails:/etc/sso/allowed-emails:ro"
+                    , "Volume=/run/salmon:/run/upstream:ro"
+                    , "DropCapability=ALL"
+                    , "ReadOnly=true"
+                    , "NoNewPrivileges=true"
+                    , ""
+                    , "[Service]"
+                    , "Restart=on-failure"
+                    , ""
+                    , "[Install]"
+                    , "WantedBy=multi-user.target"
+                    ]
+                )
+                (Quadlet.renderContainer c)
+            assertEqual
+                "the secrets, the certificate and the allow-list are watched; the socket is not"
+                ["/srv/sso/client-secret", "/srv/sso/cookie-secret", "/etc/tls/ops.pem", "/etc/tls/ops.key", "/etc/salmon-sso/serve-sso/allowed-emails"]
+                (Quadlet.watchedFiles c)
+            assertEqual "" "https://ops.example.net/oauth2/callback" (Sso.redirectUrl googleFront{Sso.ssoPublicUrl = "https://ops.example.net/"})
+        , testCase "GitHub logins behind a loopback edge, rootless: the argv, the port and the uid mapping" $ do
+            let s = githubFront
+                c = Sso.frontContainer s
+                args = Sso.frontArgs s
+            assertEqual "" [] (Sso.frontProblems s)
+            assertEqual "" [] (Quadlet.containerProblems c)
+            assertBool (show args) ("--provider=github" `elem` args)
+            assertBool (show args) ("--github-user=alice,bob-2" `elem` args)
+            assertBool (show args) ("--email-domain=*" `elem` args)
+            assertBool (show args) ("--http-address=0.0.0.0:4180" `elem` args)
+            assertBool (show args) ("--reverse-proxy=true" `elem` args)
+            assertBool "no emails file for GitHub logins" (not (any ("--authenticated-emails-file" `Text.isPrefixOf`) args))
+            assertEqual "" Nothing (Sso.allowListPath s)
+            assertEqual "" [Podman.PortMapping "127.0.0.1:4181" "4180" Podman.TCPPort] (Quadlet.containerPorts c)
+            assertEqual "" (Just (Quadlet.keepIdAs 65532 65532)) (Quadlet.containerKeepId c)
+            assertEqual "" ["/home/op/sso/client-secret", "/home/op/sso/cookie-secret"] (Quadlet.watchedFiles c)
+            let rendered = Quadlet.renderContainer c
+            assertBool (Text.unpack rendered) ("UserNS=keep-id:uid=65532,gid=65532" `Text.isInfixOf` rendered)
+            assertBool (Text.unpack rendered) ("WantedBy=default.target" `Text.isInfixOf` rendered)
+        , testCase "an OIDC issuer is passed for discovery" $ do
+            let s = googleFront{Sso.ssoProvider = Sso.Oidc "https://idp.example.net/realms/ops"}
+            assertEqual "" [] (Sso.frontProblems s)
+            assertEqual "" ["--provider=oidc", "--oidc-issuer-url=https://idp.example.net/realms/ops"] (take 2 (Sso.frontArgs s))
+        , testCase "what is refused" $ do
+            let one s = assertEqual (show (Sso.frontProblems s)) 1 (length (Sso.frontProblems s))
+            one googleFront{Sso.ssoAllow = Sso.AllowEmails []}
+            one githubFront{Sso.ssoAllow = Sso.AllowGitHubLogins []}
+            one googleFront{Sso.ssoAllow = Sso.AllowGitHubLogins ["alice"]}
+            one googleFront{Sso.ssoAllow = Sso.AllowEmails ["alice@example.net", "not an email"]}
+            one googleFront{Sso.ssoAllow = Sso.AllowEmails ["a@b\nc@d"]}
+            one githubFront{Sso.ssoAllow = Sso.AllowGitHubLogins ["alice,eve"]}
+            one googleFront{Sso.ssoClientSecretFile = "client-secret"}
+            one googleFront{Sso.ssoCookieSecretFile = "/srv/a:b/cookie"}
+            one googleFront{Sso.ssoCookieSecretFile = "/srv/sso/client-secret"}
+            one googleFront{Sso.ssoUpstreamSocket = "/serve.sock"}
+            one googleFront{Sso.ssoClientId = ""}
+            one googleFront{Sso.ssoPublicUrl = "http://ops.example.net"}
+            one googleFront{Sso.ssoPublicUrl = "https://ops.example.net/serve"}
+            one googleFront{Sso.ssoProvider = Sso.Oidc "http://idp.example.net"}
+            one githubFront{Sso.ssoListen = Sso.ListenLoopback 0}
+        , testCase "the quadlet stands on the allow-list file and the caller's prerequisites" $ do
+            let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp googleFront))
+                quadletFile = mkRef "file-contents" ("/etc/containers/systemd/serve-sso.container" :: FilePath)
+                allowList = mkRef "file-contents" ("/etc/salmon-sso/serve-sso/allowed-emails" :: FilePath)
+            assertEqual "" 0 (length (Dag.dagConflicts dag))
+            assertBool "no quadlet file node" (Map.member quadletFile (Dag.dagNodes dag))
+            assertBool "the quadlet does not wait for the allow-list" (allowList `Set.member` reachable dag quadletFile)
+            act <- maybe (assertFailure "no allow-list node") pure (Map.lookup allowList (Dag.dagNodes dag))
+            assertBool "an email is in the allow-list node's help or notes" (not (any ("alice" `Text.isInfixOf`) (act.extension.help : act.extension.notes)))
+        , testCase "a refused declaration blocks the quadlet behind a node that says why" $ do
+            let bad = googleFront{Sso.ssoAllow = Sso.AllowEmails []}
+                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp bad))
+                quadletFile = mkRef "file-contents" ("/etc/containers/systemd/serve-sso.container" :: FilePath)
+                refusal = mkRef "sso-front-refused" ("serve-sso" :: Text)
+            act <- maybe (assertFailure "no refusal node") pure (Map.lookup refusal (Dag.dagNodes dag))
+            assertBool (show act.extension.notes) (any ("empty" `Text.isInfixOf`) act.extension.notes)
+            assertBool "the quadlet does not wait for the refusal" (refusal `Set.member` reachable dag quadletFile)
+            let good = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp googleFront))
+            assertBool "a good declaration has a refusal node" (not (Map.member refusal (Dag.dagNodes good)))
+        , testCase "the secrets are watched keyed: their bytes and plain digests are in nothing written" $ withTempDir $ \tmp -> do
+            let s =
+                    githubFront
+                        { Sso.ssoUnitDir = tmp </> "units"
+                        , Sso.ssoClientSecretFile = tmp </> "client-secret"
+                        , Sso.ssoCookieSecretFile = tmp </> "cookie-secret"
+                        }
+                c = Sso.frontContainer s
+                clientSecret = "GOCSPX-q8Zr1vN3xKc7mT2wY5bE0hJ4"
+                cookieSecret = "0123456789abcdef0123456789abcdef"
+            C8.writeFile (tmp </> "client-secret") clientSecret
+            C8.writeFile (tmp </> "cookie-secret") cookieSecret
+            createDirectoryIfMissing True (tmp </> "units")
+            Quadlet.ensureWatchKey c
+            rendered <- Quadlet.renderQuadlet c
+            fingerprint <- Quadlet.quadletFingerprint c
+            let acts = Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp s))))
+                written = Text.unlines (rendered : fingerprint : map (\act -> act.extension.help) acts <> concatMap (\act -> act.extension.notes) acts)
+            mapM_
+                ( \secret -> do
+                    assertBool "a secret's bytes are written" (not (Text.decodeUtf8 secret `Text.isInfixOf` written))
+                    mapM_
+                        (\d -> assertBool ("a plain digest of a secret is written: " <> Text.unpack d) (not (d `Text.isInfixOf` written)))
+                        [Text.decodeUtf8 (Base64.encode (SHA256.hash secret)), FS.hashBytes secret]
+                )
+                [clientSecret, cookieSecret]
+            C8.writeFile (tmp </> "client-secret") "GOCSPX-rotated"
+            rotated <- Quadlet.quadletFingerprint c
+            assertBool "a rotated client secret leaves the fingerprint as it was" (rotated /= fingerprint)
+        ]
+
+googleFront :: Sso.SsoFront
+googleFront =
+    Sso.sso
+        (Podman.ContainerName "serve-sso")
+        "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+        Sso.Google
+        (Sso.AllowEmails ["alice@example.net", "bob@example.org"])
+        "123.apps.googleusercontent.com"
+        "/srv/sso/client-secret"
+        "/srv/sso/cookie-secret"
+        "https://ops.example.net"
+        "/run/salmon/serve.sock"
+        (Sso.ListenTls "443" "/etc/tls/ops.pem" "/etc/tls/ops.key")
+
+githubFront :: Sso.SsoFront
+githubFront =
+    ( Sso.sso
+        (Podman.ContainerName "serve-sso")
+        "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+        Sso.GitHub
+        (Sso.AllowGitHubLogins ["alice", "bob-2"])
+        "Iv1.0123456789abcdef"
+        "/home/op/sso/client-secret"
+        "/home/op/sso/cookie-secret"
+        "https://ops.example.net"
+        "/run/user/1000/salmon/serve.sock"
+        (Sso.ListenLoopback 4181)
+    )
+        { Sso.ssoScope = Systemd.User
+        , Sso.ssoUnitDir = "/home/op/.config/containers/systemd"
+        }
+
+frontOp :: Sso.SsoFront -> Op
+frontOp = Sso.ssoFront silent ignoreTrack ignoreTrack
+
+-- | Every node this one waits for, transitively.
+reachable :: Dag.Dag Extension -> Ref -> Set.Set Ref
+reachable dag = go Set.empty . pure
+  where
+    go seen [] = seen
+    go seen (r : rest)
+        | r `Set.member` seen = go seen rest
+        | otherwise =
+            let next = toList (Map.findWithDefault mempty r (Dag.dagDependencies dag))
+             in go (Set.insert r seen) (next <> rest)

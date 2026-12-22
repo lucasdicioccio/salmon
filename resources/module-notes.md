@@ -13758,3 +13758,68 @@ under `C` after the rework (every in-tree binary goes through the same `parseCom
 non-ASCII seed on stdin after the rework (Layer 0 only: the `stdin` case); the converted `getcap`, `ip route get`,
 `systemctl show`, `podman`, `openssl` and `sh -s` reads against their real tools under a C locale (they build, and
 their modules' existing cases pass).
+
+## `SreBox.SsoFront`: a sign-in front (Google, GitHub, OIDC) for a unix-socket service (feature `c4ca2f37`)
+
+oauth2-proxy as a `Quadlet.Container`, in front of `run serve --http PATH` (or any HTTP service on a unix socket),
+so the page can be opened on the internet with a Google/GitHub/OIDC sign-in and an allow-list. Opt-in: a new module,
+nothing existing renders differently.
+
+**Why oauth2-proxy and not the two other options.** kitchen-sink's forward-auth (`KitchenSink.Engine.ForwardAuth`,
+`serve --forwardAuthUrl`, per-site `forwardAuth` in `multisite`; in kitchen-sink's CHANGELOG, experimental) is a
+Traefik-ForwardAuth/nginx-`auth_request` middleware: it asks an auth service and relays its answer, and signs nobody
+in itself, so it needs oauth2-proxy (or Authelia, Pomerium...) behind it anyway. What it adds is kitchen-sink's own
+ACME and several sites behind one listener; for one service with a certificate already on the host that is a second
+daemon for nothing. It remains the shape when the front must sit behind an existing kitchen-sink edge or a decision
+hook must run before admission (below); that would be a kitchen-sink-side card, not this one. Building our own
+(OAuth code flow, state/CSRF, cookie encryption, provider quirks) was not needed: oauth2-proxy covers every
+requirement as is. So the home is salmon, as a recipe; no kitchen-sink card is proposed.
+
+**What it declares.** `sso name image provider allow clientId clientSecretFile cookieSecretFile publicUrl socket
+listen`, system scope by default (`ssoScope`/`ssoUnitDir` for user scope). `Provider`: `Google`, `GitHub`,
+`Oidc issuerUrl` (discovery). `AllowList`: `AllowEmails` (written by the recipe as `ssoConfigDir/allowed-emails`,
+`FS.filecontents`, bound read-only, watched; `--authenticated-emails-file`, no `--email-domain`) or
+`AllowGitHubLogins` (`--github-user=a,b` and `--email-domain=*`, GitHub only). `Listen`: `ListenTls hostPort cert
+key` (`--https-address`, cert and key bound and watched: a renewal restarts it) or `ListenLoopback port` (plain HTTP
+published on `127.0.0.1:PORT` only, `--reverse-proxy=true`, for a TLS-terminating edge on the same host). The client
+and cookie secrets are pre-provisioned paths, bound read-only, read by `--client-secret-file`/`--cookie-secret-file`
+(**oauth2-proxy 7.11 or later**; unix upstreams need 7.6), watched with the quadlet's keyed HMAC: never in argv,
+notes, help or report text, nor any plain digest (a spec case checks). The upstream socket's **directory** is bound
+read-only at `/run/upstream` (a restarted service replaces the socket file, which a file bind would not follow; a
+socket on a read-only mount still accepts `connect`). Always `Quadlet.hardened`; `--cookie-samesite=lax` (Strict
+loses the cookie on the provider's redirect back), `--skip-provider-button=true`. In user scope the operator is
+mapped to the image's uid 65532 (`keepIdAs 65532 65532`), so the operator's `0600` secrets and `0600` socket are the
+container's; in system scope uid 65532 on the host must be able to read them, which is the caller's to arrange.
+`frontProblems` refuses (as a node whose `up` throws, the quadlet `Blocked` behind it): relative or colon paths,
+secrets/certificate not distinct, a socket at `/`, an empty/spaced client id, a public URL not `https://HOST`
+without a path, an `Oidc` issuer not `https://`, an empty allow-list (an empty email file lets nobody in; no GitHub
+login with `--email-domain=*` would let in any GitHub account), malformed emails/logins, GitHub logins with another
+provider, a loopback port out of range.
+
+**What `serve --http`'s own authentication becomes**: nothing, it is not used. The front proxies to the unix socket
+listener, which has no token and no `/auth` (filesystem permissions); whoever the front admits can do what the page
+does, commands included, so the allow-list is the access control. `--http-tcp` with its token stays as is for the TUI
+and other programs.
+
+**Buckette hook (left, not built)**: oauth2-proxy logs `[AuthSuccess]`/`[AuthFailure]` lines with the email and the
+client address, and every request, on stdout, so in the unit's journal. That journal is the hook a monitor reads.
+No decision callback before admission exists in oauth2-proxy; that would be kitchen-sink's forward-auth in front of
+it. Nothing assumed about Buckette's API (owner's answer awaited). Note the request log includes `/oauth2/callback`'s
+one-time `code` (short-lived, single use).
+
+**Run (2026-12-22).** Layer 0: `Test.SsoFrontSpec` (7 cases): golden quadlet (Google, emails, TLS); GitHub logins
+behind a loopback edge in user scope (argv, port, uid mapping); OIDC issuer; every refusal; the quadlet standing on the
+allow-list file; a refusal node blocking it; the secrets' bytes and plain digests in nothing written, a rotation
+changing the fingerprint. **Layer 2 by hand, not in the suite**: oauth2-proxy `v7.15.0` (rootless podman) with the
+recipe's argv for `Oidc` + emails + TLS (the issuer `http://127.0.0.1:18080/default`, which `frontProblems` would
+refuse, so the argv was written out rather than rendered) and its flags `--userns keep-id:uid=65532,gid=65532
+--cap-drop ALL --read-only --security-opt no-new-privileges`, the same binds, `--network host` instead of the
+published port, against navikt's `mock-oauth2-server:2.1.10` as the provider and a Python HTTP server on a `0600`
+unix socket as the upstream. Seen: no session is a 302 to the provider; the code flow ends in the upstream's answer
+with `X-Forwarded-Email`; an SSE response streams tick by tick through it; a forged `X-Forwarded-Email` without a
+session is a 302; an email not on the list is a 403 (`[AuthFailure]` in the log) and admitted once added (oauth2-proxy
+reloads the file itself). **Not run**: the quadlet itself under systemd (`quadletContainer`, the published port, the
+watch restarts), system scope, `ListenLoopback` behind a real edge, a real Google or GitHub sign-in (so
+`--github-user` alone restricting logins is read in oauth2-proxy's docs, not seen), a real `run serve --http`
+behind it (the page, `/events` and commands through the front), agents-exe serve (whether it listens on a unix socket was not checked; a TCP-only upstream is not supported here), PKCE (`--code-challenge-method`, not set: whether
+every provider here takes it was not checked).
