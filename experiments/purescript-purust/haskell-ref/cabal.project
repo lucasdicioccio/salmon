@@ -1,0 +1,9 @@
+-- The Haskell side of the comparison: salmon's own `foldDag` over salmon's own
+-- `Test.GraphFixture`, printing what the PureScript experiment prints.
+-- A project of its own, so nothing here enters the repository's cabal.project.
+packages: . ../../../salmon-core ../../../salmon-ops
+
+-- salmon-ops is built with its default flags. Its http-server flag would save
+-- building warp and wai, but with the flag off salmon-ops did not compile at
+-- the commit this was written against (Salmon.Builtin.CommandLine uses names
+-- the src-no-http-server stub does not export).

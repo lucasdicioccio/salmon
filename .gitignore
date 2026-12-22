@@ -27,3 +27,8 @@ dist-newstyle/
 
 # cargo build output of the Rust clients (rs/Cargo.lock is tracked)
 rs/target/
+
+# build output of the PureScript/purust experiment (see its README)
+experiments/purescript-purust/haskell-ref/dist-newstyle/
+experiments/purescript-purust/output/
+experiments/purescript-purust/.spago/

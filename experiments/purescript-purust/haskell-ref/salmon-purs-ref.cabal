@@ -1,0 +1,28 @@
+cabal-version:      2.4
+name:               salmon-purs-ref
+version:            0
+synopsis:           Reference output for experiments/purescript-purust. Not a salmon package.
+build-type:         Simple
+
+executable salmon-purs-ref
+    main-is:          Main.hs
+    -- Test.GraphFixture is read from where it lives, not copied.
+    hs-source-dirs:   . ../../../salmon-ops-recipes/test
+    other-modules:    Test.GraphFixture
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , comonad
+                    , contravariant
+                    , containers
+                    , free
+                    , mtl
+                    , text
+                    , salmon-core
+                    , salmon-ops
+    -- as the binaries in salmon-apps are built: -O1, threaded, one capability
+    ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
+    default-language: Haskell2010
+    default-extensions: DataKinds
+                      , KindSignatures
+                      , OverloadedStrings
+                      , OverloadedRecordDot
+                      , ScopedTypeVariables

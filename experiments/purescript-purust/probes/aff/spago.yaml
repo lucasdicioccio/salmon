@@ -1,0 +1,185 @@
+package:
+  name: purust-aff-probe
+  dependencies:
+    - aff
+    - avar
+    - console
+    - effect
+    - prelude
+# Every port purust 1.0.0 pins (docs/libraries.md at v1.0.0); spago fetches
+# only those the dependencies reach.
+workspace:
+  packageSet:
+    registry: 77.10.1
+  extraPackages:
+    aff:
+      git: https://github.com/0x000000000000000000001/purust-aff.git
+      ref: cf2ffbeb733f96c68aa9e8ff0e34e6ddafc2974b
+    argonaut-codecs:
+      git: https://github.com/0x000000000000000000001/purust-argonaut-codecs.git
+      ref: 3915e731d2ed98a51e857afd556844e77c47367c
+    argonaut-core:
+      git: https://github.com/0x000000000000000000001/purust-argonaut-core.git
+      ref: b923c445309ae2a0023c884fc30e178d334e6ff8
+    arraybuffer-types:
+      git: https://github.com/0x000000000000000000001/purust-arraybuffer-types.git
+      ref: 8cedc77cb785e18338b8d1c5c7ba8a874dbe8b6e
+    arrays:
+      git: https://github.com/0x000000000000000000001/purust-arrays.git
+      ref: 1c35709c900a109f1e898677bab64408c88c0121
+    assert:
+      git: https://github.com/0x000000000000000000001/purust-assert.git
+      ref: 95eeb4f515dcfb42d4794068c196bf499cd1195f
+    avar:
+      git: https://github.com/0x000000000000000000001/purust-avar.git
+      ref: eabd8c7c4a174d7160a18a93c4f0e9b1501ca617
+    catenable-lists:
+      git: https://github.com/0x000000000000000000001/purust-catenable-lists.git
+      ref: e1ed2f2a53d9bedbc06327b2bad87dcc820ec08e
+    console:
+      git: https://github.com/0x000000000000000000001/purust-console.git
+      ref: ae4f0510649d5ff41372a7ec8ff174338a274309
+    datetime:
+      git: https://github.com/0x000000000000000000001/purust-datetime.git
+      ref: 448bd9aa87eb5a0fe7480c72c68dede6a57c6c92
+    effect:
+      git: https://github.com/0x000000000000000000001/purust-effect.git
+      ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+    enums:
+      git: https://github.com/0x000000000000000000001/purust-enums.git
+      ref: 20cf072f15369f194f51461ce67669eca8585688
+    exceptions:
+      git: https://github.com/0x000000000000000000001/purust-exceptions.git
+      ref: 1ebe0fc306e8c0a4fc362cedbdf9e787764e51ad
+    exists:
+      git: https://github.com/0x000000000000000000001/purust-exists.git
+      ref: 8bfa09e9cb44f753060bb2e669f19b213644d759
+    foldable-traversable:
+      git: https://github.com/0x000000000000000000001/purust-foldable-traversable.git
+      ref: 9255835edfb3991d24fcaaed47d916903543eb36
+    foreign:
+      git: https://github.com/0x000000000000000000001/purust-foreign.git
+      ref: 6df2b87788d926062735dad6b34ef06a230b85ee
+    foreign-object:
+      git: https://github.com/0x000000000000000000001/purust-foreign-object.git
+      ref: ac3dcb63c024513025e90b28e69cc2577429ca10
+    free:
+      git: https://github.com/0x000000000000000000001/purust-free.git
+      ref: 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+    functions:
+      git: https://github.com/0x000000000000000000001/purust-functions.git
+      ref: 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+    integers:
+      git: https://github.com/0x000000000000000000001/purust-integers.git
+      ref: c639fd5295a6995256d10e22daa6729ea9280a99
+    js-bigints:
+      git: https://github.com/0x000000000000000000001/purust-js-bigints.git
+      ref: b645b17aa1bf5d7f6b557446f5a2ea8324cb2014
+    js-date:
+      git: https://github.com/0x000000000000000000001/purust-js-date.git
+      ref: d25f1dcad8acf3523eca160053d9bdd092e62b09
+    js-promise:
+      git: https://github.com/0x000000000000000000001/purust-js-promise.git
+      ref: b10971d1399936bc7ceab5b537fc2c31e1ae50a8
+    js-promise-aff:
+      git: https://github.com/0x000000000000000000001/purust-js-promise-aff.git
+      ref: 412a74179d64af38dfe1fc8b448605be0e103f1f
+    lazy:
+      git: https://github.com/0x000000000000000000001/purust-lazy.git
+      ref: 7aeaa6100877e4f60671d3509e505fe185eff10b
+    node-buffer:
+      git: https://github.com/0x000000000000000000001/purust-node-buffer.git
+      ref: 4396d3edc87aa81ab3ad31e8aa37ef701dcb4784
+    node-child-process:
+      git: https://github.com/0x000000000000000000001/purust-node-child-process.git
+      ref: 10c3ca29bffa8ddab74f00c36fb9a405291371df
+    node-event-emitter:
+      git: https://github.com/0x000000000000000000001/purust-node-event-emitter.git
+      ref: b760b509b8d7a5e24362e97c26c8754119eda15c
+    node-fs:
+      git: https://github.com/0x000000000000000000001/purust-node-fs.git
+      ref: 8a735733a62bbfc61cc3d479c0ec8cf15773c59c
+    node-http:
+      git: https://github.com/0x000000000000000000001/purust-node-http.git
+      ref: cf4bc9b04358663e34620c687a035e56a1a71f08
+    node-net:
+      git: https://github.com/0x000000000000000000001/purust-node-net.git
+      ref: 287b225404bd292426c03c56446183160fa06a35
+    node-os:
+      git: https://github.com/0x000000000000000000001/purust-node-os.git
+      ref: c67424285a22dd08819eac4a2bcda99b465d22f9
+    node-path:
+      git: https://github.com/0x000000000000000000001/purust-node-path.git
+      ref: bbf101cb719f825abbf124d309f3c492bc406408
+    node-process:
+      git: https://github.com/0x000000000000000000001/purust-node-process.git
+      ref: 6308d61ee61a4622f0ccd2ee12f0bc9e3c657ecc
+    node-streams:
+      git: https://github.com/0x000000000000000000001/purust-node-streams.git
+      ref: 1f740489d9cc92c44b0a6024dcf5990756625077
+    now:
+      git: https://github.com/0x000000000000000000001/purust-now.git
+      ref: 8550d6b034a4f0dc02163ce5e5ca6508590ae639
+    nullable:
+      git: https://github.com/0x000000000000000000001/purust-nullable.git
+      ref: 2d80472410f8b670dd9d2e610bb2868001d9e1a7
+    numbers:
+      git: https://github.com/0x000000000000000000001/purust-numbers.git
+      ref: 18aaf7c0f040a377745ca972c91a19c47a40ae16
+    ordered-collections:
+      git: https://github.com/0x000000000000000000001/purust-ordered-collections.git
+      ref: 2d66ced6f55c8345d1efaacdf3d866f480a33af2
+    partial:
+      git: https://github.com/0x000000000000000000001/purust-partial.git
+      ref: 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+    prelude:
+      git: https://github.com/0x000000000000000000001/purust-prelude.git
+      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+    quickcheck:
+      git: https://github.com/0x000000000000000000001/purust-quickcheck.git
+      ref: 7f03fdf9b75e0de8868f759221183da527097bee
+    random:
+      git: https://github.com/0x000000000000000000001/purust-random.git
+      ref: 25baf245507583eb3f5bf01a7feb080b33b90452
+    record:
+      git: https://github.com/0x000000000000000000001/purust-record.git
+      ref: d1ed6d37bce8a46bb22f7bb4986ee917edb9fd11
+    refs:
+      git: https://github.com/0x000000000000000000001/purust-refs.git
+      ref: b4aa651eac00c14d36b8d500cdef82a9b60ac55b
+    run:
+      git: https://github.com/0x000000000000000000001/purust-run.git
+      ref: bc33ec40e67d233630cbb85109be0bfc462fbaa0
+    spec:
+      git: https://github.com/0x000000000000000000001/purust-spec.git
+      ref: b990b036fe9aef8165ab4ca84bcd84e06912ed83
+    spec-discovery:
+      git: https://github.com/0x000000000000000000001/purust-spec-discovery.git
+      ref: 60f50c93f45b20e2b796e67c67b1d39b232227c2
+    spec-node:
+      git: https://github.com/0x000000000000000000001/purust-spec-node.git
+      ref: 5db363bdf9601ce90fcb9e58e8f87cf36fb49c94
+    st:
+      git: https://github.com/0x000000000000000000001/purust-st.git
+      ref: 6407fd5b747c5bddd43ae23c67d80fc29b762c1a
+    strings:
+      git: https://github.com/0x000000000000000000001/purust-strings.git
+      ref: 03fc1bc139b260a895c2fff5f258b32fdb1374ff
+    strings-extra:
+      git: https://github.com/0x000000000000000000001/purust-strings-extra.git
+      ref: 5a4acdd4c249a0b85313d640f33d2667f4dd1d34
+    unfoldable:
+      git: https://github.com/0x000000000000000000001/purust-unfoldable.git
+      ref: 7f7e0b8f9453bc4070e0e1e6b759136a54c8dfd7
+    unsafe-coerce:
+      git: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git
+      ref: 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+    uuid:
+      git: https://github.com/0x000000000000000000001/purust-uuid.git
+      ref: 6f6f7468f0ec9ef0adc58d457a259457848d5810
+    variant:
+      git: https://github.com/0x000000000000000000001/purust-variant.git
+      ref: 4e369ef8c6a8a5a10c0829f3aea01ebc95d93450
+    yoga-json:
+      git: https://github.com/0x000000000000000000001/purust-yoga-json.git
+      ref: 45cac3dc15184ff13d01391bc351b34dbd4b29ee
