@@ -12,7 +12,7 @@ a listing is read, and which resources the clean-up may delete.
 
 Layer 4, opt-in with @SALMON_TEST_GCP_PROJECT@ and
 @SALMON_TEST_GCP_KEY_FILE@ (both, or a loud skip): 'Test.GcpLive.liveRun'.
-__It has never been run against a real project.__
+Its runs are recorded in @resources/gcp-toy-validation.md@.
 -}
 module Test.GcpLiveSpec (tests) where
 

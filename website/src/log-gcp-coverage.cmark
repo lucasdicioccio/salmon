@@ -200,6 +200,11 @@ The module notes record these:
   failures, which led to the retries above, and a teardown bug: `podman logout` emptied the
   authfile but left it in place, so the work directory could not be removed.
   Login's `down` now deletes the file.
+- **The opt-in test tier, once (2026-12-22).** Against a disposable project,
+  tier 0 of the toy and a `salmon-cloudrun` turnup (one service, its account
+  and a secret) each went through `up`, a second `up` that changed nothing,
+  and `down`. A service of the same name that salmon had not made was neither
+  deleted nor deployed over, and nothing of the run was left at the end.
 - **Captured dry-run output.** The dry-run parser of `bucketContents` is
   tested on output captured from a real `gcloud` 573.0.0. No non-dry run of
   it is recorded.
@@ -221,8 +226,7 @@ project:
   container on the VM, the DNS zone, and the HTTPS balancer with its host and
   path rules, certificate swap and cleanup of leftover resources;
 - the serverless NEG backend, global balancers and internal balancers;
-- `salmon-cloudrun`: no node's `up`, `check` or `down` has run at all, even
-  against a stand-in;
+- `salmon-cloudrun`'s load balancer, and secrets mounted as files;
 - instance resizing, scope changes and run limits; firewall drift repair;
   owner labels on instances;
 - record sets; bucket lifecycle and website settings; alert policies and
@@ -238,10 +242,10 @@ and what was not.
 
 Running the toy by hand closed the first gaps, and it is slow to repeat.
 Opt-in tests that run against a real GCP project you provide, kept out of
-the default `cabal test` like the qemu tests, are **now wired, and have never
-run**: the [setup guide](/docs-gcp-real-tests.html) is what the project's
-owner follows first. Until a run is recorded, the automated suite checks
-Google's behavior in only a few places; each module's notes say which.
+the default `cabal test` like the qemu tests, **have now run once and
+passed**: the [setup guide](/docs-gcp-real-tests.html) is what the project's
+owner follows first. They cover tier 0 of the toy and one Cloud Run service;
+load balancers, VMs and DNS are not in them yet.
 
 =base:main-css.tramaj-json
 { "format": "css"
