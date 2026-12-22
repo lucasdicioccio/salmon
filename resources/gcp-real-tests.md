@@ -23,12 +23,46 @@ This guide is for the person who provides the project. Every step uses
 placeholders: `PROJECT_ID`, `BILLING_ACCOUNT_ID`, `ORG_ID`, `REGION`, and a
 key path you choose. None of them goes in the repository.
 
-**Status: run once against a real project, on 2026-12-22, and it passed**
+**Status: run twice against a real project, on 2026-12-22, and passed**
 (the record is in `resources/gcp-toy-validation.md`). The harness's Layer 0 tests (in `salmon-apps/test/Test/GcpLiveSpec.hs`)
 check the skip, the environment and command lines it builds, how it reads
 results, and what it is allowed to delete. The roles below come from
-reading what the two binaries call; they were enough for that run. Whether
+reading what the two binaries call; they were enough for those runs. Whether
 each one is strictly needed was not tested.
+
+## The short way: one command
+
+`salmon-gcp-test-env` does sections 1 to 5 from an account, a billing account
+and a project name; the script then runs the tests of section 6:
+
+```sh
+gcloud auth login
+salmon-apps/scripts/gcp-test-env.sh \
+  --account YOU@EXAMPLE.ORG --billing-account BILLING_ACCOUNT_ID --project PROJECT_ID
+```
+
+- `SETUP_ONLY=1` stops before the tests. The setup can be run again: what is
+  in place is skipped.
+- The project is created in the account's only organization; pass
+  `--organization` or `--folder` if there are several. The budget is 5 units
+  of the billing account's currency (`--budget`).
+- A project that exists and that the binary did not create is refused.
+  `--adopt` uses it as it is; it is then never deleted. An adopted project's
+  budget is found by name: pass `--budget-name` if it already has one.
+- If the organization blocks service-account keys (section 5),
+  `--lift-key-policy` lifts that on this project while the key is created,
+  then puts it back. If the process is killed in between, remove the exception
+  as section 5 shows.
+- It also enables `compute.googleapis.com` and grants
+  `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, for tests
+  that make VMs. `--no-vms` leaves the three out; today's tests do not need
+  them.
+- `run down` keeps everything. With `--delete-on-down` in the declaration it
+  deletes the budget, the local key and the project, and only a project the
+  binary created.
+
+The sections below are the same setup by hand, and say why each piece is
+needed.
 
 ## 1. Create a project used only for these tests
 
@@ -284,7 +318,7 @@ name. The steps run in that order and nothing runs in parallel. A failure
 does not stop the later steps: `down`, clean-up and the sweep always run,
 and the test fails at the end listing every problem.
 
-Duration: 298 seconds for the one recorded run, in `europe-west1`.
+Duration: 298 and 195 seconds for the two recorded runs, in `europe-west1`.
 
 Each child process gets an empty pipe on standard input, never the
 terminal's. The salmon binaries read their directive from that pipe.

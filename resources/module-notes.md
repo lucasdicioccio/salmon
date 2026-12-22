@@ -226,12 +226,30 @@ semantics regardless of whether a node is as small as "create a file" or as larg
   key-free, redaction, key mode/location refusals, `liveRun` refusing an absent and a group-readable key before any
   child, the toy's own parser/configure and both folded graphs, the guide's API list equal to what the graphs enable
   plus Service Usage, `--json` pass lines encoded by `Salmon.Reporter.Tagged` from real `Act`s, listings, ownership,
-  clean-up scope). **Run: Layer 4 once, passed** (2026-12-22, `europe-west1`, 298 s, gcloud 596.0.0; the step table is
+  clean-up scope). **Run: Layer 4 twice, passed** (2026-12-22, `europe-west1`, 298 s and 195 s, gcloud 596.0.0; the step table is
   in `resources/gcp-toy-validation.md`). That run settled what was assumed before it: the guide's seven roles are
   enough (not that each is needed), the listings parse, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` covers `gcloud storage`
   and `artifacts` too, the check-less allowlists hold (`gcloud` and the root re-apply, nothing else), and the decoy
   deploys without `run.services.setIamPolicy`. Still unverified: cost, the enable-API step (the owner had enabled them),
   the failure paths (a step failing half-way, leftovers of an earlier run) and any other region.
+
+`GcpTestEnv` (`salmon-gcp-test-env`, in `salmon-apps`) is `resources/gcp-real-tests.md` as a graph: the project the
+  Layer 4 tier runs in, from an account, a billing account and a project name; `scripts/gcp-test-env.sh` then runs the
+  tier. Load-bearing: the project node is `ResourceManager.project` with its actions guarded by the label
+  `salmon-test-env=gcp-tests` (`readProjectState`): an existing project without it is refused unless `adopt`, and is
+  never deleted; every other `down` is blanked (`kept`) unless `deleteOnDown`, which `seedProblems` refuses with
+  `--adopt`. GCP answers "permission denied or it may not exist" for an unused id and for somebody else's project
+  alike; both read as absent, and the create then fails. Roles are checked by `roleGranted` (the member in an
+  unconditional binding of the role), because `Iam.iamBinding`'s own check (`interpretBindingPolicy`) looks for the role
+  line and the member line **anywhere** in the policy: with several roles and members it can answer `Success` for a
+  binding that is not there. That builtin check is unchanged (changing it would re-apply bindings for existing callers).
+  `withKeyException` lifts `iam.managed.disableServiceAccountKeyCreation` on the project, creates the key and removes
+  the exception in a `finally`; a killed process leaves it, and a policy the project already has is left alone. The
+  key's bytes are never read. `Billing.budgetThrough` is `budget` with `--billing-project` and a patient `up`: a user
+  login has no quota project for the Budgets API. `ready` has no check on purpose (it is one) and runs every pass.
+  **Run**: Layer 0 (`Test.GcpTestEnvSpec`); against the existing test project with `--adopt` (2026-12-22), two `up`s, the
+  second re-applying only nodes without a check; without `--adopt`, refused. **Not run**: creating a project, the key
+  and its exception, creating the budget through this binary, `--delete-on-down`, a folder or no parent.
 
 `SreBox.WireGuardMesh` (in `salmon-ops-recipes`) is a WireGuard mesh declared once (`MeshSeed`: peers with declared
 addresses, inline public keys, optional endpoints, groups; policies; routers) and unfolded by the pure `genHost`/`genAll`

@@ -1,0 +1,147 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Log"
+,"order":550
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-22T12:00:00Z"
+,"title": "Salmon's tests meet the real Google Cloud"
+}
+
+=base:topic.json
+{"topics":["log"]
+,"keywords":["gcp", "google cloud", "gcloud", "cloud run", "testing", "iam", "budget", "service account", "organization policy"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+Salmon's opt-in Google Cloud tests ran against a real project for the first time, twice, and passed. What they check, what setting the project up taught us, and the binary that now does the setup.
+
+=base:main-content.cmark
+
+# Salmon's tests meet the real Google Cloud
+
+Until this week, almost everything salmon's test suite knew about Google
+Cloud came from documentation. The tests compared rendered `gcloud` command
+lines, and fed hand-written JSON to the functions that read `gcloud`'s
+answers. That shows the code does what its author meant, not that Google
+agrees.
+
+On 22 December 2026 the opt-in tests ran against a real, disposable project
+for the first time. They passed, and passed again later that night. The first
+run took 298 seconds and the second 195. Nothing was left in the project
+either time.
+
+## What the tests check
+
+Two small declarations go through the real binaries:
+
+- a bucket, a service account, an Artifact Registry repository and two IAM
+  bindings (`salmon-gcp-toy`, tier 0);
+- one Cloud Run service, the account it runs as, and a secret it reads
+  (`salmon-cloudrun`).
+
+Each goes through the same steps. `run up` creates everything. A second
+`run up` must change nothing: every node that can check its effect finds it
+in place and is skipped. `run down` removes what salmon made, and a listing of
+the project confirms it.
+
+Then comes the test we cared about most. The harness deploys a Cloud Run
+service with the name salmon expects, but without salmon's label. `run down`
+must leave it alone, and `run up` must fail rather than deploy over it. Both
+did. Salmon should not touch what it cannot prove it made, and that is now
+shown against Google's own answers.
+
+## The setup taught us more than the tests
+
+The tests passed the first time. Preparing the project by hand, following our
+own guide, did not go as smoothly:
+
+- **A budget has the billing account's currency.** The guide said `5USD`. The
+  account was in euros, and Google only accepts the account's own currency.
+- **Creating a budget needs a project.** The Budgets API refuses a call made
+  with a personal login unless a project that has the API enabled is named
+  (`--billing-project`).
+- **New organizations block service-account keys.** The tests sign in with a
+  key, so creating one took an exception to the policy, on that project only.
+  Removing the exception failed the first time, because that call needed
+  another API enabled. It stayed in place a little longer than planned.
+- **Enabling Compute opens ports.** It created a default network whose
+  firewall rules accept SSH and RDP from anywhere. There was no machine
+  behind them, but tests that create VMs will need a network of their own.
+
+A budget, it is worth repeating, only sends alerts. It does not stop spending.
+
+## So the setup became a declaration
+
+Steps like these are what salmon is for, so they are now a binary,
+`salmon-gcp-test-env`. It takes an account, a billing account and a project
+name:
+
+```sh
+salmon-apps/scripts/gcp-test-env.sh \
+  --account YOU@EXAMPLE.ORG \
+  --billing-account BILLING_ACCOUNT_ID \
+  --project PROJECT_ID
+```
+
+The script declares the project, its budget, the APIs, the tests' service
+account with its roles and its key, then runs the tests. Some choices in it:
+
+- **It refuses a project it did not create**, unless told to adopt it. A typo
+  would otherwise change the billing and permissions of a real project.
+- **`run down` keeps everything by default.** Deleting has to be asked for in
+  the declaration, and even then only a project carrying the binary's label is
+  deleted.
+- **The key policy is lifted only on request**, on one project, while one key
+  is created. The exception is then removed, and if that fails the error says
+  how to do it by hand.
+
+Writing it also turned up a weak spot in an older node. The check of an IAM
+binding looks for the role and the account anywhere in the project's policy,
+not in the same binding, so it can report a grant that is not there. The new
+binary uses a strict check. The older node is not changed yet.
+
+## What has not been run
+
+- **The binary has not created a project.** It ran twice on the project we
+  had set up by hand, where the second pass changed nothing, and it refused
+  that project when not told to adopt it. Creating a project, its key and the
+  policy exception, and deleting it all again, are covered by in-process tests
+  only.
+- **Load balancers, virtual machines and DNS** are not in the real-project
+  tests.
+- **We have not measured the cost.** Billing data arrives later. From list
+  prices we expect a few cents per run.
+
+Next on the plan are two tests on small VMs: a WireGuard tunnel between two
+regions, and a Patroni cluster that loses its leader while a client keeps
+writing. On local virtual machines the Patroni scenario passes. The WireGuard
+one passed every step but the last, the teardown, which has been fixed since
+and not run again there. Neither has run in a cloud.
+
+To run the tests in a project of your own, start with the
+[setup guide](/docs-gcp-real-tests.html). For what each Google Cloud module
+can build and how far it has been tested, see
+[Google Cloud in salmon](/log-gcp-coverage.html).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

@@ -318,6 +318,13 @@ budgetTests =
     , testCase "problems: amount, currency, name, thresholds" $ do
         assertEqual "" [] (Billing.budgetProblems bud)
         assertEqual "" 4 (length (Billing.budgetProblems bud{Billing.bgUnits = 0, Billing.bgCurrency = "eur", Billing.bgDisplayName = "", Billing.bgThresholds = [Billing.ThresholdRule 0 Billing.CurrentSpend]}))
+    , testCase "through a project: every command names it, and the node is the same one" $ do
+        let through = Billing.throughProject (Project "quota-p") Billing.billingCommand
+            cmds = [Billing.BudgetsList bud.bgAccount, Billing.BudgetsCreate bud, Billing.BudgetsUpdate "b" bud, Billing.BudgetsDelete "b"]
+            e = only (Billing.budget silent ignoreTrack bud)
+            e' = only (Billing.budgetThrough (Project "quota-p") silent ignoreTrack bud)
+        mapM_ (\c -> assertEqual "" (argsOf (prepare Billing.billingCommand c) <> ["--billing-project", "quota-p"]) (argsOf (prepare through c))) cmds
+        assertEqual "" (e.ref, e.help, e.notes) (e'.ref, e'.help, e'.notes)
     , testCase "the node: help names amount and account; notes the rules and scope" $ do
         let e = only (Billing.budget silent ignoreTrack bud)
         assertEqual "" "budget monthly of 100EUR on billing account 000000-111111-222222" e.help

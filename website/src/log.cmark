@@ -44,6 +44,9 @@ the [module notes](/docs-module-notes.html) disagree, the notes are newer.
   declarations from a registry, signed, with status flowing back.
 - [**The tunnel's modes**](/log-tunnel-modes.html): exposing a machine behind
   NAT through a public edge, and the four ways a machine can join.
+- [**Salmon's tests meet the real Google Cloud**](/log-gcp-real-run.html): the
+  first runs against a real project, what the setup taught us, and the binary
+  that now does it.
 
 The same list as a feed: [log.atom](/topics/log.atom).
 
