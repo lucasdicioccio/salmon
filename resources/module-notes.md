@@ -511,6 +511,35 @@ with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the
 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2
 suites (no edge image here).
 
+## `experiments/purescript-purust/`: a PureScript port of the core, compiled with purust (feature `5b569ad9`)
+
+**Not a package of anything**: outside `cabal.project`, outside the `rs/` cargo workspace, built by
+no default build, test run or workflow. It is the experiment behind `specs/purescript-purust-study.md`
+(read that for the findings and the recommendation, which is **not** to rewrite), kept so the
+comparison can be repeated. Its `README.md` has the pins and the exact steps.
+
+- **What it is.** `salmon-core` module for module, plus `foldDag` (per node, with conflicts),
+  `record`, `fromMagma` and `stuck` from `Salmon.Op.Dag`, plus `Test.GraphFixture`, in PureScript
+  (`src/`). `haskell-ref/` is a cabal project of its own that prints the same lines from salmon's
+  real `Salmon.Op.*` and the real `Test.GraphFixture` (read in place through `hs-source-dirs`, not
+  copied): **if `foldDag`'s order or `Test.GraphFixture`'s unfold changes, the two stop agreeing,
+  and that is the Haskell side moving, not a defect here.**
+- **Two things the port had to change, which a reader of the Haskell should know are load-bearing.**
+  `expand` in `Identity` is lazy and the per-node fold depends on it: the port's pure evaluation
+  monad is `Lazy`, and a strict `expand` builds every occurrence. `mkRef` hashes with `hashable`
+  (64-bit, unspecified across versions): the port uses the kind and key text, so its `Ref`s are not
+  salmon's.
+- **Third-party code is never tracked.** purust (a 440 MB prebuilt compiler), its library ports and
+  the crates are fetched by the README's steps at recorded pins, and run only in a container.
+- **What was run** (2026-12-22): purust 1.0.0 on the experiment, the result built for x86_64 and
+  aarch64, glibc and static musl; the x86_64 binaries run in a container and the aarch64 ones under
+  `qemu-aarch64`; the same source through `purs` on Node; the Haskell reference on the host; equal
+  result lines across all of them on seven shapes up to 1 000 000 nodes. **Not run:** purust built
+  from source, any effectful part of `salmon-ops` in PureScript, a real aarch64 machine, a static or
+  aarch64 build of the Haskell code.
+- **Found on the way:** `salmon-ops` does not compile with its `http-server` flag off at `1c2d422`
+  (`Salmon.Builtin.CommandLine` uses names the `src-no-http-server` stub does not export). Not fixed.
+
 ## `rs/`: experimental Rust clients of `run serve --http`
 
 (The workspace also holds the tunnel's join kit, `rs/salmon-tunnel-kit`, and PID 1,

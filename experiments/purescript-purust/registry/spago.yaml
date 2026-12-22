@@ -1,0 +1,23 @@
+package:
+  name: salmon-core-purs-experiment
+  dependencies:
+    - arrays
+    - console
+    - contravariant
+    - control
+    - effect
+    - foldable-traversable
+    - free
+    - identity
+    - integers
+    - lazy
+    - lists
+    - maybe
+    - newtype
+    - ordered-collections
+    - prelude
+    - st
+    - tuples
+workspace:
+  packageSet:
+    registry: 77.10.1

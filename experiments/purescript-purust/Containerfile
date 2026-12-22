@@ -1,0 +1,8 @@
+# The build and run environment of the experiment: a Rust toolchain with the
+# cross targets, qemu-user to run the aarch64 result, and GNU time.
+# purust itself is not baked in: it is mounted read-only at run time.
+FROM docker.io/library/rust:1-trixie@sha256:8bece81029a52ffc1e021b36a8488a00df85aed23332054ac1040d83d6f23e16
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross musl-tools qemu-user time binutils file \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
