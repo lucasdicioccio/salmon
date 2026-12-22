@@ -80,6 +80,8 @@ module Test.Harness (
     defaultVmRootfsBase,
     VmAccess (..),
     withVmAtSized,
+    withVmOnDisk,
+    DiskVm (..),
     defaultVmMemoryMb,
     sshToVm,
     sshArgv,
@@ -132,7 +134,7 @@ import System.Directory (XdgDirectory (XdgConfig), canonicalizePath, createDirec
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO (Handle, SeekMode (AbsoluteSeek), hPutStrLn, stderr)
+import System.IO (Handle, IOMode (WriteMode), SeekMode (AbsoluteSeek), hPutStrLn, hSetFileSize, stderr, withFile)
 import System.Posix.IO (FdOption (CloseOnExec), LockRequest (WriteLock), OpenFileFlags (cloexec, creat), OpenMode (ReadWrite), closeFd, createPipe, defaultFileFlags, fdToHandle, openFd, setFdOption, setLock, waitToSetLock)
 import System.IO.Temp (withSystemTempDirectory, withTempDirectory)
 import System.IO.Unsafe (unsafePerformIO)
@@ -140,7 +142,7 @@ import System.Posix.Files (fileAccess, setFileCreationMask, setFileMode)
 import System.Posix.Types (FileMode)
 import System.Posix.Process (getProcessID)
 import System.Posix.User (getEffectiveUserID, getLoginName)
-import System.Process (CmdSpec (..), CreateProcess (cmdspec), readProcessWithExitCode)
+import System.Process (CmdSpec (..), CreateProcess (cmdspec), createProcess, proc, readProcessWithExitCode, terminateProcess, waitForProcess)
 
 -- | Build a reporter that accumulates every emitted value, in order, plus a
 -- way to read them back out. Good enough for single-threaded test runs.
@@ -928,7 +930,9 @@ macForAddr addr =
 -- 'vmTap' is the guest's tap on the shared bridge, for a spec that
 -- partitions it ('detachFromBridge'). 'vmMonitorSocket' is qemu's monitor,
 -- for a spec that resets or pauses the guest ('Qemu.reset').
-data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath, vmTap :: LinuxBridge.DevName, vmMonitorSocket :: FilePath}
+--
+-- 'vmSshOptions' go to every @ssh@ and @scp@ (a guest that is not on port 22).
+data VmAccess = VmAccess {vmRemote :: Ssh.Remote, vmIdentityFile :: FilePath, vmTap :: LinuxBridge.DevName, vmMonitorSocket :: FilePath, vmSshOptions :: [String]}
 
 {- | Boots a VM from an already-prepared 'Salmon.Builtin.Nodes.Debian.Debootstrap.RootTree'
 directory (built and populated by the caller — this harness does not run
@@ -1015,6 +1019,91 @@ withVmAtSized memoryMb addr rootfs act = withVmTreesAt [addr] [rootfs] $ do
         login <- ensureVmSshAccess tmpdir rootfs
         bootVmAt memoryMb tmpdir login addr rootfs act
 
+-- | A guest of 'withVmOnDisk'.
+data DiskVm = DiskVm
+    { diskVmMemoryMb :: Int
+    , diskVmCpus :: Int
+    , diskVmDiskGb :: Int
+    -- ^ a sparse file in the test's temporary directory, gone with it
+    }
+    deriving (Eq, Show)
+
+{- | A guest whose root is a disk of its own and which can reach the
+internet: for what installs packages or runs containers. It boots @rootfs@
+as the others do, copies it to the disk, and moves there with @systemctl
+soft-reboot@, so nothing the action does is written to the tree (and @apt@
+is not slowed by 9p).
+
+Its network is qemu's own user-mode one: no tap, no bridge and no address of
+the tier's, only a free port of this machine's loopback for ssh. 'vmTap' is
+therefore no device. qemu is a child of this process, killed with it.
+-}
+withVmOnDisk :: DiskVm -> FilePath -> (VmAccess -> IO a) -> IO a
+withVmOnDisk vm rootfs act = withVmTreesAt [] [rootfs] $ do
+    base <- shortTempBase
+    withTempDirectory base "salmon-ops-recipes-test-vm" $ \sockets -> withTempDir $ \tmpdir -> do
+        VmLogin identityFile caArg <- ensureVmSshAccess tmpdir rootfs
+        port <- freeTcpPort
+        (kernel, initrd) <- Qemu.resolveKernelInitrd rootfs
+        kvm <- kvmUsable
+        let disk = tmpdir </> "disk.img"
+            console = tmpdir </> "console.log"
+            monitorSocket = sockets </> "monitor.sock"
+            args =
+                [ "-name"
+                , "salmon-test-disk-vm"
+                , "-nodefaults"
+                , "-display"
+                , "none"
+                , "-m"
+                , show vm.diskVmMemoryMb
+                , "-smp"
+                , show vm.diskVmCpus
+                , "-fsdev"
+                , "local,id=root,path=" <> rootfs <> ",security_model=passthrough"
+                , "-device"
+                , "virtio-9p-pci,fsdev=root,mount_tag=vroot"
+                , "-drive"
+                , "file=" <> disk <> ",format=raw,if=virtio,cache=unsafe"
+                , "-kernel"
+                , kernel
+                , "-initrd"
+                , initrd
+                , "-append"
+                , Text.unpack (Qemu.kernelCmdlineWith ["ip=10.0.2.15::10.0.2.2:255.255.255.0::eth0:off", caArg])
+                , "-netdev"
+                , "user,id=net0,hostfwd=tcp:127.0.0.1:" <> Text.unpack port <> "-:22"
+                , "-device"
+                , "virtio-net-pci,netdev=net0"
+                , "-monitor"
+                , "unix:" <> monitorSocket <> ",server=on,wait=off"
+                , "-serial"
+                , "file:" <> console
+                ]
+                    <> (if kvm then ["-enable-kvm", "-cpu", "host"] else [])
+            access = VmAccess (Ssh.Remote "root" "127.0.0.1") identityFile "none" monitorSocket ["-o", "Port=" <> Text.unpack port]
+        withFile disk WriteMode $ \h -> hSetFileSize h (fromIntegral vm.diskVmDiskGb * 1024 * 1024 * 1024)
+        bracket
+            (Binary.detachedStdin (proc "qemu-system-x86_64" args) createProcess)
+            (\(_, _, _, ph) -> terminateProcess ph >> waitForProcess ph)
+            $ \_ ->
+                (waitForSsh access >> ontoDisk access >> act access)
+                    `onException` (readFile console >>= \c -> hPutStrLn stderr ("withVmOnDisk: the end of the guest's console:\n" <> unlines (reverse (take 40 (reverse (lines c))))))
+  where
+    ontoDisk access = do
+        (code, _, err) <-
+            sshToVm access . pure . quoteForRemoteShell $
+                "set -e; mkfs.ext4 -q /dev/vda; mkdir -p /run/nextroot; mount /dev/vda /run/nextroot; cp -ax / /run/nextroot/;"
+                    <> " rm -f /run/nextroot/etc/resolv.conf; echo nameserver 10.0.2.3 > /run/nextroot/etc/resolv.conf; sync"
+        unless (code == ExitSuccess) $ fail ("withVmOnDisk: copying the tree to the disk: " <> err)
+        -- it takes the connection down with it
+        _ <- sshToVm access ["systemctl", "soft-reboot"]
+        onExt4 access (60 :: Int)
+    onExt4 _ 0 = fail "withVmOnDisk: the guest did not come back on its disk"
+    onExt4 access n = do
+        (code, out, _) <- sshToVm access ["-o", "ConnectTimeout=2", "stat", "-f", "-c", "%T", "/"]
+        unless (code == ExitSuccess && "ext" `isInfixOf` out) $ threadDelay 1000000 >> onExt4 access (n - 1)
+
 {- | Several guests booted from /one/ rootfs at once, one per address, all
 up before the action runs and all taken down after it, however it exits.
 
@@ -1083,7 +1172,7 @@ bootVmAt memoryMb tmpdir (VmLogin identityFile caArg) addr rootfs act = do
     -- the only thing standing between a thrown exception and an orphaned
     -- qemu process.
     bracket
-        (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName monitorSocket))
+        (pure (VmAccess (Ssh.Remote "root" addr) identityFile tapName monitorSocket []))
         (const (void (runDown vmOp)))
         (\access -> (waitForSsh access `onException` reportVmUnit) >> act access)
   where
@@ -1252,8 +1341,9 @@ sshArgv access args =
           , "IdentitiesOnly=yes"
           , "-i"
           , access.vmIdentityFile
-          , Text.unpack (Ssh.loginAtHost access.vmRemote)
           ]
+            <> access.vmSshOptions
+            <> [Text.unpack (Ssh.loginAtHost access.vmRemote)]
             <> args
         )
 
@@ -1307,19 +1397,20 @@ scpToVm access localPath remotePath = do
     (code, out, err) <-
         readProcessWithExitCode
             "scp"
-            [ "-o"
-            , "BatchMode=yes"
-            , "-o"
-            , "StrictHostKeyChecking=no"
-            , "-o"
-            , "UserKnownHostsFile=/dev/null"
-            , "-o"
-            , "IdentitiesOnly=yes"
-            , "-i"
-            , access.vmIdentityFile
-            , localPath
-            , Text.unpack (Ssh.loginAtHost access.vmRemote) <> ":" <> remotePath
-            ]
+            ( [ "-o"
+              , "BatchMode=yes"
+              , "-o"
+              , "StrictHostKeyChecking=no"
+              , "-o"
+              , "UserKnownHostsFile=/dev/null"
+              , "-o"
+              , "IdentitiesOnly=yes"
+              , "-i"
+              , access.vmIdentityFile
+              ]
+                <> access.vmSshOptions
+                <> [localPath, Text.unpack (Ssh.loginAtHost access.vmRemote) <> ":" <> remotePath]
+            )
             ""
     case code of
         ExitSuccess -> pure ()
