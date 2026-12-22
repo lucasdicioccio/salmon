@@ -237,7 +237,7 @@ import Network.Wai (Application, Request, Response)
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WarpTLS as WarpTLS
-import Salmon.Actions.Serve.HttpBind (Bind (..), SessionPolicy (..), TlsBind (..), TokenError (..), defaultSessionPolicy, readTokenFile)
+import Salmon.Actions.Serve.HttpBind (Access (..), Bind (..), SessionPolicy (..), TlsBind (..), TokenError (..), defaultSessionPolicy, readTokenFile)
 
 import qualified Salmon.Actions.Serve as Serve
 import Salmon.Actions.Serve (Attributed (..), Declaration, EpochId, Line (..), NodeState (..), Origin (..), Producer (..), World (..))
@@ -287,19 +287,6 @@ data Server = Server
     , serverAccess :: Access
     -- ^ whether @POST \/command@ is taken at all ('ReadOnly': never)
     }
-
-{- | What the HTTP surface lets a client do. 'ReadWrite' is every version of
-@--http@ before the choice existed; 'ReadOnly' (@run serve --http-read-only@)
-answers every @POST \/command@ with @403@ whatever the line, before the body
-is read or anything is queued, on every listener of the server alike, so no
-HTTP request can change what the loop converges towards, its supervision,
-or end it. The reads, @\/events@ and the page are unchanged, and the page
-asks @GET \/access@ to hide its buttons. The loop's other inputs (stdin,
-@--listen@'s socket) are not this server's to restrict: the operator who
-started the loop keeps control of it.
--}
-data Access = ReadWrite | ReadOnly
-    deriving (Eq, Show)
 
 accessName :: Access -> Text
 accessName ReadWrite = "read-write"

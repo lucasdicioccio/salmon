@@ -16,6 +16,7 @@ import Data.Aeson (Value (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Char (isAlphaNum)
 import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -47,7 +48,38 @@ tests =
         , testCase "the refusal names the flag and both options" $ do
             let msg = Text.pack CLI.httpServerUnavailable
             mapM_ (\w -> assertBool (Text.unpack w) (w `Text.isInfixOf` msg)) ["-http-server", "--http ", "--http-tcp"]
+        , testCase "the flag-off stub has every name CommandLine takes from Serve.Http" stubCoversCommandLine
         , testCase "built with -http-server: no warp, warp-tls or wai in the library's plan (opt-in)" withoutHttpServer
+        ]
+
+{- | What the opt-in build would find, for the price of reading three files:
+@Http.ReadOnly@ and @Http.withHttpServerAccess@ once reached "CommandLine"
+without the stub learning of them, and nothing built with the flag off for
+months. Reads names, not types: the build is still the real check.
+-}
+stubCoversCommandLine :: IO ()
+stubCoversCommandLine = do
+    root <- projectRoot =<< getCurrentDirectory
+    let source path = Text.pack <$> readFile (root </> "salmon-ops" </> path)
+    commandLine <- source "src/Salmon/Builtin/CommandLine.hs"
+    stub <- source "src-no-http-server/Salmon/Actions/Serve/NoHttp.hs"
+    bind <- source "src/Salmon/Actions/Serve/HttpBind.hs"
+    let used = Set.fromList (concatMap namesIn (Text.lines commandLine))
+        -- the text from a module's name to its "where", and, for HttpBind
+        -- (which the stub re-exports whole), everything it declares
+        exports src = Set.fromList (Text.split (not . nameChar) (fst (Text.breakOn ") where" (snd (Text.breakOn "\nmodule " src)))))
+        known = exports stub <> exports bind <> Set.fromList (Text.split (not . nameChar) (Text.unlines (filter ("    " `Text.isPrefixOf`) (Text.lines bind))))
+    assertBool "CommandLine uses Http.withHttpServerAccess" (Set.member "withHttpServerAccess" used)
+    assertEqual "names CommandLine uses that the stub lacks" [] (Set.toList (used `Set.difference` known))
+  where
+    nameChar c = isAlphaNum c || c == '_' || c == '\''
+    -- Http.name, but neither Registry.Http.name nor a comment's Serve.Http
+    namesIn line =
+        [ name
+        | (before, rest) <- Text.breakOnAll "Http." line
+        , not (Text.any (\c -> nameChar c || c == '.') (Text.takeEnd 1 before))
+        , let name = Text.takeWhile nameChar (Text.drop 5 rest)
+        , not (Text.null name)
         ]
 
 optInEnv :: String
