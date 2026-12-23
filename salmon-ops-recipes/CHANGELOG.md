@@ -1,5 +1,11 @@
 # Revision history for salmon-ops-recipes
 
+## Unreleased
+
+* `SreBox.MicroDNSZone` (new): microdns as the authoritative server of one delegated zone.
+* `SreBox.MicroDNS`: `UnitOptions` gained `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and
+  `unit_fresh` (breaking for code building the record without `defaultUnitOptions`); the defaults render what they did.
+
 ## 0.5.0.0 -- 2026-12-13
 
 Requires `salmon-ops ^>=0.5.0.0`, whose exports changed and some of whose nodes render

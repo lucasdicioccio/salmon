@@ -172,10 +172,30 @@ data UnitOptions
     -- run directory: for a setup whose binary, cert, key and secret are made
     -- on the same machine (the tunnel edge), the nodes making them, and any
     -- firewall rule that must be in place before microdns listens.
+    , unit_dns_bind_address :: Maybe Text
+    -- ^ @--dnsBindAddress@: the one address DNS is served on, instead of
+    -- every address. Needed next to a resolver holding port 53 on loopback.
+    , unit_web_bind_address :: Maybe Text
+    -- ^ @--webBindAddress@: the one address of the registration API, instead
+    -- of every IPv4 address.
+    , unit_hardening :: Systemd.Hardening
+    , unit_fresh :: Bool
+    -- ^ 'Systemd.systemdServiceWatchingFresh' instead of
+    -- 'Systemd.systemdServiceWatchingKeyed', with microdns's binary watched
+    -- too: the files are copied before their digest is taken, so a second
+    -- @run up@ rewrites and restarts nothing, and a new binary restarts it.
     }
 
 defaultUnitOptions :: UnitOptions
-defaultUnitOptions = UnitOptions{unit_watch_zone = False, unit_prerequisites = Nothing}
+defaultUnitOptions =
+    UnitOptions
+        { unit_watch_zone = False
+        , unit_prerequisites = Nothing
+        , unit_dns_bind_address = Nothing
+        , unit_web_bind_address = Nothing
+        , unit_hardening = Systemd.noHardening
+        , unit_fresh = False
+        }
 
 -- | The unit 'systemdMicroDNS' writes, in @\/etc\/systemd\/system@ ('unitFilePath').
 unitTarget :: Systemd.UnitTarget
@@ -188,6 +208,12 @@ unitFilePath = "/etc/systemd/system" </> Text.unpack unitTarget
 zoneFilePath :: FilePath
 zoneFilePath = "/opt/rundir/microdns/microdns.zone"
 
+binaryPath, hmacSecretFile, keyPath, pemPath :: FilePath
+binaryPath = "/opt/rundir/microdns/bin/microdns"
+hmacSecretFile = "/opt/rundir/microdns/microdns.secret"
+pemPath = "/opt/rundir/microdns/cert.pem"
+keyPath = "/opt/rundir/microdns/cert.key"
+
 -- | 'systemdMicroDNS' with 'UnitOptions'.
 systemdMicroDNSWith :: Reporter Report -> UnitOptions -> MicroDNSSetup -> Op
 systemdMicroDNSWith r opts arg = packagesKept $
@@ -196,10 +222,17 @@ systemdMicroDNSWith r opts arg = packagesKept $
     -- box serving the expired one until someone restarts it by hand. Keyed,
     -- because the key and the secret must not have a plain digest in a
     -- world-readable unit file.
-    Systemd.systemdServiceWatchingKeyed watched (contramap SetupSystemd r) Debian.systemctl trackConfig config
+    watching watched (contramap SetupSystemd r) Debian.systemctl trackConfig (unitConfig opts arg)
   where
+    watching
+        | opts.unit_fresh = Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest
+        | otherwise = Systemd.systemdServiceWatchingKeyed
+
     watched :: [FilePath]
-    watched = [pemPath, keyPath, hmacSecretFile] <> [zoneFile | opts.unit_watch_zone]
+    watched =
+        [pemPath, keyPath, hmacSecretFile]
+            <> [zoneFilePath | opts.unit_watch_zone]
+            <> [binaryPath | opts.unit_fresh]
 
     afterPrerequisites :: Op -> Op
     afterPrerequisites o = case opts.unit_prerequisites of
@@ -221,46 +254,41 @@ systemdMicroDNSWith r opts arg = packagesKept $
     localDnsSetup =
         op "dns-setup" (deps [localDNSZoneFile]) id
       where
-        localDNSZoneFile = dnsZoneFile zoneFile arg.microdns_setup_zoneFileContents
+        localDNSZoneFile = dnsZoneFile zoneFilePath arg.microdns_setup_zoneFileContents
 
-    config :: Systemd.Config
-    config = Systemd.Config Systemd.System "/etc/systemd/system" tgt unit service install
-
-    tgt :: Systemd.UnitTarget
-    tgt = unitTarget
-
-    hmacSecretFile, zoneFile, keyPath, pemPath :: FilePath
-    hmacSecretFile = "/opt/rundir/microdns/microdns.secret"
-    zoneFile = zoneFilePath
-    pemPath = "/opt/rundir/microdns/cert.pem"
-    keyPath = "/opt/rundir/microdns/cert.key"
-
+-- | What 'systemdMicroDNSWith' runs, from fixed paths under its run directory.
+unitConfig :: UnitOptions -> MicroDNSSetup -> Systemd.Config
+unitConfig opts arg = Systemd.Config Systemd.System "/etc/systemd/system" unitTarget unit service install
+  where
     unit :: Systemd.Unit
     unit = Systemd.Unit "MicroDNS from Salmon" "network-online.target"
 
     service :: Systemd.Service
-    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/microdns" Systemd.noHardening
+    service = Systemd.Service Systemd.Simple "root" "root" "007" start Systemd.OnFailure Systemd.Process "/opt/rundir/microdns" opts.unit_hardening
 
     start :: Systemd.Start
     start =
         Systemd.Start
-            "/opt/rundir/microdns/bin/microdns"
-            [ "tls"
-            , "--webPort"
-            , Text.pack (show arg.microdns_setup_portnum)
-            , "--dnsPort"
-            , "53"
-            , "--dnsApex"
-            , arg.microdns_setup_apex
-            , "--webHmacSecretFile"
-            , Text.pack hmacSecretFile
-            , "--zoneFile"
-            , Text.pack zoneFile
-            , "--certFile"
-            , Text.pack pemPath
-            , "--keyFile"
-            , Text.pack keyPath
-            ]
+            binaryPath
+            ( [ "tls"
+              , "--webPort"
+              , Text.pack (show arg.microdns_setup_portnum)
+              , "--dnsPort"
+              , "53"
+              , "--dnsApex"
+              , arg.microdns_setup_apex
+              , "--webHmacSecretFile"
+              , Text.pack hmacSecretFile
+              , "--zoneFile"
+              , Text.pack zoneFilePath
+              , "--certFile"
+              , Text.pack pemPath
+              , "--keyFile"
+              , Text.pack keyPath
+              ]
+                <> concat [["--dnsBindAddress", a] | Just a <- [opts.unit_dns_bind_address]]
+                <> concat [["--webBindAddress", a] | Just a <- [opts.unit_web_bind_address]]
+            )
 
     install :: Systemd.Install
     install = Systemd.Install "multi-user.target"
