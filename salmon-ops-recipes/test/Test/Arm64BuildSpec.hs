@@ -222,6 +222,7 @@ containerfiles = do
     take 1 ls @?= ["FROM " <> arm64Base]
     assertBool "ghcup for arm64" (any ("/aarch64-linux-ghcup-" `Text.isInfixOf`) ls && any (ghcupArm64Sha256 `Text.isInfixOf`) ls)
     assertBool "nothing for x86_64" (not (any ("x86_64" `Text.isInfixOf`) ls))
+    assertBool "GHC without its HTML documentation" ("RUN ghcup install ghc 9.10.3 --set --install-targets 'install_bin install_lib install_extra install_man install_data update_package_db' \\" `elem` ls)
     -- the function it is made with rendered this before it took an architecture
     contentDigest (Text.encodeUtf8 (GuestFixtures.renderContainerfileFor GuestFixtures.MuslStatic)) @?= "79b680b2e2ae273f613507e377efc4cef7e64f848fe1e9a72b42dd20f5fdb012"
 
