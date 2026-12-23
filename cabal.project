@@ -1,4 +1,9 @@
 packages: salmon-core salmon-ops salmon-ops-recipes salmon-apps
 
+-- Modules of one package compile in parallel, sharing the --jobs slots between cabal and GHC.
+-- Needs cabal >= 3.12 and GHC >= 9.8; an older one warns and builds as before.
+-- Turn it off for one build with --no-semaphore.
+semaphore: True
+
 -- acme-not-a-joke, prodapi-*, and purescript-bridge are resolved from Hackage (they used to be
 -- pinned source-repository-package entries); nothing is pinned here anymore.

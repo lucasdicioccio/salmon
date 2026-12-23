@@ -56,8 +56,12 @@ cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental  
   (tracked) holds only `ignore-project: False`; nothing here depends on `dhall-json` any more.
   The experimental package needs `acme-not-a-joke ^>=0.3` (no `allow-newer` since 0.2), and
   several external bounds are wide ranges so it resolves with `kitchen-sink` (`RELEASING.md`).
+- `cabal.project` sets `semaphore: True`: cabal and GHC share the `--jobs` slots, so a package's
+  modules compile in parallel (cabal >= 3.12, GHC >= 9.8; measurements in the notes, "semaphore").
+  On a machine short of memory pass `-j<n>`, or `--no-semaphore`. A cabal config with no `jobs:` gives one slot.
 - `cabal.perso.project` is gitignored and not in the tree: create it at the repository root with
-  the one line `packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`.
+  the line `packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental`,
+  and `semaphore: True` (it does not read `cabal.project`).
   `salmon-personal-apps` (also gitignored) is the author's own package; add it to `packages:`
   only where it exists. Why nothing else is needed: "without the author's" in `resources/module-notes.md`.
 - Test layers: Layer 0 is pure/in-process (graph shape, rendered scripts, parsers); Layer 2 runs

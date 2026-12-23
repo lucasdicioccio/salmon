@@ -453,6 +453,20 @@ harmless. `cabal.perso.project` (untracked,
 gitignored, alongside its `.perso.project.local`) carries an extra `salmon-personal-apps` package
 used only by the author's personal, non-public binaries.
 
+**`semaphore: True` in `cabal.project`** (feature `e3202bf9`, 2026-12-23). cabal makes a semaphore with the `--jobs`
+slots and passes it to GHC (`-jsem`), so the modules of one package compile in parallel. `jobs` itself stays the user's:
+cabal's generated config has `jobs: $ncpus`; a config file with no `jobs:` line gives a semaphore of one slot.
+Checked with `cabal build -v2` (the `-jsem` flag on GHC's command line): cabal 3.16.1.0 and 3.12.1.0 (the release
+workflow's) with GHC 9.10.3 and 9.8.2 on glibc, and cabal 3.16.1.0 in the Alpine guest builder. cabal 3.10.3.0 prints
+`Unrecognized field 'semaphore'` and builds as before. A GHC older than 9.8 was not run; cabal 3.12's binary holds
+the message "-jsem is not supported by the selected compiler, falling back to normal parallelism control".
+No unit id in the plan changes (232 compared), so the store is not rebuilt, and an existing `dist-newstyle` stays up to date.
+Measured on a shared 8-thread laptop, one clean `cabal build all` each, dependencies ready: 550 s without, 349 s with;
+peak anonymous memory of the build's processes 3.9 GB and 4.2 GB. The release workflow's build imitated (cabal 3.12.1.0,
+pinned to 4 CPUs, empty store) gains little, dependencies being most of it: 1003 s without, 911 s with, peak 2.1 GB and
+1.8 GB; an earlier pair, its second half beside other sessions' builds, went the other way (1046 s without, 1296 s with).
+**Not run**: the release workflow itself (it runs only on a `v*` tag), `scripts/release-hackage.sh`, the test suites.
+
 **Building the experimental package without the author's `cabal.perso.project`.** The file is
 never committed (`.gitignore` lists it, `cabal.perso.project.local` and `salmon-personal-apps/`).
 A file at the repository root with only

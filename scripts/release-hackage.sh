@@ -176,6 +176,7 @@ done
 {
   echo "packages:"
   for p in "${PACKAGES[@]}"; do echo "  $UNPACK/$p-${VER[$p]}"; done
+  echo "semaphore: True"   # as in the repo's cabal.project
   # carry the repo's solver tweaks (allow-newer), not its package list
   if [ -f cabal.project.local ]; then grep -v '^ignore-project' cabal.project.local || true; fi
 } > "$UNPACK/cabal.project"
