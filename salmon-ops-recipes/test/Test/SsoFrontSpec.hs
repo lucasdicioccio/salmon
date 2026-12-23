@@ -17,8 +17,10 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.IO as TextIO
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
+import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (Gen, counterexample, elements, forAll, listOf, oneof, resize, testProperty, (==>))
@@ -33,7 +35,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
 import qualified SreBox.SsoFront as Sso
-import Test.Harness (withTempDir)
+import Test.Harness (runUp, withTempDir)
 
 tests :: TestTree
 tests =
@@ -121,6 +123,10 @@ tests =
             one tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp "10.0.0.2/x" 8080}
             one tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp "10.0.0.2" 0}
             one tunnelFront{Sso.ssoAllow = Sso.AllowGitHubLogins []}
+            one googleFront{Sso.ssoAllow = Sso.AllowEmailsFile "allowed"}
+            one googleFront{Sso.ssoAllow = Sso.AllowEmailsFile "/srv/sso/client-secret"}
+            one googleFront{Sso.ssoMessage = Just " "}
+            one googleFront{Sso.ssoMessage = Just "one\ntwo"}
         , testCase "a TCP upstream, in the host's network: the quadlet" $ do
             assertEqual "" [] (Sso.frontProblems tunnelFront)
             assertEqual "" [] (Quadlet.containerProblems (Sso.frontContainer tunnelFront))
@@ -167,6 +173,58 @@ tests =
                     assertBool (show file.extension.notes) (any (FS.hashBytes "" `Text.isInfixOf`) file.extension.notes)
                 )
                 [googleFront, tunnelFront, googleFront{Sso.ssoProvider = Sso.Oidc "https://idp.example.net"}]
+        , testCase "a file of emails: bound, watched, and written by nobody here" $ do
+            let s = googleFront{Sso.ssoAllow = Sso.AllowEmailsFile "/srv/sso/allowed"}
+                c = Sso.frontContainer s
+                files = [act.extension.ref | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp s))))]
+            assertEqual "" [] (Sso.frontProblems s)
+            assertBool "" ("--authenticated-emails-file=/etc/sso/allowed-emails" `elem` Sso.frontArgs s)
+            assertBool "" (not (any ("--email-domain" `Text.isPrefixOf`) (Sso.frontArgs s)))
+            assertBool "" ("/srv/sso/allowed" `elem` Quadlet.watchedFiles c)
+            assertBool "" ("Volume=/srv/sso/allowed:/etc/sso/allowed-emails:ro" `elem` Text.lines (Quadlet.renderContainer c))
+            assertBool "" (mkRef "file-contents" ("/srv/sso/allowed" :: FilePath) `notElem` files)
+        , testCase "a message: the sign-in page is back, and says it; so does the page of a refusal" $ do
+            let s = tunnelFront{Sso.ssoMessage = Just "only the team, ask <ops> {{.Footer}}"}
+                args = Sso.frontArgs s
+                c = Sso.frontContainer s
+                page = mkRef "file-contents" ("/etc/salmon-sso/serve-sso/error.html" :: FilePath)
+                dag = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp s))
+                said = "only the team, ask &lt;ops&gt; &#123;&#123;.Footer&#125;&#125;"
+            assertEqual "" [] (Sso.frontProblems s)
+            assertEqual "" [] (Quadlet.containerProblems c)
+            assertBool (show args) (("--banner=" <> said) `elem` args)
+            assertBool (show args) (not (any ("--skip-provider-button" `Text.isPrefixOf`) args))
+            assertBool "" (said `Text.isInfixOf` Sso.messagePage "only the team, ask <ops> {{.Footer}}")
+            assertBool "" (("--custom-templates-dir=/etc/sso/templates") `elem` args)
+            assertBool "" ("Volume=/etc/salmon-sso/serve-sso/error.html:/etc/sso/templates/error.html:ro" `elem` Text.lines (Quadlet.renderContainer c))
+            assertBool "read at start only, so watched" ("/etc/salmon-sso/serve-sso/error.html" `elem` Quadlet.watchedFiles c)
+            assertBool "" (page `Set.member` reachable dag (mkRef "file-contents" ("/etc/containers/systemd/serve-sso.container" :: FilePath)))
+        , testCase "the page of a message is readable by the front, and made so again" $ withTempDir $ \tmp -> do
+            page <- maybe (assertFailure "no page") pure (Sso.messagePageFile tunnelFront{Sso.ssoMessage = Just "hello", Sso.ssoConfigDir = tmp})
+            TextIO.writeFile (tmp </> "error.html") (Sso.messagePage "hello")
+            setFileMode (tmp </> "error.html") 0o600
+            _ <- runUp page
+            mode <- (`mod` 0o1000) . fileMode <$> getFileStatus (tmp </> "error.html")
+            assertEqual "" 0o644 mode
+        , testProperty "a message is text on the page: no markup, no template action, nothing lost" $
+            forAll (listOf (elements "ab <>&\"'{}.%$")) $ \t ->
+                let html = Sso.messageHtml (Text.pack t)
+                    back = foldr (\(e, c) -> Text.replace e c) html [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&#34;", "\""), ("&#39;", "'"), ("&#123;", "{"), ("&#125;", "}")]
+                 in counterexample (Text.unpack html) (not (Text.any (`elem` ("<>\"'{}" :: String)) html) && back == Text.pack t)
+        , testCase "private accounts: no log format names the user, and the upstream is told nobody" $ do
+            let args = Sso.frontArgs tunnelFront{Sso.ssoPrivateAccounts = True}
+                format n = [a | a <- args, ("--" <> n <> "-logging-format=") `Text.isPrefixOf` a]
+            mapM_ (\n -> assertEqual (Text.unpack n) 1 (length (format n))) ["auth", "request", "standard"]
+            assertBool (show args) (not (any (".Username" `Text.isInfixOf`) args))
+            mapM_ (\a -> assertBool (Text.unpack a) (a `elem` args)) ["--pass-user-headers=false", "--pass-basic-auth=false", "--exclude-logging-path=/oauth2/callback"]
+            assertEqual "nothing else changes" (Sso.frontArgs tunnelFront) (filter (`elem` Sso.frontArgs tunnelFront) args)
+        , testProperty "the three options off, whatever the front, are not in its argv or its binds" $
+            forAll (elements [googleFront, githubFront, tunnelFront]) $ \s ->
+                let args = Sso.frontArgs s
+                 in counterexample (show args) $
+                        "--skip-provider-button=true" `elem` args
+                            && not (any (\a -> any (`Text.isPrefixOf` a) ["--banner", "--custom-templates", "--pass-", "--exclude-", "--auth-logging", "--request-logging", "--standard-logging"]) args)
+                            && not ("error.html" `Text.isInfixOf` Quadlet.renderContainer (Sso.frontContainer s))
         , testProperty "a front that is not refused never lets every email in without a login list" $
             forAll (elements [Sso.Google, Sso.GitHub, Sso.Oidc "https://idp.example.net"]) $ \provider ->
                 forAll (oneof [Sso.AllowEmails <$> names "@example.net", Sso.AllowGitHubLogins <$> names "", pure Sso.AllowNobody]) $ \allow ->

@@ -56,6 +56,8 @@ module SreBox.PublicSites (
     containerOf,
     frontOf,
     signInSecrets,
+    signInAllowList,
+    addressList,
     usableSecret,
     hubHost,
     hubKeyPath,
@@ -83,7 +85,7 @@ import qualified Data.ByteString.Char8 as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.List (group, sort)
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -214,10 +216,22 @@ data SignIn
     -- a secret, and goes in the directive
     , signin_client_secret_file :: FilePath
     , signin_allow :: [Text]
-    -- ^ GitHub logins or Google addresses. __Empty lets nobody in.__
+    -- ^ GitHub logins or Google addresses. __Empty lets nobody in__, unless
+    -- there is a 'signin_allow_file'.
     , signin_loopback_port :: Int
     , signin_host :: Text
     , signin_port :: Int
+    , signin_allow_file :: Maybe FilePath
+    -- ^ Google addresses, one per line, instead of 'signin_allow': a file put
+    -- on the machine by something else, readable by root alone, for addresses
+    -- that must not be in the declaration. The front reads a copy that belongs
+    -- to its own user. __Empty lets nobody in.__
+    , signin_message :: Maybe Text
+    -- ^ 'Sso.ssoMessage': a sentence for the sign-in page and for who is
+    -- refused
+    , signin_private_accounts :: Maybe Bool
+    -- ^ 'Sso.ssoPrivateAccounts', and 'NginxEdge.edge_private_names' for this
+    -- project; not said is no
     }
     deriving (Eq, Show, Generic)
 
@@ -350,6 +364,8 @@ problems s =
         ["the provider is github or google, not " <> quoted f.signin_provider | f.signin_provider `notElem` ["github", "google"]]
             <> Sso.frontProblems (frontOf s p f)
             <> Quadlet.containerProblems (Sso.frontContainer (frontOf s p f))
+            <> ["allow and allow_file are both given" | isJust f.signin_allow_file, not (null f.signin_allow)]
+            <> ["allow_file holds Google addresses, and the provider is " <> quoted f.signin_provider | isJust f.signin_allow_file, f.signin_provider /= "google"]
     hubProblems h =
         either (map (("tunnel: " <>) . Mesh.renderError)) (const []) (hubHost s h)
             <> ["tunnel: " <> tshow h.hub_port <> " is not a port, or is DNS's" | not (port h.hub_port) || h.hub_port == 53]
@@ -367,6 +383,7 @@ problems s =
         ]
             <> [("kitchen-sink binary", b) | Just b <- [s.sites_kitchen_sink_bin]]
             <> [("client secret of " <> p.project_name, f.signin_client_secret_file) | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
+            <> [("allow-list of " <> p.project_name, path) | p@(Project _ (BehindSignIn SignIn{signin_allow_file = Just path})) <- s.sites_projects]
             <> [("source of " <> site.site_name, site.site_source) | site <- s.sites_kitchen_sink]
     plainPath p = isAbsolute p && not (any (\c -> Char.isSpace c || c == ':') p)
     localPorts = [c.container_loopback_port | Project _ (InContainer c) <- s.sites_projects] <> [f.signin_loopback_port | Project _ (BehindSignIn f) <- s.sites_projects] <> map (.site_port) s.sites_kitchen_sink
@@ -431,6 +448,7 @@ edgeConfigOf s =
         , NginxEdge.edge_unknown_name = Just "404: no project has this name."
         , -- a spoke that is gone refuses nothing: it does not answer
           NginxEdge.edge_connect_timeout = 5 <$ s.sites_tunnel
+        , NginxEdge.edge_private_names = [projectName s p | p@(Project _ (BehindSignIn f)) <- s.sites_projects, f.signin_private_accounts == Just True]
         }
   where
     route p = NginxEdge.Route (projectName s p) (upstream p.project_backend) Nothing
@@ -450,6 +468,10 @@ containerOf p c =
 -- | The front's copies of its two secrets: the provider's, and its cookies'.
 signInSecrets :: SitesSpec -> Project -> (FilePath, FilePath)
 signInSecrets s p = (signInDir s p </> "client.secret", signInDir s p </> "cookie.secret")
+
+-- | The front's copy of 'signin_allow_file'.
+signInAllowList :: SitesSpec -> Project -> FilePath
+signInAllowList s p = signInDir s p </> "allowed-emails"
 
 signInDir :: SitesSpec -> Project -> FilePath
 signInDir s p = s.sites_state_dir </> "sso" </> Text.unpack p.project_name
@@ -472,14 +494,33 @@ frontOf s p f =
         (Sso.ListenHostLoopback f.signin_loopback_port)
     )
         { Sso.ssoMinimalSession = True
+        , Sso.ssoMessage = f.signin_message
+        , Sso.ssoPrivateAccounts = f.signin_private_accounts == Just True
         }
   where
     google = f.signin_provider == "google"
     (clientSecret, cookieSecret) = signInSecrets s p
     allowed
+        | isJust f.signin_allow_file = Sso.AllowEmailsFile (signInAllowList s p)
         | null f.signin_allow = Sso.AllowNobody
         | google = Sso.AllowEmails f.signin_allow
         | otherwise = Sso.AllowGitHubLogins f.signin_allow
+
+{- | A list of addresses as oauth2-proxy must have it (it reads the file as CSV
+with @#@ comments): one per line, without blank lines, comments and the space
+around an address. No address is an empty list, which lets nobody in. What is
+wrong is said by line number, never with the line.
+-}
+addressList :: ByteString.ByteString -> Either Text ByteString.ByteString
+addressList bytes = Text.encodeUtf8 . Text.unlines <$> mapM checked given
+  where
+    given = [(n, l) | (n, l) <- zip [1 :: Int ..] (map Text.strip (Text.lines (Text.decodeUtf8Lenient bytes))), not (Text.null l), Text.take 1 l /= "#"]
+    checked (n, l)
+        | ok l = Right l
+        | otherwise = Left ("line " <> tshow n <> " is not an address")
+    ok l = case Text.splitOn "@" l of
+        [a, b] -> not (Text.null a) && not (Text.null b) && Text.all (\c -> not (Char.isSpace c || Char.isControl c || c `elem` (",;\"<>\xfffd" :: String))) l
+        _ -> False
 
 {- | A secret as the front must have it. A line break at the end, which an
 editor leaves and which would be sent to the provider, is taken off; an empty
@@ -731,14 +772,20 @@ signInFront r s p f =
         `inject` Sso.ssoFront (contramap RunSystemd r) ignoreTrack (Track (const files)) (frontOf s p f)
   where
     files =
-        op "public-site-sign-in-files" (deps [privateState s, deb (Package "podman"), clientSecret, cookieSecret]) $ \a ->
+        op "public-site-sign-in-files" (deps ([privateState s, deb (Package "podman"), clientSecret, cookieSecret] <> allowList)) $ \a ->
             a{ref = mkRef "public-site-sign-in-files" p.project_name}
     (clientPath, cookiePath) = signInSecrets s p
     frontUser = "65532"
 
-    clientSecret = FS.filecontentsWith (FS.Ownership (Just frontUser) (Just frontUser) (Just 0o400)) (FS.FileContents clientPath source)
-    source :: IO ByteString.ByteString
-    source = either (throwIO . userError . Text.unpack . ((Text.pack f.signin_client_secret_file <> " ") <>)) pure . usableSecret =<< ByteString.readFile f.signin_client_secret_file
+    clientSecret = copied usableSecret f.signin_client_secret_file clientPath
+    allowList = [copied addressList path (signInAllowList s p) | Just path <- [f.signin_allow_file]]
+
+    -- an 'IO' content leaves no digest in the notes
+    copied :: (ByteString.ByteString -> Either Text ByteString.ByteString) -> FilePath -> FilePath -> Op
+    copied usable from to = FS.filecontentsWith (FS.Ownership (Just frontUser) (Just frontUser) (Just 0o400)) (FS.FileContents to source)
+      where
+        source :: IO ByteString.ByteString
+        source = either (throwIO . userError . Text.unpack . ((Text.pack from <> " ") <>)) pure . usable =<< ByteString.readFile from
 
     -- 32 hex digits: oauth2-proxy wants 16, 24 or 32 bytes
     cookieSecret =

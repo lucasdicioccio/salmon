@@ -11496,7 +11496,7 @@ JSON, the nginx files and the graph are what they were (`PublicSitesSpec` "no tu
 - **`sign_in`**: a project behind `SreBox.SsoFront`, on loopback, in the host's network (ufw forwards nothing for a
   container, and the front must reach the provider and the tunnel). An empty `allow` is `AllowNobody`. `config` reads
   the client id from its file (so it runs as a user who can) into the directive; the id is not a secret, but oauth2-proxy
-  prints it at each start. The client secret is copied at `up` to a file of uid 65532, mode 0400, under the private state
+  prints it at each start (cut out with `private_accounts`). The client secret is copied at `up` to a file of uid 65532, mode 0400, under the private state
   directory, without a last line break; the cookie secret is made there and kept by `run down`.
 - `Filesystem.lookupUid`/`lookupGid` take a number as the id itself: the image's user has no name on the host.
 
@@ -11507,6 +11507,26 @@ the front; neither secret is in a unit, a file salmon wrote, the journal or an a
 a real account, so neither the client secret nor the login list has been exercised by GitHub; the Google front (its values
 are not there yet); a reboot (the interface and its table were deleted by hand and the renewal's service started);
 `run down` of the tunnel or of a front.
+
+**Private addresses, a sentence for visitors, a quiet log (card `46704d46`, the Google front).** Three optional fields of
+`sign_in`; without them a declaration reads and renders as before.
+
+- **`allow_file`** (Google only, with `allow` empty; both given is refused): addresses one per line in a file root alone
+  reads. Blank lines and `#` comments are dropped; a line that is not one address fails the `up` with its number, never
+  with the line; a file without an address is an empty list, which lets nobody in. The front reads a copy of uid 65532,
+  mode 0400, in the private state directory, made at `up` from an `IO` content, so no note has a digest of it. The
+  addresses are then in those two files only: `run down` removes the copy.
+- **`message`**, **`private_accounts`**: see `SreBox.SsoFront`. The second also puts the name in
+  `Nginx.Edge`'s **`edge_private_names`**: its server logs the path without the query, and no referer (a callback's query
+  holds the one-time code, and from Google `hd=`, the domain of a Workspace account; the page of a refusal loads its style
+  sheet with that URL as referer). nginx's error log still has the whole request line of a request that fails there.
+
+**Run (2026-12-23)**, both fronts on the same machine, from outside: the sentence on the sign-in page and on the failure
+page; `/oauth2/start` leads to the provider with the right client id (compared by hash) and callback; forged identity
+headers, session cookie and callback get nothing; two more `run up` restart nothing; no address and no secret in the
+journal, a unit, `podman inspect`, an argv, or the declaration, directive and log of the apply. The first apply was made
+under umask 077 and both fronts failed to start on a page they could not read: the page's mode is now part of its node.
+**Not run**: a completed Google sign-in, and a refused account with either real provider.
 
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 
@@ -14253,6 +14273,34 @@ now run; a real account's sign-in has not.
 (`OAUTH2_PROXY_CLIENT_ID=`), watched like the secrets, and leaves `--client-id` out: for an id only known once somebody answered
 `googleConsent`. `Nothing` renders what it did (the pinned quadlets are unchanged). Seen by hand: oauth2-proxy `v7.15.0` refuses to
 start with "missing setting: client-id" without the variable and starts with it. Not run: the quadlet with it.
+
+**A sentence, private addresses, a quiet log (card `46704d46`).** All off by default and then nothing renders.
+
+- **`AllowEmailsFile path`**: the caller's file, neither written nor read here; watched, so a change restarts the front
+  (oauth2-proxy reloads a file written in place by itself, but a bind does not follow a replaced one). Empty: nobody.
+- **`ssoMessage`**: `--banner` on the sign-in page, so `--skip-provider-button` goes and an anonymous visitor gets that
+  page (a **403**, was a 302 to the provider); and an `error.html` of our own in `--custom-templates-dir`, because
+  oauth2-proxy's has a giant status code and hides the text. A refused GitHub account is a 500 there and a refused Google one a 403:
+  same page. The text is escaped for HTML and for Go templates. oauth2-proxy logs that `sign_in.html` and `robots.txt`
+  are missing from the directory and uses its own: harmless.
+- **`ssoPrivateAccounts`**: the three log formats, `/oauth2/callback` out of the request log, and
+  `--pass-user-headers=false --pass-basic-auth=false` (either one alone still sends the headers). The formats are needed because the log switches are
+  all or nothing: `--standard-logging=false` also silences every error. Dropping the user name is not enough: 7.15's
+  `github.go` logs each organisation and team, `internal_util.go` the whole answer of the validation call (Google's has the
+  address in it), and "Error redeeming code" can end with an address. So messages of those files are left out and
+  `oauthproxy.go`'s are cut at 44 characters. **Tied to 7.15's file names and wording**: read them again when the image changes.
+  To see why a sign-in fails, turn it off for a while. `/oauth2/userinfo` still tells a signed-in visitor their own address.
+- **GitHub's slow return (about 3 s) is not an option away.** For every sign-in 7.15 asks GitHub, one after the other: the
+  token, the organisations and the teams (a page each, and one more when there are any), the user, the addresses, the user
+  again, and a validation: seven calls, nine with an organisation and a team, about 0.3 s each while the round trip to GitHub was 15 ms. No flag skips
+  the organisations and teams, even with `--github-user` alone. A scope without `read:org` would not either: GitHub's documentation
+  says listing organisations is then refused (403), which ends the sign-in for everyone (read, not tried). A browser that
+  gives up and repeats the callback uses the code twice, and lands on the page above with "Try again".
+
+**Run (2026-12-23)**: Layer 0; by hand, oauth2-proxy `v7.15.0` in rootless podman with this recipe's argv and a stand-in for
+both providers: the listed account gets in, others are refused with the sentence, the upstream sees no identity header, the
+emptied file refuses the account it had, and no address, login, organisation or team is in either log. Then live: see
+"`SreBox.PublicSites`".
 
 ## `SreBox.BucketteNotifier`: a self-hosted buckette notifier (feature `0f43bc7c`)
 

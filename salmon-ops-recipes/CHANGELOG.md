@@ -7,6 +7,9 @@
   hold; they were re-applied on every run. `publicKeyLine` (new).
 * `SreBox.SsoFront`: `ssoClientIdEnvFile` takes the client id from an environment file, and `googleConsent` makes the
   question that asks for it ("Salmon.Builtin.Nodes.Gcp.ConsentScreen"). `Nothing` renders what it did.
+* `SreBox.SsoFront`: `AllowEmailsFile` (the allowed e-mails in a file of the caller's, for private addresses), `ssoMessage` (a
+  sentence on the sign-in page and on the page of a refusal) and `ssoPrivateAccounts` (who signs in is not in the front's log
+  and not told to the upstream). Off, they render what they did.
 * `SreBox.MicroDNSZone` (new): microdns as the authoritative server of one delegated zone.
 * `SreBox.MicroDNS`: `UnitOptions` gained `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and
   `unit_fresh` (breaking for code building the record without `defaultUnitOptions`); the defaults render what they did.
