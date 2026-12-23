@@ -223,13 +223,14 @@ same static one the Debian builder checks, and on Alpine it installs GHC's
 Alpine bindist.
 -}
 renderMuslContainerfile :: Text
-renderMuslContainerfile = muslContainerfileOn muslBase "x86_64" ghcupSha256
+renderMuslContainerfile = muslContainerfileOn muslBase "x86_64" ghcupSha256 []
 
 {- | That file on another Alpine base image, with the ghcup of another
-architecture and its SHA-256: "SreBox.Arm64Build" has the arm64 one.
+architecture and its SHA-256, and options for @ghcup install ghc@:
+"SreBox.Arm64Build" has the arm64 one.
 -}
-muslContainerfileOn :: Text -> Text -> Text -> Text
-muslContainerfileOn base ghcupArch sha256 =
+muslContainerfileOn :: Text -> Text -> Text -> [Text] -> Text
+muslContainerfileOn base ghcupArch sha256 ghcOptions =
     Text.unlines
         [ "FROM " <> base
         , "RUN apk add --no-cache bash binutils build-base ca-certificates curl git gmp-dev gmp-static libffi-dev ncurses-dev ncurses-static numactl-dev perl pkgconf tar xz zlib-dev zlib-static"
@@ -238,7 +239,7 @@ muslContainerfileOn base ghcupArch sha256 =
         , "RUN curl -fsSL -o /usr/local/bin/ghcup https://downloads.haskell.org/~ghcup/" <> ghcupVersion <> "/" <> ghcupArch <> "-linux-ghcup-" <> ghcupVersion <> " \\"
         , " && echo '" <> sha256 <> "  /usr/local/bin/ghcup' | sha256sum -c - \\"
         , " && chmod +x /usr/local/bin/ghcup"
-        , "RUN ghcup install ghc " <> ghcVersion <> " --set \\"
+        , "RUN ghcup install ghc " <> ghcVersion <> " --set" <> foldMap (" " <>) ghcOptions <> " \\"
         , " && ghcup install cabal " <> cabalVersion <> " --set \\"
         , " && ghcup gc --cache --tmpdirs"
         , "ENV CABAL_DIR=/cabal"

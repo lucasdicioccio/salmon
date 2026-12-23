@@ -128,8 +128,15 @@ than share the build directory. @podman rm -f@ what a killed run left.
 containerName :: Text
 containerName = "salmon-arm64-build"
 
+{- | GHC goes in without its HTML documentation: about 6,000 files, which its
+Makefile copies with a few emulated processes each.
+-}
 renderContainerfile :: Text
-renderContainerfile = GuestFixtures.muslContainerfileOn arm64Base "aarch64" ghcupArm64Sha256
+renderContainerfile = GuestFixtures.muslContainerfileOn arm64Base "aarch64" ghcupArm64Sha256 ["--install-targets '" <> Text.unwords ghcInstallTargets <> "'"]
+
+-- | What @install@ depends on in GHC 9.10.3's binary distribution, less @install_docs@.
+ghcInstallTargets :: [Text]
+ghcInstallTargets = ["install_bin", "install_lib", "install_extra", "install_man", "install_data", "update_package_db"]
 
 {- | What runs in the container; the binary is left stripped at
 @\/out\/TARGET@. @--semaphore@: the modules of one package are compiled in
