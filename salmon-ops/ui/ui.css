@@ -18,7 +18,9 @@
   --errored: #f9cfcf;
   --errored-fg: #7f1d1d;
   --blocked: #fbd9b5;
+  --waiting: #c9ecf0;
   --blocked-fg: #7c2d12;
+  --waiting-fg: #0f4c5c;
   --retiring: #e3d9f5;
   --retiring-fg: #4c1d95;
   --pulse: #2456c4;
@@ -44,7 +46,9 @@
     --errored: #4a1c1c;
     --errored-fg: #f5b3b3;
     --blocked: #4a2a12;
+    --waiting: #12404a;
     --blocked-fg: #f6c79c;
+    --waiting-fg: #a9e0ea;
     --retiring: #33235a;
     --retiring-fg: #d3c1f7;
     --pulse: #7ea2ff;
@@ -213,6 +217,7 @@ body:not(.spectate) .spectate-only { display: none; }
 #legend .converged::before { background: var(--converged); }
 #legend .errored::before { background: var(--errored); }
 #legend .blocked::before { background: var(--blocked); }
+#legend .waiting::before { background: var(--waiting); }
 #legend .retiring::before { background: var(--retiring); border-style: dashed; }
 #legend .touched::before { border: 2px solid var(--touch); }
 
@@ -255,7 +260,9 @@ body:not(.spectate) .spectate-only { display: none; }
 .node.errored rect { fill: var(--errored); }
 .node.errored text { fill: var(--errored-fg); }
 .node.blocked rect { fill: var(--blocked); }
+.node.waiting rect { fill: var(--waiting); }
 .node.blocked text { fill: var(--blocked-fg); }
+.node.waiting text { fill: var(--waiting-fg); }
 .node.retiring rect { fill: var(--retiring); stroke-dasharray: 4 3; }
 .node.retiring text { fill: var(--retiring-fg); }
 
@@ -285,6 +292,7 @@ body:not(.spectate) .spectate-only { display: none; }
 #list li.converged { background: var(--converged); color: var(--converged-fg); }
 #list li.errored { background: var(--errored); color: var(--errored-fg); }
 #list li.blocked { background: var(--blocked); color: var(--blocked-fg); }
+#list li.waiting { background: var(--waiting); color: var(--waiting-fg); }
 #list li.retiring { background: var(--retiring); color: var(--retiring-fg); border-style: dashed; }
 #list li.touched { box-shadow: 0 0 0 2px var(--touch); }
 #list li.selected { outline: 2px solid var(--accent); }
@@ -354,6 +362,7 @@ body:not(.spectate) .spectate-only { display: none; }
 #rows-gutter circle.converged { fill: var(--converged); stroke: var(--converged-fg); }
 #rows-gutter circle.errored { fill: var(--errored); stroke: var(--errored-fg); }
 #rows-gutter circle.blocked { fill: var(--blocked); stroke: var(--blocked-fg); }
+#rows-gutter circle.waiting { fill: var(--waiting); stroke: var(--waiting-fg); }
 #rows-gutter circle.retiring { fill: var(--retiring); stroke: var(--retiring-fg); stroke-dasharray: 2 1.5; }
 
 #rows-list { list-style: none; margin: 0; padding: 0; }
@@ -375,6 +384,7 @@ body:not(.spectate) .spectate-only { display: none; }
 #rows-list li.converged .state { background: var(--converged); color: var(--converged-fg); }
 #rows-list li.errored .state { background: var(--errored); color: var(--errored-fg); }
 #rows-list li.blocked .state { background: var(--blocked); color: var(--blocked-fg); }
+#rows-list li.waiting .state { background: var(--waiting); color: var(--waiting-fg); }
 #rows-list li.retiring .state { background: var(--retiring); color: var(--retiring-fg); }
 #rows-list .ref { font-size: 11px; color: var(--muted); }
 #rows-list .shorthand { font-weight: 600; }
@@ -427,7 +437,9 @@ body:not(.spectate) .spectate-only { display: none; }
 #panel .badge.converged { background: var(--converged); color: var(--converged-fg); }
 #panel .badge.errored { background: var(--errored); color: var(--errored-fg); }
 #panel .badge.blocked { background: var(--blocked); color: var(--blocked-fg); }
+#panel .badge.waiting { background: var(--waiting); color: var(--waiting-fg); }
 #panel .badge.retiring { background: var(--retiring); color: var(--retiring-fg); }
+#panel ol { padding-left: 20px; overflow-wrap: anywhere; }
 #panel .output { max-height: 200px; overflow: auto; background: var(--bg); padding: 6px; border-radius: 4px; }
 #panel .node-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
 #panel .seed-row { display: flex; gap: 8px; align-items: baseline; margin: 0 0 4px; }

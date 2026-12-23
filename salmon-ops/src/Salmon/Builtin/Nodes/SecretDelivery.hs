@@ -59,6 +59,7 @@ module Salmon.Builtin.Nodes.SecretDelivery (
     installSecretBytes,
     checkInstalledSecret,
     removeInstalledSecret,
+    modeBits,
 ) where
 
 import Control.Exception (Exception, onException, throwIO)

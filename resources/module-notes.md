@@ -14114,6 +14114,63 @@ non-ASCII seed on stdin after the rework (Layer 0 only: the `stdin` case); the c
 `systemctl show`, `podman`, `openssl` and `sh -s` reads against their real tools under a C locale (they build, and
 their modules' existing cases pass).
 
+## `Salmon.Builtin.Question`, `Salmon.Actions.Ask`: asking a person (feature `4457fc1d`)
+
+Slice 1 of `specs/prompting-a-person.md`, which has the reasons. A node never prompts: `questionOp` declares a `Question`,
+its `check`/`up` read files, and `up` throws `AwaitingAnswer` (`Op/Question.hs`) while there is no answer. The driver asks
+(`run up --ask`, `run answer`) and stores with `storeAnswer`. A graph without a question renders, reports and exits as before.
+
+**Load-bearing.**
+- **The `Waiting` outcome.** `UpDown.upDagOutcome` and `Concurrent.upDagConcurrentOutcome` give a `Verdict`
+  (converged, waiting, failed; a failure outranks waiting) and which nodes wait for which questions; `upDag`/`upDagConcurrent`
+  keep their `Bool`, `False` when waiting. A node blocked by a question *and* a failure is not in the waiting map. One property
+  checks both drivers against a model on random graphs. `Upkeep` polls an unanswered node's `check` on its ladder and does not
+  count it towards giving up; `serve` marks it `waiting`, and `ConvergeStop` stays `True`, preceded by `AwaitingAnswers`.
+- **Exit 75** (`CommandLine.waitingExitCode`) from `run up` and `run serve --once` only when nothing else is left.
+- `run up` finds out whether it can ask **before** the first node. Later passes skip, by a gate, what an earlier pass did, so
+  an `up` without a `check` runs once.
+- **Storing order**: validate all, take the lock, remove the old answer, install the secrets, write the answer file last.
+  Interrupted anywhere, the question is open. The lock is a POSIX one (per process) plus an `MVar` (per thread).
+- **The secret's bytes** go from the asker to `SecretDelivery.installSecretBytes`. `Secret` shows as `<secret>` and has no
+  `ToJSON`; a `Shape` is data so a refusal cannot quote a value; no decoder message is passed on; an unknown field name is
+  quoted only if it looks like one. `run answer --value` on a secret field is refused: it was in an argv.
+- **A secret is identified by inode and mtime**, never by a digest, so `down` leaves a file someone else put there, or one that
+  was only kept. An edit in place that keeps the mode reopens nothing.
+- `aboutDigest` covers `questionAbout` and the fields' names and shapes: **changing a field's shape or `aboutDigest` itself
+  makes every stored answer stale**. The title, steps and hints are not in it.
+- The masked prompt restores the terminal with `WhenFlushed`, which is what drops the rest of a paste while the echo is
+  off. A terminal line is cut by the kernel at 4095 bytes, so one that long is refused. `fdRead` throws at Ctrl-D.
+- `answerEnvFile` is how a value reaches a consumer: read at `up`, never when the graph is built. A question inside
+  `Nodes/Deferred.hs` is not seen by `run questions` or `--ask`.
+
+**Known limits.** A `kill` (not Ctrl-C) during the masked prompt leaves the terminal's echo off (`stty echo`). The
+process's memory is not scrubbed. The lock files stay in the answer directory. The page shows a question and does not answer
+it; the TUI shows `waiting` as text; the Rust clients are as before.
+
+**Run (2026-12-23).** Layer 0/1 in `Test.QuestionSpec`, with goldens in `ReportJsonSpec` and `UpDownTextSpec`: a known secret,
+its base64, hex, SHA-256 and reverse are in no report, view, error, answer file or log, refusals and a store that fails
+half-way included. By hand, a throwaway binary (two questions, a stand-in for the front) under a pseudo-terminal: plain `run up`
+exits 75, and 1 with a failure beside it; `--ask` without a terminal is refused with nothing run; `--ask` to convergence with
+wrong values, a two-line paste and the echo seen off at each masked prompt; a stale question with the secret kept; Ctrl-D;
+Ctrl-C with the echo seen back on; `run questions`, `run answer`, `run down`; `run serve --once` (75 and 1); `run serve --http`
+where another process answered and the loop converged by itself. The same leak search ran over all of that output and every file.
+**`--ask=markdown-eye` ran against a stand-in script** that parses the form and prints JSON, not against markdown-eye. **Not
+run**: a secret owned by another user, a remote run's question. The page was seen in a headless Chromium: both questions
+`waiting`, the card with its steps, "waits for an answer to" on a blocked node, and none counted as errored.
+
+## `Nodes.Gcp.ConsentScreen`: Google's consent screen and web client (feature `4457fc1d`)
+
+A question, because no program may do it: the module header has what Google's documentation says, with links, read on
+2026-12-23. `consentScreen` states the console steps with the values to copy and takes the client id and the secret.
+`SsoFront.googleConsent` builds it from a front, so the redirect URI is the front's `redirectUrl`. `consentProblems` refuses what
+Google documents as refused (not HTTPS, a bare address, a fragment, a wildcard...) and a redirect outside the authorized
+domains, before anybody is sent to type it.
+
+**It verifies nothing on Google's side**: `basis: answer` means a person said so and the secret's file is in place. A client
+deleted by hand or for six months without use, or a wrong secret, is not noticed. Google's token endpoint may allow a real
+probe; not tried. The secret's shape asks for one word of 16 characters or more that is not a client id: its `GOCSPX-` prefix is
+not documented, so it is not required. **Never run against Google**: neither the console steps, nor a client made by them.
+
 ## `SreBox.SsoFront`: a sign-in front (Google, GitHub, OIDC) for a unix socket or a TCP address (feature `c4ca2f37`)
 
 oauth2-proxy as a `Quadlet.Container`, in front of `run serve --http PATH` (or any HTTP service on a unix socket),
@@ -14191,6 +14248,11 @@ longer one and the same one in capitals do not (**GitHub refusals are a 500 page
 with Google and another is a 403; `AllowNobody` is a 403 with both providers. Then on a public machine in system scope, with
 the published name behind nginx: see "`SreBox.PublicSites`". So system scope and a loopback front behind a real edge have
 now run; a real account's sign-in has not.
+
+**The client id from a file (feature `4457fc1d`).** `ssoClientIdEnvFile` gives the container an `EnvironmentFile`
+(`OAUTH2_PROXY_CLIENT_ID=`), watched like the secrets, and leaves `--client-id` out: for an id only known once somebody answered
+`googleConsent`. `Nothing` renders what it did (the pinned quadlets are unchanged). Seen by hand: oauth2-proxy `v7.15.0` refuses to
+start with "missing setting: client-id" without the variable and starts with it. Not run: the quadlet with it.
 
 ## `SreBox.BucketteNotifier`: a self-hosted buckette notifier (feature `0f43bc7c`)
 

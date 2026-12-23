@@ -5,6 +5,13 @@
 * `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
 * `Bootstrap.onTarget` is exported.
 * `Salmon.Builtin.Nodes.Ufw` (new): `allow`, one ufw rule for a port on a local address. Never enables ufw.
+* `Salmon.Builtin.Question` (new): a node that asks a person something, secrets included, and reads the stored answer.
+  `run up --ask` (in the terminal, or `--ask=markdown-eye`), `run questions` and `run answer` put it to them. Without
+  `--ask` nothing is asked: open questions are listed, and `run up` and `run serve --once` exit 75 if they are all that is left.
+* `Salmon.Builtin.Nodes.Gcp.ConsentScreen` (new): Google's consent screen and web client, asked of a person, because no public
+  API for them was found.
+* Breaking for code that matches or builds these: `UpDown.Report` gained `Waiting`; `Serve.Report` gained `AwaitingAnswers`,
+  `Convergence` gained `Waiting` and `NodeState` gained `nodeQuestion` and `nodeWaitsFor`; `CommandLine.RunUp` gained a field.
 
 ## 0.5.0.0 -- 2026-12-13
 

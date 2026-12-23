@@ -79,7 +79,7 @@ remote run is read through.
 -}
 asksJson :: CLI.Command Seed -> Bool
 asksJson cmd = case cmd of
-    CLI.Run (CLI.RunUp _ _ CLI.ReportJson _ _ _) -> True
+    CLI.Run (CLI.RunUp _ _ CLI.ReportJson _ _ _ _) -> True
     CLI.Run (CLI.RunDown CLI.ReportJson) -> True
     _ -> False
 

@@ -181,6 +181,8 @@ console, file names and argv first, `Salmon.Builtin.Console`) and runs it with `
 ```sh
 my-salmon config <seed-args...>     # seed -> JSON directive on stdout
 my-salmon run up|down|tree|dag      # JSON directive on stdin
+my-salmon run up --ask              # ask a person the open questions; without it they are listed, exit 75
+my-salmon run questions | answer NAME ...
 my-salmon run serve [--listen PATH] [--http PATH] [--http-tcp HOST:PORT --tls-cert F --tls-key F --token-file F]
                     [--follow REGISTRY --label L ...] [--status-sink PATH|URL] [--json]
 ```
@@ -200,6 +202,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | serve socket, HTTP, events, web UI, TLS | `Actions/Serve/{Socket,Http,Events,StatusSink}.hs`, `salmon-ops/ui/`, `Client/` | `specs/generic-server.md` |
 | Pull mode (registries, scheduler, cache, signatures) | `Actions/Follow.hs`, `Actions/Follow/` | `specs/pull-mode.md` |
 | Guarded risky operations (preconditions, park, hold siblings) | `Builtin/Guarded.hs`, `Op/Guard.hs` | `specs/pg-patroni.md` |
+| Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |
 | Query, selectors, rewrites | `Actions/Query.hs`, `Op/Rewrite.hs` | `specs/advance-querying.md` |
 | Graph fixture and scaling profiles | `Test.GraphFixture`, `salmon-ops-recipes/bench/GraphProfiles.hs` | `resources/graph-profiles.md` |
 | Processes, output routing, node logs, daemons | `Builtin/Nodes/{Binary,Daemon,Detached}.hs`, `Builtin/NodeLog.hs` | `specs/salmon-as-init.md` |

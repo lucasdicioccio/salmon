@@ -27,6 +27,7 @@ import Salmon.Builtin.Extension (Extension (..), Op, deps, nodeps, op)
 import Salmon.Op.Actions (Act (..), Actions (..))
 import qualified Salmon.Op.Mailbox as Mailbox
 import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.Question (AwaitingAnswer (..))
 import Salmon.Op.Ref (Ref, mkRef, shortRef)
 import Salmon.Reporter.Tagged ()
 import Salmon.Reporter.UpDownText (renderKind, renderReport, reportHText)
@@ -79,6 +80,7 @@ goldens =
     , ("Instructed", UpDown.Instructed fixtureAct Mailbox.Force, "instructed " <> short <> " file: write /etc/motd -- force")
     , ("DroppedInstructions", UpDown.DroppedInstructions fixtureAct 3, "dropped-instructions " <> short <> " file: write /etc/motd -- 3 dropped")
     , ("Contained", UpDown.Contained fixtureAct, "contained " <> short <> " file: write /etc/motd")
+    , ("Waiting", UpDown.Waiting fixtureAct (AwaitingAnswer "motd" "waiting for an answer:\nthe motd"), "waiting " <> short <> " file: write /etc/motd -- waiting for an answer:\\nthe motd")
     ]
   where
     short = "#" <> shortRef fixtureRef
@@ -108,6 +110,7 @@ genReport =
         , UpDown.Instructed <$> genAct <*> elements [Mailbox.Force, Mailbox.Satisfy, Mailbox.Recheck, Mailbox.Pause, Mailbox.Resume]
         , UpDown.DroppedInstructions <$> genAct <*> choose (0, 100)
         , UpDown.Contained <$> genAct
+        , UpDown.Waiting <$> genAct <*> (AwaitingAnswer <$> genText <*> genText)
         ]
 
 reportRef :: UpDown.Report Extension -> Ref
@@ -121,6 +124,7 @@ reportRef rep = case rep of
     UpDown.Instructed a _ -> a.extension.ref
     UpDown.DroppedInstructions a _ -> a.extension.ref
     UpDown.Contained a -> a.extension.ref
+    UpDown.Waiting a _ -> a.extension.ref
 
 propOneLine :: Property
 propOneLine = forAll genReport $ \rep ->

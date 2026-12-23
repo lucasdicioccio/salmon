@@ -57,6 +57,7 @@ library
                    , Salmon.Actions.Serve.HttpBind
                    , Salmon.Actions.Serve.Socket
                    , Salmon.Actions.Serve.StatusSink
+                   , Salmon.Actions.Ask
                    , Salmon.Actions.Fleet
                    , Salmon.Actions.UpDown
                    , Salmon.Actions.Upkeep
@@ -71,6 +72,7 @@ library
                    , Salmon.Builtin.Cards.Patroni
                    , Salmon.Builtin.Cards.Postgres
                    , Salmon.Builtin.Guarded
+                   , Salmon.Builtin.Question
                    , Salmon.Builtin.CommandLine
                    , Salmon.Builtin.Console
                    , Salmon.Builtin.RoleSupervisor
@@ -100,6 +102,7 @@ library
                    , Salmon.Builtin.Nodes.Gcp.CloudDns
                    , Salmon.Builtin.Nodes.Gcp.CloudRun
                    , Salmon.Builtin.Nodes.Gcp.Compute
+                   , Salmon.Builtin.Nodes.Gcp.ConsentScreen
                    , Salmon.Builtin.Nodes.Gcp.Core
                    , Salmon.Builtin.Nodes.Gcp.Dashboard
                    , Salmon.Builtin.Nodes.Gcp.Iam
@@ -190,6 +193,7 @@ library
                    , Salmon.Op.Concurrency
                    , Salmon.Op.Dag
                    , Salmon.Op.Guard
+                   , Salmon.Op.Question
                    , Salmon.Op.Contained
                    , Salmon.Op.KeptOnDown
                    , Salmon.Op.KeptAtShutdown

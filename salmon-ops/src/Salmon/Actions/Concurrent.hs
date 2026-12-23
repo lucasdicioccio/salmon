@@ -65,29 +65,32 @@ before the limit existed.
 -}
 module Salmon.Actions.Concurrent (
     upDagConcurrent,
+    upDagConcurrentOutcome,
     downDagConcurrent,
     noMailboxes,
 ) where
 
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
 import Control.Monad (forM_, unless)
 import Data.Dynamic (Dynamic)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Set (Set)
+import Data.Maybe (mapMaybe)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import GHC.Records (HasField)
 
-import Salmon.Actions.UpDown (CheckResult (..), Gate, Report (..), Requirement (..), containedIn, reportContained, requirement, runCheck, trySync)
+import Salmon.Actions.UpDown (CheckResult (..), Gate, Outcome (..), Report (..), Requirement (..), containedIn, notUp, reportContained, requirement, runCheck, trySync)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Concurrency (ConcurrencyLimit, withConcurrencyLimit)
 import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Mailbox (Instruction (..), Mailbox)
 import qualified Salmon.Op.Mailbox as Mailbox
+import Salmon.Op.Question (Cause, Verdict (..))
+import qualified Salmon.Op.Question as Question
 import Salmon.Op.Ref (Ref)
 import Salmon.Op.Status (Direction (..), Stability (..), Status (..), newStatus, note, waitStability)
 import Salmon.Reporter
@@ -118,28 +121,46 @@ upDagConcurrent ::
     Dag ext ->
     IO Bool
 upDagConcurrent gate r boxes limit dag =
+    (== PassConverged) . outcomeVerdict <$> upDagConcurrentOutcome gate r boxes limit dag
+
+-- | 'upDagConcurrent' with 'UpDown.upDagOutcome''s answer.
+upDagConcurrentOutcome ::
+    forall ext.
+    ( HasField "up" ext (IO ())
+    , HasField "check" ext (IO CheckResult)
+    , HasField "ref" ext Ref
+    , HasField "dynamics" ext [Dynamic]
+    ) =>
+    Gate ext ->
+    Reporter (Report ext) ->
+    Map Ref Mailbox ->
+    Maybe ConcurrencyLimit ->
+    Dag ext ->
+    IO Outcome
+upDagConcurrentOutcome gate r boxes limit dag =
     walkConcurrent TurnUp r boxes limit dag Dag.dependenciesOf Dag.dependantsOf (containedIn dag) apply
   where
-    apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO CheckResult
+    apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled
     apply say status act instructions = do
         wanted <- decide
         case wanted of
             Skippable -> do
                 say (Skip act)
-                pure Skipped
+                pure (Reached Skipped)
             Required -> do
                 say (Eval act)
                 note status "eval"
                 result <- trySync act.extension.up
                 case result of
                     Left e -> do
-                        say (Failed act e)
+                        let (rep, cause) = notUp act e
+                        say rep
                         note status (Text.pack (show e))
-                        pure (Failure (Text.pack (show e)))
+                        pure (NotReached cause (Failure (Text.pack (show e))))
                     Right () -> do
                         say (Done act)
                         note status "done"
-                        pure Success
+                        pure (Reached Success)
       where
         decide =
             case override instructions of
@@ -175,15 +196,15 @@ downDagConcurrent ::
     IO Bool
 downDagConcurrent gate r boxes limit dag =
     -- nothing is contained going down, as in 'UpDown.downDag'
-    walkConcurrent TurnDown r boxes limit dag Dag.dependantsOf Dag.dependenciesOf (const False) apply
+    (== PassConverged) . outcomeVerdict <$> walkConcurrent TurnDown r boxes limit dag Dag.dependantsOf Dag.dependenciesOf (const False) apply
   where
-    apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO CheckResult
+    apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled
     apply say status act instructions = do
         wanted <- decide
         case wanted of
             Skippable -> do
                 say (Skip act)
-                pure Skipped
+                pure (Reached Skipped)
             Required -> do
                 say (Eval act)
                 note status "eval"
@@ -192,11 +213,11 @@ downDagConcurrent gate r boxes limit dag =
                     Left e -> do
                         say (Failed act e)
                         note status (Text.pack (show e))
-                        pure (Failure (Text.pack (show e)))
+                        pure (NotReached Question.failure (Failure (Text.pack (show e))))
                     Right () -> do
                         say (Done act)
                         note status "done"
-                        pure Success
+                        pure (Reached Success)
       where
         decide =
             case override instructions of
@@ -208,6 +229,11 @@ downDagConcurrent gate r boxes limit dag =
 
 -- | A serialised 'runReporter': see the module header on why.
 type Say ext = Report ext -> IO ()
+
+-- | How one node settled: as this pass wanted, or not and why.
+data Settled
+    = Reached !CheckResult
+    | NotReached !Cause !CheckResult
 
 -- | The last 'Force' or 'Satisfy' in the mailbox, if either is there. Later
 -- supersedes earlier: these are statements of current intent.
@@ -223,9 +249,9 @@ override = go Nothing
 drivers share, parameterised by which adjacency direction a node waits on.
 
 @apply@ returns what the node has to say about itself afterwards, in the
-vocabulary of the direction it is going: 'Success' means the node reached the
-state this pass wanted (the effect is up, or the effect is gone), 'Failure'
-that it did not, 'Skipped' that nobody asked it to try.
+vocabulary of the direction it is going: 'Reached' means the node is in the
+state this pass wanted (the effect is up, or the effect is gone) or that nobody
+asked it to try ('Skipped'), 'NotReached' that it is not, and why.
 
 @contained@ is 'UpDown.walk''s: a marked node that did not settle as wanted
 is not recorded where its neighbours look, so they proceed; the pass's verdict
@@ -243,20 +269,20 @@ walkConcurrent ::
     (Dag ext -> Ref -> [Ref]) ->
     (Dag ext -> Ref -> [Ref]) ->
     (Ref -> Bool) ->
-    (Say ext -> TVar Status -> Act ext -> [Instruction] -> IO CheckResult) ->
-    IO Bool
+    (Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled) ->
+    IO Outcome
 walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
     let order = Dag.dagOrder dag
     let stuckRefs = Dag.stuck waitsOn dag
 
     statuses <- Map.fromList <$> traverse (\aref -> (,) aref <$> newStatus dir) order
-    -- nodes that did not reach what this pass wanted. Read by a node's
+    -- nodes that did not reach what this pass wanted, and why. Read by a node's
     -- neighbours once they have settled, which is why it is a TVar and not
     -- an IORef.
-    failedVar <- newTVarIO (Set.empty :: Set Ref)
+    failedVar <- newTVarIO (Map.empty :: Map Ref Cause)
     -- every node that did not settle as wanted, contained or not: what the
     -- verdict is computed from.
-    notOkVar <- newTVarIO (Set.empty :: Set Ref)
+    notOkVar <- newTVarIO (Map.empty :: Map Ref Cause)
 
     reportLock <- newMVar ()
     let say :: Say ext
@@ -268,22 +294,22 @@ walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
     forM_ [aref | aref <- order, Set.member aref stuckRefs] $ \aref -> do
         forM_ (Dag.representativeOf dag aref) $ \act -> say (Blocked act)
         atomically $ do
-            modifyTVar' failedVar (Set.insert aref)
-            modifyTVar' notOkVar (Set.insert aref)
+            modifyTVar' failedVar (Map.insert aref Question.failure)
+            modifyTVar' notOkVar (Map.insert aref Question.failure)
 
     forConcurrently_ [aref | aref <- order, Set.notMember aref stuckRefs] $ \aref ->
         forM_ (Dag.representativeOf dag aref) $ \act -> do
             let status = statuses Map.! aref
             let neighbours = waitsOn dag aref
             atomically (waitStability dir Stable [statuses Map.! n | n <- neighbours])
-            blocked <- anyFailed failedVar neighbours
+            blocked <- failedAmong failedVar neighbours
             outcome <-
-                if blocked
-                    then do
+                case blocked of
+                    Just cause -> do
                         say (Blocked act)
                         note status "blocked"
-                        pure (Failure "a neighbour did not settle as wanted")
-                    else do
+                        pure (NotReached cause (Failure "a neighbour did not settle as wanted"))
+                    Nothing -> do
                         instructions <- takeInstructions say act aref
                         -- a node's own thread throwing would leave its
                         -- neighbours waiting forever, so nothing synchronous
@@ -302,29 +328,29 @@ walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
                             Right result -> pure result
                             Left e -> do
                                 say (Failed act e)
-                                pure (Failure (Text.pack (show e)))
+                                pure (NotReached Question.failure (Failure (Text.pack (show e))))
             -- recording the outcome and settling has to be one transaction:
             -- a neighbour that saw `Stable` before the failure was recorded
             -- would proceed against a node that had in fact failed.
             atomically $ do
-                unless (succeeded outcome) $ do
-                    modifyTVar' notOkVar (Set.insert aref)
-                    unless (contained aref) $ modifyTVar' failedVar (Set.insert aref)
+                verdict <- case outcome of
+                    Reached cr -> pure cr
+                    NotReached cause cr -> do
+                        modifyTVar' notOkVar (Map.insert aref cause)
+                        unless (contained aref) $ modifyTVar' failedVar (Map.insert aref cause)
+                        pure cr
                 modifyTVar' status $ \st ->
-                    st{statusStability = Stable, statusCheck = outcome}
+                    st{statusStability = Stable, statusCheck = verdict}
 
     notOk <- readTVarIO notOkVar
     reportContained (ReporterM say) dag contained (releases dag) notOk
   where
-    succeeded :: CheckResult -> Bool
-    succeeded (Failure _) = False
-    succeeded Unknown = False
-    succeeded _ = True
-
-    anyFailed :: TVar (Set Ref) -> [Ref] -> IO Bool
-    anyFailed var neighbours = atomically $ do
-        f <- readTVar var
-        pure (any (`Set.member` f) neighbours)
+    failedAmong :: TVar (Map Ref Cause) -> [Ref] -> IO (Maybe Cause)
+    failedAmong var neighbours = do
+        f <- readTVarIO var
+        pure $ case mapMaybe (`Map.lookup` f) neighbours of
+            [] -> Nothing
+            causes -> Just (mconcat causes)
 
     takeInstructions :: Say ext -> Act ext -> Ref -> IO [Instruction]
     takeInstructions say act aref =

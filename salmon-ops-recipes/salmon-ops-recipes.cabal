@@ -408,6 +408,7 @@ test-suite salmon-ops-recipes-test
                     , Test.QuadletSpec
                     , Test.QuadletUserSpec
                     , Test.TunnelSidecarSpec
+                    , Test.QuestionSpec
                     , Test.SsoFrontSpec
                     , Test.BucketteNotifierSpec
                     , Test.SharedDirSpec
@@ -442,6 +443,7 @@ test-suite salmon-ops-recipes-test
                     , base >=4.16.3.0 && <4.22
                     , async ^>=2.2.6
                     , aeson >=2.2.5.1 && <2.4
+                    , base16-bytestring ^>=1.0.2.0
                     , base64-bytestring ^>=1.2.1.0
                     , bytestring ^>=0.12.2.0
                     , comonad ^>=5.0.10

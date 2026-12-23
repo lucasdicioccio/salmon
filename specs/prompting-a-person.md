@@ -1,8 +1,8 @@
 # Prompting a person: steps salmon cannot do itself
 
-Status: design, with the owner's [decisions](#decisions) of 2026-12-22 applied; nothing here is implemented. The masked
-secret field opened [four new questions](#still-open). Asked for in chat about console steps such as Google's consent
-screen. The nodes for that screen wait for this document.
+Status: design, with the owner's [decisions](#decisions) of 2026-12-22 applied. **Slice 1 is implemented**
+(2026-12-23), with Google's consent screen as its first use; [Slices](#slices) says where it differs from the text here.
+Slices 2 and 3 are not. Asked for in chat about console steps such as Google's consent screen.
 
 "Read" below means read in the source or in the linked page on 2026-12-22. What was tried, and what is only inferred,
 is listed under [Evidence](#evidence).
@@ -473,14 +473,19 @@ If the host dies meanwhile, its row goes stale like any other. Nothing decides o
 
 Sizes are guesses, in lines including tests.
 
-1. **Ask from a terminal or markdown-eye** (about 1,700). `Question` with its secret field, the store and the node;
+1. **Ask from a terminal or markdown-eye** (implemented; what was run is in `resources/module-notes.md`). `Question` with its secret field, the store and the node;
    `Waiting` through both one-shot drivers, `Upkeep` and `serve`; exit 75; `run up --ask` in the terminal and
    `--ask=markdown-eye`, `run questions`, `run answer`; the read side of the wire with OpenAPI and goldens. The page
    shows a waiting node, without a form.
    *Done when* example 1 runs up to a stand-in for the front, and a test that answers with a known secret finds it, its
    digests and its encodings in no output, event, status, answer file or log, as `Test/JWTSigningSpec.hs` does for
-   signing keys. That includes the refusals: a bad shape, broken JSON, a failed store. The consent-screen card can start
-   here.
+   signing keys. That includes the refusals: a bad shape, broken JSON, a failed store.
+   *Built differently from the text above*: a `SecretField` takes a `SecretPlace` (path, mode, an optional owner) and
+   one `Shape`, the same type a `TextField` takes, so neither can quote a value; the project id and API nodes of example
+   1 are the caller's own; `awaiting-answers` (serve stream) is new, said before `converge-stop`; an unanswered node
+   under `serve` whose answer another process writes is found on the retry ladder, within a minute.
+   *Left to slice 2*: the `answered` event, since nothing answers through `serve` yet, and the TUI, which shows the
+   state and not the question.
 2. **Answer in a browser** (about 1,150). `POST /answer`, the page's list and form, the TUI's form, `run up --ask=web`
    on the same form and handler, and `--http-user-header`.
    *Done when* a question with a secret is answered in a real browser through `serve` and through `run up`, and the same
@@ -508,21 +513,17 @@ Made by the owner on 2026-12-22.
 | 6 | The SSO e-mail as who answered | An opt-in flag, `--http-user-header`, in slice 2 |
 | 7 | markdown-eye | In the first slice, as `--ask=markdown-eye` |
 
-### Still open
+### Decided since
 
-Decisions 4 and 5 together raise the first; the others follow from 4. The text above assumes the recommended answers.
+Decisions 4 and 5 together raised the first; the others follow from 4. The owner took the recommended answer to all four
+on 2026-12-22, and the text above already assumed them.
 
-1. **How does the operator learn a follower's encryption key?** Copied once from the host over a channel already trusted,
-   such as the provisioning step that installs `--follow-key`; or taken from the status document, which is easier, but
-   lets whoever can write to the sink receive the secret. *Recommended: copied once, and compared with the status.*
-   Needed before slice 3. The rest of the design does not depend on it.
-2. **Does `down` delete a stored secret?** Google shows a client secret once, so after a `down` the client needs a new
-   one. *Recommended: yes, if the file is still the one salmon installed*, as `secretFile` does today. A credential left
-   behind by a teardown is worse than having to make another.
-3. **May a stored secret be kept when its question goes stale?** *Recommended: yes, by an explicit tick each time.*
-   Always asking again would force a new Google secret for every change of URL.
-4. **Multi-line secrets, such as a private key?** Browsers and markdown-eye mask only single-line inputs. *Recommended:
-   not as a field; a file and a probe.*
+| | Question | Decision |
+|---|---|---|
+| 8 | How does the operator learn a follower's encryption key? | Copied once from the host, over a channel already trusted (such as the step that installs `--follow-key`), and compared with the status. Taking it from the status document would let whoever can write to the sink receive the secret. For slice 3 |
+| 9 | Does `down` delete a stored secret? | Yes, if the file is still the one salmon installed. A credential left behind by a teardown is worse than having to make another. Implemented |
+| 10 | May a stored secret be kept when its question goes stale? | Yes, by an explicit tick each time. Always asking again would force a new Google secret for every change of URL. Implemented |
+| 11 | Multi-line secrets, such as a private key? | Not as a field: a file and a check on it. Browsers and markdown-eye mask only single-line inputs |
 
 ## Evidence
 
@@ -545,7 +546,7 @@ Also aeson's `eitherDecode` (2.2.5.1 and 2.3.3.0) on malformed bodies holding a 
 messages repeated it, for instance `Unexpected "GOCSPX-hunter2", expecting JSON value`. `hpke` 0.4.0 was seen in an
 existing build plan, as a dependency of `tls`.
 
-**Inferred, not run**: every statement about how the new outcome will behave in the drivers; that `serve` blocks behind
+**Inferred when this was written** (slice 1 has since run some of it, see `resources/module-notes.md`): every statement about how the new outcome will behave in the drivers; that `serve` blocks behind
 a waiting `up`; that older followers and clients ignore the additions; `ssh -L` to the page; everything about secret
 fields beyond the two points above, including masking in a terminal or browser and sealing with `hpke`. Google's console
 and APIs were not touched, and markdown-eye was not started.

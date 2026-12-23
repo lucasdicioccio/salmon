@@ -22,10 +22,11 @@ import Data.Either (rights)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.IO as Text
 import Options.Applicative
 import qualified Options.Applicative
 import Options.Generic
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (..), exitFailure, exitWith)
 import Control.Exception (IOException, try)
 import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, openFile, stderr, stdin, stdout)
 import qualified System.Posix.IO as Posix
@@ -43,6 +44,7 @@ import Salmon.Op.Eval
 import Salmon.Op.OpGraph
 import Salmon.Op.Track
 
+import qualified Salmon.Actions.Ask as Ask
 import Salmon.Actions.Dot as Dot
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Registry as Registry
@@ -67,6 +69,7 @@ import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import Salmon.Actions.UpDown as UpDown hiding (Failure, Success)
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Console as Console
+import qualified Salmon.Builtin.Question as Question
 import qualified Salmon.Op.Window as Window
 import Salmon.Reporter
 import qualified Salmon.Builtin.NodeLog as NodeLog
@@ -107,10 +110,17 @@ data RunCommand
       -- nodes are held, and whether to ignore them (@--override-window@).
       -- Last, @--phase build@: run only the build phase of a two-phase pass
       -- ("Salmon.Op.PassPhase"); 'Nothing', the default, runs everything.
-      RunUp !(Maybe FilePath) !Bool !ReportFormat ![Text] !Bool !(Maybe PassPhase)
+      -- And @--ask@: put the graph's open questions to a person
+      -- ("Salmon.Actions.Ask"); without it they are only listed.
+      RunUp !(Maybe FilePath) !Bool !ReportFormat ![Text] !Bool !(Maybe PassPhase) !(Maybe Ask.AskWith)
     | RunDown !ReportFormat
     | RunTree
     | RunDAG
+    | -- | @run questions@: what the graph asks a person, and where each
+      -- question stands; @--json@ for an array of them
+      RunQuestions !Bool
+    | -- | @run answer NAME ...@
+      RunAnswer !Ask.AnswerArgs
     | -- | @run serve@, optionally capping how many nodes converge at once
       -- per pass (R6 in @specs/per-node-state-machines-remaining.md@;
       -- 'Nothing' is unbounded, matching every version of @serve@ before
@@ -458,6 +468,8 @@ runCommandParser =
             , command "down" (info (RunDown <$> reportFormatP) (progDesc "Tears down (down) the directive on stdin."))
             , command "tree" (info (pure RunTree) (progDesc "Prints a human-readable dependency tree."))
             , command "dag" (info (pure RunDAG) (progDesc "Prints Graphviz dot output."))
+            , command "questions" (info (RunQuestions <$> switch (long "json" <> Options.Applicative.help "As a JSON array.")) (progDesc "Lists what the directive on stdin asks a person, and where each question stands."))
+            , command "answer" (info (RunAnswer <$> answerP) (progDesc "Answers one question of the directive on stdin."))
             , command "serve" (info serveP (progDesc "Reads a stream of seed declarations on stdin and converges."))
             ]
   where
@@ -756,6 +768,25 @@ runCommandParser =
                         <> Options.Applicative.help "Run only the build phase: the nodes marked build (inBuildPhase) and what they depend on; every other node is skipped. Refuses, running nothing, when no node is marked build or when a build node depends on a node marked deploy. Omitted = everything."
                     )
                 )
+            <*> optional
+                ( flag' Ask.AskTerminal (long "ask" <> Options.Applicative.help "Put the questions the graph asks to you, in this terminal, and carry on with what they held up. Refused without a terminal. Without --ask, open questions are listed at the end and the exit code is 75 when they are all that is left.")
+                    <|> option
+                        (eitherReader askWith)
+                        (long "ask" <> Options.Applicative.metavar "markdown-eye" <> Options.Applicative.help "Ask in markdown-eye windows instead (written --ask=markdown-eye).")
+                )
+    askWith t = case t of
+        "terminal" -> Right Ask.AskTerminal
+        "markdown-eye" -> Right Ask.AskMarkdownEye
+        _ -> Left "--ask takes nothing, or =markdown-eye"
+    answerP =
+        Ask.AnswerArgs
+            <$> strArgument (Options.Applicative.metavar "NAME" <> Options.Applicative.help "The question, as `run questions` names it.")
+            <*> many (strOption (long "value" <> Options.Applicative.metavar "FIELD=VALUE" <> Options.Applicative.help "A public value; repeatable. Refused for a secret field."))
+            <*> many (strOption (long "confirm" <> Options.Applicative.metavar "FIELD" <> Options.Applicative.help "Tick a box; repeatable."))
+            <*> many (strOption (long "secret" <> Options.Applicative.metavar "FIELD" <> Options.Applicative.help "Ask for a secret in this terminal, masked; repeatable."))
+            <*> many (strOption (long "secret-from" <> Options.Applicative.metavar "FIELD=FILE" <> Options.Applicative.help "Read a secret from a file or a descriptor (/dev/fd/3); one line end at its end is dropped. Repeatable."))
+            <*> many (strOption (long "keep" <> Options.Applicative.metavar "FIELD" <> Options.Applicative.help "Keep the secret already in the field's file; repeatable."))
+            <*> switch (long "replace" <> Options.Applicative.help "Replace an answer that stands.")
     -- only the build phase runs alone: a deploy phase without its builds is
     -- what the barrier exists to prevent.
     passPhaseOnly t = case PassPhase.parsePassPhase (Text.pack t) of
@@ -956,12 +987,12 @@ execCommandOrSeedHooked ::
     IO ()
 execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     case cmd of
-        (Run (RunUp Nothing _ fmt wins override phase)) -> do
+        (Run (RunUp Nothing _ fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
-            result <- listening fmt $ withGraph (runUp upR (windowsFor wins override) phase Set.empty)
+            result <- listening fmt $ withGraph (runUp ask upR (windowsFor wins override) phase Set.empty)
             sayContained
-            when (result == Just False) exitFailure
-        (Run (RunUp (Just planPath) forceStale fmt wins override phase)) -> do
+            traverse_ exitWithVerdict result
+        (Run (RunUp (Just planPath) forceStale fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
             result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
                 planBytes <- LBysteString.readFile planPath
@@ -973,7 +1004,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         let actual = Query.digestBytes dirBytes
                         let expected = Query.planDirectiveDigest plan
                         if actual == expected
-                            then runUp upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
+                            then runUp ask upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
                             else
                                 if forceStale
                                     then do
@@ -983,7 +1014,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                                 <> ", this directive hashes to "
                                                 <> Text.unpack actual
                                                 <> "); proceeding due to --force-stale-plan"
-                                        runUp upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
+                                        runUp ask upR (windowsFor wins override) phase (Set.fromList (Query.planExcludedRefs plan)) op
                                     else do
                                         putStrLn $
                                             "refusing to run stale plan: plan expects digest "
@@ -992,7 +1023,23 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                                 <> Text.unpack actual
                                         exitFailure
             sayContained
-            when (result == Just False) exitFailure
+            traverse_ exitWithVerdict result
+        (Run (RunQuestions asJson)) ->
+            void $ withGraph $ \op -> do
+                qs <- questionsOf op
+                if asJson
+                    then mapM Question.questionView qs >>= LBysteString.putStr . (<> "\n") . encode
+                    else forM_ qs $ \q -> do
+                        state <- Question.questionState q
+                        traverse_ (Text.putStrLn) (Ask.renderOpen q state)
+        (Run (RunAnswer args)) -> do
+            result <- withGraph (\op -> questionsOf op >>= Ask.answerWith args)
+            case result of
+                Just (Right q) -> hPutStrLn stderr ("run answer: stored in " <> Question.answerPath q)
+                Just (Left why) -> do
+                    traverse_ (Text.hPutStrLn stderr . ("run answer: " <>)) why
+                    exitFailure
+                Nothing -> exitFailure
         (Run (RunDown fmt)) -> do
             result <- listening fmt $ withGraph (runDown (updownFor fmt))
             when (result == Just False) exitFailure
@@ -1026,7 +1073,12 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             -- the first pass's 'Serve.ConvergeStop', which is what --once
             -- exits on; later ones (there are none under --once) are ignored
             verdict <- newIORef Nothing
+            -- how many of the nodes left only wait for a person
+            unanswered <- newIORef (0 :: Int)
             let verdictR = ReporterM $ \rep -> case Serve.attributed rep of
+                    Serve.AwaitingAnswers _ nodes -> do
+                        over <- readIORef verdict
+                        when (not (isJust over)) $ modifyIORef' unanswered (const nodes)
                     Serve.ConvergeStop ok remaining -> modifyIORef' verdict (<|> Just (ok, remaining))
                     _ -> pure ()
             limit <- traverse Concurrency.newConcurrencyLimit maxConcurrency
@@ -1216,8 +1268,12 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         threadDelay (secs * 1000000)
             when once $ do
                 outcome <- readIORef verdict
+                waiting <- readIORef unanswered
                 case outcome of
                     Just (True, 0) -> hPutStrLn stderr "serve: --once: converged"
+                    Just (True, remaining) | remaining == waiting -> do
+                        hPutStrLn stderr ("serve: --once: waiting for answers (" <> show remaining <> " node(s) left; see `run questions`)")
+                        exitWith (ExitFailure waitingExitCode)
                     Just (ok, remaining) -> do
                         hPutStrLn stderr ("serve: --once: did not converge (" <> show remaining <> " node(s) left" <> (if ok then ")" else ", including a failure)"))
                         exitFailure
@@ -1313,6 +1369,28 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         reportByLine
         NodeLog.withSink (Tagged.nodeLogStream (taggedFor fmt)) act
 
+    -- | The questions a graph asks, in dependency order. One inside a
+    -- deferred graph is not seen, as nothing in there is.
+    questionsOf :: Op -> IO [Question.Question]
+    questionsOf op = do
+        dag <- UpDown.expandDag r nat op
+        pure [q | aref <- Dag.dagOrder dag, Just act <- [Dag.representativeOf dag aref], Just q <- [Question.questionOf act.extension]]
+
+    -- | Whoever can be asked is found before anything is read or run.
+    withAsk :: Maybe Ask.AskWith -> (Maybe Ask.Ask -> IO ()) -> IO ()
+    withAsk Nothing k = k Nothing
+    withAsk (Just how) k = do
+        done <- Ask.withAsking how (k . Just)
+        case done of
+            Right () -> pure ()
+            Left why -> hPutStrLn stderr (Text.unpack why) >> exitFailure
+
+    exitWithVerdict :: UpDown.Verdict -> IO ()
+    exitWithVerdict v = case v of
+        UpDown.PassConverged -> pure ()
+        UpDown.PassWaiting -> exitWith (ExitFailure waitingExitCode)
+        UpDown.PassFailed -> exitFailure
+
     {- | @run up@'s verdict on contained failures ("Salmon.Op.Contained"):
     the reporter counts the 'UpDown.Contained' reports going through it, and
     the action, run after the pass, says how many on standard error when
@@ -1320,12 +1398,15 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     changes nothing, for a graph with no contained node. -}
     countingContained :: Reporter (UpDown.Report Extension) -> IO (Reporter (UpDown.Report Extension), IO ())
     countingContained r' = do
-        n <- newIORef (0 :: Int)
+        n <- newIORef (Set.empty :: Set Ref)
+        -- a set, since --ask runs several passes and a later one may bring
+        -- up what an earlier one could not
         let counter = ReporterM $ \rep -> case rep of
-                UpDown.Contained{} -> modifyIORef' n (+ 1)
+                UpDown.Contained act -> modifyIORef' n (Set.insert act.extension.ref)
+                UpDown.Done act -> modifyIORef' n (Set.delete act.extension.ref)
                 _ -> pure ()
         let say = do
-                k <- readIORef n
+                k <- Set.size <$> readIORef n
                 when (k > 0) $
                     hPutStrLn stderr $
                         "run up: "
@@ -1341,19 +1422,24 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     Exclusion is a 'UpDown.Gate' rather than 'Query.forceSkip' precisely so it
     composes with collections — a batch is worth running iff some member of
     it is, which is the same 'Rewrite.membersOf' translation @serve@'s gate
-    does. The report stream is identical either way: both produce a 'Skip'. -}
-    runUp :: Reporter (UpDown.Report Extension) -> UpDown.Gate Extension -> Maybe PassPhase -> Set Ref -> Op -> IO Bool
-    runUp r' windowGate phase excluded op = do
+    does. The report stream is identical either way: both produce a 'Skip'.
+
+    Questions nobody has answered ("Salmon.Builtin.Question") are listed on
+    standard error once the pass is over. With someone to ask, they are asked
+    instead, all together, and what was not done is run again, until none is
+    left or none of them got an answer. -}
+    runUp :: Maybe Ask.Ask -> Reporter (UpDown.Report Extension) -> UpDown.Gate Extension -> Maybe PassPhase -> Set Ref -> Op -> IO UpDown.Verdict
+    runUp ask r' windowGate phase excluded op = do
         dag <- UpDown.expandDag r' nat op
         let computed = Rewrite.rewrite rewrites (Phase (Set.fromList (Dag.dagOrder dag)) excluded) dag
         let gate = bothGates windowGate (excluding computed excluded)
         case phase of
-            Nothing -> UpDown.upDag gate r' (Rewrite.computedDag computed)
+            Nothing -> asking gate (Rewrite.computedDag computed) Set.empty
             -- only --phase build parses ('passPhaseOnly')
             Just _ -> case buildPhaseGate (Rewrite.computedDag computed) of
                 Left err -> do
                     hPutStrLn stderr ("refusing --phase build: " <> err)
-                    pure False
+                    pure UpDown.PassFailed
                 Right (selected, phaseGate) -> do
                     hPutStrLn stderr $
                         "--phase build: running "
@@ -1361,7 +1447,44 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                             <> " of "
                             <> show (length (Dag.dagOrder (Rewrite.computedDag computed)))
                             <> " nodes, skipping the rest"
-                    UpDown.upDag (bothGates phaseGate gate) r' (Rewrite.computedDag computed)
+                    asking (bothGates phaseGate gate) (Rewrite.computedDag computed) Set.empty
+      where
+        -- a node an earlier pass brought up is not run again: one without a
+        -- check would be
+        asking :: UpDown.Gate Extension -> Dag.Dag Extension -> Set Ref -> IO UpDown.Verdict
+        asking gate dag done = do
+            upRef <- newIORef done
+            openRef <- newIORef []
+            let watch = ReporterM $ \rep -> case rep of
+                    UpDown.Done act -> modifyIORef' upRef (Set.insert act.extension.ref)
+                    UpDown.Skip act -> modifyIORef' upRef (Set.insert act.extension.ref)
+                    UpDown.Waiting act _ -> modifyIORef' openRef ([q | Just q <- [Question.questionOf act.extension]] <>)
+                    _ -> pure ()
+                again :: UpDown.Gate Extension
+                again act = pure (if Set.member act.extension.ref done then UpDown.Skippable else UpDown.Required)
+            outcome <- UpDown.upDagOutcome (bothGates again gate) (reportBoth r' watch) dag
+            open <- reverse <$> readIORef openRef
+            answered <- case ask of
+                Just put | not (null open) -> put open
+                _ -> pure 0
+            if answered > 0
+                then readIORef upRef >>= asking gate dag
+                else do
+                    listOpen outcome open
+                    pure outcome.outcomeVerdict
+
+        listOpen :: UpDown.Outcome -> [Question.Question] -> IO ()
+        listOpen _ [] = pure ()
+        listOpen outcome open = do
+            hPutStrLn stderr $
+                "run up: waiting for "
+                    <> show (length open)
+                    <> " answer(s), holding up "
+                    <> show (length outcome.outcomeWaitsFor)
+                    <> " node(s); answer with `run up --ask` or `run answer NAME`"
+            forM_ open $ \q -> do
+                state <- Question.questionState q
+                traverse_ (Text.hPutStrLn stderr) (Ask.renderOpen q state)
 
     {- | The registered rewrites, then the two-phase barrier
     ("Salmon.Op.PassPhase"), last so that it reads the tags of the nodes
@@ -1483,6 +1606,13 @@ buildPhaseGate dag =
             if Set.member act.extension.ref selected
                 then UpDown.Required
                 else UpDown.Skippable
+
+{- | What @run up@, and @run serve --once@, exit with when all that is left is
+questions nobody has answered: @EX_TEMPFAIL@, so that a script can tell waiting
+from broken. A failure is still 1.
+-}
+waitingExitCode :: Int
+waitingExitCode = 75
 
 -- | Bracket over an optional resource: the continuation gets 'Nothing'
 -- when there was nothing to acquire.

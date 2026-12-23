@@ -525,6 +525,7 @@ step m0 e
         "skip" -> n{nodeConvergence = "converged", nodeError = Nothing}
         "failed" -> n{nodeConvergence = "errored", nodeError = textAt ["error"] v}
         "blocked" -> n{nodeConvergence = "blocked"}
+        "waiting" -> n{nodeConvergence = "waiting"}
         _ -> n
 
 -------------------------------------------------------------------------------

@@ -211,7 +211,7 @@ phaseFlag = do
     let parse args = case execParserPure defaultPrefs (info runCommandParser mempty) args of
             Success c -> Just c
             _ -> Nothing
-        phaseOf (Just (RunUp _ _ _ _ _ p)) = Just p
+        phaseOf (Just (RunUp _ _ _ _ _ p _)) = Just p
         phaseOf _ = Nothing
     assertEqual "--phase build" (Just (Just BuildPhase)) (phaseOf (parse ["up", "--phase", "build"]))
     assertEqual "no flag: everything" (Just Nothing) (phaseOf (parse ["up"]))
