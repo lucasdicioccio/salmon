@@ -1,0 +1,364 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Developing on a rented server: remote builds, or a machine per take</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Developing on a rented server: remote builds, or a machine per take"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Developing on a rented server: remote builds, or a machine per take"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html"><meta property="og:description" content="Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner"><meta name="article:published_time" content="2026-12-23T20:37:03Z"><meta name="article:modified_time" content="2026-12-23T20:37:03Z"><meta name="ks:article_json" content="/salmon/json/specs-dev-on-server.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-dev-on-server.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-23T20:37:03Z","datePublished":"2026-12-23T20:37:03Z","description":"Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner","headline":"Developing on a rented server: remote builds, or a machine per take","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html" class="doc-nav-current" aria-current="page">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#developing-on-a-rented-server-remote-builds-or-a-machine-per-take">Developing on a rented server: remote builds, or a machine per take</a></li><li class="doc-toc-level-3"><a href="#1-in-short">1. In short</a></li><li class="doc-toc-level-3"><a href="#2-what-was-measured">2. What was measured</a></li><li class="doc-toc-level-3"><a href="#3-the-four-options">3. The four options</a></li><li class="doc-toc-level-3"><a href="#4-how-many-at-once-and-what-happens-at-the-limit">4. How many at once, and what happens at the limit</a></li><li class="doc-toc-level-3"><a href="#5-what-salmon-already-has-and-what-is-missing">5. What salmon already has, and what is missing</a></li><li class="doc-toc-level-3"><a href="#6-recommendation">6. Recommendation</a></li><li class="doc-toc-level-3"><a href="#7-what-was-not-measured">7. What was not measured</a></li><li class="doc-toc-level-3"><a href="#8-decisions-for-the-owner">8. Decisions for the owner</a></li></ul></nav><article><header class="heading"><h1>Developing on a rented server: remote builds, or a machine per take</h1><p>On <span>Wed, 23 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3071 words, 0 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-per-node-state-machines.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">5/26</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs-pg-ha-control-plane.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/dev-on-server.md"><code>specs/dev-on-server.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="developing-on-a-rented-server-remote-builds-or-a-machine-per-take">Developing on a rented server: remote builds, or a machine per take</h2>
+<p>Status: <strong>a study with a recommendation; nothing built.</strong> projectz feature <code>48a97508</code>, 2026-12-23. The owner
+asked how the robots that implement features could use a rented 8-core server: for compilation only, or by
+living there; with a virtual machine per implementer as one idea; and whether a buckette bucket should
+manage how full the machine is. The owner’s decisions are listed at the end (section 8).</p>
+<p>Each claim is marked: <strong>[measured]</strong> on 2026-12-23, by the runs in section 2; <strong>[read]</strong> in this repository,
+in its notes or in a tool’s own help; <strong>[inferred]</strong>: reasoning, not tried.</p>
+<p>Words: a <em>take</em> is one implementer working on one feature. A <em>guest</em> is a KVM virtual machine. <em>Home</em> is the
+laptop where the robots run today.</p>
+<h3 id="1-in-short">1. In short</h3>
+<ul>
+<li><strong>The cheapest gain needs no server.</strong> <code>cabal build all --semaphore</code> took half the time of today’s plain
+<code>cabal build all</code>, on both machines: 13 min 10 s to 6 min 22 s on the shared laptop, 9 min 48 s to 4 min
+36 s on the server <strong>[measured]</strong>. It should be adopted first, whatever is decided below.
+</li>
+<li><strong>One build is only somewhat faster on the server</strong> (1.3 to 1.4 times, against a laptop in use). What the
+server adds is <em>room</em>: four builds at once each finish about as fast as one does on the laptop today, and
+the laptop stays free.
+</li>
+<li><strong>A guest costs about 5 %</strong> and is ready in 17 s <strong>[measured]</strong>, so isolation is nearly free here. Podman
+tests and a qemu test run inside a guest. With a golden image that holds <code>master</code>’s build
+tree, rebuilding everything, tests included, after a small edit takes under a minute <strong>[measured]</strong>.
+</li>
+<li><strong>Recommendation:</strong> robots stay at home and send heavy builds and tests to a throwaway guest per take, at
+most four at once, with the limit enforced on the server. No credential goes there. A bucket comes second,
+in front of that limit and never instead of it.
+</li>
+</ul>
+<h3 id="2-what-was-measured">2. What was measured</h3>
+<p><strong>The server</strong>: an older Xeon with 4 cores and 8 threads (the “8 cores” are threads), 94 GB of memory, two
+mirrored spinning disks, Ubuntu 26.04. Its disks were still doing the mirror’s first synchronisation during
+all runs, so disk-bound figures are pessimistic. An update of the host (4.3) also ran during the first part
+of the four-guest run with 2 virtual CPUs, and two idle stray guests (6 % of a thread each) during the runs
+after it. <strong>The laptop</strong>: i7-8565U, also 4 cores and 8 threads, 30 GB, NVMe. Two runs, one of each kind,
+while it was shared with other work (load average 5 to 15 for the first, 7 to 9 for the second): a fair
+picture of a working day, not of the hardware. Both: GHC 9.10.3, cabal 3.16.1.0, <code>master</code> at <code>2bde7971</code>,
+<code>cabal build all</code> with cabal’s defaults.</p>
+<p><em>Cold</em> is an empty cabal store, downloads included. <em>Warm</em> is a filled store and an empty build tree, which
+is what a new worktree starts with.</p>
+<table>
+<tr><th>Run</th><th>Wall time</th><th>Notes</th></tr>
+<tr><td>Server, cold: dependencies only</td><td>7 min 31 s</td><td>5.1 threads busy on average</td></tr>
+<tr><td>Server, warm, one build</td><td>9 min 45 s and 9 min 48 s</td><td>1.4 threads busy; about 3 GB of memory</td></tr>
+<tr><td>Server, warm, one build, <code>--semaphore -j8</code></td><td><strong>4 min 36 s</strong></td><td>same 285 modules; GHC compiles modules in parallel</td></tr>
+<tr><td>Server, warm, two at once</td><td>10 min 14 s each</td><td>+4 %</td></tr>
+<tr><td>Server, warm, four at once</td><td>11 min 54 s each</td><td>+21 %; 12 GB of memory in all</td></tr>
+<tr><td>Server, warm, with <code>--enable-tests</code></td><td>13 min 46 s</td><td></td></tr>
+<tr><td>Server, nothing to do / a comment in <code>Extension.hs</code></td><td>0.5 s / 39 s</td><td>GHC compares sources by hash; the 39 s is mostly relinking</td></tr>
+<tr><td>Guest (8 virtual CPUs, 16 GB), cold: dependencies only</td><td>8 min 2 s</td><td>+7 %</td></tr>
+<tr><td>Guest (8 virtual CPUs, 16 GB), warm</td><td>10 min 13 s</td><td>+5 %</td></tr>
+<tr><td>Two guests at once (8 virtual CPUs each), warm</td><td>incomplete</td><td>stopped from outside at 9 min 33 s, in the last package: see 4.3</td></tr>
+<tr><td>Four guests at once (2 virtual CPUs, 8 GB each), warm</td><td>14 min 10 s to 14 min 15 s</td><td></td></tr>
+<tr><td>Four guests at once (4 virtual CPUs, 12 GB each), warm, <code>--semaphore -j4</code></td><td>13 min 9 s to 13 min 34 s</td><td>the shape recommended here</td></tr>
+<tr><td>Rootless podman, the store mounted <code>:O</code>, warm</td><td>10 min 35 s</td><td>+8 %</td></tr>
+<tr><td>Laptop, warm, while shared</td><td>13 min 10 s</td><td></td></tr>
+<tr><td>Laptop, warm, <code>--semaphore -j8</code>, while shared</td><td><strong>6 min 22 s</strong></td><td></td></tr>
+</table>
+<p>How to read it:</p>
+<ul>
+<li><strong>Plain <code>cabal build all</code> hardly uses the machine.</strong> salmon is a few large packages in a chain, and by
+default GHC compiles a package’s modules one after another. <code>--semaphore</code> lets cabal and GHC share one
+pool of threads.
+</li>
+<li><strong>The laptop’s time moves with its load</strong>, the server’s repeated within 1 %.
+</li>
+<li><strong>Memory is not the constraint</strong> at four builds. Threads are.
+</li>
+<li><strong>The slow disk is hidden by memory</strong> during builds. It shows elsewhere: package installation took minutes.
+</li>
+</ul>
+<h3 id="3-the-four-options">3. The four options</h3>
+<table>
+<tr><th></th><th>1. Robots at home, builds over ssh</th><th>2. A guest per take</th><th>3. A container per take</th><th>4. Robots on the server</th></tr>
+<tr><td>Speed</td><td>the server's own</td><td>about 5 % less than 1</td><td>about 8 % less than 1</td><td>as 1, 2 or 3, minus the sync</td></tr>
+<tr><td>Boundary around a take</td><td>a Unix account; none between takes sharing it</td><td>its own kernel, disk and network</td><td>namespaces, shared kernel</td><td>whatever it is combined with</td></tr>
+<tr><td>Root for the take's own tests</td><td>no (must not have it)</td><td>yes, inside the guest</td><td>only the container's</td><td>depends</td></tr>
+<tr><td>Layer 2 (podman, user systemd)</td><td>on the host, shared ports clash</td><td>yes</td><td>nested podman: not tried</td><td>depends</td></tr>
+<tr><td>Layer 3 (qemu)</td><td>needs grants on the host</td><td>yes: a qemu test ran inside the guest</td><td>needs <code>/dev/kvm</code> and a bridge passed in: not tried</td><td>depends</td></tr>
+<tr><td>Credentials on the server</td><td>none</td><td>none</td><td>none</td><td>model login, GitHub, projectz</td></tr>
+<tr><td>Work survives the machine</td><td>yes, it never left home</td><td>yes, if the worktree stays at home</td><td>same</td><td>only what was pushed</td></tr>
+<tr><td>Laptop closed</td><td>everything stops</td><td>everything stops</td><td>everything stops</td><td>work goes on</td></tr>
+</table>
+<p>They are less four alternatives than two choices: <strong>where the robot runs</strong> (home, or 4) and <strong>what a build
+runs in</strong> (the host, a container or a guest). Options 1, 2 and 3 share one interface, “sync a worktree to an
+ssh target, run a command there, get its output and exit code back”, and differ only in the target. That is
+what lets a first step be small.</p>
+<h4 id="31-robots-at-home-builds-over-ssh">3.1 Robots at home, builds over ssh</h4>
+<ul>
+<li><strong>In and out.</strong> The worktree stays at home and is the only copy that matters. <code>git ls-files</code> through <code>rsync</code>
+sends 1130 files (64 MB) in 2.2 s the first time and 0.5 s after that <strong>[measured]</strong>. The list must also carry
+untracked, unignored files (<code>git ls-files -co --exclude-standard</code>) and delete what the take deleted;
+the ignored directories, where credentials live, are never sent. Only output and the exit code come back;
+a binary of 65 MB takes a few seconds at the 20 MB/s seen <strong>[measured]</strong>.
+</li>
+<li><strong>Isolation is the weak side.</strong> A build runs arbitrary code (Template Haskell, <code>Setup.hs</code>, tests). An
+operator’s account that can use sudo must never run one: the build would be root on a machine that also
+runs a public service. A build account has no sudo, is not in the <code>kvm</code> group, and holds no ssh key of its
+own. Even then all takes share one uid, unless each gets its own account.
+</li>
+<li><strong>Credentials.</strong> The server gets a public key. The robot’s side needs a private key that opens the build
+account only, not the operator’s.
+</li>
+<li><strong>Loss.</strong> A dropped connection must not kill a build nor leave it running for ever: run it as a transient unit
+with a run-time limit, follow its journal, and reattach by name. The measurements here were run detached
+for that reason.
+</li>
+</ul>
+<h4 id="32-a-guest-per-take">3.2 A guest per take</h4>
+<ul>
+<li>A <strong>golden image</strong> holds the OS, GHC, the package index and a filled cabal store. A take gets a
+qcow2 overlay on it: creating one takes no time, the guest writes only to its overlay, and deleting the file
+removes everything the take did.
+</li>
+<li><strong>Measured:</strong> a guest answers ssh 17 s after its start. The golden image is 7.2 GB; a take’s overlay grew
+by 1.7 GB for a full build. A cold store costs +7 %, a warm build +5 %.
+</li>
+<li><strong>A golden image that also holds <code>master</code>’s build tree is worth more than any hardware.</strong> From such an
+image, a build with tests after editing one module took 45 s (in <code>salmon-apps</code>) and 55 s (in
+<code>salmon-ops-recipes</code>), against about 14 minutes from an empty tree; touching every file rebuilt nothing
+<strong>[measured]</strong>. An edit deep in <code>salmon-ops</code> that changes an interface rebuilds what depends on it and
+will cost more <strong>[inferred]</strong>. The same trick, a copied build tree, may work for worktrees at home: not
+tried.
+</li>
+<li><strong>Test layers in the guest.</strong> <code>salmon-apps</code>’ 694 tests pass. Of <code>salmon-ops-recipes</code>, Layers 0 and 2 ran
+for 25 minutes until stopped here, with the slowest cluster specs left; the one failure was a missing
+package (<code>catatonit</code>, which podman only recommends). Layer 3: <code>QemuSmokeSpec</code> booted its own guest inside
+the guest in 57 s, within the 40 to 70 s noted for the laptop. The larger Layer 3 specs were not run
+<strong>[measured]</strong>.
+</li>
+<li><strong>The overlay answers the cache question.</strong> Every take starts from the full store and none can write to
+another’s, because the backing file is never written. New dependencies are built into the overlay and lost
+with it; the golden image is rebuilt from <code>master</code> on a timer or when <code>*.cabal</code> changes, by a job that
+runs no take’s code. The alternative, one shared writable store, is safe against accidents (cabal names
+each package by a hash of its inputs) but not against a take that writes into another package’s directory
+<strong>[inferred]</strong>.
+</li>
+<li><strong>The network needs a decision.</strong> qemu’s user-mode network needs no change to the host, but it hands the
+guest the host’s loopback at <code>10.0.2.2</code>: a service listening on the host’s <code>127.0.0.1</code> answered the guest
+<strong>[measured]</strong>. With <code>passt --no-map-gw</code> in its place, <code>10.0.2.2</code> answered nothing, but the host’s
+<em>public</em> address still did, ssh included <strong>[measured]</strong>. qemu’s user network also left about 180 outbound
+UDP sockets open on all addresses while the guest retried its name lookups <strong>[measured]</strong>. An
+implementer’s guest must not have that: put the guests in their own network namespace or bridge, with
+rules allowing the internet and refusing the host, the other guests and private ranges.
+<code>Nodes/NetNamespace.hs</code> and <code>SreBox.PinnedEgress</code> exist for this shape <strong>[read]</strong>.
+</li>
+<li><strong>Life cycle.</strong> One transient systemd scope per guest (a scope, not a service: 4.3) with <code>RuntimeMaxSec</code>.
+A guest killed outright left no process, only its overlay file <strong>[measured]</strong>. On start, a sweep deletes
+overlays with no unit.
+</li>
+</ul>
+<h4 id="33-a-container-per-take">3.3 A container per take</h4>
+<ul>
+<li>A warm build in rootless podman, with the network off, took 10 min 35 s, 8 % more than on the host
+<strong>[measured]</strong>.
+</li>
+<li>The same cache trick works: the store is mounted with podman’s <code>:O</code> (an overlay discarded at exit).
+</li>
+<li>The kernel is shared with a public service, and takes that need systemd, podman or qemu (Layers 2 and 3)
+need a guest anyway. With 17 s and 5 % for a guest, a second mechanism for the remaining takes earns
+little here. It matters on machines without KVM, which is most small hourly ones.
+</li>
+</ul>
+<h4 id="34-robots-on-the-server">3.4 Robots on the server</h4>
+<ul>
+<li>What it buys: work goes on with the laptop closed, and the laptop stops being the bottleneck for the agents
+themselves. What the agents cost in memory was not measured.
+</li>
+<li>What it costs: three kinds of credential on an internet-facing machine.
+</li>
+</ul>
+<table>
+<tr><th>Credential</th><th>Without it, or limited</th></tr>
+<tr><td>projectz key</td><td>A child key per take with an expiry and only <code>read</code>, <code>claim</code>, <code>mutate</code>, as today. The root key stays home: the relay stays home too, or mints from home</td></tr>
+<tr><td>GitHub</td><td>None on the server: the home side fetches the branch over ssh and pushes. Else a token for one repository, contents and pull requests only, short-lived</td></tr>
+<tr><td>Model provider's login</td><td>The hard one: a login is worth the whole account. Use a separate API key with a spending limit, never the personal login; better, a proxy at home or on another machine that adds the key, so the guest never holds it</td></tr>
+</table>
+<ul>
+<li>If it is done, it is done <strong>inside</strong> the guest of option 2, with the three limits above, and implementers
+first. The relay holds the key that mints the others and should be the last to move, if ever.
+</li>
+</ul>
+<h3 id="4-how-many-at-once-and-what-happens-at-the-limit">4. How many at once, and what happens at the limit</h3>
+<p><strong>The numbers say four.</strong> One plain warm build keeps 1.4 threads busy, because most of its time is one
+module compiling after another. So plain builds share the machine well: two at once cost each 4 % more time,
+four cost 21 %, and four together took 12 GB of memory <strong>[measured]</strong>. Parallel modules change the picture:
+a build alone takes half the time, but four such builds fill all eight threads and none gains: four guests
+of 4 virtual CPUs and 12 GB each took 13 min 9 s to 13 min 34 s with <code>--semaphore -j4</code> <strong>[measured]</strong>, what
+one build takes on the laptop today. That is the full-house price, for four full builds started in the same
+second. With a golden image that holds the build tree, most builds are far smaller, so the usual case is
+much better than that <strong>[inferred]</strong>. Beyond four, everybody gets slower than at home, which defeats the
+purpose; four guests of that size also leave half of the memory free. Past the limit nothing breaks until
+memory runs out, which is why guests get a fixed amount.</p>
+<h4 id="41-a-bucket-for-occupancy">4.1 A bucket for occupancy</h4>
+<p>The owner asked for buckette to be considered. It fits, with two reservations.</p>
+<ul>
+<li><strong>Occupancy is a reservation, not a consumption.</strong> A bucket dimension in <code>locking</code> mode with a maximum of N
+and no replenishment, held and released but never committed, is a counter of slots: the balance never
+moves, only what is held. A budget (machine-hours, euros) is the other use: consumed at commit, refilled on a
+schedule. buckette models both; they should be two dimensions or two buckets, never one <strong>[read]</strong>.
+</li>
+<li><strong>Count slots, of one size.</strong> Cores and memory as separate dimensions allow finer packing, but the
+measurements show one class of guest is enough here. A second dimension can be added later without
+changing callers’ shape.
+</li>
+<li><strong>The client exists.</strong> <code>buckette-cli pace --settle release --wait S --amounts slots=1 -- CMD</code> reserves with an
+expiry, refreshes every third of it, runs the command, releases, and passes its exit code on. A holder
+that dies stops refreshing and the slot returns at expiry (300 s by default) <strong>[read]</strong>. The same shape is in
+<code>Test.HeavyLease</code> (one <code>slots</code> unit around the qemu tier) <strong>[read]</strong>.
+</li>
+<li><strong><code>salmon-buckette-gate</code> is not the piece to reuse.</strong> It answers a training run’s money question: it commits
+what was spent. It has not been run against a live bucket either <strong>[read]</strong>.
+</li>
+<li><strong>projectz’s robot caps are a third thing</strong>: takes and seconds per period for one robot. They
+limit a rate; ten robots inside their caps can still arrive together <strong>[read]</strong>.
+</li>
+</ul>
+<p><strong>Who asks, when.</strong> The wrapper asks, not the robot, once before it starts a guest, and holds until the
+guest is gone. One slot per guest covers its builds, so no second question is asked per build.</p>
+<p><strong>When refused.</strong> <code>pace</code> waits up to <code>--wait</code> seconds, then exits 75 having run nothing <strong>[read]</strong>. Wait up
+to about ten minutes, which is one build; past that, a light command runs on the laptop and a heavy one
+(Layer 3) is handed back with a note. Never “run it on the server anyway”.</p>
+<p><strong>When buckette cannot be reached</strong> (tried here against a local stand-in, no real bucket):</p>
+<table>
+<tr><th>Case</th><th>What <code>pace</code> does</th></tr>
+<tr><td>Unreachable, or answers 503, at the start</td><td>exits 2 at once; the command does <strong>not</strong> run <strong>[measured]</strong></td></tr>
+<tr><td>Goes away while the command runs</td><td>warns at each refresh, keeps the command running past the lapse <strong>[measured]</strong></td></tr>
+<tr><td>Still away at the end, the command having succeeded</td><td>exits <strong>2</strong>, not 0 <strong>[measured]</strong></td></tr>
+</table>
+<p>So by itself it fails closed, which would stop all work for as long as buckette is down, and exit 2 can mean
+“nothing ran”, “ran and succeeded” or the command’s own 2. The wrapper must record whether and how the command
+ended by itself. On “nothing ran” it goes on <strong>without</strong> the bucket, on the machine’s own limit alone (4.2).
+That is safe exactly because that limit does not depend on the bucket.</p>
+<h4 id="42-the-limit-on-the-machine-itself">4.2 The limit on the machine itself</h4>
+<p>A bucket restrains those who ask. The machine must hold without it:</p>
+<ul>
+<li><strong>A fixed set of slot names.</strong> Guests are <code>slot-1</code> to <code>slot-N</code>, one unit and one lock file each; there is no
+name for guest N+1. A start takes the first free lock or reports “full”.
+</li>
+<li><strong>One systemd slice for all guests</strong> with <code>MemoryMax</code>, a low <code>CPUWeight</code> and a low <code>IOWeight</code>, so public
+services keep their share whatever the guests do. salmon’s <code>Systemd.Service</code> has no such
+settings yet <strong>[read]</strong>.
+</li>
+<li><strong>Disk.</strong> Overlays under one directory with a quota or a separate filesystem, and a refusal to start under
+a floor of free space.
+</li>
+</ul>
+<p>This raises a fair question: with one machine, the local locks already answer “is there room”, and they are
+reachable exactly when the machine is. What the bucket adds is a queue with an estimated wait, one view for
+several laptops and robots, and the same question asked across several machines. The lease and the lock
+disagree harmlessly: a lapsed lease with a guest still alive means the next caller gets a slot from the
+bucket and “full” from the machine, and waits.</p>
+<h4 id="43-the-hosts-own-updates-stop-guests">4.3 The host’s own updates stop guests</h4>
+<p>Found by losing two runs. The server applies security updates each morning, and <code>needrestart</code> then restarts
+every service that uses a replaced library. A guest started as a transient <em>service</em> is one: both guests
+were stopped mid-build and started again, twice, in one update that lasted 37 minutes on these disks
+<strong>[measured]</strong>. The next guests were started as transient <em>scopes</em>, which <code>needrestart</code> does not handle, and
+survived the update’s last minutes <strong>[measured, once]</strong>. The same mechanism restarted the public service
+when packages were installed for this study, for about a second; the variable meant to prevent it was
+dropped, because this Ubuntu’s <code>sudo</code> ignores <code>-E</code> <strong>[measured]</strong>. So guests must be scopes, or be named in
+<code>needrestart</code>’s exceptions, and installing packages on this host is never free of side effects.</p>
+<h3 id="5-what-salmon-already-has-and-what-is-missing">5. What salmon already has, and what is missing</h3>
+<table>
+<tr><th>Need</th><th>Today</th><th>Missing</th></tr>
+<tr><td>Run a guest</td><td><code>Nodes/Qemu.hs</code>: a guest as a systemd unit, graceful shutdown <strong>[read]</strong></td><td>It boots a directory tree over 9p on a tap device. A golden image needs a disk image with an overlay, and either user-mode networking or a bridge with rules</td></tr>
+<tr><td>Build a guest's system</td><td><code>Debian/Debootstrap.hs</code>, <code>Debian/RootlessTree.hs</code> <strong>[read]</strong></td><td>A disk image; or start from the distribution's cloud image, as here, with cloud-init</td></tr>
+<tr><td>Prepare a host for the test layers</td><td><code>salmon-dev-host</code>: its <code>run up</code> as root completed in a fresh guest in 3 min 50 s <strong>[measured]</strong></td><td><code>kvm</code> group membership; <code>catatonit</code>; GHC and cabal</td></tr>
+<tr><td>Containers with an overlay store</td><td><code>Nodes/Podman.hs</code>, quadlets <strong>[read]</strong></td><td>Little</td></tr>
+<tr><td>Keep services running</td><td>systemd nodes, <code>run serve</code>, <code>Supervision</code> <strong>[read]</strong></td><td>Resource limits on units and slices</td></tr>
+<tr><td>Isolated network</td><td><code>Nodes/NetNamespace.hs</code>, <code>Nodes/Netfilter.hs</code> <strong>[read]</strong></td><td>A recipe for "internet yes, host and neighbours no"</td></tr>
+<tr><td>Occupancy</td><td><code>Test.HeavyLease</code>, <code>buckette-cli pace</code> <strong>[read]</strong></td><td>The bucket itself, and the wrapper</td></tr>
+<tr><td>Take life cycle</td><td><code>Systemd/Job.hs</code>, timers <strong>[read]</strong></td><td>Start, stop, sweep and golden-image refresh</td></tr>
+</table>
+<p>For agent <em>sessions</em> the owner has already settled on rootless podman as enough isolation. This study does not
+reopen that: here the guest is wanted because the takes need root, systemd and qemu for their
+tests, and because the host is on the internet with a public service on it.</p>
+<p><strong>Smaller hourly machines later.</strong> The wrapper and the slot question carry over unchanged: the target
+becomes a machine that is created and deleted, and the budget becomes the second, consumed dimension. The
+golden image carries over as a provider snapshot. Guests inside such machines generally do not: many small
+instances offer no nested KVM, so there one machine is one slot <strong>[inferred]</strong>.</p>
+<p><strong>Other repositories.</strong> The wrapper, slots, guests and network rules know nothing of salmon; only the golden
+image does. One image per toolchain, shared slots. Start with salmon, and keep the image name a parameter.</p>
+<h3 id="6-recommendation">6. Recommendation</h3>
+<p><strong>Keep the robots at home; send heavy builds and tests to throwaway guests on the server.</strong> Options 1 and 2
+together: 1 is the interface, 2 the target.</p>
+<p><strong>First step, a few days, useful alone:</strong></p>
+<ol start="0">
+<li>Today, without the server: build with <code>--semaphore</code> (or <code>semaphore: True</code> in <code>cabal.project</code>).
+</li>
+<li>A build account on the server without sudo, and a wrapper on the laptop: <code>rbuild -- cabal build all</code> syncs
+the worktree, runs the command there as a detached unit with a time limit, streams its output and exits
+with its code.
+</li>
+<li>The target is a guest from a golden image (toolchain, store and <code>master</code>’s build tree), one per take,
+from a <strong>fixed set of four slots</strong> with locks on the server, in a slice with memory and CPU limits, on a
+network that cannot reach the host.
+</li>
+<li>No bucket yet: the locks alone keep the machine safe, and the wrapper falls back to the laptop when it is
+told “full”.
+</li>
+</ol>
+<p>If the guest’s network rules or the image take longer than hoped, the same wrapper pointed at the
+build account, without a guest, is already usable for builds of the owner’s own robots, with the
+weaker isolation of 3.1.</p>
+<p><strong>It leads to</strong>, in this order, each only if the one before proves useful:</p>
+<ul>
+<li>the bucket in front of the slots, when more than one laptop or repository competes for them;
+</li>
+<li>the same wrapper on hourly machines, with a budget dimension;
+</li>
+<li>implementers running inside the guests (option 4), once the three credentials have the limits of 3.4.
+</li>
+</ul>
+<p>Not recommended: containers as a separate mechanism on this machine; the relay on the server; a cabal store
+that takes can write to.</p>
+<h3 id="7-what-was-not-measured">7. What was not measured</h3>
+<ul>
+<li>Anything with the shipped <code>buckette</code> service; <code>pace</code> was tried against a local stand-in only.
+</li>
+<li>The full test suite to its end, and any Layer 3 spec beyond the smoke test, in a guest or on the server.
+</li>
+<li>Tests of several takes at once. Only builds were run together.
+</li>
+<li>A cold store on the laptop. The laptop’s two runs were made once each, on a machine in use.
+</li>
+<li>Two guests at once, to the end: the run was cut short in its last package.
+</li>
+<li>podman, systemd or qemu tests inside a container; the memory an agent itself needs; any robot on the server.
+</li>
+<li>A guest network that refuses the host’s public address, neighbours and private ranges.
+</li>
+<li>The server after its disks finish synchronising. Guests here used qemu’s <code>cache=unsafe</code>, which is right for
+throwaway guests and wrong for anything kept.
+</li>
+<li>Hourly machines, and any other repository’s build.
+</li>
+</ul>
+<h3 id="8-decisions-for-the-owner">8. Decisions for the owner</h3>
+<ol>
+<li><strong><code>--semaphore</code> by default</strong> in <code>cabal.project</code>, for everybody: yes (recommended), or only in the robots’
+commands?
+</li>
+<li><strong>First step</strong>: guests from the start (recommended), or plain ssh builds under an unprivileged account first?
+</li>
+<li><strong>Slots</strong>: four (recommended), or fewer to leave more for public services?
+</li>
+<li><strong>Guest network rules</strong>: may the first step add firewall rules that touch only the guests’ bridge,
+leaving the host’s own policy to its separate question (recommended), or should that be settled first?
+</li>
+<li><strong>Bucket</strong>: after the first step (recommended), from the start, or never on a single machine? And in which
+tenant?
+</li>
+<li><strong>When the bucket cannot be reached</strong>: go on with the machine’s own limit (recommended), or stop?
+</li>
+<li><strong>Robots on the server</strong>: not now (recommended), or prepare it? If so: a separate, capped model-provider key,
+or a proxy that keeps the key elsewhere?
+</li>
+<li><strong>Sharing the machine with public services</strong>: accept guests beside a public service (recommended, with
+the reserved share), or keep the build machine for builds only and move the public services?
+</li>
+<li><strong>Other repositories</strong>: salmon first (recommended), or a second toolchain image at once?
+</li>
+</ol>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

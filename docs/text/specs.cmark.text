@@ -4,6 +4,8 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Advanced querying: targeting `run` at a subset of nodes**](/specs-advance-querying.html ) — _Status:_ implemented. `query show`/`query plan`/`query extract-directive`,
 
+- [**Developing on a rented server: remote builds, or a machine per take**](/specs-dev-on-server.html ) — _Status:_ **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner
+
 - [**Future work: what a running world knows, and who gets to see it**](/specs-future-work.html ) — _Status:_ ideas, not a plan. Four notes taken after trying `run serve` with the
 
 - [**GCP Support Plan for Salmon**](/specs-gcloud-support.html ) — _Status:_ phase 1 (gcloud-first) is implemented through all ten steps of §15:
@@ -24,9 +26,15 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Two-node Postgres with salmon-driven switchover and failover**](/specs-pg-switchover.html ) — _Status:_ implemented — phases 1 to 6 of the phased plan and the disaster
 
+- [**Prompting a person: steps salmon cannot do itself**](/specs-prompting-a-person.html ) — _Status:_ design, with the owner's [decisions](#decisions ) of 2026-12-22 applied; nothing here is implemented. The masked
+
 - [**Publishing container images: which ones, and how**](/specs-publishing-images.html ) — _Status:_ **decided by the owner on 2026-12-13; nothing published yet.** projectz feature
 
 - [**Pull mode: a `serve` that fetches its own declarations**](/specs-pull-mode.html ) — _Status:_ milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,
+
+- [**Study, round two: purust with less memory, and a port of salmon-migrator**](/specs-purescript-purust-round-two.html ) — _Status:_ an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact
+
+- [**Study: rewriting salmon in PureScript, compiled to native binaries with purust**](/specs-purescript-purust-study.html ) — _Status:_ a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The
 
 - [**Local qemu VMs + tap/bridge networking for recipe testing**](/specs-qemu-test-vms.html ) — _Status:_ phases 1 to 5 of the phased plan are implemented:
 

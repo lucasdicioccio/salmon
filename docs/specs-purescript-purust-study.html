@@ -1,0 +1,522 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Study: rewriting salmon in PureScript, compiled to native binaries with purust</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Study: rewriting salmon in PureScript, compiled to native binaries with purust"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Study: rewriting salmon in PureScript, compiled to native binaries with purust"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html"><meta property="og:description" content="Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The"><meta name="article:published_time" content="2026-12-23T20:37:03Z"><meta name="article:modified_time" content="2026-12-23T20:37:03Z"><meta name="ks:article_json" content="/salmon/json/specs-purescript-purust-study.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-purescript-purust-study.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-23T20:37:03Z","datePublished":"2026-12-23T20:37:03Z","description":"Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The","headline":"Study: rewriting salmon in PureScript, compiled to native binaries with purust","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html" class="doc-nav-current" aria-current="page">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#study-rewriting-salmon-in-purescript-compiled-to-native-binaries-with-purust">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li class="doc-toc-level-3"><a href="#recommendation">Recommendation</a></li><li class="doc-toc-level-3"><a href="#what-was-done">What was done</a></li><li class="doc-toc-level-3"><a href="#evidence">Evidence</a></li><li class="doc-toc-level-3"><a href="#what-a-rewrite-would-cost-package-by-package">What a rewrite would cost, package by package</a></li><li class="doc-toc-level-3"><a href="#risks">Risks</a></li><li class="doc-toc-level-3"><a href="#alternatives">Alternatives</a></li><li class="doc-toc-level-3"><a href="#sketch-the-bootstrap-node">Sketch: the bootstrap node</a></li><li class="doc-toc-level-3"><a href="#decisions-for-the-owner">Decisions for the owner</a></li><li class="doc-toc-level-3"><a href="#found-on-the-way">Found on the way</a></li></ul></nav><article><header class="heading"><h1>Study: rewriting salmon in PureScript, compiled to native binaries with purust</h1><p>On <span>Wed, 23 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3935 words, 0 code snippets, 1 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-self-hosted-tunnel.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">10/26</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs-publishing-images.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-study.md"><code>specs/purescript-purust-study.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="study-rewriting-salmon-in-purescript-compiled-to-native-binaries-with-purust">Study: rewriting salmon in PureScript, compiled to native binaries with purust</h2>
+<p>Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The
+experiment’s source and the exact steps are in <code>experiments/purescript-purust/</code>, which is outside
+<code>cabal.project</code> and every default build.</p>
+<p>The question, from the owner: rewrite salmon in PureScript and use
+<a href="https://github.com/0x000000000000000000001/purust">purust</a> to get efficient binaries that need no
+runtime, and graphs that span CPU architectures by cross-compiling, possibly with a “bootstrap
+node”. Start with a preliminary port of <code>salmon-core</code>.</p>
+<p>Every statement below is one of: <strong>measured</strong> (run here, steps in the experiment’s README),
+<strong>read</strong> (in salmon’s or purust’s source or documentation, not run) or <strong>inferred</strong> (a conclusion
+from the two, not checked).</p>
+<h3 id="recommendation">Recommendation</h3>
+<p><strong>Do not rewrite salmon in PureScript with purust. Keep the Haskell code, and get the two things
+the rewrite was for by cheaper means: a bootstrap node that picks a binary by the target’s
+architecture, and a static aarch64 build of today’s code.</strong></p>
+<ol>
+<li><strong>The port of the pure core works, and it is the small part.</strong> <code>salmon-core</code>, the per-node
+<code>foldDag</code>, <code>fromMagma</code>, <code>stuck</code> and the graph fixture were ported in a day, compiled by purust
+at the first attempt, and give the same results as the Haskell code on every graph tried,
+natively and on aarch64 under emulation (measured). But <code>salmon-core</code> is 403 lines out of about
+115 000 of Haskell source (read). The cost of a rewrite is in <code>salmon-ops</code>: 75 000 lines whose
+substance is STM, processes, POSIX, an HTTP server with TLS, and <code>Dynamic</code>.
+</li>
+<li><strong>For that part purust has nothing to offer but its Rust FFI.</strong> No STM, no Unix-domain
+sockets, no delivery of OS signals, an HTTP server that looks unable to read a large request
+body (read, in the library ports). The realistic shape of “salmon in PureScript” is a
+PureScript core over a large body of hand-written Rust, which is most of the cost and risk of
+a Rust rewrite with a second language and a young compiler added.
+</li>
+<li><strong>purust is five months old, has one pseudonymous author, and its first release is four days
+old</strong> (read). 301 of its 366 commits are titled “misc”. The compiler is a 440 MB prebuilt
+binary. This is not a judgement of its quality, which surprised me favourably: it is a
+statement about who would fix the next bug.
+</li>
+<li><strong>It is not the efficiency win the request assumed</strong> (measured). The binaries are small
+(3.5 MB static, against 55 MB for a static salmon binary). The fold runs at GHC’s speed up to
+100 000 nodes, about twice as fast on graphs that share nodes and at a million nodes, and a
+little slower on dense graphs and with conflicts, for 1 to 2.2 times the memory. Against that:
+the same source was quadratic in one place and used 17 times the memory in another, where
+Haskell did neither, until the port was changed; and recursion depth is bounded by a fixed
+1 GiB stack that a chain of 850 000 nodes overflows. Salmon’s cost is not in the fold anyway:
+a run is dominated by the processes it starts.
+</li>
+<li><strong>Cross-architecture graphs do not need a rewrite.</strong> The directive a parent sends is JSON and
+is architecture-neutral already. What is missing is (a) a binary for the other architecture
+and (b) a node that knows which one to send. Neither exists today: nothing probes the target,
+nothing verifies the copy, and no aarch64 build of salmon has ever been made (read).
+</li>
+</ol>
+<p>What I recommend doing instead, in order:</p>
+<ul>
+<li><strong>Build the bootstrap node in Haskell now</strong> (sketch below): probe the target, choose the
+matching static binary from a manifest, copy it under a content-addressed name, verify its
+SHA-256 remotely, start it. It fixes three defects of today’s self-upload whatever language
+salmon is written in.
+</li>
+<li><strong>Produce a static aarch64 build of today’s code</strong> by running the existing musl builder on an
+arm64 machine or under emulation. Not run in this study: it is the first thing to measure.
+</li>
+<li><strong>Keep the experiment</strong> as it is, unbuilt, to repeat the comparison when purust has a year and
+some users behind it.
+</li>
+</ul>
+<h3 id="what-was-done">What was done</h3>
+<p><strong>Ran:</strong></p>
+<ul>
+<li>purust 1.0.0 (prebuilt release, checksum verified) compiling the experiment, offline, in a
+rootless container; the Rust it emitted built with cargo 1.100.1 for four targets:
+<code>x86_64-unknown-linux-gnu</code>, <code>x86_64-unknown-linux-musl</code>, <code>aarch64-unknown-linux-gnu</code>,
+<code>aarch64-unknown-linux-musl</code>.
+</li>
+<li>The x86_64 binaries in the container; the aarch64 ones under <code>qemu-aarch64</code> (user mode) in the
+container.
+</li>
+<li>The same PureScript source through the ordinary toolchain (<code>purs</code> 0.15.17, <code>spago</code> 1.0.6) and
+run on Node 22.
+</li>
+<li>A Haskell program (<code>experiments/purescript-purust/haskell-ref/</code>) printing the same lines from
+salmon’s own <code>Salmon.Op.*</code> and <code>Test.GraphFixture</code>, built with GHC 9.10.3 on the host.
+</li>
+<li>An <code>Aff</code> probe: two CPU-bound fibers and an <code>AVar</code>.
+</li>
+</ul>
+<p><strong>Did not run:</strong></p>
+<ul>
+<li>purust built from its source. The release binary was used.
+</li>
+<li>Anything of <code>salmon-ops</code>’ effectful side in PureScript: no process, socket, HTTP, TLS, signal
+or file-system code was ported or tried. What is said about those is read, not measured.
+</li>
+<li>A real aarch64 machine. Emulation only, so no aarch64 timing below means anything.
+</li>
+<li>A static or aarch64 build of the Haskell code. The sizes quoted for it are from
+<code>resources/module-notes.md</code>.
+</li>
+<li>purust’s own test suite, benchmarks and performance claims.
+</li>
+</ul>
+<h3 id="evidence">Evidence</h3>
+<h4 id="1-the-port">1. The port</h4>
+<table>
+<tr><th>Haskell</th><th>PureScript</th><th>how it ported</th></tr>
+<tr><td><code>Salmon.Op.Graph</code></td><td><code>Salmon.Op.Graph</code></td><td>As is. <code>Vertices [a]</code> is <code>Vertices (Array a)</code>. <code>Foldable</code>/<code>Traversable</code> written by hand. No aeson instances.</td></tr>
+<tr><td><code>Salmon.Op.OpGraph</code></td><td><code>Salmon.Op.OpGraph</code></td><td>As is, as a <code>newtype</code> over a record.</td></tr>
+<tr><td><code>Salmon.Op.Actions</code></td><td><code>Salmon.Op.Actions</code></td><td>As is. <code>Act</code> is a record type, <code>Text</code> is <code>String</code>.</td></tr>
+<tr><td><code>Salmon.Op.Track</code></td><td><code>Salmon.Op.Track</code></td><td>As is. <code>Contravariant</code>, <code>Divide</code> and <code>Divisible</code> come from a pure PureScript package.</td></tr>
+<tr><td><code>Salmon.Op.Eval</code></td><td><code>Salmon.Op.Eval</code></td><td><strong>Redesigned</strong> twice (laziness, then <code>Cofree</code>; below).</td></tr>
+<tr><td><code>Salmon.Op.GraphFold</code>, <code>Salmon.FoldBranch</code></td><td>same</td><td>As is.</td></tr>
+<tr><td><code>Salmon.Op.G</code></td><td></td><td>Not ported: aeson instances for <code>Cofree Graph</code>. A JSON port exists (argonaut), not tried.</td></tr>
+<tr><td><code>Salmon.Op.Ref</code></td><td><code>Salmon.Op.Ref</code></td><td><strong>Redesigned</strong>: no <code>hashable</code> (below).</td></tr>
+<tr><td><code>Salmon.Op.Dag</code>: <code>foldDag</code>, <code>record</code>, <code>fromMagma</code>, <code>stuck</code>, <code>dagEdges</code>, <code>roots</code>, <code>leaves</code></td><td><code>Salmon.Op.Dag</code></td><td>As is but for <code>stuck</code>'s loop. <code>HasField "ref" ext Ref</code> becomes a row type, <code>{ ref :: Ref \| r }</code>, which is nicer.</td></tr>
+<tr><td><code>Salmon.Op.Dag</code>: <code>mergeDag</code>, <code>collapseInto</code>, <code>addEdge</code>, <code>transposeOf</code>, <code>sameRepresentative</code></td><td></td><td>Not ported. The last needs <code>Extension</code> and <code>Dynamic</code>.</td></tr>
+<tr><td><code>Test.GraphFixture</code></td><td><code>Fixture</code></td><td>As is but for 64-bit arithmetic (below).</td></tr>
+</table>
+<p>About 1 400 lines of PureScript, 40 of Rust and 30 of JavaScript.</p>
+<p>What needed thought:</p>
+<ul>
+<li><strong>Laziness is load-bearing in <code>expand</code>, and PureScript is strict.</strong> In Haskell
+<code>expand = unfoldM expandOne</code> in <code>Identity</code> builds a lazy <code>Cofree</code>, and <code>foldDag</code> is per node
+only because it never forces the occurrences it skips. A literal port builds every occurrence:
+40 nodes of <code>Diamonds 2</code> are 32 765 cells, and 100 would never finish (measured: the
+<code>expand-strict</code> command). The port has two functions: <code>expandLazy</code>, for graphs whose evaluation
+monad is <code>Data.Lazy.Lazy</code>, and a strict <code>expand</code> for any other monad. So the pure evaluation
+monad of an <code>Op</code> changes from <code>Identity</code> to <code>Lazy</code>, visibly, in every type that mentions it.
+Every other place where salmon leans on laziness without saying so would have to be found the
+same way: by the program not terminating, or by the next item.
+</li>
+<li><strong>PureScript’s <code>Cofree</code> is lazy in the wrong place for <code>foldDag</code>.</strong> It is a lazy pair of head
+and tail, so reading the head of a cell builds the first layer of its tail. <code>foldDag</code> reads the
+head of every predecessor of every node it walks. With the library <code>Cofree</code> the <code>Layered 32 32</code>
+shape took 1.3 GB at 161 nodes (Haskell: 75 MB) and ran out of 8 GB at 481 (measured). The
+port now uses its own type with a separately lazy tail (<code>Salmon.Op.Eval.Expanded</code>), after which
+the two use the same memory on that shape (78 MB, and 2.2 GB each at 3 201 nodes). The
+type-checker was happy with both versions.
+</li>
+<li><strong><code>Int</code> is 32-bit and wraps</strong> (measured: <code>2147483647 + 1</code> is <code>-2147483648</code>). The fixture’s
+splitmix64 draws and one multiplication that overflows had to become foreign functions. In
+salmon proper this touches <code>Ref</code> (a 64-bit hash), sizes, timestamps and every counter.
+</li>
+<li><strong><code>Ref</code> cannot be ported as it is.</strong> <code>mkRef</code> uses <code>hashable</code>, whose values are unspecified
+across versions and are 64-bit. A port needs a specified hash, and then <strong>every <code>Ref</code> changes</strong>:
+ledgers, plan files and statuses written by a Haskell salmon would not match a PureScript one
+(inferred). The experiment sidesteps this by using the kind and key text as the <code>Ref</code>.
+</li>
+<li><strong>Stack depth.</strong> <code>foldDag</code> recurses to the depth of the graph in both languages. GHC’s stack
+grows on the heap; see the measurements for what happens here.
+</li>
+<li><strong>Monadic loops.</strong> <code>stuck</code>’s recursive <code>drain</code> in <code>ST</code> became an explicit <code>while</code> over
+mutable references.
+</li>
+<li><strong><code>Text</code> and <code>ByteString</code>.</strong> <code>String</code> is UTF-16 code units in PureScript’s semantics (purust
+keeps that, in its own encoding). Nothing in the core cared. There is no <code>ByteString</code>:
+salmon’s byte handling would go through foreign buffers.
+</li>
+<li><strong>Type classes, records, rank-N, kind signatures, newtype deriving, where-bound recursion,
+operators</strong>: nothing needed changing for purust. Its frontend accepted all 140 modules
+(17 packages) the first time.
+</li>
+</ul>
+<p>Nothing failed to port for a reason specific to purust, so the “ports to PureScript but purust
+cannot compile it” column is empty for this slice. Everything compiled by purust also compiled
+with <code>purs</code>, and the two binaries print the same lines.</p>
+<h4 id="2-same-results">2. Same results</h4>
+<p>For each configuration the Haskell reference and the purust binary print the same node count,
+edge count, roots, leaves, conflicts, and the same checksums over <code>dagOrder</code>, over every
+dependency list and over every dependant list, in order (measured: the digest column of the
+benchmark rows is equal for all 11 configurations in the table below, and for the <code>demo</code>
+graph, which is built with <code>inject</code>, <code>overlaid</code>, <code>&gt;*&lt;</code>, <code>conquer</code>, <code>mapTracked</code>, <code>bindTracked</code>,
+<code>using</code>, <code>using2</code> and printed through <code>foldWithContext</code> and <code>foldBranch</code>). That includes
+<code>RandomLayered</code> drawn from a seed, and graphs with 10% of the nodes declared twice, where the
+conflicts and the last-writer representative agree.</p>
+<p>The aarch64 static binary prints the same under <code>qemu-aarch64</code> (measured, <code>demo</code> and two folds).</p>
+<h4 id="3-measurements">3. Measurements</h4>
+<p>Machine: 13th Gen Intel Core i7-1370P, 8 CPUs available, 30 GB, Linux 7.0, <strong>shared</strong>: the load
+average was between 5 and 12 from other work throughout, so read the ratios and the orders of
+magnitude, not the digits. The purust binary ran in a container limited to 4 CPUs; the Haskell
+one on the host. Both are single-threaded here. Haskell: GHC 9.10.3, <code>-O1</code>, <code>-threaded</code>, default
+RTS options. purust: release profile (<code>opt-level = 3</code>, thin LTO), glibc, mimalloc.</p>
+<p><strong>Size and dependencies</strong> (measured, except the last two rows):</p>
+<table>
+<tr><th>binary</th><th>size</th><th>stripped</th><th>stripped, gzip -6</th><th>needs at run time</th></tr>
+<tr><td>experiment, purust, x86_64 glibc</td><td>4.16 MB</td><td>3.42 MB</td><td>1.21 MB</td><td><code>libc</code>, <code>libgcc_s</code> (<code>ldd</code>)</td></tr>
+<tr><td>experiment, purust, x86_64 musl</td><td>4.21 MB</td><td>3.52 MB</td><td>1.26 MB</td><td>nothing: static-pie</td></tr>
+<tr><td>experiment, purust, aarch64 glibc</td><td>3.99 MB</td><td>3.10 MB</td><td>1.12 MB</td><td><code>libc</code>, <code>libgcc_s</code></td></tr>
+<tr><td>experiment, purust, aarch64 musl</td><td>4.09 MB</td><td>3.06 MB</td><td>1.16 MB</td><td>nothing: static</td></tr>
+<tr><td>Aff probe, purust, x86_64 glibc (with Tokio)</td><td>2.24 MB</td><td></td><td></td><td><code>libc</code>, <code>libgcc_s</code>, <code>libm</code></td></tr>
+<tr><td>Haskell reference, x86_64 glibc</td><td>24.3 MB</td><td>16.8 MB</td><td>3.6 MB</td><td><code>libc</code>, <code>libm</code>, <code>libgmp</code>, <code>libz</code></td></tr>
+<tr><td><code>salmon-migrator</code>, static musl (read, <code>resources/module-notes.md</code>)</td><td>86.2 MB</td><td>54.7 MB</td><td>13.0 MB</td><td>nothing</td></tr>
+<tr><td><code>rs/salmon-init</code>, static musl (read)</td><td></td><td>about 0.6 MB</td><td></td><td>nothing</td></tr>
+</table>
+<p>Not like for like: the purust binary holds the core and a fixture; the Haskell reference links
+<code>salmon-ops</code> and uses a fraction of it; <code>salmon-migrator</code> is a whole application. A ported salmon
+would add its Rust dependencies (Tokio, an HTTP server, TLS) to the first rows. The order of
+magnitude between the two toolchains is real: a “hello” from purust is 0.77 MB.</p>
+<p><strong>Start time</strong> (measured):</p>
+<table>
+<tr><th></th><th>per run, 300 runs of the <code>int</code> command</th><th>peak RSS of that run</th></tr>
+<tr><td><code>/bin/true</code> in the same loop</td><td>0.75 ms</td><td></td></tr>
+<tr><td>purust, x86_64 glibc (in the container)</td><td>1.9 ms</td><td>7.7 MB</td></tr>
+<tr><td>Haskell reference (on the host)</td><td>2.7 ms</td><td>5.4 MB</td></tr>
+<tr><td><code>salmon-migrator</code>, static musl (read)</td><td>3.6 ms</td><td>13.6 MB</td></tr>
+</table>
+<p>Both start in one or two milliseconds. Start time is not a reason to change anything.</p>
+<p><strong>Fold</strong> (measured). <code>fold</code> is <code>expandLazy</code>/<code>evalDeps</code> then <code>foldDag</code>, then counting its nodes
+and edges, which forces it (the checksums are timed apart); time is in-process, best of 3; memory is the peak resident set of the whole process,
+which also runs <code>dagOf</code>, <code>stuck</code> and <code>fromMagma</code> and keeps all their results alive, in both
+programs.</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>Haskell fold</th><th>purust fold</th><th>ratio</th><th>Haskell whole run</th><th>purust whole run</th><th>Haskell peak RSS</th><th>purust peak RSS</th><th>same result</th></tr>
+<tr><td>chain</td><td>1 000</td><td>9 ms</td><td>14 ms</td><td>0.7x</td><td>0.0 s</td><td>0.1 s</td><td>12 MB</td><td>16 MB</td><td>yes</td></tr>
+<tr><td>chain</td><td>10 000</td><td>157 ms</td><td>187 ms</td><td>0.8x</td><td>0.5 s</td><td>0.7 s</td><td>32 MB</td><td>68 MB</td><td>yes</td></tr>
+<tr><td>chain</td><td>100 000</td><td>2.31 s</td><td>2.24 s</td><td>1.0x</td><td>8.2 s</td><td>7.8 s</td><td>231 MB</td><td>503 MB</td><td>yes</td></tr>
+<tr><td>fan</td><td>100 000</td><td>2.48 s</td><td>2.09 s</td><td>1.2x</td><td>7.7 s</td><td>7.1 s</td><td>259 MB</td><td>304 MB</td><td>yes</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>2.30 s</td><td>2.01 s</td><td>1.1x</td><td>8.0 s</td><td>7.3 s</td><td>273 MB</td><td>348 MB</td><td>yes</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>32.51 s</td><td>13.10 s</td><td>2.5x</td><td>123.8 s</td><td>55.2 s</td><td>2.30 GB</td><td>3.33 GB</td><td>yes</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>3.52 s</td><td>1.65 s</td><td>2.1x</td><td>11.5 s</td><td>5.8 s</td><td>383 MB</td><td>491 MB</td><td>yes</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>4.51 s</td><td>2.52 s</td><td>1.8x</td><td>14.6 s</td><td>7.3 s</td><td>572 MB</td><td>594 MB</td><td>yes</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>8.58 s</td><td>4.78 s</td><td>1.8x</td><td>23.9 s</td><td>10.9 s</td><td>972 MB</td><td>948 MB</td><td>yes</td></tr>
+<tr><td>random8x3 (10% declared twice)</td><td>30 001</td><td>3.89 s</td><td>4.04 s</td><td>1.0x</td><td>6.7 s</td><td>6.7 s</td><td>596 MB</td><td>484 MB</td><td>yes</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>12.65 s</td><td>13.86 s</td><td>0.9x</td><td>15.4 s</td><td>15.8 s</td><td>2.11 GB</td><td>2.11 GB</td><td>yes</td></tr>
+</table>
+<p>“ratio” is Haskell’s fold time over purust’s: above 1, purust is faster.</p>
+<p>Reading it:</p>
+<ul>
+<li><strong>On graphs without sharing, up to 100 000 nodes, the two are the same speed</strong> (0.7 to 1.2).
+GHC is the faster one on small graphs.
+</li>
+<li><strong>With sharing, and at a million nodes, the purust binary is about twice as fast</strong> (1.8 to
+2.5). GHC’s time grows faster than the graph (2.3 s to 32.5 s for ten times the nodes; 2.0 s to
+13.1 s here), which is what a copying collector does with a large live heap.
+</li>
+<li><strong>With conflicts and on the dense shape it is level or slightly slower</strong> (0.9 to 1.0).
+</li>
+<li><strong>Memory: 1 to 2.2 times GHC’s.</strong> The chain is the worst case, and deep recursion is the
+likely reason (the stack it touches stays resident; inferred).
+</li>
+<li><strong>The comparison flatters neither side exactly.</strong> The Haskell side runs salmon’s real conflict
+test (<code>sameRepresentative</code>: shorthand, help, notes, rendered dynamics) over real <code>Extension</code>s;
+the port compares shorthand and help on a three-field record. Both sides are slower here than
+<code>resources/graph-profiles.md</code> reports for Haskell (1.1 s for the chain of 100 000), because of
+the load on the machine.
+</li>
+<li><strong>The same PureScript on Node 22</strong>, for scale: <code>tree2</code> 100 000 in 3.0 s, <code>random8x3</code> 100 000
+in 12.4 s, and <code>diamonds2</code> 100 000 crashes (stack). So purust is 1.5 to 2.6 times faster than
+PureScript’s reference backend on this code, not the order of magnitude its README charts
+suggest for its own benchmarks.
+</li>
+<li><strong>A first version of this table said purust was two to three times faster throughout.</strong> The
+Haskell program was parsing node names with <code>read</code> inside the timed region. It is mentioned
+because it is the kind of error a comparison like this invites, in either direction.
+</li>
+</ul>
+<p><strong>Stack depth</strong> (measured). The generated <code>main</code> runs the program on a thread with a 1 GiB stack
+(<code>PURUST_STACK_SIZE</code> overrides it; read in the generated <code>main.rs</code>, and not in purust’s
+documentation).</p>
+<table>
+<tr><th></th><th>deepest chain tried that folds</th><th>fails</th></tr>
+<tr><td>Haskell, GHC, default RTS options</td><td>1 000 000 (132 s, 2.5 GB)</td><td>not reached: the limit is memory</td></tr>
+<tr><td>purust, default 1 GiB stack</td><td>700 000 (74 s, 3.6 GB)</td><td>850 000: <code>thread 'purust-main' has overflowed its stack</code>, abort</td></tr>
+<tr><td>purust, <code>PURUST_STACK_SIZE</code> of 8 GiB</td><td>1 000 000 (86 s, 5.0 GB; measured before the <code>Expanded</code> change)</td><td></td></tr>
+<tr><td>purust, 8 MiB stack (what any other thread gets)</td><td>4 000</td><td>6 000</td></tr>
+<tr><td><code>purs</code> on Node 22, default</td><td>2 000</td><td>4 000: <code>RangeError</code>; with <code>--stack-size</code> raised, 100 000 kills the process</td></tr>
+</table>
+<p>So about 1.3 kB of stack per level of graph depth (inferred from the limits). A graph a
+million deep is not a real workload, but 6 000 on an ordinary thread is within reach of one, and
+<code>Aff</code> workers get 256 MiB (read). The cure is the same in any strict language: rewrite the walk
+with an explicit work list. GHC is the one place where the recursive version is simply fine.</p>
+<p><strong>A performance cliff</strong> (measured). The first version of the port built the conflict list with a
+<code>do</code> block in the <code>List</code> monad, the direct translation of Haskell’s list comprehension. With
+colliding declarations the purust binary was quadratic: <code>random8x3</code> with 10% colliders took
+1.1 s at 4 001 nodes, 3.4 s at 8 001 and 11.9 s at 16 001, while the same source on Node took
+1.4 s, 3.4 s and 5.9 s and Haskell 0.7 s, 1.6 s and 2.8 s. Stack samples put the time in
+<code>Data.List.Types.bindList</code>. Rewriting those six lines as a fold removed it (2.7 s at 16 001). The point is not
+that one function: it is that code which is linear in Haskell and in PureScript’s reference
+backend can be quadratic here, and finding it took a debugger.</p>
+<p><strong>Compile times</strong> (measured, 4 CPUs, on the loaded machine):</p>
+<table>
+<tr><th>step</th><th>time</th></tr>
+<tr><td>purust: 140 PureScript modules to a Cargo workspace, cold</td><td>5.5 s</td></tr>
+<tr><td><code>cargo build --release</code> of that workspace (146 crates), cold, x86_64 glibc</td><td>67 s</td></tr>
+<tr><td>the same for each further target</td><td>74 to 113 s</td></tr>
+<tr><td>release rebuild after editing one PureScript module</td><td>24 to 86 s</td></tr>
+<tr><td>Aff probe (109 modules, Tokio), cold release</td><td>79 s</td></tr>
+</table>
+<p>Not measured: purust’s <code>--dev</code> profile, which is what its documentation recommends for the edit
+loop, and <code>purs</code>. For Haskell: building <code>salmon-core</code>, <code>salmon-ops</code> and the reference took
+several minutes here and was not timed on its own; salmon’s first full static build is about 14
+minutes (read). Thin LTO over the whole program on every release build is the price of the
+small binary: at salmon’s size the release build would be minutes (inferred).</p>
+<p><strong>Concurrency probe</strong> (measured):</p>
+<p>Two CPU-bound loops in <code>Aff</code>: 6.5 s run one after the other, 3.8 s when forked, on two
+different OS threads (the probe prints them); 6.2 s forked with <code>PURUST_AFF_WORKERS=1</code>. An <code>AVar</code>
+handed a value between fibers. So fibers do run in parallel. Nothing else of salmon’s concurrency
+needs was tried: no cancellation, no child process, no socket, nothing like the STM transactions
+the drivers are made of.</p>
+<h4 id="4-purust-itself">4. purust itself</h4>
+<p>Read, in the checkout at <code>e2e8e49</code> and through the public API of its sibling repositories, unless
+marked otherwise.</p>
+<ul>
+<li><strong>Age and bus factor.</strong> First commit 2026-07-30, 366 commits, one author under a pseudonym,
+one release (<code>v1.0.0</code>, 2026-12-18). 13 stars, 4 forks. Four issues ever, three from one outside
+user, each a real compiler bug closed within a day. Its frontend, <code>mu</code>, is a separate compiler
+by the same author, created 2026-12-03. The same account maintains sibling backends for Go,
+PHP, Java, Ruby and .NET.
+</li>
+<li><strong>Licence.</strong> MIT for purust, <code>mu</code> and the backend-optimizer fork (© Arista). The library ports
+are MIT, BSD-3 or Apache-2.0. A binary links the runtime and the ports, so it carries their
+notices (inferred; the documentation does not say).
+</li>
+<li><strong>Coverage of PureScript.</strong> The documentation claims 309 of 309 active upstream compiler
+fixtures (59 excluded) and 57 library ports. Here: 140 modules from 17 packages compiled
+without a change (measured). The documented fallback for a frontend difference is a fork of
+<code>purs</code>.
+</li>
+<li><strong>Libraries.</strong> A PureScript package with JavaScript FFI needs a Rust port; 57 exist, all by
+the same author, each a fork that keeps the <code>.js</code> beside the new <code>.rs</code>. Pure packages work
+from the registry (measured: <code>lists</code>, <code>contravariant</code>, <code>transformers</code> and others).
+</li>
+<li><strong>FFI to Rust</strong> is the strongest part (measured, on five small functions): a <code>.rs</code> file beside
+the <code>.purs</code>, plain <code>pub fn</code>, with <code>Int</code>, <code>Number</code>, <code>String</code>, <code>Array</code>, <code>Maybe</code>, <code>Either</code>,
+<code>Tuple</code> and records bridged, <code>Effect</code> wrapped, <code>async fn</code> run on Tokio, and third-party crates
+declared in an ordinary <code>Cargo.toml</code>. <code>Int</code> is carried as <code>i64</code>.
+</li>
+<li><strong>Memory.</strong> Reference counting (<code>Rc</code>, or <code>Arc</code> when <code>Aff</code> is reachable) with in-place reuse.
+“Zero GC” is accurate and means what it says: <strong>cycles are not collected</strong>. The <code>aff</code> port’s
+README states it; the main documentation does not. A long-running <code>serve</code> is the kind of
+program where a leak of that sort matters.
+</li>
+<li><strong>“100% safe Rust (zero <code>unsafe</code>)”</strong> in the README is about FFI handle patterns. The runtime
+and the templates use <code>unsafe</code> several hundred times, including <code>unsafe impl Send/Sync</code> for
+the value type. That is normal for a runtime; it is not what a quick read of the README
+suggests.
+</li>
+<li><strong>Concurrency.</strong> <code>Aff</code> fibers on a pool of OS threads with Tokio for waiting; <code>AVar</code> (an
+<code>MVar</code>); <code>Ref</code>. <strong>No STM.</strong> Cancellation is checked between instructions and does not
+interrupt running synchronous code.
+</li>
+<li><strong>What salmon needs and is not there:</strong> Unix-domain sockets (the <code>net</code> port prints “IPC
+sockets are not supported”, and <code>listenIpc</code> listens on TCP), OS signal delivery (handlers
+register but nothing installs a <code>sigaction</code>; inferred from the absence), a usable HTTP server
+(no <code>Content-Length</code>, chunked or keep-alive handling found; inferred), command-line parsing (no
+optparse port). Child processes with piped and streamed output exist. HTTPS exists through
+<code>native-tls</code>, which on Linux means the system’s OpenSSL and so complicates a static build
+(inferred).
+</li>
+<li><strong>Targets.</strong> Linux amd64 and arm64, macOS arm64. No Windows, no 32-bit. No cross-compile
+option and no static-linking documentation: both were done here by running cargo on the
+emitted workspace (measured).
+</li>
+<li><strong>Supply chain.</strong> The release has checksums, an SBOM and Sigstore provenance (not verified
+here beyond the SHA-256). The compiler makes no network call of its own (measured: it ran with
+no network), but its normal mode runs <code>cargo build</code> without <code>--locked</code>, so crate versions float
+unless a <code>Cargo.lock</code> is kept. Nothing explains the 440 MB.
+</li>
+</ul>
+<h4 id="5-cross-architecture">5. Cross-architecture</h4>
+<p><strong>The experiment</strong> (measured). purust has no notion of a target; the workspace it emits is
+ordinary Rust, and cargo cross-compiles it. From one x86_64 container:</p>
+<table>
+<tr><th>target</th><th>build</th><th>ran</th></tr>
+<tr><td><code>x86_64-unknown-linux-gnu</code></td><td>67 s</td><td>natively</td></tr>
+<tr><td><code>x86_64-unknown-linux-musl</code> (static-pie)</td><td>109 s</td><td>natively</td></tr>
+<tr><td><code>aarch64-unknown-linux-gnu</code></td><td>92 s</td><td><code>qemu-aarch64</code> with the cross sysroot</td></tr>
+<tr><td><code>aarch64-unknown-linux-musl</code> (static)</td><td>74 s</td><td><code>qemu-aarch64</code></td></tr>
+</table>
+<p>All four print the same result lines as the Haskell reference for the <code>demo</code> graph and for a
+seeded random graph with conflicts (equal digests). What it took: the rustup targets, the Debian
+cross gcc (as the linker for the glibc target, and as the C compiler for mimalloc’s C code on
+both aarch64 targets), and <code>rust-lld</code> for the aarch64 musl link. That last combination worked
+and is nobody’s documented configuration. The emulated run is 10 to 16 times slower than native,
+which says nothing about a real aarch64 machine.</p>
+<p>This is the part of the request that purust, or rather Rust, makes easy. It is also the part
+that depends least on what the experiment contains: there is no TLS, no system library and no
+build script in it. The ported HTTP library uses <code>native-tls</code>, which would have to be replaced
+(rustls) before a static build of a real salmon linked at all (inferred).</p>
+<p><strong>Today’s Haskell code</strong> (read). A static musl build for x86_64 exists and has run on Debian
+guests and in busybox (<code>SreBox.GuestFixtures</code>, <code>config build --static</code>). No aarch64 build of
+salmon has ever been made, the builders pin an x86_64 GHC download, and the release workflow
+builds on one x86_64 runner. The cheaper routes to “a binary for the other architecture”, none
+of them run here:</p>
+<ul>
+<li>run the same Alpine builder on an arm64 machine (GHC publishes aarch64 Linux bindists), or on
+x86_64 under <code>qemu-user</code> with binfmt, slowly;
+</li>
+<li>GHC as a cross-compiler, which Template Haskell (<code>file-embed</code>) makes awkward.
+</li>
+</ul>
+<p>Either gives a 55 MB static binary per architecture with no source change, where a port gives a
+4 MB one after a rewrite.</p>
+<h3 id="what-a-rewrite-would-cost-package-by-package">What a rewrite would cost, package by package</h3>
+<p>Line counts are raw <code>wc -l</code> of tracked Haskell, comments included (read).</p>
+<table>
+<tr><th>package</th><th>size</th><th>what a PureScript port means</th></tr>
+<tr><td><code>salmon-core</code></td><td>8 modules, 403 lines</td><td>Done in this experiment but for the JSON instances. Days.</td></tr>
+<tr><td><code>salmon-ops</code>, <code>Salmon.Op.*</code></td><td>18 modules, about 3 000 lines</td><td>Pure: <code>Dag</code>, <code>Ledger</code>, <code>Rewrite</code>, <code>Status</code>, <code>Supervision</code>, <code>Window</code>. Ports like <code>Dag</code> did, with the same care for laziness. <code>Dynamic</code> (carried on every op as <code>dynamics :: [Dynamic]</code>, imported by 27 files) has no counterpart: PureScript has no <code>Typeable</code>. It becomes a closed sum or an open variant, a design change that reaches every rewrite and every node that carries a marker.</td></tr>
+<tr><td><code>salmon-ops</code>, drivers (<code>Actions/*</code>)</td><td>12 900 lines, of which <code>Serve*</code> is 5 800</td><td><code>Concurrent</code>, <code>Upkeep</code>, <code>Serve</code> are built on STM (14 files; <code>Upkeep</code> alone has 61 uses) and <code>async</code>, with <code>mask</code>/<code>throwTo</code> in 21 files. There is no STM. Either the per-node state machines are redesigned around <code>AVar</code> and message passing, or the scheduler is written in Rust behind the FFI. This is the part of salmon whose correctness was hardest to get, and the part a port would have to re-derive.</td></tr>
+<tr><td><code>salmon-ops</code>, builtins (<code>Builtin/*</code>)</td><td>57 200 lines</td><td>90 files use <code>System.Process</code>, 40 <code>System.Posix</code>. Rendering is plain text and ports mechanically; the process layer (<code>Binary</code>, <code>Daemon</code>, <code>Detached</code>: detached stdin, output routing, close-on-exec) is exactly where the ported Node APIs are thinnest. Rust FFI over <code>std::process</code>/<code>nix</code>, by hand.</td></tr>
+<tr><td><code>salmon-ops</code>, <code>serve</code> surface</td><td><code>Serve/{Socket,Http,Events,StatusSink}</code>, and 11 800 lines of UI and API document</td><td>Unix socket, HTTP with TLS and tokens, server-sent events, files embedded at compile time (Template Haskell). None of it is available in PureScript on purust: all of it would be Rust (hyper or axum, rustls) behind the FFI. The UI and the OpenAPI document would stay.</td></tr>
+<tr><td><code>salmon-ops</code>, the rest</td><td></td><td>aeson with <code>Generic</code> in 103 files becomes hand-written or record-derived codecs, and the JSON must stay byte-compatible (<code>Test/ReportJsonSpec.hs</code> goldens). <code>optparse-generic</code> has no port. Crypto (<code>jose</code>, <code>crypton</code>, HMAC, SHA-256, X.509) becomes Rust crates behind the FFI.</td></tr>
+<tr><td><code>salmon-ops-recipes</code></td><td>41 modules, 15 300 lines; 192 test modules, 84 400 lines</td><td>Composition of builtins: mechanical once <code>salmon-ops</code> exists. The tests are the larger job and the real asset: many pin rendered files and <code>Ref</code>s by hash, and the <code>Ref</code>s all change. Layer 2 and 3 tests drive real containers and VMs through the process layer.</td></tr>
+<tr><td><code>salmon-ops-recipes-experimental</code></td><td>12 modules, 7 900 lines</td><td>Depends on <code>acme-not-a-joke</code> and <code>kitchen-sink</code>, Haskell libraries with no counterpart. Stays in Haskell or is dropped.</td></tr>
+<tr><td><code>salmon-apps</code></td><td>40 modules, 16 100 lines</td><td><code>salmon-tui</code> is brick: no port. The rest follows <code>salmon-ops</code>.</td></tr>
+<tr><td><code>rs/</code></td><td>7 600 lines of Rust</td><td>Unaffected. It is also the precedent: where salmon needed a small static binary (<code>salmon-init</code>, about 600 KB), it was written in Rust directly.</td></tr>
+</table>
+<p>In total about 115 000 lines of source and 108 000 of tests. Only the <code>Op</code> layer and the text
+rendering inside the builtins are pure in the way the core is. For the rest the port is a
+redesign (STM, <code>Dynamic</code>) or Rust written by hand behind an FFI. I would not put a number of
+weeks on it; the honest statement is that it is a rewrite of salmon’s hardest parts in two new
+languages, with the existing test suite unable to referee until its own harness is ported.</p>
+<h3 id="risks">Risks</h3>
+<ul>
+<li><strong>The compiler.</strong> One author, five months, a release four days old. A miscompilation in a
+tool that removes data directories is found in production. The quadratic <code>bind</code> above is the
+mild form of this risk, and it appeared within the first thousand lines.
+</li>
+<li><strong>Semantics that differ silently.</strong> Strictness, 32-bit <code>Int</code>, UTF-16 strings, and no
+collection of cycles. None fails at compile time.
+</li>
+<li><strong>Running fleets.</strong> New <code>Ref</code>s mean a ledger, a plan file or a status from the Haskell salmon
+does not match the rewritten one. A mixed fleet (Haskell parent, PureScript child) exchanges
+<code>Ref</code>s in JSON reports.
+</li>
+<li><strong>Losing what Haskell gives salmon today.</strong> STM for the drivers, laziness for the per-node
+fold, <code>Dynamic</code> for rewrites, a growable stack, a mature profiler.
+</li>
+<li><strong>Two toolchains for one program.</strong> Every builtin of substance would be half PureScript and
+half Rust.
+</li>
+<li><strong>Doing nothing has a risk too:</strong> today a self-upload to another architecture fails late and
+unclearly, and a 55 MB binary per hop is slow on a poor link. Both are addressed below without
+a rewrite.
+</li>
+</ul>
+<h3 id="alternatives">Alternatives</h3>
+<table>
+<tr><th></th><th>what</th><th>gives</th><th>costs</th></tr>
+<tr><td><strong>A</strong> (recommended)</td><td>Stay on Haskell. Static musl builds per architecture, and a bootstrap node.</td><td>No runtime dependency (already true of the musl build on x86_64). Cross-architecture graphs.</td><td>The bootstrap node, some hundreds of lines in <code>Nodes/Self.hs</code>. An aarch64 builder: the existing Alpine/GHC builder on an arm64 runner or under emulation (about 14 minutes natively on x86_64 for a first full build, read; emulated, unknown). Binaries stay around 55 MB, 8 to 13 MB compressed (read).</td></tr>
+<tr><td><strong>B</strong></td><td>A small agent on targets (Rust, or PureScript with purust), with the Haskell salmon as the commander.</td><td>A 1 to 4 MB static binary per architecture, built for every target from one machine in minutes (measured for this experiment's binary).</td><td>An agent that can run a directive must implement every builtin's <code>up</code>/<code>check</code>/<code>down</code>: that is <code>salmon-ops</code> again. An agent that only fetches, verifies and starts the real binary is the bootstrap node of A, and needs no more than <code>ssh</code> and <code>sha256sum</code> on the target.</td></tr>
+<tr><td><strong>C</strong></td><td>Full rewrite in PureScript with purust.</td><td>Small binaries, easy cross-compilation, a faster fold.</td><td>The table above, and the risks.</td></tr>
+<tr><td><strong>D</strong></td><td>Full rewrite in Rust.</td><td>The same as C.</td><td>If leaving Haskell were decided, this is the comparison C has to win, and I do not think it does: most of C is Rust already, and the part that would stay PureScript (the algebra of <code>Track</code> and <code>Cofree</code>) is 400 lines.</td></tr>
+<tr><td><strong>E</strong></td><td>Cross-compile GHC to aarch64 from x86_64.</td><td>One build machine.</td><td>A GHC cross toolchain, and Template Haskell (<code>file-embed</code> in <code>Serve/Http.hs</code>) needs an external interpreter under emulation. Not tried. Running the native builder on arm64 is simpler.</td></tr>
+</table>
+<h3 id="sketch-the-bootstrap-node">Sketch: the bootstrap node</h3>
+<p><strong>Today</strong> (read, <code>Salmon.Builtin.Nodes.Self</code> and <code>Nodes/Rsync.hs</code>). The binary finds itself with
+<code>readSymbolicLink &quot;/proc/self/exe&quot;</code>. <code>uploadSelfWith</code> makes the remote directory over ssh, then
+copies with <code>rsync --copy-links --times</code>. <code>callSelfOpts</code> runs
+<code>ssh … [sudo] DIR/&lt;basename&gt; run up|down|tree [--json]</code> with the JSON directive on stdin. Nothing
+asks the target what it is, nothing checks the bytes that arrived (the copy node has no <code>check</code>,
+and rsync compares size and time), and a target of another architecture is discovered when the
+remote shell reports an exec format error, with the wrong binary left in place (inferred).</p>
+<p><strong>Proposed</strong>, as a builtin beside <code>Self</code>, in Haskell, with the same call site shape
+(<code>uploadAndCallSelf…</code>):</p>
+<ol>
+<li><strong>Probe.</strong> One ssh command: <code>uname -s -m</code>, and whether <code>/lib/ld-musl-*</code> or glibc is present
+(only to report; the binaries sent are static). Run at <code>up</code> time inside the node, not at graph
+build, so the node’s <code>Ref</code>, <code>help</code> and <code>notes</code> do not depend on the answer and existing
+declarations render as they do today. A directive may pin the answer for targets that cannot
+be probed.
+</li>
+<li><strong>Choose.</strong> A manifest, given as a path in the directive: one entry per target triple with a
+path and a SHA-256, all built from the same commit, with that commit recorded. Same
+architecture and no manifest: <code>/proc/self/exe</code>, as today. No entry for the probed triple: fail
+there, saying which triple is missing, before anything is copied.
+</li>
+<li><strong>Deliver</strong> to <code>DIR/&lt;name&gt;-&lt;triple&gt;-&lt;first 12 of the sha&gt;</code>: content-addressed, so a stale or
+foreign binary is never mistaken for the right one and two versions can coexist during a
+change. The transport stays rsync (or <code>scp</code> where rsync is absent, which is itself a
+bootstrap problem today).
+</li>
+<li><strong>Verify.</strong> <code>check</code> is <code>sha256sum DIR/&lt;that name&gt;</code> on the target compared with the manifest:
+equal means skip, anything else means copy. The same comparison runs after the copy and
+before the first exec. This gives the copy node the <code>check</code> it lacks, and a digest of a public
+binary is not a secret. A signature (<code>salmon-fleet sign</code> exists) would matter only if the
+manifest travelled by a path other than the commander’s own ssh session.
+</li>
+<li><strong>Start.</strong> Unchanged: <code>run up</code> with the directive on stdin, or <code>run serve --follow</code> for pull
+mode. Add one thing: the child refuses a directive whose recorded commit is not its own, so a
+version skew is an error message and not a JSON parse failure.
+</li>
+<li><strong>Clean up.</strong> Older <code>&lt;name&gt;-&lt;triple&gt;-*</code> files are removed by a separate node, never by the
+copy.
+</li>
+</ol>
+<p>What a PureScript or Rust salmon would change in this sketch: only how the manifest’s binaries
+are made (one machine and two minutes, against one builder per architecture) and how long the
+copy takes (4 MB against 55 MB). The node, the probe and the verification are the same. That is
+the argument for building it first.</p>
+<h3 id="decisions-for-the-owner">Decisions for the owner</h3>
+<ol>
+<li><strong>Rewrite salmon in PureScript with purust?</strong> Options: yes, start now; no; revisit later.
+<strong>Recommended: no, and look again in about a year</strong>, if purust then has other maintainers or
+visible users, has documented its leak and stack behaviour, and the experiment still compiles
+and agrees.
+</li>
+<li><strong>Build the bootstrap node (probe, manifest, content-addressed copy, remote SHA-256) in
+Haskell?</strong> Options: yes; only the verification; no. <strong>Recommended: yes</strong>, as its own feature.
+</li>
+<li><strong>Make a static aarch64 build of today’s salmon?</strong> Options: arm64 CI runner; emulated build
+on the current machine; GHC cross-compilation; not now. <strong>Recommended: try the emulated build
+once to learn its duration and size, then an arm64 runner if it is to be routine.</strong>
+</li>
+<li><strong>Keep <code>experiments/purescript-purust/</code> in the tree?</strong> Options: keep, unbuilt; drop after
+reading. <strong>Recommended: keep.</strong> It is small, nothing builds it, and it is what makes decision
+1 cheap to revisit.
+</li>
+<li><strong>Is binary size itself a goal?</strong> If 55 MB per hop is the real pain, there are two cheap
+answers before any rewrite: compress in transit (rsync <code>-z</code>; 13 MB with gzip, read), and build
+per-role binaries with the <code>http-server</code> flag off. <strong>Recommended: say which links are slow,
+and measure the transfer there.</strong> Note that at the commit studied <code>salmon-ops</code> does not
+compile with <code>http-server</code> off (below).
+</li>
+</ol>
+<h3 id="found-on-the-way">Found on the way</h3>
+<ul>
+<li><strong><code>salmon-ops</code> with <code>-http-server</code> does not build</strong> at <code>1c2d422</code> (measured: <code>cabal build</code> with
+<code>constraints: salmon-ops -http-server</code>). <code>Salmon.Builtin.CommandLine</code> uses <code>Http.ReadOnly</code>,
+<code>Http.ReadWrite</code> and <code>Http.withHttpServerAccess</code>, which the stub in <code>src-no-http-server</code> does
+not export. Nothing in the default build exercises that flag. Not fixed here.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

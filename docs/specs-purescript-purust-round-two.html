@@ -1,0 +1,273 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Study, round two: purust with less memory, and a port of salmon-migrator</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Study, round two: purust with less memory, and a port of salmon-migrator"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Study, round two: purust with less memory, and a port of salmon-migrator"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html"><meta property="og:description" content="Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact"><meta name="article:published_time" content="2026-12-23T20:37:03Z"><meta name="article:modified_time" content="2026-12-23T20:37:03Z"><meta name="ks:article_json" content="/salmon/json/specs-purescript-purust-round-two.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-purescript-purust-round-two.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-23T20:37:03Z","datePublished":"2026-12-23T20:37:03Z","description":"Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact","headline":"Study, round two: purust with less memory, and a port of salmon-migrator","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html" class="doc-nav-current" aria-current="page">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#study-round-two-purust-with-less-memory-and-a-port-of-salmon-migrator">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li class="doc-toc-level-3"><a href="#short-answers">Short answers</a></li><li class="doc-toc-level-3"><a href="#1-memory">1. Memory</a></li><li class="doc-toc-level-3"><a href="#2-real-operations-without-stm">2. Real operations, without STM</a></li><li class="doc-toc-level-3"><a href="#3-what-the-foreign-function-layer-costs">3. What the foreign-function layer costs</a></li><li class="doc-toc-level-3"><a href="#should-it-go-on">Should it go on?</a></li><li class="doc-toc-level-3"><a href="#what-was-run-and-what-was-not">What was run, and what was not</a></li></ul></nav><article><header class="heading"><h1>Study, round two: purust with less memory, and a port of salmon-migrator</h1><p>On <span>Wed, 23 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2037 words, 0 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-gcloud-support.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">26/26</span></a><span class="topic-nav topic-next-link"><span class="topic-nav-boundary">|</span></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-round-two.md"><code>specs/purescript-purust-round-two.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="study-round-two-purust-with-less-memory-and-a-port-of-salmon-migrator">Study, round two: purust with less memory, and a port of salmon-migrator</h2>
+<p>Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact
+steps are in <code>experiments/purescript-purust/</code>, outside <code>cabal.project</code> and every default build.
+Round one is <code>specs/purescript-purust-study.md</code>: it ported the pure core and recommended not to
+rewrite salmon, which the owner agreed with. This round answers two narrower questions: can the
+memory be brought down with other data structures, and can real operations be written in it, without
+STM, up to a working <code>salmon-migrator</code>?</p>
+<p>Statements are <strong>measured</strong> (run here), <strong>read</strong> (in source or documentation) or <strong>inferred</strong> (a
+conclusion, not checked).</p>
+<h3 id="short-answers">Short answers</h3>
+<ol>
+<li><strong>Memory: yes</strong> (measured). A fold over numbered nodes and flat integer arrays peaks at 40 to
+84 MB on graphs of 100 000 nodes, where round one’s took 289 to 939 and salmon’s Haskell fold
+takes 208 to 925, with the same results: 3 to 22 times less than either. On the dense shape it is
+140 times less (15 MB against 2.1 GB). A chain of 5 000 000 nodes folds, where round one
+overflowed its stack at 850 000.
+</li>
+<li><strong>Nearly all of that cost was the port’s, not purust’s</strong>, and so the gain is the data
+structure’s, not the language’s. The Haskell column is salmon’s code as it is, never optimised for
+memory: the same design should shrink it too (inferred, not tried).
+</li>
+<li><strong>A sequential driver, the nodes and the migrator work</strong> (measured). Against PostgreSQL 18 in
+containers, the port and the real binary left the same schema, data, roles, files and exit codes
+in 16 steps, and each ran the directives the other wrote.
+</li>
+<li><strong>On a real migration the memory won is about 8 MB</strong> (13 against 21 MB) and no time: a run is
+<code>psql</code> and <code>bash</code>. The binary is a tenth of the size (6.6 against 65 MB).
+</li>
+<li><strong>Recommendation: stop here as far as salmon is concerned; go on only for a tool that stands
+alone and must be small.</strong> Reasons at the end.
+</li>
+</ol>
+<h3 id="1-memory">1. Memory</h3>
+<h4 id="what-was-changed">What was changed</h4>
+<table>
+<tr><th></th><th>round one</th><th>now</th></tr>
+<tr><td>a node's name</td><td>its <code>Ref</code>, a string of kind and key</td><td>a number, given at first sight</td></tr>
+<tr><td>the graph</td><td><code>Map Ref (Act)</code>, <code>Map Ref (List Ref)</code> twice, a <code>Set</code></td><td>flat arrays of integers: offsets and targets, in both directions</td></tr>
+<tr><td>"seen before"</td><td>maps keyed by strings</td><td>an open-addressing table in an <code>Array Int</code></td></tr>
+<tr><td><code>Ref</code></td><td>the whole key</td><td>11 characters of a 64-bit hash, stored inline by the runtime (15 bytes fit)</td></tr>
+<tr><td>the walk</td><td>recursion</td><td>an explicit stack on the heap</td></tr>
+<tr><td>the pure evaluation monad</td><td><code>Lazy</code>, which remembers</td><td><code>Later</code>, a plain function, which does not</td></tr>
+</table>
+<p><code>Salmon.Op.DagCompact</code> is the result, beside the first fold, which is kept to compare. It keeps the
+rules of the Haskell <code>foldDag</code>: one representative per <code>Ref</code>, the last writer wins, conflicts are
+listed. <code>Later</code> recomputes a node’s predecessors when they are asked for again. The fold asks once
+per occurrence anyway, so this costs no extra step, and the expansion is never resident.</p>
+<h4 id="before-and-after">Before and after</h4>
+<p>Peak resident set of a process that builds the graph and folds it, and nothing else, in MB; three
+runs each, which agreed to 1 MB except where conflicts were involved (2 MB). “Haskell” is salmon’s
+<code>foldDag</code> on the same graphs, built as salmon’s binaries are, then with GHC’s compacting collector
+(<code>+RTS -c</code>), which trades time for memory.</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>Haskell</th><th>Haskell <code>-c</code></th><th>round one</th><th>new fold, <code>Lazy</code></th><th><strong>new fold, <code>Later</code></strong></th></tr>
+<tr><td>chain</td><td>100 000</td><td>208</td><td>146</td><td>451</td><td>91</td><td><strong>40</strong></td></tr>
+<tr><td>fan</td><td>100 000</td><td>233</td><td>175</td><td>289</td><td>90</td><td><strong>84</strong></td></tr>
+<tr><td>tree2</td><td>100 000</td><td>225</td><td>149</td><td>294</td><td>70</td><td><strong>40</strong></td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>2 127</td><td>1 568</td><td>2 848</td><td>574</td><td><strong>266</strong></td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>301</td><td>220</td><td>480</td><td>133</td><td><strong>48</strong></td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>417</td><td>339</td><td>564</td><td>217</td><td><strong>45</strong></td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>925</td><td>615</td><td>939</td><td>433</td><td><strong>42</strong></td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>595</td><td>314</td><td>479</td><td>162</td><td><strong>38</strong></td></tr>
+<tr><td>dense32</td><td>3 201</td><td>2 158</td><td>1 680</td><td>2 158</td><td>1 441</td><td><strong>15</strong></td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>2 128</td><td>1 445</td><td>stack overflow</td><td></td><td><strong>267</strong></td></tr>
+<tr><td>chain</td><td>5 000 000</td><td></td><td></td><td></td><td></td><td><strong>1 323</strong></td></tr>
+</table>
+<p>(The two last rows are single runs, but for the new fold’s 1 000 000: three runs.) An empty process
+is 5 MB for GHC and 7.5 MB for purust, included above.</p>
+<p>Fold time, median of the same runs, in seconds. <strong>The load of this shared machine fell from about 20
+to about 10 while these ran, in the order of the columns, so they favour the right-hand side.</strong> Read
+them as “not slower”, not as ratios.</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>Haskell</th><th>Haskell <code>-c</code></th><th>round one</th><th>new, <code>Lazy</code></th><th>new, <code>Later</code></th></tr>
+<tr><td>chain</td><td>100 000</td><td>4.3</td><td>4.6</td><td>2.1</td><td>1.2</td><td>1.2</td></tr>
+<tr><td>fan</td><td>100 000</td><td>5.6</td><td>4.6</td><td>2.8</td><td>1.0</td><td>1.0</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>4.3</td><td>4.3</td><td>2.7</td><td>1.3</td><td>1.2</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>85</td><td>149</td><td>29</td><td>12</td><td>12</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>11</td><td>6.5</td><td>3.5</td><td>1.9</td><td>1.7</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>17</td><td>9.7</td><td>3.1</td><td>3.6</td><td>3.5</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>24</td><td>18</td><td>7.9</td><td>7.5</td><td>7.2</td></tr>
+<tr><td>random8x3, 10% twice</td><td>30 001</td><td>14</td><td>7.1</td><td>6.0</td><td>4.4</td><td>3.1</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>30</td><td>30</td><td>18</td><td>16</td><td>11</td></tr>
+</table>
+<p>Every row’s result has the same digest in all five columns (counts, order, every dependency and
+dependant list, conflicts).</p>
+<h4 id="whose-cost-was-it">Whose cost was it?</h4>
+<p><strong>The port’s</strong> (it went away without touching purust):</p>
+<ul>
+<li><em>The graph as maps of lists, and the recursion.</em> The largest part on graphs without sharing: 451
+to 91 MB on the chain. The recursion is also what overflowed the stack.
+</li>
+<li><em>Remembering the expansion.</em> The largest part on graphs with sharing: <code>Lazy</code> against <code>Later</code> is
+the only difference between the last two columns, 433 to 42 MB and 1 441 to 15 MB. Haskell pays
+this as well.
+</li>
+<li><em>String <code>Ref</code>s</em>: little. Round one’s fold with the new <code>Ref</code>s alone saves 3 to 9%, and was up to 2.4
+times <strong>slower</strong> (4.8 against 2.1 s on the chain). Its graph also became generic in the evaluation
+monad. Which of the two costs the time was not looked into.
+</li>
+</ul>
+<p><strong>purust’s</strong> (still there, or worked around):</p>
+<ul>
+<li><em>A value is 24 bytes</em>, so a list cell is 48 and a map node about 112 (read). This is why anything
+boxed is heavy and an <code>Array Int</code>, a flat vector of 4-byte integers, is worth the trouble.
+</li>
+<li><em>About 1.3 kB of stack per level of recursion</em>, on a stack that does not grow (round one). Any
+recursion as deep as the data is still a bug waiting. The new fold runs the 1 000 000 chain on an
+8 MB stack.
+</li>
+<li><em>Cycles leak.</em> Folding a 10 000-node graph 100 times and dropping it stays flat (15 to 21 MB with
+the new fold, 95 MB with round one’s). The same with one mutable cell whose closure refers to the
+cell and to the graph grows by about 2.8 MB per round, to 297 MB; without the cycle, flat again.
+The port has no such cycle. Nothing warns about one: a <code>serve</code> loop, all cells and callbacks,
+is the kind of program that makes them (inferred).
+</li>
+<li><em><code>Array.nub</code> on records is quadratic</em>: 7 µs per element at 1 000, 52 µs at 8 000. Through a <code>Set</code>
+it is 0.6 µs throughout. It made one rewrite of a 6 000-node graph take 1.5 s, and is the second such trap in two
+rounds (the first was <code>List</code>’s <code>bind</code>). On plain integers it is linear, so a small test does not show it.
+</li>
+</ul>
+<h3 id="2-real-operations-without-stm">2. Real operations, without STM</h3>
+<p><code>experiments/purescript-purust/migrator/</code>: about 1 500 lines of PureScript and 266 of Rust, on top of the core.</p>
+<ul>
+<li><strong>The driver</strong> (<code>Salmon.Actions.UpDown</code>) is Haskell’s <code>UpDown</code>, which has no STM either: one pass,
+<code>check</code> then <code>up</code>, a failure blocks what depends on it, a cycle is reported blocked, <code>down</code> mirrored.
+</li>
+<li><strong>The nodes</strong>: directory, file copy with group and mode, generated secret, Debian packages with
+their index and the batching rewrite, the PostgreSQL cluster, database, role and password (with the
+verifier computed on our side and compared by <code>check</code>), ownership, admin and user scripts,
+templates and clones. <code>dynamics</code>, which has no counterpart, became two plain fields.
+</li>
+<li><strong>The program</strong>: <code>config migrate|template|clone</code>, <code>run up|down|tree</code>, with the JSON of the
+Haskell binary.
+</li>
+</ul>
+<h4 id="compared-with-the-haskell-binary">Compared with the Haskell binary</h4>
+<p>Each binary in a fresh container with its own PostgreSQL 18 and no network, on seven small migration
+files (two as superuser, five as owner, one of them reached by three paths). Then crossed: the port
+running directives written by the Haskell binary, and the reverse.</p>
+<table>
+<tr><th>step</th><th>both binaries</th></tr>
+<tr><td>first <code>run up</code></td><td>exit 0; same <code>pg_dump</code> schema and data, roles, owners, files, groups and modes</td></tr>
+<tr><td>second <code>run up</code></td><td>exit 0; every file is run again (see below), same data</td></tr>
+<tr><td>a role's password changed by hand</td><td>put back; the user can log in with the declared one</td></tr>
+<tr><td><strong>a statement that fails in a file</strong></td><td><strong>exit 0</strong>, the rest of the file and the next ones run</td></tr>
+<tr><td>a file <code>psql</code> cannot open</td><td>exit 1, what depends on it is blocked, the rest is applied</td></tr>
+<tr><td>the server refuses the owner</td><td>exit 1, every owner migration blocked</td></tr>
+<tr><td><code>run down</code></td><td>exit 1: the directories are not empty. The database stays, in both</td></tr>
+<tr><td>template: build, again, files changed</td><td>built and locked; skipped (same oid); rebuilt (new oid)</td></tr>
+<tr><td>clone: make, again, drop</td><td>made with its owner; skipped; dropped</td></tr>
+<tr><td>clone over a database salmon did not make, up and down</td><td>refused, exit 1</td></tr>
+<tr><td>template dropped</td><td>gone</td></tr>
+</table>
+<p>All 45 compared files are equal for the port, for the port on Haskell’s directives, and for Haskell on the
+port’s. The five directives are equal as JSON. The reports name the same nodes with the same outcomes
+in all 16 steps: in the same order in 10, and in another valid order in the 6 where packages are
+batched, because Haskell then orders independent nodes by their hash. The two graphs have the same
+43 nodes and 76 edges, by kind.</p>
+<p>On a bare Ubuntu image with a network, both installed PostgreSQL and ended with the same schema.</p>
+<p><strong>What this says about <code>salmon-migrator</code> itself</strong>, since a comparison shows both sides:</p>
+<ul>
+<li><strong>It keeps no migration records.</strong> Every <code>up</code> runs every file again; files must be idempotent. There was
+therefore no table to compare: the test’s own <code>applied</code> table shows the re-run.
+</li>
+<li><strong>A failing SQL statement is not a failure</strong>: <code>psql -f</code> runs without <code>ON_ERROR_STOP</code>, the node is
+<code>Done</code> and the exit code 0. The port does the same on purpose and prints <code>psql</code>’s complaint on
+standard error; the Haskell binary has it inside a report line.
+</li>
+<li><strong>A missing edge.</strong> The copy of an admin script is given to the group <code>postgres</code> but does not depend
+on the package that creates the group. The one-shot Haskell run installs first only because of how the
+hashes sort. The port’s first version, with another order, failed on a bare machine for this reason;
+it now puts the batched packages first, which hides the hole as Haskell does. Under <code>run serve</code>,
+which runs independent nodes at once, a bare machine could hit it (inferred). Not fixed here: this
+study changes no Haskell.
+</li>
+</ul>
+<h4 id="what-the-port-lacks">What the port lacks</h4>
+<ul>
+<li><code>run serve</code> with all that goes with it (socket, HTTP, supervision, upkeep, following registries), and
+<code>run dag</code>. <code>run tree</code> prints a flat list of nodes and edges.
+</li>
+<li><code>--conninfo</code> and <code>--admin-password-file</code>: a server reached over a connection string. Such a
+directive is refused.
+</li>
+<li>Plans, maintenance windows, phases, containment, JSON reports, and the report of each command that was run.
+</li>
+<li>Generated option help, and the hint a failure gives when <code>postgres</code> cannot enter the
+working directory.
+</li>
+<li>Any test suite. The comparison scripts are the only check.
+</li>
+</ul>
+<p>Written but <strong>not run</strong>: md5 verifiers, passwords that are not ASCII, <code>Connect</code> and <code>Overlay</code> in a
+directive (neither binary’s loader makes any). Neither binary was tried on another PostgreSQL or Debian version, or
+with real data.</p>
+<h3 id="3-what-the-foreign-function-layer-costs">3. What the foreign-function layer costs</h3>
+<p><strong>In code</strong>: 27 functions, 266 lines of Rust (214 without comments and blanks), for processes, files,
+hashes, SCRAM and the clock, and four pinned crates (<code>base64</code>, <code>hmac</code>, <code>sha2</code>, <code>md-5</code>). PostgreSQL is reached
+as salmon does, through <code>psql</code>: no driver was needed or tried. It is ordinary Rust; the binding is a
+type signature, and an <code>Err</code> becomes an exception PureScript can catch. This was the easy part.</p>
+<p><strong>In time</strong> (measured, five loops each, load about 10):</p>
+<table>
+<tr><th></th><th>Haskell</th><th>port</th></tr>
+<tr><td>start a process, feed it, collect its output</td><td>0.9 to 1.9 ms</td><td>0.8 to 2.1 ms</td></tr>
+<tr><td>read a 10-byte file as text</td><td>26 to 35 µs</td><td>7 to 10 µs</td></tr>
+<tr><td>read a 10 MB file as text</td><td>104 to 131 ms</td><td>3.6 to 4.3 ms</td></tr>
+<tr><td>call a trivial function</td><td></td><td>3.5 to 3.9 ns, the loop included</td></tr>
+</table>
+<p>A bash loop starting <code>true</code> takes 1.7 to 1.9 ms per process on the same machine: the process is the
+cost, the layer is not. The Haskell file figures are for <code>Data.Text.IO.readFile</code>, which decodes by the
+locale; a <code>ByteString</code> read was not measured.</p>
+<p><strong>Whole runs</strong> (measured, five each). “Own peak” is the process without its children.</p>
+<table>
+<tr><th></th><th>Haskell</th><th>port</th></tr>
+<tr><td>binary, stripped, stripped and gzipped</td><td>65.1, 41.1, 9.9 MB</td><td>6.6, 5.6, 2.0 MB</td></tr>
+<tr><td>shared libraries besides libc</td><td>libgmp, libz, libtinfo, libm</td><td>libgcc_s</td></tr>
+<tr><td>second <code>run up</code>, 7 files</td><td>1.24 to 1.36 s</td><td>1.20 to 1.32 s</td></tr>
+<tr><td>own peak of that</td><td>21 MB</td><td>13 MB</td></tr>
+<tr><td><code>run up</code>, chain of 200 files</td><td>17 to 24 s</td><td>17 to 25 s</td></tr>
+<tr><td>own peak of that</td><td>27 MB</td><td>17 MB</td></tr>
+<tr><td><code>run tree</code>, chain of 4 000 files</td><td>0.76 to 0.93 s, 71 MB</td><td>0.33 to 0.47 s, 51 MB</td></tr>
+</table>
+<p>The Haskell binary contains the whole of <code>salmon-ops</code>, <code>serve</code> and its web server included, so the size is
+not like for like.</p>
+<p><strong>Surprises:</strong></p>
+<ul>
+<li><strong>purust accepts programs <code>purs</code> rejects.</strong> <code>DagCompact</code> compiled and ran under purust with an ST
+region escaping an inferred local type, and an unexported type in an exported one; <code>purs</code> refused both.
+Its frontend is a compiler of its own, and here it is the laxer one. Both are fixed, the core runs
+on Node with the same results, and the migrator typechecks with <code>purs</code> (it cannot run there: its foreign
+functions exist in Rust only). Without <code>purs</code> beside it, code drifts into something only purust compiles.
+</li>
+<li><strong><code>std::thread</code> anywhere in a foreign module makes the whole program use atomic reference counts</strong>,
+unless <code>--single-threaded</code> is given. It is announced in one line of the build output.
+</li>
+<li>Every argument is evaluated before the call. Two of the timing loops here measured nothing at
+first, because the work was done before the clock was read.
+</li>
+</ul>
+<h3 id="should-it-go-on">Should it go on?</h3>
+<p><strong>Not towards salmon.</strong> What this round adds to round one’s reasons:</p>
+<ul>
+<li>The memory was the promising part, and it turned out to be the data structure. If graphs of 100 000
+nodes matter, the same fold in Haskell should bring most of it without a second language; that is the
+experiment to run next, in Haskell. The migrator’s graph here is 43 nodes, and the
+difference is a few megabytes.
+</li>
+<li>The migrator is the friendly case. It is sequential, starts processes and renders text. It went quickly because its
+design, its SQL and its edge cases were there to copy, and the Haskell binary was there to compare
+with. What it leaves out is where salmon’s difficulty is.
+</li>
+<li>Two library functions that are quadratic without saying so, a frontend that accepts what it should
+not, leaks through cycles: each was cheap to work around once found, and each was found by measuring, not by
+the compiler.
+</li>
+</ul>
+<p><strong>Possibly for a small tool that stands alone</strong>: something copied to a machine and run once, where 6 MB against 65
+matters and nothing needs <code>serve</code>. The migrator is such a tool, and the port would be a fair start. It
+would need <code>--conninfo</code>, tests, and an owner for its Rust. Two implementations of the same SQL and
+guards would then have to be kept equal, which I would not take on for the size alone; a Haskell
+build of the migrator without <code>serve</code> (the <code>http-server</code> flag exists, and round one found it does
+not compile) should be measured first.</p>
+<h3 id="what-was-run-and-what-was-not">What was run, and what was not</h3>
+<p><strong>Run:</strong> purust 1.0.0, the same pinned release as round one, in a rootless container without credentials or home; its
+output built with cargo for x86_64 glibc; the memory table and digests above; the migrator comparison
+in disposable containers with throwaway data; <code>purs</code> 0.15.17 on both, and the core on Node. The machine was shared
+throughout, with a load average between 8 and 24.</p>
+<p><strong>Not run:</strong> aarch64 and static builds of the migrator (round one did both for the core); purust
+from source or at a newer commit; a memory-optimised Haskell fold; <code>run serve</code> in any form; anything
+outside containers. The experiment’s <code>haskell-ref/</code> program gained <code>mem</code> and <code>ffi</code> commands; no salmon
+package was changed.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

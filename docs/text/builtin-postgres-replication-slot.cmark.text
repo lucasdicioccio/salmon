@@ -14,6 +14,8 @@ Defined in [`Salmon.Builtin.Nodes.Postgres`](https://github.com/lucasdicioccio/s
 
 The node's `ref` is `pg-replication-slot`, keyed by the slot name and the identity its `psql` runs as (`postgres` via `runuser` by default, see `postgresAdminRef`), so the same declaration under another invoker is another effect site. Two declarations with the same `ref` are the same effect site. If they differ, the last one wins and the other is reported `Conflicting`.
 
+`Logical.logicalSlot` (`Salmon.Builtin.Nodes.Postgres.Logical`) makes a logical slot on this same site, on purpose: one cluster has one slot of a name, so a physical and a logical slot of one name are `Conflicting`. Its `logicalSlotAs` takes an `Invoker`, as `replicationSlotAs` does, and keys through it, so the two collide only when they run as the same identity.
+
 ## check
 
 No check: `run up` applies it every time (it is idempotent). Under `serve` it parks and nothing watches it.

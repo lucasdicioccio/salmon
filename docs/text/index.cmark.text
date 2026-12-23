@@ -49,7 +49,7 @@ Clicking a node opens its panel: help, paths, dependencies and dependants, the l
 
 **Reference**, generated from the source tree so it cannot drift: [builtin nodes](/reference-builtins.html ), [recipes](/reference-recipes.html ), [binaries](/reference-binaries.html ), and the [maturity matrix](/maturity.html ): which test layers (pure, podman, qemu) reach each builtin and recipe.
 
-**Log.** [How we test recipes](/log-how-we-test.html ), [Google Cloud coverage](/log-gcp-coverage.html ), [fleet mode](/log-fleet-mode.html ) and [the tunnel's modes](/log-tunnel-modes.html ): how far each part has been taken, and what has actually been run.
+**Log.** [How we test recipes](/log-how-we-test.html ), [Google Cloud coverage](/log-gcp-coverage.html ), [fleet mode](/log-fleet-mode.html ), [the tunnel's modes](/log-tunnel-modes.html ) and [four ways to put an app online](/log-live-lab.html ): how far each part has been taken, and what has actually been run.
 
 **Sponsors.** [Koli SAS and Buckette](/sponsors.html ).
 

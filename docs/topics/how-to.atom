@@ -73,6 +73,8 @@ sections live inside a longer guide; the guide around them explains why.&lt;/p&g
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-gcp-toy-validation.html#step-1--dry-run-no-gcp-calls"&gt;Do a dry run first, with no GCP call&lt;/a&gt;
 &lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-gcp-real-tests.html"&gt;Provide a project for the opt-in real-GCP tests&lt;/a&gt;
+&lt;/li&gt;
 &lt;/ul&gt;
 &lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/howtos.html" rel="alternate"/><summary type="text">Task-oriented entry points: each item is one thing to do, linked to the section that does it.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/about.html</id><title type="text">About</title><updated>2026-10-07T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="about"&gt;About&lt;/h2&gt;
 &lt;p&gt;Salmon is written by Lucas DiCioccio, who also writes about it, and about

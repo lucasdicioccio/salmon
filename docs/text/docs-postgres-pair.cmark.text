@@ -112,7 +112,7 @@ Prereqs.pairWithPrereqs reportPrint pair
 
 Getting those files there is a node the caller declares, not one the recipe does: `Salmon.Builtin.Nodes.SecretDelivery.uploadSecretFile` puts a local secret file on a machine over ssh with an owner and a mode, and `Gcp.SecretManager.secretFile` has an instance read one out of Secret Manager as itself. Either goes before the pair's nodes; the recipe still only sees a path.
 
-`--seed B` is the first clone of a pair's life. It is safe to leave declared — the clone does nothing once the two sides share a system identifier, and refuses a machine holding a cluster it does not recognise. It is _not_ the way back from a standby that has fallen too far behind (see the slot budget below): that is `--reseed`.
+`--seed B` is the first clone of a pair's life. It is safe to leave declared — the clone does nothing once the two sides share a system identifier (it does not even start a stopped member: the role node decides that), and refuses a machine holding a cluster it does not recognise. Left declared through an unplanned failover, it cannot read the machine that died; when that machine is the one named in `--may-discard`, the seed node says so (`SeedLeftToRole`) and the pass goes on to the role node, as the member nodes do. It is _not_ the way back from a standby that has fallen too far behind (see the slot budget below): that is `--reseed`.
 
 ## Where to run it
 
@@ -239,10 +239,11 @@ A refusal is the recipe saying it cannot prove the next step is safe:
 <table>
 <tr><th>It says</th><th>Because</th></tr>
 <tr><td>the two machines hold different clusters</td><td>their system identifiers differ, so every step below would be applied to somebody else's data. Checked before anything else, and <code>--may-discard</code> does not override it</td></tr>
-<tr><td>both machines are primaries</td><td>resolving a split brain means rewinding one onto the other, which is a loss. Name the side</td></tr>
+<tr><td>both machines are primaries</td><td>resolving a split brain means rewinding one onto the other, which is a loss. Name the side. Checked before the bouncers are looked at: while two primaries run, no bouncer is repointed (sending clients to the declared one would pick a side for you, and clients already on the other would keep writing there)</td></tr>
 <tr><td>the peer did not stop cleanly</td><td>a crashed cluster's <code>pg_controldata</code> records its last <em>checkpoint</em>, not the end of its WAL: the standby may be missing anything written after it</td></tr>
 <tr><td>cannot confirm the peer has stopped</td><td>it is unreachable, and promoting without fencing is how two primaries happen</td></tr>
 <tr><td>the peer standby is ahead</td><td>promoting the declared side would lose the difference</td></tr>
+<tr><td>the declared primary would start as a primary while the peer is serving as one</td><td>it is stopped, has no <code>standby.signal</code>, and the other machine is a primary: starting it makes two. Usually a machine that died before a failover, declared primary again before it rejoined. Declare the other side primary (it then rejoins), or <code>--may-discard</code> the other side</td></tr>
 </table>
 ```
 
@@ -250,8 +251,30 @@ And two verdicts that are _not_ failures, and act on nothing:
 
 - **`AwaitStreaming`** — the peer is pointed here and not connected: a partition, or a standby that came back a second ago. Waiting is right; rewinding at it would stop it and then fail, because whatever keeps it from streaming keeps `pg_rewind` from reading too.
 
-- **`Degraded`** — the declaration holds but the pair is one machine short. Reported as `Unknown`, the one verdict `run serve` acts on by continuing to look.
+- **`Degraded`** — the declaration holds but the pair is one machine short. Reported as `Unknown`, the one verdict `run serve` acts on by continuing to look. That includes a peer that went down _while it was a primary_ and is back, stopped: see below.
 
+
+## When a machine comes back
+
+A member's cluster is never started when its machine boots: the member node writes `manual` into postgresql-common's `start.conf` (Debian's systemd generator then leaves it alone; `pg_ctlcluster` still starts it). Without that, a machine that died while it was the primary would boot its cluster as a primary after the other machine had been promoted: two primaries, and a crash recovery whose checkpoint recycles the WAL a rewind needs, so the rejoin failed with "could not find previous WAL record" unless `wal_keep_size` was set. Now the returning machine waits, stopped, and the next pass decides from the declaration and from the machine's own `standby.signal`:
+
+```html
+<table>
+<tr><th>The machine that comes back</th><th>The next pass</th></tr>
+<tr><td>the declared primary</td><td>starts it (refused if it would start as a primary while the peer serves as one, above)</td></tr>
+<tr><td>a standby, shut down or crashed</td><td>starts it as a standby (crashed), or rewinds it (shut down)</td></tr>
+<tr><td>a former primary that shut down cleanly (a switchover's old primary)</td><td>rewinds it, as ever</td></tr>
+<tr><td>a former primary that crashed (the failover's dead machine)</td><td>rewinds it if <code>--may-discard</code> names it, else leaves it stopped and reports <code>Degraded</code> saying so; <code>--reseed</code> if its slot is lost</td></tr>
+</table>
+```
+
+Nothing is decided about which machine is the primary: the declaration names it, and a member whose writes would be thrown away by a rewind waits for the operator's `--may-discard`, the same answer two running primaries get. The rewind itself is behind the system-identifier check, as before.
+
+What this costs: a planned reboot of _any_ member, the primary's included, leaves its cluster down until the next pass (`salmon-pgpair run up`, or the role node's check under `run serve`). The member node has to treat both machines alike, so there is no exception for the primary. A unit enabled by hand (`systemctl enable postgresql@V-NAME`) bypasses `start.conf`; salmon does not enable one, and does not check for one.
+
+**The opt-out, and what it brings back.** `--start-at-boot` (`pair_start_at_boot: true`) writes `auto` instead, for a pair whose primary's planned reboots must not wait for a pass. It is per pair and off by default; off, nothing renders differently. On, the second-primary risk is back: a machine that died as the primary and returns after a failover boots as a primary while the other machine serves as one. The next pass sees two primaries and refuses (or stops it, if `--may-discard` names it), and it repoints no bouncer while both run; but until then a client that reaches that machine directly, not through a bouncer, can write to it, and those writes go in the rewind. Its crash recovery's checkpoint also recycles WAL the rewind may need, so with the opt-out set `wal_keep_size` (through `pair_server_settings`) or use `--keep-lost-member-slot`.
+
+**Dropping `--may-discard` before the dead machine is back.** The licence is read when the machine returns, not when the failover happens. If it is taken off once the failover is done (as "Driving it live" below recommends) and the former primary's machine comes back after that, it stays stopped, and the pass reports `Degraded` with "pair_may_discard names A" in the message. Put `--may-discard` back for the rejoin pass, then take it off again. A failover drill that kills the primary's machine, fails over, drops the flag and only then restarts the machine sees this wait; one that keeps the flag until the rejoin (S3, S5) does not.
 
 ## The slot budget
 
@@ -335,7 +358,7 @@ Things worth knowing before a session:
 
 - **A paused guest is reported, repeatedly.** Its "answers ssh" node fails its check and its `up` fails at once (it asks the monitor, rather than hold every later command behind two minutes of polling); the loop retries with backoff until the guest is resumed.
 
-- A guest killed outright needs no seed: `systemctl --user kill -s KILL salmon-vm-salmon-toy-a` is a machine losing power, the unit is `Restart=on-failure`, and the nodes standing on it are tended as it boots.
+- A guest killed outright needs no seed: `systemctl --user kill -s KILL salmon-vm-salmon-toy-a` is a machine losing power, the unit is `Restart=on-failure`, and the nodes standing on it are tended as it boots. Its cluster does not start with it ("When a machine comes back"): killed as the primary and failed over from, it waits, `Degraded`, until `pair B --may-discard A` is in force, so keep the licence until it has rejoined, _then_ `pair B`. A frozen guest (`freeze`, `thaw`) is not this case: its cluster never stopped, so it is a second running primary and meets the two-primary rule instead.
 
 
 What has been run: the declarations' shapes (Layer 0), qemu's pause, resume and run state against a real qemu process with no guest, and the server, the script and the held writer against a machine with no guests on it (the writer reporting that it cannot reach the bouncer). **Not run: any of it with the guests booted** — the session above, the blackhole route inside a guest, and the writer against a live pair are as written, not as observed.
@@ -359,6 +382,8 @@ What has been run: the declarations' shapes (Layer 0), qemu's pause, resume and 
 <tr><td>S8</td><td>a stranger's cluster where a member should be: refused, nothing deleted</td></tr>
 </table>
 ```
+
+`Test.PgPairUnplannedFailoverSpec` (Layer 2, three podman containers) runs S3 through the whole `pairOp` with a psql and a PostgREST client: a primary's machine dies and comes back with its cluster stopped (`start.conf` `manual`), and is rewound with no `wal_keep_size` declared.
 
 Between them these cost the recipe twelve defects, and not one was on the happy path: S1 and S8 found nothing, and every other defect needed a machine that stopped, or was cut off, without being asked to. That is the argument for writing the list as _causes_ rather than as features.
 

@@ -12,6 +12,8 @@ Most pages are generated from the [salmon repository](https://github.com/lucasdi
 
 - [**A Postgres pair whose primary is declared, not discovered**](/docs-postgres-pair.html ): switchover step by step, refused failovers, rejoins.
 
+- [**A Patroni cluster: salmon provisions, Patroni decides**](/docs-patroni.html ): who owns what, turning a cluster up, rolling maintenance, backups, routing.
+
 - [**Salmon next to Ansible, Terraform, Patroni and repmgr**](/docs-comparison.html ): what it does that they do not, and when to choose one of them instead.
 
 - [**Salmon ops patterns**](/docs-salmon-ops-patterns.html ): recurring shapes across recipes, such as a one-time privileged bootstrap.
@@ -26,6 +28,8 @@ Most pages are generated from the [salmon repository](https://github.com/lucasdi
 - [**The self-hosted tunnel: first real try**](/docs-tunnel-first-try.html ): one public edge, one machine behind NAT.
 
 - [**Validating the GCP builtins against a real project**](/docs-gcp-toy-validation.html ): a throwaway, tiered exercise in a sandbox project.
+
+- [**Setting up a disposable GCP project for the real-GCP tests**](/docs-gcp-real-tests.html ): the project, APIs, roles, key and budget the opt-in tests need, and the check afterwards.
 
 
 ## Reference: generated from the source tree
@@ -50,6 +54,8 @@ Dated articles on how things are built and how far they have been taken, each en
 - [**Fleet mode**](/log-fleet-mode.html )
 
 - [**The tunnel's modes**](/log-tunnel-modes.html )
+
+- [**Four ways to put an app online**](/log-live-lab.html )
 
 
 ## For contributors

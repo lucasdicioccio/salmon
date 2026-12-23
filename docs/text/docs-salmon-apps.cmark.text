@@ -43,7 +43,7 @@ The repository's tests come in layers (see `salmon-ops-recipes/test/Test/Harness
 <tr><td><code>salmon-pgpair</code></td><td>a Postgres primary/standby pair whose primary is declared</td><td>yes</td><td>switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers</td></tr>
 <tr><td><code>salmon-pg-backup</code></td><td>a <code>pg_dump</code> now, or the cron job that keeps taking one, here or over ssh</td><td>no</td><td><code>dump --over</code> and <code>schedule</code> in a VM (Layer 3)</td></tr>
 <tr><td><code>salmon-pgvector-demo</code></td><td>index a directory into pgvector, then search it by similarity</td><td>no</td><td>Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary</td></tr>
-<tr><td><code>salmon-init-locally</code></td><td>the salmon user, its sudoers entry, an authorized key</td><td>no</td><td>no test of its own</td></tr>
+<tr><td><code>salmon-init-locally</code></td><td>the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh</td><td>no</td><td>the remote run against a throwaway Ubuntu container (Layer 2)</td></tr>
 <tr><td><code>salmon-fleet</code></td><td>the controller's side of pull mode: fold status documents, make and use signing keys</td><td>yes</td><td>Layer 0</td></tr>
 <tr><td><code>salmon-tui</code></td><td>a terminal client of <code>run serve --http</code> / <code>--http-tcp</code></td><td>yes</td><td>its client library against a real in-process server; the screen has no test</td></tr>
 <tr><td><code>salmon-report</code></td><td>a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability)</td><td>no</td><td>end to end on loopback; no real NAT or gateway</td></tr>
@@ -83,7 +83,7 @@ salmon-migrator config clone --db preview_my_branch --template app_template --re
 
 ### salmon-pgpair
 
-A two-machine Postgres pair with a _declared_ primary, and a pgbouncer that follows it. Moving the primary is an edit to one word of the seed, not a procedure: a pass makes the machines agree with it (pause the bouncer, stop the old primary cleanly, promote the other, repoint the bouncer, rejoin the old one through `pg_rewind`). A failover with a lost member is refused unless `--may-discard` names the side whose writes may be lost; `--seed` builds one side from the other the first time; `--reseed` allows re-cloning a standby that has fallen too far behind. Run it from a machine that is neither member.
+A two-machine Postgres pair with a _declared_ primary, and a pgbouncer that follows it. Moving the primary is an edit to one word of the seed, not a procedure: a pass makes the machines agree with it (pause the bouncer, stop the old primary cleanly, promote the other, repoint the bouncer, rejoin the old one through `pg_rewind`). A failover with a lost member is refused unless `--may-discard` names the side whose writes may be lost; `--seed` builds one side from the other the first time; `--reseed` allows re-cloning a standby that has fallen too far behind. A member's cluster is not started at boot (the next pass starts it); `--start-at-boot` restores that per pair, at the cost of a returning former primary booting as a second primary. Run it from a machine that is neither member.
 
 It assumes what it does not provision, because a recipe that ships secrets picks a transport for everybody: a cluster on both machines, pgbouncer and its `userlist.txt` on the bouncer, and the `.pgpass` files it names on all three (`SreBox.PostgresPairPrereqs` declares that layer for a binary composing the pair as a library; this one does not).
 
@@ -126,13 +126,50 @@ $t config --dir ./notes --hash-dimension 64 | $t search --text "wal archiving" -
 
 ### salmon-init-locally
 
-The local-machine salmon setup: a `salmon` user in the `sudo` group with no password, `/etc/sudoers.d/salmon` granting it passwordless sudo, its home directory, and, with `--authorized-key-file`, one public key appended to its `authorized_keys` (the file is read on the commanding machine at `config` time; the recipe only sees the key it is handed).
+The salmon setup of a machine: a `salmon` user in the `sudo` group with no password, `/etc/sudoers.d/salmon` granting it passwordless sudo, its home directory, and, with `--authorized-key-file`, one public key appended to its `authorized_keys`.
+
+This machine:
 
 ```sh
-salmon-init-locally config --authorized-key-file ~/.ssh/id_ed25519.pub | sudo salmon-init-locally run up
+sudo salmon-init-locally bootstrap --authorized-key-file ~/.ssh/id_ed25519.pub
 ```
 
-**Run:** no test exercises it. Code: [`Initializer.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Initializer.hs ), over `SreBox.Initialize`.
+Another one, over ssh, from here and with nothing to type there:
+
+```sh
+salmon-init-locally bootstrap --remote ubuntu@HOST --authorized-key-file ~/.ssh/id_ed25519.pub
+```
+
+`bootstrap` is `config` and `run up` in one command; both still work, and take the same flags (`salmon-init-locally config ... | salmon-init-locally run up`). It exits 0 only when everything worked.
+
+With `--remote`, the key file is read here, then: ssh and passwordless sudo are tried, and without them the run ends with nothing sent; the binary is sent and its SHA-256 compared there, unless it is there already; it runs there under sudo with the directive on its standard input. Its reports show here as they happen, as `remote: ...` lines.
+
+- **The login** needs passwordless sudo (or to be `root`). Its own `authorized_keys` is not touched.
+
+
+- **ssh** never asks anything. Log in once by hand first, to check the host key, or give `--known-hosts FILE` to have a new one accepted into that file. A key with a passphrase must be in the agent. `--identity FILE` and `--ssh-option KEY=VALUE` (`Port=2222`) are there for the rest.
+
+
+- **The binary** must run on the target: use a static one, which runs on any Linux of its architecture. It is built in a container, and sends itself:
+
+- ```sh
+salmon-guest-fixtures config build --static --target salmon-init-locally --out DIR | salmon-guest-fixtures run up
+DIR/musl-static/salmon-init-locally bootstrap --remote ...
+```
+
+- For a target of another architecture, `--binaries MANIFEST` names a build per architecture (`salmon-arm64-build` makes the arm64 one):
+
+- ```json
+{ "commit": "<commit>",
+  "binaries": { "linux-x86_64":  {"path": "init-x86_64",  "sha256": "<64 hex digits>"},
+                "linux-aarch64": {"path": "init-aarch64", "sha256": "<64 hex digits>"} } }
+```
+
+
+
+A second run changes nothing. `run down` removes nothing on a remote machine.
+
+**Run:** `Test.InitializerSpec`: Layer 0, and Layer 2 against an Ubuntu 24.04 container with only an sshd and sudo. Not run: a real machine or VM, an arm64 target, `run serve`. Code: [`Initializer.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Initializer.hs ), over `SreBox.Initialize` and `SreBox.RemoteBootstrap`.
 
 ### salmon-fleet
 
@@ -259,6 +296,15 @@ The root filesystems of the three-VM Patroni test harness: one Debian rootfs per
 ```sh
 t=$(cabal list-bin salmon-patroni-rootfs)
 sudo $t config prereqs | sudo $t run up
+```
+
+Without root, one tree at a time as root of a user namespace (`salmon-qemu-rootless-rootfs`, see the module notes' "Rootless rootfses"): `--guest N` builds only `patroni-N`, and `--owner` names who owns `/etc/ssh` (a namespace's root has no `SUDO_USER`).
+
+```sh
+R=$HOME/salmon-test-vms; r=$(cabal list-bin salmon-qemu-rootless-rootfs)
+for n in 1 2 3; do mkdir -p $R/patroni-$n
+  $r build $R/patroni-$n/root -- sh -c "$t config prereqs --root $R --guest $n --owner $USER | $t run up"; done
+SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=$R cabal test salmon-ops-recipes ...
 ```
 
 **Run:** it has no test of its own; what it builds is what the Layer 3 Patroni harness (`Test/PatroniVms.hs`) boots. Code: [`PatroniRootfs.hs`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PatroniRootfs.hs ).

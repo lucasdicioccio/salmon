@@ -64,5 +64,7 @@ One task per line, each pointing at the section that does it. Most of these sect
 
 - [Do a dry run first, with no GCP call](/docs-gcp-toy-validation.html#step-1--dry-run-no-gcp-calls )
 
+- [Provide a project for the opt-in real-GCP tests](/docs-gcp-real-tests.html )
+
 
 

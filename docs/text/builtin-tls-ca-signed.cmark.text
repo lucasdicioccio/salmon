@@ -16,7 +16,7 @@ The node's `ref` is `openssl-ca-sign`, keyed by the certificate's path. Two decl
 
 ## check
 
-Whether the certificate is there and valid for more than a day. Missing, expired or expiring: `up` signs again.
+Whether the certificate is there, already valid (its `notBefore` is not after the local clock) and valid for more than a day. Missing, not yet valid, expired or expiring: `up` signs again.
 
 ## up
 

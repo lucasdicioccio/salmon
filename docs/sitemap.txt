@@ -1,5 +1,6 @@
 https://lucasdicioccio.github.io/salmon/docs.html
 https://lucasdicioccio.github.io/salmon/builtin-filesystem-directory.html
+https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html
 https://lucasdicioccio.github.io/salmon/howtos.html
 https://lucasdicioccio.github.io/salmon/builtin-gcp-application-load-balancer.html
 https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html
@@ -17,13 +18,16 @@ https://lucasdicioccio.github.io/salmon/builtin-patroni-member.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-replication-user.html
 https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html
 https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html
+https://lucasdicioccio.github.io/salmon/specs-prompting-a-person.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-restore.html
 https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms.html
+https://lucasdicioccio.github.io/salmon/log-live-lab.html
 https://lucasdicioccio.github.io/salmon/docs-gcp-toy-validation.html
 https://lucasdicioccio.github.io/salmon/builtin-tls-self-signed.html
 https://lucasdicioccio.github.io/salmon/docs-salmon-core.html
 https://lucasdicioccio.github.io/salmon/getting-started.html
 https://lucasdicioccio.github.io/salmon/specs-advance-querying.html
+https://lucasdicioccio.github.io/salmon/docs-patroni.html
 https://lucasdicioccio.github.io/salmon/builtin-wireguard-private-key.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-replication-slot.html
 https://lucasdicioccio.github.io/salmon/builtin-systemd-service.html
@@ -41,6 +45,7 @@ https://lucasdicioccio.github.io/salmon/builtin-postgres-user-passfile.html
 https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-configuration.html
 https://lucasdicioccio.github.io/salmon/reference-binaries.html
+https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-stanza.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-database.html
 https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html
@@ -60,6 +65,7 @@ https://lucasdicioccio.github.io/salmon/builtin-tls-certificate-authority.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-first-backup.html
 https://lucasdicioccio.github.io/salmon/builtin-gcp-secret-file.html
 https://lucasdicioccio.github.io/salmon/builtin-jwk-key.html
+https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html
 https://lucasdicioccio.github.io/salmon/builtin-gcp-metadata-ssh-ca.html
 https://lucasdicioccio.github.io/salmon/docs-salmon-ops-patterns.html
 https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html
@@ -75,6 +81,7 @@ https://lucasdicioccio.github.io/salmon/builtin-ssh-ca-sign.html
 https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-alter-system.html
 https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html
+https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html
 https://lucasdicioccio.github.io/salmon/reference-builtins.html
 https://lucasdicioccio.github.io/salmon/sponsors.html
 https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html

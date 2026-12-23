@@ -90,6 +90,8 @@ The module notes record these:
 
 - **`salmon-gcp-toy` tiers 0 and 1.** Tier 0 covers the project, billing, APIs, a bucket, a service account, two IAM bindings and an Artifact Registry repository. Tier 1 covers a podman build, a push and a Cloud Run deploy through `CloudRunDeploy`. Those runs found two eventual-consistency failures, which led to the retries above, and a teardown bug: `podman logout` emptied the authfile but left it in place, so the work directory could not be removed. Login's `down` now deletes the file.
 
+- **The opt-in test tier, once (2026-12-22).** Against a disposable project, tier 0 of the toy and a `salmon-cloudrun` turnup (one service, its account and a secret) each went through `up`, a second `up` that changed nothing, and `down`. A service of the same name that salmon had not made was neither deleted nor deployed over, and nothing of the run was left at the end.
+
 - **Captured dry-run output.** The dry-run parser of `bucketContents` is tested on output captured from a real `gcloud` 573.0.0. No non-dry run of it is recorded.
 
 - **One failure seen in use.** On a live regional external balancer, a path rule routing to a backend bucket made every service host answer 503 while the backends were healthy. Removing that rule restored service. The cause is not known. Salmon now refuses bucket routes unless the declaration opts in with a constructor whose name says why.
@@ -103,7 +105,7 @@ Everything else is tested at Layer 0 or less in the repository. In particular, t
 
 - the serverless NEG backend, global balancers and internal balancers;
 
-- `salmon-cloudrun`: no node's `up`, `check` or `down` has run at all, even against a stand-in;
+- `salmon-cloudrun`'s load balancer, and secrets mounted as files;
 
 - instance resizing, scope changes and run limits; firewall drift repair; owner labels on instances;
 
@@ -116,6 +118,6 @@ The [validation playbook](/docs-gcp-toy-validation.html ) lists, for each gap, t
 
 ### What comes next
 
-Running the toy by hand closed the first gaps, and it is slow to repeat. Opt-in tests that run against a real GCP project you provide, kept out of the default `cabal test` like the qemu tests, are proposed in [pull request 417](https://github.com/lucasdicioccio/salmon/pull/417 ). **It is not merged.** Until such tests exist, the automated suite checks Google's behavior in only a few places; each module's notes say which.
+Running the toy by hand closed the first gaps, and it is slow to repeat. Opt-in tests that run against a real GCP project you provide, kept out of the default `cabal test` like the qemu tests, **have now run once and passed**: the [setup guide](/docs-gcp-real-tests.html ) is what the project's owner follows first. They cover tier 0 of the toy and one Cloud Run service; load balancers, VMs and DNS are not in them yet.
 
 

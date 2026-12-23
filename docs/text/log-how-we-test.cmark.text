@@ -47,7 +47,7 @@ What the matrix does not cover: the Rust crates under `rs/` (tested with `cargo 
 
 - **Continuous runs of the heavy layers.** Layers 2 and 3 run on a developer's machine, when someone runs them; there is no CI for them.
 
-- **Real cloud projects.** Cloud builtins stop at Layer 1 against stand-ins. Opt-in tests against a real, disposable project are proposed, not merged; see [GCP coverage](/log-gcp-coverage.html ).
+- **Most of a real cloud project.** Most cloud builtins stop at Layer 1 against stand-ins. Opt-in tests against a real, disposable project have run once, for a few storage, IAM and Cloud Run nodes; see [GCP coverage](/log-gcp-coverage.html ) and the [setup guide](/docs-gcp-real-tests.html ).
 
 
 
