@@ -2,6 +2,7 @@
 -- `Test.GraphFixture`, printing what the PureScript experiment prints.
 -- A project of its own, so nothing here enters the repository's cabal.project.
 packages: . ../../../salmon-core ../../../salmon-ops
+semaphore: True
 
 -- salmon-ops is built with its default flags. Its http-server flag would save
 -- building warp and wai, but with the flag off salmon-ops did not compile at

@@ -160,6 +160,7 @@ of your own (`cabal.perso.project` is gitignored):
 cd ~/code/salmon && git switch master && git pull
 cat > cabal.perso.project <<'EOF2'
 packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental
+semaphore: True
 EOF2
 cabal build --project-file=cabal.perso.project exe:salmon-tunnel
 cp "$(cabal list-bin --project-file=cabal.perso.project exe:salmon-tunnel)" ~/tunnel/bin/
