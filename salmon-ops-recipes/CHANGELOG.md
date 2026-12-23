@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `SreBox.RemoteBootstrap` (new): runs a directive on a machine that has no salmon yet, over the operator's ssh.
+* `SreBox.Initialize`: the password lock and the ownership of `/home/salmon` are checked, and skipped when they
+  hold; they were re-applied on every run. `publicKeyLine` (new).
 * `SreBox.MicroDNSZone` (new): microdns as the authoritative server of one delegated zone.
 * `SreBox.MicroDNS`: `UnitOptions` gained `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and
   `unit_fresh` (breaking for code building the record without `defaultUnitOptions`); the defaults render what they did.

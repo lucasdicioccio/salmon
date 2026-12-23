@@ -291,6 +291,7 @@ test-suite salmon-apps-test
                     , Test.DevHostSpec
                     , Test.Arm64BuildSpec
                     , Test.GuestFixturesSpec
+                    , Test.InitializerSpec
                     , Test.FleetSpec
                     , Test.GcpLive
                     , Test.GcpLiveSpec

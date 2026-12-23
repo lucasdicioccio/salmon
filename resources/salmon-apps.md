@@ -57,7 +57,7 @@ entry says so, and says against what.
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
-| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key | no | no test of its own |
+| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh | no | the remote run against a throwaway Ubuntu container (Layer 2) |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
@@ -202,19 +202,63 @@ The details are in the [module notes](module-notes.md). Code:
 
 ### salmon-init-locally
 
-The local-machine salmon setup: a `salmon` user in the `sudo` group with no
+The salmon setup of a machine: a `salmon` user in the `sudo` group with no
 password, `/etc/sudoers.d/salmon` granting it passwordless sudo, its home
 directory, and, with `--authorized-key-file`, one public key appended to its
-`authorized_keys` (the file is read on the commanding machine at `config`
-time; the recipe only sees the key it is handed).
+`authorized_keys`.
+
+This machine:
 
 ```sh
-salmon-init-locally config --authorized-key-file ~/.ssh/id_ed25519.pub | sudo salmon-init-locally run up
+sudo salmon-init-locally bootstrap --authorized-key-file ~/.ssh/id_ed25519.pub
 ```
 
-**Run:** no test exercises it. Code:
-[`Initializer.hs`](../salmon-apps/src/Initializer.hs),
-over `SreBox.Initialize`.
+Another one, over ssh, from here and with nothing to type there:
+
+```sh
+salmon-init-locally bootstrap --remote ubuntu@HOST --authorized-key-file ~/.ssh/id_ed25519.pub
+```
+
+`bootstrap` is `config` and `run up` in one command; both still work, and take
+the same flags (`salmon-init-locally config ... | salmon-init-locally run up`).
+It exits 0 only when everything worked.
+
+With `--remote`, the key file is read here, then: ssh and passwordless sudo
+are tried, and without them the run ends with nothing sent; the binary is sent
+and its SHA-256 compared there, unless it is there already; it runs there under
+sudo with the directive on its standard input. Its reports show here as they
+happen, as `remote: ...` lines.
+
+- **The login** needs passwordless sudo (or to be `root`). Its own
+  `authorized_keys` is not touched.
+- **ssh** never asks anything. Log in once by hand first, to check the host
+  key, or give `--known-hosts FILE` to have a new one accepted into that file.
+  A key with a passphrase must be in the agent. `--identity FILE` and
+  `--ssh-option KEY=VALUE` (`Port=2222`) are there for the rest.
+- **The binary** must run on the target: use a static one, which runs on any
+  Linux of its architecture. It is built in a container, and sends itself:
+
+  ```sh
+  salmon-guest-fixtures config build --static --target salmon-init-locally --out DIR | salmon-guest-fixtures run up
+  DIR/musl-static/salmon-init-locally bootstrap --remote ...
+  ```
+
+  For a target of another architecture, `--binaries MANIFEST` names a build
+  per architecture (`salmon-arm64-build` makes the arm64 one):
+
+  ```json
+  { "commit": "<commit>",
+    "binaries": { "linux-x86_64":  {"path": "init-x86_64",  "sha256": "<64 hex digits>"},
+                  "linux-aarch64": {"path": "init-aarch64", "sha256": "<64 hex digits>"} } }
+  ```
+
+A second run changes nothing. `run down` removes nothing on a remote machine.
+
+**Run:** `Test.InitializerSpec`: Layer 0, and Layer 2 against an Ubuntu 24.04
+container with only an sshd and sudo. Not run: a real machine or VM, an arm64
+target, `run serve`. Code:
+[`Initializer.hs`](../salmon-apps/src/Initializer.hs), over
+`SreBox.Initialize` and `SreBox.RemoteBootstrap`.
 
 ### salmon-fleet
 

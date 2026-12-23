@@ -7512,6 +7512,30 @@ the target as it was, the manifest's `linux-aarch64` entry chosen when `uname` s
 **Never run:** a target that is not x86_64 (the aarch64 one is a `uname` that says
 so); `bootPlatform` against a target; busybox; under `run serve`; `callAsSudo`.
 
+**The first setup of a machine, here or over ssh** (`SreBox.Initialize`, `SreBox.RemoteBootstrap`,
+`salmon-init-locally [bootstrap] --remote USER@HOST`, feature `6b0e20b9`, its first half: the `run serve --follow`
+service is not here). `runThere` = a probe, `deliverBinary`, the self call under sudo. Load-bearing:
+- **The probe comes before everything, the `mkdir` included** (declared again standing on it, as `VmProvision` does):
+  no ssh or no passwordless sudo means nothing was sent, and the message says so.
+- **The remote directive is the local one with `remote` taken out**; no path of this machine is sent. A local
+  directive is byte for byte what it was.
+- **`appendLineIfMissing` on a file without a final line end joined the new line to the last one**, which in an
+  `authorized_keys` loses both keys. It matters when the login *is* `salmon`. Fixed in the builtin.
+- `usermod -p` and `chown -R /home/salmon` had no `check`, so each run redated the password and re-owned whatever
+  was in the home since (files of rootless containers belong to subordinate ids). Both are now checked, on this
+  recipe's nodes only (`amendNode`); the ownership one looks at the paths the recipe makes and no deeper.
+- `publicKeyLine`: the key goes into the directive and into report text on the target, so a private key is refused.
+- `BatchMode` everywhere: an unknown host key or a passphrase without an agent is a failure with a hint.
+- The binary has to run there: a dynamic one built on a newer glibc fails at the call, with the loader's message (seen by
+  hand, 26.04 to 24.04).
+`salmon-apps/test/Test/InitializerSpec.hs`. Run (2026-12-23, podman): Layer 0;
+Layer 2 with the static binary, from one container to a fresh Ubuntu 24.04 one (sshd and sudo, no rsync): refused for
+an unknown host key, a key not accepted and a sudo that wants a password, with nothing sent; the bootstrap, then
+`salmon` logging in with sudo and the login's own keys as they were; a second run after which no file on the target
+had another owner, mode, size, mtime or ctime; as `salmon`, a key added to a file without its last line end; a
+failure over there told here, with a non-zero exit. By hand in a container: the local `bootstrap` as root. **Never run:** a real machine or VM; an arm64 target;
+`--binaries` through this binary (`Test.BootstrapSpec` covers the node); a target whose sudo is sudo-rs; `run serve`.
+
 **arm64 emulation** (`Nodes/Arm64Emulation.hs`, same feature): qemu's user-mode emulator registered with the kernel's
 `binfmt_misc`, so that arm64 programs and containers run. **A setting of the whole host's kernel; root.**
 - **The proof is a program**: `probeElf`, 171 bytes assembled in the module, run as root in an empty `chroot`. That

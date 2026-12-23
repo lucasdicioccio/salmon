@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
+* `Bootstrap.onTarget` is exported.
 * `Salmon.Builtin.Nodes.Ufw` (new): `allow`, one ufw rule for a port on a local address. Never enables ufw.
 
 ## 0.5.0.0 -- 2026-12-13

@@ -1108,6 +1108,10 @@ rather than via a shell) — the same "append-if-missing" shape used for
 generalized to any file. Does not truncate or otherwise touch the file if the
 line is already present. Creates the enclosing directory but not the file
 itself (an absent file is treated as empty, and the append creates it).
+
+A file whose last line has no line end is given one first: appended straight
+after it, the new line would join the last one, and in an @authorized_keys@
+that loses both keys.
 -}
 appendLineIfMissing :: AppendLineIfMissing -> Op
 appendLineIfMissing item =
@@ -1131,7 +1135,12 @@ appendLineIfMissing item =
         contents <- if exists then Text.decodeUtf8 <$> ByteString.readFile path else pure ""
         if item.appendLineText `elem` Text.lines contents
             then pure ()
-            else ByteString.appendFile path (Text.encodeUtf8 $ item.appendLineText <> "\n")
+            else ByteString.appendFile path (Text.encodeUtf8 $ lineEnd contents <> item.appendLineText <> "\n")
+
+    lineEnd :: Text.Text -> Text.Text
+    lineEnd contents
+        | Text.null contents || Text.isSuffixOf "\n" contents = ""
+        | otherwise = "\n"
 
 -------------------------------------------------------------------------------
 
