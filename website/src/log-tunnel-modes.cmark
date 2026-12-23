@@ -42,6 +42,11 @@ Encrypt. Everything below ran against containers on one workstation, or in proce
 that run has not happened yet. The [maturity matrix](/maturity.html) places the tunnel among the
 rest of salmon.
 
+**Update, 23 December 2026.** The userspace join kit has since run on a laptop, against a WireGuard
+hub on a real server, with a real certificate: see
+[four ways to put an app online](/log-live-lab.html). That hub is not the edge directive described
+here, which has still not had its first real run.
+
 ## The shape
 
 A small public machine, the **edge**, is a WireGuard hub (for example `wg-tun`, `10.77.0.1/24`,
