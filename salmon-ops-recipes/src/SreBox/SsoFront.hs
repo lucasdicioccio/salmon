@@ -25,7 +25,9 @@ not needed in front of one service.
   is refused: an empty email file lets nobody in, and no GitHub login (with
   the @--email-domain=*@ the logins need) would let in anyone with a GitHub
   account. 'AllowNobody' is the empty list said on purpose: the front is up
-  and refuses everyone.
+  and refuses everyone. 'AllowEmailsFile' names a file of emails that
+  something else put on the host, for addresses that are private: they are
+  then in no graph, note, unit or argv, and an empty file lets nobody in.
 * the client secret and the cookie secret, as files on the host that
   something else put there (pre-provisioned paths; the caller's 'Track''
   may deliver them with "Salmon.Builtin.Nodes.SecretDelivery"). They are
@@ -70,6 +72,13 @@ the access control. The session cookie is @SameSite=Lax@ (oauth2-proxy's
 TCP listener, its token and @/auth@ stay as they are for the TUI and other
 programs; nothing here changes them.
 
+= What visitors read, and what is kept about them
+
+Both are options that render nothing by default. 'ssoMessage' is a sentence
+for the sign-in page (which is then shown, instead of going straight to the
+provider) and for the page a refused account lands on. 'ssoPrivateAccounts'
+keeps who signed in out of the front's log and away from the upstream.
+
 = A hook for abuse monitoring
 
 oauth2-proxy logs every authentication attempt (@--auth-logging@, on) and
@@ -95,6 +104,10 @@ module SreBox.SsoFront (
     frontArgs,
     allowListPath,
     allowListFile,
+    messagePagePath,
+    messagePageFile,
+    messagePage,
+    messageHtml,
     upstreamGuestDir,
     redirectUrl,
     clientIdVariable,
@@ -106,7 +119,7 @@ module SreBox.SsoFront (
 ) where
 
 import Control.Exception (Exception, throwIO)
-import Data.Char (isAlphaNum, isAscii, isSpace)
+import Data.Char (isAlphaNum, isAscii, isControl, isSpace)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
@@ -137,6 +150,11 @@ data Provider
 data AllowList
     = -- | these emails exactly, as the provider reports them
       AllowEmails [Text]
+    | -- | the emails of this file on the host, one per line, which this recipe
+      -- neither writes nor reads: for addresses that must not be in the
+      -- declaration. Bound read-only and watched like the secrets. __Empty, it
+      -- lets nobody in.__
+      AllowEmailsFile FilePath
     | -- | these GitHub logins ('GitHub' only)
       AllowGitHubLogins [Text]
     | -- | nobody, whatever the provider: an empty email file and no domain
@@ -199,6 +217,19 @@ data SsoFront
     -- empty: for an id not known when the graph is built, such as the answer
     -- to 'googleConsent' ('Salmon.Builtin.Question.answerEnvFile' writes
     -- one). Watched like the secrets. 'Nothing' renders nothing.
+    , ssoMessage :: Maybe Text
+    -- ^ a sentence, as plain text, for whoever meets the front: on the
+    -- sign-in page, which this option also brings back (without it a visitor
+    -- goes straight to the provider), and on the page that says a sign-in
+    -- failed or was refused. It is public. 'Nothing' renders nothing.
+    , ssoPrivateAccounts :: Bool
+    -- ^ keep the visitors' accounts to the front: no e-mail address, login,
+    -- organisation or team in its log (the client's address and the outcome
+    -- stay; a failure says which step failed and not always why), and no
+    -- @X-Forwarded-User@, @-Email@, @-Groups@ or @-Preferred-Username@ to the
+    -- upstream. __The upstream must then not believe those headers__: nothing
+    -- sets them, so an admitted visitor can send their own. 'False' renders
+    -- nothing.
     }
     deriving (Eq, Show)
 
@@ -252,6 +283,8 @@ ssoTo name image provider allow clientId clientSecret cookieSecret publicUrl ups
         , ssoAuthFile = Nothing
         , ssoMinimalSession = False
         , ssoClientIdEnvFile = Nothing
+        , ssoMessage = Nothing
+        , ssoPrivateAccounts = False
         }
 
 -- | Where the upstream socket's directory is bound in the container.
@@ -263,14 +296,19 @@ secretsGuestDir = "/run/secrets/sso"
 tlsGuestDir = "/run/tls"
 configGuestDir = "/etc/sso"
 
+-- | Where the page of 'ssoMessage' is in the container.
+templatesGuestDir :: FilePath
+templatesGuestDir = configGuestDir </> "templates"
+
 -- | The port oauth2-proxy listens on inside the container.
 guestPort :: Int
 guestPort = 4180
 
--- | The email allow-list's file on the host, for 'AllowEmails' and 'AllowNobody'.
+-- | The email allow-list's file on the host; 'Nothing' for GitHub logins.
 allowListPath :: SsoFront -> Maybe FilePath
 allowListPath s = case s.ssoAllow of
     AllowEmails _ -> Just (s.ssoConfigDir </> "allowed-emails")
+    AllowEmailsFile path -> Just path
     AllowNobody -> Just (s.ssoConfigDir </> "allowed-emails")
     AllowGitHubLogins _ -> Nothing
 
@@ -316,7 +354,8 @@ googleConsent s project email audience domains answers secret =
   where
     name = Podman.getContainerName s.ssoName
 
--- | oauth2-proxy's argv: paths, URLs, the client id and GitHub logins only.
+-- | oauth2-proxy's argv: paths, URLs, the client id, GitHub logins, the
+-- message and log formats only.
 frontArgs :: SsoFront -> [Text]
 frontArgs s =
     mconcat
@@ -328,9 +367,10 @@ frontArgs s =
           , "--cookie-samesite=lax"
           , "--redirect-url=" <> redirectUrl s
           , "--upstream=" <> upstream s.ssoUpstream
-          , "--skip-provider-button=true"
           ]
+        , maybe ["--skip-provider-button=true"] message s.ssoMessage
         , ["--session-cookie-minimal=true" | s.ssoMinimalSession]
+        , if s.ssoPrivateAccounts then privateAccounts else []
         , allow s.ssoAllow
         , listen s.ssoListen
         ]
@@ -342,7 +382,10 @@ frontArgs s =
     provider GitHub = ["--provider=github"]
     provider (Oidc issuer) = ["--provider=oidc", "--oidc-issuer-url=" <> issuer]
 
+    message m = ["--banner=" <> messageHtml m, "--custom-templates-dir=" <> Text.pack templatesGuestDir]
+
     allow (AllowEmails _) = [emailsFile]
+    allow (AllowEmailsFile _) = [emailsFile]
     allow AllowNobody = [emailsFile]
     -- the logins are the restriction (the GitHub provider checks them);
     -- without a domain wildcard every email would then be refused
@@ -359,6 +402,23 @@ frontArgs s =
     -- X-Forwarded-* headers are believed
     listen (ListenLoopback _) = ["--http-address=0.0.0.0:" <> tshow guestPort, "--reverse-proxy=true"]
     listen (ListenHostLoopback p) = ["--http-address=127.0.0.1:" <> tshow p, "--reverse-proxy=true"]
+
+{- | oauth2-proxy (7.15's messages) without who the visitor is. Its log lines
+are templates, with nothing to choose fields inside a message, so a message is
+cut before the part that can name somebody, or left out: the providers' files
+log organisations, teams and the provider's answer about the account. The
+callback's own request line is left out for the one-time code in it. With
+either of the last two flags on, the upstream is told the account.
+-}
+privateAccounts :: [Text]
+privateAccounts =
+    [ "--auth-logging-format={{.Client}} - {{.RequestID}} [{{.Timestamp}}] [{{.Status}}] {{if eq (printf \"%.33s\" .Message) \"Invalid authentication via OAuth2\"}}{{.Message}}{{else}}{{printf \"%.25s\" .Message}}{{end}}"
+    , "--request-logging-format={{.Client}} - {{.RequestID}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.RequestURI}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}"
+    , "--standard-logging-format=[{{.Timestamp}}] [{{.File}}] {{if eq (printf \"%.6s\" .File) \"github\" \"google\" \"oidc.g\" \"intern\" \"stored\"}}(left out: it can name an account){{else if eq (printf \"%.6s\" .File) \"oauthp\"}}{{printf \"%.44s\" .Message}}{{else}}{{.Message}}{{end}}"
+    , "--exclude-logging-path=/oauth2/callback"
+    , "--pass-user-headers=false"
+    , "--pass-basic-auth=false"
+    ]
 
 {- | The front's quadlet: hardened, the secrets (and certificate) bound
 read-only and watched, the allow-list file bound and watched, the upstream
@@ -398,12 +458,14 @@ frontContainer s =
                 ListenTls _ cert key -> [(cert, tlsGuestDir </> "cert.pem"), (key, tlsGuestDir </> "key.pem")]
                 _ -> []
             , [(p, configGuestDir </> "allowed-emails") | p <- maybe [] pure (allowListPath s)]
+            , [(p, templatesGuestDir </> "error.html") | p <- maybe [] pure (messagePagePath s)]
             ]
     port (ListenTls host _ _) = [Podman.PortMapping host (tshow guestPort) Podman.TCPPort]
     port (ListenLoopback p) = [Podman.PortMapping ("127.0.0.1:" <> tshow p) (tshow guestPort) Podman.TCPPort]
     port (ListenHostLoopback _) = []
 
--- | The email allow-list file, one email per line; 'Nothing' for GitHub logins.
+-- | The email allow-list file, one email per line; 'Nothing' for GitHub logins
+-- and for a file that is somebody else's.
 allowListFile :: SsoFront -> Maybe Op
 allowListFile s = case (s.ssoAllow, allowListPath s) of
     (AllowEmails emails, Just path) -> Just (file path (Text.unlines emails))
@@ -412,6 +474,65 @@ allowListFile s = case (s.ssoAllow, allowListPath s) of
   where
     file :: FilePath -> Text -> Op
     file path contents = FS.filecontents (FS.FileContents path contents)
+
+-- | The host's file of 'messagePage', when there is a message.
+messagePagePath :: SsoFront -> Maybe FilePath
+messagePagePath s = (s.ssoConfigDir </> "error.html") <$ s.ssoMessage
+
+-- | Its mode is said, and not left to the umask: oauth2-proxy does not start
+-- on a page its own user cannot read.
+messagePageFile :: SsoFront -> Maybe Op
+messagePageFile s = (\path m -> FS.filecontentsWith (FS.Ownership Nothing Nothing (Just 0o644)) (FS.FileContents path (messagePage m))) <$> messagePagePath s <*> s.ssoMessage
+
+{- | A plain text as HTML that is also inert in a Go template: no markup, and
+no @{{@.
+-}
+messageHtml :: Text -> Text
+messageHtml = Text.concatMap $ \c -> case c of
+    '&' -> "&amp;"
+    '<' -> "&lt;"
+    '>' -> "&gt;"
+    '"' -> "&#34;"
+    '\'' -> "&#39;"
+    '{' -> "&#123;"
+    '}' -> "&#125;"
+    _ -> Text.singleton c
+
+{- | oauth2-proxy's @error.html@ with the message as what one reads first. An
+account that is refused is a 403, or for GitHub a 500; a sign-in that went
+wrong is one of them too, and the page offers another try. A 502 is the
+upstream not answering somebody who is signed in.
+-}
+messagePage :: Text -> Text
+messagePage m =
+    Text.unlines
+        [ "{{define \"error.html\"}}<!DOCTYPE html>"
+        , "<html lang=\"en\">"
+        , "<head>"
+        , "<meta charset=\"utf-8\">"
+        , "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        , "<title>{{if eq .StatusCode 502}}No answer{{else}}Not signed in{{end}}</title>"
+        , "<link rel=\"stylesheet\" href=\"{{.ProxyPrefix}}/static/css/bulma.min.css\">"
+        , "</head>"
+        , "<body class=\"has-background-light\">"
+        , "<section class=\"section\">"
+        , "<div class=\"box has-text-centered\" style=\"max-width: 600px; margin: 1.25rem auto\">"
+        , "{{if eq .StatusCode 502}}<h1 class=\"title\">No answer</h1>"
+        , "<p class=\"block\">You are signed in, but the service behind this page does not answer.</p>"
+        , "{{else}}<h1 class=\"title\">Not signed in</h1>"
+        , "<p class=\"block\">" <> messageHtml m <> "</p>"
+        , "{{if ne .StatusCode 500}}<p class=\"block\">{{.Message}}</p>{{end}}"
+        , "<form method=\"GET\" action=\"{{.ProxyPrefix}}/sign_in\">"
+        , "<input type=\"hidden\" name=\"rd\" value=\"{{.Redirect}}\">"
+        , "<button type=\"submit\" class=\"button is-primary\">Try again</button>"
+        , "</form>{{end}}"
+        , "<p class=\"block is-size-7 has-text-grey\" style=\"margin-top: 1.5rem\">{{.StatusCode}} {{.Title}}, request {{.RequestID}}</p>"
+        , "</div>"
+        , "</section>"
+        , "</body>"
+        , "</html>"
+        , "{{end}}"
+        ]
 
 {- | Why this front cannot be declared, if it cannot; its quadlet adds
 'Quadlet.containerProblems' at its @up@.
@@ -441,11 +562,13 @@ frontProblems s =
         , case s.ssoAllow of
             AllowEmails [] -> ["the allow-list is empty: nobody could sign in"]
             AllowEmails es -> ["not an email: " <> e | e <- es, not (emailOk e)]
+            AllowEmailsFile _ -> []
             AllowGitHubLogins [] -> ["the allow-list is empty: oauth2-proxy would let in anyone with a GitHub account"]
             AllowGitHubLogins ls ->
                 ["GitHub logins are an allow-list for the GitHub provider only" | s.ssoProvider /= GitHub]
                     <> ["not a GitHub login: " <> l | l <- ls, not (loginOk l)]
             AllowNobody -> []
+        , ["the message is empty or has a line break or another control character in it" | Just m <- [s.ssoMessage], Text.all isSpace m || Text.any isControl m]
         , case s.ssoListen of
             ListenTls host _ _ -> ["the listen port is empty or has a space in it" | Text.null host || Text.any isSpace host]
             ListenLoopback p -> ["the loopback port is not in 1..65535" | not (portOk p)]
@@ -458,6 +581,7 @@ frontProblems s =
               , ("cookie secret file", s.ssoCookieSecretFile)
               ]
             , [("client id file", path) | Just path <- [s.ssoClientIdEnvFile]]
+            , [("allow-list file", path) | AllowEmailsFile path <- [s.ssoAllow]]
             , [("upstream socket", path) | UpstreamSocket path <- [s.ssoUpstream]]
             , [("config directory", s.ssoConfigDir)]
             , case s.ssoListen of
@@ -500,6 +624,7 @@ ssoFront r systemctl prereqs s =
                 mconcat
                     [ [refused | not (null problems)]
                     , maybe [] pure (allowListFile s)
+                    , maybe [] pure (messagePageFile s)
                     , [run prereqs c]
                     ]
             )

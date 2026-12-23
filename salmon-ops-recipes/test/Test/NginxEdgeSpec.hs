@@ -135,6 +135,17 @@ tests =
                 , cfg{Edge.edge_unknown_name = Just "a \"quote\""}
                 , cfg{Edge.edge_connect_timeout = Just 0}
                 ]
+        , testCase "a private name: its server alone logs without the query; none renders nothing of it" $ do
+            let names = map Edge.route_name cfg.edge_routes
+                private = cfg{Edge.edge_private_names = take 1 names}
+                logs = filter ("access_log" `Text.isInfixOf`) . Text.lines
+                extra new old = length (Text.lines new) - length (Text.lines old)
+            assertEqual "" [] (Edge.validate private)
+            assertEqual "" ["    access_log syslog:server=unix:/dev/log,tag=nginx_edge salmon_no_query;"] (logs (Edge.renderRouteTable private))
+            assertEqual "one line in each file" (1, 1) (extra (Edge.renderMain private) (Edge.renderMain cfg), extra (Edge.renderRouteTable private) (Edge.renderRouteTable cfg))
+            assertBool "" (not (any (`Text.isInfixOf` Text.unlines (filter ("log_format" `Text.isInfixOf`) (Text.lines (Edge.renderMain private)))) ["$request ", "$request\"", "$request_uri", "$args", "$http_referer"]))
+            assertBool "" (not ("salmon_no_query" `Text.isInfixOf` (Edge.renderMain cfg <> Edge.renderRouteTable cfg)))
+            assertEqual "" 1 (length (Edge.validate cfg{Edge.edge_private_names = ["other.example.org"]}))
         , testCase "a text for an unknown name" $
             assertBool "" ("    return 404 \"nobody here\\n\";" `elem` Text.lines (Edge.renderRouteTable cfg{Edge.edge_unknown_name = Just "nobody here"}))
         , testCase "a dropped route is gone from the file after a plain up" $ withTempDir $ \tmp -> do

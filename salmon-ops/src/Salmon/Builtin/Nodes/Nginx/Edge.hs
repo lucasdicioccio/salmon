@@ -145,6 +145,12 @@ data EdgeConfig
     -- ^ seconds a route's upstream has to take the connection before the
     -- visitor gets a 504; 'Nothing' renders nothing (nginx's 60). For
     -- upstreams that can vanish without a refusal, as the far end of a tunnel.
+    , edge_private_names :: [Text]
+    -- ^ routes whose access log has the path without its query, and no
+    -- referer, which can be the same address: for a sign-in's callback, whose
+    -- query holds a one-time code and can hold the domain of the account.
+    -- With none, nothing is rendered. nginx's error log still has the whole
+    -- request line of one that fails.
     }
     deriving (Show)
 
@@ -165,6 +171,7 @@ edgeConfig tls routes =
         , edge_loopback_ports = (8443, 8442)
         , edge_unknown_name = Nothing
         , edge_connect_timeout = Nothing
+        , edge_private_names = []
         }
 
 mainPath :: EdgeConfig -> FilePath
@@ -206,6 +213,7 @@ validate cfg =
         , ["loopback ports " <> tshow a <> " and " <> tshow b <> " are not two ports other than 80 and 443" | not (null cfg.edge_passthrough), let (a, b) = cfg.edge_loopback_ports, a == b || any (\n -> n < 1 || n > 65535 || n `elem` [80, 443]) [a, b]]
         , ["the text for an unknown name is not one line nginx can read between double quotes" | Just t <- [cfg.edge_unknown_name], Text.null t || Text.any (\c -> Char.isControl c || c `elem` ("\"\\$" :: String)) t]
         , ["the connect timeout " <> tshow n <> " is not in 1..75 seconds" | Just n <- [cfg.edge_connect_timeout], n < 1 || n > 75]
+        , ["private name " <> quoted n <> " is not a route's" | n <- cfg.edge_private_names, n `notElem` fmap (.route_name) cfg.edge_routes]
         , ["path " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | p <- paths, not (plainPath p)]
         , ["worker user " <> quoted cfg.edge_worker_user <> " is not a user name" | not (userName cfg.edge_worker_user)]
         ]
@@ -273,7 +281,12 @@ renderMain cfg =
                 [ ""
                 , "http {"
                 , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
-                , "    server_tokens off;"
+                ]
+            , [ "    log_format salmon_no_query '$remote_addr - [$time_local] \"$request_method $uri $server_protocol\" $status $body_bytes_sent \"$http_user_agent\"';"
+              | not (null cfg.edge_private_names)
+              ]
+            ,
+                [ "    server_tokens off;"
                 , "    server_names_hash_bucket_size 128;"
                 , ""
                 ]
@@ -396,6 +409,7 @@ renderRouteTable cfg =
                 ]
             , tlsListens ""
             , ["    server_name " <> r.route_name <> ";"]
+            , ["    access_log syslog:server=unix:/dev/log,tag=nginx_edge salmon_no_query;" | r.route_name `elem` cfg.edge_private_names]
             , case r.route_tls of
                 Nothing -> []
                 Just t ->

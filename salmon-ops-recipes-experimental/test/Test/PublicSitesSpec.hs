@@ -6,6 +6,7 @@ order and the @down@ of the folded graph. Nothing here runs a program.
 -}
 module Test.PublicSitesSpec (tests) where
 
+import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy.Char8 as LC8
@@ -17,18 +18,20 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as TextIO
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (choose, counterexample, elements, forAll, listOf, property, testProperty, (.&&.), (===))
 
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Nginx (Upstream (..))
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
@@ -62,7 +65,11 @@ hub :: Hub
 hub = Hub "wg-sites" "10.99.0.0/24" "10.99.0.1" 51820 [Spoke "laptop" "10.99.0.2" (Text.replicate 43 "A" <> "=")]
 
 signIn :: SignIn
-signIn = SignIn "github" "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0" (Just "Iv1.0") Nothing "/etc/example/github.client-secret" ["alice"] 9011 "10.99.0.2" 8080
+signIn = SignIn "github" "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0" (Just "Iv1.0") Nothing "/etc/example/github.client-secret" ["alice"] 9011 "10.99.0.2" 8080 Nothing Nothing Nothing
+
+-- | Google, with its addresses in a file and a sentence for visitors.
+googleSignIn :: SignIn
+googleSignIn = signIn{signin_provider = "google", signin_allow = [], signin_allow_file = Just "/etc/example/google.allow", signin_message = Just "only the team signs in here", signin_private_accounts = Just True}
 
 -- | With a tunnel and a sign-in front.
 full :: SitesSpec
@@ -124,6 +131,10 @@ tests =
                 , behind signIn{signin_client_secret_file = "secret"}
                 , behind signIn{signin_allow = ["alice,eve"]}
                 , behind signIn{signin_loopback_port = 9001}
+                , behind googleSignIn{signin_allow = ["alice@example.org"]}
+                , behind googleSignIn{signin_provider = "github"}
+                , behind googleSignIn{signin_allow_file = Just "allow"}
+                , behind googleSignIn{signin_message = Just ""}
                 ]
             assertEqual "" [] (problems full)
             assertEqual "one node, nothing applied" ["public-sites-refused"] (shorthands (Apply spec{sites_address = "x"}))
@@ -202,6 +213,41 @@ tests =
             mapM_
                 (\provider -> let f = signIn{signin_provider = provider, signin_allow = []} in assertEqual "" Sso.AllowNobody (Sso.ssoAllow (frontOf full (Project "private" (BehindSignIn f)) f)))
                 ["github", "google"]
+        , testCase "a sign-in without the new fields reads and renders as before" $ do
+            let old = "{\"provider\":\"github\",\"image\":\"i\",\"client_id\":\"Iv1.0\",\"client_secret_file\":\"/s\",\"allow\":[\"alice\"],\"loopback_port\":9011,\"host\":\"10.99.0.2\",\"port\":8080}"
+            f <- either assertFailure pure (Aeson.eitherDecode old)
+            assertEqual "" signIn{signin_image = "i", signin_client_secret_file = "/s"} f
+            let args = Sso.frontArgs (frontOf full (Project "private" (BehindSignIn f)) f)
+            assertBool (show args) ("--skip-provider-button=true" `elem` args)
+            assertBool (show args) (not (any (\a -> any (`Text.isPrefixOf` a) ["--banner", "--pass-", "--standard-logging"]) args))
+        , testCase "addresses in a file: the front stands on its own copy, and no text has them or a digest" $ withSystemTempDirectory "sites" $ \tmp -> do
+            let f = googleSignIn{signin_allow_file = Just (tmp </> "allow")}
+                p = Project "private" (BehindSignIn f)
+                s = full{sites_projects = [p], sites_state_dir = tmp </> "state"}
+                private = "carol@example.org\n" :: Text
+                ns = nodes (Only "private" s)
+                copy = mkRef "file-contents" (signInAllowList s p)
+                texts = Text.unlines (concat [n.shorthand : n.extension.help : n.extension.notes | n <- Map.elems ns] <> [Quadlet.renderContainer (Sso.frontContainer (frontOf s p f)), tshow s])
+            TextIO.writeFile (tmp </> "allow") private
+            assertEqual "" (Sso.AllowEmailsFile (signInAllowList s p)) (Sso.ssoAllow (frontOf s p f))
+            assertBool "no copy" (Map.member copy ns)
+            mapM_ (\t -> assertBool (Text.unpack t) (not (t `Text.isInfixOf` texts))) ["carol", FS.hashBytes (Text.encodeUtf8 private), "content-hash: " <> FS.hashBytes (Text.encodeUtf8 (Text.strip private))]
+            -- a bad line is refused without being repeated
+            TextIO.writeFile (tmp </> "allow") "carol at example.org\n"
+            refused <- maybe (assertFailure "no copy") (\n -> try n.extension.up) (Map.lookup copy ns) :: IO (Either SomeException ())
+            either (\e -> assertBool (show e) ("line 1" `isInfixOf` show e && not ("carol" `isInfixOf` show e))) (const (assertFailure "a line that is not an address is taken")) refused
+        , testCase "a front with private accounts: nginx logs its name without the query, and no other name" $ do
+            let names f = (edgeConfigOf full{sites_projects = [Project "private" (BehindSignIn f), Project "hello" (InContainer hello)]}).edge_private_names
+            assertEqual "" ["private.proj.lab.example.org"] (names googleSignIn)
+            assertEqual "" [] (names signIn)
+        , testProperty "an address file: exactly its addresses, one per line; none is an empty list" $
+            forAll (listOf (elements ["alice@example.org", "Bob@example.net", "c+d@example.org"])) $ \given ->
+                forAll (listOf (elements ["", "  ", "# a comment"])) $ \noise ->
+                    forAll (elements ["\n", "\r\n"]) $ \eol ->
+                        addressList (Text.encodeUtf8 (Text.concat [l <> eol | l <- noise <> map (" " <>) given <> noise])) === Right (Text.encodeUtf8 (Text.unlines given))
+        , testProperty "an address file never lets a domain, a wildcard or two on a line through" $
+            forAll (elements ["*", "@example.org", "*@", "example.org", "a@b,c@d", "a@b c@d", "\"a@b\"", "a@b@c"]) $ \bad ->
+                isLeft (addressList (Text.encodeUtf8 ("alice@example.org\n" <> bad <> "\n")))
         , testProperty "a secret loses its last line breaks and nothing else; one that is empty or has two lines is refused" $
             forAll (listOf (elements "ab =\t")) $ \body ->
                 forAll (elements ["", "\n", "\r\n", "\n\n"]) $ \end ->
