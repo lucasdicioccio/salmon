@@ -31,12 +31,22 @@ The unit replaces the package's @nginx.service@ by default (written to
 haproxy), so the package's default site, which also wants port 80, is never
 loaded beside it. The edge is a dedicated machine: any other site the
 package's nginx served stops being served.
+
+__Names passed on undecrypted__ ('edge_passthrough', none by default): port
+443 can be shared with a service that holds its own certificate. nginx then
+reads the server name of each TLS connection (@ssl_preread@) and hands the
+connection of such a name, still encrypted, to its address: TLS ends there,
+and so does an ACME TLS-ALPN-01 challenge. Every other connection goes to
+the routes above, which move to a loopback port. The visitor's address
+reaches the routes over the PROXY protocol; the passed-on service sees
+connections from this machine.
 -}
 module Salmon.Builtin.Nodes.Nginx.Edge (
     -- * Declaration
     EdgeConfig (..),
     EdgeTls (..),
     Route (..),
+    Passthrough (..),
     edgeConfig,
 
     -- * Rendering, pure
@@ -53,6 +63,7 @@ module Salmon.Builtin.Nodes.Nginx.Edge (
     -- * Nodes
     configFiles,
     setup,
+    setupFresh,
 ) where
 
 import Control.Exception (Exception, throwIO)
@@ -95,6 +106,16 @@ data Route
     }
     deriving (Show)
 
+{- | A name whose TLS connections are handed on as they are, to a service
+that ends TLS itself. The address is one nginx connects to without a resolver.
+-}
+data Passthrough
+    = Passthrough
+    { passthrough_name :: Text
+    , passthrough_to :: Upstream
+    }
+    deriving (Show)
+
 data EdgeConfig
     = EdgeConfig
     { edge_config_dir :: FilePath
@@ -110,6 +131,16 @@ data EdgeConfig
     , edge_tls :: EdgeTls
     -- ^ the default server's certificate, and every route's without one of its own
     , edge_routes :: [Route]
+    , edge_passthrough :: [Passthrough]
+    -- ^ names passed on undecrypted; with none, nothing is rendered for them.
+    -- With any, 443 is a @stream@ server, which on Debian and Ubuntu needs
+    -- the package @libnginx-mod-stream@.
+    , edge_loopback_ports :: (Int, Int)
+    -- ^ with 'edge_passthrough' only: the loopback ports of the routes and of
+    -- the hop that takes the PROXY header off a passed-on connection
+    , edge_unknown_name :: Maybe Text
+    -- ^ one line of plain text sent with the 404 for a name with no route;
+    -- 'Nothing' is nginx's own page
     }
     deriving (Show)
 
@@ -126,6 +157,9 @@ edgeConfig tls routes =
         , edge_listen_ipv6 = False
         , edge_tls = tls
         , edge_routes = routes
+        , edge_passthrough = []
+        , edge_loopback_ports = (8443, 8442)
+        , edge_unknown_name = Nothing
         }
 
 mainPath :: EdgeConfig -> FilePath
@@ -162,11 +196,16 @@ validate cfg =
         , ["route name " <> quoted n <> " is declared more than once" | n <- duplicates names]
         , ["route " <> quoted r.route_name <> " has upstream host " <> quoted r.route_upstream.upstream_host <> ", which is not a host name or address" | r <- cfg.edge_routes, not (hostWord r.route_upstream.upstream_host)]
         , ["route " <> quoted r.route_name <> " has upstream port " <> tshow p <> ", which is not a port" | r <- cfg.edge_routes, let p = r.route_upstream.upstream_port, p < 1 || p > 65535]
+        , ["passthrough " <> quoted p.passthrough_name <> " has address " <> quoted h <> ", which is not an IP address" | p <- cfg.edge_passthrough, let h = p.passthrough_to.upstream_host, not (address h)]
+        , ["passthrough " <> quoted p.passthrough_name <> " has port " <> tshow n <> ", which is not a port" | p <- cfg.edge_passthrough, let n = p.passthrough_to.upstream_port, n < 1 || n > 65535]
+        , ["loopback ports " <> tshow a <> " and " <> tshow b <> " are not two ports other than 80 and 443" | not (null cfg.edge_passthrough), let (a, b) = cfg.edge_loopback_ports, a == b || any (\n -> n < 1 || n > 65535 || n `elem` [80, 443]) [a, b]]
+        , ["the text for an unknown name is not one line nginx can read between double quotes" | Just t <- [cfg.edge_unknown_name], Text.null t || Text.any (\c -> Char.isControl c || c `elem` ("\"\\$" :: String)) t]
         , ["path " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | p <- paths, not (plainPath p)]
         , ["worker user " <> quoted cfg.edge_worker_user <> " is not a user name" | not (userName cfg.edge_worker_user)]
         ]
   where
-    names = fmap (.route_name) cfg.edge_routes
+    names = fmap (.route_name) cfg.edge_routes <> fmap (.passthrough_name) cfg.edge_passthrough
+    address h = not (Text.null h) && Text.all (\c -> Char.isDigit c || c == '.') h || Text.any (== ':') h && hostWord h
     paths = cfg.edge_config_dir : cfg.edge_pid_file : watchedFiles cfg
     quoted t = "\"" <> t <> "\""
     duplicates :: (Ord a) => [a] -> [a]
@@ -206,35 +245,98 @@ address)@), so the unit never started; found by the tunnel's Layer 2 test.
 -}
 renderMain :: EdgeConfig -> Text
 renderMain cfg =
-    Text.unlines
-        [ "# written by salmon (Salmon.Builtin.Nodes.Nginx.Edge); edits are overwritten"
-        , "daemon off;"
-        , "user " <> cfg.edge_worker_user <> ";"
-        , "worker_processes auto;"
-        , "pid " <> Text.pack cfg.edge_pid_file <> ";"
-        , "error_log stderr;"
-        , ""
-        , "events {"
-        , "    worker_connections 1024;"
-        , "}"
-        , ""
-        , "http {"
-        , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
-        , "    server_tokens off;"
-        , "    server_names_hash_bucket_size 128;"
-        , ""
-        , "    ssl_protocols TLSv1.2 TLSv1.3;"
-        , "    ssl_certificate " <> Text.pack cfg.edge_tls.tls_cert <> ";"
-        , "    ssl_certificate_key " <> Text.pack cfg.edge_tls.tls_key <> ";"
-        , ""
-        , "    map $http_upgrade $connection_upgrade {"
-        , "        default upgrade;"
-        , "        '' close;"
-        , "    }"
-        , ""
-        , "    include " <> Text.pack (routeTablePath cfg) <> ";"
-        , "}"
+    Text.unlines $
+        mconcat
+            [
+                [ "# written by salmon (Salmon.Builtin.Nodes.Nginx.Edge); edits are overwritten"
+                , "daemon off;"
+                , "user " <> cfg.edge_worker_user <> ";"
+                , "worker_processes auto;"
+                , "pid " <> Text.pack cfg.edge_pid_file <> ";"
+                , "error_log stderr;"
+                ]
+            , ["load_module /usr/lib/nginx/modules/ngx_stream_module.so;" | passing]
+            ,
+                [ ""
+                , "events {"
+                , "    worker_connections 1024;"
+                , "}"
+                ]
+            , if passing then renderStream cfg else []
+            ,
+                [ ""
+                , "http {"
+                , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
+                , "    server_tokens off;"
+                , "    server_names_hash_bucket_size 128;"
+                , ""
+                ]
+            , if passing then ["    set_real_ip_from 127.0.0.1;", "    real_ip_header proxy_protocol;", ""] else []
+            ,
+                [ "    ssl_protocols TLSv1.2 TLSv1.3;"
+                , "    ssl_certificate " <> Text.pack cfg.edge_tls.tls_cert <> ";"
+                , "    ssl_certificate_key " <> Text.pack cfg.edge_tls.tls_key <> ";"
+                , ""
+                , "    map $http_upgrade $connection_upgrade {"
+                , "        default upgrade;"
+                , "        '' close;"
+                , "    }"
+                , ""
+                , "    include " <> Text.pack (routeTablePath cfg) <> ";"
+                , "}"
+                ]
+            ]
+  where
+    passing = not (null cfg.edge_passthrough)
+
+{- | Port 443 when some names are passed on: a first server reads the name and
+sends every connection to loopback with a PROXY header, to the routes or to a
+second server, which takes the header off and connects to the name's address.
+One server cannot do both: @proxy_protocol@ is on or off for all it proxies.
+-}
+renderStream :: EdgeConfig -> [Text]
+renderStream cfg =
+    mconcat
+        [
+            [ ""
+            , "stream {"
+            , "    map_hash_bucket_size 128;"
+            , ""
+            , "    map $ssl_preread_server_name $edge_hop {"
+            , "        default 127.0.0.1:" <> tshow routes <> ";"
+            ]
+        , ["        " <> p.passthrough_name <> " 127.0.0.1:" <> tshow bare <> ";" | p <- cfg.edge_passthrough]
+        ,
+            [ "    }"
+            , ""
+            , "    map $ssl_preread_server_name $edge_passthrough {"
+            ]
+        , ["        " <> p.passthrough_name <> " " <> hostPort p.passthrough_to <> ";" | p <- cfg.edge_passthrough]
+        ,
+            [ "    }"
+            , ""
+            , "    server {"
+            , "        listen 443;"
+            ]
+        , ["        listen [::]:443;" | cfg.edge_listen_ipv6]
+        ,
+            [ "        ssl_preread on;"
+            , "        proxy_protocol on;"
+            , "        proxy_timeout 3600s;"
+            , "        proxy_pass $edge_hop;"
+            , "    }"
+            , ""
+            , "    server {"
+            , "        listen 127.0.0.1:" <> tshow bare <> " proxy_protocol;"
+            , "        ssl_preread on;"
+            , "        proxy_timeout 3600s;"
+            , "        proxy_pass $edge_passthrough;"
+            , "    }"
+            , "}"
+            ]
         ]
+  where
+    (routes, bare) = cfg.edge_loopback_ports
 
 {- | The route table: port 80 redirecting to https, the default server on
 443 answering 404, then one @server{}@ per route in declared order.
@@ -256,12 +358,12 @@ renderRouteTable cfg =
                 , ""
                 , "server {"
                 ]
-            , listens "443 ssl default_server"
-            ,
-                [ "    server_name _;"
-                , "    return 404;"
-                , "}"
-                ]
+            , tlsListens " default_server"
+            , ["    server_name _;"]
+            , case cfg.edge_unknown_name of
+                Nothing -> ["    return 404;"]
+                Just t -> ["    default_type text/plain;", "    return 404 \"" <> t <> "\\n\";"]
+            , ["}"]
             , concatMap renderRoute cfg.edge_routes
             ]
   where
@@ -270,6 +372,12 @@ renderRouteTable cfg =
         ("    listen " <> what <> ";")
             : ["    listen [::]:" <> what <> ";" | cfg.edge_listen_ipv6]
 
+    -- the whole of 443, or what 'renderStream' leaves to the routes
+    tlsListens :: Text -> [Text]
+    tlsListens suffix
+        | null cfg.edge_passthrough = listens ("443 ssl" <> suffix)
+        | otherwise = ["    listen 127.0.0.1:" <> tshow (fst cfg.edge_loopback_ports) <> " ssl" <> suffix <> " proxy_protocol;"]
+
     renderRoute :: Route -> [Text]
     renderRoute r =
         mconcat
@@ -277,7 +385,7 @@ renderRouteTable cfg =
                 [ ""
                 , "server {"
                 ]
-            , listens "443 ssl"
+            , tlsListens ""
             , ["    server_name " <> r.route_name <> ";"]
             , case r.route_tls of
                 Nothing -> []
@@ -302,10 +410,10 @@ renderRouteTable cfg =
                 ]
             ]
 
-    hostPort :: Upstream -> Text
-    hostPort u
-        | Text.any (== ':') u.upstream_host = "[" <> u.upstream_host <> "]:" <> tshow u.upstream_port
-        | otherwise = u.upstream_host <> ":" <> tshow u.upstream_port
+hostPort :: Upstream -> Text
+hostPort u
+    | Text.any (== ':') u.upstream_host = "[" <> u.upstream_host <> "]:" <> tshow u.upstream_port
+    | otherwise = u.upstream_host <> ":" <> tshow u.upstream_port
 
 -------------------------------------------------------------------------------
 
@@ -352,8 +460,32 @@ setup ::
     Track' EdgeConfig ->
     EdgeConfig ->
     Op
-setup r systemctl nginxBin prereqs cfg =
-    Systemd.systemdServiceWatchingKeyed (watchedFiles cfg) r systemctl trackConfig (systemdConfig cfg)
+setup = setupWatching Systemd.systemdServiceWatchingKeyed
+
+{- | 'setup' with 'Systemd.systemdServiceWatchingFresh': the certificate and
+the files are written before their digest is taken, so a renewed certificate or
+a new route is served after the pass that brought it, and a second pass
+restarts nothing.
+-}
+setupFresh ::
+    Reporter Systemd.Report ->
+    Track' (Binary "systemctl") ->
+    Track' (Binary "nginx") ->
+    Track' EdgeConfig ->
+    EdgeConfig ->
+    Op
+setupFresh = setupWatching (Systemd.systemdServiceWatchingFresh Systemd.KeyedDigest)
+
+setupWatching ::
+    ([FilePath] -> Reporter Systemd.Report -> Track' (Binary "systemctl") -> Track' Systemd.Config -> Systemd.Config -> Op) ->
+    Reporter Systemd.Report ->
+    Track' (Binary "systemctl") ->
+    Track' (Binary "nginx") ->
+    Track' EdgeConfig ->
+    EdgeConfig ->
+    Op
+setupWatching watching r systemctl nginxBin prereqs cfg =
+    watching (watchedFiles cfg) r systemctl trackConfig (systemdConfig cfg)
   where
     trackConfig :: Track' Systemd.Config
     trackConfig = Track $ \_ ->

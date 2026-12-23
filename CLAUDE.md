@@ -223,6 +223,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
 | Self-hosted buckette notifier (image from a pinned commit, migration job, quadlet) | `SreBox.BucketteNotifier` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
+| Small projects (containers) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites` in `salmon-ops-recipes-experimental` | |
 | microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |

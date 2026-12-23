@@ -38,8 +38,9 @@ module SreBox.MicroDNSZone (
 
 import Control.Exception (throwIO)
 import Control.Monad (unless)
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON (..), defaultOptions, genericParseJSON, genericToJSON, omitNothingFields)
 import qualified Data.Char as Char
+import Data.List (inits)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -92,11 +93,20 @@ data ZoneSpec
     , zone_state_dir :: FilePath
     , zone_ufw :: Bool
     -- ^ allow port 53 on the address in ufw, which must be installed
+    , zone_names :: Maybe [Text]
+    -- ^ more names with the machine's address, each under 'zone_domain',
+    -- first label @*@ allowed. A name of its own ends the zone's wildcard
+    -- there: once @www.a.lab.example.org@ exists so does
+    -- @a.lab.example.org@, and other names under it want @*.a.lab.example.org@.
     }
     deriving (Eq, Show, Generic)
 
-instance FromJSON ZoneSpec
-instance ToJSON ZoneSpec
+instance FromJSON ZoneSpec where
+    parseJSON = genericParseJSON defaultOptions{omitNothingFields = True}
+
+-- | No @zone_names@ key when there are none, as before the field.
+instance ToJSON ZoneSpec where
+    toJSON = genericToJSON defaultOptions{omitNothingFields = True}
 
 -- | What is wrong with a declaration; empty when it can be applied.
 problems :: ZoneSpec -> [Text]
@@ -105,10 +115,17 @@ problems s =
         <> [quoted s.zone_nameserver <> " is not a name for the nameserver" | not (domainName s.zone_nameserver)]
         <> [quoted s.zone_address <> " is not an IPv4 address" | (renderIPv4 <$> parseIPv4 s.zone_address) /= Just s.zone_address]
         <> ["the API port " <> tshow s.zone_api_port <> " is not between 1 and 65535, or is 53" | s.zone_api_port < 1 || s.zone_api_port > 65535 || s.zone_api_port == 53]
+        <> [quoted n <> " is not a name under " <> s.zone_domain | n <- names, not (inside n)]
+        <> [quoted n <> " is there twice" | (n, before) <- zip names (inits names), n `elem` before]
         <> ["the microdns binary's path must be absolute" | not (isAbsolute s.zone_microdns_bin)]
         <> ["the state directory's path must be absolute" | not (isAbsolute s.zone_state_dir)]
   where
     quoted t = "\"" <> t <> "\""
+    names = map undotted (maybe [] id s.zone_names)
+    inside n =
+        ("." <> undotted s.zone_domain) `Text.isSuffixOf` n
+            && domainName (maybe n id (Text.stripPrefix "*." n))
+            && n /= "*." <> undotted s.zone_domain
 
 -- | At least two labels of letters, digits and inner hyphens; a trailing dot is fine.
 domainName :: Text -> Bool
@@ -139,12 +156,13 @@ longer answered by the wildcard, as RFC 4592 says.
 -}
 renderZone :: ZoneSpec -> Text
 renderZone s =
-    Text.unlines
+    Text.unlines $
         [ "SOA " <> apex <> " " <> ns <> " hostmaster." <> apex
         , "NS " <> apex <> " " <> ns
         , "A " <> apex <> " " <> s.zone_address
         , "A *." <> apex <> " " <> s.zone_address
         ]
+            <> ["A " <> fqdn n <> " " <> s.zone_address | n <- maybe [] id s.zone_names]
   where
     apex = fqdn s.zone_domain
     ns = fqdn s.zone_nameserver
