@@ -39,11 +39,12 @@ one @0600@ file the containers read; the quadlets watch it by a keyed digest.
   @psql@ as an argument, at every start, so a password in it would be in the
   process list of the host. The password goes in @PGPASSWORD@, which libpq
   reads in the program and in the @psql@ it starts alike.
-* __The admin secret is required.__ Without one, upstream lets anybody who can
-  reach the port create channels, and the program listens on every interface
-  of its network namespace (it has no option for that), so the containers
-  next to it reach it even when the port is published on loopback only. An
-  empty file is refused too.
+* __The admin secret is optional only where nothing but this machine reaches
+  the notifier__ ('reachableFromElsewhere'), and required otherwise. Without
+  one, upstream lets anybody who can reach the port create channels, and the
+  program listens on every interface of its network namespace (it has no
+  option for that), so a loopback published address is not enough. An empty
+  file is refused, never read as "no secret".
 * __A master key is never made and never replaced.__ A missing file fails;
   so does one whose key is not the one in the environment file already there,
   since a changed key makes every signed channel refuse its deliveries.
@@ -53,6 +54,12 @@ one @0600@ file the containers read; the quadlets watch it by a keyed digest.
 The port is published on 'notifier_publish_address', loopback unless stated.
 The program speaks plain HTTP: put a TLS edge in front of it rather than
 publishing it wider.
+
+A notifier with no admin secret is a rootless one published on @127.x.x.x@.
+Every process of the machine, whoever runs it, and every container on
+'notifier_network' can then create channels. An edge in front of it counts as
+such a process: one that forwards the admin routes opens them to its own
+clients, which this module cannot see.
 
 = Down
 
@@ -68,6 +75,7 @@ module SreBox.BucketteNotifier (
     SourcePin (..),
     pinnedSource,
     notifierProblems,
+    reachableFromElsewhere,
 
     -- * What is rendered
     containerfile,
@@ -111,6 +119,7 @@ import qualified Network.HTTP.Client as HTTP
 import Network.HTTP.Types.Status (statusCode)
 import System.Directory (doesFileExist)
 import System.FilePath (isAbsolute, (</>))
+import System.Posix.User (getEffectiveUserID)
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
@@ -159,7 +168,9 @@ data Notifier
     , notifier_database_passfile :: FilePath
     -- ^ the role's password and nothing else, no line break at the end
     -- either ('Postgres.userPassFile' takes the file as it is)
-    , notifier_admin_secret_file :: FilePath
+    , notifier_admin_secret_file :: Maybe FilePath
+    -- ^ absent, anybody who reaches the notifier creates channels: refused
+    -- unless only this machine does ('reachableFromElsewhere')
     , notifier_master_key_file :: Maybe FilePath
     -- ^ what @notifier gen-secret master-key@ printed. Absent: signed
     -- channels and forwarders are off.
@@ -233,7 +244,7 @@ notifierDefaults =
         , notifier_database = "buckette_notifier"
         , notifier_role = "buckette_notifier"
         , notifier_database_passfile = "/etc/salmon-buckette-notifier/database-password"
-        , notifier_admin_secret_file = "/etc/salmon-buckette-notifier/admin-secret"
+        , notifier_admin_secret_file = Just "/etc/salmon-buckette-notifier/admin-secret"
         , notifier_master_key_file = Just "/etc/salmon-buckette-notifier/master-key"
         , notifier_state_dir = "/var/lib/salmon-buckette-notifier"
         , notifier_user_unit_dir = Nothing
@@ -260,6 +271,10 @@ notifierProblems n =
           | (what, p) <- paths
           , not (isAbsolute p) || any (\c -> isSpace c || isControl c) p
           ]
+        , [ "without an admin secret anybody who reaches the notifier creates channels, and " <> why <> ": declare the secret's file"
+          | isNothing n.notifier_admin_secret_file
+          , why <- reachableFromElsewhere n
+          ]
         , ["the wait for /health needs at least a second" | n.notifier_ready_seconds < 1]
         , case n.notifier_image of
             Prebuilt ref ->
@@ -277,9 +292,9 @@ notifierProblems n =
     paths :: [(Text, FilePath)]
     paths =
         [ ("password's file", n.notifier_database_passfile)
-        , ("admin secret's file", n.notifier_admin_secret_file)
         , ("state directory", n.notifier_state_dir)
         ]
+            <> [("admin secret's file", p) | Just p <- [n.notifier_admin_secret_file]]
             <> [("master key's file", p) | Just p <- [n.notifier_master_key_file]]
             <> [("unit directory", p) | Just p <- [n.notifier_user_unit_dir]]
 
@@ -306,6 +321,24 @@ notifierProblems n =
     digested ref = case Text.splitOn "@sha256:" ref of
         [name, hex] -> not (Text.null name) && Text.all (\c -> alnum c || c `elem` ("-._/:" :: String)) name && Text.length hex == 64 && lowerHex hex
         _ -> False
+
+{- | Why something outside this machine could reach the notifier, as far as
+its declaration can tell; empty when nothing could.
+
+A loopback published address says who reaches the /published/ port. The
+program itself listens on every address of its container, so the container's
+own address counts too:
+
+* rootless, that address is in a network namespace of the user's, which
+  nothing outside the machine has a route into, whatever the podman network;
+* a system service's is on a bridge of the machine, whose forwarding rules
+  (netavark's) accept what a neighbour routes there, or, with a macvlan
+  network, on the machine's own network.
+-}
+reachableFromElsewhere :: Notifier -> [Text]
+reachableFromElsewhere n =
+    ["it is published on " <> n.notifier_publish_address <> ", which is not loopback" | not ("127." `Text.isPrefixOf` n.notifier_publish_address)]
+        <> ["the container of a system service has an address other machines may be routed to, whatever address the port is published on" | isNothing n.notifier_user_unit_dir]
 
 quoted :: Text -> Text
 quoted t = "\"" <> t <> "\""
@@ -382,16 +415,28 @@ healthUrl n = "http://" <> address <> ":" <> showText n.notifier_port <> "/healt
   where
     address = if n.notifier_publish_address == "0.0.0.0" then "127.0.0.1" else n.notifier_publish_address
 
--- | What the two containers share: the image, the scope, the environment, the network, no privilege.
+{- | What the two containers share: the image, the scope, the environment, the
+network, no privilege.
+
+Without an admin secret and without a network, the quadlet asks for a
+namespace of the container's own (@Network=private@) instead of leaving it to
+podman's configuration: with @netns = "host"@ in @containers.conf@ the
+published address is ignored and the program listens on the machine's own
+interfaces.
+-}
 common :: Notifier -> Quadlet.Container -> Quadlet.Container
 common n c =
     Quadlet.hardened $
         scoped
             c
                 { Quadlet.containerEnvFile = Just (environmentPath n)
-                , Quadlet.containerNetwork = n.notifier_network
+                , Quadlet.containerNetwork = network
                 }
   where
+    network = case (n.notifier_admin_secret_file, n.notifier_network) of
+        (Nothing, Nothing) -> Just "private"
+        (_, declared) -> declared
+
     scoped x = case n.notifier_user_unit_dir of
         Nothing -> x{Quadlet.containerAfter = ["network-online.target"]}
         Just dir -> x{Quadlet.containerScope = Systemd.User, Quadlet.containerUnitDir = dir}
@@ -428,14 +473,15 @@ migrateContainer n =
 data Secrets
     = Secrets
     { secret_database_password :: Text
-    , secret_admin :: Text
+    , secret_admin :: Maybe Text
     , secret_master_key :: Maybe Text
     }
 
 {- | The file podman reads (@--env-file@): one @NAME=value@ a line, the value
 taken as written. @LC_ALL@ is for @notifier migrate@, which writes its SQL to
 @psql@ in the locale's encoding and dies in the C locale on the first
-non-ASCII comment of a migration.
+non-ASCII comment of a migration. An absent admin secret is an absent line: the
+program takes an empty one for a secret nobody can present.
 -}
 renderEnvironment :: Notifier -> Secrets -> Text
 renderEnvironment n s =
@@ -444,8 +490,8 @@ renderEnvironment n s =
         , "PGPASSWORD=" <> s.secret_database_password
         , "NOTIFIER_PORT=" <> showText containerPort
         , "LC_ALL=C.UTF-8"
-        , "NOTIFIER_ADMIN_SECRET=" <> s.secret_admin
         ]
+            <> ["NOTIFIER_ADMIN_SECRET=" <> a | Just a <- [s.secret_admin]]
             <> [masterKeyVariable <> k | Just k <- [s.secret_master_key]]
 
 masterKeyVariable :: Text
@@ -594,7 +640,7 @@ environmentFile n =
                 a.notes
                     <> [ "connects to " <> databaseUrl n
                        , "password from " <> Text.pack n.notifier_database_passfile
-                       , "admin secret from " <> Text.pack n.notifier_admin_secret_file
+                       , maybe "no admin secret: anybody on this machine can create channels" (("admin secret from " <>) . Text.pack) n.notifier_admin_secret_file
                        , maybe "no master key: signed channels and forwarders are off" (("master key from " <>) . Text.pack) n.notifier_master_key_file
                        ]
             }
@@ -606,7 +652,11 @@ readEnvironment n = do
     raw <- ByteString.readFile n.notifier_database_passfile
     when (Text.encodeUtf8 password /= raw) $
         refuse ["the database password's file ends with a line break, which would be part of the role's password: " <> Text.pack n.notifier_database_passfile]
-    admin <- readSecret "admin secret" n.notifier_admin_secret_file
+    admin <- traverse (readSecret "admin secret") n.notifier_admin_secret_file
+    -- root's own user manager runs rootful containers: see 'reachableFromElsewhere'
+    uid <- getEffectiveUserID
+    when (isNothing admin && uid == 0) $
+        refuse ["without an admin secret the notifier has to be rootless, and this is root: declare the secret's file, or run as another user"]
     key <- traverse readMasterKey n.notifier_master_key_file
     current <- currentMasterKey
     when (not (isNothing current) && current /= key) $
