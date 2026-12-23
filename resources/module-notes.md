@@ -539,6 +539,21 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
   aarch64 build of the Haskell code.
 - **Found on the way:** `salmon-ops` does not compile with its `http-server` flag off at `1c2d422`
   (`Salmon.Builtin.CommandLine` uses names the `src-no-http-server` stub does not export). Not fixed.
+- **Round two (2026-12-23, feature `be93bcc9`), `specs/purescript-purust-round-two.md`.** Two additions.
+  `src/Salmon/Op/DagCompact.purs` is the same fold over numbered nodes and flat integer arrays: same
+  results, 40 to 84 MB at 100 000 nodes where the first took 289 to 939. Its `Ref`s are 11 characters of
+  a hash of its own, still not salmon's. `migrator/` is a port of `salmon-migrator` (`migrate`,
+  `template`, `clone`; `up`, `down`, `tree`) with the nodes it needs, its foreign functions in
+  `migrator/src/Salmon/Host.rs`.
+  - **It copies SQL and command lines from `Nodes/Postgres.hs`, `Nodes/Debian/Package.hs`,
+    `Nodes/Filesystem.hs`, `SreBox.PostgresInit` and `Migrator.Ops`. Changing those does not change it**, and nothing in the
+    build says so: `migrator/test/scenario.sh` is the check, by hand.
+  - **Run:** both binaries in containers with PostgreSQL 18 and throwaway data: equal schema, data, roles,
+    files and exit codes in 16 steps, each on the other's directives too; both on a bare image that installs the
+    packages. **Not run:** `--conninfo` (not ported), md5 verifiers, non-ASCII passwords, other PostgreSQL versions,
+    aarch64 or static builds of it.
+  - **Found on the way, not fixed:** `adminScript`'s file copy is given to the group `postgres` with no edge on
+    the package that creates it. `run up` on a bare machine installs first only by the order of the hashes.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 

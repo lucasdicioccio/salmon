@@ -1,0 +1,6 @@
+# The crates Host.rs uses. purust adds them to the workspace it generates.
+[dependencies]
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+md5 = { package = "md-5", version = "=0.10.6" }
+sha2 = "=0.10.9"

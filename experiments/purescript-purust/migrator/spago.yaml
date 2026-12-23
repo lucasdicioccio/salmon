@@ -1,0 +1,104 @@
+package:
+  name: salmon-migrator-purs-experiment
+  dependencies:
+    - argonaut-core
+    - arrays
+    - bifunctors
+    - console
+    - contravariant
+    - control
+    - effect
+    - either
+    - exceptions
+    - foldable-traversable
+    - foreign-object
+    - free
+    - identity
+    - integers
+    - lazy
+    - lists
+    - maybe
+    - newtype
+    - ordered-collections
+    - prelude
+    - refs
+    - st
+    - strings
+    - tuples
+workspace:
+  packageSet:
+    registry: 77.10.1
+  # purust needs a Rust port of every package that has JavaScript FFI. These
+  # are the pins purust 1.0.0 records in its bootstrap-sources.json; the pure
+  # PureScript packages (lists, contravariant, identity, ...) come from the
+  # registry unchanged.
+  extraPackages:
+    argonaut-core:
+      git: https://github.com/0x000000000000000000001/purust-argonaut-core.git
+      ref: b923c445309ae2a0023c884fc30e178d334e6ff8
+    arrays:
+      git: https://github.com/0x000000000000000000001/purust-arrays.git
+      ref: 1c35709c900a109f1e898677bab64408c88c0121
+    console:
+      git: https://github.com/0x000000000000000000001/purust-console.git
+      ref: ae4f0510649d5ff41372a7ec8ff174338a274309
+    effect:
+      git: https://github.com/0x000000000000000000001/purust-effect.git
+      ref: 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+    enums:
+      git: https://github.com/0x000000000000000000001/purust-enums.git
+      ref: 20cf072f15369f194f51461ce67669eca8585688
+    exceptions:
+      git: https://github.com/0x000000000000000000001/purust-exceptions.git
+      ref: 1ebe0fc306e8c0a4fc362cedbdf9e787764e51ad
+    exists:
+      git: https://github.com/0x000000000000000000001/purust-exists.git
+      ref: 8bfa09e9cb44f753060bb2e669f19b213644d759
+    foldable-traversable:
+      git: https://github.com/0x000000000000000000001/purust-foldable-traversable.git
+      ref: 9255835edfb3991d24fcaaed47d916903543eb36
+    foreign-object:
+      git: https://github.com/0x000000000000000000001/purust-foreign-object.git
+      ref: ac3dcb63c024513025e90b28e69cc2577429ca10
+    free:
+      git: https://github.com/0x000000000000000000001/purust-free.git
+      ref: 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+    functions:
+      git: https://github.com/0x000000000000000000001/purust-functions.git
+      ref: 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+    integers:
+      git: https://github.com/0x000000000000000000001/purust-integers.git
+      ref: c639fd5295a6995256d10e22daa6729ea9280a99
+    lazy:
+      git: https://github.com/0x000000000000000000001/purust-lazy.git
+      ref: 7aeaa6100877e4f60671d3509e505fe185eff10b
+    nullable:
+      git: https://github.com/0x000000000000000000001/purust-nullable.git
+      ref: 2d80472410f8b670dd9d2e610bb2868001d9e1a7
+    numbers:
+      git: https://github.com/0x000000000000000000001/purust-numbers.git
+      ref: 18aaf7c0f040a377745ca972c91a19c47a40ae16
+    ordered-collections:
+      git: https://github.com/0x000000000000000000001/purust-ordered-collections.git
+      ref: 2d66ced6f55c8345d1efaacdf3d866f480a33af2
+    partial:
+      git: https://github.com/0x000000000000000000001/purust-partial.git
+      ref: 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+    prelude:
+      git: https://github.com/0x000000000000000000001/purust-prelude.git
+      ref: e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+    refs:
+      git: https://github.com/0x000000000000000000001/purust-refs.git
+      ref: b4aa651eac00c14d36b8d500cdef82a9b60ac55b
+    st:
+      git: https://github.com/0x000000000000000000001/purust-st.git
+      ref: 6407fd5b747c5bddd43ae23c67d80fc29b762c1a
+    strings:
+      git: https://github.com/0x000000000000000000001/purust-strings.git
+      ref: 03fc1bc139b260a895c2fff5f258b32fdb1374ff
+    unfoldable:
+      git: https://github.com/0x000000000000000000001/purust-unfoldable.git
+      ref: 7f7e0b8f9453bc4070e0e1e6b759136a54c8dfd7
+    unsafe-coerce:
+      git: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git
+      ref: 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a

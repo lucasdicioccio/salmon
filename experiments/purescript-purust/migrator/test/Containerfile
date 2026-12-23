@@ -1,0 +1,2 @@
+FROM docker.io/library/ubuntu:26.04@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c
+RUN apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q postgresql postgresql-client postgresql-common openssl util-linux libgmp10 libtinfo6 zlib1g time strace && apt-get clean

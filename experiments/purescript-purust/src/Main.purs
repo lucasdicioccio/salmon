@@ -20,13 +20,16 @@ import Data.Set as Set
 import Data.Tuple (Tuple(..))
 import Effect (Effect)
 import Effect.Console (log)
-import Fixture (EdgeForm(..), Ext, Shape(..), colliderCount, counts, dagOf, generateWith, successors)
-import Fixture.Host (args, nowMs)
+import Effect.Ref as Cell
+import Fixture (EdgeForm(..), Ext, Op, Shape(..), colliderCount, counts, dagOf, generateWith, successors)
+import Fixture.Host (args, nowMs, statusKb)
 import Salmon.FoldBranch (foldBranch)
 import Salmon.Op.Actions (Actions(..))
 import Salmon.Op.Dag (Dag, dagEdges, dagOrder, dependantsOf, dependenciesOf, foldDag, fromMagma, leaves, roots, stuck)
+import Salmon.Op.DagCompact as Compact
 import Salmon.Op.Eval (expand, expandLazy, toCofree)
 import Salmon.Op.Graph (Graph(..), renderGraph)
+import Salmon.Op.Later (Later)
 import Salmon.Op.GraphFold (Branch(..), Shape(..), foldWithContext) as GF
 import Salmon.Op.OpGraph (OpGraph(..), inject, node, overlaid)
 import Salmon.Op.Ref (Ref, mkRef)
@@ -42,6 +45,18 @@ main = do
       case parseShape shape, Int.fromString size, Int.fromString seed, Int.fromString perMille, parseEdges edges of
         Just sh, Just n, Just s, Just c, Just e -> fold shape sh n s c e
         _, _, _, _, _ -> usage
+    [ "foldc", shape, size, seed, perMille, edges ] ->
+      case parseShape shape, Int.fromString size, Int.fromString seed, Int.fromString perMille, parseEdges edges of
+        Just sh, Just n, Just s, Just c, Just e -> foldCompact shape sh n s c e
+        _, _, _, _, _ -> usage
+    [ "mem", how, shape, size, seed, perMille, edges ] ->
+      case parseShape shape, Int.fromString size, Int.fromString seed, Int.fromString perMille, parseEdges edges of
+        Just sh, Just n, Just s, Just c, Just e -> memory how shape sh n s c e
+        _, _, _, _, _ -> usage
+    [ "leak", how, shape, size, rounds ] ->
+      case parseShape shape, Int.fromString size, Int.fromString rounds of
+        Just sh, Just n, Just k -> leak how sh n k
+        _, _, _ -> usage
     [ "expand-strict", shape, size ] ->
       case parseShape shape, Int.fromString size of
         Just sh, Just n -> expandStrict shape sh n
@@ -51,7 +66,9 @@ main = do
 
 usage :: Effect Unit
 usage = do
-  log "usage: demo | fold SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | int"
+  log "usage: demo | fold|foldc SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | int"
+  log "     | mem round1|compact-lazy|compact SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay"
+  log "     | leak round1|compact|cycle|acyclic SHAPE SIZE ROUNDS"
   log "shapes: chain fan tree2 diamonds2 layered8x2 random8x3 dense32"
 
 parseShape :: String -> Maybe Shape
@@ -134,7 +151,7 @@ ms t = show (Int.round (t * 1000.0)) <> "us"
 fold :: String -> Shape -> Int -> Int -> Int -> EdgeForm -> Effect Unit
 fold name shape size seed perMille edges = do
   let opts = { edges, collisionsPerMille: perMille }
-  let root = generateWith opts shape size seed
+  let root = generateWith opts shape size seed :: Op Lazy
   t0 <- nowMs
   let dag = foldDag sameAct (expandLazy root)
   log ("folded: " <> weigh dag)
@@ -172,6 +189,131 @@ fold name shape size seed perMille edges = do
     )
   where
   verdict ok = if ok then "ok" else "MISMATCH"
+
+-- The same command over `Salmon.Op.DagCompact`: the same lines.
+
+describeCompact :: Compact.Dag Ext -> String
+describeCompact dag =
+  intercalate " "
+    [ "nodes=" <> show (Compact.nodeCount dag)
+    , "edges=" <> show (Compact.edgeCount dag)
+    , "roots=" <> show (Array.length (Compact.roots dag))
+    , "leaves=" <> show (Array.length (Compact.leaves dag))
+    , "order=" <> showSum (foldl (\s i -> feed s (num i)) zero' dag.order)
+    , "deps=" <> showSum (adjacent (Compact.dependenciesOf dag))
+    , "dependants=" <> showSum (adjacent (Compact.dependantsOf dag))
+    ]
+  where
+  num i = case Array.index dag.acts i of
+    Just act -> act.extension.num
+    Nothing -> -1
+  adjacent side =
+    foldl (\s i -> feed (foldl (\s' d -> feed s' (num d + 1)) (feed s (num i + 1)) (side i)) 0) zero' dag.order
+
+weighCompact :: forall ext. Compact.Dag ext -> String
+weighCompact dag =
+  "nodes=" <> show (Compact.nodeCount dag)
+    <> " edges="
+    <> show (Array.length dag.dependencies.to)
+    <> " back="
+    <> show (Array.length dag.dependants.to)
+    <> " order="
+    <> show (Array.length dag.order)
+
+foldCompact :: String -> Shape -> Int -> Int -> Int -> EdgeForm -> Effect Unit
+foldCompact name shape size seed perMille edges = do
+  let opts = { edges, collisionsPerMille: perMille }
+  let root = generateWith opts shape size seed :: Op Later
+  t0 <- nowMs
+  let dag = Compact.foldDag sameAct root
+  log ("folded: " <> weighCompact dag)
+  t1 <- nowMs
+  let line = describeCompact dag
+  log ("shape=" <> name <> " size=" <> show size <> " seed=" <> show seed <> " " <> line)
+  t1' <- nowMs
+  t2a <- nowMs
+  -- the reference is still the map-and-list one: it shares no code with either fold
+  let reference = dagOf root
+  log ("dagOf: " <> weigh reference)
+  t2 <- nowMs
+  log ("dagOf=" <> verdict (perMille /= 0 || describe reference == line))
+  t2' <- nowMs
+  let stuckUp = Array.length (Compact.stuck _.dependencies _.dependants dag)
+  log ("stuck=" <> show stuckUp)
+  t3 <- nowMs
+  let again = Compact.fromEdges { refs: dag.refs, acts: dag.acts, index: dag.index } (Compact.edgeList dag)
+  let expected = counts shape size
+  log ("fromMagma=" <> verdict (Compact.edgeCount again == expected.edges && Compact.nodeCount again == expected.nodes && again.dependencies.to == dag.dependencies.to))
+  t4 <- nowMs
+  let
+    conflictSum = foldl
+      (\s c -> feed (feed s c.kept.extension.num) (if c.kept.extension.help == "graph fixture node" then 1 else 2))
+      zero'
+      dag.conflicts
+  log ("conflicts=" <> show (List.length dag.conflicts) <> " conflictsum=" <> showSum conflictSum)
+  log
+    ( "counts=" <> verdict (expected.nodes == Compact.nodeCount dag && expected.edges == Compact.edgeCount dag)
+        <> " colliders="
+        <> verdict (colliderCount opts shape size == List.length dag.conflicts)
+    )
+  log
+    ( "time: fold=" <> ms (t1 - t0) <> " sums=" <> ms (t1' - t1) <> " dagOf=" <> ms (t2 - t2a) <> " stuck=" <> ms (t3 - t2') <> " fromMagma=" <> ms (t4 - t3)
+    )
+  where
+  verdict ok = if ok then "ok" else "MISMATCH"
+
+-- | The fold alone, and what the process occupied: `peak` when it was done,
+-- | `held` while its result is still needed. `base` is the process before it.
+memory :: String -> String -> Shape -> Int -> Int -> Int -> EdgeForm -> Effect Unit
+memory how name shape size seed perMille edges = do
+  let opts = { edges, collisionsPerMille: perMille }
+  base <- statusKb "VmHWM"
+  t0 <- nowMs
+  case how of
+    "round1" -> do
+      let dag = foldDag sameAct (expandLazy (generateWith opts shape size seed :: Op Lazy))
+      log ("folded: " <> weigh dag)
+      after base t0
+      log (describe dag <> " conflicts=" <> show (List.length dag.conflicts))
+    "compact-lazy" -> compact base t0 (Compact.foldDag sameAct (generateWith opts shape size seed :: Op Lazy))
+    _ -> compact base t0 (Compact.foldDag sameAct (generateWith opts shape size seed :: Op Later))
+  where
+  compact base t0 dag = do
+    log ("folded: " <> weighCompact dag)
+    after base t0
+    log (describeCompact dag <> " conflicts=" <> show (List.length dag.conflicts))
+  after base t0 = do
+    t1 <- nowMs
+    peak <- statusKb "VmHWM"
+    held <- statusKb "VmRSS"
+    log ("mem: " <> how <> " " <> name <> " " <> show size <> " fold=" <> ms (t1 - t0) <> " base=" <> show base <> " peak=" <> show peak <> " held=" <> show held)
+
+-- | Fold and forget, many times: what is resident after each tenth.
+leak :: String -> Shape -> Int -> Int -> Effect Unit
+leak how shape size rounds = go 0
+  where
+  opts = { edges: AsVertices, collisionsPerMille: 0 }
+  go i = when (i < rounds) do
+    n <- case how of
+      "round1" -> pure (Map.size (foldDag sameAct (expandLazy (generateWith opts shape size i :: Op Lazy))).nodes)
+      -- a cell holding a closure over the cell, and the dag: what reference
+      -- counting alone cannot free. `acyclic` is the same without the cycle.
+      "cycle" -> do
+        let dag = Compact.foldDag sameAct (generateWith opts shape size i :: Op Later)
+        cell <- Cell.new (pure 0 :: Effect Int)
+        Cell.write ((\_ -> Compact.nodeCount dag) <$> void (Cell.read cell)) cell
+        join (Cell.read cell)
+      "acyclic" -> do
+        let dag = Compact.foldDag sameAct (generateWith opts shape size i :: Op Later)
+        other <- Cell.new (pure 0 :: Effect Int)
+        cell <- Cell.new (pure 0 :: Effect Int)
+        Cell.write ((\_ -> Compact.nodeCount dag) <$> void (Cell.read other)) cell
+        join (Cell.read cell)
+      _ -> pure (Compact.nodeCount (Compact.foldDag sameAct (generateWith opts shape size i :: Op Later)))
+    when (i `mod` (max 1 (rounds / 10)) == 0 || i == rounds - 1) do
+      rss <- statusKb "VmRSS"
+      log ("round " <> show i <> " nodes=" <> show n <> " rss=" <> show rss)
+    go (i + 1)
 
 -- | The strict, monadic `expand` in `Identity`: builds every occurrence.
 expandStrict :: String -> Shape -> Int -> Effect Unit

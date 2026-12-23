@@ -16,6 +16,7 @@ package:
     - newtype
     - ordered-collections
     - prelude
+    - refs
     - st
     - tuples
 workspace:
