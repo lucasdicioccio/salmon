@@ -14003,20 +14003,23 @@ a directory holding the Containerfile alone, never the state directory with the 
 - `DATABASE_URL` has no password; it goes in `PGPASSWORD`. `Notifier.Migrate` runs `psql DATABASE_URL ...` at every
   start (the pending-migrations check) and on `migrate`, so a password in the URL is in argv. This is why the recipe
   takes the role's password file and not a ready-made `DATABASE_URL`.
-- The admin secret is optional (`notifier_admin_secret_file = Nothing`) only for a **rootless** notifier published on
-  `127.x.x.x`, and required everywhere else (owner's decision, 2026-12-22: "optional on loopback";
-  `reachableFromElsewhere`). The published address alone does not settle it, since the program binds every interface
-  of its container (Warp's `run port`, no option):
-  - a system service keeps the secret required even on loopback. Its container has an address on a bridge of the
+- The admin secret is optional (`notifier_admin_secret_file = Nothing`) for a notifier published on `127.x.x.x`,
+  rootless or a system service, and required on any other address (owner's decisions, 2026-12-22 "optional on
+  loopback" and 2026-12-23 "make it optional for system services too"; `reachableFromElsewhere`). The published
+  address alone does not settle who gets in, since the program binds every interface of its container (Warp's
+  `run port`, no option):
+  - **known exposure, accepted: a system service without a secret.** Its container has an address on a bridge of the
     machine, and netavark's `FORWARD` chain has policy accept and drops nothing towards it (read in the rules of a
-    throwaway network), so a neighbour that routes the bridge's subnet through the machine would reach port 8095
-    unpublished; a macvlan network puts it on the LAN outright. Reasoned from the rules, not tried from another machine;
+    throwaway network), so another machine that routes the bridge's subnet through this one may reach port 8095
+    unpublished and create channels; a macvlan network puts it on the LAN outright. Reasoned from the rules, not tried
+    from another machine. It is written in the module header, on the option and in the environment file node's notes;
   - rootless, both are inside the user's own network namespace, so any podman network is allowed. The containers on
     it, like every local process, can then create channels;
   - `host` networking stays refused, and without a secret or a network the quadlet says `Network=private`: with
     `netns = "host"` in `containers.conf` podman drops the published address and shares the host's network (seen;
     `private` overrides it). With a secret that line is not rendered, so existing quadlets are unchanged;
-  - root with a `notifier_user_unit_dir` is rootful all the same: `environmentFile` refuses it at `up` without a secret.
+  - root with a `notifier_user_unit_dir` is rootful all the same, so it has the system service's exposure; the notes
+    of its environment file, made from the declaration, do not say so;
   - no secret is no line in the environment file: upstream reads an empty value as a secret nobody can present. An
     empty secret file is still refused.
   An edge that forwards the admin routes of a notifier without a secret opens them; the recipe cannot see that.
@@ -14037,13 +14040,18 @@ a directory holding the Containerfile alone, never the state directory with the 
 - `LC_ALL=C.UTF-8` in the environment file: `notifier migrate` decodes its SQL byte by byte and writes it to `psql` in
   the locale's encoding, so in a container's C locale it dies on the first non-ASCII comment (seen on the first run).
 
-**Run (2026-12-23), the optional admin secret.** Layer 0: accepted rootless on loopback, refused on another address or
-as a system service, `Network=private`, the environment file without the line, and three declarations with a secret
-pinned by hashes taken from the module before the change. Layer 2, the case below with two more passes: without the
-secret (a restart, a channel created with no header, `ss` showing `127.0.0.1` alone on the port), then with it again
-(403). By hand, a stub in a rootless container with `--network private`: answers on loopback, refused on the machine's
-LAN address. **Not run**: the real notifier on `Network=private` (Layer 2 joins a network of its own, to reach its
-Postgres), a system-scope notifier, a request from another machine.
+**Run (2026-12-23), the optional admin secret in system scope.** Layer 0: accepted on loopback in both scopes,
+refused on any other address in both, `Network=private` in both, the exposure in a system service's notes and not in a
+rootless one's, the three hashes of declarations with a secret unchanged. The rootless Layer 2 case below passed again. **Not run**:
+the service in system scope, and the exposure itself (a request from another machine to the container's address).
+
+**Run (2026-12-23), the optional admin secret, rootless.** Layer 0: accepted rootless on loopback, refused on another
+address (and then as a system service, since allowed), `Network=private`, the environment file without the line, and
+three declarations with a secret pinned by hashes taken from the module before the change. Layer 2, the case below with
+two more passes: without the secret (a restart, a channel created with no header, `ss` showing `127.0.0.1` alone on the
+port), then with it again (403). By hand, a stub in a rootless container with `--network private`: answers on loopback,
+refused on the machine's LAN address. **Not run**: the real notifier on `Network=private` (Layer 2 joins a network of
+its own, to reach its Postgres), a system-scope notifier, a request from another machine.
 
 **Run (2026-12-22).** Layer 0, `Test.BucketteNotifierSpec` `tests` (12 cases): the golden quadlet, the migration job,
 the Containerfile and its tag, every refusal, the order of the nodes, the environment file (mode, rotations, unusable
