@@ -19,7 +19,7 @@ module MicrodnsZone (
 
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Options.Applicative (auto, command, fullDesc, header, help, helper, info, long, metavar, option, progDesc, showDefault, strOption, subparser, switch, value, (<**>))
+import Options.Applicative (auto, command, fullDesc, header, help, helper, info, long, many, metavar, option, progDesc, showDefault, strOption, subparser, switch, value, (<**>))
 import Options.Generic (ParseRecord (..))
 
 import qualified Salmon.Builtin.CommandLine as CLI
@@ -55,6 +55,9 @@ instance ParseRecord Seed where
                     <*> option auto (long "api-port" <> metavar "PORT" <> help "the registration API's port, on 127.0.0.1" <> value 65432 <> showDefault)
                     <*> strOption (long "state-dir" <> metavar "DIR" <> help "where the API's secret and certificate are made" <> value "/var/lib/salmon-microdns" <> showDefault)
                     <*> switch (long "ufw" <> help "allow port 53 on the address in ufw (never enables ufw)")
+                    <*> fmap named (many (strOption (long "name" <> metavar "NAME" <> help "another name under the zone with the same address, *.NAME allowed (repeatable)")))
+        named [] = Nothing
+        named ns = Just ns
 
 configure :: Configure IO Seed ZoneSpec
 configure = Configure $ \(SeedZone s) -> case problems s of

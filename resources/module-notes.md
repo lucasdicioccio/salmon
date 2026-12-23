@@ -405,6 +405,15 @@ and on a `.invalid` name), `Test.WireGuardMeshSpec` "follow endpoint" (7 cases);
 microdns. **Not run:** a real provider's DNS; IPv6 endpoints against a real `wg` (only the rendering, through
 `getaddrinfo` on `localhost`).
 
+**`Nginx.Edge` can pass names on undecrypted** (`edge_passthrough`, empty by default and then nothing renders
+differently): 443 becomes a `stream` server that reads the name (`ssl_preread`) and hands a passed-on name's connection,
+still encrypted, to its address; the routes move to loopback behind a PROXY header, so they still see the visitor's
+address. A passed-on connection goes through a second loopback server that takes the header off (`proxy_protocol` is on
+or off for all a server proxies), so its service sees connections from this machine. Needs `libnginx-mod-stream`.
+`edge_unknown_name` is a line of text for the default 404. `setupFresh` digests the files after writing them: a renewed
+certificate is served after the pass that brought it, and a second pass restarts nothing; `setup` is unchanged. **Run:**
+"`SreBox.PublicSites`".
+
 `Nginx.Edge` (`Nodes/Nginx/Edge.hs`, F4 of `specs/self-hosted-tunnel.md`) is nginx as the tunnel's TLS edge, a new
 renderer beside `Nginx.renderVHost` (which is untouched and now pinned by a golden in `Test.NginxEdgeSpec`). Two files in
 salmon's own directory (`/etc/nginx/salmon-edge` by default), each written whole by `filecontents`: `nginx.conf` (`daemon
@@ -11331,8 +11340,59 @@ listing taken before), a second one is clean, `run up` again works. A `SIGKILL` 
 issued two certificates from Let's Encrypt's staging CA through `CertSigning.acmeSignWith` (a scratch driver, no
 contact address): the wildcard, and one name under it. ufw was installed but **inactive** there: rules were stored and
 removed, never seen filtering. **Not run**: a reboot; the address arriving late from DHCP; an active ufw; IPv6;
-`run serve`; renewal of the API's certificate. Upstream, left as is: microdns sets the `ra` flag though it does not
+`run serve`; renewal of the API's certificate. (Later the same day, with `SreBox.PublicSites`: ufw active and filtering,
+and **more names**: `zone_names`, `--name`, one A record each after the wildcard, for names a record below hides from
+it; absent, nothing renders differently.) Upstream, left as is: microdns sets the `ra` flag though it does not
 recurse, answers NOERROR rather than REFUSED outside its zones, and logs every query to the journal.
+
+## `SreBox.PublicSites` and `salmon-sites`: small projects and kitchen-sink sites behind one nginx (card `46704d46`, items 1 and 2)
+
+`salmon-sites config sites --file sites.json [--only NAME] | sudo salmon-sites run up|down`, in the experimental package,
+on the machine that has the public address. The file declares both kinds; **a project is one entry of `projects`**.
+
+- **Projects** share one wildcard certificate (`*.projects_domain`), ordered by salmon with DNS-01 through the zone's
+  microdns. A project is a container salmon runs (a quadlet published on loopback) or a host and port that is already
+  there (`at`), e.g. the far end of a tunnel. A name without an entry gets a 404 in plain text.
+- **Sites** are kitchen-sink's: each has a service that ends its own TLS and gets and renews its own certificate by
+  TLS-ALPN-01. nginx reads the server name and passes the connection on undecrypted (`Nginx.Edge`'s `edge_passthrough`).
+  kitchen-sink 0.3.0.0 listens on every address, so its port must be closed from outside (ufw's default does it).
+- **`projects_ca` and a site's `ca` are part of every certificate's path**: going from the staging CA to the real one
+  orders a certificate, and a staging one is never served in its place.
+- **Renewal.** Projects: the timer `salmon-sites-renew` runs the binary daily on the `Renew` directive (certificate and
+  nginx, no container, no site). A renewed certificate restarts nginx, which cuts open connections. Sites: kitchen-sink
+  itself, at two thirds of the validity, without a restart.
+- **`down` keeps the state directory** (keys, account, certificates: an order costs quota) and the packages. The state
+  directory is `0700`: the ACME account's key is written under the umask, so it was `0644` there on the first run.
+- **`--only NAME` with `run down`** takes one container or one site away and leaves the binary all sites run. To retire
+  a project, do that, then drop its entry and `run up` (nginx loses the route). Dropping the entry alone leaves the
+  container running: nothing in a plain `run up` knows about it.
+- `run_dir/bin` and `run_dir/renewal` hold one node's files each and `run_dir` itself is no node: a directory's `down`
+  refuses a non-empty directory, and nothing orders a directory after its subdirectory's node.
+- The names need their own A records in the zone (`zone_names` of `SreBox.MicroDNSZone`, `--name`): the proof at
+  `_acme-challenge.proj` makes `proj` exist, and then `*` one level up no longer answers for names below it.
+- No contact address is sent to the CA.
+
+**acme-not-a-joke-wai 0.1.0.0 cannot do TLS-ALPN-01**: its step handler has no case for `Authorizing`, so every order
+throws "Non-exhaustive patterns" before the proof. kitchen-sink 0.3.0.0 from Hackage never got a certificate; the run
+below is the same kitchen-sink built on that library plus the missing line. Use a release that has the fix.
+
+**Run (2026-12-23)** on a rented Ubuntu 26.04 machine with **ufw active**, checked from another network; the first time
+`Nginx.Edge`, a system-scope quadlet and `CertSigning.acmeSignWith` with a real certificate ran on a public machine.
+Let's Encrypt staging first, then one production certificate each, both at the first try:
+
+- two containers (one hardened, one not: it needs capabilities and a writable root), the 404, the port 80 redirect, the
+  visitor's address in `X-Forwarded-For` through the PROXY hop; the site through 443 with its own certificate;
+- a second `run up` leaves nginx's PID; `--only` on a container and on the site, the container's route dropped and put back; `run down` closes 80 and
+  443, then `run up` serves the kept certificates without an order;
+- renewal of the projects, staging, on a stored certificate replaced by one about to expire: the timer's service (started
+  by hand) replaced it and nginx served it; with one not due it changed nothing;
+- renewal by kitchen-sink, staging, on a stored certificate due two minutes after the start: a new one was served three
+  seconds after it fell due, same PID;
+- ufw filtering for real: 80 and 443 open, 8442 to 8444, 9001, 9002 and the DNS API closed. Installing nginx, its stream
+  module and podman restarted no running service.
+
+**Not run**: a reboot; the timer firing by itself; IPv6; an `at` project; two sites; a kitchen-sink release; a real
+certificate's renewal. A project stopped by `run down` whose program exits non-zero on SIGTERM stays listed `failed`.
 
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 

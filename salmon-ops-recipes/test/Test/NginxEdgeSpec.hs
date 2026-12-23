@@ -103,6 +103,39 @@ tests =
                             ]
                         }
                 )
+        , testCase "names passed on: 443 reads the name, the routes move to loopback behind a PROXY header" $ do
+            let sharing = cfg{Edge.edge_passthrough = [Edge.Passthrough "own.example.com" (Nginx.Upstream "127.0.0.1" 8444)]}
+                table = Text.lines (Edge.renderRouteTable sharing)
+                has t l = assertBool (Text.unpack l) (l `elem` t)
+            assertEqual "" [] (Edge.validate sharing)
+            mapM_
+                (has (Text.lines (Edge.renderMain sharing)))
+                [ "load_module /usr/lib/nginx/modules/ngx_stream_module.so;"
+                , "        default 127.0.0.1:8443;"
+                , "        own.example.com 127.0.0.1:8442;"
+                , "        own.example.com 127.0.0.1:8444;"
+                , "        listen 443;"
+                , "        listen 127.0.0.1:8442 proxy_protocol;"
+                , "    set_real_ip_from 127.0.0.1;"
+                , "    real_ip_header proxy_protocol;"
+                ]
+            has table "    listen 127.0.0.1:8443 ssl default_server proxy_protocol;"
+            has table "    listen 127.0.0.1:8443 ssl proxy_protocol;"
+            has table "    listen 80 default_server;"
+            assertBool "443 is the stream's" (not (any ("listen 443" `Text.isInfixOf`) table))
+        , testCase "names passed on: refusals" $ do
+            let p n h port = cfg{Edge.edge_passthrough = [Edge.Passthrough n (Nginx.Upstream h port)]}
+                refused c = assertEqual (show c) 1 (length (Edge.validate c))
+            mapM_
+                refused
+                [ p "wiki.tun.example.com" "127.0.0.1" 8444
+                , p "own.example.com" "host.example.com" 8444
+                , p "own.example.com" "127.0.0.1" 0
+                , (p "own.example.com" "127.0.0.1" 8444){Edge.edge_loopback_ports = (8443, 443)}
+                , cfg{Edge.edge_unknown_name = Just "a \"quote\""}
+                ]
+        , testCase "a text for an unknown name" $
+            assertBool "" ("    return 404 \"nobody here\\n\";" `elem` Text.lines (Edge.renderRouteTable cfg{Edge.edge_unknown_name = Just "nobody here"}))
         , testCase "a dropped route is gone from the file after a plain up" $ withTempDir $ \tmp -> do
             let at = cfg{Edge.edge_config_dir = tmp </> "edge"}
             ok1 <- runUp (Edge.configFiles at)

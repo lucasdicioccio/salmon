@@ -32,6 +32,7 @@ spec =
         , zone_api_port = 65432
         , zone_state_dir = "/var/lib/salmon-microdns"
         , zone_ufw = True
+        , zone_names = Nothing
         }
 
 setup :: MicroDNSSetup
@@ -54,6 +55,12 @@ tests =
                         ]
             assertEqual "" expected (renderZone spec)
             assertEqual "" expected (renderZone spec{zone_domain = "lab.example.org.", zone_nameserver = "ns-lab.example.org."})
+        , testCase "more names: after the wildcard, one A each" $ do
+            let more = spec{zone_names = Just ["*.proj.lab.example.org", "www.ks.lab.example.org."]}
+            assertEqual "" [] (problems more)
+            assertEqual "" (renderZone spec <> "A *.proj.lab.example.org. 192.0.2.10\nA www.ks.lab.example.org. 192.0.2.10\n") (renderZone more)
+            assertEqual "" (Just more) (decode (encode more))
+            assertEqual "a directive from before the field" (Just spec) (decode "{\"zone_address\":\"192.0.2.10\",\"zone_api_port\":65432,\"zone_domain\":\"lab.example.org\",\"zone_microdns_bin\":\"/home/me/microdns\",\"zone_nameserver\":\"ns-lab.example.org\",\"zone_state_dir\":\"/var/lib/salmon-microdns\",\"zone_ufw\":true}")
         , testCase "refusals" $ do
             assertEqual "" [] (problems spec)
             let refused s = assertEqual (show s) 1 (length (problems s))
@@ -68,6 +75,10 @@ tests =
                 , spec{zone_api_port = 53}
                 , spec{zone_microdns_bin = "microdns"}
                 , spec{zone_state_dir = "state"}
+                , spec{zone_names = Just ["www.example.org"]}
+                , spec{zone_names = Just ["*.lab.example.org"]}
+                , spec{zone_names = Just ["a.*.lab.example.org"]}
+                , spec{zone_names = Just ["a.lab.example.org", "a.lab.example.org."]}
                 ]
             let dag = fold (zoneOp silent spec{zone_domain = "lab"})
             assertEqual "one node, nothing applied" 1 (Map.size (Dag.dagNodes dag))
