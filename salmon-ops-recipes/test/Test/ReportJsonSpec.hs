@@ -40,10 +40,12 @@ import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import qualified Salmon.Actions.Upkeep as Upkeep
+import qualified Salmon.Builtin.Question as Question
 import Salmon.Builtin.Extension (Extension (..), Op, nodeps, op)
 import Salmon.Op.Actions (Act (..), Actions (..))
 import Salmon.Op.OpGraph (OpGraph (..))
 import qualified Salmon.Op.Mailbox as Mailbox
+import Salmon.Op.Question (AwaitingAnswer (..))
 import Salmon.Op.Ref (Ref, mkRef, shortRef, unRef)
 import qualified Salmon.Op.Status as Status
 import Salmon.Op.Supervision (Micros (..), Restart (..), Strategy (..), Supervision (..), defaultSupervision)
@@ -190,6 +192,7 @@ updownGoldens =
     , ("UpDown.Instructed", Tagged.FromUpDown (UpDown.Instructed fixtureAct Mailbox.Force), "{\"kind\":\"instructed\"," <> about <> ",\"instruction\":\"force\"}")
     , ("UpDown.DroppedInstructions", Tagged.FromUpDown (UpDown.DroppedInstructions fixtureAct 3), "{\"kind\":\"dropped-instructions\"," <> about <> ",\"dropped\":3}")
     , ("UpDown.Contained", Tagged.FromUpDown (UpDown.Contained fixtureAct), "{\"kind\":\"contained\"," <> about <> "}")
+    , ("UpDown.Waiting", Tagged.FromUpDown (UpDown.Waiting fixtureAct (AwaitingAnswer "region" "waiting for an answer: Which region")), "{\"kind\":\"waiting\"," <> about <> ",\"question\":\"region\",\"reason\":\"waiting for an answer: Which region\"}")
     ]
 
 upkeepGoldens :: [(String, Tagged.Tagged, Text)]
@@ -266,6 +269,7 @@ serveGoldens =
         , "{\"kind\":\"tended\",\"report\":{\"kind\":\"acted\",\"report\":{\"kind\":\"eval\"," <> about <> "}}}"
         )
     , ("Serve.ConvergeStart", Tagged.FromServe (Serve.ConvergeStart 1 4), "{\"kind\":\"converge-start\",\"down\":1,\"up\":4}")
+    , ("Serve.AwaitingAnswers", Tagged.FromServe (Serve.AwaitingAnswers 1 3), "{\"kind\":\"awaiting-answers\",\"questions\":1,\"nodes\":3}")
     , ("Serve.ConvergeStop", Tagged.FromServe (Serve.ConvergeStop False 2), "{\"kind\":\"converge-stop\",\"ok\":false,\"remaining\":2}")
     ,
         ( "Serve.StatusReport"
@@ -278,6 +282,21 @@ serveGoldens =
         , "{\"kind\":\"status\",\"mode\":\"interactive\",\"nodes\":[{\"ref\":"
             <> otherRefJson
             <> ",\"shorthand\":\"other-node\",\"help\":\"the other declaration\",\"direction\":\"up\",\"convergence\":\"pending\",\"status\":null,\"paths\":[],\"held_until\":\"2026-09-27T02:00:00Z\"}]}"
+        )
+    ,
+        ( "Serve.StatusReport (a question, and a node waiting for its answer)"
+        , Tagged.FromServe (Serve.StatusReport Serve.Interactive [(fixtureRef, askingState), (otherRef, waitingState)] Map.empty)
+        , "{\"kind\":\"status\",\"mode\":\"interactive\",\"nodes\":[{\"ref\":"
+            <> refJson
+            <> ",\"shorthand\":\"other-node\",\"help\":\"the other declaration\",\"direction\":\"up\",\"convergence\":\"waiting\",\"status\":null,\"paths\":[],\"question\":"
+            <> "{\"name\":\"region\",\"title\":\"Which region\",\"state\":\"contradicted\",\"basis\":null,\"reason\":\"answered, but: missing: /k\",\"by\":\"alice\",\"at\":\"2026-09-27T02:00:00Z\""
+            <> ",\"steps\":[{\"text\":\"open the console\",\"link\":\"https://example.com/\",\"copy\":[{\"name\":\"Name\",\"value\":\"web\"}]}]"
+            <> ",\"fields\":[{\"name\":\"region\",\"label\":\"Region\",\"hint\":\"\",\"kind\":\"choice\",\"options\":[\"a\",\"b\"]},{\"name\":\"key\",\"label\":\"Key\",\"hint\":\"a key\",\"kind\":\"secret\",\"path\":\"/k\",\"set\":false}]}}"
+            <> ",{\"ref\":"
+            <> otherRefJson
+            <> ",\"shorthand\":\"other-node\",\"help\":\"the other declaration\",\"direction\":\"up\",\"convergence\":\"blocked\",\"status\":null,\"paths\":[],\"waits_for\":["
+            <> refJson
+            <> "]}]}"
         )
     , ("Serve.StatusReport (following)", Tagged.FromServe (Serve.StatusReport Serve.Following [] Map.empty), "{\"kind\":\"status\",\"mode\":\"following\",\"nodes\":[]}")
     , ("Serve.StatusReport (replay)", Tagged.FromServe (Serve.StatusReport Serve.Replay [] Map.empty), "{\"kind\":\"status\",\"mode\":\"replay\",\"nodes\":[]}")
@@ -331,6 +350,8 @@ serveGoldens =
                         , Status.statusOutput = Status.pushRing "second line" (Status.pushRing "first line" Status.emptyRing)
                         }
             , Serve.nodeHeld = Nothing
+            , Serve.nodeQuestion = Nothing
+            , Serve.nodeWaitsFor = []
             }
     untendedState =
         Serve.NodeState
@@ -340,8 +361,31 @@ serveGoldens =
             , Serve.nodeConvergence = Serve.Stale
             , Serve.nodeStatus = Nothing
             , Serve.nodeHeld = Nothing
+            , Serve.nodeQuestion = Nothing
+            , Serve.nodeWaitsFor = []
             }
     heldState = untendedState{Serve.nodeDirection = Status.TurnUp, Serve.nodeConvergence = Serve.Pending, Serve.nodeHeld = Just (Just heldUntil)}
+    askingState =
+        untendedState
+            { Serve.nodeDirection = Status.TurnUp
+            , Serve.nodeConvergence = Serve.Waiting
+            , Serve.nodeQuestion =
+                Just
+                    Question.QuestionView
+                        { Question.viewName = "region"
+                        , Question.viewTitle = "Which region"
+                        , Question.viewSteps = [Question.Step "open the console" (Just "https://example.com/") [("Name", "web")]]
+                        , Question.viewFields =
+                            [ (Question.Field "region" "Region" "" (Question.Choice ["a", "b"]), Nothing)
+                            , (Question.Field "key" "Key" "a key" (Question.SecretField (Question.secretAt "/k") Question.token), Just False)
+                            ]
+                        , Question.viewState = Just (Question.Contradicted "missing: /k")
+                        , Question.viewReason = Just "answered, but: missing: /k"
+                        , Question.viewBy = Just "alice"
+                        , Question.viewAt = Just heldUntil
+                        }
+            }
+    waitingState = untendedState{Serve.nodeDirection = Status.TurnUp, Serve.nodeConvergence = Serve.Blocked, Serve.nodeWaitsFor = [fixtureRef]}
     tendedJson =
         "{\"ref\":"
             <> refJson
@@ -538,6 +582,7 @@ _updownCovered rep = case rep of
     UpDown.Instructed{} -> ()
     UpDown.DroppedInstructions{} -> ()
     UpDown.Contained{} -> ()
+    UpDown.Waiting{} -> ()
 
 _upkeepCovered :: Upkeep.Report Extension -> ()
 _upkeepCovered rep = case rep of
@@ -566,6 +611,7 @@ _upkeepCovered rep = case rep of
 
 _serveCovered :: Serve.Report -> ()
 _serveCovered rep = case rep of
+    Serve.AwaitingAnswers{} -> ()
     Serve.Started -> ()
     Serve.Stopped -> ()
     Serve.HungUp{} -> ()

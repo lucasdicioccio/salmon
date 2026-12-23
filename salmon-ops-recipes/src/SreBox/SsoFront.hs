@@ -81,8 +81,8 @@ session is admitted is not something oauth2-proxy offers, and would be the
 place for kitchen-sink's forward-auth in front of this one.
 
 What is not done: nothing waits for the front to answer after a restart, no
-provider application (client id, callback URL) is registered, and no
-secret is generated.
+provider application (client id, callback URL) is registered ('googleConsent'
+asks a person to), and no secret is generated.
 -}
 module SreBox.SsoFront (
     Provider (..),
@@ -97,6 +97,8 @@ module SreBox.SsoFront (
     allowListFile,
     upstreamGuestDir,
     redirectUrl,
+    clientIdVariable,
+    googleConsent,
     frontProblems,
     InvalidSsoFront (..),
     sso,
@@ -112,9 +114,11 @@ import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import Salmon.Builtin.Extension
 import Salmon.Builtin.Nodes.Binary (Binary)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
+import Salmon.Builtin.Nodes.Gcp.ConsentScreen (Audience, ConsentScreen (..))
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import Salmon.Builtin.Question (SecretPlace)
 import Salmon.Op.Actions (Actions (..))
 import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (mkRef)
@@ -189,6 +193,12 @@ data SsoFront
     -- (@--session-cookie-minimal@): nothing here passes them on, and with
     -- them the cookie can outgrow what an edge takes in a response's header
     -- (nginx: 4 or 8 kB, then a 502). 'False' renders nothing.
+    , ssoClientIdEnvFile :: Maybe FilePath
+    -- ^ take the client id from this environment file on the host
+    -- ('clientIdVariable'@=...@) and not from 'ssoClientId', which is then
+    -- empty: for an id not known when the graph is built, such as the answer
+    -- to 'googleConsent' ('Salmon.Builtin.Question.answerEnvFile' writes
+    -- one). Watched like the secrets. 'Nothing' renders nothing.
     }
     deriving (Eq, Show)
 
@@ -241,6 +251,7 @@ ssoTo name image provider allow clientId clientSecret cookieSecret publicUrl ups
         , ssoConfigDir = "/etc/salmon-sso" </> Text.unpack (Podman.getContainerName name)
         , ssoAuthFile = Nothing
         , ssoMinimalSession = False
+        , ssoClientIdEnvFile = Nothing
         }
 
 -- | Where the upstream socket's directory is bound in the container.
@@ -267,13 +278,51 @@ allowListPath s = case s.ssoAllow of
 redirectUrl :: SsoFront -> Text
 redirectUrl s = Text.dropWhileEnd (== '/') s.ssoPublicUrl <> "/oauth2/callback"
 
+-- | The variable oauth2-proxy reads its client id from, in the file
+-- 'ssoClientIdEnvFile' names.
+clientIdVariable :: Text
+clientIdVariable = "OAUTH2_PROXY_CLIENT_ID"
+
+{- | The Google consent screen and web client this front needs, to be asked of a
+person ("Salmon.Builtin.Nodes.Gcp.ConsentScreen": no program may make them).
+The redirect URI is the front's own 'redirectUrl' and the scopes are what it
+asks for, so neither is typed twice; change any other field on the result. In
+order: the project id, the support email, who may sign in, the registered
+domains the front's name is under, the answer directory, and where the client
+secret goes, both on the machine that runs the graph.
+
+With @c@ the result, 'consentScreen'@ c@ is the node, and
+
+> front{ssoClientId = "", ssoClientIdEnvFile = Just path}
+
+with @'Salmon.Builtin.Question.answerEnvFile' ('consentQuestion' c) 'clientIdField' 'clientIdVariable' path@
+among the front's prerequisites hands it the client id.
+-}
+googleConsent :: SsoFront -> Text -> Text -> Audience -> [Text] -> FilePath -> SecretPlace -> ConsentScreen
+googleConsent s project email audience domains answers secret =
+    ConsentScreen
+        { consentName = "google-oauth-client-" <> name
+        , consentProject = project
+        , consentAppName = name
+        , consentSupportEmail = email
+        , consentAudience = audience
+        , consentDomains = domains
+        , consentRedirectUris = [redirectUrl s]
+        , consentClientName = name
+        , consentScopes = ["openid", ".../auth/userinfo.email", ".../auth/userinfo.profile"]
+        , consentAnswers = answers
+        , consentSecret = secret
+        }
+  where
+    name = Podman.getContainerName s.ssoName
+
 -- | oauth2-proxy's argv: paths, URLs, the client id and GitHub logins only.
 frontArgs :: SsoFront -> [Text]
 frontArgs s =
     mconcat
         [ provider s.ssoProvider
-        , [ "--client-id=" <> s.ssoClientId
-          , "--client-secret-file=" <> Text.pack (secretsGuestDir </> "client-secret")
+        , ["--client-id=" <> s.ssoClientId | null s.ssoClientIdEnvFile]
+        , [ "--client-secret-file=" <> Text.pack (secretsGuestDir </> "client-secret")
           , "--cookie-secret-file=" <> Text.pack (secretsGuestDir </> "cookie-secret")
           , "--cookie-secure=true"
           , "--cookie-samesite=lax"
@@ -332,6 +381,7 @@ frontContainer s =
                 Systemd.User -> Just (Quadlet.keepIdAs 65532 65532)
                 Systemd.System -> Nothing
             , Quadlet.containerAuthFile = s.ssoAuthFile
+            , Quadlet.containerEnvFile = s.ssoClientIdEnvFile
             , Quadlet.containerWantedBy = case s.ssoScope of
                 Systemd.User -> Just "default.target"
                 Systemd.System -> Just "multi-user.target"
@@ -381,7 +431,9 @@ frontProblems s =
                        | loopback h
                        , not (inHostNetwork s.ssoListen)
                        ]
-        , ["the client id is empty or has a space in it" | Text.null s.ssoClientId || Text.any isSpace s.ssoClientId]
+        , case s.ssoClientIdEnvFile of
+            Nothing -> ["the client id is empty or has a space in it" | Text.null s.ssoClientId || Text.any isSpace s.ssoClientId]
+            Just _ -> ["the client id is given both as text and as a file" | not (Text.null s.ssoClientId)]
         , ["the public URL is not https://HOST, without a path: " <> s.ssoPublicUrl | not (publicUrlOk s.ssoPublicUrl)]
         , case s.ssoProvider of
             Oidc issuer -> ["the OIDC issuer is not an https:// URL: " <> issuer | not ("https://" `Text.isPrefixOf` issuer) || Text.any isSpace issuer]
@@ -405,6 +457,7 @@ frontProblems s =
             [ [ ("client secret file" :: Text, s.ssoClientSecretFile)
               , ("cookie secret file", s.ssoCookieSecretFile)
               ]
+            , [("client id file", path) | Just path <- [s.ssoClientIdEnvFile]]
             , [("upstream socket", path) | UpstreamSocket path <- [s.ssoUpstream]]
             , [("config directory", s.ssoConfigDir)]
             , case s.ssoListen of

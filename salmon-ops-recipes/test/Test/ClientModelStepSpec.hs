@@ -263,7 +263,7 @@ genSnapshot seqNo = do
   where
     genNode short = do
         direction <- frequency [(3, pure "down"), (1, pure "up")]
-        convergence <- elements ["pending", "stale", "converged", "errored", "blocked"]
+        convergence <- elements ["pending", "stale", "converged", "errored", "blocked", "waiting"]
         pure (nodeValue direction convergence short)
 
 {- | One event, numbered or not. Every stream and kind the fold names, a
@@ -305,6 +305,7 @@ genEvent seqNo =
             , (1, pure ("skip", []))
             , (1, pure ("failed", ["error" .= ("boom" :: Text)]))
             , (1, pure ("blocked", []))
+            , (1, pure ("waiting", []))
             , (1, pure ("eval", []))
             , (1, pure ("novel", []))
             ]

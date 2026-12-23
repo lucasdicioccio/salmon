@@ -37,6 +37,7 @@ import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension (Extension (..))
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Mailbox as Mailbox
+import Salmon.Op.Question (AwaitingAnswer (..))
 import Salmon.Op.Ref (Ref, shortRef)
 import Salmon.Reporter (Reporter, ReporterM (..))
 
@@ -66,6 +67,7 @@ renderReport rep =
         UpDown.Instructed act instr -> about act [instructionText instr]
         UpDown.DroppedInstructions act n -> about act [tshow n <> " dropped"]
         UpDown.Contained act -> about act []
+        UpDown.Waiting act asked -> about act [oneLine asked.awaitingReason]
   where
     about :: Act Extension -> [Text] -> Text
     about act extra =
@@ -92,6 +94,7 @@ renderKind rep =
         UpDown.Instructed _ _ -> "instructed"
         UpDown.DroppedInstructions _ _ -> "dropped-instructions"
         UpDown.Contained _ -> "contained"
+        UpDown.Waiting _ _ -> "waiting"
 
 -- | As "Salmon.Reporter.Tagged" renders a failure: the exception's 'show'.
 exceptionText :: SomeException -> Text

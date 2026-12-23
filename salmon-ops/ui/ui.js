@@ -700,6 +700,12 @@ function applyUpDown(e) {
       n.convergence = "blocked";
       endRun(n, false);
       break;
+    // a question nobody has answered: `run questions` and `run answer`
+    case "waiting":
+      n.convergence = "waiting";
+      n.lastReason = e.reason;
+      endRun(n, false);
+      break;
     case "conflicting":
       n.lastReason = `conflicting: kept ${e.kept && e.kept.shorthand}, replaced ${e.replaced && e.replaced.shorthand}`;
       break;
@@ -905,7 +911,8 @@ function renderHeader() {
   let errored = 0;
   for (const n of state.nodes.values()) {
     if (n.convergence === "converged") converged++;
-    if (n.convergence === "errored" || n.convergence === "blocked") errored++;
+    // blocked by a question alone is not an error
+    if (n.convergence === "errored" || (n.convergence === "blocked" && !n.waits_for)) errored++;
   }
   $("h-counts").textContent = `${converged} converged / ${errored} errored / ${state.nodes.size}`;
   const c = state.converge;
@@ -1110,7 +1117,7 @@ const LANE_W = 14;
 const GUTTER_MAX = 280; // past this many pixels of lanes, lanes narrow (down to 4px) instead
 const GUTTER_PAD = 6;
 const VIEW_STORE = "salmon-view";
-const STATE_CLASSES = ["pending", "stale", "converged", "errored", "blocked", "retiring"];
+const STATE_CLASSES = ["pending", "stale", "converged", "errored", "blocked", "waiting", "retiring"];
 
 function storedView() {
   try {
@@ -1202,7 +1209,7 @@ function tailRun(tail) {
     if (kind === "eval") {
       progress = null;
       running = true;
-    } else if (kind === "done" || kind === "failed" || kind === "skip" || kind === "blocked") {
+    } else if (kind === "done" || kind === "failed" || kind === "skip" || kind === "blocked" || kind === "waiting") {
       running = false;
     } else if (isProgress(e)) {
       progress = e.line;
@@ -1592,6 +1599,8 @@ function renderPanel() {
   body.appendChild(actions);
 
   if (n.conflict) conflictView(body, n.conflict);
+  if (n.question) questionView(body, n.question);
+  if (n.waits_for) refList(body, "waits for an answer to", n.waits_for);
   // a card template replaces the descriptive sections, both halves; the
   // default card keeps today's order, with paths and refs in between
   const templated = cardFromTemplate(body, n);
@@ -1606,6 +1615,37 @@ function renderPanel() {
   full.textContent = n.ref.full;
   body.appendChild(full);
   seedList(body);
+}
+
+// What the node asks a person, read-only: it is answered with `run answer` or
+// `run up --ask` on the machine that evaluates the graph.
+function questionView(body, q) {
+  section(body, `question ${q.name}: ${q.state}`, q.title);
+  if (q.reason) body.appendChild(para("", q.reason));
+  if (q.state === "answered") {
+    const who = q.by ? ` by ${q.by} at ${q.at}` : "";
+    body.appendChild(para("muted", q.basis === "answer" ? `answered${who}; nothing verified it` : `found in place${who}`));
+  }
+  const ol = document.createElement("ol");
+  for (const s of q.steps) {
+    const li = document.createElement("li");
+    li.appendChild(document.createTextNode(s.text));
+    if (s.link && s.link.startsWith("https://")) {
+      const a = document.createElement("a");
+      a.href = s.link;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = s.link;
+      li.append(document.createElement("br"), a);
+    }
+    for (const c of s.copy) li.appendChild(para("mono", `${c.name}: ${c.value}`));
+    ol.appendChild(li);
+  }
+  body.appendChild(ol);
+  if (q.fields.length) {
+    list(body, "asks for", q.fields.map((f) =>
+      f.kind === "secret" ? `${f.label}: a secret kept in ${f.path}, ${f.set ? "set" : "not set"}` : f.label));
+  }
 }
 
 // The default card's two halves: what the node is, and what it last did.
@@ -1985,6 +2025,9 @@ function summarize(e) {
       break;
     case "converge-stop":
       parts.push(`${e.ok ? "ok" : "failed"}, ${e.remaining} remaining`);
+      break;
+    case "awaiting-answers":
+      parts.push(`${e.questions} question(s), ${e.nodes} node(s) left on their account`);
       break;
     case "instructed":
       parts.push(e.instruction, e.nodes !== undefined ? `${e.nodes} node(s)` : "");

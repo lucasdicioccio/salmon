@@ -87,6 +87,7 @@ import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Mailbox as Mailbox
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ref (Ref, shortRef, unRef)
+import Salmon.Op.Question (AwaitingAnswer (..))
 import qualified Salmon.Op.Status as Status
 import Salmon.Op.Supervision (Micros (..), Restart (..), Strategy (..), Supervision (..))
 import Salmon.Reporter
@@ -148,6 +149,7 @@ taggedNode tagged = case tagged of
         UpDown.Instructed act _ -> about act
         UpDown.DroppedInstructions act _ -> about act
         UpDown.Contained act -> about act
+        UpDown.Waiting act _ -> about act
 
     upkeepNode :: Upkeep.Report Extension -> Maybe Ref
     upkeepNode rep = case rep of
@@ -384,6 +386,7 @@ instance ToJSON (UpDown.Report Extension) where
             UpDown.Instructed act instr -> kind "instructed" : actPairs act ++ ["instruction" .= instructionValue instr]
             UpDown.DroppedInstructions act n -> kind "dropped-instructions" : actPairs act ++ ["dropped" .= n]
             UpDown.Contained act -> kind "contained" : actPairs act
+            UpDown.Waiting act asked -> kind "waiting" : actPairs act ++ ["question" .= asked.awaitingQuestion, "reason" .= asked.awaitingReason]
 
 -------------------------------------------------------------------------------
 
@@ -453,6 +456,7 @@ instance ToJSON Serve.Report where
             Serve.Tended inner -> [kind "tended", "report" .= inner]
             Serve.ConvergeStart ndown nup -> [kind "converge-start", "down" .= ndown, "up" .= nup]
             Serve.ConvergeStop ok remaining -> [kind "converge-stop", "ok" .= ok, "remaining" .= remaining]
+            Serve.AwaitingAnswers questions nodes -> [kind "awaiting-answers", "questions" .= questions, "nodes" .= nodes]
             Serve.StatusReport mode xs paths ->
                 [kind "status", "mode" .= mode, "nodes" .= fmap (nodeStateValue paths Nothing) xs]
             Serve.HistoryReport xs -> [kind "history", "seeds" .= fmap epochValue xs]
@@ -526,6 +530,9 @@ nodeStatePairs paths selection (r, st) =
     ]
         -- only while held, so a node that is not reads exactly as before
         ++ maybe [] (\next -> ["held_until" .= next]) st.nodeHeld
+        -- likewise only on a node that asks something, and one that waits
+        ++ maybe [] (\q -> ["question" .= q]) st.nodeQuestion
+        ++ ["waits_for" .= fmap refValue st.nodeWaitsFor | not (null st.nodeWaitsFor)]
         ++ case selection of
             Nothing -> []
             Just (sel, exc) ->
@@ -542,6 +549,7 @@ convergence Serve.Stale = "stale"
 convergence Serve.Converged = "converged"
 convergence Serve.Errored = "errored"
 convergence Serve.Blocked = "blocked"
+convergence Serve.Waiting = "waiting"
 
 -- the snapshot 'Serve.NodeState' keeps of a node's machine: the
 -- clock reading is left out, since it is only meaningful against

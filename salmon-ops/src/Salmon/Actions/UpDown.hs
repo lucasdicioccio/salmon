@@ -1,10 +1,14 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE RankNTypes #-}
 
-module Salmon.Actions.UpDown where
+module Salmon.Actions.UpDown (
+    module Salmon.Actions.UpDown,
+    Verdict (..),
+) where
 
 import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
 import Control.Monad (forM_, when)
+import Data.Maybe (isJust)
 import Data.Dynamic (Dynamic)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
@@ -23,6 +27,8 @@ import Salmon.Op.Mailbox (Instruction)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Eval
 import Salmon.Op.OpGraph
+import Salmon.Op.Question (AwaitingAnswer (..), Cause, Verdict (..))
+import qualified Salmon.Op.Question as Question
 import Salmon.Op.Ref
 import Salmon.Reporter
 
@@ -82,6 +88,10 @@ data Report ext
       -- Emitted after the walk, once per such node, in 'Dag.dagOrder'; only
       -- ever on the way up. See "Salmon.Op.Contained".
       Contained !(Act ext)
+    | -- | this node waits for a person's answer ("Salmon.Builtin.Question"):
+      -- said where 'Failed' would be, and not a failure. Its dependants are
+      -- 'Blocked'. Only ever on the way up.
+      Waiting !(Act ext) !AwaitingAnswer
     deriving (Show)
 
 -------------------------------------------------------------------------------
@@ -293,12 +303,28 @@ upDag ::
     Reporter (Report ext) ->
     Dag ext ->
     IO Bool
-upDag gate r dag =
+upDag gate r dag = (== PassConverged) . outcomeVerdict <$> upDagOutcome gate r dag
+
+{- | 'upDag', saying more than yes or no: whether questions are all that is
+left ("Salmon.Op.Question"), and which nodes wait for which.
+-}
+upDagOutcome ::
+    forall ext.
+    ( HasField "up" ext (IO ())
+    , HasField "check" ext (IO CheckResult)
+    , HasField "ref" ext Ref
+    , HasField "dynamics" ext [Dynamic]
+    ) =>
+    Gate ext ->
+    Reporter (Report ext) ->
+    Dag ext ->
+    IO Outcome
+upDagOutcome gate r dag =
     walk r dag Dag.dependenciesOf Dag.dependantsOf (Dag.leaves dag) (containedIn dag) apply
   where
-    -- returns True iff this node failed, so its dependants must not be run
-    -- against an unmet precondition.
-    apply :: Act ext -> IO Bool
+    -- returns why this node did not come up, if it did not, so that its
+    -- dependants are not run against an unmet precondition.
+    apply :: Act ext -> IO (Maybe Cause)
     apply act = do
         wanted <- gate act
         st <- case wanted of
@@ -307,17 +333,37 @@ upDag gate r dag =
         case st of
             Skippable -> do
                 runReporter r (Skip act)
-                pure False
+                pure Nothing
             Required -> do
                 runReporter r (Eval act)
                 result <- trySync act.extension.up
                 case result of
                     Left e -> do
-                        runReporter r (Failed act e)
-                        pure True
+                        let (rep, cause) = notUp act e
+                        runReporter r rep
+                        pure (Just cause)
                     Right () -> do
                         runReporter r (Done act)
-                        pure False
+                        pure Nothing
+
+{- | How an @up@ that threw is reported, and what it means for the nodes
+standing on it: 'Waiting' for 'AwaitingAnswer', 'Failed' for anything else.
+-}
+notUp :: (HasField "ref" ext Ref) => Act ext -> SomeException -> (Report ext, Cause)
+notUp act e = case fromException e of
+    Just awaiting -> (Waiting act awaiting, Question.waitingFor act.extension.ref)
+    Nothing -> (Failed act e, Question.failure)
+
+-- | What a one-shot pass came to.
+data Outcome = Outcome
+    { outcomeVerdict :: !Verdict
+    , outcomeWaiting :: !(Set Ref)
+    -- ^ the questions nobody has answered
+    , outcomeWaitsFor :: !(Map.Map Ref (Set Ref))
+    -- ^ the blocked nodes that would run once those questions are answered,
+    -- as far as this pass could see: nothing else is wrong below them
+    }
+    deriving (Show, Eq)
 
 {- | The ordering, containment and completeness machinery both drivers share,
 parameterised by which way round they read the 'Dag.Dag'.
@@ -350,36 +396,36 @@ walk ::
     (Dag ext -> Ref -> [Ref]) ->
     [Ref] ->
     (Ref -> Bool) ->
-    (Act ext -> IO Bool) ->
-    IO Bool
+    (Act ext -> IO (Maybe Cause)) ->
+    IO Outcome
 walk r dag ready release start contained apply = do
     let order = Dag.dagOrder dag
     countRef <- newIORef (Map.fromList [(aref, length (ready dag aref)) | aref <- order])
-    blockedRef <- newIORef (Set.empty :: Set Ref)
+    -- why each node that must not run must not
+    blockedRef <- newIORef (Map.empty :: Map.Map Ref Cause)
     doneRef <- newIORef (Set.empty :: Set Ref)
-    -- the nodes that did not reach what this walk wanted
-    notOkRef <- newIORef (Set.empty :: Set Ref)
+    -- the nodes that did not reach what this walk wanted, and why
+    notOkRef <- newIORef (Map.empty :: Map.Map Ref Cause)
     let
-        -- True iff what this node would release must be blocked
-        processNode :: Act ext -> IO Bool
+        -- why what this node would release must be blocked, if it must
+        processNode :: Act ext -> IO (Maybe Cause)
         processNode act = do
             let aref = act.extension.ref
-            blocked <- Set.member aref <$> readIORef blockedRef
-            notOk <-
-                if blocked
-                    then do
-                        runReporter r (Blocked act)
-                        pure True
-                    else apply act
-            when notOk (modifyIORef' notOkRef (Set.insert aref))
-            pure (notOk && not (contained aref))
+            blocked <- Map.lookup aref <$> readIORef blockedRef
+            notOk <- case blocked of
+                Just cause -> do
+                    runReporter r (Blocked act)
+                    pure (Just cause)
+                Nothing -> apply act
+            forM_ notOk $ \cause -> modifyIORef' notOkRef (Map.insert aref cause)
+            pure (if contained aref then Nothing else notOk)
 
         processReady :: Ref -> IO ()
         processReady aref = do
             modifyIORef' doneRef (Set.insert aref)
-            stop <- maybe (pure False) processNode (Dag.representativeOf dag aref)
+            stop <- maybe (pure Nothing) processNode (Dag.representativeOf dag aref)
             forM_ (release dag aref) $ \d -> do
-                when stop $ modifyIORef' blockedRef (Set.insert d)
+                forM_ stop $ \cause -> modifyIORef' blockedRef (Map.insertWith (<>) d cause)
                 n <- atomicModifyIORef' countRef $ \m ->
                     let k = Map.findWithDefault 0 d m - 1 in (Map.insert d k m, k)
                 when (n == 0) $ processReady d
@@ -390,29 +436,39 @@ walk r dag ready release start contained apply = do
     reached <- readIORef doneRef
     forM_ [aref | aref <- order, Set.notMember aref reached] $ \aref -> do
         forM_ (Dag.representativeOf dag aref) $ \act -> runReporter r (Blocked act)
-        modifyIORef' notOkRef (Set.insert aref)
+        modifyIORef' notOkRef (Map.insert aref Question.failure)
 
     notOk <- readIORef notOkRef
     reportContained r dag contained (release dag) notOk
 
 {- | Report 'Contained' for every node of @notOk@ whose failure stopped at a
 contained node ('Contained.containment'), in 'Dag.dagOrder', and say whether
-that was all of them: the pass's verdict. Shared by both drivers.
+that was all of them: the pass's verdict. Of what is left, a pass is waiting
+rather than failed iff every node's cause is a question. Shared by both drivers.
 -}
 reportContained ::
     Reporter (Report ext) ->
     Dag ext ->
     (Ref -> Bool) ->
     (Ref -> [Ref]) ->
-    Set Ref ->
-    IO Bool
-reportContained r dag contained dependants notOk
-    | Set.null notOk = pure True
+    Map.Map Ref Cause ->
+    IO Outcome
+reportContained r dag contained dependants causes
+    | Map.null causes = pure (outcome PassConverged)
     | otherwise = do
-        let safe = Contained.containment contained dependants notOk
+        let safe = Contained.containment contained dependants (Map.keysSet causes)
         forM_ [aref | aref <- Dag.dagOrder dag, Set.member aref safe] $ \aref ->
             forM_ (Dag.representativeOf dag aref) $ \act -> runReporter r (Contained act)
-        pure (Set.size safe == Set.size notOk)
+        pure . outcome $ case Map.elems (Map.withoutKeys causes safe) of
+            [] -> PassConverged
+            left
+                | all (isJust . Question.waitsOnly) left -> PassWaiting
+                | otherwise -> PassFailed
+  where
+    waits = Map.mapMaybe Question.waitsOnly causes
+    -- a question's only cause is itself
+    (asked, blocked) = Map.partitionWithKey (\aref refs -> refs == Set.singleton aref) waits
+    outcome verdict = Outcome verdict (Map.keysSet asked) blocked
 
 -- | Which nodes of this 'Dag' carry the 'Contained.Contained' marker.
 containedIn :: (HasField "dynamics" ext [Dynamic]) => Dag ext -> Ref -> Bool
@@ -568,26 +624,28 @@ downDag ::
     Dag ext ->
     IO Bool
 downDag gate r dag =
+  (== PassConverged) . outcomeVerdict
+    <$>
     -- nothing is contained going down: a node whose @down@ failed is still
     -- standing, marked or not.
     walk r dag Dag.dependantsOf Dag.dependenciesOf (Dag.roots dag) (const False) apply
   where
-    -- returns True iff the node is still standing, so its predecessors must
-    -- not be pulled out from under it.
-    apply :: Act ext -> IO Bool
+    -- returns a cause iff the node is still standing, so its predecessors
+    -- must not be pulled out from under it.
+    apply :: Act ext -> IO (Maybe Cause)
     apply act = do
         wanted <- gate act
         case wanted of
             Skippable -> do
                 runReporter r (Skip act)
-                pure False
+                pure Nothing
             Required -> do
                 runReporter r (Eval act)
                 result <- trySync act.extension.down
                 case result of
                     Left e -> do
                         runReporter r (Failed act e)
-                        pure True
+                        pure (Just Question.failure)
                     Right () -> do
                         runReporter r (Done act)
-                        pure False
+                        pure Nothing

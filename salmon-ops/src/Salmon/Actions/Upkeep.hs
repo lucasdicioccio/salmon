@@ -258,6 +258,7 @@ import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Dag (Dag)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Guard (Guard (..), PreconditionUnmet (..), guardOf)
+import Salmon.Op.Question (AwaitingAnswer (..))
 import Salmon.Op.Mailbox (Instruction (..), Mailbox)
 import qualified Salmon.Op.Mailbox as Mailbox
 import Salmon.Op.Reattach (reattaches)
@@ -1547,6 +1548,30 @@ upkeep standing ctx = do
             Told _ -> paused ctx told (awaiting d tally) (attemptFrom (soonIf told d) told Consult tally)
             Elapsed -> attemptFrom (relaxed d) told Consult tally
 
+    {- | A question nobody has answered ("Salmon.Builtin.Question"). Like
+    'awaiting' in what it leaves alone (the 'Status', so dependants keep
+    waiting, and the 'Tally'), but it is the check that is asked again, on the
+    same ladder: @up@ has nothing to do until the check has something to say,
+    and running it would report the same wait every minute. An operator's
+    instruction goes through 'attemptFrom', which says it once more. -}
+    unanswered :: Delay -> Tally -> IO ()
+    unanswered d tally = do
+        releaseHolds ctx
+        touch status
+        w <- naptime ctx (delayMicros d)
+        told <- announce ctx w
+        case w of
+            Halt -> pure ()
+            Ended _ -> pure ()
+            Demote _ -> unanswered d tally
+            Rearm{} -> unanswered d tally
+            Told _ -> paused ctx told (unanswered d tally) (attemptFrom (soonIf told d) told Consult tally)
+            Elapsed -> do
+                verdict <- runCheck act
+                if satisfiedBy verdict
+                    then attemptFrom d told Consult tally
+                    else unanswered (relaxed d) tally
+
     {- | A 'Salmon.Op.Window.disruptive' node whose effect needs applying,
     outside every maintenance window: its @up@ does not run. Said once as
     'Held', with the next opening; then the machine looks at the windows
@@ -1618,6 +1643,14 @@ upkeep standing ctx = do
                         note status ("not started: " <> why)
                         say (Upkeep act WaitUp)
                         awaiting d tally
+                    -- nobody has answered yet: not a failure either, and
+                    -- running @up@ again would not help. See
+                    -- "Salmon.Builtin.Question".
+                    Left e | Just asked <- fromException e -> do
+                        say (Acted (UpDown.Waiting act asked))
+                        note status asked.awaitingReason
+                        say (Upkeep act WaitUp)
+                        unanswered d tally
                     Left e -> do
                         say (Acted (UpDown.Failed act e))
                         note status (Text.pack (show e))

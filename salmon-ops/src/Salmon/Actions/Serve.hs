@@ -246,6 +246,8 @@ import qualified Salmon.Op.Window as Window
 import Salmon.Op.Track (run)
 import Salmon.Reporter
 import qualified Salmon.Actions.Upkeep as Upkeep
+import Salmon.Builtin.Question (QuestionView)
+import qualified Salmon.Builtin.Question as Question
 
 -------------------------------------------------------------------------------
 
@@ -276,6 +278,9 @@ data Convergence
       Errored
     | -- | the last attempt never ran because a neighbour failed; will be retried
       Blocked
+    | -- | a question nobody has answered yet ("Salmon.Builtin.Question"): not
+      -- a failure; looked at again until there is an answer
+      Waiting
     deriving (Show, Eq, Ord)
 
 {- | What 'serve' remembers about one node of the unified graph. Keyed by
@@ -311,6 +316,12 @@ data NodeState = NodeState
     -- open. The inner value is when the next window opens ('Nothing' if none
     -- ever does). Cleared the next time the node is recorded as anything
     -- (applied, found in place, failed...). Always 'Nothing' without windows.
+    , nodeQuestion :: !(Maybe QuestionView)
+    -- ^ for a node that asks a person something: the question and where it
+    -- stood when the node was last recorded as anything
+    , nodeWaitsFor :: ![Ref]
+    -- ^ for a 'Blocked' node with nothing else wrong below it: the questions
+    -- it waits for, as the last pass found them
     }
     deriving (Show)
 
@@ -721,8 +732,13 @@ data Report
       Tended !(Upkeep.Report Extension)
     | -- | nodes to turn down, nodes to turn up
       ConvergeStart !Int !Int
-    | -- | everything applied cleanly, nodes still not converged
+    | -- | everything applied cleanly, nodes still not converged. Waiting for
+      -- a person is not a failure: the first stays 'True' if that is all.
       ConvergeStop !Bool !Int
+    | -- | said just before 'ConvergeStop' when the pass met questions nobody
+      -- has answered: how many, and how many nodes are left on their account
+      -- alone, the questions included
+      AwaitingAnswers !Int !Int
     | -- | the loop's 'Mode', then nodes, plus every live declaration's
       -- shortest path(s) to each one (see 'worldPaths') — the thing a
       -- @--select@\/@--exclude@ pattern is actually built from.
@@ -809,6 +825,8 @@ renderReport rep =
                 , if ok then ")" else ", including a failure)"
                 ]
             ]
+        AwaitingAnswers questions nodes ->
+            ["serve: waiting for " <> tshow questions <> " answer(s), " <> tshow nodes <> " node(s) left on their account (see `run questions`)"]
         StatusReport mode [] _ -> ["serve: mode: " <> renderMode mode, "serve: no nodes"]
         StatusReport mode xs paths -> ("serve: mode: " <> renderMode mode) : "serve: nodes:" : concatMap (renderNode paths) (sortOn statusOrder xs)
         HistoryReport [] -> ["serve: no seed declared yet"]
@@ -846,6 +864,7 @@ renderReport rep =
                 -- appended rather than a column, so a node that is not held
                 -- prints exactly what it always did
                 <> maybe "" (\next -> " [held by maintenance window " <> Window.renderHold next <> "]") st.nodeHeld
+                <> (if null st.nodeWaitsFor then "" else " [waits for " <> tshow (length st.nodeWaitsFor) <> " answer(s)]")
         pathLines = case Map.findWithDefault [] r paths of
             [] -> ["     path: (none — not reached by any live declaration's graph)"]
             [p] -> ["     path: " <> p]
@@ -2499,6 +2518,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             UpDown.Skip act -> mark act Converged
             UpDown.Failed act _ -> mark act Errored
             UpDown.Blocked act -> mark act Blocked
+            UpDown.Waiting act _ -> mark act Waiting
             UpDown.Conflicting{} -> pure ()
             UpDown.Instructed{} -> pure ()
             UpDown.DroppedInstructions{} -> pure ()
@@ -2507,9 +2527,10 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
             UpDown.Contained{} -> pure ()
       where
         mark :: Act Extension -> Convergence -> IO ()
-        mark act c =
+        mark act c = do
+            view <- viewed act
             forM_ (Set.toList (Rewrite.membersOf computed act.extension.ref)) $ \rf ->
-                atomicModifyIORef' world (\w -> (setConvergenceHere rf c w, ()))
+                atomicModifyIORef' world (\w -> (setQuestion rf view (setConvergenceHere rf c w), ()))
 
     step :: Tending -> Int -> IORef (World seed directive) -> Origin -> String -> IO Bool
     step tending depth world origin line =
@@ -2776,11 +2797,11 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         Concurrent.noMailboxes
                         limit
                         dag
-        okUp <-
+        cameUp <-
             if nup == 0
-                then pure True
+                then pure (UpDown.Outcome UpDown.PassConverged Set.empty Map.empty)
                 else
-                    Concurrent.upDagConcurrent
+                    Concurrent.upDagConcurrentOutcome
                         (gateFor world computed TurnUp restriction heldNow)
                         (recorder world computed TurnUp restriction heldNow)
                         Concurrent.noMailboxes
@@ -2788,10 +2809,17 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         dag
         -- this pass is what turns nodes converged-'TurnDown', so it is also
         -- where the graphs that described them stop being needed.
+        let ofMembers refs = Set.toList (Set.unions (map (Rewrite.membersOf computed) (Set.toList refs)))
+            waiting = [(rf, ofMembers qs) | (aref, qs) <- Map.toList cameUp.outcomeWaitsFor, rf <- Set.toList (Rewrite.membersOf computed aref)]
+        modifyIORef' world $ \w0 ->
+            w0{worldNodes = foldr (\(rf, qs) -> Map.adjust (\st -> if st.nodeConvergence == Blocked then st{nodeWaitsFor = qs} else st) rf) w0.worldNodes waiting}
         modifyIORef' world resettle
         w' <- readIORef world
         let (rup, rdown) = pendingCounts w'
-        runReporter r (ConvergeStop (okDown && okUp) (rup + rdown))
+        let questions = ofMembers cameUp.outcomeWaiting
+        unless (null questions) $
+            runReporter r (AwaitingAnswers (length questions) (length questions + length waiting))
+        runReporter r (ConvergeStop (okDown && cameUp.outcomeVerdict /= UpDown.PassFailed) (rup + rdown))
         writeIORef (tendingPassed tending) True
 
     {- | Only touch what this pass is for: a node wanted the other way (it
@@ -2882,6 +2910,7 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                 | otherwise -> mark act Converged
             UpDown.Failed act _ -> mark act Errored
             UpDown.Blocked act -> mark act Blocked
+            UpDown.Waiting act _ -> mark act Waiting
             -- not a node outcome: it says two declarations describe one
             -- node differently, which the operator wants to see but which
             -- leaves no node any more or less converged than it was.
@@ -2904,9 +2933,10 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
         -- world, so a read-modify-write that is not atomic silently loses
         -- convergence records.
         mark :: Act Extension -> Convergence -> IO ()
-        mark act c =
+        mark act c = do
+            view <- viewed act
             forM_ (Set.toList (Rewrite.membersOf computed act.extension.ref)) $ \rf ->
-                atomicModifyIORef' world (\w -> (setConvergence dir rf c w, ()))
+                atomicModifyIORef' world (\w -> (setQuestion rf view (setConvergence dir rf c w), ()))
 
 -------------------------------------------------------------------------------
 
@@ -3085,21 +3115,21 @@ retune w =
 
     -- every node any retained contribution still mentions, with its metadata
     -- taken from the magma — i.e. from the last declaration to describe it.
-    known :: Map Ref (ShortHand, Text)
+    known :: Map Ref (ShortHand, Text, Maybe QuestionView)
     known =
         Map.fromList
-            [ (r, (act.shorthand, act.extension.help))
+            [ (r, (act.shorthand, act.extension.help, Question.uncheckedView <$> Question.questionOf act.extension))
             | r <- Set.toList (Ledger.knownRefs w.worldLedger)
             , Just act <- [Map.lookup r w.worldMagma]
             ]
 
-    adjust r (sh, hlp) =
+    adjust r (sh, hlp, asks) =
         let dir = if Set.member r desired then TurnUp else TurnDown
          in case Map.lookup r w.worldNodes of
                 Just st
                     | st.nodeDirection == dir ->
                         st{nodeShorthand = sh, nodeHelp = hlp}
-                _ -> NodeState sh hlp dir Pending Nothing Nothing
+                _ -> NodeState sh hlp dir Pending Nothing Nothing asks []
 
 {- | Drops what is finished, which is what keeps a long-lived @serve@
 bounded. Three rules that have to agree with each other:
@@ -3170,7 +3200,7 @@ setConvergence dir r c w =
     w{worldNodes = Map.adjust upd r w.worldNodes}
   where
     upd st
-        | st.nodeDirection == dir = st{nodeConvergence = c, nodeHeld = Nothing}
+        | st.nodeDirection == dir = st{nodeConvergence = c, nodeHeld = Nothing, nodeWaitsFor = []}
         | otherwise = st
 
 {- | 'setConvergence' against whichever direction the node is currently
@@ -3186,6 +3216,14 @@ setConvergenceHere r c w =
     case Map.lookup r w.worldNodes of
         Nothing -> w
         Just st -> setConvergence st.nodeDirection r c w
+
+-- | Where a node's question stands, for a node that asks one.
+viewed :: Act Extension -> IO (Maybe QuestionView)
+viewed act = traverse Question.questionView (Question.questionOf act.extension)
+
+setQuestion :: Ref -> Maybe QuestionView -> World seed directive -> World seed directive
+setQuestion _ Nothing w = w
+setQuestion r view w = w{worldNodes = Map.adjust (\st -> st{nodeQuestion = view}) r w.worldNodes}
 
 -- | Held back by the maintenance windows until then; its convergence is untouched.
 setHeld :: Ref -> Maybe UTCTime -> World seed directive -> World seed directive
