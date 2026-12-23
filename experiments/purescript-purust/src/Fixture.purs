@@ -4,7 +4,7 @@
 -- | Differences from the Haskell module:
 -- |
 -- | * nodes carry `{ ref, num, help }` instead of a salmon `Extension`;
--- | * the evaluation monad is `Lazy` where Haskell uses `Identity`;
+-- | * the evaluation monad is `Lazy` or `Later` where Haskell uses `Identity`;
 -- | * the seed is an `Int` (non-negative) and the 64-bit draws are foreign
 -- |   (`Fixture.Mix`);
 -- | * `optCollisions` is a per-mille `Int` instead of a `Rational`;
@@ -31,7 +31,6 @@ import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl, foldr)
-import Data.Lazy (Lazy, defer, force)
 import Data.List (List(..), (:))
 import Data.List as List
 import Data.Map as Map
@@ -42,6 +41,7 @@ import Fixture.Mix (drawSalted, drawT, mulAddMod)
 import Salmon.Op.Actions (Act, Actions(..))
 import Salmon.Op.Dag (Dag)
 import Salmon.Op.Graph (Graph(..))
+import Salmon.Op.Later (class Deferred, later, now)
 import Salmon.Op.OpGraph (OpGraph(..), node, predecessors)
 import Salmon.Op.Ref (Ref, mkRef)
 
@@ -147,7 +147,7 @@ defaultOptions = { edges: AsVertices, collisionsPerMille: 0 }
 
 type Ext = { ref :: Ref, num :: Int, help :: String }
 
-type Op = OpGraph Lazy (Actions Ext)
+type Op m = OpGraph m (Actions Ext)
 
 nodeRef :: Int -> Ref
 nodeRef i = mkRef "graph-fixture" (show i)
@@ -171,27 +171,27 @@ isCollider opts shape size seed =
   a = coprimeFrom (max 1 (drawSalted seed 1 others))
   coprimeFrom c = if gcd c others == 1 then c else coprimeFrom (c + 1)
 
-generateWith :: Options -> Shape -> Int -> Int -> Op
+generateWith :: forall m. Deferred m => Options -> Shape -> Int -> Int -> Op m
 generateWith opts shape size seed = declared 0
   where
   next = successors shape size seed
   collides = isCollider opts shape size seed
 
-  declared :: Int -> Op
+  declared :: Int -> Op m
   declared i = OpGraph
-    { predecessors: defer \_ -> written (Array.concatMap declarations (next i))
+    { predecessors: later \_ -> written (Array.concatMap declarations (next i))
     , node: Actions { shorthand: nodeName i, extension: { ref: nodeRef i, num: i, help: "graph fixture node" } }
     }
 
   declarations j = if collides j then [ declared j, impostor j ] else [ declared j ]
 
-  impostor :: Int -> Op
+  impostor :: Int -> Op m
   impostor j = OpGraph
     { predecessors: pure (Vertices [])
     , node: Actions { shorthand: nodeName j, extension: { ref: nodeRef j, num: j, help: "graph fixture node (colliding declaration)" } }
     }
 
-  written :: Array Op -> Graph Op
+  written :: Array (Op m) -> Graph (Op m)
   written xs = case opts.edges of
     AsVertices -> Vertices xs
     AsConnect -> foldr (\x acc -> Connect (Vertices [ x ]) acc) (Vertices []) xs
@@ -201,7 +201,7 @@ generateWith opts shape size seed = declared 0
 -- | the unexpanded graph: shares no code with `Salmon.Op.Dag.foldDag`, which
 -- | it is compared against. First declaration wins and no conflicts are
 -- | recorded, as in Haskell.
-dagOf :: Op -> Dag Ext
+dagOf :: forall m. Deferred m => Op m -> Dag Ext
 dagOf root =
   { nodes: Map.fromFoldable (map (\e -> Tuple e.ref e.act) entriesRev)
   , dependencies: Map.fromFoldable (map (\e -> Tuple e.ref e.deps) entriesRev)
@@ -232,8 +232,8 @@ dagOf root =
     Actions act -> Just act.extension.ref
     Actionless -> Nothing
 
-  effective :: Op -> List Op
-  effective o = foldr (\k acc -> pick k <> acc) Nil (force (predecessors o))
+  effective :: Op m -> List (Op m)
+  effective o = foldr (\k acc -> pick k <> acc) Nil (now (predecessors o))
     where
     pick k = case node k of
       Actions _ -> k : Nil

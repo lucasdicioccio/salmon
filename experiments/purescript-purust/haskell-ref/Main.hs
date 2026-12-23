@@ -7,6 +7,8 @@ salmon's own code ("Salmon.Op.*", "Test.GraphFixture").
 module Main (main) where
 
 import Control.Comonad.Cofree (Cofree (..))
+import Control.Exception (evaluate)
+import Control.Monad (replicateM_)
 import Control.Monad.Identity (Identity (..))
 import Data.Foldable (foldl', for_)
 import Data.Functor.Contravariant (contramap)
@@ -16,12 +18,17 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as Text.IO
 import qualified Data.Text.Read as Text.Read
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import System.Environment (getArgs)
+import System.Process (proc)
+import System.Mem (performMajorGC)
 import System.IO (hFlush, stdout)
 
 import Salmon.Builtin.Extension (Extension (..), evalDeps)
+import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.FoldBranch (foldBranch)
 import Salmon.Op.Actions (Act (..), Actions (..))
 import Salmon.Op.Dag (Conflict (..), Dag (..), dagEdges, dagOrder, dependantsOf, dependenciesOf, foldDag, fromMagma, leaves, roots, sameRepresentative, stuck)
@@ -32,6 +39,7 @@ import Salmon.Op.OpGraph (OpGraph (..), inject, overlaid)
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..), bindTracked, mapTracked, pureTracked, trackedGraph, using, using2, (>*<))
 import qualified Salmon.Op.Track as Track
+import Salmon.Reporter (silent)
 import Test.GraphFixture (EdgeForm (..), Options (..), Shape (..), colliderCount, counts, countEdges, countNodes, dagOf, defaultOptions, generateWith, successors)
 
 main :: IO ()
@@ -42,10 +50,27 @@ main = do
         ["fold", shape, size, seed, perMille, edges]
             | Just sh <- parseShape shape, Just e <- parseEdges edges ->
                 fold shape sh (read size) (read seed) (read perMille) e
+        ["mem", shape, size, seed, perMille, edges]
+            | Just sh <- parseShape shape, Just e <- parseEdges edges ->
+                memory shape sh (read size) (read seed) (read perMille) e
         ["expand-strict", shape, size]
             | Just sh <- parseShape shape -> expandStrict shape sh (read size)
+        ["ffi", "spawn", n] -> timedLoop "spawn" (read n) $
+            Binary.untrackedExec (Binary.Command (\() -> proc "true" [])) () "" silent
+        ["ffi", "read", n, path] -> timedLoop "read" (read n) $ do
+            contents <- Text.IO.readFile path
+            if Text.null contents then fail "empty" else pure ()
         ["int"] -> ints (length argv)
-        _ -> putStrLn "usage: demo | fold SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | int"
+        _ -> putStrLn "usage: demo | fold SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | mem SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | ffi spawn N | ffi read N PATH | int"
+
+-- | The counterpart of the port's @Migrator.Bench@.
+timedLoop :: String -> Int -> IO () -> IO ()
+timedLoop name n action = do
+    a <- getMonotonicTimeNSec
+    replicateM_ n action
+    b <- getMonotonicTimeNSec
+    peak <- statusKb "VmHWM:"
+    putStrLn (name <> "\tn=" <> show n <> "\tper_us=" <> show (fromIntegral (b - a) / 1000 / fromIntegral n :: Double) <> "\tpeak_kb=" <> show peak)
 
 parseShape :: String -> Maybe Shape
 parseShape s = case s of
@@ -163,6 +188,32 @@ fold name shape size seed perMille edges = do
             <> verdict (colliderCount opts shape size == fromIntegral (length (dagConflicts dag)))
         )
     putStrLn ("time: fold=" <> us (t1 - t0) <> " sums=" <> us (t1' - t1) <> " dagOf=" <> us (t2 - t2a) <> " stuck=" <> us (t3 - t2') <> " fromMagma=" <> us (t4 - t3))
+
+{- | The fold alone, and what the process occupied: @peak@ (@VmHWM@) when it
+was done, @held@ (@VmRSS@) then, and @live@, what GHC's last major collection
+found reachable. @live@ is what the data takes; @peak@ is what a copying
+collector needs to hold it.
+-}
+memory :: String -> Shape -> Int -> Int -> Int -> EdgeForm -> IO ()
+memory name shape size seed perMille edges = do
+    let opts = defaultOptions{optEdges = edges, optCollisions = fromIntegral perMille / 1000}
+    base <- statusKb "VmHWM:"
+    t0 <- now
+    let dag = foldDag sameRepresentative (evalDeps (generateWith opts shape size (fromIntegral seed)))
+    putStrLn ("folded: " <> weigh dag)
+    t1 <- now
+    peak <- statusKb "VmHWM:"
+    held <- statusKb "VmRSS:"
+    performMajorGC
+    live <- gcdetails_live_bytes . gc <$> getRTSStats
+    putStrLn ("mem: haskell " <> name <> " " <> show size <> " fold=" <> us (t1 - t0) <> " base=" <> show base <> " peak=" <> show peak <> " held=" <> show held <> " live=" <> show (live `div` 1024))
+    putStrLn (describe dag <> " conflicts=" <> show (length (dagConflicts dag)))
+
+statusKb :: String -> IO Int
+statusKb name = do
+    text <- readFile "/proc/self/status"
+    -- read now: a lazy read would report a later moment
+    evaluate (case [read v | l <- lines text, (n : v : _) <- [words l], n == name] of (k : _) -> k; [] -> 0)
 
 -- | For symmetry with the PureScript command. In Haskell the expansion in
 -- 'Identity' is lazy, so it is the count that visits every occurrence.

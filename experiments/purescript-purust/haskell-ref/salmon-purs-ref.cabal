@@ -15,6 +15,7 @@ executable salmon-purs-ref
                     , containers
                     , free
                     , mtl
+                    , process
                     , text
                     , salmon-core
                     , salmon-ops
