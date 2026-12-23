@@ -7461,10 +7461,49 @@ the target as it was, the manifest's `linux-aarch64` entry chosen when `uname` s
 **Never run:** a target that is not x86_64 (the aarch64 one is a `uname` that says
 so); `bootPlatform` against a target; busybox; under `run serve`; `callAsSudo`.
 
-**A static arm64 build was not made** (same feature). The build machine (x86_64) has no aarch64 binfmt handler and no
-qemu-user: `podman run --platform linux/arm64 alpine:3.22 uname -m` ends in `Exec format error` (2026-12-22). The time
-and the size stay unknown. (`podman run --platform` also moves the local tag to the other architecture's image: pull by
-digest when trying again.)
+**arm64 emulation** (`Nodes/Arm64Emulation.hs`, same feature): qemu's user-mode emulator registered with the kernel's
+`binfmt_misc`, so that arm64 programs and containers run. **A setting of the whole host's kernel; root.**
+- **The proof is a program**: `probeElf`, 171 bytes assembled in the module, run as root in an empty `chroot`. That
+  passes only with a static emulator opened at registration (the `F` flag), which is what a container needs. Run as
+  another user the check has no `chroot` and only says that arm64 programs run here.
+- **The package is installed without its recommended ones**: Debian 13's `qemu-user` recommends `qemu-user-binfmt`,
+  whose own registration covers every architecture qemu knows. Hence a node of its own rather than a `deb`, which
+  `batchPackages` does not see.
+- **Whose entry**: salmon's is `salmon-qemu-aarch64`, with `/etc/binfmt.d/salmon-qemu-aarch64.conf` for the next boot.
+  arm64 programs that run already mean nothing is registered, and `down` removes that name and file and no other.
+- A registration that does not pass the proof is taken back before `up` throws.
+- `debianEmulator` is Debian 13's. Debian 12 (`qemu-user-static`) and Ubuntu were not tried.
+
+**A static arm64 build** (`SreBox.Arm64Build`, `salmon-arm64-build config build --target NAME --output FILE
+[--emulation]`): `GuestFixtures`' Alpine recipe with an arm64 base and ghcup (`muslContainerfileOn`, which renders the
+x86_64 file as before, pinned), GHC itself emulated. Load-bearing:
+- The binary gets its declared name only after this machine read its ELF header (`elfProblem`: aarch64, no program
+  interpreter); a refused one leaves the old file. `Built` reports the SHA-256 a bootstrap manifest wants.
+- The package index is refreshed only when the project cannot be planned with the one in the volume: a newer index
+  can move a dependency and rebuild everything. A `cabal update` that was killed leaves an index cabal calls up to
+  date and cannot read, so a second failure to plan discards it (seen on the first build).
+- `--semaphore`: modules in parallel within a package; salmon's own packages are most of the work.
+- Without `--emulation` nothing of the kernel's is touched, and no root is needed where arm64 programs already run.
+- A build killed from outside can leave the container; its fixed name then refuses the next (`podman rm -f`).
+
+**Run (2026-12-22/23, x86_64 host, everything in disposable qemu/KVM guests, the host's `binfmt_misc` untouched):**
+- `Test.Arm64EmulationVmSpec` passed (4 min): arm64 alpine containers fail, run after `run up`, again after `systemctl
+  restart systemd-binfmt` and after the entry was removed by hand and re-applied, fail after `run down`; another's
+  entry is used and left alone. A real reboot was not tried, only that restart.
+- **The first arm64 build did not complete.** `salmon-migrator`, `salmon-arm64-build` with `--emulation`, a guest of 8
+  CPUs and 12 GB (8 GB from minute 86) on a loaded 8-core host. The builder image took 47 min, about 19 of them copying
+  GHC's HTML documentation one emulated process at a time. The compile was then stopped after 209 min: 138 of
+  150 dependencies and `salmon-core` were built; `crypton-x509*`, `tls`, `warp`, `jose` and seven more were not, and
+  `salmon-ops`, `salmon-ops-recipes`, `salmon-apps` had not started. **So the total time and the size are still
+  unknown**, and `placeBuilt` has never seen a real arm64 salmon binary (its tests use `probeElf`).
+- What held it back: `crypton` took about two hours, some 90 minutes of it its C files, compiled one after the other,
+  and what was left all waits for it. For scale, the x86_64 static build of `salmon-arm64-build` in the same recipe took 21 min that night.
+- Not run: the build without `--emulation`, rootless, on any host; Layer 3 specs other than the new one since
+  `Test.Harness`'s ssh arguments gained `vmSshOptions` (empty for them).
+
+`Test.Harness.withVmOnDisk` (new): a guest that copies the tree to a disk of its own and `soft-reboot`s onto it, on
+qemu's user-mode network. It writes nothing to the shared tree, needs no tap, and reaches the internet; `apt` on the 9p
+root was unusably slow (podman's packages were not unpacked after 15 minutes).
 
 **An ssh call's standard input is not public** (`Ssh.callTapped`, so every `Ssh.call*` and every `Self` call;
 feature 0d034411). It used to be in `help` verbatim and in the `ref`'s key, which for a self-call is the machine's

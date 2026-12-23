@@ -143,7 +143,10 @@ buildScript target =
         [ "set -eu"
         , "cd /src"
         , "b='--builddir=/cabal/builddir --enable-executable-static'"
-        , "cabal build $b --dry-run " <> t <> " || (cd / && cabal update)"
+        , "planned() { cabal build $b --dry-run " <> t <> "; }"
+        , "planned || (cd / && cabal update)"
+        , -- an update that was killed leaves an index cabal calls up to date and cannot read
+          "planned || (cd / && rm -rf /cabal/packages/hackage.haskell.org && cabal update)"
         , "cabal build $b -j --semaphore " <> t
         , "strip -o /out/" <> t <> " \"$(cabal list-bin $b " <> t <> " | tail -n 1)\""
         ]
