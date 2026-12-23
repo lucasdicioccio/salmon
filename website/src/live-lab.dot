@@ -1,0 +1,34 @@
+digraph livelab {
+  rankdir=TB;
+  size="5.4,9";
+  labeljust=l;
+  bgcolor="transparent";
+  node [shape=box, style="filled", fontname="Helvetica,Arial,sans-serif", fontsize=11, fillcolor="#eef2f7", color="#4a6fa5"];
+  edge [fontname="Helvetica,Arial,sans-serif", fontsize=10];
+
+  browser [label="browser", fillcolor="#f7f2ee", color="#8a6d3b"];
+
+  subgraph cluster_server {
+    label="server (one public address)"; fontname="Helvetica,Arial,sans-serif"; fontsize=11; color="#4a6fa5"; style="rounded";
+    nginx [label="nginx on 443\nreads the name asked for"];
+    projects [label="hello, draw\n(containers)"];
+    front [label="sign-in front\n(oauth2-proxy)"];
+    ks [label="kitchen-sink\nown key and certificate"];
+    hub [label="WireGuard hub\nudp 51820"];
+  }
+
+  subgraph cluster_laptop {
+    label="laptop (no open port, no root)"; fontname="Helvetica,Arial,sans-serif"; fontsize=11; color="#8a6d3b"; style="rounded";
+    kit [label="tunnel kit\n(WireGuard as a program)", fillcolor="#f7f2ee", color="#8a6d3b"];
+    app [label="the app\n(container)", fillcolor="#f7f2ee", color="#8a6d3b"];
+  }
+
+  browser -> nginx [label="HTTPS"];
+  nginx -> projects [label="HTTP"];
+  nginx -> ks [label="still encrypted"];
+  nginx -> front [label="HTTP"];
+  nginx -> hub [label="HTTP"];
+  front -> hub [label="allowed accounts only"];
+  hub -> kit [label="tunnel, dialled\nby the laptop", dir=both];
+  kit -> app [label="HTTP"];
+}
