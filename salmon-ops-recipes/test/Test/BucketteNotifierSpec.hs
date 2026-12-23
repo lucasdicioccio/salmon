@@ -46,7 +46,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes, setFileMode)
 import System.Posix.Process (getProcessID)
-import System.Posix.User (getEffectiveUserID, getRealUserID)
+import System.Posix.User (getRealUserID)
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, testCaseSteps)
@@ -141,25 +141,30 @@ tests =
             one base{notifier_image = BuildFrom pin{source_commit = "2042263"}}
             one base{notifier_image = BuildFrom pin{source_repository = "https://x.example/a b"}}
             one base{notifier_image = BuildFrom pin{source_builder_image = "docker.io/library/haskell:9.10.3"}}
-        , testCase "no admin secret: accepted for a rootless notifier published on loopback, on any podman network" $
-            forM_ [open, open{notifier_publish_address = "127.1.2.3"}, open{notifier_network = Just "apps"}] $ \n -> do
+        , testCase "no admin secret: accepted on loopback, rootless or a system service, on any podman network" $
+            forM_ [f scope | scope <- [open, openSystem], f <- [id, \n -> n{notifier_publish_address = "127.1.2.3"}, \n -> n{notifier_network = Just "apps"}]] $ \n -> do
                 assertEqual "" [] (Notifier.reachableFromElsewhere n)
                 assertEqual "" [] (Notifier.notifierProblems n)
-        , testCase "no admin secret: refused wherever another machine could reach it, and each is fine with one" $
+        , testCase "no admin secret: refused on any other address in either scope, and each is fine with one" $
             forM_
-                [ ("published on every address", open{notifier_publish_address = "0.0.0.0"})
-                , ("published on a private address", open{notifier_publish_address = "192.168.1.2"})
-                , ("an address that only looks like loopback", open{notifier_publish_address = "12.7.0.1"})
-                , ("a system service", open{notifier_user_unit_dir = Nothing})
-                , ("a system service on a network of its own", open{notifier_user_unit_dir = Nothing, notifier_network = Just "apps"})
+                [ (scopeName <> what, n{notifier_publish_address = address})
+                | (scopeName, n) <- [("rootless, ", open), ("a system service, ", openSystem), ("a system service on a network, ", openSystem{notifier_network = Just "apps"})]
+                , (what, address) <-
+                    [ ("every address", "0.0.0.0")
+                    , ("a private address", "192.168.1.2")
+                    , ("an address that only looks like loopback", "12.7.0.1")
+                    ]
                 ]
                 $ \(what, n) -> do
                     assertEqual (what <> show (Notifier.notifierProblems n)) 1 (length (Notifier.notifierProblems n))
                     assertEqual (what <> ", with a secret") [] (Notifier.notifierProblems n{notifier_admin_secret_file = base.notifier_admin_secret_file})
         , testCase "no admin secret: the host's network stays refused, declared or from podman's configuration" $ do
-            assertBool "host" (not (null (Notifier.notifierProblems open{notifier_network = Just "host"})))
+            forM_ [open, openSystem] $ \n ->
+                assertBool "host" (not (null (Notifier.notifierProblems n{notifier_network = Just "host"})))
             let networks n = filter ("Network=" `Text.isPrefixOf`) (Text.lines (Quadlet.renderContainer (Notifier.serviceContainer n)))
             assertEqual "" ["Network=private"] (networks open)
+            assertEqual "" ["Network=private"] (networks openSystem)
+            assertEqual "" [] (Quadlet.containerProblems (Notifier.serviceContainer openSystem))
             assertEqual "" ["Network=apps"] (networks open{notifier_network = Just "apps"})
             assertEqual "" [] (Quadlet.containerProblems (Notifier.serviceContainer open))
         , testCase "a declaration with an admin secret renders what it did when the secret was mandatory" $ do
@@ -254,17 +259,18 @@ tests =
                 assertBool why ("salmon does not make one" `Text.isInfixOf` Text.pack why)
                 present <- doesFileExist path
                 assertBool "a master key was made" (not present)
-        , testCase "the environment file without an admin secret: no such line, a note that says so, and never as root" $ withSecrets $ \n -> do
+        , testCase "the environment file without an admin secret: no such line, and a note that says who gets in" $ withSecrets $ \n -> do
             env <- environmentNode n{notifier_admin_secret_file = Nothing}
+            let saysRouted = any (\t -> "no admin secret" `Text.isPrefixOf` t && "able to route to the container's own address" `Text.isInfixOf` t)
             assertBool "no note says it" (any ("no admin secret" `Text.isPrefixOf`) env.notes)
-            uid <- getEffectiveUserID
-            if uid == 0
-                then refusal env >>= \why -> assertBool why ("rootless" `Text.isInfixOf` Text.pack why)
-                else do
-                    env.up
-                    written <- C8.readFile (Notifier.environmentPath n)
-                    assertBool "the variable is there" (not ("NOTIFIER_ADMIN_SECRET" `C8.isInfixOf` written))
-                    isSuccess env.check >>= assertBool "unsatisfied right after up"
+            system <- environmentNode n{notifier_admin_secret_file = Nothing, notifier_user_unit_dir = Nothing}
+            rootless <- environmentNode n{notifier_admin_secret_file = Nothing, notifier_user_unit_dir = open.notifier_user_unit_dir}
+            assertBool "a system service's exposure is not in its notes" (saysRouted system.notes)
+            assertBool "a rootless one claims it" (not (saysRouted rootless.notes))
+            env.up
+            written <- C8.readFile (Notifier.environmentPath n)
+            assertBool "the variable is there" (not ("NOTIFIER_ADMIN_SECRET" `C8.isInfixOf` written))
+            isSuccess env.check >>= assertBool "unsatisfied right after up"
         , testCase "the environment file: another master key is refused, and so is none, leaving the file" $ withSecrets $ \n -> do
             env <- environmentNode n
             env.up
@@ -295,9 +301,13 @@ tests =
 base :: Notifier
 base = Notifier.notifierDefaults
 
--- | Without an admin secret, where that is allowed.
+-- | Without an admin secret, rootless on loopback.
 open :: Notifier
 open = base{notifier_admin_secret_file = Nothing, notifier_user_unit_dir = Just "/home/op/.config/containers/systemd"}
+
+-- | The same as a system service.
+openSystem :: Notifier
+openSystem = open{notifier_user_unit_dir = Nothing}
 
 provided :: Provided
 provided =

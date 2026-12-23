@@ -39,12 +39,11 @@ one @0600@ file the containers read; the quadlets watch it by a keyed digest.
   @psql@ as an argument, at every start, so a password in it would be in the
   process list of the host. The password goes in @PGPASSWORD@, which libpq
   reads in the program and in the @psql@ it starts alike.
-* __The admin secret is optional only where nothing but this machine reaches
-  the notifier__ ('reachableFromElsewhere'), and required otherwise. Without
-  one, upstream lets anybody who can reach the port create channels, and the
-  program listens on every interface of its network namespace (it has no
-  option for that), so a loopback published address is not enough. An empty
-  file is refused, never read as "no secret".
+* __The admin secret is optional only for a notifier published on loopback__
+  ('reachableFromElsewhere'), and required otherwise. Without one, upstream
+  lets anybody who can reach the port create channels. For a system service
+  loopback is not a complete answer: see /Exposure/. An empty file is
+  refused, never read as "no secret".
 * __A master key is never made and never replaced.__ A missing file fails;
   so does one whose key is not the one in the environment file already there,
   since a changed key makes every signed channel refuse its deliveries.
@@ -55,11 +54,23 @@ The port is published on 'notifier_publish_address', loopback unless stated.
 The program speaks plain HTTP: put a TLS edge in front of it rather than
 publishing it wider.
 
-A notifier with no admin secret is a rootless one published on @127.x.x.x@.
-Every process of the machine, whoever runs it, and every container on
+A notifier with no admin secret is one published on @127.x.x.x@. Every
+process of the machine, whoever runs it, and every container on
 'notifier_network' can then create channels. An edge in front of it counts as
 such a process: one that forwards the admin routes opens them to its own
 clients, which this module cannot see.
+
+__Known exposure of a system service without an admin secret.__ The program
+listens on every address of its container (it has no option for that), and a
+rootful container's address is on a bridge of the machine. Podman's
+forwarding rules do not drop what a neighbour routes to that address, so
+another machine able to route to it may reach the notifier, unpublished port
+and all, and create channels. On a macvlan or ipvlan 'notifier_network' the
+address is on the machine's own network, with nothing to route. The same
+holds for root's own user manager, whose containers are rootful. This was
+read from podman's rules, not tried from another machine. Declare the secret
+where the neighbours are not trusted; a rootless container has no such
+address.
 
 = Down
 
@@ -119,7 +130,6 @@ import qualified Network.HTTP.Client as HTTP
 import Network.HTTP.Types.Status (statusCode)
 import System.Directory (doesFileExist)
 import System.FilePath (isAbsolute, (</>))
-import System.Posix.User (getEffectiveUserID)
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import Text.Read (readMaybe)
@@ -170,7 +180,9 @@ data Notifier
     -- either ('Postgres.userPassFile' takes the file as it is)
     , notifier_admin_secret_file :: Maybe FilePath
     -- ^ absent, anybody who reaches the notifier creates channels: refused
-    -- unless only this machine does ('reachableFromElsewhere')
+    -- unless it is published on loopback ('reachableFromElsewhere'). __In
+    -- system scope another machine able to route to the container's own
+    -- address may still reach it__ (the module header, /Exposure/).
     , notifier_master_key_file :: Maybe FilePath
     -- ^ what @notifier gen-secret master-key@ printed. Absent: signed
     -- channels and forwarders are off.
@@ -322,23 +334,18 @@ notifierProblems n =
         [name, hex] -> not (Text.null name) && Text.all (\c -> alnum c || c `elem` ("-._/:" :: String)) name && Text.length hex == 64 && lowerHex hex
         _ -> False
 
-{- | Why something outside this machine could reach the notifier, as far as
-its declaration can tell; empty when nothing could.
+{- | Why the published address lets something outside this machine reach the
+notifier; empty when it is a loopback one.
 
-A loopback published address says who reaches the /published/ port. The
-program itself listens on every address of its container, so the container's
-own address counts too:
-
-* rootless, that address is in a network namespace of the user's, which
-  nothing outside the machine has a route into, whatever the podman network;
-* a system service's is on a bridge of the machine, whose forwarding rules
-  (netavark's) accept what a neighbour routes there, or, with a macvlan
-  network, on the machine's own network.
+It speaks of the /published/ port alone. The container's own address counts
+too, since the program listens on it: rootless, it is in a network namespace
+of the user's, which nothing outside the machine has a route into; a system
+service's may be reached by a machine that routes to it, which is accepted
+and written down (the module header, /Exposure/) rather than refused.
 -}
 reachableFromElsewhere :: Notifier -> [Text]
 reachableFromElsewhere n =
     ["it is published on " <> n.notifier_publish_address <> ", which is not loopback" | not ("127." `Text.isPrefixOf` n.notifier_publish_address)]
-        <> ["the container of a system service has an address other machines may be routed to, whatever address the port is published on" | isNothing n.notifier_user_unit_dir]
 
 quoted :: Text -> Text
 quoted t = "\"" <> t <> "\""
@@ -640,10 +647,16 @@ environmentFile n =
                 a.notes
                     <> [ "connects to " <> databaseUrl n
                        , "password from " <> Text.pack n.notifier_database_passfile
-                       , maybe "no admin secret: anybody on this machine can create channels" (("admin secret from " <>) . Text.pack) n.notifier_admin_secret_file
+                       , maybe noSecret (("admin secret from " <>) . Text.pack) n.notifier_admin_secret_file
                        , maybe "no master key: signed channels and forwarders are off" (("master key from " <>) . Text.pack) n.notifier_master_key_file
                        ]
             }
+
+    noSecret =
+        "no admin secret: anybody on this machine can create channels"
+            <> if isNothing n.notifier_user_unit_dir
+                then ", and so may another machine able to route to the container's own address"
+                else ""
 
 readEnvironment :: Notifier -> IO Text
 readEnvironment n = do
@@ -653,10 +666,6 @@ readEnvironment n = do
     when (Text.encodeUtf8 password /= raw) $
         refuse ["the database password's file ends with a line break, which would be part of the role's password: " <> Text.pack n.notifier_database_passfile]
     admin <- traverse (readSecret "admin secret") n.notifier_admin_secret_file
-    -- root's own user manager runs rootful containers: see 'reachableFromElsewhere'
-    uid <- getEffectiveUserID
-    when (isNothing admin && uid == 0) $
-        refuse ["without an admin secret the notifier has to be rootless, and this is root: declare the secret's file, or run as another user"]
     key <- traverse readMasterKey n.notifier_master_key_file
     current <- currentMasterKey
     when (not (isNothing current) && current /= key) $
