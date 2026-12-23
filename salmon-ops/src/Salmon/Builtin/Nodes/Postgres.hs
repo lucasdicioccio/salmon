@@ -712,7 +712,11 @@ adminScript r psql = adminScriptAs r (postgresAdmin psql)
 
 {- | 'adminScript' with its @psql@ run by this 'Invoker' (see
 'postgresAdmin'). The copy is readable by the invoker's account
-('adminScriptOwnershipFor').
+('adminScriptOwnershipFor'), so for any identity but 'RunAsSelf' it waits for
+whatever may create that account: the database (whose server's packages
+create @postgres@ on Debian; @postgresql-client@ does not), the invoker's
+binary and its 'invoker_identity'. On a machine without the account the copy
+used to fail with @no such group@ whenever it ran first (feature @7c50260c@).
 -}
 adminScriptAs ::
     Reporter Report ->
@@ -727,7 +731,7 @@ adminScriptAs r psql port mkdb dbname file =
         withFile file $ \path ->
             let accessiblePath = adminScriptCopyPath path
              in withInvoker psql (psqlAdminRun port) (AdminScript dbname accessiblePath) $ \up ->
-                    op "pg-admin-script" (deps [run mkdb dbname, FS.fileCopyWith (adminScriptOwnershipFor psql.invoker_runAs) path accessiblePath `inject` enclosingdir]) $ \actions ->
+                    op "pg-admin-script" (deps [run mkdb dbname, foldl inject (FS.fileCopyWith (adminScriptOwnershipFor psql.invoker_runAs) path accessiblePath `inject` enclosingdir) accountReady]) $ \actions ->
                         actions
                             { ref = postgresAdminRef psql "pg-admin-script" path
                             , up = up (r2 accessiblePath)
@@ -736,6 +740,14 @@ adminScriptAs r psql port mkdb dbname file =
   where
     enclosingdir :: Op
     enclosingdir = FS.dir (FS.Directory adminScriptDir)
+
+    -- What may create the account the copy is given to. The database is the
+    -- one that matters by default: its server's packages make @postgres@,
+    -- the client package that brings @psql@ does not.
+    accountReady :: [Op]
+    accountReady = case psql.invoker_runAs of
+        RunAsSelf -> []
+        who -> [run mkdb dbname, justInstall psql.invoker_binary, run psql.invoker_identity who]
 
     r2 path = contramap (PGAdminScript path) r
 

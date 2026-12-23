@@ -718,7 +718,7 @@ patroniMemberWith opts r systemctl patroniBin c =
     prereqs =
         op
             "patroni-setup"
-            (deps ([justInstall patroniBin, configFile, secrets, mask, pgConfSeed c] <> [newClusterDefaults c | c.pat_failsafe_at_bootstrap]))
+            (deps ([justInstall patroniBin, configFile, secrets, mask, pgConfSeedAfter [justInstall patroniBin] c] <> [newClusterDefaults c | c.pat_failsafe_at_bootstrap]))
             id
 
     -- before patroni.yml is rewritten, what the running Patroni started with is
@@ -729,8 +729,9 @@ patroniMemberWith opts r systemctl patroniBin c =
             (\e -> e{up = recordStartSettings c >> e.up})
             (FS.filecontentsInSharedDir (FS.FileContents (patroniFile c) (renderPatroni c)))
 
-    -- the credentials file is somebody else's to write; failing when it is missing is this node's job
-    secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode))
+    -- the credentials file is somebody else's to write; failing when it is missing is this node's job.
+    -- After the packages, which create 'pat_user' (as for the seed's directory).
+    secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode)) `inject` justInstall patroniBin
 
     mask = Systemd.maskedUnit r systemctl Systemd.System (debianClusterUnit c)
 
@@ -1562,7 +1563,14 @@ run. So an empty one is laid down, once: afterwards the file is Patroni's
 (either name counts as present) and is never rewritten here.
 -}
 pgConfSeed :: PatroniConfig -> Op
-pgConfSeed c =
+pgConfSeed = pgConfSeedAfter []
+
+{- | 'pgConfSeed' with the directory given to 'pat_user' only after these
+nodes: 'patroniMemberWith' passes Patroni's install, whose packages create
+that account.
+-}
+pgConfSeedAfter :: [Op] -> PatroniConfig -> Op
+pgConfSeedAfter before c =
     op "patroni-pg-conf-seed" (deps [ownedDir]) $ \actions ->
         actions
             { help = "a postgresql.conf for Patroni to build on, in " <> Text.pack (pgConfigDir c)
@@ -1578,5 +1586,9 @@ pgConfSeed c =
   where
     seed = pgConfigDir c </> "postgresql.conf"
     ownedDir =
-        FS.ownedFile (FS.FileOwnership (pgConfigDir c) (Just c.pat_user) Nothing (0o755 :: Posix.FileMode))
-            `inject` FS.dir (FS.Directory (pgConfigDir c))
+        foldl
+            inject
+            ( FS.ownedFile (FS.FileOwnership (pgConfigDir c) (Just c.pat_user) Nothing (0o755 :: Posix.FileMode))
+                `inject` FS.dir (FS.Directory (pgConfigDir c))
+            )
+            before

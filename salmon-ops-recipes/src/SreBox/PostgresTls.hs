@@ -70,7 +70,7 @@ import System.FilePath ((</>))
 import System.Posix.Types (FileMode)
 
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary)
+import Salmon.Builtin.Nodes.Binary (Binary, justInstall)
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Postgres as Postgres
@@ -194,6 +194,8 @@ postgresClientCertAuth r psql pgctl materialTrack cfg =
                 , FS.ownedMode = mode
                 }
             `inject` run materialTrack cfg.pgcc_tls
+            -- postgresql-common creates the owner's account
+            `inject` justInstall pgctl
 
 -------------------------------------------------------------------------------
 -- Material

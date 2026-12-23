@@ -341,7 +341,8 @@ checkInfo c interpret = do
 
 {- | The binary, @pgbackrest.conf@, the log directory, a posix repository's
 directory, and the secrets fragment's ownership. A missing fragment is a
-failure: writing it is somebody else's job.
+failure: writing it is somebody else's job. What is given to 'pbr_user' waits
+for the binary's install, whose packages create @postgres@ on Debian.
 -}
 configuration :: Track' (Binary "pgbackrest") -> PgBackRestConfig -> Op
 configuration bin c =
@@ -356,11 +357,12 @@ configuration bin c =
     owned path =
         FS.ownedFile (FS.FileOwnership path (Just c.pbr_user) Nothing (0o750 :: Posix.FileMode))
             `inject` FS.dir (FS.Directory path)
+            `inject` justInstall bin
     repoDir = case c.pbr_repo of
         PosixRepo path -> [owned path]
         S3Repo{} -> []
     secrets =
-        [ FS.ownedFile (FS.FileOwnership f (Just c.pbr_user) Nothing (0o600 :: Posix.FileMode))
+        [ FS.ownedFile (FS.FileOwnership f (Just c.pbr_user) Nothing (0o600 :: Posix.FileMode)) `inject` justInstall bin
         | Just f <- [c.pbr_secrets_file]
         ]
 

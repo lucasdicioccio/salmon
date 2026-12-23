@@ -1,5 +1,6 @@
 module Main (main) where
 
+import qualified Test.AccountOrderingSpec as AccountOrderingSpec
 import qualified Test.AptRepositorySpec as AptRepositorySpec
 import qualified Test.AmendNodeSpec as AmendNodeSpec
 import qualified Test.BuiltinCardsSpec as BuiltinCardsSpec
@@ -250,7 +251,7 @@ bounded = adjustOption $ \t -> case t of
     given -> given
 
 main :: IO ()
-main = JWTSigningSpec.unlessSigningChild $ do
+main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChild $ do
     lease <- leaseConfigFromEnv
     defaultMain $
         testGroup
@@ -285,6 +286,8 @@ main = JWTSigningSpec.unlessSigningChild $ do
                     MonitoringSystemdSpec.tests
                   , -- an Alpine container and an nft shim on PATH: about ten seconds
                     NetfilterVmsSpec.sandboxTests
+                  , -- two containers of its own, no PATH shim, real packages: about two minutes
+                    AccountOrderingSpec.sandboxTests
                   , PgBouncerScramSpec.tests
                   , DebootstrapSpec.tests
                   , -- these two shim PATH, which is process-global
@@ -448,6 +451,7 @@ main = JWTSigningSpec.unlessSigningChild $ do
             , PostgresTemplateSpec.tests
             , PostgresUserSpec.tests
             , PostgresAdminInvokerSpec.tests
+            , AccountOrderingSpec.tests
             , PostgresQueryInvokerSpec.tests
             , PostgresRemoteSpec.tests
             , PostgresTemplateRemoteSpec.tests

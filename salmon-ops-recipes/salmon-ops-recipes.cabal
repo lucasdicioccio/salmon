@@ -315,6 +315,7 @@ test-suite salmon-ops-recipes-test
                     , Test.SecretDeliverySpec
                     , Test.PodmanCommandSpec
                     , Test.JWTSigningSpec
+                    , Test.AccountOrderingSpec
                     , Test.LedgerSpec
                     , Test.MigratorTemplateSpec
                     , Test.PgBackupSpec

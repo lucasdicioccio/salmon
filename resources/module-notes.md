@@ -552,8 +552,8 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
     files and exit codes in 16 steps, each on the other's directives too; both on a bare image that installs the
     packages. **Not run:** `--conninfo` (not ported), md5 verifiers, non-ASCII passwords, other PostgreSQL versions,
     aarch64 or static builds of it.
-  - **Found on the way, not fixed:** `adminScript`'s file copy is given to the group `postgres` with no edge on
-    the package that creates it. `run up` on a bare machine installs first only by the order of the hashes.
+  - **Found on the way, fixed by feature `7c50260c`:** `adminScript`'s file copy was given to the group `postgres`
+    with no edge on the package that creates it.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
@@ -3980,6 +3980,34 @@ of the old renderer by QuickCheck).
   unchanged); Layer 1, `Test/FilesystemSpec.hs` (`down` of a self-copy, a differently spelled one, a symlinked
   source, under `fileCopy` and `fileCopyWith`, keeps the file; a real copy is still removed). **Not run**: an
   absolute-path `adminScript` end to end (`/opt` needs root here), nor a transition from an old binary.
+- **What is given to an account waits for what creates it** (feature `7c50260c`). `adminScriptAs`'s copy (group
+  `postgres`, or the invoker's) stood on its directories only, so on a machine without the group it failed with
+  `getGroupEntryForName: does not exist (no such group)` whenever it ran before the packages. **The `psql` install is
+  not enough**: Debian's `postgresql-client` creates no account, `postgresql-common` (which the server and
+  `pgbackrest` pull in) does. So for any identity but `RunAsSelf` the copy now waits for `run mkdb dbname`, the
+  invoker's binary and its `invoker_identity`; through `RunAsSelf` the graph is unchanged.
+  - **Consequence:** a `mkdb` that itself depends on a copy of the *same* script file is now a cycle (reported
+    `Blocked`); through one identity it already was one, on the script node.
+  - **The same edge, added next door:** `PgBackRest.configuration` (log directory, posix repository, secrets
+    fragment: after the binary's install), `Patroni.patroniMemberWith` (credentials file and, through
+    `pgConfSeedAfter`, Postgres' configuration directory: after Patroni's install), `SreBox.PostgresTls`'s
+    `postgresClientCertAuth` (key, certificate and CA: after `pg_ctlcluster`'s install, `postgresql-common`), and
+    `Git.repo`/`repoFull` under another account (the clone directory: after `invoker_identity`). Only edges changed:
+    no `ref`, `help`, `notes` or rendered file.
+  - **Already right:** `PgBouncer` (`configFilesAfter`), its exporter, `Etcd` with `mo_own_files`,
+    `ControlPlane.Patroni.Ops.patroniBinary`; `userScript` gives no file to anybody, the `pg_hba` lines are written
+    by the cluster command itself.
+  - **Not done, each needs an argument of its own:** `Cabal.installWith`/`sdistWith` and `Spago.bundleAppWith` take an
+    `Ownership` and no `invoker_identity`; `Patroni.pgConfSeed` and `PgBouncer.configFiles` called on their own know
+    no install (use the `After` variants).
+  - **Run**: before the fix, `salmon-migrator run serve` in an `ubuntu:26.04` container failed the copy on its first
+    pass and blocked the scripts (tending repaired it later); its `run up` did not fail, because the batched install
+    comes first there. `Test/AccountOrderingSpec.hs`: Layer 0 on every edge above, and Layer 2, which re-executes
+    the test binary in a container of the host's own distribution without the account and brings an admin script and
+    a pgBackRest configuration up with the sequential and the concurrent driver (real packages, needs the network).
+    With the fix taken out, both drivers fail on the script's copy and on pgBackRest's paths, and each Layer 0 case
+    but the `RunAsSelf` one fails. **Not run:** the Patroni, `PostgresTls` and `Git` edges beyond Layer 0; Debian
+    images (only `ubuntu:26.04`, and `debian:trixie` to see which package creates the group).
 - **`fileCopy`/`fileCopyWith` `up` refuses a copy onto its own source** (feature `9661fa9d`, owner's decision after
   the audit of `230f5339`: "refuse in up"). Before, `down` already left such a target, but `up` rewrote the source in
   place (`fileCopyWith`: renamed a fresh file over it with the declared owner and mode, e.g. `postgres`/`0640`).
