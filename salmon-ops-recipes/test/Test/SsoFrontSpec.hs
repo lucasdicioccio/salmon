@@ -21,6 +21,7 @@ import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (Gen, counterexample, elements, forAll, listOf, oneof, resize, testProperty, (==>))
 
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -110,12 +111,70 @@ tests =
             one googleFront{Sso.ssoClientSecretFile = "client-secret"}
             one googleFront{Sso.ssoCookieSecretFile = "/srv/a:b/cookie"}
             one googleFront{Sso.ssoCookieSecretFile = "/srv/sso/client-secret"}
-            one googleFront{Sso.ssoUpstreamSocket = "/serve.sock"}
+            one googleFront{Sso.ssoUpstream = Sso.UpstreamSocket "/serve.sock"}
             one googleFront{Sso.ssoClientId = ""}
             one googleFront{Sso.ssoPublicUrl = "http://ops.example.net"}
             one googleFront{Sso.ssoPublicUrl = "https://ops.example.net/serve"}
             one googleFront{Sso.ssoProvider = Sso.Oidc "http://idp.example.net"}
             one githubFront{Sso.ssoListen = Sso.ListenLoopback 0}
+            one tunnelFront{Sso.ssoListen = Sso.ListenHostLoopback 65536}
+            one tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp "10.0.0.2/x" 8080}
+            one tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp "10.0.0.2" 0}
+            one tunnelFront{Sso.ssoAllow = Sso.AllowGitHubLogins []}
+        , testCase "a TCP upstream, in the host's network: the quadlet" $ do
+            assertEqual "" [] (Sso.frontProblems tunnelFront)
+            assertEqual "" [] (Quadlet.containerProblems (Sso.frontContainer tunnelFront))
+            assertEqual
+                ""
+                ( Text.unlines
+                    [ "[Unit]"
+                    , "Description=sso front serve-sso (salmon)"
+                    , ""
+                    , "[Container]"
+                    , "ContainerName=serve-sso"
+                    , "Image=quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+                    , "Exec=--provider=github --client-id=Iv1.0123456789abcdef --client-secret-file=/run/secrets/sso/client-secret --cookie-secret-file=/run/secrets/sso/cookie-secret --cookie-secure=true --cookie-samesite=lax --redirect-url=https://ops.example.net/oauth2/callback --upstream=http://10.0.0.2:8080/ --skip-provider-button=true --session-cookie-minimal=true --github-user=alice --email-domain=* --http-address=127.0.0.1:4181 --reverse-proxy=true"
+                    , "Volume=/srv/sso/client-secret:/run/secrets/sso/client-secret:ro"
+                    , "Volume=/srv/sso/cookie-secret:/run/secrets/sso/cookie-secret:ro"
+                    , "Network=host"
+                    , "DropCapability=ALL"
+                    , "ReadOnly=true"
+                    , "NoNewPrivileges=true"
+                    , ""
+                    , "[Service]"
+                    , "Restart=on-failure"
+                    , ""
+                    , "[Install]"
+                    , "WantedBy=multi-user.target"
+                    ]
+                )
+                (Quadlet.renderContainer (Sso.frontContainer tunnelFront))
+        , testCase "a host's loopback upstream needs the host's network" $ do
+            let to h l = Sso.frontProblems tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp h 8080, Sso.ssoListen = l}
+            assertEqual "" [] (to "127.0.0.1" (Sso.ListenHostLoopback 4181))
+            mapM_ (\h -> assertEqual (Text.unpack h) 1 (length (to h (Sso.ListenLoopback 4181)))) ["127.0.0.1", "localhost", "::1"]
+            assertBool "an IPv6 address is bracketed" ("--upstream=http://[fd00::2]:8080/" `elem` Sso.frontArgs tunnelFront{Sso.ssoUpstream = Sso.UpstreamTcp "fd00::2" 8080})
+        , testCase "nobody: an empty email file, no domain, no login, whatever the provider" $
+            mapM_
+                ( \front -> do
+                    let s = front{Sso.ssoAllow = Sso.AllowNobody}
+                        args = Sso.frontArgs s
+                        dag = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp s))
+                    assertEqual "" [] (Sso.frontProblems s)
+                    assertBool (show args) ("--authenticated-emails-file=/etc/sso/allowed-emails" `elem` args)
+                    assertBool (show args) (not (any (\a -> any (`Text.isPrefixOf` a) ["--email-domain", "--github-user"]) args))
+                    file <- maybe (assertFailure "no allow-list") pure (Map.lookup (mkRef "file-contents" ("/etc/salmon-sso/serve-sso/allowed-emails" :: FilePath)) (Dag.dagNodes dag))
+                    assertBool (show file.extension.notes) (any (FS.hashBytes "" `Text.isInfixOf`) file.extension.notes)
+                )
+                [googleFront, tunnelFront, googleFront{Sso.ssoProvider = Sso.Oidc "https://idp.example.net"}]
+        , testProperty "a front that is not refused never lets every email in without a login list" $
+            forAll (elements [Sso.Google, Sso.GitHub, Sso.Oidc "https://idp.example.net"]) $ \provider ->
+                forAll (oneof [Sso.AllowEmails <$> names "@example.net", Sso.AllowGitHubLogins <$> names "", pure Sso.AllowNobody]) $ \allow ->
+                    let s = googleFront{Sso.ssoProvider = provider, Sso.ssoAllow = allow}
+                        args = Sso.frontArgs s
+                        logins = [l | a <- args, Just l <- [Text.stripPrefix "--github-user=" a]]
+                     in null (Sso.frontProblems s) ==>
+                            counterexample (show args) ("--email-domain=*" `notElem` args || any (not . Text.null) logins)
         , testCase "the quadlet stands on the allow-list file and the caller's prerequisites" $ do
             let dag = Dag.foldDag Dag.sameRepresentative (evalDeps (frontOp googleFront))
                 quadletFile = mkRef "file-contents" ("/etc/containers/systemd/serve-sso.container" :: FilePath)
@@ -197,6 +256,26 @@ githubFront =
         { Sso.ssoScope = Systemd.User
         , Sso.ssoUnitDir = "/home/op/.config/containers/systemd"
         }
+
+tunnelFront :: Sso.SsoFront
+tunnelFront =
+    ( Sso.ssoTo
+        (Podman.ContainerName "serve-sso")
+        "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+        Sso.GitHub
+        (Sso.AllowGitHubLogins ["alice"])
+        "Iv1.0123456789abcdef"
+        "/srv/sso/client-secret"
+        "/srv/sso/cookie-secret"
+        "https://ops.example.net"
+        (Sso.UpstreamTcp "10.0.0.2" 8080)
+        (Sso.ListenHostLoopback 4181)
+    )
+        { Sso.ssoMinimalSession = True
+        }
+
+names :: Text -> Gen [Text]
+names suffix = map ((<> suffix) . Text.pack) <$> resize 4 (listOf (resize 5 (listOf (elements "ab-c"))))
 
 frontOp :: Sso.SsoFront -> Op
 frontOp = Sso.ssoFront silent ignoreTrack ignoreTrack

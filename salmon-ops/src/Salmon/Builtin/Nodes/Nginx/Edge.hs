@@ -141,6 +141,10 @@ data EdgeConfig
     , edge_unknown_name :: Maybe Text
     -- ^ one line of plain text sent with the 404 for a name with no route;
     -- 'Nothing' is nginx's own page
+    , edge_connect_timeout :: Maybe Int
+    -- ^ seconds a route's upstream has to take the connection before the
+    -- visitor gets a 504; 'Nothing' renders nothing (nginx's 60). For
+    -- upstreams that can vanish without a refusal, as the far end of a tunnel.
     }
     deriving (Show)
 
@@ -160,6 +164,7 @@ edgeConfig tls routes =
         , edge_passthrough = []
         , edge_loopback_ports = (8443, 8442)
         , edge_unknown_name = Nothing
+        , edge_connect_timeout = Nothing
         }
 
 mainPath :: EdgeConfig -> FilePath
@@ -200,6 +205,7 @@ validate cfg =
         , ["passthrough " <> quoted p.passthrough_name <> " has port " <> tshow n <> ", which is not a port" | p <- cfg.edge_passthrough, let n = p.passthrough_to.upstream_port, n < 1 || n > 65535]
         , ["loopback ports " <> tshow a <> " and " <> tshow b <> " are not two ports other than 80 and 443" | not (null cfg.edge_passthrough), let (a, b) = cfg.edge_loopback_ports, a == b || any (\n -> n < 1 || n > 65535 || n `elem` [80, 443]) [a, b]]
         , ["the text for an unknown name is not one line nginx can read between double quotes" | Just t <- [cfg.edge_unknown_name], Text.null t || Text.any (\c -> Char.isControl c || c `elem` ("\"\\$" :: String)) t]
+        , ["the connect timeout " <> tshow n <> " is not in 1..75 seconds" | Just n <- [cfg.edge_connect_timeout], n < 1 || n > 75]
         , ["path " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | p <- paths, not (plainPath p)]
         , ["worker user " <> quoted cfg.edge_worker_user <> " is not a user name" | not (userName cfg.edge_worker_user)]
         ]
@@ -282,7 +288,10 @@ renderMain cfg =
                 , "        '' close;"
                 , "    }"
                 , ""
-                , "    include " <> Text.pack (routeTablePath cfg) <> ";"
+                ]
+            , mconcat [["    proxy_connect_timeout " <> tshow n <> "s;", ""] | Just n <- [cfg.edge_connect_timeout]]
+            ,
+                [ "    include " <> Text.pack (routeTablePath cfg) <> ";"
                 , "}"
                 ]
             ]

@@ -4,7 +4,8 @@
 run __on that machine__, as root. "SreBox.MicroDNSZone" serves the names.
 
 * __Projects__ ('sites_projects'): @NAME.'sites_projects_domain'@ goes to a
-  container on this machine or to an address it can reach. All of them share
+  container on this machine, to an address it can reach, or to a sign-in
+  front ("SreBox.SsoFront") before either. All of them share
   one wildcard certificate, ordered with a DNS-01 challenge through the
   zone's microdns, and TLS ends in nginx ("Salmon.Builtin.Nodes.Nginx.Edge").
   A name no project has gets a 404, with a valid certificate.
@@ -15,6 +16,12 @@ run __on that machine__, as root. "SreBox.MicroDNSZone" serves the names.
 * __Renewal of the wildcard__: a daily timer applies the 'Renew' part of the
   declaration again (the certificate's check, and nginx restarted when the
   certificate changed).
+* __A tunnel__ ('sites_tunnel', optional): a WireGuard hub
+  ("SreBox.WireGuardMesh") that machines without a public address dial, so a
+  project can be on one of them ("SreBox.TunnelledApp" is their side). The
+  hub answers what the projects ask and accepts nothing new from a spoke.
+  The interface is not kept over a reboot by itself: with a tunnel, the
+  renewal's timer also fires after a boot and puts it back.
 
 __The certificate authority is part of every certificate's path__, so going
 from Let's Encrypt's staging to production orders a new certificate and
@@ -35,6 +42,9 @@ module SreBox.PublicSites (
     Project (..),
     Backend (..),
     ContainerProject (..),
+    SignIn (..),
+    Hub (..),
+    Spoke (..),
     Site (..),
     Directive (..),
     problems,
@@ -44,6 +54,12 @@ module SreBox.PublicSites (
     projectName,
     edgeConfigOf,
     containerOf,
+    frontOf,
+    signInSecrets,
+    usableSecret,
+    hubHost,
+    hubKeyPath,
+    overlapping,
     siteStart,
     siteUnit,
     siteStateDir,
@@ -63,6 +79,7 @@ module SreBox.PublicSites (
 import Control.Exception (throwIO)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Char8 as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Char as Char
 import Data.List (group, sort)
@@ -75,9 +92,13 @@ import Options.Applicative (command, fullDesc, header, helper, info, long, metav
 import qualified Options.Applicative as Options
 import Options.Generic (ParseRecord (..))
 import System.Directory (createDirectoryIfMissing)
+import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.Posix.Files (setFileMode)
+import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.Process.ListLike (proc)
 
+import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
@@ -91,9 +112,11 @@ import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
+import qualified Salmon.Builtin.Nodes.Secrets as Secrets
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
 import qualified Salmon.Builtin.Nodes.Ufw as Ufw
+import qualified Salmon.Builtin.Nodes.WireGuard as WG
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
@@ -104,13 +127,23 @@ import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import qualified SreBox.CertSigning as CertSigning
 import SreBox.DnsFanout (parseIPv4, renderIPv4)
 import SreBox.MicroDNS (MicroDNSConfig (..))
+import qualified SreBox.SsoFront as Sso
 import SreBox.TunnelEdge (postTxtLoopback)
+import SreBox.TunnelKitJoin (isWireGuardKey)
+import SreBox.TunnelledApp (TunnelledApp)
+import qualified SreBox.TunnelledApp as TunnelledApp
+import SreBox.WireGuardMesh (Binaries (..))
+import qualified SreBox.WireGuardMesh as Mesh
 
 -------------------------------------------------------------------------------
 data Report
     = RunSystemd !Systemd.Report
     | RunSign !CertSigning.Report
     | RunUfw !Ufw.Report
+    | RunSecrets !Secrets.Report
+    | RunMesh !Mesh.Report
+    | RunPeers !WG.Report
+    | RunApp !TunnelledApp.Report
     deriving (Show)
 
 -------------------------------------------------------------------------------
@@ -134,6 +167,8 @@ data SitesSpec
     , sites_kitchen_sink :: [Site]
     , sites_ufw :: Bool
     -- ^ allow ports 80 and 443 on the address in ufw, which must be installed
+    -- (and the tunnel's port, with a tunnel)
+    , sites_tunnel :: Maybe Hub
     }
     deriving (Eq, Show, Generic)
 
@@ -159,6 +194,55 @@ data Backend
     = -- | somewhere this machine reaches: a loopback port, a tunnel address
       At Text Int
     | InContainer ContainerProject
+    | -- | somewhere this machine reaches, for who signs in and is allowed
+      BehindSignIn SignIn
+    deriving (Eq, Show, Generic)
+
+{- | A sign-in front on loopback, before a TCP address. The two files are the
+provider application's, put on the machine by something else, readable by
+root alone; the front reads a copy that belongs to its own user.
+-}
+data SignIn
+    = SignIn
+    { signin_provider :: Text
+    -- ^ @github@ or @google@
+    , signin_image :: Text
+    -- ^ oauth2-proxy, 7.11 or later
+    , signin_client_id :: Maybe Text
+    , signin_client_id_file :: Maybe FilePath
+    -- ^ read by @config@ when there is no 'signin_client_id': the id is not
+    -- a secret, and goes in the directive
+    , signin_client_secret_file :: FilePath
+    , signin_allow :: [Text]
+    -- ^ GitHub logins or Google addresses. __Empty lets nobody in.__
+    , signin_loopback_port :: Int
+    , signin_host :: Text
+    , signin_port :: Int
+    }
+    deriving (Eq, Show, Generic)
+
+{- | The WireGuard hub. Its private key is made on the machine, at
+'hubKeyPath', and stays there.
+-}
+data Hub
+    = Hub
+    { hub_interface :: Text
+    , hub_subnet :: Text
+    -- ^ e.g. @10.99.0.0\/24@; refused when another interface has an address
+    -- that overlaps it (podman's own bridge is @10.88.0.1\/16@)
+    , hub_address :: Text
+    , hub_port :: Int
+    -- ^ UDP, on the public address
+    , hub_spokes :: [Spoke]
+    }
+    deriving (Eq, Show, Generic)
+
+data Spoke
+    = Spoke
+    { spoke_name :: Text
+    , spoke_address :: Text
+    , spoke_public_key :: Text
+    }
     deriving (Eq, Show, Generic)
 
 data ContainerProject
@@ -200,19 +284,29 @@ instance ToJSON ContainerProject where toJSON = Aeson.genericToJSON (options 10)
 instance FromJSON Site where parseJSON = Aeson.genericParseJSON (options 5)
 instance ToJSON Site where toJSON = Aeson.genericToJSON (options 5)
 
--- | @{"at": {"host": H, "port": P}}@ or @{"container": {...}}@.
+instance FromJSON SignIn where parseJSON = Aeson.genericParseJSON (options 7)
+instance ToJSON SignIn where toJSON = Aeson.genericToJSON (options 7)
+instance FromJSON Hub where parseJSON = Aeson.genericParseJSON (options 4)
+instance ToJSON Hub where toJSON = Aeson.genericToJSON (options 4)
+instance FromJSON Spoke where parseJSON = Aeson.genericParseJSON (options 6)
+instance ToJSON Spoke where toJSON = Aeson.genericToJSON (options 6)
+
+-- | @{"at": {"host": H, "port": P}}@, @{"container": {...}}@ or @{"sign_in": {...}}@.
 instance FromJSON Backend where
     parseJSON = Aeson.withObject "backend" $ \o -> do
         at <- o Aeson..:? "at"
         inside <- o Aeson..:? "container"
-        case (at, inside, length o) of
-            (Just a, Nothing, 1) -> Aeson.withObject "at" (\u -> At <$> u Aeson..: "host" <*> u Aeson..: "port") a
-            (Nothing, Just c, 1) -> pure (InContainer c)
-            _ -> fail "a backend is either \"at\" or \"container\""
+        front <- o Aeson..:? "sign_in"
+        case (at, inside, front, length o) of
+            (Just a, Nothing, Nothing, 1) -> Aeson.withObject "at" (\u -> At <$> u Aeson..: "host" <*> u Aeson..: "port") a
+            (Nothing, Just c, Nothing, 1) -> pure (InContainer c)
+            (Nothing, Nothing, Just f, 1) -> pure (BehindSignIn f)
+            _ -> fail "a backend is either \"at\", \"container\" or \"sign_in\""
 
 instance ToJSON Backend where
     toJSON (At h p) = Aeson.object ["at" Aeson..= Aeson.object ["host" Aeson..= h, "port" Aeson..= p]]
     toJSON (InContainer c) = Aeson.object ["container" Aeson..= c]
+    toJSON (BehindSignIn f) = Aeson.object ["sign_in" Aeson..= f]
 
 options :: Int -> Aeson.Options
 options n = Aeson.defaultOptions{Aeson.fieldLabelModifier = drop n, Aeson.rejectUnknownFields = True, Aeson.omitNothingFields = True}
@@ -225,6 +319,8 @@ data Directive
       Renew SitesSpec
     | -- | one project's or one site's own nodes, to take it away
       Only Text SitesSpec
+    | -- | on another machine: an app behind this one's tunnel
+      App TunnelledApp
     deriving (Eq, Show, Generic)
 
 instance FromJSON Directive
@@ -245,8 +341,21 @@ problems s =
         , ["container of " <> quoted p.project_name <> " listens on port " <> tshow c.container_port <> ", which is not a port" | p <- s.sites_projects, InContainer c <- [p.project_backend], not (port c.container_port)]
         , ["a site needs the path of a kitchen-sink binary" | not (null s.sites_kitchen_sink), isNothing s.sites_kitchen_sink_bin]
         , NginxEdge.validate (edgeConfigOf s)
+        , concat [("sign-in of " <> quoted p.project_name <> ": ") `prefixing` frontProblemsOf p f | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
+        , maybe [] hubProblems s.sites_tunnel
         ]
   where
+    prefixing t = map (t <>)
+    frontProblemsOf p f =
+        ["the provider is github or google, not " <> quoted f.signin_provider | f.signin_provider `notElem` ["github", "google"]]
+            <> Sso.frontProblems (frontOf s p f)
+            <> Quadlet.containerProblems (Sso.frontContainer (frontOf s p f))
+    hubProblems h =
+        either (map (("tunnel: " <>) . Mesh.renderError)) (const []) (hubHost s h)
+            <> ["tunnel: " <> tshow h.hub_port <> " is not a port, or is DNS's" | not (port h.hub_port) || h.hub_port == 53]
+            <> ["tunnel: " <> quoted h.hub_interface <> " is not a network interface's name" | not (ifaceOk h.hub_interface)]
+            <> ["tunnel: the public key of " <> quoted k.spoke_name <> " is not a WireGuard key" | k <- h.hub_spokes, not (isWireGuardKey k.spoke_public_key)]
+    ifaceOk n = not (Text.null n) && Text.length n <= 15 && Text.all (\c -> Char.isAsciiLower c || Char.isDigit c || c == '-') n
     quoted t = "\"" <> t <> "\""
     port n = n >= 1 && n <= 65535
     paths :: [(Text, FilePath)]
@@ -257,9 +366,10 @@ problems s =
         , ("DNS API secret", s.sites_dns.dns_secret)
         ]
             <> [("kitchen-sink binary", b) | Just b <- [s.sites_kitchen_sink_bin]]
+            <> [("client secret of " <> p.project_name, f.signin_client_secret_file) | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
             <> [("source of " <> site.site_name, site.site_source) | site <- s.sites_kitchen_sink]
     plainPath p = isAbsolute p && not (any (\c -> Char.isSpace c || c == ':') p)
-    localPorts = [c.container_loopback_port | Project _ (InContainer c) <- s.sites_projects] <> map (.site_port) s.sites_kitchen_sink
+    localPorts = [c.container_loopback_port | Project _ (InContainer c) <- s.sites_projects] <> [f.signin_loopback_port | Project _ (BehindSignIn f) <- s.sites_projects] <> map (.site_port) s.sites_kitchen_sink
     reserved = [53, 80, 443, s.sites_dns.dns_port, fst loopbackPorts, snd loopbackPorts]
     badPorts = [n | n <- localPorts, not (port n) || n `elem` reserved] <> [n | (n : _ : _) <- group (sort localPorts)]
 
@@ -319,11 +429,14 @@ edgeConfigOf s =
             [NginxEdge.Passthrough site.site_name (Upstream "127.0.0.1" site.site_port) | site <- s.sites_kitchen_sink]
         , NginxEdge.edge_loopback_ports = loopbackPorts
         , NginxEdge.edge_unknown_name = Just "404: no project has this name."
+        , -- a spoke that is gone refuses nothing: it does not answer
+          NginxEdge.edge_connect_timeout = 5 <$ s.sites_tunnel
         }
   where
     route p = NginxEdge.Route (projectName s p) (upstream p.project_backend) Nothing
     upstream (At h n) = Upstream h n
     upstream (InContainer c) = Upstream "127.0.0.1" c.container_loopback_port
+    upstream (BehindSignIn f) = Upstream "127.0.0.1" f.signin_loopback_port
 
 containerOf :: Project -> ContainerProject -> Quadlet.Container
 containerOf p c =
@@ -333,6 +446,96 @@ containerOf p c =
             , Quadlet.containerPorts = [Podman.PortMapping ("127.0.0.1:" <> tshow c.container_loopback_port) (tshow c.container_port) Podman.TCPPort]
             , Quadlet.containerReady = Just (Quadlet.readyWhen (Readiness.ProbeTcp "127.0.0.1" c.container_loopback_port) 60)
             }
+
+-- | The front's copies of its two secrets: the provider's, and its cookies'.
+signInSecrets :: SitesSpec -> Project -> (FilePath, FilePath)
+signInSecrets s p = (signInDir s p </> "client.secret", signInDir s p </> "cookie.secret")
+
+signInDir :: SitesSpec -> Project -> FilePath
+signInDir s p = s.sites_state_dir </> "sso" </> Text.unpack p.project_name
+
+{- | In the host's network: ufw forwards nothing for a container by default,
+and the front must reach both the provider and the tunnel.
+-}
+frontOf :: SitesSpec -> Project -> SignIn -> Sso.SsoFront
+frontOf s p f =
+    ( Sso.ssoTo
+        (Podman.ContainerName ("signin-" <> p.project_name))
+        f.signin_image
+        (if google then Sso.Google else Sso.GitHub)
+        allowed
+        (maybe "" id f.signin_client_id)
+        clientSecret
+        cookieSecret
+        ("https://" <> projectName s p)
+        (Sso.UpstreamTcp f.signin_host f.signin_port)
+        (Sso.ListenHostLoopback f.signin_loopback_port)
+    )
+        { Sso.ssoMinimalSession = True
+        }
+  where
+    google = f.signin_provider == "google"
+    (clientSecret, cookieSecret) = signInSecrets s p
+    allowed
+        | null f.signin_allow = Sso.AllowNobody
+        | google = Sso.AllowEmails f.signin_allow
+        | otherwise = Sso.AllowGitHubLogins f.signin_allow
+
+{- | A secret as the front must have it. A line break at the end, which an
+editor leaves and which would be sent to the provider, is taken off; an empty
+file is refused. The reason never says what is in the file.
+-}
+usableSecret :: ByteString.ByteString -> Either Text ByteString.ByteString
+usableSecret bytes
+    | ByteString.null trimmed = Left "is empty"
+    | ByteString.any (`elem` ("\n\r" :: String)) trimmed = Left "has more than one line"
+    | otherwise = Right trimmed
+  where
+    trimmed = fst (ByteString.spanEnd (`elem` ("\n\r" :: String)) bytes)
+
+-- | Where Ubuntu's AppArmor profile of @wg@ lets it read a key.
+hubKeyPath :: Hub -> FilePath
+hubKeyPath h = "/etc/wireguard" </> Text.unpack h.hub_interface <> ".key"
+
+{- | The hub's side of a mesh whose other peers all dial it. No policy names
+the hub, so a spoke opens no connection to this machine.
+-}
+hubHost :: SitesSpec -> Hub -> Either [Mesh.MeshError] Mesh.HostSpec
+hubHost s h =
+    Mesh.genHost
+        Mesh.MeshSeed
+            { Mesh.mesh_subnet = h.hub_subnet
+            , Mesh.mesh_iface = h.hub_interface
+            , Mesh.mesh_port = h.hub_port
+            , Mesh.mesh_privkey_path = hubKeyPath h
+            , Mesh.mesh_peers = hub : map spoke h.hub_spokes
+            , Mesh.mesh_policies = []
+            , Mesh.mesh_routers = []
+            }
+        hubName
+  where
+    hubName = "(hub)"
+    -- its own key is only for the spokes' views, which are not made here
+    hub = Mesh.PeerDecl hubName h.hub_address "(made on the hub)" (Just (s.sites_address <> ":" <> tshow h.hub_port)) [] Nothing Nothing
+    spoke :: Spoke -> Mesh.PeerDecl
+    spoke k = Mesh.PeerDecl k.spoke_name k.spoke_address k.spoke_public_key Nothing [] Nothing Nothing
+
+{- | The interfaces, other than the named one, with an address whose network
+overlaps this one, in @ip -o -4 address show@. Two interfaces sharing a
+network take each other's traffic: a tunnel on podman's would cut this
+machine off from its own containers.
+-}
+overlapping :: Text -> Text -> Text -> [Text]
+overlapping iface subnet out = case Mesh.parseCidr subnet of
+    Nothing -> []
+    Just net@(base, _) ->
+        [ name <> " has " <> addr
+        | line <- Text.lines out
+        , (_ : name : "inet" : addr : _) <- [Text.words line]
+        , name /= iface
+        , Just other@(a, _) <- [Mesh.parseCidr (if Text.any (== '/') addr then addr else addr <> "/32")]
+        , Mesh.inSubnet net a || Mesh.inSubnet other base
+        ]
 
 -------------------------------------------------------------------------------
 
@@ -409,9 +612,10 @@ renewalJob s =
 sitesOp :: Reporter Report -> Directive -> Op
 sitesOp r directive = case directive of
     Apply s -> checked s $ op "public-sites" (deps (everything s)) (named s ("everything" :: Text))
-    Renew s -> checked s $ op "public-sites-renewal" (deps [front r s]) (named s ("renewal" :: Text))
-    Only name s -> checked s $ case [projectContainer r p c | p@(Project n (InContainer c)) <- s.sites_projects, n == name] <> [siteService r s site | site <- s.sites_kitchen_sink, site.site_name == name] of
-        [] -> refused s [name <> " is neither a project in a container nor a site"]
+    Renew s -> checked s $ op "public-sites-renewal" (deps (front r s : tunnel r s)) (named s ("renewal" :: Text))
+    App a -> TunnelledApp.appOp (contramap RunApp r) a
+    Only name s -> checked s $ case [projectContainer r p c | p@(Project n (InContainer c)) <- s.sites_projects, n == name] <> [signInFront r s p f | p@(Project n (BehindSignIn f)) <- s.sites_projects, n == name] <> [siteService r s site | site <- s.sites_kitchen_sink, site.site_name == name] of
+        [] -> refused s [name <> " is neither a project in a container or behind a sign-in, nor a site"]
         ops -> fmap (fmap (keepShared s)) (op "public-sites-one" (deps ops) (named s name))
   where
     named :: SitesSpec -> Text -> Extension -> Extension
@@ -438,17 +642,26 @@ sitesOp r directive = case directive of
                 }
 
     everything :: SitesSpec -> [Op]
-    everything s =
-        [renewal s, front r s]
+    everything s = renewal s (if null (tunnel r s) then [] else others s) : others s
+
+    others :: SitesSpec -> [Op]
+    others s =
+        [front r s]
+            <> tunnel r s
+            <> [signInFront r s p f | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
             <> [projectContainer r p c | p@(Project _ (InContainer c)) <- s.sites_projects]
             -- the first start orders a certificate, whose proof comes through nginx
             <> [siteService r s site `inject` op "public-sites-reachable" (deps [front r s]) (\a -> a{ref = mkRef "public-sites-reachable" s.sites_projects_domain}) | site <- s.sites_kitchen_sink]
 
-    renewal :: SitesSpec -> Op
-    renewal s =
-        Job.scheduledJob (contramap RunSystemd r) ignoreTrack (Track (const (prerequisites s))) (renewalJob s) [Job.OnCalendar "*-*-* 04:20:00"]
-    prerequisites s =
-        op "public-sites-renewal-files" (deps [copyOf "/proc/self/exe" (binaryPath s), directiveFile s, front r s]) $ \a ->
+    -- With a tunnel the timer also has a time since boot, which has passed on
+    -- a machine that is up: the job starts as the timer does. It comes after
+    -- everything else then, or two passes would run at once (seen: the
+    -- second held apt's lock and the first failed).
+    renewal :: SitesSpec -> [Op] -> Op
+    renewal s before =
+        Job.scheduledJob (contramap RunSystemd r) ignoreTrack (Track (const (prerequisites s before))) (renewalJob s) (Job.OnCalendar "*-*-* 04:20:00" : [Job.OnBootSec "30s" | Just _ <- [s.sites_tunnel]])
+    prerequisites s before =
+        op "public-sites-renewal-files" (deps ([copyOf "/proc/self/exe" (binaryPath s), directiveFile s, front r s] <> before)) $ \a ->
             a{ref = mkRef "public-sites-renewal-files" s.sites_run_dir}
     directiveFile s = FS.filecontents (FS.FileContents (renewalDirectivePath s) (Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (Renew s)))))
 
@@ -509,6 +722,71 @@ projectContainer :: Reporter Report -> Project -> ContainerProject -> Op
 projectContainer r p c =
     Quadlet.quadletContainer (contramap RunSystemd r) ignoreTrack (Track (const (deb (Package "podman")))) (containerOf p c)
 
+{- | The front, standing on its own copies of the secrets. They belong to the
+user the image runs as, which the host has no name for.
+-}
+signInFront :: Reporter Report -> SitesSpec -> Project -> SignIn -> Op
+signInFront r s p f =
+    Readiness.waitUntil (Readiness.untilProbe ("sign-in " <> p.project_name) (Readiness.ProbeTcp "127.0.0.1" f.signin_loopback_port) 60)
+        `inject` Sso.ssoFront (contramap RunSystemd r) ignoreTrack (Track (const files)) (frontOf s p f)
+  where
+    files =
+        op "public-site-sign-in-files" (deps [privateState s, deb (Package "podman"), clientSecret, cookieSecret]) $ \a ->
+            a{ref = mkRef "public-site-sign-in-files" p.project_name}
+    (clientPath, cookiePath) = signInSecrets s p
+    frontUser = "65532"
+
+    clientSecret = FS.filecontentsWith (FS.Ownership (Just frontUser) (Just frontUser) (Just 0o400)) (FS.FileContents clientPath source)
+    source :: IO ByteString.ByteString
+    source = either (throwIO . userError . Text.unpack . ((Text.pack f.signin_client_secret_file <> " ") <>)) pure . usableSecret =<< ByteString.readFile f.signin_client_secret_file
+
+    -- 32 hex digits: oauth2-proxy wants 16, 24 or 32 bytes
+    cookieSecret =
+        FS.ownedFile (FS.FileOwnership cookiePath (Just frontUser) (Just frontUser) 0o400)
+            `inject` Secrets.sharedSecretFile (contramap RunSecrets r) Debian.openssl (Secrets.Secret Secrets.Hex 16 cookiePath)
+
+-- | The hub, its peers exactly as declared, and its port in the firewall.
+tunnel :: Reporter Report -> SitesSpec -> [Op]
+tunnel r s = case s.sites_tunnel of
+    Nothing -> []
+    Just h ->
+        [ op "public-sites-tunnel" (deps (peers h : firewall h)) $ \a ->
+            a
+                { help = "wireguard hub " <> h.hub_interface <> " at " <> h.hub_address
+                , ref = mkRef "public-sites-tunnel" h.hub_interface
+                }
+        ]
+  where
+    peers :: Hub -> Op
+    peers h =
+        WG.peersExactly (contramap RunPeers r) bins.binWg bins.binIp dedicated [WG.PeerKeyValue k.spoke_public_key | k <- h.hub_spokes]
+            `inject` either (const (noop "refused by problems")) (Mesh.hostOp (contramap RunMesh r) bins) (hubHost s h)
+      where
+        bins = Mesh.Binaries Debian.wg (Track $ \b -> subnetFree h `inject` run Debian.ip b) Debian.nft Debian.sysctl
+        dedicated = WG.DedicatedIface h.hub_interface h.hub_port (WG.Ipv4Cidr h.hub_address (maybe 32 snd (Mesh.parseCidr h.hub_subnet)))
+    firewall :: Hub -> [Op]
+    firewall h =
+        [Ufw.allow (contramap RunUfw r) ignoreTrack (Ufw.Allow s.sites_address h.hub_port Ufw.Udp ("salmon tunnel " <> s.sites_projects_domain)) | s.sites_ufw]
+
+-- | Refuses a tunnel on a network this machine already has. It changes nothing.
+subnetFree :: Hub -> Op
+subnetFree h =
+    op "public-sites-tunnel-subnet" nodeps $ \actions ->
+        actions
+            { help = "no other interface is on " <> h.hub_subnet
+            , ref = mkRef "public-sites-tunnel-subnet" (h.hub_interface, h.hub_subnet)
+            , check = maybe Unknown (\found -> if null found then Success else Failure (Text.intercalate ", " found)) <$> look
+            , up =
+                look >>= \found -> case found of
+                    Nothing -> throwIO (userError "cannot list this machine's addresses (ip -o -4 address show)")
+                    Just [] -> pure ()
+                    Just taken -> throwIO (userError (Text.unpack ("the tunnel's network " <> h.hub_subnet <> " is taken: " <> Text.intercalate ", " taken)))
+            }
+  where
+    look = do
+        (code, out, _) <- readCreateProcessWithExitCode (proc "ip" ["-o", "-4", "address", "show"]) ""
+        pure (if code == ExitSuccess then Just (overlapping h.hub_interface h.hub_subnet (Text.decodeUtf8Lenient out)) else Nothing)
+
 {- | One site taken away leaves the binary every site runs, and the renewal
 job's beside it.
 -}
@@ -547,6 +825,7 @@ keepingState s = fmap (fmap keep)
         | d <-
             [s.sites_state_dir, certDir s </> "key", certDir s </> "csr", certDir s </> "account", takeDirectory (certificatePath s)]
                 <> map (siteDir s) s.sites_kitchen_sink
+                <> [signInDir s p | p@(Project _ (BehindSignIn _)) <- s.sites_projects]
         , kind <- ["directory", "retained-directory"]
         ]
     keep :: Extension -> Extension
@@ -561,16 +840,24 @@ keepingState s = fmap (fmap keep)
 
 -------------------------------------------------------------------------------
 
-data Seed = Seed FilePath (Maybe Text)
+data Seed
+    = Seed FilePath (Maybe Text)
+    | AppSeed FilePath
     deriving (Eq, Show)
 
 instance ParseRecord Seed where
-    parseRecord = subparser (command "sites" (info seed (progDesc "every project and site of a file, or one of them"))) <**> helper
+    parseRecord =
+        subparser
+            ( command "sites" (info seed (progDesc "every project and site of a file, or one of them"))
+                <> command "app" (info app (progDesc "on a machine without a public address, as its user: an app behind the tunnel"))
+            )
+            <**> helper
       where
+        app = AppSeed <$> strOption (long "file" <> metavar "PATH" <> Options.help "the declaration, JSON")
         seed =
             Seed
                 <$> strOption (long "file" <> metavar "PATH" <> Options.help "the declaration, JSON")
-                <*> optional (strOption (long "only" <> metavar "NAME" <> Options.help "one project's container or one site's service, to take it away with run down"))
+                <*> optional (strOption (long "only" <> metavar "NAME" <> Options.help "one project's container or sign-in front, or one site's service, to take it away with run down"))
 
 {- | @salmon-sites config sites --file sites.json | sudo salmon-sites run up@,
 on the machine.
@@ -581,8 +868,27 @@ main = do
     CLI.execCommandOrSeed reportPrint configure (Track (sitesOp reportPrint)) cmd
 
 configure :: Configure IO Seed Directive
-configure = Configure $ \(Seed path only) -> do
-    s <- either (fail . ((path <> ": ") <>)) pure =<< Aeson.eitherDecodeFileStrict path
-    case problems s of
-        [] -> pure (maybe (Apply s) (`Only` s) only)
-        ps -> fail (Text.unpack (Text.intercalate "; " ps))
+configure = Configure $ \seed -> case seed of
+    Seed path only -> do
+        s <- withClientIds =<< decoded path
+        accept (problems s) (maybe (Apply s) (`Only` s) only)
+    AppSeed path -> do
+        a <- decoded path
+        accept (TunnelledApp.problems a) (App a)
+  where
+    decoded :: (FromJSON a) => FilePath -> IO a
+    decoded path = either (fail . ((path <> ": ") <>)) pure =<< Aeson.eitherDecodeFileStrict path
+
+    accept :: [Text] -> a -> IO a
+    accept [] a = pure a
+    accept ps _ = fail (Text.unpack (Text.intercalate "; " ps))
+
+    withClientIds s = do
+        ps <- mapM clientId s.sites_projects
+        pure s{sites_projects = ps}
+    clientId p = case p.project_backend of
+        BehindSignIn f@SignIn{signin_client_id = Nothing, signin_client_id_file = Just path} -> do
+            bytes <- ByteString.readFile path
+            found <- either (fail . ((path <> " ") <>) . Text.unpack) (pure . Text.decodeUtf8Lenient) (usableSecret bytes)
+            pure p{project_backend = BehindSignIn f{signin_client_id = Just found}}
+        _ -> pure p

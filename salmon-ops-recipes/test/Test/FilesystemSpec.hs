@@ -142,6 +142,20 @@ tests =
             , testCase "dirWith refuses a symlink at the path and leaves its target alone" dirWithRefusesSymlink
             , testCase "filecontentsWith writes a 0400 file whole, and a second pass skips it" fileWithReadOnly
             , testCase "filecontentsWith sets a mode the umask would narrow" fileWithPastUmask
+            , testCase "an owner given by number needs no name on the machine" $ withTempDir $ \tmp -> do
+                uid <- PosixUser.getEffectiveUserID
+                gid <- PosixUser.getEffectiveGroupID
+                let path = tmp </> "f"
+                    o u g = FS.Ownership (Just (Text.pack (show u))) (Just (Text.pack (show g))) (Just 0o400)
+                    file ow = FS.filecontentsWith ow (FS.FileContents path ("x" :: Text))
+                assertBool "up" =<< runUp (file (o uid gid))
+                assertEqual "" Success =<< FS.checkFileContentsWith (o uid gid) (FS.FileContents path ("x" :: Text))
+                other <- FS.checkFileContentsWith (o (uid + 1) gid) (FS.FileContents path ("x" :: Text))
+                assertBool "another number is another owner" (other /= Success)
+            , testProperty "a name with anything but digits in it is not a number, nor is chown's -1" $
+                forAll (listOf (elements "0123456789a -")) $ \t ->
+                    (FS.numericId (Text.pack t) :: Maybe Integer)
+                        === (if not (null t) && length t <= 10 && all (`elem` ['0' .. '9']) t && read t < (4294967295 :: Integer) then Just (read t) else Nothing)
             , testCase "a mode changed behind salmon's back is noticed and put back" fileWithModeDrift
             , testCase "with no mode, an existing file's mode is kept, not widened" fileWithKeepsMode
             , testCase "a symlink at the path is replaced, its target untouched" fileWithReplacesSymlink

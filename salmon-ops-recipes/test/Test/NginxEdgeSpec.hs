@@ -133,6 +133,7 @@ tests =
                 , p "own.example.com" "127.0.0.1" 0
                 , (p "own.example.com" "127.0.0.1" 8444){Edge.edge_loopback_ports = (8443, 443)}
                 , cfg{Edge.edge_unknown_name = Just "a \"quote\""}
+                , cfg{Edge.edge_connect_timeout = Just 0}
                 ]
         , testCase "a text for an unknown name" $
             assertBool "" ("    return 404 \"nobody here\\n\";" `elem` Text.lines (Edge.renderRouteTable cfg{Edge.edge_unknown_name = Just "nobody here"}))

@@ -1298,8 +1298,23 @@ chownEntry uid gid path = do
         then Posix.setSymbolicLinkOwnerAndGroup path uid gid
         else Posix.setOwnerAndGroup path uid gid
 
+{- | A user by name, or by number: a name of digits only is the id itself, for
+an identity the host has no name for (the user a container runs as).
+-}
 lookupUid :: Text.Text -> IO Posix.UserID
-lookupUid name = PosixUser.userID <$> PosixUser.getUserEntryForName (Text.unpack name)
+lookupUid name = maybe (PosixUser.userID <$> PosixUser.getUserEntryForName (Text.unpack name)) pure (numericId name)
 
+-- | A group, as 'lookupUid'.
 lookupGid :: Text.Text -> IO Posix.GroupID
-lookupGid name = PosixUser.groupID <$> PosixUser.getGroupEntryForName (Text.unpack name)
+lookupGid name = maybe (PosixUser.groupID <$> PosixUser.getGroupEntryForName (Text.unpack name)) pure (numericId name)
+
+{- | The id a name of digits only spells. 'Nothing' for anything else, and for
+@4294967295@ and above: that one is @chown@'s \"leave it as it is\".
+-}
+numericId :: (Num a) => Text.Text -> Maybe a
+numericId t
+    | Text.null t || Text.length t > 10 || Text.any (`notElem` ['0' .. '9']) t = Nothing
+    | n >= 4294967295 = Nothing
+    | otherwise = Just (fromInteger n)
+  where
+    n = read (Text.unpack t) :: Integer
