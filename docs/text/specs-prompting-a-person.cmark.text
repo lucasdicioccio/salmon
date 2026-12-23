@@ -1,0 +1,484 @@
+_Generated from [`specs/prompting-a-person.md`](https://github.com/lucasdicioccio/salmon/blob/master/specs/prompting-a-person.md ) — the repository is the canonical source, and may be ahead of this page._
+
+# Prompting a person: steps salmon cannot do itself
+
+Status: design, with the owner's [decisions](#decisions ) of 2026-12-22 applied; nothing here is implemented. The masked secret field opened [four new questions](#still-open ). Asked for in chat about console steps such as Google's consent screen. The nodes for that screen wait for this document.
+
+"Read" below means read in the source or in the linked page on 2026-12-22. What was tried, and what is only inferred, is listed under [Evidence](#evidence ).
+
+## The design in short
+
+**A node never prompts. It declares a question and reads an answer file; whatever runs the graph does the asking.**
+
+- **Question**: data on the node (title, steps, a few typed fields). **Answer**: a small file on the machine that evaluates the graph, tied to what the question was about. **Waiting**: a new outcome that blocks dependants like a failure does, but is not reported or counted as one.
+
+- **Asking is a property of the driver**, so all the options are front ends over one question and one store: `run up --ask` in the terminal, markdown-eye (a), `run serve`'s own page (b), a page `run up` starts itself (d), and for a host nobody can reach, the status sink out and the signed document back (c).
+
+- **(b) is the main surface, but the terminal and markdown-eye (a) come first**; (d) comes with (b), because it is the same form and the same handler.
+
+- **A field can be secret, from the first slice.** It is masked where it is typed, and goes straight to its own file with an owner and a mode. The answer file, the log, every report and every status document say only that it was given. A follower's document is signed but not private, so there the value is also encrypted to the one host it is for. See [Secrets](#secrets ).
+
+
+The reason is one constraint in today's code. If an `up` blocks until a person answers, then under `run serve` the pass does not end, and the loop is a single consumer: every command, `quit` included, and every document a follower fetches waits behind it (`Actions/Serve.hs`: `stopTending` waits for an `up` in flight). Under `run up` it holds the whole sequential walk. So the question must outlive the attempt.
+
+## What a prompt is
+
+```html
+<table>
+<tr><th>Kind</th><th>Example</th><th>First version</th></tr>
+<tr><td>Instruction to carry out</td><td>"create the consent screen with these values"</td><td>yes; confirmed by a probe if there is one, else by a tick box</td></tr>
+<tr><td>Value to supply</td><td>the OAuth client id</td><td>yes, public text with a validator</td></tr>
+<tr><td>Choice</td><td>which of three regions</td><td>yes, a closed list</td></tr>
+<tr><td>Approval</td><td>"may I fail over now?"</td><td>later: it is worth only as much as the identity behind it (see [Trust](#trust)), and it must expire</td></tr>
+<tr><td>Secret</td><td>the OAuth client secret</td><td>yes, one line, masked, stored in its own file (see [Secrets](#secrets))</td></tr>
+</table>
+```
+
+One question has steps and zero or more fields, so "create the client, and give me its id and its secret" is one question, not three.
+
+```haskell
+data Question = Question
+    { questionName  :: Text                 -- key: file name, Ref, and wire id
+    , questionTitle :: Text
+    , questionSteps :: [Step]               -- text, optional https link, optional values to copy
+    , questionAbout :: [(Text, Text)]       -- what the answer is valid for: project, redirect URI, ...
+    , questionFields :: [Field]             -- Confirm | TextField validator hint | Choice [Text]
+                                            -- | SecretField Placement SecretShape
+    , questionProbe :: Maybe (IO CheckResult)
+    , questionUndo  :: [Step]               -- printed by down
+    , questionDir   :: FilePath             -- where the answer file goes
+    }
+```
+
+Everything here is public, like `help` and `notes`: a `SecretField` says where the secret goes and what it looks like, never what it is. The steps are plain text, so the terminal, the TUI, markdown-eye and a browser can all show them. A recipe that wants a nicer card in the page can add `withCardTemplate` (Tramaj), as any node can today.
+
+## Node semantics
+
+**`check`** answers, in order:
+
+- .1 A probe that says the effect is there, and no fields to fill: `Success`, whoever did it and whenever.
+
+- .1 No current answer: `Failure "waiting for an answer: TITLE"`.
+
+- .1 An answer, but the probe disagrees, or a secret field's file is missing, empty, or has the wrong owner or mode: `Failure "answered, but: REASON"`. An answer never outranks a probe.
+
+- .1 An answer, and the probe is satisfied or absent: `Success`. The wire says which (`basis: probe` or `basis: answer`), so nothing claims to have verified what a person only said.
+
+- .1 A probe that could not tell: `Unknown`, passed through.
+
+
+It is `Failure` and not `Unknown` on purpose. Once a node is up, `Upkeep` leaves `Unknown` alone (`restarts` acts on `Failure` only), so an answer deleted later would never be asked for again.
+
+**`up`** succeeds if the check would, and otherwise throws `AwaitingAnswer`. It never blocks and never reads a terminal. A driver that knows nothing about questions sees a failed `up` and blocks the dependants, which is safe.
+
+**`down`** removes the answer file, which salmon wrote, and prints `questionUndo`. A secret's file goes too, if it is still the one salmon installed (see [Secrets](#secrets )). It asks nothing: a failed `down` blocks the teardown of everything underneath, and what a person did in a console is theirs to undo.
+
+**Waiting, as the drivers see it.** The drivers recognise `AwaitingAnswer`, as `Upkeep` already recognises `PreconditionUnmet`, and report `Waiting` where they would report `Failed`:
+
+- Dependants are not run. They are reported `Blocked`, with the refs they wait for when a question is the only cause.
+
+- Independent branches carry on.
+
+- A pass's verdict has three values: converged, waiting, failed. A failure outranks waiting.
+
+- Under `run serve` the node's convergence is `waiting`, and `Upkeep` puts it in the existing `awaiting` state: not counted toward `supGiveUpAfter`, dependants held, looked at again on the ladder that tops out at one minute.
+
+- `Force` does not bypass a question, as it does not bypass a precondition.
+
+- A `Contained` question holds up nothing above it, like any contained node.
+
+
+**A second `up`** finds the answer and skips. **A later loss** (file removed, probe failing) reopens the question, with the previous values prefilled, secrets excepted. Dependants already up are not disturbed unless the node declares `RestForOne`.
+
+**Relation to `Builtin/Guarded.hs`.** Same shape: refused to start is not failed, and nothing starts on a timer. But a guard protects an operation salmon performs, while here there is none. This is therefore a separate marker on `dynamics`, and `guarded` nodes keep reporting exactly what they report today. A window hold (`Op/Window.hs`) is not reusable either: a held node is a `Skip`, and in one pass a skip lets its dependants run.
+
+## Answers
+
+One file per question, `questionDir/NAME.json`, mode 0600:
+
+```json
+{ "salmon-answer": 1, "question": "google-oauth-client",
+  "about": "<sha256 of questionAbout and the fields' shapes>",
+  "values": { "client_id": "1234-abc.apps.googleusercontent.com" },
+  "secrets": { "client_secret": { "path": "/home/alice/web/client-secret", "inode": 1311768, "mtime": "..." } },
+  "by": "alice", "via": "run up --ask", "at": "2026-12-22T09:00:00Z" }
+```
+
+- **Location**: a path in the declaration, as recipes already do for other files. There is no global default. A node's `check` cannot see a driver flag, and dependants need a path known when the graph is built.
+
+- **Restarts**: it survives them, being a file. A running `serve` notices a file written by another process within a minute, or at once with `recheck`.
+
+- **Secrets are not in it**: `secrets` names the file each one went to, and identifies that file for `down`. No value, no length, no digest.
+
+- **Stale**: the answer is stale when `about` no longer matches. A new redirect URI asks again; a corrected typo in the steps does not. The digest covers the public question, never the answer. A stale answer does not delete or move a stored secret: see [Stale secrets](#stale-secrets ).
+
+- **Two people at once**: storing takes a lock on the question (`flock` on `questionDir/NAME.lock`), so the second gets "already answered by NAME" before anything of theirs is written, and must say `--replace` to overwrite. `link(2)` on the answer file alone is not enough, since the loser's secret would already be in place.
+
+- **Timeout and cancel**: a question has no deadline; unanswered is simply still waiting. Closing a form or pressing Ctrl-C answers nothing. To withdraw a question, withdraw the declaration.
+
+- **Audit**: each accepted answer is appended to `questionDir/answers.log` (who, how, when, values, and for a secret only the word `stored` or `kept`), and `serve` emits an `answered` event.
+
+- **Using a value**: the consumer reads the file at `up` (for a secret, its own file, by the path recipes already take), or a small node renders it into the format the consumer wants. `Nodes/Deferred.hs` works for a graph that must be built from the value, but hides that graph from `serve`. A question must not sit inside a deferred graph: declare it outside and `inject` it, as that module already advises.
+
+
+## Where the person is
+
+```html
+<table>
+<tr><th>Running</th><th>What happens</th></tr>
+<tr><td><code>run up</code> (as today)</td><td>Never asks, never hangs. Prints each open question at the end, exits 75 if waiting is all that is wrong</td></tr>
+<tr><td><code>run up --ask</code> in a terminal</td><td>Runs a pass, asks <strong>all</strong> the open questions together, runs again for what was not done, until none are left</td></tr>
+<tr><td>The same, with nobody there (CI, cron)</td><td>Refused before the first node runs: "--ask needs a terminal"</td></tr>
+<tr><td><code>run serve</code> with a page</td><td>The node shows as waiting, the page has a "waiting for you" list and the form</td></tr>
+<tr><td><code>salmon-tui</code></td><td>Same list, a form in the terminal, same HTTP route</td></tr>
+<tr><td>Rust clients</td><td>Read-only today, so they show the question and its steps, and do not answer</td></tr>
+<tr><td>Any host, any time</td><td><code>run questions</code> lists them, <code>run answer NAME --value k=v</code> answers, <code>--secret k</code> asks for a secret masked; both read the directive on stdin</td></tr>
+</table>
+```
+
+Two details matter:
+
+- `run up` reads its directive on stdin and then points stdin at `/dev/null` (`stdinOnDevNull`), so asking opens `/dev/tty`. That works with a piped directive, and fails cleanly when there is no terminal.
+
+- The second pass skips nodes the first one finished, through the existing `Gate`, so an `up` with no `check` does not run twice.
+
+
+Exit code 75 is `EX_TEMPFAIL`, "try again later", so a script can tell waiting from broken. `run serve --once` uses it too.
+
+## The four options compared
+
+```html
+<table>
+<tr><th></th><th>(a) markdown-eye</th><th>(b) form in what follows the graph</th><th>(d) page started by salmon</th></tr>
+<tr><td>What exists</td><td>A native Linux window. A <code>form</code> block of typed fields goes in on stdin, answers come out as JSON on stdout, cancel is exit 1</td><td>Page, SSE stream, token and session sign-in, SSO front, TUI</td><td>warp and the page's files, behind the <code>http-server</code> build flag</td></tr>
+<tr><td>Plain <code>run up</code>, no <code>serve</code></td><td>Yes, on a desktop</td><td>No</td><td>Yes, with <code>--ask=web</code></td></tr>
+<tr><td>Person on another machine</td><td>No: it needs a display where it runs</td><td>Yes: <code>--http-tcp</code>, the SSO front, or <code>ssh -L</code> to the socket</td><td>Only through <code>ssh -L</code>, see below</td></tr>
+<tr><td>Asks later, survives a restart</td><td>No: one process, one window</td><td>Yes</td><td>For the life of that <code>run up</code></td></tr>
+<tr><td>Several questions</td><td>A window each, or one combined form</td><td>A list</td><td>One page listing all</td></tr>
+<tr><td>Secret field</td><td>Masked; comes back on a pipe only salmon reads</td><td>Masked; <code>POST</code> over the socket or TLS</td><td>Masked; <code>POST</code> over loopback</td></tr>
+<tr><td>Verdict</td><td>An optional asker, <code>--ask=markdown-eye</code>, in the first slice</td><td><strong>The main surface</strong></td><td>The browser form for <code>run up</code></td></tr>
+</table>
+```
+
+**Tramaj has no form today.** It evaluates a template to a document. An element can carry `action(...)`, but the Halogen and React folds wire that to clicks and put continuous input "out of scope", and `specs/chat-hosts.md` there refuses `form` and `input` tags. Salmon's own card contract (`ui/card-template.js`) ignores actions and allows neither tag. So in (b) the form is drawn from the typed `Question`, and Tramaj stays what it is here: optional presentation. Adding input elements to Tramaj would touch six implementations, and the terminal would still need the typed fields.
+
+**markdown-eye does no validation.** Salmon turns a `Question` into its markdown and its `form` block (`entry`, `list`, `question`, and `password` for a secret), then validates what comes back.
+
+### Option (d) in detail
+
+The driver starts the page, not the node. That removes most of the difficulties:
+
+- **Lifetime and ports**: one listener per `run up --ask=web`, on a port the kernel picks, open only while questions are. Several nodes asking share it, and two runs cannot clash.
+
+- **Learning the URL**: printed on the terminal once it listens. No report or `--json` line carries it, and without a terminal `--ask` is refused, so it does not end up in a CI log.
+
+- **Who may answer**: a random token, valid for that run, in the URL's fragment (`#t=...`), so no request line or `Referer` carries it. The page sends it back in a header; the server compares it with `sameSecret`, and checks `Host`. It is needed even on loopback, which every local user can reach.
+
+- **When the run ends**: the form works only while the event stream the page opened is still up. When it closes, the page clears and disables every field, so a tab left open cannot send a secret to whichever process gets the port next.
+
+- **Remote host**: bound to loopback only. The message also prints the `ssh -L` command to type. It never listens on a network: that is `run serve --http-tcp`, with its certificate and token.
+
+- **Under `run serve`**: never started. Serve's own page shows the same form.
+
+- **Built without `http-server`**: `--ask=web` is refused with the message `--http` already gives, and the terminal and `run answer` still work.
+
+
+**(b) and (d) share everything but the listener**: one JSON form of `Question`, one script that draws it, one handler that validates and stores, one answer file.
+
+## Remote nodes
+
+The rule that decides most cases: **the question belongs to the machine that evaluates the graph, so declare it where a person is.** Google's console has nothing to do with the web server. Ask on the operator's machine, and send the result with the nodes that already exist (`RemoteFile`, `SecretDelivery`).
+
+```html
+<table>
+<tr><th>Case</th><th>Question out</th><th>Answer back</th></tr>
+<tr><td>Graph evaluated here, effect elsewhere over ssh</td><td>It is local; nothing to do</td><td>Local</td></tr>
+<tr><td>A parent runs <code>run up</code> over ssh (<code>Self.callSelf</code>)</td><td>The remote run exits 75, which ssh passes on; the parent's node is <code>Waiting</code>, not <code>Failed</code>. The parent then reads them with <code>run questions --json</code> over the same ssh</td><td>The parent's own <code>--ask</code> puts them to the person and sends each answer with <code>run answer NAME --answer-on-stdin</code>; without <code>--ask</code> it only lists them</td></tr>
+<tr><td>A reachable host running <code>serve</code></td><td>Its page, through <code>ssh -L</code> or the SSO front</td><td>The same page</td></tr>
+<tr><td>A follower with no inbound access</td><td>In the status document it already sends</td><td>In the signed document it already fetches</td></tr>
+</table>
+```
+
+For the ssh case: there is no terminal on the far side, because the directive travels on stdin and `callSelf` passes no `-t`. So the remote run never asks; its parent does. All three calls send the same directive on stdin, and the remote side validates and stores, as it would locally. With `--answer-on-stdin`, stdin is one object holding the directive and the answer, so no value is in an argv on either machine. A self-call also carries the remote graph (`RemoteOp`), so `run dag` can show the questions beforehand, but only the remote host knows which are already answered.
+
+For the follower:
+
+- **Out**: the status document (`Serve/StatusSink.hs`) gains the open questions. `salmon-fleet questions DIR` folds them over the fleet, grouping hosts that ask the same thing. That fold is the aggregator; no new service.
+
+- **Back**: the label's document gains an optional `answers` list: question, `about`, values, `by`, `at`, and a `host` when the answer is for one host only. A secret is there only as `sealed`, and such an entry must name its host (see [In a follower's document](#in-a-followers-document )). `salmon-fleet answer` adds an entry, and `salmon-fleet sign` signs it as usual.
+
+- The follower validates each entry exactly as a local answer, stores it, and rechecks the node. An entry for a question it does not have, or with another `about`, is reported and ignored.
+
+- **Replay**: the follower keeps, beside the answer, the `at` of the last document entry it accepted for each question, and ignores an earlier one. An old document therefore cannot put back an old value or a rotated secret. The same entry seen again applies only if there is no current answer. A later one overwrites a current answer only if it says `replace`, the same rule as `--replace`.
+
+- **Signed only**: a follower running without `--follow-key` ignores `answers`, and says so.
+
+- Removing an entry does not un-answer: `answers` are deliveries, not part of the desired set.
+
+- An older follower ignores `answers`, since the document parser reads only the fields it knows. It keeps waiting.
+
+
+## Trust
+
+An answer is worth what a command is worth: whoever can answer can already declare an `up`. So it uses the same doors.
+
+```html
+<table>
+<tr><th>Door</th><th>Who is let in</th><th>What <code>by</code> says</th></tr>
+<tr><td>Terminal, <code>run answer</code></td><td>Whoever can write the answer directory</td><td>The Unix login</td></tr>
+<tr><td>Unix socket</td><td>File permissions</td><td>The socket and request number</td></tr>
+<tr><td><code>--http-tcp</code></td><td>The shared token, or a session made from it</td><td>The client's address, not a person</td></tr>
+<tr><td>SSO front</td><td>Its allow-list</td><td>Today, nothing: <code>serve</code> does not read the header the front sends</td></tr>
+<tr><td>Signed document</td><td>A key trusted for that label</td><td>The signer's text, under that key</td></tr>
+</table>
+```
+
+`run serve --http-read-only` refuses answers as it refuses commands.
+
+The SSO front already sends `X-Forwarded-Email` (oauth2-proxy's `--pass-user-headers`, on by default). An opt-in `--http-user-header NAME`, on the unix socket only, would record it. It is right only when the front is the socket's one client, so it stays off by default. Approvals should wait for it.
+
+## Secrets
+
+A `SecretField` is masked where it is typed and write-only after that: whoever may answer may set it, and no route, command or document gives it back. The rules every way of asking keeps:
+
+- **One path for the bytes.** They go from the asker to `SecretDelivery.installSecretBytes` and nowhere else, in a type whose `Show` prints `<secret>` and which has no `ToJSON`. That function already refuses a mode that lets others read, writes a `0600` temporary file beside the destination, sets the owner, and renames.
+
+- **Never at graph build.** The driver holds the bytes only while it stores an answer, between passes. `check` and `up` look at the file, as for any other secret.
+
+- **Never published**: not in a report, `help`, `notes`, an argv, failure text, `/dag`, `/status`, `/events`, the answer file, `answers.log`, the sink, or a document in clear. No digest and no length either. What is published is the field's name, its path, and whether it is set.
+
+- **Errors are fixed text.** `SecretShape` is data (a prefix, a minimum and a maximum length), not a function, so an author cannot quote the value in a message: "client_secret does not look like a Google client secret". A body or an answer that is not valid JSON is refused without the decoder's message, because aeson's repeats the input (tried, see [Evidence](#evidence )).
+
+- **One line, at most 4 KiB**, stored exactly, with no newline added. Private keys and other files keep the older way: a step with the command (`install -m 600 /dev/stdin PATH`) and a probe on the file.
+
+
+Not protected: the process's memory is not scrubbed, so swap and core dumps are as exposed as for any secret salmon reads today. Root on the machine sees everything.
+
+### Storing
+
+The placement (`path`, owner, group, mode) is in the declaration, `0600` and the current user unless it says otherwise. Its directory is its own node, and storing refuses one that others can write to. Under the question's lock:
+
+- .1 Validate every field. If one is wrong, nothing is written.
+
+- .1 On `--replace`, remove the old answer file, which reopens the question.
+
+- .1 Install the secrets, then write the answer file last. It is the commit.
+
+
+A crash in between leaves the question open, never an old client id marked as answered beside a new secret. Consumers notice a replaced secret as they do today: `uploadSecretFile`'s check compares the bytes, and a quadlet that watches the file has its keyed fingerprint.
+
+**`down`** removes the file only if its inode and modification time are the ones recorded at installation. One that someone else has put there since is left, and the report says so. This also covers a renamed question that keeps the path: the old declaration's `down` does not delete the new one's secret. A file that was there before and only `kept` is recorded as not salmon's, and is never removed.
+
+### Stale secrets
+
+A new `about` asks again, but the stored secret may still be right: a new redirect URI does not change the client's secret. So:
+
+- The file stays where it is, and dependants that are up are not disturbed.
+
+- The field comes back empty, never prefilled, with a tick box: "keep the one stored at PATH". Ticked, no bytes travel, and the log says `kept`. The command line has `--keep client_secret`. It is never the default.
+
+- The same tick box is offered when a valid file is there but no answer is, for a secret someone provisioned by hand.
+
+- A file that was deleted, or whose mode was loosened, fails the check and reopens the question. Contents that changed by hand are not noticed: the file is the truth, and saying it changed would need a digest.
+
+
+### Each way of asking
+
+```html
+<table>
+<tr><th>Way</th><th>How a secret travels</th><th>Notes</th></tr>
+<tr><td><code>run up --ask</code>, <code>run answer NAME --secret k</code></td><td><code>/dev/tty</code>, echo off</td><td>Refused if echo cannot be turned off. Echo is restored on Ctrl-C and errors, and the rest of a multi-line paste is discarded before that. The terminal says "received", not how long it was</td></tr>
+<tr><td><code>run answer NAME --secret-from k=FILE</code></td><td>Read from a file or an inherited descriptor (<code>/dev/fd/3</code>)</td><td>For scripts. <code>--value</code> on a secret field is refused, with advice to rotate it: it was in an argv. There is no environment variable, since children inherit it</td></tr>
+<tr><td><code>--ask=markdown-eye</code></td><td>Its stdout, a pipe to salmon</td><td>See below</td></tr>
+<tr><td><code>serve</code>'s page</td><td><code>POST /answer</code>, over the unix socket (or <code>ssh -L</code>) or TLS</td><td>See below</td></tr>
+<tr><td><code>run up --ask=web</code></td><td>The same route, plain HTTP on loopback</td><td>Never leaves the machine, except inside <code>ssh -L</code>. Only root can watch loopback</td></tr>
+<tr><td><code>salmon-tui</code></td><td>A masked field, the same route</td><td>Slice 2</td></tr>
+<tr><td>Rust clients</td><td>They do not</td><td>They show the question and say where to answer</td></tr>
+<tr><td>A parent over ssh</td><td>Inside ssh, on the remote's stdin</td><td>See below</td></tr>
+<tr><td>A follower's document</td><td>Encrypted to that host</td><td>See [below](#in-a-followers-document)</td></tr>
+<tr><td>A follower with no key for that</td><td><strong>It cannot</strong></td><td>The question is listed with "answer on the host": <code>run answer</code> there, or its page</td></tr>
+</table>
+```
+
+**markdown-eye** prints all the answers as JSON on its stdout when the form is submitted. Salmon must read that pipe itself, as `Gcp.SecretManager.secretFile` reads gcloud, and not through the tracked runner, whose `CommandStopped` report carries stdout. It never passes a secret as the form's `default`, so if another field is refused the window comes back with the secret empty. It checks for a display first, and refuses `--ask=markdown-eye` without one.
+
+**The page** draws a secret as a password input, outside any card template, which could otherwise imitate or read it. It is cleared after every send, refused or not, and is never put in `localStorage` or a URL. The browser may still offer to save it. The handler caps the body and stores the answer itself, and only a `recheck` goes on the inbox, so no command line, `enqueued` event or history entry has the bytes. Behind the SSO front, oauth2-proxy and whatever ends TLS see the request in clear. That is inherent to answering there.
+
+**Over ssh**, the parent asks masked and sends the secret in the `--answer-on-stdin` object. It must not use `Ssh.call`: that is a node, with a tag of its stdin in `help`. The driver makes this call itself, reports only host, question and exit code, and keeps the output captured. A remote `sudo` set to log its input (`log_input`) would record it, as it would any directive.
+
+### In a follower's document
+
+A signature proves who wrote a document. It hides nothing: whoever can read the registry, its git history, a proxy's cache or the follower's cache can read the document. **So a secret never goes into it in clear, and is encrypted ("sealed") to the one host it is for.**
+
+```json
+{ "question": "google-oauth-client", "host": "web-3", "about": "<sha256>",
+  "by": "alice", "at": "2026-12-22T09:00:00Z",
+  "values": { "client_id": "1234-abc.apps.googleusercontent.com" },
+  "sealed": { "client_secret": { "to": "<key id>", "box": "<base64>" } } }
+```
+
+- **The host's key** is an X25519 pair made on the host by `run answer-key FILE`, which prints the public half. The file is `0600`, never replaced silently, never leaves the host, and is given to `run serve --answer-key FILE`. The status document shows its public half. The signing key cannot serve: it is the operator's, and signs only.
+
+- **The box** is HPKE (RFC 9180), from the `hpke` package, which `tls` already brings into the build. It is bound to the label, host, question, `about`, field and `at`, so it cannot be moved to another entry. The value is padded first, so its length does not show. It does not say who sealed it, since the key is public: the document's signature does. Sealing is randomised: nobody can test a guess against it, and the document's published `sha256` is a digest of ciphertext.
+
+- **`salmon-fleet answer --secret client_secret --host web-3 --host-key FILE`** asks masked, seals, and forgets the value. The key comes from the operator's own file, not from the status document. **The sink is not authenticated, so someone who can write to it could otherwise publish their own key and be sent the secret.** A key there that differs from the file is an error.
+
+- **The same distrust applies to the fields.** A forged status could call a secret field plain text. The operator says `--secret` or `--value`, and a disagreement with the status is an error, not a silent downgrade.
+
+- **On the follower**: signature and label first, then unseal, validate, store, recheck. A box for another key, or one that does not open, is reported by question and field only, and the node stays waiting. A secret field given in clear under `values` is refused, with advice to rotate it.
+
+- **Several hosts, one secret**: one entry per host, each sealed separately.
+
+- **Afterwards**: remove the entry once the status says it was answered. Git history keeps the ciphertext, and there is no forward secrecy: if the host's key leaks later, rotate every secret ever sealed to it.
+
+- **A rebuilt host** has a new key, so old boxes do not open and the question comes back, to be sealed again.
+
+
+People will still paste a secret into a field that is not one, so:
+
+- The form marks every other field as public.
+
+- A `TextField`'s validator also runs **before** anything is stored or published, and its error never quotes the value. A client id must end in `.apps.googleusercontent.com`.
+
+- This is also why answers get their own route. `POST /command` publishes the line on `/events` as `enqueued` before anyone has looked at it.
+
+
+## Wire and compatibility
+
+```html
+<table>
+<tr><th>Where</th><th>Change</th></tr>
+<tr><td><code>/dag</code>, <code>/status</code>, <code>--json status</code>, sink</td><td><code>question</code> on nodes that have one (public fields, <code>state</code>, <code>basis</code>, <code>by</code>, <code>at</code>; for a secret field its name, path and whether it is set); convergence value <code>waiting</code>; <code>waits_for</code> on nodes blocked only by questions</td></tr>
+<tr><td><code>/events</code></td><td><code>waiting</code> (updown stream), <code>answered</code> (serve stream, field names only)</td></tr>
+<tr><td><code>converge-stop</code></td><td><code>ok</code> stays true when only waiting is left, with <code>remaining</code> above 0, as a window hold does today</td></tr>
+<tr><td><code>POST /answer</code></td><td>New. JSON body only. 200, 400 (invalid; neither the value nor the JSON decoder's message is quoted), 403 (read-only), 404, 409 (already answered, or <code>about</code> changed)</td></tr>
+<tr><td>Pull document, status document</td><td>Optional <code>answers</code>, with <code>sealed</code>; <code>question</code> fields and the host's public answer key. Neither format version changes</td></tr>
+<tr><td><code>/openapi.json</code>, <code>ReportJsonSpec</code>, <code>ServeApiSpec</code></td><td>All of the above, in the same change</td></tr>
+</table>
+```
+
+A graph without a question produces the same bytes as before everywhere, pinned by the existing goldens. Existing clients keep working: the Haskell and Rust models hold convergence as text and ignore event kinds they do not know, and show the new state at their next read. The page's header counts `blocked` as errored, and must leave out nodes blocked only by a question.
+
+## Example 1: Google's consent screen and client secret
+
+**What Google allows** (read in its documentation):
+
+- The one API that created such clients, the IAP OAuth Admin API, has been deprecated since 22 January 2025, with [shutdown listed for 19 March 2026](https://docs.cloud.google.com/iap/docs/deprecations ). Google's [migration page](https://docs.cloud.google.com/iap/docs/deprecations/migrate-oauth-client ) sends custom clients to the console. It only ever made clients [owned by IAP, under an internal brand](https://docs.cloud.google.com/sdk/gcloud/reference/iap/oauth-clients/create ).
+
+- `gcloud iam oauth-clients` is for [workforce identity federation](https://docs.cloud.google.com/iam/docs/workforce-manage-oauth-app ), not Google accounts.
+
+- We found no other public API for an ordinary web client. That is an absence of evidence, not a statement by Google.
+
+- The full client secret can be seen and downloaded [once, at creation](https://support.google.com/cloud/answer/15549257?hl=en ). Clients unused for six months are deleted. Changes take from five minutes to a few hours to apply.
+
+- The console pages are [Branding](https://support.google.com/cloud/answer/15549049?hl=en ), [Audience](https://support.google.com/cloud/answer/15549945?hl=en ) and Clients. An external app in testing allows 100 test users, whose consent lasts seven days.
+
+
+**The declaration.** One question, `google-oauth-client`, on the operator's machine, in front of the nodes that deliver to the host running `SreBox.SsoFront`. It is _about_ the project and the redirect URI, the latter from `SsoFront.redirectUrl` rather than typed twice. Its steps link to the three pages with the values to copy (app name, support email, authorized domain, audience, redirect URI). Two fields: `client_id`, and `client_secret`, a secret placed `0600` on the operator's machine, from where `uploadSecretFile` takes it to the host. `SsoFront` wants that file without a trailing newline, which is how it is stored. No probe beyond the check of the file.
+
+**End to end:**
+
+- .1 `my-salmon config ... | my-salmon run up --ask`. The project and API nodes run; the question waits; the delivery and the front are blocked; anything unrelated finishes.
+
+- .1 The terminal shows the steps. The person works through the console, pastes the client id, then pastes the secret at a prompt that shows nothing. Swapping the two is refused, and neither is echoed back in the error.
+
+- .1 The secret goes to its file, the answer is stored, and the second pass delivers both and starts the front.
+
+- .1 A second `run up` skips the question. A new public URL makes it stale, and it asks again with the old id prefilled and an offer to keep the stored secret.
+
+- .1 In CI the same command without `--ask` prints the question and exits 75.
+
+
+**What the consumer card must add**: `SsoFront` takes the client id as text at graph build and puts it in argv, but the answer exists only later. oauth2-proxy has no client-id file, but it reads `OAUTH2_PROXY_CLIENT_ID`, and `Quadlet` already supports a watched `EnvironmentFile`. So: an option to take the id from an env file rendered from the answer.
+
+**What this cannot verify**: that the consent screen looks right. A file that exists is not a working client. Google's token endpoint should distinguish a wrong client from a wrong code (RFC 6749 section 5.2), so a stronger probe may be possible, and it would notice a client deleted for inactivity. That is untested, and belongs to that card.
+
+## Example 2: a follower behind a home router
+
+`web-3` follows label `edge` with no inbound access, and takes part in a WireGuard mesh. Its router speaks no UPnP, so `Nodes/PortMapping.hs` cannot open the port. A person must, and must say which public port they used.
+
+- .1 The document's seed declares the question `router-forward`, _about_ the internal address and UDP 51820, with fields `public_port` and a tick box. No probe: a host cannot reliably test its own forward from inside.
+
+
+- .1 The pass ends with the node `waiting` and its dependants blocked. Everything else on `web-3` converges and is tended.
+
+
+- .1 The next status document carries the question. The operator runs `salmon-fleet questions DIR`:
+
+- .1 ```text
+router-forward   web-3   2h   Forward a UDP port to 192.0.2.7:51820
+```
+
+
+- .1 The operator configures the router, adds the answer with `salmon-fleet answer` (`--host web-3`, `--question router-forward`, `--value public_port=51821`, `--confirm`), signs the document and publishes it.
+
+
+- .1 `web-3` fetches it, verifies the signature and the label, validates and stores the answer, and rechecks. The endpoint node reads the port. The status document now says `basis: answer, by: alice`, never "verified".
+
+
+- .1 The internal address changes: `about` differs, the old answer is stale, and the question is back in the fold. The answer still in the document is reported as stale and ignored.
+
+
+
+Had the question also asked for a secret, say the router's admin password, step 4 would add `--secret` and `--host-key`, and the document would carry it sealed to `web-3`.
+
+If the host dies meanwhile, its row goes stale like any other. Nothing decides on its behalf.
+
+## Slices
+
+Sizes are guesses, in lines including tests.
+
+- .1 **Ask from a terminal or markdown-eye** (about 1,700). `Question` with its secret field, the store and the node; `Waiting` through both one-shot drivers, `Upkeep` and `serve`; exit 75; `run up --ask` in the terminal and `--ask=markdown-eye`, `run questions`, `run answer`; the read side of the wire with OpenAPI and goldens. The page shows a waiting node, without a form. _Done when_ example 1 runs up to a stand-in for the front, and a test that answers with a known secret finds it, its digests and its encodings in no output, event, status, answer file or log, as `Test/JWTSigningSpec.hs` does for signing keys. That includes the refusals: a bad shape, broken JSON, a failed store. The consent-screen card can start here.
+
+- .1 **Answer in a browser** (about 1,150). `POST /answer`, the page's list and form, the TUI's form, `run up --ask=web` on the same form and handler, and `--http-user-header`. _Done when_ a question with a secret is answered in a real browser through `serve` and through `run up`, and the same leak test passes on `/events` and `/history`.
+
+- .1 **Remote and fleet** (about 1,200). Asking and answering through `callSelf`, questions in the sink, `salmon-fleet questions` and `answer`, `answers` in documents, sealed secrets with the host's key, the Rust clients' display. _Done when_ example 2 runs with a signed directory registry, once with a secret; a box for another host, a replayed document and a substituted key are refused; and a parent answers a remote run's question over ssh.
+
+
+Until slice 3, a follower's question, secret or not, is answered on that host with `run answer`, or on its page.
+
+Not planned: approvals, multi-line secrets, reminders (e-mail, chat), localisation, multi-page forms.
+
+## Decisions
+
+Made by the owner on 2026-12-22.
+
+```html
+<table>
+<tr><th></th><th>Question</th><th>Decision</th></tr>
+<tr><td>1</td><td>Who asks?</td><td>Whatever runs the graph. The node only declares</td></tr>
+<tr><td>2</td><td>Does a plain <code>run up</code> ask?</td><td>Only with <code>--ask</code>, so no existing script starts to hang</td></tr>
+<tr><td>3</td><td>Exit code when only a question is left</td><td>75. A real failure still outranks it</td></tr>
+<tr><td>4</td><td>Secret fields</td><td>A masked field from the start. This document had recommended a file and a probe instead</td></tr>
+<tr><td>5</td><td>How an answer reaches a follower</td><td>In its signed document</td></tr>
+<tr><td>6</td><td>The SSO e-mail as who answered</td><td>An opt-in flag, <code>--http-user-header</code>, in slice 2</td></tr>
+<tr><td>7</td><td>markdown-eye</td><td>In the first slice, as <code>--ask=markdown-eye</code></td></tr>
+</table>
+```
+
+### Still open
+
+Decisions 4 and 5 together raise the first; the others follow from 4. The text above assumes the recommended answers.
+
+- .1 **How does the operator learn a follower's encryption key?** Copied once from the host over a channel already trusted, such as the provisioning step that installs `--follow-key`; or taken from the status document, which is easier, but lets whoever can write to the sink receive the secret. _Recommended: copied once, and compared with the status._ Needed before slice 3. The rest of the design does not depend on it.
+
+- .1 **Does `down` delete a stored secret?** Google shows a client secret once, so after a `down` the client needs a new one. _Recommended: yes, if the file is still the one salmon installed_, as `secretFile` does today. A credential left behind by a teardown is worse than having to make another.
+
+- .1 **May a stored secret be kept when its question goes stale?** _Recommended: yes, by an explicit tick each time._ Always asking again would force a new Google secret for every change of URL.
+
+- .1 **Multi-line secrets, such as a private key?** Browsers and markdown-eye mask only single-line inputs. _Recommended: not as a field; a file and a probe._
+
+
+## Evidence
+
+**Read in this repository**: `Builtin/Guarded.hs`, `Op/{Guard,Window,Contained,Status,CardTemplate}.hs`, `Actions/{UpDown,Concurrent,Upkeep,Serve}.hs`, `Actions/Serve/{Http,Events,StatusSink}.hs`, `Actions/Follow.hs` and `Follow/Signature.hs`, `Actions/Fleet.hs`, `Builtin/CommandLine.hs`, `Nodes/{Self,Ssh,Binary,Deferred,SecretDelivery}.hs`, `Nodes/Gcp/SecretManager.hs`, `SreBox/SsoFront.hs`, the page, both client models, the specs for `serve` and pull mode. The large modules were read in the parts that matter here, not from end to end.
+
+**Read elsewhere** (public repositories): [markdown-eye](https://github.com/lucasdicioccio/markdown-eye ) at `a2d96c7` (README, form code including `password`, its `interrogate` skill); [tramaj](https://github.com/lucasdicioccio/tramaj ) at `aff1666` (README, the reference's actions section, `chat-hosts.md`, both folds); [oauth2-proxy's options](https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/ ); Google's pages linked in example 1.
+
+**Tried**: a shell stand-in that reads a piped directive, points stdin at `/dev/null`, then opens `/dev/tty`. It asks and reads the answer under a pseudo-terminal, and fails to open the device under `setsid`.
+
+Also aeson's `eitherDecode` (2.2.5.1 and 2.3.3.0) on malformed bodies holding a made-up secret: two of three error messages repeated it, for instance `Unexpected "GOCSPX-hunter2", expecting JSON value`. `hpke` 0.4.0 was seen in an existing build plan, as a dependency of `tls`.
+
+**Inferred, not run**: every statement about how the new outcome will behave in the drivers; that `serve` blocks behind a waiting `up`; that older followers and clients ignore the additions; `ssh -L` to the page; everything about secret fields beyond the two points above, including masking in a terminal or browser and sealing with `hpke`. Google's console and APIs were not touched, and markdown-eye was not started.
+
+

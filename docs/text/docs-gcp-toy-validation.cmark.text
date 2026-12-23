@@ -15,6 +15,8 @@ Three pieces do that:
 
 The blast radius is bounded by the project: by default the toy _creates_ the project it works in, which makes the project the deepest node of the graph, so `run down` tears every resource down individually first (that is the part being validated) and then deletes the project, which sweeps anything a buggy `down` left behind.
 
+For a repeatable, automated run, there is also an opt-in test tier (tier 0 of the toy and a `salmon-cloudrun` turnup, in a disposable project someone else provides, through a service-account key): `resources/gcp-real-tests.md` is its setup guide. Its runs are recorded under "Recorded runs of the opt-in test tier" below.
+
 ## What the toy declares
 
 Tiers are cumulative, ordered by cost. Pick one with `--tier`.
@@ -263,7 +265,7 @@ Script options, before the `--`: `-y` skips the confirmation prompt, `--keep` sk
 
 Nodes that legitimately have no `check` today re-apply on every pass; the script lists them separately rather than counting them as findings. Tier 2 adds the expensive members of that list: `rsync:sendfile` re-uploads the binary and `ssh:call` re-runs the remote directive every pass. The remote run is itself idempotent — it streams its own report back over ssh, and on the second pass it reports `Skip` for its file node, which the script surfaces.
 
-Two nodes also cannot go _down_ on a workstation, by design rather than by accident, and the script says so instead of calling the teardown failed: `deb` tears down with `apt-get remove`, which needs root and would uninstall a system package salmon did not put there; and `directory` refuses a non-empty directory, which the ssh key dir always is, because `Keys.sshKey` deliberately "keeps keys around". The logs (`gcp-toy-runs/<timestamp>/up-1.log`, `up-2.log`, `down.log`, plus `tree.txt` and `directive.json`) hold the full `UpDown` report stream.
+Two nodes also cannot go _down_ on a workstation, by design rather than by accident, and the script says so instead of calling the teardown failed: `deb` tore down with `apt-get remove`, which needs root and would uninstall a system package salmon did not put there (since escalation `adaf4623`, option C, a `deb` node's `down` removes nothing unless its graph opts in with `packagesRemovedOnDown`, and `salmon-gcp-toy` was already wrapped in `packagesKept`); and `directory` refuses a non-empty directory, which the ssh key dir always is, because `Keys.sshKey` deliberately "keeps keys around". The logs (`gcp-toy-runs/<timestamp>/up-1.log`, `up-2.log`, `down.log`, plus `tree.txt` and `directive.json`) hold the full `UpDown` report stream.
 
 The script exits non-zero on any failure, retry, unexpected re-apply, or leftover.
 
@@ -308,6 +310,26 @@ The script exits non-zero on any failure, retry, unexpected re-apply, or leftove
 - **A tier-3 backend is `UNHEALTHY` for a minute or two after `up`.** The balancer answers `502` until the first health checks pass, which is why the script waits up to five minutes for the page rather than fetching once. If it never arrives, the script prints the backend's health, because the cause is nearly always a firewall rule rather than the balancer.
 
 
+
+## Recorded runs of the opt-in test tier
+
+**2026-12-22, `europe-west1`, 298 s: passed, no problem listed.** Master `399eec7`, gcloud 596.0.0, a disposable project set up with `resources/gcp-real-tests.md`, acting as its service account with the guide's seven roles.
+
+```html
+<table>
+<tr><th>Step</th><th>Result</th></tr>
+<tr><td>toy tier 0 (<code>--existing-project</code>), first <code>up</code></td><td>7 applied, 4 skipped; bucket, service account and repository listed</td></tr>
+<tr><td>toy, second <code>up</code></td><td>9 skipped, 2 applied: <code>gcloud</code> (on <code>PATH</code>) and the empty root, the two nodes with no check</td></tr>
+<tr><td>toy, <code>down</code></td><td>bucket, service account and repository gone</td></tr>
+<tr><td><code>salmon-cloudrun</code> (Google's <code>hello</code> image, a created account, one secret as a variable), first <code>up</code></td><td>7 applied, 3 skipped; service (labelled), account and secret listed</td></tr>
+<tr><td><code>salmon-cloudrun</code>, second <code>up</code></td><td>8 skipped, 2 applied: <code>gcloud</code> and the empty root</td></tr>
+<tr><td><code>salmon-cloudrun</code>, <code>down</code></td><td>service gone; account and secret kept, as declared</td></tr>
+<tr><td>unlabeled service of the same name</td><td>left in place by <code>down</code>; <code>up</code> failed on it and did not deploy</td></tr>
+<tr><td>clean-up and sweep</td><td>nothing of the run left; confirmed by a separate listing under the owner's account</td></tr>
+</table>
+```
+
+The API nodes were always skipped (the owner had enabled the APIs), so `enableService`'s `up` was not exercised. Cost was not measured. Not part of this tier: the toy's tiers 1 to 3, load balancers, Compute, DNS, and a mounted secret file.
 
 ## Gaps this does not cover
 

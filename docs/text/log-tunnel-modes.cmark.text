@@ -4,6 +4,8 @@ The self-hosted tunnel is salmon's answer to a common problem: a service runs on
 
 **Status first.** None of the tunnel has run against a real machine, a real DNS delegation or Let's Encrypt. Everything below ran against containers on one workstation, or in process. A [first-try runbook](/docs-tunnel-first-try.html ) for one VPS and one kit exists precisely because that run has not happened yet. The [maturity matrix](/maturity.html ) places the tunnel among the rest of salmon.
 
+**Update, 23 December 2026.** The userspace join kit has since run on a laptop, against a WireGuard hub on a real server, with a real certificate: see [four ways to put an app online](/log-live-lab.html ). That hub is not the edge directive described here, which has still not had its first real run.
+
 ## The shape
 
 A small public machine, the **edge**, is a WireGuard hub (for example `wg-tun`, `10.77.0.1/24`, listening on udp/51820 at `203.0.113.7`). Every **spoke** dials out to it and keeps the NAT mapping open with a keepalive (25 s by default); nothing on the spoke needs a public address or an open inbound port. The edge forwards nothing between spokes. On the edge:

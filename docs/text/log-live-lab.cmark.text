@@ -1,0 +1,131 @@
+# Four ways to put an app online, on one server
+
+On 23 December 2026, salmon put four small experiments on one rented server, with a real DNS delegation and real Let's Encrypt certificates:
+
+- .1 containers under a wildcard name, `*.proj.lab.example.org`;
+
+- .1 a [Kitchen-Sink](https://kitchensink-tech.github.io/ ) site that gets and renews its own certificate;
+
+- .1 an app running in a container on a laptop, public through a WireGuard tunnel;
+
+- .1 the same app behind a GitHub sign-in.
+
+
+They share one public address and one port 443, and one JSON file declares the server's side. This post shows how each works, what broke on the way, and what has not been tested. The names and addresses here are examples.
+
+![One nginx in front of the four experiments](/gen/images/live-lab.dot.png )
+
+## One declaration
+
+The program is `salmon-sites`, and the recipe behind it is [`SreBox.PublicSites`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/PublicSites.hs ). As with every salmon binary, `config` turns a description into a directive, and `run` applies it:
+
+```sh
+sudo ./salmon-sites config sites --file sites.json \
+  | sudo ./salmon-sites run up
+```
+
+`config` runs with sudo here because the sign-in part names files that only root can read. `run down` takes everything away except the keys and certificates, so coming back orders nothing. A second `run up` changes nothing: nginx keeps its process.
+
+Port 443 has two kinds of clients behind it. nginx reads the name the browser asks for, which TLS sends in clear. For the projects, nginx ends TLS itself. For the Kitchen-Sink site, it passes the connection on without decrypting it.
+
+## 1. Containers under a wildcard
+
+A project is a name and something to forward to. Here, a container that prints the request it received:
+
+```json
+{ "name": "hello",
+  "backend": { "container": {
+    "image": "docker.io/traefik/whoami@sha256:...",
+    "port": 8080,
+    "loopback_port": 9001,
+    "args": ["--name=hello", "--port=8080"],
+    "hardened": true } } }
+```
+
+That is enough for `https://hello.proj.lab.example.org`. One certificate covers `*.proj`, so a new project needs neither a certificate nor a DNS record. A name nobody declared gets a 404 over valid HTTPS.
+
+A wildcard certificate needs a DNS challenge. salmon writes the challenge record into [microdns](https://github.com/lucasdicioccio/microdns ), which answers for the delegated zone on the same server. A daily timer renews the certificate when it is due.
+
+One DNS rule matters here: a wildcard stops applying below a name that exists. Once anything lives under `proj`, `*.lab` no longer answers for `hello.proj`, so the zone needs its own `*.proj` record.
+
+## 2. A site that looks after its own certificate
+
+Kitchen-Sink can create its key, order its certificate and renew it while it runs. It uses TLS-ALPN-01: the proof is a special TLS connection on port 443. Because nginx passes that connection on untouched, the proof reaches Kitchen-Sink like any other visit.
+
+```json
+{ "name": "tls01.ks.lab.example.org",
+  "source": "/srv/tls01",
+  "port": 8444,
+  "ca": "letsencrypt" }
+```
+
+We forced a renewal against Let's Encrypt's staging service. Kitchen-Sink started with a certificate made to fall due two minutes later, ordered a new one at that moment, and served it about three seconds later, in the same process.
+
+## 3. An app on a laptop
+
+The laptop opens no port. It dials out to a WireGuard hub on the server, and visitors come back through that connection. On the server, the project is only an address inside the tunnel:
+
+```json
+{ "name": "tunnel01",
+  "backend": { "at": { "host": "10.99.0.2", "port": 8080 } } }
+```
+
+The laptop has its own small declaration, applied by an ordinary user ([`SreBox.TunnelledApp`](https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelledApp.hs )). It runs two rootless podman containers that share one network: the app, and [salmon's tunnel kit](https://github.com/lucasdicioccio/salmon/blob/master/rs/salmon-tunnel-kit ), which is WireGuard as an ordinary program. There is no network device, no capability and no root on the laptop, and its addresses and routes stay as they were. Each machine makes its own private key and keeps it.
+
+- With the app stopped, visitors get a 504 after five seconds. Started again, it answers at once.
+
+- We deleted the server's end of the tunnel by hand. After the renewal job had put it back, the app was reachable again in 101 seconds, with nothing done on the laptop.
+
+
+The other ways to join a tunnel are in [the tunnel and its four ways to join](/log-tunnel-modes.html ).
+
+## 4. A sign-in in front
+
+The last project puts [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/ ) between nginx and the laptop's app:
+
+```json
+{ "name": "sso-github",
+  "backend": { "sign_in": {
+    "provider": "github",
+    "image": "quay.io/oauth2-proxy/oauth2-proxy@sha256:...",
+    "client_id_file": "/etc/lab/sso/github.client-id",
+    "client_secret_file": "/etc/lab/sso/github.client-secret",
+    "allow": ["some-github-login"],
+    "loopback_port": 9011,
+    "host": "10.99.0.2",
+    "port": 8080 } } }
+```
+
+The declaration names the files that hold the secrets, never their content. An empty `allow` list lets nobody in. oauth2-proxy handles one provider per instance, so each provider gets its own name.
+
+In this lab, `tunnel01` still shows the same app without a sign-in, for comparison. To really protect an app, remove its open name.
+
+## What broke
+
+- **No certificate for Kitchen-Sink.** The published version crashed on every TLS-ALPN-01 order: a library it uses, `acme-not-a-joke-wai` 0.1.0.0, had no case for one step of the exchange. The site runs a build with that line added until a release has it.
+
+- **The first tunnel network was already taken.** The plan used `10.88.0.0/24`, which podman's own bridge uses on the server. The tunnel would have cut off the containers of the first experiment. salmon now refuses a tunnel network that another interface has.
+
+- **The first real sign-in failed.** Coming back from GitHub takes about three seconds, because the front asks GitHub several questions. The browser asked for the page a second time during that wait, and the one-time code was used twice. Starting again from the site's address worked.
+
+- **A refused GitHub account sees an error page**, a 500 and not a "forbidden". That is how oauth2-proxy answers.
+
+- **oauth2-proxy logs more than expected.** Each sign-in writes the visitor's e-mail address and GitHub organisations to the server's journal.
+
+
+## What has not been tested
+
+- A reboot of the server or of the laptop with all this in place.
+
+- IPv6.
+
+- A real certificate reaching its renewal date: renewals were forced, on staging.
+
+- A refused account with the real GitHub. Refusals were tested against a stand-in.
+
+- Google as a provider. The code is there, and was tested against a stand-in.
+
+
+`salmon-sites` is in `salmon-ops-recipes-experimental`, which is outside the default build. The [maturity matrix](/maturity.html ) places it among the rest of salmon.
+
+

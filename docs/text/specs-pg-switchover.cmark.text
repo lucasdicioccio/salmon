@@ -151,7 +151,7 @@ One ssh round trip per member returns a small `key=value` report:
 ```haskell
 data Observed
     = Unreachable Text
-    | Stopped { o_sysid :: Word64, o_timeline :: Int, o_checkpoint :: Lsn, o_clean :: Bool }
+    | Stopped { o_sysid :: Word64, o_timeline :: Int, o_checkpoint :: Lsn, o_clean :: Bool, o_standby_signal :: Bool }
     | Primary { o_sysid :: Word64, o_timeline :: Int, o_lsn :: Lsn, o_slots :: [(Text, Text)] }
     | Standby { o_sysid :: Word64, o_timeline :: Int, o_upstream, o_configured :: Maybe Text, o_received, o_replayed :: Lsn }
 
@@ -194,14 +194,17 @@ Checked in order, first match wins:
 <table>
 <tr><th>Observed A</th><th>Observed B</th><th>Step</th></tr>
 <tr><td>any sysid ≠ B's sysid</td><td></td><td><code>Refuse "not the same cluster"</code></td></tr>
-<tr><td>Standby streaming from B</td><td>Primary</td><td>bouncers point at B and are unpaused? <code>Done</code> : <code>RepointBouncers B</code></td></tr>
+<tr><td>Primary, not <code>may_discard</code></td><td>Primary</td><td><code>Refuse "two primaries"</code>, before any bouncer is looked at</td></tr>
+<tr><td>Primary, <code>may_discard = A</code></td><td>Primary</td><td><code>StopMember A</code>, then <code>Rejoin A</code>: A's divergent writes are lost, as declared. The bouncers are repointed only once A has stopped</td></tr>
+<tr><td>anything else</td><td>Primary, a bouncer not pointed at B or paused</td><td><code>RepointBouncers B</code></td></tr>
+<tr><td>Standby streaming from B</td><td>Primary</td><td><code>Done</code></td></tr>
 <tr><td>Standby or Stopped, and B's slot for A is <code>lost</code></td><td>Primary</td><td><code>Degraded "the slot is lost"</code>: the WAL it needs has been recycled, so waiting produces nothing and a rewind changes nothing. Only a re-seed helps, and that is an operator's call</td></tr>
 <tr><td>Standby, pointed at B, not streaming</td><td>Primary</td><td><code>AwaitStreaming A</code>, and <code>Unknown</code> once the waiting runs out</td></tr>
 <tr><td>Standby, pointed anywhere else</td><td>Primary</td><td><code>Rejoin A</code> (the rewind is a no-op if nothing diverged)</td></tr>
-<tr><td>Stopped</td><td>Primary</td><td><code>Rejoin A</code></td></tr>
-<tr><td>Unreachable</td><td>Primary</td><td><code>RepointBouncers B</code> if needed, else <code>Degraded</code></td></tr>
-<tr><td>Primary, not <code>may_discard</code></td><td>Primary</td><td><code>Refuse "two primaries"</code></td></tr>
-<tr><td>Primary, <code>may_discard = A</code></td><td>Primary</td><td><code>StopMember A</code>, then <code>Rejoin A</code>: A's divergent writes are lost, as declared</td></tr>
+<tr><td>Stopped, crashed, <code>standby.signal</code></td><td>Primary</td><td><code>StartMember A</code>: it comes back in recovery, a standby; the rows above take it from there</td></tr>
+<tr><td>Stopped, crashed, no <code>standby.signal</code>, not <code>may_discard</code></td><td>Primary</td><td><code>Degraded</code>: it went down as a primary and may hold writes B never had; a rewind would throw them away, so it waits for the operator</td></tr>
+<tr><td>Stopped (cleanly, or <code>may_discard = A</code>)</td><td>Primary</td><td><code>Rejoin A</code></td></tr>
+<tr><td>Unreachable</td><td>Primary</td><td><code>Degraded</code></td></tr>
 <tr><td>Primary</td><td>Standby of A, streaming</td><td><code>PauseBouncers</code>, then <code>StopMember A</code></td></tr>
 <tr><td>Primary</td><td>Standby of A, not streaming</td><td><code>AwaitStreaming B</code>: a clean stop hands the tail over through that connection, so stopping A without one strands whatever B has not got</td></tr>
 <tr><td>Stopped, <code>may_discard = A</code></td><td>Standby</td><td><code>Promote B</code>: the loss is already accepted, and waiting on a machine that will send nothing more is a slower way to the same place</td></tr>
@@ -212,7 +215,8 @@ Checked in order, first match wins:
 <tr><td>Unreachable, not <code>may_discard</code></td><td>Standby</td><td><code>Refuse "cannot confirm A is stopped"</code></td></tr>
 <tr><td>Unreachable, <code>may_discard = A</code></td><td>Standby</td><td><code>PauseBouncers</code>, then <code>Promote B</code></td></tr>
 <tr><td>Standby</td><td>Standby</td><td>promote B only if B has received at least as much as A, else <code>Refuse</code></td></tr>
-<tr><td>Stopped</td><td>Stopped</td><td><code>StartMember B</code></td></tr>
+<tr><td>Primary, not <code>may_discard</code></td><td>Stopped, no <code>standby.signal</code></td><td><code>Refuse</code>: started, B would be a second primary</td></tr>
+<tr><td>any</td><td>Stopped</td><td><code>StartMember B</code></td></tr>
 </table>
 ```
 
@@ -240,6 +244,8 @@ The same flag covers two cases:
 
 
 At `configure` time it must name the side that is _not_ the declared primary; any other value is rejected there.
+
+It is read on every pass, not remembered from the failover. Since feature `4aafc015` a machine that died as the primary comes back with its cluster stopped (`start.conf` `manual`), and it is rewound only by a pass that still has `may_discard` naming it; with the flag removed after the failover and before the machine returned, it waits, `Degraded` (owner's answer of 2026-12-21: keep this rule). S3 and S5 keep the flag until the rejoin. A drill that drops it early must put it back for the rejoin. The per-pair `pair_start_at_boot` opt-out brings back booting at `auto`: the returning machine is then a second running primary, which meets the two-primary row instead (refused, or stopped under `may_discard`; no bouncer repointed while both run).
 
 ### What a stopped peer proves
 
@@ -310,7 +316,9 @@ S2 and S8 matter most. S2 proves resumability, which is the design's main claim.
 
 All eight are written, in `Test.PostgresSwitchoverSpec`, and between them they cost the recipe twelve defects. Where those came from is the argument for writing a catalogue of _causes_ rather than of features: not one of the twelve is on the happy path. S1, the scenario in which nothing goes wrong, found nothing, and so did S8, whose guard was written first and stayed right. Every other defect needed a machine that stopped, or was cut off, without being asked to.
 
-S3 under clients (`Test.PgPairUnplannedFailoverSpec`, Layer 2 in podman; its Layer 3 instance in `Test.PgPairDemoSpec` is written, not run) drives the whole `pairOp` instead of `pairRole` alone, with a psql client and a PostgREST client writing through the bouncer, and found that the unplanned failover could not happen through it at all: the member node of the dead side failed and blocked the role node. A member node now leaves a side declared in `pair_may_discard` that is unreachable or stopped to the role node (`memberLeftToRole`). It also found that a machine that comes back boots as the stale primary and its crash recovery recycles the WAL its rewind needs, unless `wal_keep_size` is set (not fixed; see the module notes).
+S3 under clients (`Test.PgPairUnplannedFailoverSpec`, Layer 2 in podman; its Layer 3 instance in `Test.PgPairDemoSpec` is written, not run) drives the whole `pairOp` instead of `pairRole` alone, with a psql client and a PostgREST client writing through the bouncer, and found that the unplanned failover could not happen through it at all: the member node of the dead side failed and blocked the role node. A member node now leaves a side declared in `pair_may_discard` that is unreachable to the role node, and any stopped one (`memberLeftToRole`). It also found that a machine that comes back booted as the stale primary and its crash recovery recycled the WAL its rewind needs, unless `wal_keep_size` was set. Fixed by never starting a member's cluster at boot (`start.conf` `manual`, written by the member node) and by the table rows above that start a returning machine only when it is a standby or the declared primary, and rewind one that went down as a primary only under `may_discard` (feature `4aafc015`; see the module notes and "When a machine comes back" in the guide).
+
+The same scenario with `--seed B` left declared from the first pass to the last (`seedLeftDeclared`, Layer 2, no clients) found the same block one node over: the seed node is injected before the role node too, and its clone reads the peer's system identifier before anything else, so with A's machine dead it failed and the failover could not happen. A seed node now leaves the pass to the role node exactly when `memberLeftToRole` would leave one of the two sides (`seedLeftToRole`, report `SeedLeftToRole`). Reading the seed's clone for the second crash also showed that, on a matching system identifier, it _started_ a stopped cluster: with `--seed B` naming the side whose primary had just crashed, the seed node would have brought B back as a second primary before the role node was asked. The pair's seed now leaves a matching data directory exactly as it is (`Postgres.LeaveAsIs`); starting a member is the role node's (`StartMember`, `Rejoin`).
 
 Writing S3 alone turned up six defects: the two positions that were not what their names said (see "Observation, then a pure verdict"), the crashed peer treated as a clean one, and the three things the rejoin now does around `pg_rewind`. None of them is reachable from the happy path, because every one needs a machine that stopped without being asked to -- which is the argument for the rest of this catalogue, and the reason the scenarios are written as a list of _causes_ rather than of features.
 

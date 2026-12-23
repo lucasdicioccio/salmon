@@ -1,4 +1,131 @@
-<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-19T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/log.html</id><title type="text">Log</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="log"&gt;Log&lt;/h2&gt;
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-19T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/log-live-lab.html</id><title type="text">Four ways to put an app online, on one server</title><updated>2026-12-23T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="four-ways-to-put-an-app-online-on-one-server"&gt;Four ways to put an app online, on one server&lt;/h2&gt;
+&lt;p&gt;On 23 December 2026, salmon put four small experiments on one rented server, with a real DNS
+delegation and real Let’s Encrypt certificates:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;containers under a wildcard name, &lt;code&gt;*.proj.lab.example.org&lt;/code&gt;;
+&lt;/li&gt;
+&lt;li&gt;a &lt;a href="https://kitchensink-tech.github.io/"&gt;Kitchen-Sink&lt;/a&gt; site that gets and renews its own certificate;
+&lt;/li&gt;
+&lt;li&gt;an app running in a container on a laptop, public through a WireGuard tunnel;
+&lt;/li&gt;
+&lt;li&gt;the same app behind a GitHub sign-in.
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;They share one public address and one port 443, and one JSON file declares the server’s side. This
+post shows how each works, what broke on the way, and what has not been tested. The names and
+addresses here are examples.&lt;/p&gt;
+&lt;p&gt;&lt;img src="/salmon/gen/images/live-lab.dot.png" alt="One nginx in front of the four experiments" /&gt;&lt;/p&gt;
+&lt;h3 id="one-declaration"&gt;One declaration&lt;/h3&gt;
+&lt;p&gt;The program is &lt;code&gt;salmon-sites&lt;/code&gt;, and the recipe behind it is
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/PublicSites.hs"&gt;&lt;code&gt;SreBox.PublicSites&lt;/code&gt;&lt;/a&gt;.
+As with every salmon binary, &lt;code&gt;config&lt;/code&gt; turns a description into a directive, and &lt;code&gt;run&lt;/code&gt; applies it:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;sudo ./salmon-sites config sites --file sites.json \
+  | sudo ./salmon-sites run up
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;config&lt;/code&gt; runs with sudo here because the sign-in part names files that only root can read. &lt;code&gt;run down&lt;/code&gt; takes everything away except the keys and certificates, so coming back orders nothing. A
+second &lt;code&gt;run up&lt;/code&gt; changes nothing: nginx keeps its process.&lt;/p&gt;
+&lt;p&gt;Port 443 has two kinds of clients behind it. nginx reads the name the browser asks for, which TLS
+sends in clear. For the projects, nginx ends TLS itself. For the Kitchen-Sink site, it passes the
+connection on without decrypting it.&lt;/p&gt;
+&lt;h3 id="1-containers-under-a-wildcard"&gt;1. Containers under a wildcard&lt;/h3&gt;
+&lt;p&gt;A project is a name and something to forward to. Here, a container that prints the request it
+received:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;name&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;hello&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;backend&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;container&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;image&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;docker.io/traefik/whoami@sha256:...&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;8080&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;loopback_port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;9001&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;args&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="ot"&gt;[&lt;/span&gt;&lt;span class="st"&gt;&amp;quot;--name=hello&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;,&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;--port=8080&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;]&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;hardened&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="kw"&gt;true&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;That is enough for &lt;code&gt;https://hello.proj.lab.example.org&lt;/code&gt;. One certificate covers &lt;code&gt;*.proj&lt;/code&gt;, so a new
+project needs neither a certificate nor a DNS record. A name nobody declared gets a 404 over valid
+HTTPS.&lt;/p&gt;
+&lt;p&gt;A wildcard certificate needs a DNS challenge. salmon writes the challenge record into
+&lt;a href="https://github.com/lucasdicioccio/microdns"&gt;microdns&lt;/a&gt;, which answers for the delegated zone on the
+same server. A daily timer renews the certificate when it is due.&lt;/p&gt;
+&lt;p&gt;One DNS rule matters here: a wildcard stops applying below a name that exists. Once anything lives under
+&lt;code&gt;proj&lt;/code&gt;, &lt;code&gt;*.lab&lt;/code&gt; no longer answers for &lt;code&gt;hello.proj&lt;/code&gt;, so the zone needs its own &lt;code&gt;*.proj&lt;/code&gt; record.&lt;/p&gt;
+&lt;h3 id="2-a-site-that-looks-after-its-own-certificate"&gt;2. A site that looks after its own certificate&lt;/h3&gt;
+&lt;p&gt;Kitchen-Sink can create its key, order its certificate and renew it while it runs. It uses
+TLS-ALPN-01: the proof is a special TLS connection on port 443. Because nginx passes that
+connection on untouched, the proof reaches Kitchen-Sink like any other visit.&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;name&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;tls01.ks.lab.example.org&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;source&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/srv/tls01&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;8444&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;ca&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;letsencrypt&amp;quot;&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;We forced a renewal against Let’s Encrypt’s staging service. Kitchen-Sink started with a certificate
+made to fall due two minutes later, ordered a new one at that moment, and served it about three
+seconds later, in the same process.&lt;/p&gt;
+&lt;h3 id="3-an-app-on-a-laptop"&gt;3. An app on a laptop&lt;/h3&gt;
+&lt;p&gt;The laptop opens no port. It dials out to a WireGuard hub on the server, and visitors come back
+through that connection. On the server, the project is only an address inside the tunnel:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;name&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;tunnel01&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;backend&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;at&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;host&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;10.99.0.2&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;8080&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;The laptop has its own small declaration, applied by an ordinary user
+(&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes-experimental/src/SreBox/TunnelledApp.hs"&gt;&lt;code&gt;SreBox.TunnelledApp&lt;/code&gt;&lt;/a&gt;).
+It runs two rootless podman containers that share one network: the app, and
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/rs/salmon-tunnel-kit"&gt;salmon’s tunnel kit&lt;/a&gt;,
+which is WireGuard as an ordinary program. There is no network device, no capability and no root on
+the laptop, and its addresses and routes stay as they were. Each machine makes its own private key
+and keeps it.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;With the app stopped, visitors get a 504 after five seconds. Started again, it answers at once.
+&lt;/li&gt;
+&lt;li&gt;We deleted the server’s end of the tunnel by hand. After the renewal job had put it back, the app was
+reachable again in 101 seconds, with nothing done on the laptop.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The other ways to join a tunnel are in &lt;a href="/salmon/log-tunnel-modes.html"&gt;the tunnel and its four ways to join&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="4-a-sign-in-in-front"&gt;4. A sign-in in front&lt;/h3&gt;
+&lt;p&gt;The last project puts &lt;a href="https://oauth2-proxy.github.io/oauth2-proxy/"&gt;oauth2-proxy&lt;/a&gt; between nginx and
+the laptop’s app:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;name&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;sso-github&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;backend&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;sign_in&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;provider&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;github&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;image&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;quay.io/oauth2-proxy/oauth2-proxy@sha256:...&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;client_id_file&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/etc/lab/sso/github.client-id&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;client_secret_file&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/etc/lab/sso/github.client-secret&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;allow&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="ot"&gt;[&lt;/span&gt;&lt;span class="st"&gt;&amp;quot;some-github-login&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;]&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="8"&gt;&lt;a href="#8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;loopback_port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;9011&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="9"&gt;&lt;a href="#9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;host&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;10.99.0.2&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="10"&gt;&lt;a href="#10" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;port&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;8080&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;The declaration names the files that hold the secrets, never their content. An empty &lt;code&gt;allow&lt;/code&gt; list
+lets nobody in. oauth2-proxy handles one provider per instance, so each provider gets its own name.&lt;/p&gt;
+&lt;p&gt;In this lab, &lt;code&gt;tunnel01&lt;/code&gt; still shows the same app without a sign-in, for comparison. To really protect an
+app, remove its open name.&lt;/p&gt;
+&lt;h3 id="what-broke"&gt;What broke&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;No certificate for Kitchen-Sink.&lt;/strong&gt; The published version crashed on every TLS-ALPN-01 order: a
+library it uses, &lt;code&gt;acme-not-a-joke-wai&lt;/code&gt; 0.1.0.0, had no case for one step of the exchange. The site
+runs a build with that line added until a release has it.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The first tunnel network was already taken.&lt;/strong&gt; The plan used &lt;code&gt;10.88.0.0/24&lt;/code&gt;, which podman’s own
+bridge uses on the server. The tunnel would have cut off the containers of the first experiment.
+salmon now refuses a tunnel network that another interface has.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The first real sign-in failed.&lt;/strong&gt; Coming back from GitHub takes about three seconds, because the
+front asks GitHub several questions. The browser asked for the page a second time during that wait,
+and the one-time code was used twice. Starting again from the site’s address worked.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A refused GitHub account sees an error page&lt;/strong&gt;, a 500 and not a “forbidden”. That is how
+oauth2-proxy answers.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;oauth2-proxy logs more than expected.&lt;/strong&gt; Each sign-in writes the visitor’s e-mail address and
+GitHub organisations to the server’s journal.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="what-has-not-been-tested"&gt;What has not been tested&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;A reboot of the server or of the laptop with all this in place.
+&lt;/li&gt;
+&lt;li&gt;IPv6.
+&lt;/li&gt;
+&lt;li&gt;A real certificate reaching its renewal date: renewals were forced, on staging.
+&lt;/li&gt;
+&lt;li&gt;A refused account with the real GitHub. Refusals were tested against a stand-in.
+&lt;/li&gt;
+&lt;li&gt;Google as a provider. The code is there, and was tested against a stand-in.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;code&gt;salmon-sites&lt;/code&gt; is in &lt;code&gt;salmon-ops-recipes-experimental&lt;/code&gt;, which is outside the default build. The
+&lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; places it among the rest of salmon.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-live-lab.html" rel="alternate"/><summary type="text">One rented server, one JSON file and real certificates: containers behind a wildcard name, a site that renews its own certificate, an app served from a laptop through a tunnel, and a GitHub sign-in in front of it. What was built, what broke, and what has not been tested.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log.html</id><title type="text">Log</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="log"&gt;Log&lt;/h2&gt;
 &lt;p&gt;Dated articles on how things are built, tested and taken further. Each one
 ends with what has actually been run and what has not; where an article and
 the &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt; disagree, the notes are newer.&lt;/p&gt;
@@ -16,6 +143,9 @@ declarations from a registry, signed, with status flowing back.
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/log-tunnel-modes.html"&gt;&lt;strong&gt;The tunnel’s modes&lt;/strong&gt;&lt;/a&gt;: exposing a machine behind
 NAT through a public edge, and the four ways a machine can join.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/log-live-lab.html"&gt;&lt;strong&gt;Four ways to put an app online&lt;/strong&gt;&lt;/a&gt;: containers, a
+self-renewing site, a laptop’s app and a sign-in, on one real server.
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;p&gt;The same list as a feed: &lt;a href="/salmon/topics/log.atom"&gt;log.atom&lt;/a&gt;.&lt;/p&gt;
@@ -139,9 +269,10 @@ passed, skipped, on which date) would let the matrix say “ran” instead of
 &lt;li&gt;&lt;strong&gt;Continuous runs of the heavy layers.&lt;/strong&gt; Layers 2 and 3 run on a
 developer’s machine, when someone runs them; there is no CI for them.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Real cloud projects.&lt;/strong&gt; Cloud builtins stop at Layer 1 against stand-ins.
-Opt-in tests against a real, disposable project are proposed, not merged; see
-&lt;a href="/salmon/log-gcp-coverage.html"&gt;GCP coverage&lt;/a&gt;.
+&lt;li&gt;&lt;strong&gt;Most of a real cloud project.&lt;/strong&gt; Most cloud builtins stop at Layer 1
+against stand-ins. Opt-in tests against a real, disposable project have run
+once, for a few storage, IAM and Cloud Run nodes; see &lt;a href="/salmon/log-gcp-coverage.html"&gt;GCP coverage&lt;/a&gt; and the
+&lt;a href="/salmon/docs-gcp-real-tests.html"&gt;setup guide&lt;/a&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-how-we-test.html" rel="alternate"/><summary type="text">Four test layers, from pure graph checks to qemu guests, what each one can and cannot catch, and how the maturity matrix is read off the suite.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-fleet-mode.html</id><title type="text">Fleet mode: many hosts in pull mode</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="fleet-mode-many-hosts-in-pull-mode"&gt;Fleet mode: many hosts in pull mode&lt;/h2&gt;
@@ -541,6 +672,12 @@ failures, which led to the retries above, and a teardown bug: &lt;code&gt;podman
 authfile but left it in place, so the work directory could not be removed.
 Login’s &lt;code&gt;down&lt;/code&gt; now deletes the file.
 &lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The opt-in test tier, once (2026-12-22).&lt;/strong&gt; Against a disposable project,
+tier 0 of the toy and a &lt;code&gt;salmon-cloudrun&lt;/code&gt; turnup (one service, its account
+and a secret) each went through &lt;code&gt;up&lt;/code&gt;, a second &lt;code&gt;up&lt;/code&gt; that changed nothing,
+and &lt;code&gt;down&lt;/code&gt;. A service of the same name that salmon had not made was neither
+deleted nor deployed over, and nothing of the run was left at the end.
+&lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Captured dry-run output.&lt;/strong&gt; The dry-run parser of &lt;code&gt;bucketContents&lt;/code&gt; is
 tested on output captured from a real &lt;code&gt;gcloud&lt;/code&gt; 573.0.0. No non-dry run of
 it is recorded.
@@ -565,8 +702,7 @@ path rules, certificate swap and cleanup of leftover resources;
 &lt;/li&gt;
 &lt;li&gt;the serverless NEG backend, global balancers and internal balancers;
 &lt;/li&gt;
-&lt;li&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt;: no node’s &lt;code&gt;up&lt;/code&gt;, &lt;code&gt;check&lt;/code&gt; or &lt;code&gt;down&lt;/code&gt; has run at all, even
-against a stand-in;
+&lt;li&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt;’s load balancer, and secrets mounted as files;
 &lt;/li&gt;
 &lt;li&gt;instance resizing, scope changes and run limits; firewall drift repair;
 owner labels on instances;
@@ -584,10 +720,10 @@ and what was not.&lt;/p&gt;
 &lt;h4 id="what-comes-next"&gt;What comes next&lt;/h4&gt;
 &lt;p&gt;Running the toy by hand closed the first gaps, and it is slow to repeat.
 Opt-in tests that run against a real GCP project you provide, kept out of
-the default &lt;code&gt;cabal test&lt;/code&gt; like the qemu tests, are proposed in
-&lt;a href="https://github.com/lucasdicioccio/salmon/pull/417"&gt;pull request 417&lt;/a&gt;.
-&lt;strong&gt;It is not merged.&lt;/strong&gt; Until such tests exist, the automated suite checks
-Google’s behavior in only a few places; each module’s notes say which.&lt;/p&gt;
+the default &lt;code&gt;cabal test&lt;/code&gt; like the qemu tests, &lt;strong&gt;have now run once and
+passed&lt;/strong&gt;: the &lt;a href="/salmon/docs-gcp-real-tests.html"&gt;setup guide&lt;/a&gt; is what the project’s
+owner follows first. They cover tier 0 of the toy and one Cloud Run service;
+load balancers, VMs and DNS are not in them yet.&lt;/p&gt;
 &lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/log-gcp-coverage.html" rel="alternate"/><summary type="text">Salmon runs in production on Google Cloud in Buckette's control plane. This post inventories the GCP nodes, recipes and binaries by what they let you build, and says what salmon's own automated test suite covers: mostly in-process tests.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html</id><title type="text">The self-hosted tunnel and its four ways to join</title><updated>2026-12-19T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="the-self-hosted-tunnel-and-its-four-ways-to-join"&gt;The self-hosted tunnel and its four ways to join&lt;/h2&gt;
 &lt;p&gt;The self-hosted tunnel is salmon’s answer to a common problem: a service runs on a machine with
 no public address (a home server, a laptop, a container behind NAT) and should be reachable at
@@ -599,6 +735,10 @@ Encrypt. Everything below ran against containers on one workstation, or in proce
 &lt;a href="/salmon/docs-tunnel-first-try.html"&gt;first-try runbook&lt;/a&gt; for one VPS and one kit exists precisely because
 that run has not happened yet. The &lt;a href="/salmon/maturity.html"&gt;maturity matrix&lt;/a&gt; places the tunnel among the
 rest of salmon.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Update, 23 December 2026.&lt;/strong&gt; The userspace join kit has since run on a laptop, against a WireGuard
+hub on a real server, with a real certificate: see
+&lt;a href="/salmon/log-live-lab.html"&gt;four ways to put an app online&lt;/a&gt;. That hub is not the edge directive described
+here, which has still not had its first real run.&lt;/p&gt;
 &lt;h3 id="the-shape"&gt;The shape&lt;/h3&gt;
 &lt;p&gt;A small public machine, the &lt;strong&gt;edge&lt;/strong&gt;, is a WireGuard hub (for example &lt;code&gt;wg-tun&lt;/code&gt;, &lt;code&gt;10.77.0.1/24&lt;/code&gt;,
 listening on udp/51820 at &lt;code&gt;203.0.113.7&lt;/code&gt;). Every &lt;strong&gt;spoke&lt;/strong&gt; dials out to it and keeps the NAT

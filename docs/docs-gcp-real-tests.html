@@ -1,0 +1,303 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Setting up a disposable GCP project for salmon&#39;s real-GCP tests</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="salmon&#39;s GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud&#39;s output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\&quot;Layer 4\&quot;) is a test group in `salmon-ap"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Setting up a disposable GCP project for salmon&#39;s real-GCP tests"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="salmon&#39;s GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud&#39;s output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\&quot;Layer 4\&quot;) is a test group in `salmon-ap"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Setting up a disposable GCP project for salmon&#39;s real-GCP tests"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html"><meta property="og:description" content="salmon&#39;s GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud&#39;s output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\&quot;Layer 4\&quot;) is a test group in `salmon-ap"><meta name="article:published_time" content="2026-12-23T20:37:03Z"><meta name="article:modified_time" content="2026-12-23T20:37:03Z"><meta name="ks:article_json" content="/salmon/json/docs-gcp-real-tests.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-gcp-real-tests.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-23T20:37:03Z","datePublished":"2026-12-23T20:37:03Z","description":"salmon's GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud's output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\\\"Layer 4\\\") is a test group in `salmon-ap","headline":"Setting up a disposable GCP project for salmon's real-GCP tests","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html" class="doc-nav-current" aria-current="page">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#setting-up-a-disposable-gcp-project-for-salmons-real-gcp-tests">Setting up a disposable GCP project for salmon’s real-GCP tests</a></li><li class="doc-toc-level-3"><a href="#1-create-a-project-used-only-for-these-tests">1. Create a project used only for these tests</a></li><li class="doc-toc-level-3"><a href="#2-set-a-budget-with-alerts">2. Set a budget with alerts</a></li><li class="doc-toc-level-3"><a href="#3-enable-exactly-these-apis">3. Enable exactly these APIs</a></li><li class="doc-toc-level-3"><a href="#4-create-the-service-account-the-tests-act-as-with-these-roles-only">4. Create the service account the tests act as, with these roles only</a></li><li class="doc-toc-level-3"><a href="#5-create-a-key-and-keep-it-outside-every-repository">5. Create a key and keep it outside every repository</a></li><li class="doc-toc-level-3"><a href="#6-run-the-tests">6. Run the tests</a></li><li class="doc-toc-level-3"><a href="#7-after-a-run-check-that-nothing-is-left-billing">7. After a run: check that nothing is left billing</a></li><li class="doc-toc-level-3"><a href="#8-revoke-the-key-or-delete-the-project">8. Revoke the key, or delete the project</a></li><li class="doc-toc-level-3"><a href="#what-gets-recorded">What gets recorded</a></li></ul></nav><article><header class="heading"><h1>Setting up a disposable GCP project for salmon&#39;s real-GCP tests</h1><p>On <span>Wed, 23 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1796 words, 12 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-comparison.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">5/14</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-graph-profiles.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/gcp-real-tests.md"><code>resources/gcp-real-tests.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="setting-up-a-disposable-gcp-project-for-salmons-real-gcp-tests">Setting up a disposable GCP project for salmon’s real-GCP tests</h2>
+<p>salmon’s GCP builtins are tested at Layer 0 only: the rendered <code>gcloud</code>
+command lines and the code that reads gcloud’s output. Nothing in the
+default <code>cabal test</code> calls Google. The <strong>real-GCP tier</strong> (“Layer 4”) is a
+test group in <code>salmon-apps-test</code> that runs two binaries against a real
+project. It runs only when you set two environment variables, and is
+skipped with a printed message otherwise:</p>
+<ul>
+<li><code>salmon-gcp-toy</code> at tier 0: a bucket, a service account, an Artifact
+Registry repository and an IAM binding on each;
+</li>
+<li><code>salmon-cloudrun</code>: one Cloud Run service from Google’s public <code>hello</code>
+image, the service account it runs as, and a Secret Manager secret
+bound to it as an environment variable.
+</li>
+</ul>
+<p>Each is taken through <code>run up</code>, a second <code>run up</code> that should change
+nothing, and <code>run down</code>. Then the harness lists what is left in the
+project. It also checks the Cloud Run ownership guard: a service with the
+turnup’s name but without salmon’s label must be neither deleted nor
+deployed over.</p>
+<p>This guide is for the person who provides the project. Every step uses
+placeholders: <code>PROJECT_ID</code>, <code>BILLING_ACCOUNT_ID</code>, <code>ORG_ID</code>, <code>REGION</code>, and a
+key path you choose. None of them goes in the repository.</p>
+<p><strong>Status: run once against a real project, on 2026-12-22, and it passed</strong>
+(the record is in <code>resources/gcp-toy-validation.md</code>). The harness’s Layer 0 tests (in <code>salmon-apps/test/Test/GcpLiveSpec.hs</code>)
+check the skip, the environment and command lines it builds, how it reads
+results, and what it is allowed to delete. The roles below come from
+reading what the two binaries call; they were enough for that run. Whether
+each one is strictly needed was not tested.</p>
+<h3 id="1-create-a-project-used-only-for-these-tests">1. Create a project used only for these tests</h3>
+<p>Use a project that holds nothing else. Clean-up is scoped by name, but a
+project with nothing else in it is what keeps a wrong guess cheap.</p>
+<pre><code class="language-sh">gcloud projects create PROJECT_ID              # add --organization=ORG_ID or --folder=FOLDER_ID if you use one
+gcloud billing projects link PROJECT_ID --billing-account=BILLING_ACCOUNT_ID
+</code></pre>
+<p>Run these as yourself, with your own gcloud login. The tests never
+create, link or delete the project. The toy runs with <code>--existing-project</code>.</p>
+<h3 id="2-set-a-budget-with-alerts">2. Set a budget with alerts</h3>
+<pre><code class="language-sh">gcloud services enable billingbudgets.googleapis.com --project=PROJECT_ID
+gcloud billing budgets create \
+  --billing-project=PROJECT_ID \
+  --billing-account=BILLING_ACCOUNT_ID \
+  --display-name=&quot;salmon real-GCP tests&quot; \
+  --budget-amount=5EUR \
+  --filter-projects=projects/PROJECT_ID \
+  --threshold-rule=percent=0.5 \
+  --threshold-rule=percent=0.9 \
+  --threshold-rule=percent=1.0
+gcloud services disable billingbudgets.googleapis.com --project=PROJECT_ID
+</code></pre>
+<p>The amount must be in the billing account’s own currency
+(<code>gcloud billing accounts describe BILLING_ACCOUNT_ID --format='value(currencyCode)'</code>): write <code>5USD</code> for an account billed in
+dollars. The Budgets API is only needed to create the budget, through a
+project that has it enabled (<code>--billing-project</code>); the tests do not use it.
+In a project a few minutes old the command can fail with
+<code>USER_PROJECT_DENIED</code> or <code>SERVICE_DISABLED</code>: wait a little and retry.</p>
+<p>(The console equivalent: Billing → Budgets &amp; alerts → Create budget, scoped
+to this project.) <strong>A budget only alerts; it does not stop spending.</strong> The
+simple way to cap spending is to unlink billing between runs and relink it
+before the next one:</p>
+<pre><code class="language-sh">gcloud billing projects unlink PROJECT_ID      # stops billable services in the project
+gcloud billing projects link PROJECT_ID --billing-account=BILLING_ACCOUNT_ID
+</code></pre>
+<p>What a run should cost, from list prices and not measured: no request
+ever reaches the Cloud Run service, so with no minimum instances it costs
+nothing at rest. The bucket and the repository stay empty. The secret has
+one version for a few minutes. Expect a few cents at most per run. A
+€5 budget with alerts at 50/90/100% is plenty.</p>
+<h3 id="3-enable-exactly-these-apis">3. Enable exactly these APIs</h3>
+<pre><code class="language-sh">gcloud services enable --project=PROJECT_ID \
+  artifactregistry.googleapis.com \
+  iam.googleapis.com \
+  run.googleapis.com \
+  secretmanager.googleapis.com \
+  serviceusage.googleapis.com \
+  storage.googleapis.com
+</code></pre>
+<table>
+<tr><th>API</th><th>Why</th></tr>
+<tr><td><code>artifactregistry.googleapis.com</code></td><td>the toy's repository</td></tr>
+<tr><td><code>iam.googleapis.com</code></td><td>the two service accounts the tests create</td></tr>
+<tr><td><code>run.googleapis.com</code></td><td>the Cloud Run service, and the decoy</td></tr>
+<tr><td><code>secretmanager.googleapis.com</code></td><td>the turnup's secret</td></tr>
+<tr><td><code>serviceusage.googleapis.com</code></td><td>listing enabled APIs (the pre-flight, and every <code>gcp-service-enable</code> node's check)</td></tr>
+<tr><td><code>storage.googleapis.com</code></td><td>the toy's bucket</td></tr>
+</table>
+<p>The list is not hand-copied. A Layer 0 test (<code>apisMatch</code>) checks that it
+is exactly the set of APIs the two graphs enable, plus Service Usage. The
+harness starts with a pre-flight (<code>gcloud services list --enabled</code>) that
+refuses to run, naming the missing APIs, before anything is created.</p>
+<p>Enable them yourself instead of letting the tests do it. Both binaries
+declare a <code>gcp-service-enable</code> node for each API, and its check
+(<code>services list</code>) finds the API already enabled, so its <code>up</code> never runs. The
+service account therefore needs no right to enable APIs (see the first role
+below). To exercise the enable step itself, grant
+<code>roles/serviceusage.serviceUsageAdmin</code> instead and skip this step.</p>
+<h3 id="4-create-the-service-account-the-tests-act-as-with-these-roles-only">4. Create the service account the tests act as, with these roles only</h3>
+<pre><code class="language-sh">gcloud iam service-accounts create salmon-tests \
+  --project=PROJECT_ID --display-name=&quot;salmon real-GCP tests&quot;
+
+SA=salmon-tests@PROJECT_ID.iam.gserviceaccount.com
+for role in \
+  roles/serviceusage.serviceUsageConsumer \
+  roles/storage.admin \
+  roles/artifactregistry.admin \
+  roles/iam.serviceAccountAdmin \
+  roles/iam.serviceAccountUser \
+  roles/run.developer \
+  roles/secretmanager.admin
+do
+  gcloud projects add-iam-policy-binding PROJECT_ID \
+    --member=&quot;serviceAccount:$SA&quot; --role=&quot;$role&quot; --condition=None
+done
+</code></pre>
+<p>Do not give it a name starting with <code>slt-</code> or <code>slc-</code>. Those prefixes mark
+what the tests create (see section 7).</p>
+<table>
+<tr><th>Role</th><th>What needs it</th></tr>
+<tr><td><code>roles/serviceusage.serviceUsageConsumer</code></td><td><code>gcloud services list --enabled</code>: the pre-flight and the API nodes' checks. It cannot enable an API (step 3 does that).</td></tr>
+<tr><td><code>roles/storage.admin</code></td><td>the toy's bucket: create, describe, delete; the IAM binding on it (<code>storage.objectViewer</code> for the toy's account), which needs <code>setIamPolicy</code>; listing buckets for the sweep</td></tr>
+<tr><td><code>roles/artifactregistry.admin</code></td><td>the toy's repository: create, describe, delete; the IAM binding on it (<code>artifactregistry.reader</code>); listing</td></tr>
+<tr><td><code>roles/iam.serviceAccountAdmin</code></td><td>create, describe, delete and list the toy's account (<code>&lt;prefix&gt;-sa</code>) and the account the Cloud Run service runs as (<code>&lt;name&gt;-run</code>)</td></tr>
+<tr><td><code>roles/iam.serviceAccountUser</code></td><td>deploying the service (and the decoy) <em>as</em> the <code>&lt;name&gt;-run</code> account (<code>iam.serviceAccounts.actAs</code>). It is granted on the project because that account only exists during the run. In a project used only for tests, that is acceptable; elsewhere it is not, since it lets the key act as every account in the project.</td></tr>
+<tr><td><code>roles/run.developer</code></td><td>deploy, describe, list and delete Cloud Run services. Not <code>run.admin</code>: the test service is callable only with IAM, and nothing sets an IAM policy on a service.</td></tr>
+<tr><td><code>roles/secretmanager.admin</code></td><td>create the secret, add its version, read the latest version (the version node's check compares the bytes), grant <code>secretmanager.secretAccessor</code> on it to <code>&lt;name&gt;-run</code> (<code>setIamPolicy</code>), list secrets, and delete the secret at clean-up</td></tr>
+</table>
+<p>Nothing here grants project-level IAM administration, billing, or project
+creation or deletion. If the first run fails on a missing permission,
+gcloud’s error names it, and the failing step’s log (section 6) has the
+whole message. Add the role that carries it, and say so in the module
+notes so this table can be corrected.</p>
+<h3 id="5-create-a-key-and-keep-it-outside-every-repository">5. Create a key and keep it outside every repository</h3>
+<pre><code class="language-sh">mkdir -p ~/.config/salmon-test-keys &amp;&amp; chmod 700 ~/.config/salmon-test-keys
+gcloud iam service-accounts keys create ~/.config/salmon-test-keys/PROJECT_ID.json \
+  --iam-account=&quot;$SA&quot; --project=PROJECT_ID
+chmod 600 ~/.config/salmon-test-keys/PROJECT_ID.json
+</code></pre>
+<p>Any absolute path will do. Before it starts, the harness refuses a key file
+that:</p>
+<ul>
+<li>is not a regular file;
+</li>
+<li>group or others may read or write (anything other than <code>600</code>/<code>400</code>);
+</li>
+<li>lies inside the checkout it runs from (any directory with a
+<code>cabal.project</code> above the test’s working directory).
+</li>
+</ul>
+<p>An organization policy may refuse to create the key: new organizations
+enforce <code>iam.managed.disableServiceAccountKeyCreation</code> by default (older
+ones may have <code>iam.disableServiceAccountKeyCreation</code>). In that case either
+make an exception for this project only, or tell the maintainers so they can
+add another way to authenticate. No other way exists yet.</p>
+<p>The exception, for someone allowed to administer organization policies.
+Lift it, create the key, then remove the exception. The key keeps working,
+since the policy only blocks creating new ones:</p>
+<pre><code class="language-sh">gcloud services enable orgpolicy.googleapis.com --project=PROJECT_ID
+cat &gt; key-exception.yaml &lt;&lt;'YAML'
+name: projects/PROJECT_ID/policies/iam.managed.disableServiceAccountKeyCreation
+spec:
+  rules:
+  - enforce: false
+YAML
+gcloud org-policies set-policy key-exception.yaml
+# create the key as above; the change can take a minute or two to apply, so retry
+gcloud org-policies delete iam.managed.disableServiceAccountKeyCreation --project=PROJECT_ID
+gcloud org-policies describe iam.managed.disableServiceAccountKeyCreation \
+  --project=PROJECT_ID --effective             # must say enforce: true again
+gcloud services disable orgpolicy.googleapis.com --project=PROJECT_ID
+</code></pre>
+<p>Under such a policy, every new key needs the exception again (section 8).</p>
+<p>How the key is used:</p>
+<ul>
+<li>The harness never opens it. It checks the file’s type and mode, then
+passes the path to the child processes through two environment
+variables only:
+<ul>
+<li><code>CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE</code> for every <code>gcloud</code> call. This
+is gcloud’s hidden <code>auth/credential_file_override</code> property, read from
+<code>googlecloudsdk/core/credentials/store.py</code> in SDK 596.
+</li>
+<li><code>GOOGLE_APPLICATION_CREDENTIALS</code> for the <code>gcp-adc</code> node.
+</li>
+</ul>
+</li>
+<li>The path is never part of any command line.
+</li>
+<li>gcloud gets a configuration directory of its own for the run
+(<code>CLOUDSDK_CONFIG</code> in a temporary directory, deleted afterwards). Your own
+gcloud login, account and default project are therefore never read or
+changed, and every inherited <code>CLOUDSDK_*</code> and <code>GOOGLE_*</code> variable is
+dropped.
+</li>
+<li>gcloud does name the file in some output. With the override set, it
+appends “authenticated as … using the credentials in PATH” to API error
+messages (<code>api_lib/util/exceptions.py</code>), and it writes “Using alternate
+credentials from file” to its own log. Its log is in the deleted
+directory. Everything the harness writes (step logs, the summary, a test
+failure) goes through a redaction that replaces the path with
+<code>&lt;SALMON_TEST_GCP_KEY_FILE&gt;</code>.
+</li>
+</ul>
+<h3 id="6-run-the-tests">6. Run the tests</h3>
+<p>The environment variables the tier reads:</p>
+<table>
+<tr><th>Variable</th><th></th></tr>
+<tr><td><code>SALMON_TEST_GCP_PROJECT</code></td><td><strong>required</strong>: <code>PROJECT_ID</code></td></tr>
+<tr><td><code>SALMON_TEST_GCP_KEY_FILE</code></td><td><strong>required</strong>: the key's absolute path</td></tr>
+<tr><td><code>SALMON_TEST_GCP_REGION</code></td><td>optional, default <code>europe-west1</code></td></tr>
+<tr><td><code>SALMON_TEST_GCP_LOG_DIR</code></td><td>optional: where the step logs and <code>summary.txt</code> go (default: a new temporary directory, printed at the start)</td></tr>
+<tr><td><code>SALMON_TEST_GCP_TOY_BIN</code>, <code>SALMON_TEST_GCP_CLOUDRUN_BIN</code></td><td>optional: the two binaries, when they are not on <code>PATH</code> (<code>cabal test</code> puts them there through <code>build-tool-depends</code>)</td></tr>
+</table>
+<p>If neither required variable is set, the group prints <code>SKIPPED (Layer 4, real GCP): ...</code> and passes. That is the default for everybody else. If
+only one is set, or a value is unusable (not a project id, a relative key
+path), it prints a <code>SKIPPED</code> line saying which and runs nothing. Once both
+are set, a missing <code>gcloud</code>, a missing binary or a refused key file makes
+the test <strong>fail</strong>, because you asked for the run.</p>
+<pre><code class="language-sh">export SALMON_TEST_GCP_PROJECT=PROJECT_ID
+export SALMON_TEST_GCP_KEY_FILE=$HOME/.config/salmon-test-keys/PROJECT_ID.json
+export SALMON_TEST_GCP_LOG_DIR=$HOME/salmon-gcp-runs/$(date +%Y%m%dT%H%M%S)
+
+cabal test salmon-apps --test-show-details=direct \
+  --test-option=-p --test-option='/Layer 4/'
+</code></pre>
+<p>What happens, in order:</p>
+<ol>
+<li><strong>Pre-flight</strong>: <code>gcloud services list --enabled</code>, which checks the key,
+the project and the APIs in one call. On failure nothing is created.
+</li>
+<li><strong>The toy</strong> (<code>salmon-gcp-toy config --existing-project --tier 0 --prefix slt-XXXXXX</code>): <code>run up</code>, a listing that must show the bucket
+<code>PROJECT_ID-slt-XXXXXX</code>, the account <code>slt-XXXXXX-sa@…</code> and the repository
+<code>slt-XXXXXX-repo</code>, a second <code>run up</code> in which every node with a check
+must be skipped, <code>run down</code>, and a listing in which none of them may
+remain.
+</li>
+<li><strong>The Cloud Run turnup</strong> (a generated <code>turnup.json</code>, name <code>slc-XXXXXX</code>):
+<code>run up</code>, a listing that must show the service <code>slc-XXXXXX-hello</code>
+labelled <code>salmon-turnup=slc-XXXXXX</code>, the account <code>slc-XXXXXX-run@…</code> and
+the secret <code>slc-XXXXXX-greeting</code>, the idle second <code>run up</code>, then
+<code>run down</code>. Afterwards the service must be gone, and the account and
+the secret must still be there: <code>salmon-cloudrun</code> keeps both on purpose,
+because nothing marks them as its own.
+</li>
+<li><strong>The ownership guard</strong>: the harness deploys <code>slc-XXXXXX-hello</code> itself,
+without the label. A <code>run down</code> must leave it in place, and a <code>run up</code>
+must fail on it without deploying over it.
+</li>
+<li><strong>Clean-up and sweep</strong>: the harness lists everything and deletes what
+carries this run’s names: the kept account and secret, and the decoy.
+Anything else of this run that is still there means a <code>down</code> left it.
+It is reported as a problem even though it is deleted now. A final
+listing must find nothing of this run. Leftovers of <em>earlier</em> runs
+(other <code>slt-</code>/<code>slc-</code> names) are printed as warnings and left alone.
+</li>
+</ol>
+<p><code>XXXXXX</code> is a base-36 stamp of the start time, so two runs never share a
+name. The steps run in that order and nothing runs in parallel. A failure
+does not stop the later steps: <code>down</code>, clean-up and the sweep always run,
+and the test fails at the end listing every problem.</p>
+<p>Duration: 298 seconds for the one recorded run, in <code>europe-west1</code>.</p>
+<p>Each child process gets an empty pipe on standard input, never the
+terminal’s. The salmon binaries read their directive from that pipe.
+Every <code>gcloud</code> call the harness makes carries <code>--quiet</code>, and so does every
+call the builtins make (<code>Gcp.Core.quietly</code>).</p>
+<h3 id="7-after-a-run-check-that-nothing-is-left-billing">7. After a run: check that nothing is left billing</h3>
+<p>Run these with your own account. The <code>slt-</code>/<code>slc-</code> names are the tests’:</p>
+<pre><code class="language-sh">gcloud storage buckets list         --project=PROJECT_ID --format='value(name)'
+gcloud iam service-accounts list    --project=PROJECT_ID --format='value(email)'
+gcloud artifacts repositories list  --project=PROJECT_ID --location=REGION --format='value(name)'
+gcloud run services list            --project=PROJECT_ID --region=REGION --format='value(metadata.name)'
+gcloud secrets list                 --project=PROJECT_ID --format='value(name)'
+</code></pre>
+<p>Only <code>salmon-tests@…</code> (and the project’s default accounts, if any) should
+be listed. If a <code>slt-</code>/<code>slc-</code> resource remains, the run’s <code>summary.txt</code>
+says which step left it. Delete it by hand:</p>
+<pre><code class="language-sh">gcloud storage buckets delete gs://PROJECT_ID-slt-XXXXXX --project=PROJECT_ID
+gcloud iam service-accounts delete slt-XXXXXX-sa@PROJECT_ID.iam.gserviceaccount.com --project=PROJECT_ID
+gcloud artifacts repositories delete slt-XXXXXX-repo --location=REGION --project=PROJECT_ID
+gcloud run services delete slc-XXXXXX-hello --region=REGION --project=PROJECT_ID
+gcloud secrets delete slc-XXXXXX-greeting --project=PROJECT_ID
+</code></pre>
+<p>Billing shows up with a delay of hours, so check the billing report for
+the project the next day.</p>
+<h3 id="8-revoke-the-key-or-delete-the-project">8. Revoke the key, or delete the project</h3>
+<p>Between campaigns, delete the key. The account and its roles can stay:</p>
+<pre><code class="language-sh">gcloud iam service-accounts keys list --iam-account=&quot;$SA&quot; --project=PROJECT_ID
+gcloud iam service-accounts keys delete KEY_ID --iam-account=&quot;$SA&quot; --project=PROJECT_ID
+rm ~/.config/salmon-test-keys/PROJECT_ID.json
+</code></pre>
+<p>When you are done for good:</p>
+<pre><code class="language-sh">gcloud projects delete PROJECT_ID
+</code></pre>
+<p>A deleted project is <code>DELETE_REQUESTED</code> for about 30 days. During that time
+it can be restored, and its id cannot be reused. Deleting it also deletes
+the service account and every key it had.</p>
+<h3 id="what-gets-recorded">What gets recorded</h3>
+<p>After a real run, record what ran (resources, region, duration, which
+steps passed) and what did not in <code>resources/gcp-toy-validation.md</code> and in
+the module notes’ <code>salmon-cloudrun</code> and <code>Test.GcpLive</code> entries. The
+website’s GCP article is written from those records.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/reference-builtins.html">Builtin nodes</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
