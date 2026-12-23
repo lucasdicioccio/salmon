@@ -69,7 +69,8 @@ always), and, when the invoker is another identity, the clone directory
 itself, created owned by that account ('ownedOutputDir'), since @git clone@
 run as an account that cannot write the enclosing directory could not
 create it. Only the clone directory is given away, never the enclosing one,
-which may be shared (or be something like @\/opt@). For 'RunAsSelf' this is
+which may be shared (or be something like @\/opt@). It waits for the
+invoker's 'invoker_identity', which may create the account. For 'RunAsSelf' this is
 exactly the one directory a 'repo' always declared.
 
 An existing clone with entries of another owner (a clone moved from self to
@@ -80,7 +81,7 @@ cloneDirs :: Invoker "git" -> Repo -> [Op]
 cloneDirs git repository =
     case git.invoker_runAs of
         RunAsSelf -> [enclosingdir]
-        RunAsUser m u -> [ownedOutputDir (runAsOwnership m u) (Directory (clonedir repository)) `inject` enclosingdir]
+        RunAsUser m u -> [ownedOutputDir (runAsOwnership m u) (Directory (clonedir repository)) `inject` enclosingdir `inject` run git.invoker_identity (RunAsUser m u)]
   where
     enclosingdir :: Op
     enclosingdir = dir (Directory repository.repoClonedir)
