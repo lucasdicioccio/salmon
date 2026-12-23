@@ -44,6 +44,7 @@ library
                    , SreBox.PinnedEgress
                    , SreBox.TunnelSidecar
                    , SreBox.SsoFront
+                   , SreBox.RemoteBootstrap
                    , SreBox.BucketteNotifier
                    , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision

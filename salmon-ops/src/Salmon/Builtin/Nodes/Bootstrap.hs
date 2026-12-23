@@ -51,6 +51,9 @@ module Salmon.Builtin.Nodes.Bootstrap (
     ManifestEntry (..),
     readManifest,
 
+    -- * Running a script there
+    onTarget,
+
     -- * Pieces, for tests
     Chosen (..),
     localPlatform,

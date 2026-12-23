@@ -212,7 +212,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Waiting for a service to answer (probe, deadline) | `Nodes/Readiness.hs` | |
 | AppArmor local overrides (relax/tighten a shipped profile; Layer 0 only) | `Nodes/AppArmor.hs` | |
 | GCP (compute, DNS, load balancer, storage, secrets) | `Nodes/Gcp/` | `specs/gcloud-support.md`, `resources/gcp-toy-validation.md` |
-| Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified) | `Nodes/{Self,Bootstrap}.hs` | |
+| Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified), the first setup of a machine here or over ssh (`salmon-init-locally`) | `Nodes/{Self,Bootstrap}.hs`, `SreBox.{Initialize,RemoteBootstrap}` | |
 | arm64: the emulator registered with the kernel, a static arm64 build through it (`salmon-arm64-build`) | `Nodes/Arm64Emulation.hs`, `SreBox.Arm64Build` | |
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |

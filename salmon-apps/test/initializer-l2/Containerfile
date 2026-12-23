@@ -1,0 +1,22 @@
+# The image of Test.InitializerSpec: a freshly rented Ubuntu machine as far as
+# `salmon-init-locally --remote` can tell. An sshd, sudo, and two logins with
+# a key each once the test has made them:
+#   ubuntu  passwordless sudo, as cloud images have it
+#   asks    sudo, but only with its password
+# Nothing of salmon's, no rsync, and no library a dynamic salmon binary needs:
+# the binary under test must be static. The same image is the operator's machine.
+#
+#   podman build -t localhost/salmon-initializer-l2:1 salmon-apps/test/initializer-l2
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server openssh-client sudo \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_* \
+ && echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-cloud-init-users \
+ && chmod 0440 /etc/sudoers.d/90-cloud-init-users \
+ && useradd -m -s /bin/bash -G sudo asks \
+ && usermod -p '*' ubuntu && usermod -p '*' asks \
+ && install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.ssh \
+ && install -d -m 0700 -o asks -g asks /home/asks/.ssh \
+ && mkdir -p /run/sshd
+CMD ["/usr/sbin/sshd", "-D", "-e"]
