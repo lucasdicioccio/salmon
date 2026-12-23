@@ -22,6 +22,7 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, bracket_, finally, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Crypto.Hash.SHA256 as SHA256
+import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Base64.URL as Base64Url
 import qualified Data.ByteString.Char8 as C8
@@ -45,7 +46,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (fileMode, getFileStatus, intersectFileModes, setFileMode)
 import System.Posix.Process (getProcessID)
-import System.Posix.User (getRealUserID)
+import System.Posix.User (getEffectiveUserID, getRealUserID)
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, testCaseSteps)
@@ -133,13 +134,48 @@ tests =
             one base{notifier_database = "Notifier"}
             one base{notifier_role = "a;b"}
             one base{notifier_database_passfile = "password"}
-            one base{notifier_admin_secret_file = ""}
+            one base{notifier_admin_secret_file = Just ""}
             one base{notifier_master_key_file = Just "/a b"}
             one base{notifier_ready_seconds = 0}
             one base{notifier_image = Prebuilt "ghcr.io/me/notifier:latest"}
             one base{notifier_image = BuildFrom pin{source_commit = "2042263"}}
             one base{notifier_image = BuildFrom pin{source_repository = "https://x.example/a b"}}
             one base{notifier_image = BuildFrom pin{source_builder_image = "docker.io/library/haskell:9.10.3"}}
+        , testCase "no admin secret: accepted for a rootless notifier published on loopback, on any podman network" $
+            forM_ [open, open{notifier_publish_address = "127.1.2.3"}, open{notifier_network = Just "apps"}] $ \n -> do
+                assertEqual "" [] (Notifier.reachableFromElsewhere n)
+                assertEqual "" [] (Notifier.notifierProblems n)
+        , testCase "no admin secret: refused wherever another machine could reach it, and each is fine with one" $
+            forM_
+                [ ("published on every address", open{notifier_publish_address = "0.0.0.0"})
+                , ("published on a private address", open{notifier_publish_address = "192.168.1.2"})
+                , ("an address that only looks like loopback", open{notifier_publish_address = "12.7.0.1"})
+                , ("a system service", open{notifier_user_unit_dir = Nothing})
+                , ("a system service on a network of its own", open{notifier_user_unit_dir = Nothing, notifier_network = Just "apps"})
+                ]
+                $ \(what, n) -> do
+                    assertEqual (what <> show (Notifier.notifierProblems n)) 1 (length (Notifier.notifierProblems n))
+                    assertEqual (what <> ", with a secret") [] (Notifier.notifierProblems n{notifier_admin_secret_file = base.notifier_admin_secret_file})
+        , testCase "no admin secret: the host's network stays refused, declared or from podman's configuration" $ do
+            assertBool "host" (not (null (Notifier.notifierProblems open{notifier_network = Just "host"})))
+            let networks n = filter ("Network=" `Text.isPrefixOf`) (Text.lines (Quadlet.renderContainer (Notifier.serviceContainer n)))
+            assertEqual "" ["Network=private"] (networks open)
+            assertEqual "" ["Network=apps"] (networks open{notifier_network = Just "apps"})
+            assertEqual "" [] (Quadlet.containerProblems (Notifier.serviceContainer open))
+        , testCase "a declaration with an admin secret renders what it did when the secret was mandatory" $ do
+            -- the hashes are of the module before the secret became optional
+            let user = base{notifier_user_unit_dir = open.notifier_user_unit_dir}
+                shown n =
+                    Text.unlines $
+                        concat
+                            [ [Text.pack (show r), act.shorthand, act.extension.help] <> act.extension.notes
+                            | (r, act) <- Map.toList (Dag.dagNodes (foldOp (Notifier.bucketteNotifier silent provided{provided_database = ignoreTrack} n)))
+                            ]
+                            <> [Quadlet.renderContainer (Notifier.serviceContainer n), Quadlet.renderContainer (Notifier.migrateContainer n)]
+            assertEqual "" ["N6k3jt9asati", "DXhtOgGpr2Cb", "MjELxAIol0t_"] (map (FS.hashBytes . Text.encodeUtf8 . shown) [base, user, user{notifier_network = Just "apps"}])
+        , testCase "a JSON declaration with an admin secret's path still reads as it did" $ do
+            assertEqual "" (Just base) (Aeson.decode (Aeson.encode base))
+            assertBool "the path is not a plain string" ("\"notifier_admin_secret_file\":\"/etc/salmon-buckette-notifier/admin-secret\"" `Text.isInfixOf` Text.decodeUtf8 (LByteString.toStrict (Aeson.encode base)))
         , testCase "a refused declaration is one node that says why and throws" $ do
             let bad = base{notifier_network = Just "host"}
                 acts = Map.elems (Dag.dagNodes (foldOp (recipe bad)))
@@ -182,7 +218,7 @@ tests =
                 , "LC_ALL=C.UTF-8"
                 , "NOTIFIER_ADMIN_SECRET=adm"
                 ]
-                (Text.lines (Notifier.renderEnvironment base (Notifier.Secrets "p@ss word" "adm" Nothing)))
+                (Text.lines (Notifier.renderEnvironment base (Notifier.Secrets "p@ss word" (Just "adm") Nothing)))
         , testCase "the environment file: 0600, satisfied once written, stale after a rotation" $ withSecrets $ \n -> do
             env <- environmentNode n
             env.up
@@ -191,7 +227,7 @@ tests =
             written <- C8.readFile (Notifier.environmentPath n)
             assertBool "the master key is not in it" (keyA `C8.isInfixOf` written)
             isSuccess env.check >>= assertBool "unsatisfied right after up"
-            C8.writeFile n.notifier_admin_secret_file "another-admin-secret"
+            forM_ n.notifier_admin_secret_file $ \path -> C8.writeFile path "another-admin-secret"
             isSuccess env.check >>= assertBool "a rotated admin secret goes unseen" . not
             env.up
             isSuccess env.check >>= assertBool "unsatisfied after the rotation"
@@ -206,9 +242,10 @@ tests =
                     there <- doesFileExist (Notifier.environmentPath n)
                     assertBool "something was written" (not there)
                     C8.writeFile path before
-            refusedWith n.notifier_admin_secret_file ""
-            refusedWith n.notifier_admin_secret_file "\n"
-            refusedWith n.notifier_admin_secret_file "one\ntwo"
+            forM_ n.notifier_admin_secret_file $ \path -> do
+                refusedWith path ""
+                refusedWith path "\n"
+                refusedWith path "one\ntwo"
             refusedWith n.notifier_database_passfile "with-a-line-break\n"
             forM_ n.notifier_master_key_file $ \path -> do
                 refusedWith path "tooshort"
@@ -217,6 +254,17 @@ tests =
                 assertBool why ("salmon does not make one" `Text.isInfixOf` Text.pack why)
                 present <- doesFileExist path
                 assertBool "a master key was made" (not present)
+        , testCase "the environment file without an admin secret: no such line, a note that says so, and never as root" $ withSecrets $ \n -> do
+            env <- environmentNode n{notifier_admin_secret_file = Nothing}
+            assertBool "no note says it" (any ("no admin secret" `Text.isPrefixOf`) env.notes)
+            uid <- getEffectiveUserID
+            if uid == 0
+                then refusal env >>= \why -> assertBool why ("rootless" `Text.isInfixOf` Text.pack why)
+                else do
+                    env.up
+                    written <- C8.readFile (Notifier.environmentPath n)
+                    assertBool "the variable is there" (not ("NOTIFIER_ADMIN_SECRET" `C8.isInfixOf` written))
+                    isSuccess env.check >>= assertBool "unsatisfied right after up"
         , testCase "the environment file: another master key is refused, and so is none, leaving the file" $ withSecrets $ \n -> do
             env <- environmentNode n
             env.up
@@ -246,6 +294,10 @@ tests =
 
 base :: Notifier
 base = Notifier.notifierDefaults
+
+-- | Without an admin secret, where that is allowed.
+open :: Notifier
+open = base{notifier_admin_secret_file = Nothing, notifier_user_unit_dir = Just "/home/op/.config/containers/systemd"}
 
 provided :: Provided
 provided =
@@ -287,7 +339,7 @@ withSecrets act = withTempDir $ \tmp -> do
     act
         base
             { notifier_database_passfile = tmp </> "password"
-            , notifier_admin_secret_file = tmp </> "admin"
+            , notifier_admin_secret_file = Just (tmp </> "admin")
             , notifier_master_key_file = Just (tmp </> "key")
             , notifier_state_dir = state
             }
@@ -328,22 +380,24 @@ userTests =
                         , notifier_network = Just pg.pgName
                         , notifier_database_host = pg.pgName <> "-pg"
                         , notifier_database_passfile = tmp </> "password"
-                        , notifier_admin_secret_file = tmp </> "admin"
+                        , notifier_admin_secret_file = Just (tmp </> "admin")
                         , notifier_master_key_file = Just (tmp </> "key")
                         , notifier_state_dir = tmp </> "state"
                         , notifier_user_unit_dir = Just unitDir
                         }
                 psql = Binary.withEnvPolicy (settingEnv [("PGHOST", "127.0.0.1"), ("PGUSER", "postgres"), ("PGPASSFILE", pg.pgPassfile)] inheritEnv) (Binary.asSelf ignoreTrack)
                 service = Quadlet.serviceTarget (Notifier.serviceContainer n)
-                passes what run = do
+                passes = passesAs n
+                passesAs declared what run = do
                     (r, readReports) <- capture
-                    reports <- run (Notifier.bucketteNotifier r provided{provided_database = Notifier.localDatabase r ignoreTrack psql pg.pgPort} n)
+                    reports <- run (Notifier.bucketteNotifier r provided{provided_database = Notifier.localDatabase r ignoreTrack psql pg.pgPort} declared)
                     printed <- (show reports <>) . show <$> readReports
                     forM_ [passwordBytes, adminBytes, keyBytes] $ \secret ->
                         assertBool (what <> ": a secret is in the reports") (not (C8.unpack secret `isIn` printed))
                     pure reports
-                goesUp what = do
-                    reports <- passes what runUpCapturing
+                goesUp = goesUpAs n
+                goesUpAs declared what = do
+                    reports <- passesAs declared what runUpCapturing
                     assertEqual (what <> " failed") [] (failures reports)
                     assertEqual (what <> " blocked") 0 (length [() | UpDown.Blocked _ <- reports])
                     pure reports
@@ -408,6 +462,18 @@ userTests =
                 _ <- goesUp "the last pass"
                 request n "GET" "/health" [] "" >>= assertEqual "/health" 200
                 channels >>= assertEqual "" "3"
+
+                step "without the admin secret: a restart, channels open on loopback, and nothing on the machine's other addresses"
+                let unlocked = n{notifier_admin_secret_file = Nothing}
+                _ <- goesUpAs unlocked "the pass without an admin secret"
+                request n "GET" "/health" [] "" >>= assertEqual "/health" 200
+                request n "POST" "/channels" [] "{}" >>= assertEqual "a channel without a secret" 200
+                listening <- readProcessWithExitCode "ss" ["-Hltn", "sport = :" <> show port] ""
+                assertEqual "what listens on the port" ["127.0.0.1:" <> show port] ((\(_, out, _) -> [w | l <- lines out, w <- take 1 (drop 3 (words l))]) listening)
+
+                step "and with the secret again: channels need it"
+                _ <- goesUp "the pass with the admin secret back"
+                request n "POST" "/channels" [] "{}" >>= assertEqual "no secret" 403
                 void (passes "the last down" runDownCapturing)
   where
     isIn needle hay = Text.pack needle `Text.isInfixOf` Text.pack hay
