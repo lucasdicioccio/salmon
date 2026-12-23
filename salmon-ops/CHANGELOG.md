@@ -1,5 +1,9 @@
 # Revision history for salmon-ops
 
+## Unreleased
+
+* `Salmon.Builtin.Nodes.Ufw` (new): `allow`, one ufw rule for a port on a local address. Never enables ufw.
+
 ## 0.5.0.0 -- 2026-12-13
 
 Breaking (each a new field, constructor or argument on an export; a declaration that does not use

@@ -27,7 +27,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-control-plane` (a Postgres pair, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
-  restore drill, under rootless podman), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
+  restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
+  on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
   test layers need on a dev host).
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
@@ -211,6 +212,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Persistent network namespaces, moving an interface in, running inside one | `Nodes/NetNamespace.hs` | `specs/netns-traffic-pinning.md` |
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
+| microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |

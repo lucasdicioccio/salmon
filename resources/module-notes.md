@@ -11174,6 +11174,47 @@ so dicioccio.fr kept serving the old Let's Encrypt cert. Its unit now watches ev
 fallback (or last-resort) pair, keyed. A renewal restarts the one process serving every site (a short outage for all of
 them). Run: deployed to the box (2026-11-12); dicioccio.fr then served the renewed cert.
 
+## `SreBox.MicroDNSZone`, `salmon-microdns-zone` and `Nodes.Ufw`: a delegated zone on a public machine (feature `32d0003f`)
+
+`salmon-microdns-zone config zone --domain D --nameserver NS --address IP --microdns-bin PATH [--ufw]`, then `run up`
+as root on the machine that has the address: microdns answers for D there. The microdns binary is an input (built from
+its `main`; the released 0.3.0.0 has no TCP and no bind flags).
+
+- **`MicroDNS.UnitOptions` gained** `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and `unit_fresh`;
+  the defaults render the unit as before (`unitConfig`, pinned in full in `Test.MicroDNSZoneSpec`).
+- **DNS on one address** (`--dnsBindAddress`): systemd-resolved keeps port 53 on loopback. `portFree` refuses to go on
+  while anything but microdns holds the address or a wildcard. IPv4 only.
+- **The API is on 127.0.0.1**: `GET /registrations` answers without the HMAC, so it must not be public. Secret and
+  self-signed certificate are made under the state directory (`0700`; the secret `0600`, and so is the service's copy).
+- **`unit_fresh` is what makes a second `run up` change nothing**: with the plain watching unit the digest is taken
+  before the files are copied, so the first pass writes one unit and the second another, with a restart.
+- **The drop-in** (`Wants=network-online.target`, no start limit, `RestartSec=2`, `MemoryMax=1G`): binding an address
+  DHCP has not given yet fails, and systemd's default limit gives up after five quick failures; microdns keeps a metric
+  per asked name, so strangers' queries grow its memory.
+- **A restart loses the records added through the API**, a reboot too. The API keeps one record per name: a wildcard
+  and its apex in one ACME order cannot both be proven.
+- **A challenge for one name takes it out of the wildcard**: once `_acme-challenge.www` has a TXT, `www` exists, so the
+  wildcard no longer answers its A (RFC 4592; seen). Register an A for `www` too (`/register/a/www/IP`), or restart.
+- **`down`** removes the service, unit, drop-in, `/opt/rundir/microdns` and the ufw rules carrying its comment. Left on
+  purpose: the state directory with the secret (the certificate directory is retired under a dated name), the empty
+  `/opt/rundir`, and `/etc/systemd/system/.salmon-watch.key` (shared by every keyed unit).
+- **`Ufw.allow`** never enables ufw. On an inactive ufw the rule is stored and nothing is filtered. `ufw delete` ignores
+  the comment, so `down` reads `ufw show added` first and leaves a rule without ours. `ufw delete` of a missing rule
+  exits 0.
+- `Nodes.Acme` (experimental): an empty `Email` registers the account with no contact; any other renders as before.
+
+**Run (2026-12-23)** on a rented Ubuntu 26.04 machine, for a zone really delegated to it, the first use of these nodes
+on a public machine: `run up`; UDP and TCP answers from outside, and through four public resolvers (two others refuse
+every name from the test host); names outside the zone get no records, no recursion; the API refused from outside, 403
+without or with a wrong HMAC; systemd-resolved still answering on loopback. A second `run up` left the unit, files and
+ufw rules identical and the process running (same PID). `run down` left what the list above says (compared with a
+listing taken before), a second one is clean, `run up` again works. A `SIGKILL` is followed by a restart. The service
+issued two certificates from Let's Encrypt's staging CA through `CertSigning.acmeSignWith` (a scratch driver, no
+contact address): the wildcard, and one name under it. ufw was installed but **inactive** there: rules were stored and
+removed, never seen filtering. **Not run**: a reboot; the address arriving late from DHCP; an active ufw; IPv6;
+`run serve`; renewal of the API's certificate. Upstream, left as is: microdns sets the `ra` flag though it does not
+recurse, answers NOERROR rather than REFUSED outside its zones, and logs every query to the journal.
+
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 
 Step 4 of `specs/pg-ha-control-plane.md`'s plan, §6's "DNS fan-out first": one name answered with every

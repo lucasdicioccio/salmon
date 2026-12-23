@@ -27,6 +27,7 @@ import Salmon.Builtin.Nodes.Keys (JWKKeyPair, jwkKey, jwkfilepath)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 
+-- | The account's contact. An empty one registers the account without a contact.
 newtype Email = Email {getEmail :: Text}
     deriving (Show, Ord, Eq)
 
@@ -42,16 +43,26 @@ acmeAccount acc =
     op "acme-account" (deps [jwkKey acc.accountKey]) $ \actions ->
         actions
             { help = "creates an account against an ACME provider"
-            , ref = mkRef "acme-account" (getEmail acc.accountEmail)
+            , ref = accountRef acc
             , up = up
             }
   where
-    contacts = ["mailto:" <> getEmail acc.accountEmail]
+    contacts = accountContacts acc.accountEmail
     up = void $ do
         jwk <- fromJust <$> loadJWKFile (jwkfilepath acc.accountKey)
         leDir <- orThrow "acme directory" =<< fetchDirectory (directory acc.accountBaseUrl)
         nonce <- orThrow "acme nonce" =<< getNonce leDir.newNonce
         orThrow "acme account creation" =<< postCreateAccount jwk leDir.newAccount nonce (createAccount contacts)
+
+accountContacts :: Email -> [Text]
+accountContacts (Email "") = []
+accountContacts (Email e) = ["mailto:" <> e]
+
+-- | Keyed on the contact; without one, on the account key's path.
+accountRef :: Account -> Ref
+accountRef acc
+    | Text.null (getEmail acc.accountEmail) = mkRef "acme-account" ("no contact" :: Text, jwkfilepath acc.accountKey)
+    | otherwise = mkRef "acme-account" (getEmail acc.accountEmail)
 
 {- | Since acme-not-a-joke 0.2, ACME calls return their errors (a rejected
 request, an unexpected response) as values; 0.1 threw them. Rethrowing keeps
@@ -120,7 +131,7 @@ acmeChallenge_dns01 t chall =
     enclosingdir :: Op
     enclosingdir = FS.retainedDir (FS.Directory $ takeDirectory chall.challengerPEMPath)
 
-    contacts = ["mailto:" <> getEmail acc.accountEmail]
+    contacts = accountContacts acc.accountEmail
 
     up stepdance = do
         jwk <- fromJust <$> loadJWKFile (jwkfilepath acc.accountKey)
