@@ -1,0 +1,103 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Layer 0 for "SreBox.TunnelledApp": the declaration's file, its refusals,
+the two quadlets, and the key and @join.json@ written in a scratch directory
+(with @openssl@). No container is started.
+-}
+module Test.TunnelledAppSpec (tests) where
+
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy.Char8 as LC8
+import Data.Functor.Identity (runIdentity)
+import qualified Data.Map.Strict as Map
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.IO as TextIO
+import System.Directory (doesFileExist)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (fileMode, getFileStatus)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+
+import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
+import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.Eval (expand)
+import Salmon.Op.Ref (mkRef)
+import Salmon.Reporter (silent)
+
+import SreBox.TunnelKitJoin (JoinDoc (..), isWireGuardKey, parseJoin)
+import qualified SreBox.TunnelSidecar as Sidecar
+import SreBox.TunnelledApp
+
+app :: TunnelledApp
+app =
+    TunnelledApp
+        { app_name = "demo"
+        , app_image = "docker.io/example/hello@sha256:0"
+        , app_args = ["--port=8080"]
+        , app_hardened = True
+        , app_kit_image = "localhost/salmon-tunnel-kit:1"
+        , app_unit_dir = "/home/me/.config/containers/systemd"
+        , app_state_dir = "/home/me/.local/state/demo"
+        , app_join = JoinDoc "edge.example.org:51820" (Text.replicate 43 "A" <> "=") "10.99.0.2" "10.99.0.0/24" 25 [(8080, 8080)]
+        }
+
+declaration :: LC8.ByteString
+declaration =
+    LC8.unlines
+        [ "{ \"name\": \"demo\", \"image\": \"docker.io/example/hello@sha256:0\", \"args\": [\"--port=8080\"], \"hardened\": true"
+        , ", \"kit_image\": \"localhost/salmon-tunnel-kit:1\""
+        , ", \"unit_dir\": \"/home/me/.config/containers/systemd\", \"state_dir\": \"/home/me/.local/state/demo\""
+        , ", \"join\": {\"version\": 1, \"endpoint\": \"edge.example.org:51820\", \"edge_public_key\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\""
+        , "  , \"address\": \"10.99.0.2\", \"subnet\": \"10.99.0.0/24\", \"keepalive_seconds\": 25, \"ports\": [8080]} }"
+        ]
+
+tests :: TestTree
+tests =
+    testGroup
+        "SreBox.TunnelledApp"
+        [ testCase "the declaration's file and its round trip" $ do
+            assertEqual "" (Right app) (Aeson.eitherDecode declaration)
+            assertEqual "" (Just app) (Aeson.decode (Aeson.encode app))
+        , testCase "refusals" $ do
+            assertEqual "" [] (problems app)
+            mapM_
+                (\a -> assertBool (show a) (not (null (problems a))))
+                [ app{app_name = "My App"}
+                , app{app_state_dir = "state"}
+                , app{app_unit_dir = "/home/me/a b"}
+                , app{app_join = (app_join app){join_address = "10.98.0.2"}}
+                ]
+            assertEqual "one node, nothing applied" ["tunnelled-app-refused"] (map (.shorthand) (Map.elems (nodes app{app_name = ""})))
+        , testCase "nothing is published, and the app has no address of the machine's" $ do
+            let service = Quadlet.renderContainer (appContainer app)
+                kit = Quadlet.renderContainer (Sidecar.kitContainer (appContainer app) (kitOf app))
+            assertBool (Text.unpack service) ("Network=bridge" `Text.isInfixOf` service)
+            assertBool (Text.unpack kit) ("Network=container:demo" `Text.isInfixOf` kit)
+            mapM_ (\t -> assertBool (Text.unpack t) (not ("PublishPort" `Text.isInfixOf` t))) [service, kit]
+            mapM_ (\t -> assertBool (Text.unpack t) ("DropCapability=ALL" `Text.isInfixOf` t)) [service, kit]
+        , testCase "the key and join.json: private, readable by the kit, the key kept by down" $ withSystemTempDirectory "app" $ \tmp -> do
+            let here = app{app_state_dir = tmp </> "state"}
+                node ref = maybe (assertFailure (show ref)) (pure . (.extension)) (Map.lookup ref (nodes here))
+            dir <- node (mkRef "directory" (tmp </> "state"))
+            key <- node (mkRef "gen-secret" (keyPath here))
+            owned <- node (mkRef "file-ownership" (keyPath here))
+            joined <- node (mkRef "file-contents" (joinPath here))
+            mapM_ (.up) [dir, key, owned, joined]
+            assertEqual "" 0o700 =<< mode (tmp </> "state")
+            assertEqual "" 0o600 =<< mode (keyPath here)
+            made <- TextIO.readFile (keyPath here)
+            assertBool "not a WireGuard key" (isWireGuardKey made)
+            assertEqual "" (Right (app_join app)) . parseJoin =<< LC8.readFile (joinPath here)
+            assertBool "the key is in no note" (not (any (made `Text.isInfixOf`) (concat [e.extension.help : e.extension.notes | e <- Map.elems (nodes here)])))
+            mapM_ (.down) [joined, owned, key, dir]
+            assertEqual "the key is kept" True =<< doesFileExist (keyPath here)
+            assertEqual "join.json is not" False =<< doesFileExist (joinPath here)
+        ]
+  where
+    mode f = (`mod` 0o1000) . fileMode <$> getFileStatus f
+
+nodes = Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . runIdentity . expand . appOp silent

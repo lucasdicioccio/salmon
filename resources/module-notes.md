@@ -1764,8 +1764,8 @@ leaves the kit `Blocked` and the service's unit exists before the kit's file nam
   rootful podman, `compose.yaml` itself.
 - **Not done:** nothing waits for the
   tunnel's handshake (`containerReady` could, with a probe the kit does not offer yet); writing
-  `join.json`/the key is F6's `kit-issue`, here they are pre-provisioned paths; no binary or
-  directive uses the recipe yet.
+  `join.json`/the key is F6's `kit-issue`, here they are pre-provisioned paths. `SreBox.TunnelledApp`
+  (below) uses the recipe and makes both itself.
 - **What was run.** See the Quadlet entry for `containerNetworkOf`. `Test/TunnelSidecarSpec.hs`
   (Layer 0): the kit's quadlet text pinned, the service's node described as without the kit, the
   graph's shape (kit file → service node, kit file → watch key), the refusals and the refusal node,
@@ -11405,8 +11405,60 @@ Let's Encrypt staging first, then one production certificate each, both at the f
 - ufw filtering for real: 80 and 443 open, 8442 to 8444, 9001, 9002 and the DNS API closed. Installing nginx, its stream
   module and podman restarted no running service.
 
-**Not run**: a reboot; the timer firing by itself; IPv6; an `at` project; two sites; a kitchen-sink release; a real
+**Not run**: a reboot; the timer firing by itself; IPv6; two sites; a kitchen-sink release; a real
 certificate's renewal. A project stopped by `run down` whose program exits non-zero on SIGTERM stays listed `failed`.
+
+**A tunnel and sign-in fronts (card `46704d46`, items 3 and 4).** Two more parts of the same file. Without them the
+JSON, the nginx files and the graph are what they were (`PublicSitesSpec` "no tunnel and no sign-in").
+
+- **`tunnel`** (`sites_tunnel`): a hub made with `WireGuardMesh.hostOp`, not `TunnelEdge` (which brings its own microdns
+  and nginx). No policy names the hub, so its input chain on the interface is established/related, then drop: a spoke
+  opens nothing on this machine. `WG.peersExactly` prunes; the port gets a ufw rule. The key is made in
+  `/etc/wireguard/IFACE.key`, where Ubuntu's AppArmor profile of `wg` lets it be read. The far app is an `at` project.
+- **The tunnel's network must be nobody else's** (`subnetFree`, on `binIp`, so before the interface exists): podman's
+  bridge is `10.88.0.1/16`, and a hub on `10.88.0.0/24`, as first planned here, would have taken the traffic of this
+  machine's own containers. The node refuses when any other interface's network overlaps.
+- **After a reboot** the interface is gone (`WireGuardMesh` writes no unit). With a tunnel, the renewal's directive has the
+  hub and its timer gains `OnBootSec=30s`. On a machine that is up, that time has passed, so **the job starts the
+  moment the timer does**: on the first run it held apt's lock and the pass that had started it failed on `wireguard`.
+  The timer now waits for everything else in the declaration, with a tunnel only.
+- **`edge_connect_timeout`** (`Nginx.Edge`, new, `Nothing` renders nothing) is 5 s with a tunnel: a spoke that is gone does
+  not refuse, and nginx would keep the visitor 60 s.
+- **`sign_in`**: a project behind `SreBox.SsoFront`, on loopback, in the host's network (ufw forwards nothing for a
+  container, and the front must reach the provider and the tunnel). An empty `allow` is `AllowNobody`. `config` reads
+  the client id from its file (so it runs as a user who can) into the directive; the id is not a secret, but oauth2-proxy
+  prints it at each start. The client secret is copied at `up` to a file of uid 65532, mode 0400, under the private state
+  directory, without a last line break; the cookie secret is made there and kept by `run down`.
+- `Filesystem.lookupUid`/`lookupGid` take a number as the id itself: the image's user has no name on the host.
+
+**Run (2026-12-23)**, same machine, the spoke being `SreBox.TunnelledApp` on a laptop behind a home router: see that entry
+for the tunnel. The GitHub front, against real GitHub: a visitor is sent to GitHub's sign-in with the right callback;
+forged identity headers, a forged cookie and a forged callback get nothing; a second `run up` restarts neither nginx nor
+the front; neither secret is in a unit, a file salmon wrote, the journal or an argv. **Not run**: a completed sign-in with
+a real account, so neither the client secret nor the login list has been exercised by GitHub; the Google front (its values
+are not there yet); a reboot (the interface and its table were deleted by hand and the renewal's service started);
+`run down` of the tunnel or of a front.
+
+## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
+
+`salmon-sites config app --file app.json | salmon-sites run up`, on the machine without a public address, as the user who
+owns the containers: no root. The app and `SreBox.TunnelSidecar`'s kit as two user quadlets, plus what the sidecar takes
+as given: the private key (made here with `openssl rand`, so without wireguard-tools; `0600` in a `0700` directory; kept
+by `run down`) and `join.json`. The kit prints its public key on its first log line, which goes in the hub's `spokes`.
+
+- **`Network=bridge`**, not the rootless default: pasta gives a container the machine's own addresses, and the demo app
+  prints its addresses to every visitor.
+- Stopping the app's unit stops the kit (`PartOf=`). Starting **the kit's** unit starts both; starting the app's starts it
+  alone.
+- The kit image must be on the machine (`podman build` of `rs/salmon-tunnel-kit`): it is not published anywhere.
+
+**Run (2026-12-23)**, a laptop with rootless podman 5.7 behind a home router, to a hub on a rented machine. The first time
+the kit ran across the internet and through a NAT. The app answers at its public name over HTTPS; stopped, the name gives
+a 504 in 5 s; started, it is back in about 0.1 s, also after 100 s stopped; the laptop has the same addresses and routes
+and no new listening port; from the hub only the declared port answers. With the hub's interface deleted and put back, the
+app was back after 101 s, without touching the laptop: the kit keeps its old session until it ages out (up to about 200 s,
+see "`rs/salmon-tunnel-kit`"). Layer 0: `Test.TunnelledAppSpec`. **Not run**: a reboot of the laptop, a change of its network,
+`run down`, sleep and wake. An app whose program exits non-zero on SIGTERM shows as `failed` when stopped.
 
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 
@@ -13993,7 +14045,7 @@ non-ASCII seed on stdin after the rework (Layer 0 only: the `stdin` case); the c
 `systemctl show`, `podman`, `openssl` and `sh -s` reads against their real tools under a C locale (they build, and
 their modules' existing cases pass).
 
-## `SreBox.SsoFront`: a sign-in front (Google, GitHub, OIDC) for a unix-socket service (feature `c4ca2f37`)
+## `SreBox.SsoFront`: a sign-in front (Google, GitHub, OIDC) for a unix socket or a TCP address (feature `c4ca2f37`)
 
 oauth2-proxy as a `Quadlet.Container`, in front of `run serve --http PATH` (or any HTTP service on a unix socket),
 so the page can be opened on the internet with a Google/GitHub/OIDC sign-in and an allow-list. Opt-in: a new module,
@@ -14057,6 +14109,19 @@ watch restarts), system scope, `ListenLoopback` behind a real edge, a real Googl
 `--github-user` alone restricting logins is read in oauth2-proxy's docs, not seen), a real `run serve --http`
 behind it (the page, `/events` and commands through the front), agents-exe serve (whether it listens on a unix socket was not checked; a TCP-only upstream is not supported here), PKCE (`--code-challenge-method`, not set: whether
 every provider here takes it was not checked).
+
+**A TCP address behind it (card `46704d46`, item 4).** `ssoUpstreamSocket` became `ssoUpstream` (`UpstreamSocket path` or
+`UpstreamTcp host port`, plain HTTP); `sso` still takes a socket path and `ssoTo` takes either. New and off unless asked for:
+`ListenHostLoopback` (`Network=host`, listening on `127.0.0.1` itself, for a host that forwards nothing for containers),
+`ssoMinimalSession` (no provider token in the cookie, which nginx's header buffer may be too small for) and `AllowNobody`
+(an empty email file and no domain: up, and refuses everyone). Empty `AllowEmails`/`AllowGitHubLogins` lists are still
+refused. The two quadlets pinned before are unchanged. **Run (2026-12-23)**: Layer 0 (`Test.SsoFrontSpec`, 11 cases and
+properties); by hand, oauth2-proxy `v7.15.0` hardened in rootless podman with this recipe's own argv, against a stand-in for
+GitHub and Google (only the providers' URLs overridden): the listed login gets in (cookie of 294 bytes), another login, a
+longer one and the same one in capitals do not (**GitHub refusals are a 500 page**, not a 403); a listed address gets in
+with Google and another is a 403; `AllowNobody` is a 403 with both providers. Then on a public machine in system scope, with
+the published name behind nginx: see "`SreBox.PublicSites`". So system scope and a loopback front behind a real edge have
+now run; a real account's sign-in has not.
 
 ## `SreBox.BucketteNotifier`: a self-hosted buckette notifier (feature `0f43bc7c`)
 

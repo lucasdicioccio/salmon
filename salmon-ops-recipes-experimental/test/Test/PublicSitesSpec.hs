@@ -7,10 +7,14 @@ order and the @down@ of the folded graph. Nothing here runs a program.
 module Test.PublicSitesSpec (tests) where
 
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy.Char8 as LC8
+import Data.Either (isLeft)
 import Data.Functor.Identity (runIdentity)
 import Data.List (isInfixOf, sort)
+import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
@@ -20,8 +24,10 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (choose, counterexample, elements, forAll, listOf, property, testProperty, (.&&.), (===))
 
 import Salmon.Builtin.Extension
+import Salmon.Builtin.Nodes.Nginx (Upstream (..))
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
@@ -29,9 +35,12 @@ import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Eval (expand)
+import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
 
 import SreBox.PublicSites
+import qualified SreBox.SsoFront as Sso
+import qualified SreBox.WireGuardMesh as Mesh
 
 spec :: SitesSpec
 spec =
@@ -46,7 +55,18 @@ spec =
         , sites_kitchen_sink_bin = Just "/home/me/kitchen-sink"
         , sites_kitchen_sink = [site]
         , sites_ufw = True
+        , sites_tunnel = Nothing
         }
+
+hub :: Hub
+hub = Hub "wg-sites" "10.99.0.0/24" "10.99.0.1" 51820 [Spoke "laptop" "10.99.0.2" (Text.replicate 43 "A" <> "=")]
+
+signIn :: SignIn
+signIn = SignIn "github" "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0" (Just "Iv1.0") Nothing "/etc/example/github.client-secret" ["alice"] 9011 "10.99.0.2" 8080
+
+-- | With a tunnel and a sign-in front.
+full :: SitesSpec
+full = spec{sites_tunnel = Just hub, sites_projects = sites_projects spec <> [Project "private" (BehindSignIn signIn)]}
 
 hello :: ContainerProject
 hello = ContainerProject "docker.io/example/hello@sha256:0" 80 9001 ["--name=hello"] True
@@ -74,7 +94,7 @@ tests =
         "SreBox.PublicSites"
         [ testCase "the declaration's file, and the round trip of each directive" $ do
             assertEqual "" (Right spec) (Aeson.eitherDecode declaration)
-            mapM_ (\d -> assertEqual "" (Just d) (Aeson.decode (Aeson.encode d))) [Apply spec, Renew spec, Only "hello" spec]
+            mapM_ (\d -> assertEqual "" (Just d) (Aeson.decode (Aeson.encode d))) [Apply spec, Renew spec, Only "hello" spec, Apply full]
             let typo = Aeson.eitherDecode (LC8.pack (replaceFirst "\"ufw\"" "\"uwf\"" (LC8.unpack declaration))) :: Either String SitesSpec
             assertBool "an unknown key is refused" (either (const True) (const False) typo)
         , testCase "refusals" $ do
@@ -94,7 +114,18 @@ tests =
                 , spec{sites_kitchen_sink = [site{site_port = 9001}]}
                 , spec{sites_kitchen_sink = [site{site_ca = "staging"}]}
                 , spec{sites_kitchen_sink_bin = Nothing}
+                , full{sites_tunnel = Just hub{hub_address = "10.98.0.1"}}
+                , full{sites_tunnel = Just hub{hub_subnet = "10.99.0.0"}}
+                , full{sites_tunnel = Just hub{hub_port = 53}}
+                , full{sites_tunnel = Just hub{hub_interface = "wg sites"}}
+                , full{sites_tunnel = Just hub{hub_spokes = [Spoke "laptop" "10.99.0.2" "not a key"]}}
+                , behind signIn{signin_provider = "gitlab"}
+                , behind signIn{signin_client_id = Nothing}
+                , behind signIn{signin_client_secret_file = "secret"}
+                , behind signIn{signin_allow = ["alice,eve"]}
+                , behind signIn{signin_loopback_port = 9001}
                 ]
+            assertEqual "" [] (problems full)
             assertEqual "one node, nothing applied" ["public-sites-refused"] (shorthands (Apply spec{sites_address = "x"}))
         , testCase "nginx: the projects are routes, the site is passed on, an unknown name is told" $ do
             let e = edgeConfigOf spec
@@ -126,6 +157,57 @@ tests =
             assertBool "" (not ("acme-challenge" `elem` shorthands (Only "hello" spec)))
             assertBool "" ("systemd-service" `elem` shorthands (Only "www.ks.lab.example.org" spec))
             assertEqual "" ["public-sites-refused"] (shorthands (Only "far" spec))
+        , testCase "no tunnel and no sign-in: nothing of them is rendered" $ do
+            assertBool "" (not ("tunnel" `isInfixOf` LC8.unpack (Aeson.encode spec)))
+            assertBool "" (not ("connect_timeout" `Text.isInfixOf` NginxEdge.renderMain (edgeConfigOf spec)))
+            assertBool "" (not (any (`elem` shorthands (Apply spec)) ["public-sites-tunnel", "wireguard-mesh-host"]))
+        , testCase "the hub: the spoke's address alone, no accept rule, one firewall rule, back after a boot" $ do
+            host <- either (fail . show) pure (hubHost full hub)
+            assertEqual "" [["10.99.0.2/32"]] (map (.link_allowed_ips) (Mesh.host_peers host))
+            assertEqual "" [] (Mesh.host_input_rules host)
+            assertEqual "" Nothing (Mesh.host_forwards host)
+            assertBool "" ("    proxy_connect_timeout 5s;" `elem` Text.lines (NginxEdge.renderMain (edgeConfigOf full)))
+            let helps d = map (.extension.help) (Map.elems (nodes d))
+            assertEqual "" 1 (length (filter ("udp 192.0.2.10 port 51820" `Text.isInfixOf`) (helps (Apply full))))
+            assertBool "the renewal has the hub" ("wireguard-mesh-host" `elem` shorthands (Renew full))
+            assertBool "the renewal has no front" (not ("podman-quadlet" `elem` shorthands (Renew full)))
+        , testCase "with a tunnel, the timer waits for the hub, the fronts and the containers; without, for nginx alone" $ do
+            let before s = [n.shorthand | Just n <- map (`Map.lookup` Dag.dagNodes (dag s)) (Set.toList (reachable (dag s) timer))]
+                timer = mkRef "systemd-unit" ("salmon-sites-renew.timer" :: Text)
+                dag s = folded (Apply s)
+            assertBool (show (before full)) (all (`elem` before full) ["wireguard-mesh-host", "podman-quadlet", "public-sites-front"])
+            assertBool "" ("public-sites-front" `elem` before spec)
+            assertBool "" ("podman-quadlet" `notElem` before spec)
+        , testCase "a network another interface has" $ do
+            let out = "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n5: podman0    inet 10.88.0.1/16 scope global podman0\n6: wg-sites    inet 10.99.0.1/24 scope global wg-sites\n"
+            assertEqual "podman's" ["podman0 has 10.88.0.1/16"] (overlapping "wg-sites" "10.88.0.0/24" out)
+            assertEqual "its own is not another's" [] (overlapping "wg-sites" "10.99.0.0/24" out)
+            assertEqual "" ["wg-sites has 10.99.0.1/24"] (overlapping "wg1" "10.0.0.0/9" (Text.replace "10.88" "172.16" out))
+        , testProperty "two networks overlap when one holds the other's address, either way round" $
+            forAll ((,,,) <$> octet <*> octet <*> choose (8, 24) <*> choose (8, 24)) $ \(a, b, m, n) ->
+                let net x l = "10." <> tshow x <> ".0.0/" <> tshow (l :: Int)
+                    sees x l y k = not (null (overlapping "wg" (net x l) ("2: eth0    inet " <> net y k <> " scope global eth0")))
+                 in counterexample (show (net a m, net b n)) (sees a m b n === sees b n a m .&&. (if a == b then sees a m b n === True else property True))
+        , testCase "the front: loopback, the host's network, the app's address, its own copies of the secrets" $ do
+            let p = Project "private" (BehindSignIn signIn)
+                front = frontOf full p signIn
+                rendered = Quadlet.renderContainer (Sso.frontContainer front)
+            mapM_
+                (\t -> assertBool (Text.unpack t) (t `Text.isInfixOf` rendered))
+                ["Network=host", "--http-address=127.0.0.1:9011", "--upstream=http://10.99.0.2:8080/", "--github-user=alice", "--redirect-url=https://private.proj.lab.example.org/oauth2/callback", "--session-cookie-minimal=true"]
+            assertBool "the original is not bound" (not ("/etc/example" `Text.isInfixOf` rendered))
+            assertEqual "" ("127.0.0.1", 9011) (last [(h, n) | r <- (edgeConfigOf full).edge_routes, let Upstream h n = r.route_upstream])
+            assertBool "" ("podman-quadlet" `elem` shorthands (Only "private" full))
+        , testCase "an empty allow-list is nobody, for both providers" $
+            mapM_
+                (\provider -> let f = signIn{signin_provider = provider, signin_allow = []} in assertEqual "" Sso.AllowNobody (Sso.ssoAllow (frontOf full (Project "private" (BehindSignIn f)) f)))
+                ["github", "google"]
+        , testProperty "a secret loses its last line breaks and nothing else; one that is empty or has two lines is refused" $
+            forAll (listOf (elements "ab =\t")) $ \body ->
+                forAll (elements ["", "\n", "\r\n", "\n\n"]) $ \end ->
+                    let got = usableSecret (C8.pack (body <> end))
+                     in (if null body then isLeft got === True else got === Right (C8.pack body))
+                            .&&. isLeft (usableSecret (C8.pack ("a\n" <> body <> "b" <> end))) === True
         , testCase "one site taken away leaves the binary the others run" $ do
             let kept = [n.shorthand | n <- Map.elems (nodes (Only "www.ks.lab.example.org" spec{sites_kitchen_sink_bin = Just "/srv/kitchen-sink"})), "kept by run down: shared" `elem` n.extension.notes]
             assertEqual "" ["directory", "file-copy"] (sort kept)
@@ -143,6 +225,10 @@ tests =
             mapM_ (\f -> assertBool f =<< doesFileExist f) files
         ]
   where
+    behind f = spec{sites_projects = [Project "private" (BehindSignIn f), Project "hello" (InContainer hello)]}
+    octet = choose (0, 255 :: Int)
+    tshow :: (Show a) => a -> Text
+    tshow = Text.pack . show
     dirOf = reverse . drop 1 . dropWhile (/= '/') . reverse
 
     replaceFirst :: String -> String -> String -> String
@@ -151,7 +237,19 @@ tests =
         | otherwise = c : replaceFirst a b cs
     replaceFirst _ _ [] = []
 
-nodes = Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . runIdentity . expand . sitesOp silent
+nodes = Dag.dagNodes . folded
+
+folded :: Directive -> Dag.Dag Extension
+folded = Dag.foldDag Dag.sameRepresentative . runIdentity . expand . sitesOp silent
+
+-- | Every node this one waits for, transitively.
+reachable :: Dag.Dag Extension -> Ref -> Set.Set Ref
+reachable dag = go Set.empty . pure
+  where
+    go seen [] = seen
+    go seen (r : rest)
+        | r `Set.member` seen = go seen rest
+        | otherwise = go (Set.insert r seen) (toList (Map.findWithDefault mempty r (Dag.dagDependencies dag)) <> rest)
 
 shorthands :: Directive -> [Text]
 shorthands = fmap (.shorthand) . Map.elems . nodes
