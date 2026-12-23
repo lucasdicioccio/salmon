@@ -7509,18 +7509,35 @@ x86_64 file as before, pinned), GHC itself emulated. Load-bearing:
 - Without `--emulation` nothing of the kernel's is touched, and no root is needed where arm64 programs already run.
 - A build killed from outside can leave the container; its fixed name then refuses the next (`podman rm -f`).
 
-**Run (2026-12-22/23, x86_64 host, everything in disposable qemu/KVM guests, the host's `binfmt_misc` untouched):**
+**Run (2026-12-22/23, x86_64 hosts, everything in disposable qemu/KVM guests, the hosts' `binfmt_misc` untouched):**
 - `Test.Arm64EmulationVmSpec` passed (4 min): arm64 alpine containers fail, run after `run up`, again after `systemctl
   restart systemd-binfmt` and after the entry was removed by hand and re-applied, fail after `run down`; another's
   entry is used and left alone. A real reboot was not tried, only that restart.
-- **The first arm64 build did not complete.** `salmon-migrator`, `salmon-arm64-build` with `--emulation`, a guest of 8
-  CPUs and 12 GB (8 GB from minute 86) on a loaded 8-core host. The builder image took 47 min, about 19 of them copying
-  GHC's HTML documentation one emulated process at a time. The compile was then stopped after 209 min: 138 of
-  150 dependencies and `salmon-core` were built; `crypton-x509*`, `tls`, `warp`, `jose` and seven more were not, and
-  `salmon-ops`, `salmon-ops-recipes`, `salmon-apps` had not started. **So the total time and the size are still
-  unknown**, and `placeBuilt` has never seen a real arm64 salmon binary (its tests use `probeElf`).
-- What held it back: `crypton` took about two hours, some 90 minutes of it its C files, compiled one after the other,
-  and what was left all waits for it. For scale, the x86_64 static build of `salmon-arm64-build` in the same recipe took 21 min that night.
+- The first arm64 build (`salmon-migrator`, a guest of 8 CPUs on a loaded laptop) was stopped after 47 min of builder
+  image and 209 min of compiling, with 138 of 150 dependencies built.
+
+**The first finished build (2026-12-23, feature `481c7af3`):** from scratch, `salmon-arm64-build` with `--emulation` in a
+disposable Debian 13 KVM guest of 6 virtual CPUs and 48 GB (about 3 GB in use whenever looked at) on an older 4-core,
+8-thread Xeon server, at the lowest CPU and disk priority. `salmon-migrator` took **3 h 32 min**: image 30 min, plan and
+package index 6, 150 dependencies 2 h 6, `salmon-ops` 25, `salmon-ops-recipes` and `salmon-apps` 24, link and strip 1.5.
+`salmon-docs-sync` right after it took 2 min.
+- **60,357,048 and 58,169,176 bytes, stripped.** `readelf`, `file` and `placeBuilt` agree: aarch64, no program interpreter
+  and no dynamic section.
+- Run under emulation in the guest: `--help` and `config` of both, and `run up` of `salmon-docs-sync` (`--no-push`) on a
+  throwaway git repository. It ran the site script, wrote the stamp and committed; a second `run up` skipped. `config`
+  also ran alone in an empty `chroot`. With the `binfmt_misc` entry off, the binary was refused (`Exec format error`).
+- **GHC's HTML documentation is left out of the image** (ghcup's `--install-targets`). The image is still slow: 22 of its
+  30 minutes are GHC's Makefile copying the libraries, a process per file.
+- **`crypton` is the bottleneck**: 63 min, about 50 of them its C and assembly files, compiled one after the other and each
+  by a whole emulated `ghc` process, while the machine is otherwise idle. More CPUs do not help there.
+- Another emulated CPU does not help: `QEMU_CPU` as `max,pauth=off`, `max,pauth-impdef=on`, `cortex-a72` and `neoverse-n1`
+  compiled one C file in 3.4 to 4.4 s, as far apart as two runs of the same one (qemu 10.0.13). `--semaphore` was on
+  throughout; the build was not timed without it.
+- **The dependencies outlive the machine**: `/var/lib/containers` (builder image and cabal volume) was a disk of its own. A
+  new guest with that disk registered the emulator and rebuilt `salmon-docs-sync` in 37 s, nothing recompiled, the
+  same SHA-256. The disk takes 5.1 GB. A build killed halfway was not tried here.
+- **Never run: real arm64 hardware.** Nor these binaries through `Nodes.Bootstrap`, nor `run serve` on arm64.
+
 - Not run: the build without `--emulation`, rootless, on any host; Layer 3 specs other than the new one since
   `Test.Harness`'s ssh arguments gained `vmSshOptions` (empty for them).
 
