@@ -233,7 +233,7 @@ running = do
     assertBool "source read-only" ("/src/salmon:/src:ro" `elem` args)
     assertBool "its own volume" (cabalVolume `notElem` fmap GuestFixtures.flavourVolume [minBound .. maxBound])
     assertBool "static" ("--enable-executable-static" `Text.isInfixOf` script)
-    assertBool "the index is refreshed only when it does not do" ("--dry-run 'salmon-migrator' || (cd / && cabal update)" `Text.isInfixOf` script)
+    assertBool "the index is refreshed only when it does not do" ("planned || (cd / && cabal update)" `Text.isInfixOf` script)
     assertBool "the output is not where the container writes" (isJust (Text.stripPrefix "/srv/work/" (Text.pack (concat [a | a <- args, ":/out" `Text.isSuffixOf` Text.pack a]))))
   where
     isSublistOf xs ys = any ((== xs) . take (length xs)) (tails' ys)
