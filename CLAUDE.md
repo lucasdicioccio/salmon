@@ -25,6 +25,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
 - `salmon-apps`: binaries. `salmon-migrator`, `salmon-pgpair`, `salmon-report` (read-only
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
+  `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
@@ -227,6 +228,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Self-hosted buckette notifier (image from a pinned commit, migration job, quadlet) | `SreBox.BucketteNotifier` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
 | Small projects (containers, apps behind a tunnel, sign-in fronts) and kitchen-sink sites behind one nginx, `salmon-sites` (experimental package; run on a public machine) | `SreBox.PublicSites`, `SreBox.TunnelledApp` in `salmon-ops-recipes-experimental` | |
+| Many experiments from a laptop behind one sign-in, `salmon-publish` | `SreBox.Experiments`, `Nginx.Edge` (`edge_gate`), `SsoFront` (`ssoShared`), `SreBox.PublicSites` (`experiments`) | `resources/salmon-apps.md` |
 | microdns, a delegated public zone, ufw | `SreBox.{MicroDNS,MicroDNSZone}`, `Nodes/Ufw.hs` | |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |

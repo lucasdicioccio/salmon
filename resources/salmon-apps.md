@@ -63,6 +63,7 @@ entry says so, and says against what.
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
 | `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
+| `salmon-publish` | experiments from a laptop, each under its own name behind one GitHub sign-in | no | in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
@@ -467,6 +468,91 @@ argument list are tested (`salmon-apps/test/Test/CloudrunSpec.hs`), and
 `up`, `check` or `down` has been run, and nothing has been run against a real
 project. The example file is in the module header of
 [`Cloudrun.hs`](../salmon-apps/src/Cloudrun.hs).
+
+## Publishing from a laptop
+
+### salmon-publish
+
+Publishes experiments from a laptop, each under its own name, behind **one**
+GitHub sign-in. An experiment is a container image or a port something already
+listens on. The laptop needs rootless podman and a user systemd; nothing runs
+as root, and no port is opened on it.
+
+**Once, on the server** (it already runs `salmon-sites`, in the experimental
+package, with a `tunnel`). Add to its `sites.json`:
+
+```json
+"experiments":
+  { "sign_in":
+      { "name": "signin", "provider": "github"
+      , "image": "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0"
+      , "client_id_file": "/etc/example/github.client-id"
+      , "client_secret_file": "/etc/example/github.client-secret"
+      , "allow": ["alice"], "loopback_port": 9012 }
+  , "laptops": [ {"spoke": "anna", "port": 8080} ] }
+```
+
+and the laptop to the tunnel's `spokes`, with the key `salmon-publish key`
+prints on it. In the GitHub OAuth app, add **one** callback address,
+`https://signin.proj.example.org/oauth2/callback`, with wildcard matching
+**off**. Then:
+
+```sh
+salmon-sites config sites --file sites.json | sudo salmon-sites run up
+sudo salmon-sites laptop-file --file sites.json --laptop anna   # no secret in it
+```
+
+**Once, on the laptop.** Put that output in `~/.config/salmon-publish/laptop.json`,
+build the tunnel's image, start the gateway and the tunnel:
+
+```sh
+podman build -f rs/salmon-tunnel-kit/docker/Dockerfile -t localhost/salmon-tunnel-kit:1 rs/
+salmon-publish laptop up
+```
+
+**Then, for each experiment**, one command and nothing on the server or at GitHub:
+
+```sh
+salmon-publish add demo --image docker.io/traefik/whoami --port 80 --relaxed
+# https://demo-anna.proj.example.org
+salmon-publish add notes --local-port 3000
+salmon-publish list
+salmon-publish remove demo
+```
+
+- **Names** are `EXPERIMENT-LAPTOP.DOMAIN`. The server sends every name that
+  ends in `-anna` to anna's tunnel and to no other, so no laptop can take
+  another's name, and a laptop tells the server nothing at all.
+- **Everybody signs in, unless you say otherwise.** `--public` publishes
+  without the sign-in, under another name, `demo-anna-public.DOMAIN`, and only
+  if the server's file has `"public": true` for this laptop. Otherwise that
+  name is a 404.
+- **What an experiment can reach**: nothing but the visitor's requests. Not the
+  internet (`--internet` opens it), not the laptop, the home network or another
+  experiment. It never sees the sign-in's cookie, nor who is signed in. A
+  container that needs capabilities or a writable image wants `--relaxed`.
+- **`--local-port` confines nothing**: the program runs as you, as before.
+- **Stopped** (`systemctl --user stop exp-demo`) or crashed, the name says so in about
+  two seconds; when the laptop is away, in about three.
+- **What is published**: `salmon-publish list`, `https://anna.DOMAIN/` (behind
+  the sign-in), and on the server `salmon-sites published --file sites.json`
+  for every laptop.
+- After the server's reboot the names can stay away for about three minutes, until
+  the tunnel gives its old session up.
+- After the laptop's reboot the containers start with your session, or at boot
+  with `loginctl enable-linger`.
+
+What the shared sign-in cannot prevent: a page of an experiment runs in the
+visitor's browser on a sibling name. It can sign the visitor out, and it can
+send them to another experiment's page by a link; it cannot read that page,
+post to it, frame it or call it. An account taken off the list keeps a session
+it already has for up to 24 hours. Do not publish a page you would not open.
+
+**Run** in containers (Layer 2: `Test.ExperimentsSpec`, `Test.ExperimentsEdgeSpec`)
+and end to end, with 24 experiments, against a virtual machine as the server and
+a stand-in for GitHub. An experiment that is a
+small Go server takes 2.6 MiB in all. Not
+run: a real GitHub account on the shared sign-in, and a laptop's real sleep.
 
 ## Test harnesses and demos
 

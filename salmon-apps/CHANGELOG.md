@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-publish` (new): publishes experiments from a laptop behind one shared sign-in, one command each
+  (`SreBox.Experiments`; the server's half is `salmon-sites`, in the experimental package).
 * `salmon-init-locally --remote USER@HOST`: the same setup on another machine over ssh; the binary and the
   directive are sent from here. `bootstrap` (new) is `config` and `run up` in one command. A local directive is
   the one it was. `--authorized-key-file` now refuses a file that is not one public key.

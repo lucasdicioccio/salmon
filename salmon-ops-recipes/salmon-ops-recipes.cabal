@@ -42,7 +42,10 @@ library
                    , SreBox.WireGuardVpn
                    , SreBox.WireGuardMesh
                    , SreBox.PinnedEgress
+                   , SreBox.TunnelJoin
                    , SreBox.TunnelSidecar
+                   , SreBox.Experiments
+                   , SreBox.Experiments.Names
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
                    , SreBox.FollowService
@@ -411,6 +414,8 @@ test-suite salmon-ops-recipes-test
                     , Test.QuadletUserSpec
                     , Test.TunnelSidecarSpec
                     , Test.QuestionSpec
+                    , Test.ExperimentsSpec
+                    , Test.ExperimentsEdgeSpec
                     , Test.SsoFrontSpec
                     , Test.BucketteNotifierSpec
                     , Test.SharedDirSpec

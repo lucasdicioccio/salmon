@@ -11622,6 +11622,76 @@ journal, a unit, `podman inspect`, an argv, or the declaration, directive and lo
 under umask 077 and both fronts failed to start on a page they could not read: the page's mode is now part of its node.
 **Not run**: a completed Google sign-in, and a refused account with either real provider.
 
+## `SreBox.Experiments`, `salmon-publish` and one sign-in for many names (card `1a9e115c`)
+
+User guide: `resources/salmon-apps.md`, "salmon-publish". The laptop's half is `SreBox.Experiments` (rootless, user systemd,
+`salmon-ops-recipes`); the server's is `experiments` in `SreBox.PublicSites`, on `Nginx.Edge`'s `edge_gate` and `SsoFront`'s
+`ssoShared`.
+
+**Names.** `EXPERIMENT-LAPTOP.DOMAIN`, one label, so the wildcard certificate covers it. A laptop's name has no dash and is
+not `public`, which is what makes suffixes of two laptops disjoint (`readHost` is the inverse; both are properties in the
+specs). nginx sends `-LAPTOP.` to that spoke's tunnel address, which WireGuard ties to its key. **A laptop tells the server
+nothing**: the alternative weighed, signed documents followed by the server (`SreBox.FollowService`), gives each laptop
+a way to write the server's configuration and needs a collision rule and a wait. The price: the server does not know
+which names exist, so an unknown name gets its 404 from the laptop, after the sign-in.
+
+**One callback.** The front has one name (`signin.DOMAIN`) and one callback; nginx asks it with `auth_request`. A callback
+per name was refused: GitHub (documentation read 2026-12-24) accepts several callbacks and a wildcard option, but with the
+wildcard on a sign-in's one-time code can be sent to any subdomain, an experiment's included.
+
+**The cookie** is for the whole domain, so the browser sends it to every name. `edge_gate` takes it out of **every** request
+to **every** upstream below the domain, declared projects included, and `validate` refuses a passthrough below the domain
+(it would carry the cookie past nginx). The maps remove it eight times; if the name is still there, no cookie at all is
+passed on (fails closed). What a neighbour could do *through* the browser is refused by `Sec-Fetch-Site`, and by `Origin`
+where that is missing: only a top-level GET passes from another site. Also: `X-Accel-*` of an answer is ignored, `Set-Cookie`
+for the domain is narrowed to the host. **Not prevented**: a page's script can set or crowd out cookies of the domain (it signs the visitor
+out); a link to a neighbour's page opens it, so a GET that changes something is a neighbour's to trigger.
+
+- `@salmon_home` is reached by `try_files`: `return` runs before `auth_request`, so a `return 200` there would answer anybody.
+- **Forwarding.** A laptop takes what comes through the tunnel for signed in, and podman turns on `ip_forward` on the
+  server. Without ufw's `DROP`, a container on the server reached a laptop's experiments past the sign-in (seen on the
+  VM with ufw off and the rule flushed). Hence the chain `experiments_IFACE`, hook forward, drop both ways; with `experiments` only.
+- Processes on the server itself (host network) can ask a laptop directly. The server is trusted.
+
+**On the laptop.** One gateway (nginx, uid 101 under keep-id, no capability, read-only) listens on `127.0.0.1` of its own
+network namespace, which the tunnel's kit shares: nothing in an experiment's network can connect to it. Each experiment
+has an `--internal` network of its own with the gateway as the only neighbour. On podman's default network a
+container reaches the laptop, the other bridges and the internet, so nobody is on it but the gateway.
+
+- `--internet` is a second network, `isolate=strict`, whose private ranges are routed to an address nobody has. A
+  *public* address of the laptop or router stays reachable.
+- `--hosts-file=none`: podman writes the laptop's host name into `/etc/hosts` otherwise.
+- **Fixed MAC addresses** (from the IP): a restarted container had a new one and the gateway's neighbour entry was stale
+  for seconds.
+- An attachment is a quadlet drop-in of the gateway (for its next start) and `podman network connect` (for now): adding or
+  removing one experiment restarts nobody.
+- A local port is a socket unit and `systemd-socket-proxyd`, which gives the gateway a unix socket to that port only.
+- `salmon-publish`'s lock is opened close-on-exec: podman's `aardvark-dns` outlives the command and kept it.
+- `run down` of an experiment without a unit (its image could not be had) works, and `reset-failed` forgets a program that
+  exits non-zero on SIGTERM. Both are here, not in `Quadlet`.
+- `experimentOpWith` is the seam for other recipes: it amends the container and takes nodes that go before it.
+- The state directory (key, record of each experiment) stays after `laptop down`.
+
+**Run (2026-12-24).** Layer 2, in the default suite when the images are there: `Test.ExperimentsSpec` (real user systemd
+and podman, prefix of its own; `SALMON_TEST_EXPERIMENTS` sets how many; reachability asked from inside, with a positive
+control) and `Test.ExperimentsEdgeSpec` (rendered nginx, real oauth2-proxy, a stand-in for GitHub, curl as the browser).
+By hand, end to end: `salmon-sites run up` in an Ubuntu 26.04 virtual machine (ufw on, a self-made certificate already in the state
+directory, so no ACME order), two laptops' halves on one laptop, 24 experiments on the first:
+
+- 24 of 24 answered under their own name after one sign-in; `add` 1.5 to 2.0 s, `remove` 1.5 s; page in about 10 ms;
+- memory: 2.6 MiB per experiment for its whole service cgroup (a small Go server, 1.6 MiB of it anonymous), about 0.3 MiB of `conmon` within;
+  the gateway went from 7.6 to 9.1 MB, the kit stayed at 0.7 MB. Kernel memory of the networks is not counted;
+- the kit restarted: back in 0.1 s; the gateway: 1.1 s, all 24; the path between them cut for 36 s and back with other
+  ports: 10 s; every container of the laptop frozen for about three minutes: a 503 in 3 s meanwhile, back at once;
+- the server rebooted: the timer brings hub and rule back within a minute, but **the names came back only 3 min 10 s after the
+  reboot** when the tunnel's session was fresh (44 s when it was old): the kit keeps using a session the hub has forgotten until it is
+  three minutes old, and the hub no longer knows where the spoke is. Restarting the kit's unit on the laptop ends the wait;
+- a refused account gets no session. No secret or login in the journal or in a file under the unit, nginx and run directories.
+
+**Not run**: a real GitHub account through the shared sign-in; Google; a laptop's real sleep, network change or reboot; the public
+internet between the two; a browser (the `Sec-Fetch-*` headers were sent by curl); more than 24 experiments; websockets
+end to end. `run down` on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.
+
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 
 `salmon-sites config app --file app.json | salmon-sites run up`, on the machine without a public address, as the user who

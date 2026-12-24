@@ -587,6 +587,10 @@ data Container
     -- restart@ returns, which for a container means "it exists". Never
     -- rendered: the file, its fingerprint and the label are the same with
     -- and without it.
+    , containerPodmanArgs :: [Text]
+    -- ^ further arguments of @podman run@, one @PodmanArgs=@ line, for what
+    -- no field here says (@--memory=1g@, a second @--network=@). Not checked
+    -- beyond a line break. @[]@ renders nothing.
     }
     deriving (Eq, Show)
 
@@ -626,6 +630,7 @@ container name image =
         , containerWatched = []
         , containerStamp = Nothing
         , containerReady = Nothing
+        , containerPodmanArgs = []
         }
 
 {- | A system-scope job: this command, run in this image to completion.
@@ -703,6 +708,7 @@ renderLabelled fingerprint c =
             , ["ReadOnly=true" | c.containerReadOnly]
             , ["NoNewPrivileges=true" | c.containerNoNewPrivileges]
             , ["PodmanArgs=--authfile=" <> Text.pack (Podman.getAuthFile a) | a <- maybeToList c.containerAuthFile]
+            , ["PodmanArgs=" <> Text.unwords (map Systemd.literalArg c.containerPodmanArgs) | not (null c.containerPodmanArgs)]
             , ["", "[Service]"]
             , ["Type=oneshot" | c.containerLifetime == RunToCompletion]
             , ["Restart=" <> restart c.containerRestart]
@@ -919,6 +925,7 @@ containerProblems c =
         mconcat
             [ [("name", name), ("image", c.containerImage), ("description", c.containerDescription)]
             , [("command", w) | w <- c.containerExec]
+            , [("podman argument", w) | w <- c.containerPodmanArgs]
             , [("after", a) | a <- c.containerAfter]
             , [("env file", Text.pack f) | f <- maybeToList c.containerEnvFile]
             , [("published port", p.portOnHost <> p.portInGuest) | p <- c.containerPorts]

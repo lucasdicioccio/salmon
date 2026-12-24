@@ -41,8 +41,11 @@ import Salmon.Op.Eval (expand)
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
 
+import qualified SreBox.Experiments as Laptop
+import qualified SreBox.Experiments.Names as Names
 import SreBox.PublicSites
 import qualified SreBox.SsoFront as Sso
+import SreBox.TunnelJoin (JoinDoc (..))
 import qualified SreBox.WireGuardMesh as Mesh
 
 spec :: SitesSpec
@@ -59,6 +62,7 @@ spec =
         , sites_kitchen_sink = [site]
         , sites_ufw = True
         , sites_tunnel = Nothing
+        , sites_experiments = Nothing
         }
 
 hub :: Hub
@@ -74,6 +78,18 @@ googleSignIn = signIn{signin_provider = "google", signin_allow = [], signin_allo
 -- | With a tunnel and a sign-in front.
 full :: SitesSpec
 full = spec{sites_tunnel = Just hub, sites_projects = sites_projects spec <> [Project "private" (BehindSignIn signIn)]}
+
+-- | With laptops that publish, the second without the sign-in if it says so.
+open :: SitesSpec
+open = full{sites_tunnel = Just hub{hub_spokes = hub_spokes hub <> [Spoke "desk" "10.99.0.3" (Text.replicate 43 "E" <> "=")]}, sites_experiments = Just experiments}
+
+experiments :: Experiments
+experiments =
+    Experiments
+        { experiments_sign_in = SharedSignIn "signin" "github" "quay.io/oauth2-proxy/oauth2-proxy:v7.15.0" (Just "Iv1.0") Nothing "/etc/example/github.client-secret" ["alice"] Nothing 9012 (Just "only the team") (Just True)
+        , experiments_laptops = [LaptopEntry "laptop" 8080 Nothing, LaptopEntry "desk" 8080 (Just True)]
+        , experiments_projects = Just ["hello"]
+        }
 
 hello :: ContainerProject
 hello = ContainerProject "docker.io/example/hello@sha256:0" 80 9001 ["--name=hello"] True
@@ -189,6 +205,68 @@ tests =
             assertBool (show (before full)) (all (`elem` before full) ["wireguard-mesh-host", "podman-quadlet", "public-sites-front"])
             assertBool "" ("public-sites-front" `elem` before spec)
             assertBool "" ("podman-quadlet" `notElem` before spec)
+        , testCase "experiments: the round trip, and nothing of them without" $ do
+            assertEqual "" (Just (Apply open)) (Aeson.decode (Aeson.encode (Apply open)))
+            assertEqual "" [] (problems open)
+            let rendered s = NginxEdge.renderMain (edgeConfigOf s) <> NginxEdge.renderRouteTable (edgeConfigOf s) <> Text.unlines (shorthands (Apply s)) <> Text.pack (LC8.unpack (Aeson.encode s))
+            mapM_ (\t -> assertBool (Text.unpack t) (not (t `Text.isInfixOf` rendered full) && t `Text.isInfixOf` rendered open)) ["salmon_", "auth_request", "forwards-nothing", "experiments"]
+        , testCase "experiments: refusals" $ do
+            let refused what x = assertBool what (not (null (problems x)))
+                with f = open{sites_experiments = Just (f experiments)}
+                front' f = with (\x -> x{experiments_sign_in = f (experiments_sign_in x)})
+                laptops ls = with (\x -> x{experiments_laptops = ls})
+            refused "no tunnel" open{sites_tunnel = Nothing}
+            refused "not a spoke" (laptops [LaptopEntry "nobody" 8080 Nothing])
+            refused "twice" (laptops [LaptopEntry "laptop" 8080 Nothing, LaptopEntry "laptop" 8081 Nothing])
+            refused "a dash in a laptop's name" (laptops [LaptopEntry "my-laptop" 8080 Nothing]){sites_tunnel = Just hub{hub_spokes = [Spoke "my-laptop" "10.99.0.2" (Text.replicate 43 "A" <> "=")]}}
+            refused "a project with a laptop's name" open{sites_projects = Project "laptop" (At "10.0.0.2" 80) : sites_projects open}
+            refused "a project with an experiment's name" open{sites_projects = Project "demo-laptop" (At "10.0.0.2" 80) : sites_projects open}
+            refused "a project with the sign-in's name" open{sites_projects = Project "signin" (At "10.0.0.2" 80) : sites_projects open}
+            refused "a site under the cookie's domain" open{sites_kitchen_sink = [site{site_name = "www.proj.lab.example.org"}]}
+            refused "a port twice" (front' (\i -> i{shared_loopback_port = 9011}))
+            refused "no client id" (front' (\i -> i{shared_client_id = Nothing}))
+            refused "a secret's relative path" (front' (\i -> i{shared_client_secret_file = "secret"}))
+            refused "a project that is not there" (with (\x -> x{experiments_projects = Just ["nosuch"]}))
+        , testCase "experiments: one sign-in with one callback, asked before each laptop's names, and a tunnel that forwards nothing" $ do
+            gate <- maybe (assertFailure "no gate") pure (edgeConfigOf open).edge_gate
+            assertEqual "" "signin.proj.lab.example.org" gate.gate_name
+            assertEqual "" ["hello.proj.lab.example.org"] gate.gate_routes
+            assertEqual
+                "only the laptop that may has names without the sign-in"
+                [("-laptop.proj.lab.example.org", "10.99.0.2", False), ("-desk.proj.lab.example.org", "10.99.0.3", False), ("-desk-public.proj.lab.example.org", "10.99.0.3", True)]
+                [(f.family_suffix, f.family_upstream.upstream_host, f.family_open) | f <- gate.gate_families]
+            let (p, f) = sharedProject experiments
+                rendered = Quadlet.renderContainer (Sso.frontContainer (frontOf open p f))
+            mapM_
+                (\t -> assertBool (Text.unpack t) (t `Text.isInfixOf` rendered))
+                ["ContainerName=signin-signin", "--redirect-url=https://signin.proj.lab.example.org/oauth2/callback", "--cookie-domain=.proj.lab.example.org", "--upstream=static://202", "--github-user=alice", "--http-address=127.0.0.1:9012"]
+            assertBool "the project's own front is as it was" (Quadlet.renderContainer (Sso.frontContainer (frontOf open (Project "private" (BehindSignIn signIn)) signIn)) == Quadlet.renderContainer (Sso.frontContainer (frontOf full (Project "private" (BehindSignIn signIn)) signIn)))
+            mapM_
+                (\way -> assertBool (Text.unpack way) (Map.member (mkRef "nft-rule" ("experiments_wg_sites" :: Text, "forward" :: Text, way <> " \"wg-sites\" drop")) (nodes (Apply open))))
+                ["iifname", "oifname"]
+            assertBool "" ("podman-quadlet" `elem` shorthands (Only "signin" open))
+        , testCase "a laptop's file is what salmon-publish reads" $ do
+            let key = Text.replicate 43 "I" <> "="
+            given <- either (assertFailure . Text.unpack) pure (laptopFile open key "desk")
+            l <- either assertFailure pure (Laptop.laptopFromFile "/home/anna" (Aeson.encode given))
+            assertEqual "" [] (Laptop.laptopProblems l)
+            assertEqual "" ("desk", "proj.lab.example.org", "10.99.0.3", "192.0.2.10:51820") (Laptop.laptop_name l, Laptop.laptop_domain l, l.laptop_join.join_address, l.laptop_join.join_endpoint)
+            assertBool "" (isLeft (laptopFile open key "private") && isLeft (laptopFile full key "laptop") && isLeft (laptopFile open "x" "desk"))
+        , testCase "what a laptop says it publishes counts only for its own names" $ do
+            let said names = Aeson.encode [Aeson.object ["name" Aeson..= (n :: Text), "type" Aeson..= ("file" :: Text)] | n <- names]
+                desk = LaptopEntry "desk" 8080 (Just True)
+                d = ".proj.lab.example.org"
+            assertEqual "" [("a-desk" <> d, Names.SignedIn), ("b-desk-public" <> d, Names.Public)] (publishedNames open desk (said ["a-desk" <> d, "b-desk-public" <> d, "a-laptop" <> d, "desk.example.net", "\ESC[2J-desk" <> d, "hello" <> d]))
+            assertEqual "" [] (publishedNames open desk "<html>")
+        , testProperty "a name goes to the laptop it says and to no other, and without the sign-in only when it says public" $
+            forAll (elements ["a", "demo", "a-laptop", "x-desk", "x-laptop-public", "public", "a-b-c"]) $ \name ->
+                forAll (elements ["laptop", "desk"]) $ \l -> forAll (elements [Names.SignedIn, Names.Public]) $ \access ->
+                    let h = Names.hostName "proj.lab.example.org" l access name
+                        found = [f | Just g <- [(edgeConfigOf open).edge_gate], f <- g.gate_families, f.family_suffix `Text.isSuffixOf` h]
+                        address = if l == "laptop" then "10.99.0.2" else "10.99.0.3"
+                     in counterexample (Text.unpack h) $
+                            [(f.family_upstream.upstream_host, f.family_open) | f <- found]
+                                === [(address, access == Names.Public) | access == Names.SignedIn || l == "desk"]
         , testCase "a network another interface has" $ do
             let out = "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n5: podman0    inet 10.88.0.1/16 scope global podman0\n6: wg-sites    inet 10.99.0.1/24 scope global wg-sites\n"
             assertEqual "podman's" ["podman0 has 10.88.0.1/16"] (overlapping "wg-sites" "10.88.0.0/24" out)

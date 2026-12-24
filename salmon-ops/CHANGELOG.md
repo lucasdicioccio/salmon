@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `Nginx.Edge.EdgeConfig` gained `edge_gate`: one sign-in for many names, families of names by suffix, and the session's
+  cookie kept from every service. `Nothing` renders what it did.
+* `Podman.Quadlet.Container` gained `containerPodmanArgs` (`PodmanArgs=`). `[]` renders what it did.
 * `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
 * `Bootstrap.onTarget` is exported.
 * `Systemd.Job`: a job that ends (or starts) while its state is read is no longer taken for one that failed.

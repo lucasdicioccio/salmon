@@ -23,6 +23,14 @@ run __on that machine__, as root. "SreBox.MicroDNSZone" serves the names.
   The interface is not kept over a reboot by itself: with a tunnel, the
   renewal's timer also fires after a boot and puts it back.
 
+* __Experiments__ ('sites_experiments', optional): names that come and go
+  without a change here. Each laptop of the list publishes what it likes under
+  names that end in its own ("SreBox.Experiments.Names"), through its tunnel
+  ("SreBox.Experiments" is its side). All of them are behind one sign-in on a
+  name of its own, unless the laptop may publish without one
+  ('laptop_public') and does. See 'NginxEdge.edge_gate' for what is done
+  about the session cookie, which covers the whole of 'sites_projects_domain'.
+
 __The certificate authority is part of every certificate's path__, so going
 from Let's Encrypt's staging to production orders a new certificate and
 coming back finds the old one. kitchen-sink's state is split the same way:
@@ -46,6 +54,9 @@ module SreBox.PublicSites (
     Hub (..),
     Spoke (..),
     Site (..),
+    Experiments (..),
+    LaptopEntry (..),
+    SharedSignIn (..),
     Directive (..),
     problems,
 
@@ -57,6 +68,9 @@ module SreBox.PublicSites (
     frontOf,
     signInSecrets,
     signInAllowList,
+    sharedProject,
+    laptopFile,
+    publishedNames,
     addressList,
     usableSecret,
     hubHost,
@@ -78,18 +92,23 @@ module SreBox.PublicSites (
     main,
 ) where
 
-import Control.Exception (throwIO)
+import Control.Applicative ((<|>))
+import Control.Exception (throwIO, try)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Char8 as ByteString
 import qualified Data.ByteString.Lazy as LByteString
+import qualified Data.ByteString.Lazy.Char8 as LC8
 import qualified Data.Char as Char
-import Data.List (group, sort)
+import Data.List (find, group, sort)
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.IO as TextIO
 import GHC.Generics (Generic)
+import qualified Network.HTTP.Client as HTTP
 import Options.Applicative (command, fullDesc, header, helper, info, long, metavar, optional, progDesc, strOption, subparser, (<**>))
 import qualified Options.Applicative as Options
 import Options.Generic (ParseRecord (..))
@@ -109,6 +128,7 @@ import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb, packagesKept)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Keys as Keys
+import qualified Salmon.Builtin.Nodes.Netfilter as Nft
 import Salmon.Builtin.Nodes.Nginx (Upstream (..))
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Podman as Podman
@@ -128,10 +148,11 @@ import Salmon.Reporter
 import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import qualified SreBox.CertSigning as CertSigning
 import SreBox.DnsFanout (parseIPv4, renderIPv4)
+import qualified SreBox.Experiments.Names as Names
 import SreBox.MicroDNS (MicroDNSConfig (..))
 import qualified SreBox.SsoFront as Sso
 import SreBox.TunnelEdge (postTxtLoopback)
-import SreBox.TunnelKitJoin (isWireGuardKey)
+import SreBox.TunnelJoin (JoinDoc (..), isWireGuardKey, joinProblems)
 import SreBox.TunnelledApp (TunnelledApp)
 import qualified SreBox.TunnelledApp as TunnelledApp
 import SreBox.WireGuardMesh (Binaries (..))
@@ -145,6 +166,7 @@ data Report
     | RunSecrets !Secrets.Report
     | RunMesh !Mesh.Report
     | RunPeers !WG.Report
+    | RunNft !Nft.Report
     | RunApp !TunnelledApp.Report
     deriving (Show)
 
@@ -171,6 +193,7 @@ data SitesSpec
     -- ^ allow ports 80 and 443 on the address in ufw, which must be installed
     -- (and the tunnel's port, with a tunnel)
     , sites_tunnel :: Maybe Hub
+    , sites_experiments :: Maybe Experiments
     }
     deriving (Eq, Show, Generic)
 
@@ -259,6 +282,49 @@ data Spoke
     }
     deriving (Eq, Show, Generic)
 
+-- | What laptops publish by themselves, behind one sign-in.
+data Experiments
+    = Experiments
+    { experiments_sign_in :: SharedSignIn
+    , experiments_laptops :: [LaptopEntry]
+    , experiments_projects :: Maybe [Text]
+    -- ^ names of 'sites_projects' to put behind the same sign-in
+    }
+    deriving (Eq, Show, Generic)
+
+{- | A machine of the tunnel that may publish. Its experiments' names end in
+its name, which has therefore only letters and digits.
+-}
+data LaptopEntry
+    = LaptopEntry
+    { laptop_spoke :: Text
+    -- ^ a 'spoke_name' of the tunnel
+    , laptop_port :: Int
+    -- ^ in the tunnel
+    , laptop_public :: Maybe Bool
+    -- ^ may it publish names without the sign-in? Not said is no.
+    }
+    deriving (Eq, Show, Generic)
+
+-- | 'SignIn' without a service of its own behind it: see there.
+data SharedSignIn
+    = SharedSignIn
+    { shared_name :: Text
+    -- ^ one label. The provider is told one callback address, once:
+    -- @https:\/\/NAME.PROJECTS_DOMAIN\/oauth2\/callback@.
+    , shared_provider :: Text
+    , shared_image :: Text
+    , shared_client_id :: Maybe Text
+    , shared_client_id_file :: Maybe FilePath
+    , shared_client_secret_file :: FilePath
+    , shared_allow :: [Text]
+    , shared_allow_file :: Maybe FilePath
+    , shared_loopback_port :: Int
+    , shared_message :: Maybe Text
+    , shared_private_accounts :: Maybe Bool
+    }
+    deriving (Eq, Show, Generic)
+
 data ContainerProject
     = ContainerProject
     { container_image :: Text
@@ -304,6 +370,13 @@ instance FromJSON Hub where parseJSON = Aeson.genericParseJSON (options 4)
 instance ToJSON Hub where toJSON = Aeson.genericToJSON (options 4)
 instance FromJSON Spoke where parseJSON = Aeson.genericParseJSON (options 6)
 instance ToJSON Spoke where toJSON = Aeson.genericToJSON (options 6)
+
+instance FromJSON Experiments where parseJSON = Aeson.genericParseJSON (options 12)
+instance ToJSON Experiments where toJSON = Aeson.genericToJSON (options 12)
+instance FromJSON LaptopEntry where parseJSON = Aeson.genericParseJSON (options 7)
+instance ToJSON LaptopEntry where toJSON = Aeson.genericToJSON (options 7)
+instance FromJSON SharedSignIn where parseJSON = Aeson.genericParseJSON (options 7)
+instance ToJSON SharedSignIn where toJSON = Aeson.genericToJSON (options 7)
 
 -- | @{"at": {"host": H, "port": P}}@, @{"container": {...}}@ or @{"sign_in": {...}}@.
 instance FromJSON Backend where
@@ -357,8 +430,17 @@ problems s =
         , NginxEdge.validate (edgeConfigOf s)
         , concat [("sign-in of " <> quoted p.project_name <> ": ") `prefixing` frontProblemsOf p f | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
         , maybe [] hubProblems s.sites_tunnel
+        , maybe [] experimentsProblems s.sites_experiments
         ]
   where
+    experimentsProblems x =
+        [("the experiments' sign-in: ") <> why | (p, f) <- [sharedProject x], why <- frontProblemsOf p f]
+            <> ["the experiments' sign-in's name " <> quoted x.experiments_sign_in.shared_name <> " is not one lowercase label" | Text.any (== '.') x.experiments_sign_in.shared_name]
+            <> ["experiments need the tunnel" | isNothing s.sites_tunnel]
+            <> concat [Names.laptopNameProblems l.laptop_spoke | l <- x.experiments_laptops]
+            <> ["the laptop " <> quoted l.laptop_spoke <> " is not a spoke of the tunnel" | l <- x.experiments_laptops, isNothing (spokeOf s l)]
+            <> ["the laptop " <> quoted n <> " is declared twice" | (n : _ : _) <- group (sort (map (.laptop_spoke) x.experiments_laptops))]
+            <> ["behind the shared sign-in, " <> quoted n <> " is not a project" | n <- maybe [] id x.experiments_projects, n `notElem` map (.project_name) s.sites_projects]
     prefixing t = map (t <>)
     frontProblemsOf p f =
         ["the provider is github or google, not " <> quoted f.signin_provider | f.signin_provider `notElem` ["github", "google"]]
@@ -384,9 +466,11 @@ problems s =
             <> [("kitchen-sink binary", b) | Just b <- [s.sites_kitchen_sink_bin]]
             <> [("client secret of " <> p.project_name, f.signin_client_secret_file) | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
             <> [("allow-list of " <> p.project_name, path) | p@(Project _ (BehindSignIn SignIn{signin_allow_file = Just path})) <- s.sites_projects]
+            <> [("client secret of the experiments", x.experiments_sign_in.shared_client_secret_file) | Just x <- [s.sites_experiments]]
+            <> [("allow-list of the experiments", path) | Just x <- [s.sites_experiments], Just path <- [x.experiments_sign_in.shared_allow_file]]
             <> [("source of " <> site.site_name, site.site_source) | site <- s.sites_kitchen_sink]
     plainPath p = isAbsolute p && not (any (\c -> Char.isSpace c || c == ':') p)
-    localPorts = [c.container_loopback_port | Project _ (InContainer c) <- s.sites_projects] <> [f.signin_loopback_port | Project _ (BehindSignIn f) <- s.sites_projects] <> map (.site_port) s.sites_kitchen_sink
+    localPorts = [x.experiments_sign_in.shared_loopback_port | Just x <- [s.sites_experiments]] <> [c.container_loopback_port | Project _ (InContainer c) <- s.sites_projects] <> [f.signin_loopback_port | Project _ (BehindSignIn f) <- s.sites_projects] <> map (.site_port) s.sites_kitchen_sink
     reserved = [53, 80, 443, s.sites_dns.dns_port, fst loopbackPorts, snd loopbackPorts]
     badPorts = [n | n <- localPorts, not (port n) || n `elem` reserved] <> [n | (n : _ : _) <- group (sort localPorts)]
 
@@ -449,12 +533,76 @@ edgeConfigOf s =
         , -- a spoke that is gone refuses nothing: it does not answer
           NginxEdge.edge_connect_timeout = 5 <$ s.sites_tunnel
         , NginxEdge.edge_private_names = [projectName s p | p@(Project _ (BehindSignIn f)) <- s.sites_projects, f.signin_private_accounts == Just True]
+        , NginxEdge.edge_gate = gate <$> s.sites_experiments
         }
   where
+    gate x =
+        NginxEdge.Gate
+            { NginxEdge.gate_name = projectName s (fst (sharedProject x))
+            , NginxEdge.gate_front = Upstream "127.0.0.1" x.experiments_sign_in.shared_loopback_port
+            , NginxEdge.gate_domain = s.sites_projects_domain
+            , NginxEdge.gate_cookie = sharedCookieName
+            , NginxEdge.gate_routes = [projectName s p | p <- s.sites_projects, p.project_name `elem` maybe [] id x.experiments_projects]
+            , NginxEdge.gate_families = concat [families l k | l <- x.experiments_laptops, Just k <- [spokeOf s l]]
+            , NginxEdge.gate_home = homePage s x
+            }
+    families :: LaptopEntry -> Spoke -> [NginxEdge.Family]
+    families l k =
+        NginxEdge.Family (Names.suffix s.sites_projects_domain l.laptop_spoke Names.SignedIn) (Just (Names.laptopHost s.sites_projects_domain l.laptop_spoke)) (Upstream k.spoke_address l.laptop_port) False
+            : [NginxEdge.Family (Names.suffix s.sites_projects_domain l.laptop_spoke Names.Public) Nothing (Upstream k.spoke_address l.laptop_port) True | l.laptop_public == Just True]
     route p = NginxEdge.Route (projectName s p) (upstream p.project_backend) Nothing
     upstream (At h n) = Upstream h n
     upstream (InContainer c) = Upstream "127.0.0.1" c.container_loopback_port
     upstream (BehindSignIn f) = Upstream "127.0.0.1" f.signin_loopback_port
+
+spokeOf :: SitesSpec -> LaptopEntry -> Maybe Spoke
+spokeOf s l = find ((== l.laptop_spoke) . (.spoke_name)) (maybe [] (.hub_spokes) s.sites_tunnel)
+
+sharedCookieName :: Text
+sharedCookieName = "__Secure-salmon_sign_in"
+
+-- | The shared sign-in in the shape of a project's: its files and its unit
+-- are made as theirs are. Its upstream is replaced in 'frontOf'.
+sharedProject :: Experiments -> (Project, SignIn)
+sharedProject x = (Project i.shared_name (BehindSignIn f), f)
+  where
+    i = x.experiments_sign_in
+    f = SignIn i.shared_provider i.shared_image i.shared_client_id i.shared_client_id_file i.shared_client_secret_file i.shared_allow i.shared_loopback_port "127.0.0.1" 1 i.shared_allow_file i.shared_message i.shared_private_accounts
+
+-- | Which laptops may publish, for who is signed in; each lists its own.
+homePage :: SitesSpec -> Experiments -> Text
+homePage s x =
+    "<!DOCTYPE html><title>Experiments</title><h1>Experiments</h1><ul>"
+        <> Text.concat ["<li><a href='https://" <> h <> "/'>" <> l.laptop_spoke <> "</a></li>" | l <- x.experiments_laptops, let h = Names.laptopHost s.sites_projects_domain l.laptop_spoke]
+        <> "</ul><p><a href='/oauth2/sign_out'>Sign out</a></p>"
+
+{- | What a laptop's @laptop.json@ says ("SreBox.Experiments"), given the
+hub's public key.
+-}
+laptopFile :: SitesSpec -> Text -> Text -> Either Text Aeson.Value
+laptopFile s hubKey name = do
+    x <- maybe (Left "the file has no experiments") Right s.sites_experiments
+    l <- maybe (Left (name <> " is not a laptop of the experiments")) Right (find ((== name) . (.laptop_spoke)) x.experiments_laptops)
+    h <- maybe (Left "the file has no tunnel") Right s.sites_tunnel
+    k <- maybe (Left (name <> " is not a spoke of the tunnel")) Right (spokeOf s l)
+    let join = JoinDoc (s.sites_address <> ":" <> tshow h.hub_port) hubKey k.spoke_address h.hub_subnet 25 [(l.laptop_port, 8080)]
+    case joinProblems join of
+        [] -> Right (Aeson.object ["name" Aeson..= name, "domain" Aeson..= s.sites_projects_domain, "join" Aeson..= join])
+        ps -> Left (Text.intercalate "; " ps)
+
+{- | The names a laptop says it publishes, from its own list. It is another
+machine's word: only names that are its own count.
+-}
+publishedNames :: SitesSpec -> LaptopEntry -> LByteString.ByteString -> [(Text, Names.Access)]
+publishedNames s l bytes =
+    [ (h, access)
+    | Just entries <- [Aeson.decode bytes :: Maybe [Aeson.Object]]
+    , e <- entries
+    , Just (Aeson.String h) <- [KeyMap.lookup "name" e]
+    , Just (laptop, access, name) <- [Names.readHost s.sites_projects_domain h]
+    , laptop == l.laptop_spoke
+    , null (Names.experimentNameProblems laptop name)
+    ]
 
 containerOf :: Project -> ContainerProject -> Quadlet.Container
 containerOf p c =
@@ -496,8 +644,11 @@ frontOf s p f =
         { Sso.ssoMinimalSession = True
         , Sso.ssoMessage = f.signin_message
         , Sso.ssoPrivateAccounts = f.signin_private_accounts == Just True
+        , Sso.ssoUpstream = if isShared then Sso.NoUpstream else Sso.UpstreamTcp f.signin_host f.signin_port
+        , Sso.ssoShared = if isShared then Just (Sso.SharedSession s.sites_projects_domain sharedCookieName) else Nothing
         }
   where
+    isShared = Just p.project_name == fmap (.experiments_sign_in.shared_name) s.sites_experiments
     google = f.signin_provider == "google"
     (clientSecret, cookieSecret) = signInSecrets s p
     allowed
@@ -655,7 +806,7 @@ sitesOp r directive = case directive of
     Apply s -> checked s $ op "public-sites" (deps (everything s)) (named s ("everything" :: Text))
     Renew s -> checked s $ op "public-sites-renewal" (deps (front r s : tunnel r s)) (named s ("renewal" :: Text))
     App a -> TunnelledApp.appOp (contramap RunApp r) a
-    Only name s -> checked s $ case [projectContainer r p c | p@(Project n (InContainer c)) <- s.sites_projects, n == name] <> [signInFront r s p f | p@(Project n (BehindSignIn f)) <- s.sites_projects, n == name] <> [siteService r s site | site <- s.sites_kitchen_sink, site.site_name == name] of
+    Only name s -> checked s $ case [projectContainer r p c | p@(Project n (InContainer c)) <- s.sites_projects, n == name] <> [signInFront r s p f | p@(Project n (BehindSignIn f)) <- s.sites_projects, n == name] <> [signInFront r s p f | Just x <- [s.sites_experiments], (p, f) <- [sharedProject x], p.project_name == name] <> [siteService r s site | site <- s.sites_kitchen_sink, site.site_name == name] of
         [] -> refused s [name <> " is neither a project in a container or behind a sign-in, nor a site"]
         ops -> fmap (fmap (keepShared s)) (op "public-sites-one" (deps ops) (named s name))
   where
@@ -690,6 +841,7 @@ sitesOp r directive = case directive of
         [front r s]
             <> tunnel r s
             <> [signInFront r s p f | p@(Project _ (BehindSignIn f)) <- s.sites_projects]
+            <> [signInFront r s p f | Just x <- [s.sites_experiments], (p, f) <- [sharedProject x]]
             <> [projectContainer r p c | p@(Project _ (InContainer c)) <- s.sites_projects]
             -- the first start orders a certificate, whose proof comes through nginx
             <> [siteService r s site `inject` op "public-sites-reachable" (deps [front r s]) (\a -> a{ref = mkRef "public-sites-reachable" s.sites_projects_domain}) | site <- s.sites_kitchen_sink]
@@ -797,7 +949,7 @@ tunnel :: Reporter Report -> SitesSpec -> [Op]
 tunnel r s = case s.sites_tunnel of
     Nothing -> []
     Just h ->
-        [ op "public-sites-tunnel" (deps (peers h : firewall h)) $ \a ->
+        [ op "public-sites-tunnel" (deps (peers h : firewall h <> [keepApart h | isJust s.sites_experiments])) $ \a ->
             a
                 { help = "wireguard hub " <> h.hub_interface <> " at " <> h.hub_address
                 , ref = mkRef "public-sites-tunnel" h.hub_interface
@@ -811,6 +963,16 @@ tunnel r s = case s.sites_tunnel of
       where
         bins = Mesh.Binaries Debian.wg (Track $ \b -> subnetFree h `inject` run Debian.ip b) Debian.nft Debian.sysctl
         dedicated = WG.DedicatedIface h.hub_interface h.hub_port (WG.Ipv4Cidr h.hub_address (maybe 32 snd (Mesh.parseCidr h.hub_subnet)))
+    -- a laptop believes what comes from the hub to be signed in, and the
+    -- hub's kernel forwards (podman turns it on): without this, another
+    -- laptop or a container here could ask a laptop directly
+    keepApart :: Hub -> Op
+    keepApart h =
+        op "public-sites-tunnel-forwards-nothing" (deps [drops "iifname", drops "oifname"]) $ \a ->
+            a{help = "nothing is forwarded into or out of the tunnel", ref = mkRef "public-sites-tunnel-forwards-nothing" h.hub_interface}
+      where
+        drops word = Nft.rule (contramap RunNft r) Debian.nft chain (Nft.RawRule [word, "\"" <> h.hub_interface <> "\"", "drop"])
+        chain = Nft.baseChain "forward" (Nft.Table ("experiments_" <> Text.replace "-" "_" h.hub_interface) Nft.Inet) (Nft.BaseChainSpec Nft.FilterChain Nft.Forward (-10) Nft.Accept)
     firewall :: Hub -> [Op]
     firewall h =
         [Ufw.allow (contramap RunUfw r) ignoreTrack (Ufw.Allow s.sites_address h.hub_port Ufw.Udp ("salmon tunnel " <> s.sites_projects_domain)) | s.sites_ufw]
@@ -872,7 +1034,7 @@ keepingState s = fmap (fmap keep)
         | d <-
             [s.sites_state_dir, certDir s </> "key", certDir s </> "csr", certDir s </> "account", takeDirectory (certificatePath s)]
                 <> map (siteDir s) s.sites_kitchen_sink
-                <> [signInDir s p | p@(Project _ (BehindSignIn _)) <- s.sites_projects]
+                <> [signInDir s p | p@(Project _ (BehindSignIn _)) <- s.sites_projects <> map (fst . sharedProject) (maybe [] pure s.sites_experiments)]
         , kind <- ["directory", "retained-directory"]
         ]
     keep :: Extension -> Extension
@@ -911,31 +1073,96 @@ on the machine.
 -}
 main :: IO ()
 main = do
-    cmd <- CLI.parseCommandLine (info parseRecord (fullDesc <> progDesc "Small projects and kitchen-sink sites on this machine (run up as root)" <> header "salmon-sites"))
-    CLI.execCommandOrSeed reportPrint configure (Track (sitesOp reportPrint)) cmd
+    cmd <- CLI.parseCommandLine (info ((Right <$> parseRecord) <|> (Left <$> asking <**> helper)) (fullDesc <> progDesc "Small projects and kitchen-sink sites on this machine (run up as root)" <> header "salmon-sites"))
+    either answer (CLI.execCommandOrSeed reportPrint configure (Track (sitesOp reportPrint))) cmd
+
+-- | What is only read, and printed.
+data Asking
+    = LaptopFile FilePath Text
+    | Published FilePath
+    deriving (Eq, Show)
+
+asking :: Options.Parser Asking
+asking =
+    subparser
+        ( command "laptop-file" (info (LaptopFile <$> file <*> strOption (long "laptop" <> metavar "NAME") <**> helper) (progDesc "print a laptop's file for salmon-publish (as root: it reads the hub's key to tell its public half)"))
+            <> command "published" (info (Published <$> file <**> helper) (progDesc "ask each laptop what it publishes"))
+        )
+  where
+    file = strOption (long "file" <> metavar "PATH" <> Options.help "the declaration, JSON")
+
+answer :: Asking -> IO ()
+answer ask = case ask of
+    LaptopFile path name -> do
+        s <- readDeclaration path
+        accepted s
+        h <- maybe (fail "the file has no tunnel") pure s.sites_tunnel
+        key <- ByteString.readFile (hubKeyPath h)
+        (code, out, _) <- readCreateProcessWithExitCode (proc "wg" ["pubkey"]) key
+        case code of
+            ExitSuccess -> either (fail . Text.unpack) (LC8.putStrLn . Aeson.encode) (laptopFile s (Text.strip (Text.decodeUtf8Lenient out)) name)
+            _ -> fail "wg pubkey failed"
+    Published path -> do
+        s <- readDeclaration path
+        accepted s
+        manager <- HTTP.newManager HTTP.defaultManagerSettings{HTTP.managerResponseTimeout = HTTP.responseTimeoutMicro 5000000}
+        mapM_ (listOne s manager) (maybe [] (.experiments_laptops) s.sites_experiments)
+  where
+    accepted s = case problems s of
+        [] -> pure ()
+        ps -> fail (Text.unpack (Text.intercalate "; " ps))
+    listOne s manager l = do
+        let asked =
+                HTTP.defaultRequest
+                    { HTTP.host = maybe "" (Text.encodeUtf8 . (.spoke_address)) (spokeOf s l)
+                    , HTTP.port = l.laptop_port
+                    , HTTP.path = "/index.json"
+                    , HTTP.requestHeaders = [("Host", Text.encodeUtf8 (Names.laptopHost s.sites_projects_domain l.laptop_spoke))]
+                    , HTTP.redirectCount = 0
+                    }
+        got <- try (HTTP.withResponse asked manager (\resp -> HTTP.brReadSome (HTTP.responseBody resp) 1000000)) :: IO (Either HTTP.HttpException LByteString.ByteString)
+        case got of
+            Left _ -> TextIO.putStrLn (l.laptop_spoke <> "  does not answer")
+            Right body -> do
+                let names = publishedNames s l body
+                if null names then TextIO.putStrLn (l.laptop_spoke <> "  publishes nothing") else mapM_ (\(h, access) -> TextIO.putStrLn (l.laptop_spoke <> "  https://" <> h <> (if access == Names.Public then "  PUBLIC" <> (if l.laptop_public == Just True then "" else ", which this server does not serve") else ""))) names
+
+readDeclaration :: FilePath -> IO SitesSpec
+readDeclaration path = withClientIds =<< decodedFile path
+
+decodedFile :: (FromJSON a) => FilePath -> IO a
+decodedFile path = either (fail . ((path <> ": ") <>)) pure =<< Aeson.eitherDecodeFileStrict path
 
 configure :: Configure IO Seed Directive
 configure = Configure $ \seed -> case seed of
     Seed path only -> do
-        s <- withClientIds =<< decoded path
+        s <- readDeclaration path
         accept (problems s) (maybe (Apply s) (`Only` s) only)
     AppSeed path -> do
-        a <- decoded path
+        a <- decodedFile path
         accept (TunnelledApp.problems a) (App a)
   where
-    decoded :: (FromJSON a) => FilePath -> IO a
-    decoded path = either (fail . ((path <> ": ") <>)) pure =<< Aeson.eitherDecodeFileStrict path
-
     accept :: [Text] -> a -> IO a
     accept [] a = pure a
     accept ps _ = fail (Text.unpack (Text.intercalate "; " ps))
 
-    withClientIds s = do
-        ps <- mapM clientId s.sites_projects
-        pure s{sites_projects = ps}
+-- | The client ids that are in files, read: they are not secret.
+withClientIds :: SitesSpec -> IO SitesSpec
+withClientIds s = do
+    ps <- mapM clientId s.sites_projects
+    x <- traverse sharedId s.sites_experiments
+    pure s{sites_projects = ps, sites_experiments = x}
+  where
     clientId p = case p.project_backend of
         BehindSignIn f@SignIn{signin_client_id = Nothing, signin_client_id_file = Just path} -> do
-            bytes <- ByteString.readFile path
-            found <- either (fail . ((path <> " ") <>) . Text.unpack) (pure . Text.decodeUtf8Lenient) (usableSecret bytes)
+            found <- readId path
             pure p{project_backend = BehindSignIn f{signin_client_id = Just found}}
         _ -> pure p
+    sharedId x = case x.experiments_sign_in of
+        i@SharedSignIn{shared_client_id = Nothing, shared_client_id_file = Just path} -> do
+            found <- readId path
+            pure x{experiments_sign_in = i{shared_client_id = Just found}}
+        _ -> pure x
+    readId path = do
+        bytes <- ByteString.readFile path
+        either (fail . ((path <> " ") <>) . Text.unpack) (pure . Text.decodeUtf8Lenient) (usableSecret bytes)
