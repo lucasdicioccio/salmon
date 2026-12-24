@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* `SreBox.Experiments`, `SreBox.Experiments.Names` (new): a laptop's experiments in rootless containers, each on a network of
+  its own, behind one gateway and one tunnel.
+* `SreBox.TunnelJoin` (new): the tunnel's `join.json`, moved here from the experimental package's `SreBox.TunnelKitJoin`,
+  which exports it as before.
+* `SreBox.SsoFront`: `ssoShared` (one session for a domain and the names below it) and the upstream `NoUpstream` (the front
+  only answers whether somebody is signed in). `Nothing` renders what it did.
 * `SreBox.RemoteBootstrap` (new): runs a directive on a machine that has no salmon yet, over the operator's ssh.
 * `SreBox.FollowService` (new): `run serve --follow REGISTRY` as a systemd service, of the system or of a user.
 * `SreBox.Initialize`: the password lock and the ownership of `/home/salmon` are checked, and skipped when they

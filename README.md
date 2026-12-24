@@ -270,6 +270,7 @@ command line and what of it has been run:
 | `salmon-init-locally` | the salmon setup of a machine (sudoers, the salmon user and group), this one or another over ssh; then, with `--follow`, a service that follows a registry |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins against a real project — see [`resources/gcp-toy-validation.md`](resources/gcp-toy-validation.md) |
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (run once against a real project, without the load balancer; the rest is Layer 0 only) |
+| `salmon-publish` | publish experiments (containers or local ports) from a laptop behind one GitHub sign-in, one command each — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-publish) |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests, with a client that keeps writing while the primary moves |
 | `salmon-fleet` | the controller's side of pull mode: `status DIR` folds the hosts' status documents into one line per host; `keygen`/`sign` make signed documents |
 | `salmon-tui` | a terminal client for `run serve --http` (or `--http-tcp`) |

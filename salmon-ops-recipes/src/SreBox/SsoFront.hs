@@ -98,6 +98,7 @@ module SreBox.SsoFront (
     AllowList (..),
     Listen (..),
     Upstream (..),
+    SharedSession (..),
     SsoFront (..),
     ssoFront,
     frontContainer,
@@ -180,6 +181,24 @@ data Upstream
       UpstreamSocket FilePath
     | -- | a host name or address, and a port, spoken to over plain HTTP
       UpstreamTcp Text Int
+    | -- | none: a signed-in request is answered with an empty 202. For a front
+      -- that only says who may pass, asked by an edge ('ssoShared').
+      NoUpstream
+    deriving (Eq, Show)
+
+{- | A session that covers every name under a domain: the browser then sends its
+cookie to all of them. __Whoever proxies to those names must take the cookie
+out of the request__, or the service behind one of them can use it on the
+others ("Salmon.Builtin.Nodes.Nginx.Edge"'s 'edge_gate' does).
+-}
+data SharedSession
+    = SharedSession
+    { sharedDomain :: Text
+    -- ^ without a leading dot; the front's own name is under it
+    , sharedCookie :: Text
+    -- ^ the cookie's name, which starts with @__Secure-@. Those of a sign-in
+    -- under way start with it too.
+    }
     deriving (Eq, Show)
 
 -- | One front. 'sso' is the starting point.
@@ -222,6 +241,9 @@ data SsoFront
     -- sign-in page, which this option also brings back (without it a visitor
     -- goes straight to the provider), and on the page that says a sign-in
     -- failed or was refused. It is public. 'Nothing' renders nothing.
+    , ssoShared :: Maybe SharedSession
+    -- ^ one sign-in for every name under a domain. 'Nothing' renders nothing,
+    -- and the session is the front's own name's.
     , ssoPrivateAccounts :: Bool
     -- ^ keep the visitors' accounts to the front: no e-mail address, login,
     -- organisation or team in its log (the client's address and the outcome
@@ -284,6 +306,7 @@ ssoTo name image provider allow clientId clientSecret cookieSecret publicUrl ups
         , ssoMinimalSession = False
         , ssoClientIdEnvFile = Nothing
         , ssoMessage = Nothing
+        , ssoShared = Nothing
         , ssoPrivateAccounts = False
         }
 
@@ -370,6 +393,7 @@ frontArgs s =
           ]
         , maybe ["--skip-provider-button=true"] message s.ssoMessage
         , ["--session-cookie-minimal=true" | s.ssoMinimalSession]
+        , maybe [] shared s.ssoShared
         , if s.ssoPrivateAccounts then privateAccounts else []
         , allow s.ssoAllow
         , listen s.ssoListen
@@ -377,6 +401,21 @@ frontArgs s =
   where
     upstream (UpstreamSocket path) = "unix://" <> Text.pack (upstreamGuestDir </> takeFileName path)
     upstream (UpstreamTcp h p) = "http://" <> (if Text.any (== ':') h then "[" <> h <> "]" else h) <> ":" <> tshow p <> "/"
+
+    upstream NoUpstream = "static://202"
+
+    -- a browser that opens many names at once starts as many sign-ins, each
+    -- with its own short-lived cookie. A day, because an account taken off
+    -- the list of GitHub logins keeps the session it has.
+    shared :: SharedSession -> [Text]
+    shared c =
+        [ "--cookie-domain=." <> c.sharedDomain
+        , "--whitelist-domain=." <> c.sharedDomain
+        , "--cookie-name=" <> c.sharedCookie
+        , "--cookie-csrf-per-request=true"
+        , "--cookie-csrf-per-request-limit=5"
+        , "--cookie-expire=24h"
+        ]
 
     provider Google = ["--provider=google"]
     provider GitHub = ["--provider=github"]
@@ -552,6 +591,13 @@ frontProblems s =
                        | loopback h
                        , not (inHostNetwork s.ssoListen)
                        ]
+            NoUpstream -> ["a front with no upstream is of use only with a shared session" | null s.ssoShared]
+        , case s.ssoShared of
+            Nothing -> []
+            Just c ->
+                ["the shared session's domain is not a DNS name: " <> c.sharedDomain | not (hostOk c.sharedDomain) || Text.any (== ':') c.sharedDomain || "." `Text.isPrefixOf` c.sharedDomain]
+                    <> ["the front's name is not under the shared session's domain " <> c.sharedDomain | not (("." <> c.sharedDomain) `Text.isSuffixOf` s.ssoPublicUrl)]
+                    <> ["the shared session's cookie is not __Secure- and letters, digits, dashes or underscores: " <> c.sharedCookie | not (cookieOk c.sharedCookie)]
         , case s.ssoClientIdEnvFile of
             Nothing -> ["the client id is empty or has a space in it" | Text.null s.ssoClientId || Text.any isSpace s.ssoClientId]
             Just _ -> ["the client id is given both as text and as a file" | not (Text.null s.ssoClientId)]
@@ -590,6 +636,9 @@ frontProblems s =
             ]
     portOk p = p >= 1 && p <= 65535
     hostOk h = not (Text.null h) && Text.all (\c -> isAscii c && (isAlphaNum c || c `elem` (".-:" :: String))) h
+    cookieOk c = case Text.stripPrefix "__Secure-" c of
+        Just rest -> not (Text.null rest) && Text.all (\ch -> isAscii ch && (isAlphaNum ch || ch `elem` ("-_" :: String))) rest
+        Nothing -> False
     loopback h = h == "localhost" || h == "::1" || "127." `Text.isPrefixOf` h
     inHostNetwork ListenHostLoopback{} = True
     inHostNetwork _ = False

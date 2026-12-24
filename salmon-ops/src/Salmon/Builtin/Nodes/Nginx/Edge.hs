@@ -40,6 +40,24 @@ and so does an ACME TLS-ALPN-01 challenge. Every other connection goes to
 the routes above, which move to a loopback port. The visitor's address
 reaches the routes over the PROXY protocol; the passed-on service sees
 connections from this machine.
+
+__One sign-in for many names__ ('edge_gate', none by default): nginx asks a
+sign-in front about every request to the names behind it (@auth_request@)
+and sends a visitor who is not signed in to it. The front's session cookie
+covers a whole domain, so the browser sends it to every name there, and this
+edge keeps it from what is behind them:
+
+* __It is taken out of every request__ passed on, for the names behind the
+  sign-in and for the others alike. The cookies are cut out one by one, and if
+  the name is still anywhere in what is left, no cookie at all is passed on.
+* __A page of one name cannot use another__ through the visitor's browser,
+  which would add the cookie. What the browser says of where a request comes
+  from (@Sec-Fetch-Site@, else @Origin@) decides: from another name, only
+  opening a page is let through, not a form, a script, a frame or a websocket.
+* __The front that does not answer lets nobody in__ (a 500).
+
+A 'Family' is every name that ends in one suffix, for one upstream: names
+come and go there without a change here. nginx knows none of them.
 -}
 module Salmon.Builtin.Nodes.Nginx.Edge (
     -- * Declaration
@@ -47,12 +65,15 @@ module Salmon.Builtin.Nodes.Nginx.Edge (
     EdgeTls (..),
     Route (..),
     Passthrough (..),
+    Gate (..),
+    Family (..),
     edgeConfig,
 
     -- * Rendering, pure
     validate,
     renderMain,
     renderRouteTable,
+    familyPattern,
     mainPath,
     routeTablePath,
     pidPath,
@@ -69,6 +90,7 @@ module Salmon.Builtin.Nodes.Nginx.Edge (
 import Control.Exception (Exception, throwIO)
 import qualified Data.Char as Char
 import Data.List (group, nub, sort)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.FilePath (isAbsolute, (</>))
@@ -151,6 +173,44 @@ data EdgeConfig
     -- query holds a one-time code and can hold the domain of the account.
     -- With none, nothing is rendered. nginx's error log still has the whole
     -- request line of one that fails.
+    , edge_gate :: Maybe Gate
+    -- ^ one sign-in for many names; 'Nothing' renders nothing
+    }
+    deriving (Show)
+
+-- | A sign-in front and the names behind it.
+data Gate
+    = Gate
+    { gate_name :: Text
+    -- ^ the front's own full name, where the provider sends visitors back
+    , gate_front :: Upstream
+    -- ^ oauth2-proxy (its @\/oauth2\/auth@, @\/oauth2\/start@ and the rest)
+    , gate_domain :: Text
+    -- ^ the domain its session cookie covers
+    , gate_cookie :: Text
+    -- ^ what the names of the front's cookies start with
+    , gate_routes :: [Text]
+    -- ^ names of 'edge_routes' behind the sign-in; the other routes are open
+    -- as ever, and lose the cookie all the same
+    , gate_families :: [Family]
+    , gate_home :: Text
+    -- ^ the HTML at 'gate_name' for who is signed in; it may not hold @\"@,
+    -- @\\@ or @$@
+    }
+    deriving (Show)
+
+{- | Every name @SOMETHING@'family_suffix', all to one upstream, which is
+expected to tell them apart by @Host@.
+-}
+data Family
+    = Family
+    { family_suffix :: Text
+    -- ^ e.g. @-laptop.lab.example.org@: a dash, one label's end, the domain
+    , family_apex :: Maybe Text
+    -- ^ one more full name for the same upstream
+    , family_upstream :: Upstream
+    , family_open :: Bool
+    -- ^ without the sign-in
     }
     deriving (Show)
 
@@ -172,6 +232,7 @@ edgeConfig tls routes =
         , edge_unknown_name = Nothing
         , edge_connect_timeout = Nothing
         , edge_private_names = []
+        , edge_gate = Nothing
         }
 
 mainPath :: EdgeConfig -> FilePath
@@ -215,10 +276,36 @@ validate cfg =
         , ["the connect timeout " <> tshow n <> " is not in 1..75 seconds" | Just n <- [cfg.edge_connect_timeout], n < 1 || n > 75]
         , ["private name " <> quoted n <> " is not a route's" | n <- cfg.edge_private_names, n `notElem` fmap (.route_name) cfg.edge_routes]
         , ["path " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | p <- paths, not (plainPath p)]
+        , maybe [] gateProblems cfg.edge_gate
         , ["worker user " <> quoted cfg.edge_worker_user <> " is not a user name" | not (userName cfg.edge_worker_user)]
         ]
   where
-    names = fmap (.route_name) cfg.edge_routes <> fmap (.passthrough_name) cfg.edge_passthrough
+    names = fmap (.route_name) cfg.edge_routes <> fmap (.passthrough_name) cfg.edge_passthrough <> maybe [] gateNames cfg.edge_gate
+    gateNames :: Gate -> [Text]
+    gateNames g = g.gate_name : [a | f <- g.gate_families, Just a <- [f.family_apex]]
+    gateProblems :: Gate -> [Text]
+    gateProblems g =
+        mconcat
+            [ ["the sign-in's domain " <> quoted g.gate_domain <> " is not a lowercase DNS name" | not (dnsName g.gate_domain)]
+            , ["the sign-in's name " <> quoted g.gate_name <> " is not under its domain " <> g.gate_domain | not (under g g.gate_name)]
+            , ["the sign-in's cookie " <> quoted g.gate_cookie <> " is not letters, digits, dashes or underscores" | not (userName g.gate_cookie)]
+            , ["the sign-in has " <> quoted u.upstream_host <> " port " <> tshow u.upstream_port <> ", which is not a host and a port" | u <- g.gate_front : map (.family_upstream) g.gate_families, not (hostWord u.upstream_host) || u.upstream_port < 1 || u.upstream_port > 65535]
+            , ["behind the sign-in, " <> quoted n <> " is not a route's name" | n <- g.gate_routes, n `notElem` fmap (.route_name) cfg.edge_routes]
+            , -- the cookie would reach it undecrypted by us, and so unstripped
+              ["passthrough " <> quoted n <> " is under " <> g.gate_domain <> ", whose sign-in cookie it would be sent" | p <- cfg.edge_passthrough, let n = p.passthrough_name, n == g.gate_domain || under g n]
+            , ["the suffix " <> quoted f.family_suffix <> " is not a dash, the end of a label and " <> g.gate_domain | f <- g.gate_families, not (suffixOk g f.family_suffix)]
+            , ["the suffixes " <> quoted a <> " and " <> quoted b <> " share names" | (i, a) <- suffixes g, (j, b) <- suffixes g, i /= j, a `Text.isSuffixOf` b]
+            , ["the name " <> quoted n <> " is one of those ending in " <> f.family_suffix | f <- g.gate_families, n <- names, f.family_suffix `Text.isSuffixOf` n]
+            , ["the sign-in's page has a character nginx cannot read between double quotes" | Text.null g.gate_home || Text.any (\c -> Char.isControl c || c `elem` ("\"\\$" :: String)) g.gate_home]
+            ]
+    under :: Gate -> Text -> Bool
+    under g n = ("." <> g.gate_domain) `Text.isSuffixOf` n
+    suffixes :: Gate -> [(Int, Text)]
+    suffixes g = zip [0 ..] (map (.family_suffix) g.gate_families)
+    suffixOk :: Gate -> Text -> Bool
+    suffixOk g x = case Text.stripPrefix "-" x >>= Text.stripSuffix ("." <> g.gate_domain) of
+        Just l -> label l
+        Nothing -> False
     address h = not (Text.null h) && Text.all (\c -> Char.isDigit c || c == '.') h || Text.any (== ':') h && hostWord h
     paths = cfg.edge_config_dir : cfg.edge_pid_file : watchedFiles cfg
     quoted t = "\"" <> t <> "\""
@@ -283,7 +370,7 @@ renderMain cfg =
                 , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge;"
                 ]
             , [ "    log_format salmon_no_query '$remote_addr - [$time_local] \"$request_method $uri $server_protocol\" $status $body_bytes_sent \"$http_user_agent\"';"
-              | not (null cfg.edge_private_names)
+              | not (null cfg.edge_private_names) || isJust cfg.edge_gate
               ]
             ,
                 [ "    server_tokens off;"
@@ -303,6 +390,7 @@ renderMain cfg =
                 , ""
                 ]
             , mconcat [["    proxy_connect_timeout " <> tshow n <> "s;", ""] | Just n <- [cfg.edge_connect_timeout]]
+            , maybe [] renderGateMaps cfg.edge_gate
             ,
                 [ "    include " <> Text.pack (routeTablePath cfg) <> ";"
                 , "}"
@@ -360,6 +448,50 @@ renderStream cfg =
   where
     (routes, bare) = cfg.edge_loopback_ports
 
+-- | The names of a family, as nginx's regular expression.
+familyPattern :: Family -> Text
+familyPattern f = "^[a-z0-9][a-z0-9-]*" <> Text.replace "." "\\." f.family_suffix <> "$"
+
+{- | Two values worked out for each request: @$salmon_cookies@, the visitor's
+cookies without the sign-in's, and @$salmon_foreign@, 1 for a request that a
+page of another name made and that is not simply opening a page.
+
+A map replaces one match, so each takes the last of the sign-in's cookies out
+of what the one before left. There are normally one or two; more than the maps
+take out leaves the name in the text, and then nothing is passed on.
+-}
+renderGateMaps :: Gate -> [Text]
+renderGateMaps g =
+    mconcat
+        [ ["    # the sign-in's cookies stay here: no upstream is sent them"]
+        , concat [cut i | i <- [1 .. cuts]]
+        ,
+            [ "    map $salmon_cookies_" <> tshow cuts <> " $salmon_cookies {"
+            , "        default $salmon_cookies_" <> tshow cuts <> ";"
+            , "        \"~*" <> g.gate_cookie <> "\" \"\";"
+            , "    }"
+            , ""
+            , "    map \"$http_sec_fetch_site|$http_sec_fetch_mode|$http_sec_fetch_dest|$request_method|$http_origin|$host\" $salmon_foreign {"
+            , "        default 1;"
+            , "        \"~^(same-origin|none)\\|\" 0;"
+            , "        \"~^(same-site|cross-site)\\|navigate\\|document\\|(GET|HEAD)\\|\" 0;"
+            , "        # a program, or a browser too old to say: its Origin decides"
+            , "        \"~^\\|[^|]*\\|[^|]*\\|[^|]*\\|\\|\" 0;"
+            , "        \"~^\\|[^|]*\\|[^|]*\\|[^|]*\\|https://([^|]+)\\|\\1$\" 0;"
+            , "    }"
+            , ""
+            ]
+        ]
+  where
+    cuts = 8 :: Int
+    cut i =
+        [ "    map $" <> before i <> " $salmon_cookies_" <> tshow i <> " {"
+        , "        default $" <> before i <> ";"
+        , "        \"~*^(?<salmon_a" <> tshow i <> ">(?:.*;)?)[ \\t]*" <> g.gate_cookie <> "[^;]*(?:;(?<salmon_b" <> tshow i <> ">.*))?$\" \"$salmon_a" <> tshow i <> "$salmon_b" <> tshow i <> "\";"
+        , "    }"
+        ]
+    before i = if i == 1 then "http_cookie" else "salmon_cookies_" <> tshow (i - 1)
+
 {- | The route table: port 80 redirecting to https, the default server on
 443 answering 404, then one @server{}@ per route in declared order.
 -}
@@ -387,6 +519,7 @@ renderRouteTable cfg =
                 Just t -> ["    default_type text/plain;", "    return 404 \"" <> t <> "\\n\";"]
             , ["}"]
             , concatMap renderRoute cfg.edge_routes
+            , maybe [] renderGate cfg.edge_gate
             ]
   where
     listens :: Text -> [Text]
@@ -416,10 +549,14 @@ renderRouteTable cfg =
                     [ "    ssl_certificate " <> Text.pack t.tls_cert <> ";"
                     , "    ssl_certificate_key " <> Text.pack t.tls_key <> ";"
                     ]
+            , concat [signInLocations g | Just g <- [gated r]]
             ,
                 [ ""
                 , "    location / {"
-                , "        proxy_pass http://" <> hostPort r.route_upstream <> ";"
+                ]
+            , concat [askSignIn | Just _ <- [gated r]]
+            ,
+                [ "        proxy_pass http://" <> hostPort r.route_upstream <> ";"
                 , "        proxy_http_version 1.1;"
                 , "        proxy_set_header Host $host;"
                 , "        proxy_set_header X-Real-IP $remote_addr;"
@@ -428,10 +565,148 @@ renderRouteTable cfg =
                 , "        proxy_set_header Upgrade $http_upgrade;"
                 , "        proxy_set_header Connection $connection_upgrade;"
                 , "        proxy_read_timeout 3600s;"
+                ]
+            , ["        proxy_set_header Cookie $salmon_cookies;" | Just _ <- [cfg.edge_gate]]
+            ,
+                [ "    }"
+                , "}"
+                ]
+            ]
+
+    gated :: Route -> Maybe Gate
+    gated r = case cfg.edge_gate of
+        Just g | r.route_name `elem` g.gate_routes -> Just g
+        _ -> Nothing
+
+    renderGate :: Gate -> [Text]
+    renderGate g = signInServer g <> concatMap (renderFamily g) g.gate_families
+
+    {- The front under @/oauth2/@, and the page. The page is a @return@, which
+    nginx runs before it asks the front, so @try_files@ comes between. -}
+    signInServer :: Gate -> [Text]
+    signInServer g =
+        mconcat
+            [ ["", "server {"]
+            , tlsListens ""
+            ,
+                [ "    server_name " <> g.gate_name <> ";"
+                , "    access_log syslog:server=unix:/dev/log,tag=nginx_edge salmon_no_query;"
+                ]
+            , signInLocations g
+            ,
+                [ ""
+                , "    location /oauth2/ {"
+                , "        proxy_pass http://" <> hostPort g.gate_front <> ";"
+                ]
+            , toFront
+            ,
+                [ "    }"
+                , ""
+                , "    location / {"
+                ]
+            , askSignIn
+            ,
+                [ "        try_files /salmon-has-no-file @salmon_home;"
+                , "    }"
+                , ""
+                , "    location @salmon_home {"
+                , "        default_type text/html;"
+                , "        return 200 \"" <> g.gate_home <> "\";"
                 , "    }"
                 , "}"
                 ]
             ]
+
+    renderFamily :: Gate -> Family -> [Text]
+    renderFamily g f =
+        mconcat
+            [ ["", "server {"]
+            , tlsListens ""
+            , ["    server_name " <> maybe "" (<> " ") f.family_apex <> "~" <> familyPattern f <> ";"]
+            , ["    client_max_body_size 0;"]
+            , if f.family_open then [] else signInLocations g
+            ,
+                [ ""
+                , "    location @salmon_off {"
+                , "        default_type text/html;"
+                , "        return 503 \"<!DOCTYPE html><title>Not running</title><h1>Not running</h1><p>The machine that runs $host does not answer. It may be asleep or offline.</p>\";"
+                , "    }"
+                , ""
+                , "    location / {"
+                ]
+            , if f.family_open then [] else askSignIn
+            ,
+                [ "        error_page 502 504 = @salmon_off;"
+                , "        proxy_pass http://" <> hostPort f.family_upstream <> ";"
+                , "        proxy_http_version 1.1;"
+                , "        proxy_connect_timeout 3s;"
+                , "        proxy_read_timeout 3600s;"
+                , "        proxy_buffering off;"
+                , "        proxy_set_header Host $host;"
+                , "        proxy_set_header X-Real-IP $remote_addr;"
+                , "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+                , "        proxy_set_header X-Forwarded-Proto $scheme;"
+                , "        proxy_set_header Upgrade $http_upgrade;"
+                , "        proxy_set_header Connection $connection_upgrade;"
+                , "        proxy_set_header Cookie $salmon_cookies;"
+                , "        # an answer neither redirects inside this server nor sets a cookie for the other names"
+                , "        proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Limit-Rate X-Accel-Charset;"
+                , "        proxy_cookie_domain ~.* $host;"
+                , "    }"
+                , "}"
+                ]
+            ]
+
+    -- 401 from the front is a visitor to sign in; anything but a 2xx, or no
+    -- answer, lets nobody through
+    askSignIn :: [Text]
+    askSignIn =
+        [ "        if ($salmon_foreign) {"
+        , "            return 403;"
+        , "        }"
+        , "        auth_request /.salmon-sign-in;"
+        , "        error_page 401 = @salmon_sign_in;"
+        ]
+
+    signInLocations :: Gate -> [Text]
+    signInLocations g =
+        mconcat
+            [
+                [ ""
+                , "    location = /.salmon-sign-in {"
+                , "        internal;"
+                , "        proxy_pass http://" <> hostPort g.gate_front <> "/oauth2/auth;"
+                , "        proxy_pass_request_body off;"
+                , "        proxy_set_header Content-Length \"\";"
+                ]
+            , toFront
+            ,
+                [ "    }"
+                , ""
+                , "    location @salmon_sign_in {"
+                , "        if ($request_method !~ ^(GET|HEAD)$) {"
+                , "            return 401;"
+                , "        }"
+                , "        rewrite ^ /oauth2/start? break;"
+                , "        proxy_pass http://" <> hostPort g.gate_front <> ";"
+                , "        proxy_set_header X-Auth-Request-Redirect https://$host$request_uri;"
+                ]
+            , toFront
+            , ["    }"]
+            ]
+
+    toFront :: [Text]
+    toFront =
+        [ "        proxy_http_version 1.1;"
+        , "        proxy_set_header Host $host;"
+        , "        proxy_set_header X-Real-IP $remote_addr;"
+        , "        proxy_set_header X-Forwarded-For $remote_addr;"
+        , "        proxy_set_header X-Forwarded-Proto $scheme;"
+        , "        proxy_set_header X-Forwarded-Host $host;"
+        , "        proxy_set_header X-Forwarded-Uri $request_uri;"
+        , "        proxy_buffer_size 16k;"
+        , "        proxy_buffers 8 16k;"
+        ]
 
 hostPort :: Upstream -> Text
 hostPort u
