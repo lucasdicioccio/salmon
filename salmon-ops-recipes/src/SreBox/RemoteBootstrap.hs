@@ -171,11 +171,14 @@ data Options directive = Options
     -- ^ other binaries to deliver before the call, by the name 'deliveredBeside' is given
     , there_down :: Maybe directive
     -- ^ what @run down@ here runs @run down@ of there; nothing without
+    , there_before :: [Op]
+    -- ^ what the call waits for besides: files to send there, say. They wait
+    -- for the probe, so that nothing is sent to a machine that is not ready.
     }
 
 -- | As root, nothing else to deliver, and nothing taken back.
 defaultOptions :: Options directive
-defaultOptions = Options True [] Nothing
+defaultOptions = Options True [] Nothing []
 
 {- | The file name of one of 'there_binaries' on the target, in the directory
 of the binary called there.
@@ -194,7 +197,7 @@ runThereWith ::
     directive ->
     Op
 runThereWith o r name d simulate directive =
-    packagesKept $ foldl inject takenBack ([delivered delivery, ready] <> [delivered (deliver (deliveredBeside n) bins) | (n, bins) <- o.there_binaries])
+    packagesKept $ foldl inject takenBack ([delivered delivery, ready] <> [delivered (deliver (deliveredBeside n) bins) | (n, bins) <- o.there_binaries] <> map (`inject` ready) o.there_before)
   where
     opts = clientOpts d
     login = Self.Remote d.dest_user d.dest_host

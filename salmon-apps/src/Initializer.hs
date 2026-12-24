@@ -273,6 +273,7 @@ programWith r rRemote home = packagesKeptTrack (Track go)
             , Remote.there_binaries = maybe [] pure spec.followedWith
             , -- the setup stays, as it always has
               Remote.there_down = (there spec){setup = False, authorizedKey = Nothing} <$ spec.follow
+            , Remote.there_before = []
             }
 
     local :: FilePath -> Spec -> Op

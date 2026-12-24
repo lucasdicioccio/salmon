@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `SreBox.AgentsExe` (new): `agents-exe serve` as a hardened systemd service from a description of its agents, endpoints and
+  keys, with a second endpoint and key for compactions, reachable by the proxy that signs visitors in and by nobody else.
+* `SreBox.RemoteBootstrap.Options` gained `there_before` (nodes the remote run waits for, e.g. files to send). `[]` renders
+  what it did.
 * `SreBox.Experiments`, `SreBox.Experiments.Names` (new): a laptop's experiments in rootless containers, each on a network of
   its own, behind one gateway and one tunnel.
 * `SreBox.TunnelJoin` (new): the tunnel's `join.json`, moved here from the experimental package's `SreBox.TunnelKitJoin`,
