@@ -3,6 +3,7 @@
 ## Unreleased
 
 * `SreBox.RemoteBootstrap` (new): runs a directive on a machine that has no salmon yet, over the operator's ssh.
+* `SreBox.FollowService` (new): `run serve --follow REGISTRY` as a systemd service, of the system or of a user.
 * `SreBox.Initialize`: the password lock and the ownership of `/home/salmon` are checked, and skipped when they
   hold; they were re-applied on every run. `publicKeyLine` (new).
 * `SreBox.SsoFront`: `ssoClientIdEnvFile` takes the client id from an environment file, and `googleConsent` makes the

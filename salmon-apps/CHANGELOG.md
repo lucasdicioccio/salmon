@@ -5,6 +5,8 @@
 * `salmon-init-locally --remote USER@HOST`: the same setup on another machine over ssh; the binary and the
   directive are sent from here. `bootstrap` (new) is `config` and `run up` in one command. A local directive is
   the one it was. `--authorized-key-file` now refuses a file that is not one public key.
+* `salmon-init-locally --follow REGISTRY --label L --follow-key KEY.pub`: the machine, this one or a remote one, then
+  follows the registry by itself, as a systemd service running this binary or another salmon one (`--follow-binary`).
 * `salmon-arm64-build` (new): one of this repository's executables built for arm64, static, in an emulated
   container (`config build`), and the emulation itself (`config emulation`, root: a setting of the host's kernel).
 * `salmon-microdns-zone` (new): microdns serving one delegated DNS zone on the machine's public address

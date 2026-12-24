@@ -29,6 +29,10 @@ module SreBox.RemoteBootstrap (
     parseSshOption,
     clientOpts,
     runThere,
+    Options (..),
+    defaultOptions,
+    runThereWith,
+    deliveredBeside,
     Report (..),
     describeReport,
 
@@ -38,8 +42,9 @@ module SreBox.RemoteBootstrap (
 ) where
 
 import Control.Exception (throwIO)
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON, ToJSON, encode)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isAlphaNum, isAscii)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -54,6 +59,7 @@ import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Bootstrap as Bootstrap
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (packagesKept)
+import Salmon.Builtin.Nodes.SecretDelivery (shellQuote)
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import Salmon.Op.OpGraph (inject)
@@ -125,6 +131,8 @@ clientOpts d =
 data Report
     = -- | ssh and sudo both answer
       Ready !Text
+    | -- | ssh answers, and sudo is not needed
+      Answers !Text
     | RunBootstrap !Bootstrap.Report
     | RunSelf !Self.Report
     deriving (Show)
@@ -133,6 +141,7 @@ data Report
 describeReport :: Report -> Maybe Text
 describeReport rep = case rep of
     Ready login -> Just (login <> " answers and can use sudo")
+    Answers login -> Just (login <> " answers")
     RunBootstrap (Bootstrap.Probed _ p) -> Just ("the target is " <> Bootstrap.platformName p)
     RunBootstrap (Bootstrap.Sending _ path size _) -> Just ("sending " <> Text.pack path <> " (" <> Text.pack (show (size `div` 1000000)) <> " MB)")
     RunBootstrap (Bootstrap.Placed _ name) -> Just ("in place and verified: " <> name)
@@ -153,39 +162,90 @@ runThere ::
     Track' directive ->
     directive ->
     Op
-runThere r name d simulate directive =
-    packagesKept $ foldl inject (trackedGraph call) [delivered, ready]
+runThere = runThereWith defaultOptions
+
+data Options directive = Options
+    { there_as_root :: Bool
+    -- ^ under @sudo@ for a login that is not @root@; else as the login
+    , there_binaries :: [(Text, Bootstrap.Binaries)]
+    -- ^ other binaries to deliver before the call, by the name 'deliveredBeside' is given
+    , there_down :: Maybe directive
+    -- ^ what @run down@ here runs @run down@ of there; nothing without
+    }
+
+-- | As root, nothing else to deliver, and nothing taken back.
+defaultOptions :: Options directive
+defaultOptions = Options True [] Nothing
+
+{- | The file name of one of 'there_binaries' on the target, in the directory
+of the binary called there.
+-}
+deliveredBeside :: Text -> Text
+deliveredBeside = ("with-" <>)
+
+runThereWith ::
+    forall directive.
+    (ToJSON directive, FromJSON directive) =>
+    Options directive ->
+    Reporter Report ->
+    Text ->
+    Destination ->
+    Track' directive ->
+    directive ->
+    Op
+runThereWith o r name d simulate directive =
+    packagesKept $ foldl inject takenBack ([delivered delivery, ready] <> [delivered (deliver (deliveredBeside n) bins) | (n, bins) <- o.there_binaries])
   where
     opts = clientOpts d
     login = Self.Remote d.dest_user d.dest_host
     rSelf = contramap RunSelf r
-    ready = readyNode r d
+    sudo = o.there_as_root && needsSudo d
+    ready = readyNode r sudo d
 
-    boot :: Bootstrap.Bootstrap
-    boot = Bootstrap.Bootstrap name remoteDir login d.dest_binaries Nothing
+    deliver :: Text -> Bootstrap.Binaries -> Tracked' Self.RemoteSelf
+    deliver n binaries =
+        Bootstrap.deliverBinary opts (contramap RunBootstrap r) rSelf (Bootstrap.Bootstrap n remoteDir login binaries Nothing)
 
     delivery :: Tracked' Self.RemoteSelf
-    delivery = Bootstrap.deliverBinary opts (contramap RunBootstrap r) rSelf boot
+    delivery = deliver name d.dest_binaries
 
     -- the directory's node is the delivery's predecessor, hence declared
     -- again (the same node, by its ref) as waiting for the probe too
-    delivered :: Op
-    delivered =
+    delivered :: Tracked' Self.RemoteSelf -> Op
+    delivered t =
         foldl
             inject
-            (trackedGraph delivery `inject` ready)
+            (trackedGraph t `inject` ready)
             [dir `inject` ready | dir <- Self.uploadDirectory opts rSelf login remoteDir]
 
     call :: Tracked' (Self.RemoteCall directive)
     call =
         Self.callSelfOpts
-            Self.CallOpts{Self.callClient = opts, Self.callAsSudo = needsSudo d, Self.callOutput = Self.RemoteReports}
+            Self.CallOpts{Self.callClient = opts, Self.callAsSudo = sudo, Self.callOutput = Self.RemoteReports}
             rSelf
             Ssh.preExistingRemoteMachine
             delivery.obj
             simulate
             CLI.Up
             directive
+
+    takenBack :: Op
+    takenBack = case o.there_down of
+        Nothing -> trackedGraph call
+        Just back -> amendNode (\ext -> ext{down = downThere back}) (trackedGraph call)
+
+    downThere :: directive -> IO ()
+    downThere back = do
+        let command = Text.unwords (["exec"] <> ["sudo -n" | sudo] <> [shellQuote (Text.pack (delivery.obj.selfRemotePath)), "run", "down"])
+        (code, out, err) <- Bootstrap.onTarget opts (Ssh.Remote d.dest_user d.dest_host) command (LByteString.toStrict (encode back))
+        case code of
+            ExitSuccess -> pure ()
+            ExitFailure n ->
+                throwIO . Bootstrap.BootstrapError $
+                    "run down on " <> d.dest_host <> " failed (exit " <> Text.pack (show n) <> "): " <> Text.strip (Text.takeEnd 2000 (lenient out <> lenient err))
+
+lenient :: ByteString -> Text
+lenient = Text.decodeUtf8With Text.lenientDecode
 
 -- | In the login's home.
 remoteDir :: FilePath
@@ -197,17 +257,17 @@ needsSudo d = d.dest_user /= "root"
 {- | Asks, each time: it changes nothing, and what it guards (sending a
 binary that could then not be run) is worth one round trip.
 -}
-readyNode :: Reporter Report -> Destination -> Op
-readyNode r d =
+readyNode :: Reporter Report -> Bool -> Destination -> Op
+readyNode r sudo d =
     op "remote-ready" (deps [Binary.justInstall Debian.ssh]) $ \actions ->
         actions
-            { help = "asks whether " <> login <> " answers over ssh" <> (if needsSudo d then " and can use sudo without a password" else "")
+            { help = "asks whether " <> login <> " answers over ssh" <> (if sudo then " and can use sudo without a password" else "")
             , ref = mkRef "remote-ready" (d.dest_user, d.dest_host)
             , up = do
-                (code, _, err) <- Bootstrap.onTarget (clientOpts d) remote (readyScript d) ""
+                (code, _, err) <- Bootstrap.onTarget (clientOpts d) remote (if sudo then readyScript d else "true") ""
                 case interpretReady d code err of
                     Left why -> throwIO (Bootstrap.BootstrapError why)
-                    Right () -> runReporter r (Ready login)
+                    Right () -> runReporter r (if sudo then Ready login else Answers login)
             }
   where
     remote = Ssh.Remote d.dest_user d.dest_host
@@ -240,7 +300,7 @@ interpretReady d code err = case code of
     ExitFailure n -> Left (login <> " did not answer over ssh (exit " <> Text.pack (show n) <> "). Nothing was sent." <> hint <> said)
   where
     login = d.dest_user <> "@" <> d.dest_host
-    text = Text.strip (Text.takeEnd 2000 (Text.decodeUtf8With Text.lenientDecode err))
+    text = Text.strip (Text.takeEnd 2000 (lenient err))
     said = if Text.null text then "" else " It said: " <> text
     hint
         | Ssh.isHostKeyMismatch text = " Its host key is not the one known here, or none is known yet: check it by logging in once by hand."

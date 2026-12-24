@@ -57,7 +57,7 @@ entry says so, and says against what.
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
-| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh | no | the remote run against a throwaway Ubuntu container (Layer 2) |
+| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry | no | the remote runs against throwaway Ubuntu containers (Layer 2) |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
@@ -252,13 +252,76 @@ happen, as `remote: ...` lines.
                   "linux-aarch64": {"path": "init-aarch64", "sha256": "<64 hex digits>"} } }
   ```
 
-A second run changes nothing. `run down` removes nothing on a remote machine.
+A second run changes nothing. `run down` removes nothing of the setup on a
+remote machine.
+
+#### Then have it follow a registry
+
+`--follow` adds a second step: the machine applies what its
+[registry](serve-supervision.md#12-pull-mode---follow) says from then on, by
+itself, and nobody connects to it again to change it.
+
+```sh
+salmon-fleet keygen --out fleet.jwk          # once; fleet.jwk stays here
+salmon-init-locally bootstrap --remote ubuntu@HOST --authorized-key-file ~/.ssh/id_ed25519.pub \
+  --follow git+https://git.example/fleet.git#main:hosts --label web --follow-key fleet.jwk.pub \
+  --follow-binary ./my-salmon
+```
+
+Here `my-salmon` is any salmon binary; the registry's documents are in its
+words. It is sent, verified, and run as `salmon-follow-my-salmon.service`
+(`run serve --follow ...`, as root, enabled at boot). The command ends once
+the service has fetched a document for each label, and says which:
+
+```
+remote: [5e0c1f2a] salmon-follow-my-salmon.service runs and follows web (document web@42)
+```
+
+If there is none after `--follow-wait` seconds (60), it exits non-zero with the
+service's last words. The service stays and keeps trying. Give
+`--follow-wait 0` for a machine whose document comes later.
+
+- **Again, with a newer binary, key or label**: the service restarts once. Again
+  with nothing changed: it does not. A binary that does not run there is refused
+  before it replaces the one in use.
+- **A machine set up already**: `--follow-only` leaves the salmon setup out.
+- **Without root**: `--follow-as-user` makes it a service of the login, with that
+  login's rights and no sudo. It survives a logout and a reboot only if
+  `loginctl enable-linger` is on for the login; the command says so when it is not.
+- **Without `--follow-binary`** the machine follows with `salmon-init-locally`
+  itself. `--follow-binaries MANIFEST --follow-name NAME` is for a machine of
+  another architecture.
+- **Keys**: `--follow-key [LABEL=]FILE` is read here and only a public key is
+  accepted. Documents that nobody signed are applied only with
+  `--follow-unsigned`.
+- **A registry that needs a login** is a git one, with `--follow-credential PATH`: a
+  file you have put on that machine before, `chmod 600`. For `git+ssh://` it is
+  an ssh private key (the server's host key must be known there too); for
+  `git+https://`, a line `https://USER:TOKEN@HOST`. salmon tells git the path and
+  never reads the file. The other registries are asked without a login. An
+  address with a user, a password or a `?query` in it is refused.
+- **When the registry does not answer** the service applies the last documents it
+  had, and keeps asking. On a new machine it has none and waits.
+- **While it runs**, everything is in `/var/lib/salmon-follow/NAME` (or
+  `~/.local/state/salmon-follow/NAME`): `status.json`, which `salmon-fleet status`
+  reads, and `serve.sock`, which takes the commands of `run serve`. The document
+  wins over changes made by hand: say `pause` there, or stop the service, first.
+- **To take it back**: the same options to `config`, then `run down`. That
+  removes the service and its directory. With `--remote`, the setup stays; on this
+  machine, `run down` takes the setup down as well unless `--follow-only` is given. What the documents
+  made stays: publish a document with no seeds first to have it undone.
+
+A seed taken out of a document while the service is stopped is not undone when it
+starts again: `run serve` does not remember what it had declared before.
 
 **Run:** `Test.InitializerSpec`: Layer 0, and Layer 2 against an Ubuntu 24.04
-container with only an sshd and sudo. Not run: a real machine or VM, an arm64
-target, `run serve`. Code:
+container with only an sshd and sudo. `Test.FollowServiceSpec`: Layer 0, and
+Layer 2 under a user's systemd. `Test.FollowRemoteSpec`: Layer 2, over ssh to an
+Ubuntu 24.04 container that boots with systemd, including its restart. Not run:
+a real machine or VM, an arm64 target, a registry over `git+ssh://`, and an
+`https`, `dns` or bucket registry under this service. Code:
 [`Initializer.hs`](../salmon-apps/src/Initializer.hs), over
-`SreBox.Initialize` and `SreBox.RemoteBootstrap`.
+`SreBox.Initialize`, `SreBox.RemoteBootstrap` and `SreBox.FollowService`.
 
 ### salmon-fleet
 

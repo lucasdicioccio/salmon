@@ -45,6 +45,7 @@ library
                    , SreBox.TunnelSidecar
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
+                   , SreBox.FollowService
                    , SreBox.BucketteNotifier
                    , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision
@@ -299,6 +300,7 @@ test-suite salmon-ops-recipes-test
                     , Test.Arm64BuildSpec
                     , Test.Arm64EmulationVmSpec
                     , Test.BootstrapSpec
+                    , Test.FollowServiceSpec
                     , Test.DownTreeSpec
                     , Test.FilesystemSpec
                     , Test.FollowCacheSpec
@@ -483,6 +485,7 @@ test-suite salmon-ops-recipes-test
     -- puts salmon-ops-self-upload-fixture on the PATH of `cabal test` (Test.SelfUploadSpec bind-mounts it)
     -- and salmon-wireguard-mesh-fixture, which Test.WireGuardMeshVmsSpec copies onto its guests
     build-tool-depends: salmon-ops:salmon-ops-self-upload-fixture
+                      , salmon-ops:salmon-ops-serve-fixture
                       , salmon-ops-recipes:salmon-wireguard-mesh-fixture
     -- Salmon.Actions.Serve reads its input handle on a forked thread, so a
     -- test driving the loop wants a runtime where a blocking read does not

@@ -58,6 +58,7 @@ import qualified Test.DeferredSpec as DeferredSpec
 import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.Arm64EmulationVmSpec as Arm64EmulationVmSpec
 import qualified Test.BootstrapSpec as BootstrapSpec
+import qualified Test.FollowServiceSpec as FollowServiceSpec
 import qualified Test.SelfUploadSpec as SelfUploadSpec
 import qualified Test.DownTreeSpec as DownTreeSpec
 import qualified Test.FilesystemSpec as FilesystemSpec
@@ -273,6 +274,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     , QuadletUserSpec.startLimitTests
                     , BucketteNotifierSpec.userTests
                     , BwrapSpec.userTests
+                    , FollowServiceSpec.userTests
                     ]
                 , sequentialTestGroup "containers (Layer 2)" AllFinish
                   [ -- first, so a -p on it pulls in nothing before it: one
@@ -399,6 +401,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DeferredSpec.tests
             , SelfUploadSpec.tests
             , BootstrapSpec.tests
+            , FollowServiceSpec.tests
             , Arm64BuildSpec.tests
             , DownTreeSpec.tests
             , FilesystemSpec.tests

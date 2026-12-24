@@ -92,6 +92,8 @@ module Salmon.Actions.Follow.Signature (
     readPrivateKeyFile,
     readPublicKeyFile,
     writeKeyPair,
+    publicKeyText,
+    parsePublicOnly,
 
     -- * The envelope
     envelopeVersion,
@@ -259,6 +261,22 @@ readKeyFile path = do
         Right bytes -> case eitherDecode bytes of
             Left err -> Left (Text.pack path <> ": not a JWK: " <> Text.pack err)
             Right k -> Right k
+
+-- | A public key as the one line of the JWK file 'writeKeyPair' writes for it.
+publicKeyText :: PublicKey -> Text
+publicKeyText (PublicKey k) = Text.decodeUtf8 (LByteString.toStrict (encode k))
+
+{- | The key of a JWK file's text, refusing one with private material: for a
+key that is about to be sent somewhere. The reason never quotes the text.
+-}
+parsePublicOnly :: Text -> Either Text PublicKey
+parsePublicOnly text = case eitherDecode (LByteString.fromStrict (Text.encodeUtf8 text)) of
+    Left _ -> Left "this is not a public key (a JWK file, as salmon-fleet keygen writes)"
+    Right k -> case view JWK.asPublicKey k of
+        Just pk
+            | pk == k -> Right (PublicKey pk)
+            | otherwise -> Left "this is a private key; give the .pub file beside it"
+        Nothing -> Left "this is a secret key with no public half; give a public key"
 
 {- | Write a pair as two JWK files: the private key at @path@, mode 0600,
 and its public half at @path.pub@. May throw.

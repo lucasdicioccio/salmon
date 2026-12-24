@@ -320,6 +320,12 @@ survives reboots). After that the controller **only writes documents** and
 never ssh-es again. The push pattern isn't replaced; it's demoted to "day
 zero".
 
+*Shipped* (feature `6b0e20b9`; `SreBox.FollowService`, `salmon-init-locally
+bootstrap --remote ... --follow ...`): the binary goes through `Nodes.Bootstrap`
+rather than `uploadSelf`, for any architecture there is a build for, and may be
+another salmon binary than the one that sends it. The unit gives a restart after a
+crash; the cache gives what to apply when the registry does not answer at start.
+
 ## Interaction with the rest of the loop
 
 - **`stopTending` before every command** — honoured unchanged; that's why
