@@ -407,6 +407,15 @@ the shutdown checkpoint is ever wanted, so this never shows; after a split
 brain the histories parted long before, and stopping the loser is precisely
 what destroys the record of how.
 
+**And the rewind waits for the checkpoint of the primary's promotion.** The
+primary answers before it is over, and `pg_rewind` would then have the member
+start from the checkpoint before it, whose WAL goes away when the new one ends.
+
+**And the primary writes one record once the rewind is done.** The rewound
+member waits for all the WAL up to the primary's insert position, which on an
+idle primary can be the first byte after a page header that is not written
+yet: it would refuse connections until somebody wrote.
+
 **And the slot it will stream with is made here too.** `-R` does not create
 one, and slots are not replicated, so a rejoining member creates its own on
 the machine it is about to stream from — over the replication connection,

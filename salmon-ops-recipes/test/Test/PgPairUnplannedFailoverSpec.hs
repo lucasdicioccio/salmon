@@ -448,6 +448,11 @@ start B's crashed cluster -- a second primary -- before the role node was
 asked, so that pass would have been a switchover from a resurrected B
 rather than the failover the operator declared; asserted here as "promoted
 A, and never stopped B".
+
+The two rewinds are also done at the two moments that used to leave the
+member unable to start: A's onto a primary that is idle at the end of a page
+('rewindOntoAFullPage'), B's across the end of the checkpoint of A's promotion
+('rewindAcrossTheCheckpoint').
 -}
 seedLeftDeclared :: Lab -> IO ()
 seedLeftDeclared lab = do
@@ -467,14 +472,25 @@ seedLeftDeclared lab = do
     -- A comes back and is rewound; the seed reads A again and finds B is
     -- already its cluster
     lab.lab_restoreMachine MachineA
-    rejoin <- pass "A's return, --seed B still declared" (withSeed Pair.B (Just Pair.A))
+    rejoin <- rewindOntoAFullPage lab MachineA (pass "A's return, --seed B still declared" (withSeed Pair.B (Just Pair.A)))
+    -- soon: B's next checkpoint, minutes away, would end the wait too
+    waitFor 20 "A to accept connections, with B idle" $ do
+        (code, out, err) <- lab.lab_sh MachineA (psqlAs "SELECT 1")
+        pure (code == ExitSuccess, out <> err)
     awaitStandbyOf lab Pair.A Pair.B
     assertEqual ("A's data directory was replaced, not rewound:\n" <> unlines (map show rejoin)) identityA =<< dataDirectoryIdentity lab MachineA
 
-    -- B's cluster crashes; --seed B now names the crashed side
+    -- B's cluster crashes; --seed B now names the crashed side. Just before,
+    -- B fills pages A has to write in the checkpoint of its promotion (a
+    -- spread checkpoint takes 0.1s for each), so that B's return finds it
+    -- going on, and leaves the segment of A's checkpoint before it.
+    void $ shOrDie lab MachineB (psqlAs "CREATE TABLE filler (x text)")
+    void $ shOrDie lab MachineB (psqlAs "ALTER TABLE filler ALTER x SET STORAGE PLAIN")
+    void $ shOrDie lab MachineB (psqlAs "INSERT INTO filler SELECT repeat('x', 6000) FROM generate_series(1, 200)")
+    void $ shOrDie lab MachineB (psqlAs "SELECT pg_switch_wal()")
     identityB <- dataDirectoryIdentity lab MachineB
     crashCluster lab MachineB
-    failback <- pass "the failover back to A, --seed B still declared" (withSeed Pair.A (Just Pair.B))
+    failback <- rewindAcrossTheCheckpoint lab MachineB (pass "the failover back to A, --seed B still declared" (withSeed Pair.A (Just Pair.B)))
     assertPrimary lab Pair.A
     awaitStandbyOf lab Pair.B Pair.A
     assertEqual "B's data directory was replaced, not rewound" identityB =<< dataDirectoryIdentity lab MachineB
@@ -485,6 +501,70 @@ seedLeftDeclared lab = do
   where
     isStep want (Pair.Deciding st) = st == want
     isStep _ _ = False
+
+{- | Runs the action with a @pg_rewind@ on the machine that first brings the
+primary it reads from to the one place where an idle primary leaves a rewound
+member waiting: its last record ends exactly where a page of WAL does. It
+fills the page up to the length of the record the background writer adds
+within some fifteen seconds of any other (56 bytes), and waits for that one,
+after which an idle primary writes nothing more.
+-}
+rewindOntoAFullPage :: Lab -> Machine -> IO a -> IO a
+rewindOntoAFullPage lab m =
+    withPgRewind lab m $
+        [ "offset() { ask \"SELECT ((pg_current_wal_insert_lsn() - '0/0') % 8192)::int\"; }"
+        , "say() { ask \"SELECT pg_logical_emit_message(false, 'x', repeat('y', $1))\" >/dev/null; }"
+        , "for try in 1 2 3 4 5; do"
+        , "  sleep 20"
+        , "  before=$(offset); say 800; overhead=$(( $(offset) - before - 800 ))"
+        , "  left=$(( 8192 - before - 800 - overhead - overhead - 56 ))"
+        , "  [ \"$overhead\" -gt 0 ] && [ \"$left\" -gt 300 ] || { say 3000; continue; }"
+        , "  say $left; sleep 25"
+        , "  [ \"$(offset)\" = 24 ] && exec \"$0.real\" \"$@\""
+        , "done"
+        , "echo 'the primary was never idle at the end of a page' >&2; exit 1"
+        ]
+
+{- | Runs the action with a @pg_rewind@ on the machine that, if the primary's
+promotion checkpoint is not over when it starts, has it end in the middle of
+the rewind: after the primary's control file was read, before any file is
+copied. @pg_rewind@'s first message comes between the two, so it is given a
+full pipe to write it to, emptied once the checkpoint is over.
+-}
+rewindAcrossTheCheckpoint :: Lab -> Machine -> IO a -> IO a
+rewindAcrossTheCheckpoint lab m =
+    withPgRewind lab m $
+        [ "over() { [ \"$(ask \"SELECT ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::int = timeline_id FROM pg_control_checkpoint()\")\" = t ]; }"
+        , "over && exec \"$0.real\" \"$@\""
+        , "dir=$(mktemp -d); mkfifo $dir/pipe; exec 3<>$dir/pipe"
+        , "head -c 65536 /dev/zero >&3"
+        , "\"$0.real\" \"$@\" >&3 2>&3 & rewind=$!"
+        , "until over; do sleep 0.2; done; sleep 1"
+        , "tr -d '\\0' <&3 >&2 & drain=$!"
+        , "code=0; wait $rewind || code=$?"
+        , "sleep 1; kill $drain; rm -r $dir; exit $code"
+        ]
+
+{- | Runs the action with the machine's @pg_rewind@ replaced by a bash script:
+@ask SQL@ asks the primary being read from, @$0.real@ is the real one.
+-}
+withPgRewind :: Lab -> Machine -> [String] -> IO a -> IO a
+withPgRewind lab m body act = do
+    void . shOrDie lab m . unlines $
+        [ "set -e"
+        , pgVersion
+        , "bin=/usr/lib/postgresql/$version/bin/pg_rewind"
+        , "mv $bin $bin.real"
+        , "cat > $bin <<'SALMON_EOF'"
+        , "#!/bin/bash"
+        , "for a in \"$@\"; do case \"$a\" in --source-server=*) source=${a#*=} ;; esac; done"
+        , "ask() { psql -v ON_ERROR_STOP=1 -XtA -d \"$source\" -c \"$1\"; }"
+        ]
+            <> body
+            <> [ "SALMON_EOF"
+               , "chmod 755 $bin"
+               ]
+    act <* shOrDie lab m (pgVersion <> "; bin=/usr/lib/postgresql/$version/bin/pg_rewind; mv -f $bin.real $bin")
 
 assertSeedLeftToRole :: Pair.Side -> [Pair.Report] -> IO ()
 assertSeedLeftToRole side reports =

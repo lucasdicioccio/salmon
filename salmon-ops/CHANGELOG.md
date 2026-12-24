@@ -4,6 +4,11 @@
 
 * `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
 * `Bootstrap.onTarget` is exported.
+* `Systemd.Job`: a job that ends (or starts) while its state is read is no longer taken for one that failed.
+  `settledReading` (new).
+* `Filesystem.scratchDir`: the ownership claim has the claim file's inode in place of the device number, which can change
+  at a reboot or a container's restart. Older claims still count while the device is the same. `renderScratchClaim`'s
+  arguments changed; `renderScratchClaimV1` (new) is the old text. An older salmon refuses the new claim.
 * `Systemd.systemdServiceReading` (new): an authored service restarted, once, when a file it reads changes, with no
   digest of the file in the unit. `Follow.Signature`: `publicKeyText`, `parsePublicOnly` (new).
 * `Nginx.Edge.EdgeConfig` gained `edge_private_names`: routes whose access log leaves the query out. `[]` renders what it did.

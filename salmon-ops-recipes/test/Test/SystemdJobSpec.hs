@@ -39,16 +39,18 @@ module Test.SystemdJobSpec (tests, userTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, try)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, void, when, (<=<))
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.List (isInfixOf, sort)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import Data.Time (UTCTime, addUTCTime, defaultTimeLocale, formatTime)
 import Data.Time.Clock.POSIX (getPOSIXTime, posixSecondsToUTCTime)
 import Numeric (readHex, showHex)
-import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, getModificationTime, getSymbolicLinkTarget, getXdgDirectory, pathIsSymbolicLink, removeFile)
+import System.Directory (XdgDirectory (XdgConfig), createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, findExecutable, getHomeDirectory, getModificationTime, getSymbolicLinkTarget, getXdgDirectory, pathIsSymbolicLink, removeFile, setModificationTime)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -57,7 +59,7 @@ import System.Posix.Process (getProcessID)
 import System.Posix.User (getRealUserID)
 import System.Process (CmdSpec (..), CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
 import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
-import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, frequency, listOf, listOf1, oneof, property, shuffle, (.&&.), (=/=), (===), (==>))
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, frequency, ioProperty, listOf, listOf1, oneof, property, shuffle, vectorOf, withMaxSuccess, (.&&.), (=/=), (===), (==>))
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (testProperty)
 
@@ -74,7 +76,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter (silent)
-import Test.Harness (runDownCapturing, runUpCapturing, withTempDir)
+import Test.Harness (runDownCapturing, runUpCapturing, withPrependedPath, withTempDir, writeExecutable)
 
 tests :: TestTree
 tests =
@@ -704,9 +706,52 @@ genWord = Text.pack <$> listOf1 (elements (['a' .. 'z'] <> ['0' .. '9'] <> "-_@"
 genPolling :: Gen Job.Polling
 genPolling = Job.Polling <$> choose (-50, 5000) <*> choose (-5, 120)
 
+{- | A job's life in ticks: per run, the rest before it, how long the command
+runs, how long until systemd sees it end, and whether it succeeds.
+-}
+genLife :: Gen [(Int, Int, Int, Bool)]
+genLife = listOf1 ((,,,) <$> choose (1, 6) <*> choose (1, 4) <*> choose (0, 2) <*> elements [True, True, False])
+
+{- | The stamp's time, the running stamp's time and what systemd shows at a
+tick of that life, as the lines 'Job.renderJob' writes make them.
+-}
+lifeAt :: [(Int, Int, Int, Bool)] -> Int -> (Maybe UTCTime, Maybe UTCTime, [Text])
+lifeAt = go 0 (Nothing, Nothing, rest)
+  where
+    go _ seen [] _ = seen
+    go from seen@(stamp, _, _) ((idle, runs, ends, ok) : more) t
+        | t < begun = seen
+        | t < done = (stamp, Just at, busy)
+        | t < over = (fst3 after', snd3 after', busy)
+        | otherwise = go over after' more t
+      where
+        begun = from + idle
+        done = begun + runs
+        over = done + ends
+        at = addUTCTime (fromIntegral begun) ranAt
+        after' = if ok then (Just at, Nothing, rest) else (stamp, Just at, broken)
+    fst3 (x, _, _) = x
+    snd3 (_, x, _) = x
+    rest = ["LoadState=loaded", "ActiveState=inactive", "Result=success", "ExecMainStatus=0"]
+    busy = ["LoadState=loaded", "ActiveState=activating", "Result=success", "ExecMainStatus=0"]
+    broken = ["LoadState=loaded", "ActiveState=failed", "Result=exit-code", "ExecMainStatus=3"]
+
 launchProperties :: [TestTree]
 launchProperties =
-    [ testProperty "a timestamp is read back as printed" $
+    [ testProperty "however slowly it is read, a job is found in a state it was in, or not at all" $
+        withMaxSuccess 1000 . forAll genLife $ \life -> forAll (choose (0, 30)) $ \from -> forAll (vectorOf 9 (choose (0, 4))) $ \pauses -> ioProperty $ do
+            clock <- newIORef (from, pauses)
+            let look part = part . lifeAt life <$> atomicModifyIORef' clock (\(t, ps) -> case ps of
+                    [] -> ((t, []), t)
+                    p : more -> ((t + p, more), t + p))
+                evidence = Job.RunEvidence [] <$> look (\(s, _, _) -> s) <*> look (\(_, r, _) -> r)
+                stateAt t = let (s, r, ls) = lifeAt life t in Job.classifyRun (Job.RunEvidence [] s r) ls
+            found <- Job.settledReading 3 evidence (look (\(_, _, ls) -> Just ls))
+            (now, _) <- readIORef clock
+            pure $ case found of
+                Nothing -> property True
+                Just (e, ls) -> let st = Job.classifyRun e ls in counterexample (show st) (st `elem` map stateAt [from .. now])
+    , testProperty "a timestamp is read back as printed" $
         forAll genTime $ \t -> Job.parseTimestamp (printTimestamp t) === Just t
     , testProperty "the launched node's check answers what the waited node's does" $
         forAll genEvidence $ \evidence -> forAll genShow $ \ls ->
@@ -1052,7 +1097,10 @@ userTests =
     sequentialTestGroup
         "Salmon.Builtin.Nodes.Systemd.Job (user scope, Layer 2)"
         AllFinish
-        [ testCaseSteps "installed without running, scheduled, re-armed, removed" $ \step ->
+        [ -- shims systemctl on PATH, which is process-global: here for the
+          -- serialized tier, it needs no systemd
+          testCase "a job that ends, or starts, while it is asked about is never read as failed; one that fails is" askedMidRun
+        , testCaseSteps "installed without running, scheduled, re-armed, removed" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> lifecycle step (tmp </> "out") j
         , testCaseSteps "a run waits for the command and fails when it does" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> running step (tmp </> "out") j
@@ -1065,6 +1113,55 @@ userTests =
         , testCaseSteps "a timer whose file went away: run down stops it and removes its own enable link, a second is clean, an old dangling link goes" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshJob unitDir (tmp </> "out") $ \j -> orphanedTimer step j
         ]
+
+{- | The unit's state changes between two of the things 'Job.readRunState' and
+'Job.checkLastRun' read. A @systemctl@ that makes the change itself, just
+before it answers the first question (or just after), takes the luck out.
+-}
+askedMidRun :: IO ()
+askedMidRun = do
+    askedWhile endsWell changeFirst atRest Job.Succeeded Completed
+    askedWhile (\_ -> "true") changeFirst failed (Job.LastFailed broke Nothing) (Failure broke)
+    askedWhile startsAgain answerFirst atRest Job.Running Unknown
+  where
+    changeFirst hook answer = [hook, answer]
+    answerFirst hook answer = [answer, hook]
+    broke = "the last run failed: Result=exit-code, exit status 3"
+
+    endsWell stamp = "mv -f " <> Job.stampRunning stamp <> " " <> stamp
+    startsAgain stamp = "touch " <> Job.stampRunning stamp
+
+    atRest = answering "inactive" "success" "0"
+    failed = answering "failed" "exit-code" "3"
+    answering :: String -> String -> String -> String
+    answering active result status =
+        unwords ["printf '%s\\n' LoadState=loaded", "ActiveState=" <> active, "Result=" <> result, "ExecMainStatus=" <> status]
+
+    -- the first question gets the change and the answer; the later ones the
+    -- answer at rest, or "running" when the change was a start
+    askedWhile change order answer state verdict =
+        forM_ [assertEqual "readRunState" state <=< Job.readRunState, assertEqual "checkLastRun" verdict <=< Job.checkLastRun] $ \asks ->
+            withTempDir $ \tmp -> do
+                let stamp = tmp </> "stamp"
+                    asked = tmp </> "asked"
+                    c = Job.Completion Systemd.User "salmon-asked-mid-run.service" [] (Just stamp)
+                    later = if state == Job.Running then answering "activating" "success" "0" else answer
+                real <- fromMaybe "/bin/false" <$> findExecutable "systemctl"
+                createDirectoryIfMissing True (tmp </> "bin")
+                writeExecutable (tmp </> "bin" </> "systemctl") . unlines $
+                    [ "#!/bin/bash"
+                    , "case \"$*\" in *salmon-asked-mid-run.service*) ;; *) exec " <> real <> " \"$@\" ;; esac"
+                    , "if [ -e " <> asked <> " ]; then " <> later <> "; exit 0; fi"
+                    , "touch " <> asked
+                    ]
+                        <> order (change stamp) answer
+                -- a job that ran before this one's run, unless this is its start
+                Text.writeFile stamp ""
+                setModificationTime stamp (addUTCTime (-3600) ranAt)
+                when (state /= Job.Running) $ do
+                    Text.writeFile (Job.stampRunning stamp) ""
+                    setModificationTime (Job.stampRunning stamp) ranAt
+                withPrependedPath (tmp </> "bin") (asks c)
 
 {- | Projectz feature 702f1ed9: 'Job.timerUnit''s @down@ did nothing once the
 timer file was gone, so the @timers.target.wants@ link stayed, dangling, and

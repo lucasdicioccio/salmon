@@ -450,12 +450,15 @@ __identity__, not by its path:
 
 * @up@ creates the leaf itself (never adopts one that is already there) and
   then writes, inside it, an ownership claim ('scratchClaimFile') naming the
-  declared path and the directory's own device and inode numbers.
+  declared path, the directory's inode number and the claim file's own.
 * @down@ removes the tree only when the path is still /that/ directory: a
-  real directory (not a symlink), whose device and inode match the claim
-  inside it. A claim copied into another directory, a directory recreated by
-  someone else at the same path, or one mounted over it does not match, and
-  @down@ throws without deleting anything.
+  real directory (not a symlink), whose inode, and whose claim file's inode,
+  match the claim inside it. A claim copied into another directory, a
+  directory recreated by someone else at the same path, or one mounted over
+  it does not match, and @down@ throws without deleting anything.
+* The device number is not in the claim: a filesystem can have another one
+  after a reboot or a container's restart, with nothing else changed. A claim
+  an older salmon wrote has it, and still counts while it matches.
 * @down@ also refuses a tree that crosses into another filesystem (a mount
   point or bind mount somewhere underneath): it walks the tree first, never
   following a symlink, and compares every directory's device. Symlinks inside
@@ -530,9 +533,21 @@ scratchPathRefusalIO path = case scratchPathRefusal path of
                     Just "is the home directory or one of its ancestors"
             _ -> Nothing
 
--- | The claim's text: a fixed header, the declared path, device and inode.
-renderScratchClaim :: FilePath -> Posix.DeviceID -> Posix.FileID -> String
-renderScratchClaim path dev ino =
+{- | The claim's text: a fixed header, the declared path, the directory's
+inode and the claim file's own, which no copy of the file has.
+-}
+renderScratchClaim :: FilePath -> Posix.FileID -> Posix.FileID -> String
+renderScratchClaim path ino claimIno =
+    unlines
+        [ "salmon-scratch-dir v2"
+        , "path " <> path
+        , "inode " <> show (toInteger ino)
+        , "claim-inode " <> show (toInteger claimIno)
+        ]
+
+-- | The claim's text before the claim file's inode took the device's place.
+renderScratchClaimV1 :: FilePath -> Posix.DeviceID -> Posix.FileID -> String
+renderScratchClaimV1 path dev ino =
     unlines
         [ "salmon-scratch-dir v1"
         , "path " <> path
@@ -569,7 +584,8 @@ scratchState path = do
                             Right cst | Posix.isRegularFile cst -> do
                                 there <- C8.unpack <$> ByteString.readFile claim
                                 pure $
-                                    if there == renderScratchClaim path (Posix.deviceID st) (Posix.fileID st)
+                                    if there == renderScratchClaim path (Posix.fileID st) (Posix.fileID cst)
+                                        || there == renderScratchClaimV1 path (Posix.deviceID st) (Posix.fileID st)
                                         then ScratchOwned
                                         else ScratchForeign "its ownership claim does not match this directory"
                             _ -> pure (ScratchForeign "has no salmon ownership claim")
@@ -593,7 +609,11 @@ createScratchDir path = do
             -- not createDirectoryIfMissing: the leaf must be ours.
             createDirectory path
             st <- Posix.getSymbolicLinkStatus path
-            writeFile (path </> scratchClaimFile) (renderScratchClaim path (Posix.deviceID st) (Posix.fileID st))
+            -- made empty first, for its inode; writing to it keeps that
+            let claim = path </> scratchClaimFile
+            writeFile claim ""
+            cst <- Posix.getSymbolicLinkStatus claim
+            writeFile claim (renderScratchClaim path (Posix.fileID st) (Posix.fileID cst))
 
 removeScratchDir :: FilePath -> IO ()
 removeScratchDir path = do

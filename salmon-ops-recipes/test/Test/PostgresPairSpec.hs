@@ -121,6 +121,18 @@ commandTests =
         assertBool s' ("pg_replication_slots WHERE slot_name = " `isInfixOf` s')
         assertBool s' ("primary_slot_name = " `isInfixOf` s')
         assertBool s' (at "CREATE_REPLICATION_SLOT" s' < at "primary_slot_name = " s')
+    , -- its old checkpoint's WAL goes away when the promotion's one ends
+      testCase "no rewind before the primary's checkpoint is of the timeline it is on" $ do
+        let s' = script (Pair.Rejoin Pair.A)
+        assertBool s' ("pg_control_checkpoint()" `isInfixOf` s')
+        assertBool s' (at "pg_control_checkpoint()" s' < at "pg_rewind\"" s')
+        assertBool s' ("not rewinding onto it yet' >&2; exit 1" `isInfixOf` s')
+    , -- an idle primary may never write the WAL the rewound member waits for
+      testCase "after the rewind and before the start, the primary writes one record" $ do
+        let s' = script (Pair.Rejoin Pair.A)
+        assertBool s' (at "pg_rewind\"" s' < at "pg_logical_emit_message(true" s')
+        assertBool s' (at "pg_logical_emit_message(true" s' < at "main start" s')
+        assertBool s' ("SET synchronous_commit = local" `isInfixOf` s')
     , testCase "and drops the one it held for the peer, which nothing consumes here" $ do
         let s' = script (Pair.Rejoin Pair.A)
         assertBool s' ("pg_drop_replication_slot(slot_name)" `isInfixOf` s')
