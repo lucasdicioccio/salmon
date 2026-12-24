@@ -108,7 +108,8 @@ agents =
         "www-data"
         [AgentsExe.Endpoint "main" "https://llm.example.org/v1" (Just "main") Nothing]
         [AgentsExe.Key "main" (AgentsExe.FromFile "/etc/example/llm.key")]
-        [AgentsExe.Agent "chat" "answers" ["You answer."] "main" "big-model" Nothing Nothing Nothing]
+        [AgentsExe.Agent "chat" "answers" ["You answer."] "main" "big-model" Nothing Nothing Nothing Nothing]
+        Nothing
 
 hello :: ContainerProject
 hello = ContainerProject "docker.io/example/hello@sha256:0" 80 9001 ["--name=hello"] True

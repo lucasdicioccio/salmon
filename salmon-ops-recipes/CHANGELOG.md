@@ -4,6 +4,9 @@
 
 * `SreBox.AgentsExe` (new): `agents-exe serve` as a hardened systemd service from a description of its agents, endpoints and
   keys, with a second endpoint and key for compactions, reachable by the proxy that signs visitors in and by nobody else.
+* `SreBox.AgentsExe.Sessions` (new), `Agents.agents_sessions`, `Agent.agent_image`: each conversation of an agent in a rootless
+  Podman container of its own, from an image built or pulled for the service's account, with limits on what it reaches and on
+  disk. `Nothing` renders what it did.
 * `SreBox.RemoteBootstrap.Options` gained `there_before` (nodes the remote run waits for, e.g. files to send). `[]` renders
   what it did.
 * `SreBox.Experiments`, `SreBox.Experiments.Names` (new): a laptop's experiments in rootless containers, each on a network of

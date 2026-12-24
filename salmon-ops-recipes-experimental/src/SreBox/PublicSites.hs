@@ -1358,13 +1358,18 @@ configure = Configure $ \seed -> case seed of
     AgentsSeed path sites at -> do
         a <- decodedFile path
         templates <- mapM withTemplate (AgentsExe.agents_agents a)
-        let plan = AgentsPlan sites False a{AgentsExe.agents_agents = templates}
+        sessions <- traverse withContainerfiles (AgentsExe.agents_sessions a)
+        let plan = AgentsPlan sites False a{AgentsExe.agents_agents = templates, AgentsExe.agents_sessions = sessions}
         there <- traverse destination at
         accept (AgentsExe.agentsProblems plan.plan_agents <> ["the path of the sites' declaration is not absolute" | not (isAbsolute sites)]) (maybe (AgentsHere plan) (`AgentsAt` plan) there)
   where
     withTemplate g = case AgentsExe.agent_template_file g of
         Nothing -> pure g
         Just file -> (\t -> g{AgentsExe.agent_template = Just t, AgentsExe.agent_template_file = Nothing}) <$> TextIO.readFile file
+    withContainerfiles s = (\read_ -> s{AgentsExe.sessions_images = read_}) <$> mapM withContainerfile (AgentsExe.sessions_images s)
+    withContainerfile i = case AgentsExe.image_containerfile i of
+        Nothing -> pure i
+        Just file -> (\t -> i{AgentsExe.image_build = Just t, AgentsExe.image_containerfile = Nothing}) <$> TextIO.readFile file
     destination (Elsewhere login identity knownHosts sshOptions manifest) = do
         key <- traverse makeAbsolute identity
         known <- traverse makeAbsolute knownHosts

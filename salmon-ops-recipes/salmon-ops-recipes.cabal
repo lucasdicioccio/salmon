@@ -47,6 +47,7 @@ library
                    , SreBox.Experiments
                    , SreBox.Experiments.Names
                    , SreBox.AgentsExe
+                   , SreBox.AgentsExe.Sessions
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
                    , SreBox.FollowService
