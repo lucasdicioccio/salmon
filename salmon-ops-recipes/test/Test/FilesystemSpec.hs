@@ -17,7 +17,7 @@ changed unit. And 'redeclaredContentsAreRewritten' is the shape of (I6) —
 the same path declared with different contents — which is the case a check
 is the only thing that can notice.
 -}
-module Test.FilesystemSpec (tests) where
+module Test.FilesystemSpec (tests, sandboxTests, unlessScratchChild) where
 
 import qualified Data.ByteString.Char8 as C8
 import Data.Text (Text)
@@ -36,13 +36,18 @@ import System.Directory (
     getModificationTime,
     pathIsSymbolicLink,
     removeFile,
+    renameFile,
  )
+import System.Environment (getExecutablePath, lookupEnv)
+import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.IO (hPutStrLn, stderr)
 import qualified System.Posix.Files as Posix
 import System.Posix.Types (FileMode)
 import qualified System.Posix.User as PosixUser
+import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.QuickCheck (Gen, elements, forAll, listOf, listOf1, oneof, (.&&.), (===), (=/=), (==>))
 import Test.Tasty.QuickCheck (testProperty)
 import Data.Foldable (toList)
@@ -54,12 +59,13 @@ import Salmon.Op.Ref (Ref)
 import Salmon.Actions.UpDown (CheckResult (..), Report (..))
 import Salmon.Builtin.Extension (Extension, Op, opAct)
 import Salmon.Builtin.Extension (check, down, help, notes, ref, up)
-import Control.Exception (try)
+import Control.Exception (bracket, try)
 import Salmon.Op.Actions (extension, shorthand)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
 
-import Test.Harness (runDown, runUp, runUpCapturing, withTempDir)
+import Test.AccountOrderingSpec (ownImage)
+import Test.Harness (requireExecutable, runDown, runUp, runUpCapturing, withTempDir)
 
 tests :: TestTree
 tests =
@@ -96,6 +102,9 @@ tests =
             , testCase "check: missing before up, Success after, and a second up is a no-op" scratchCheckAndIdempotentUp
             , testCase "a directory salmon did not create is never taken over nor removed" scratchRefusesPreExisting
             , testCase "a claim copied into a recreated directory does not match" scratchRefusesCopiedClaim
+            , testCase "a claim from before the device number left it still counts, for the same device only" scratchOldClaim
+            , testCase "a claim rewritten as another file does not match" scratchRefusesReplacedClaim
+            , testCase "the node's rendering is pinned" scratchRenderingUnchanged
             , testCase "a symlink at the path is refused, its target untouched" scratchRefusesSymlinkPath
             , testCase "a symlink inside the tree is removed, never followed" scratchDoesNotFollowInnerSymlinks
             , testCase "a deleted claim makes down refuse" scratchRefusesMissingClaim
@@ -504,6 +513,117 @@ scratchRefusesCopiedClaim = withTempDir $ \d -> do
     writeFile (dir </> "precious") "someone else's\n"
     assertEqual "down refuses: same path, same claim text, another inode" False =<< runDown (scratchAt dir)
     assertBool "the contents survive" =<< doesFileExist (dir </> "precious")
+
+-- | What salmon wrote before: the device number, and not the claim's inode.
+scratchOldClaim :: IO ()
+scratchOldClaim = withTempDir $ \d -> do
+    let dir = d </> "scratch"
+        claimWith st dev = writeFile (dir </> FS.scratchClaimFile) $ unlines ["salmon-scratch-dir v1", "path " <> dir, "device " <> show dev, "inode " <> show (Posix.fileID st)]
+    createDirectory dir
+    st <- Posix.getSymbolicLinkStatus dir
+    claimWith st (toInteger (Posix.deviceID st) + 1)
+    assertEqual "down refuses another device's" False =<< runDown (scratchAt dir)
+    claimWith st (toInteger (Posix.deviceID st))
+    assertEqual "" Success =<< FS.checkScratchDir dir
+    assertBool "down" =<< runDown (scratchAt dir)
+    assertEqual "the directory is gone" False =<< doesDirectoryExist dir
+
+scratchRefusesReplacedClaim :: IO ()
+scratchRefusesReplacedClaim = withTempDir $ \d -> do
+    let dir = d </> "scratch"
+        claim = dir </> FS.scratchClaimFile
+    assertBool "up" =<< runUp (scratchAt dir)
+    copyFile claim (dir </> "copy")
+    renameFile (dir </> "copy") claim
+    assertEqual "down refuses" False =<< runDown (scratchAt dir)
+    assertBool "and deletes nothing" =<< doesFileExist claim
+
+scratchRenderingUnchanged :: IO ()
+scratchRenderingUnchanged =
+    assertEqual
+        ""
+        ( Just
+            ( "scratch-directory"
+            , mkRef "scratch-directory" ("/srv/x" :: FilePath)
+            , "ensures /srv/x exists as a salmon-owned scratch directory"
+            ,
+                [ "create the directory and an ownership claim inside it"
+                , "down removes the whole tree, only if the claim matches the directory's device and inode"
+                , "never adopts a directory it did not create"
+                ]
+            )
+        )
+        (describe (scratchAt "/srv/x"))
+
+{- | This test executable again, in a container of the machine's own
+distribution: up, a restart after which the root filesystem has another device
+number, then check and down.
+-}
+sandboxTests :: TestTree
+sandboxTests =
+    testCase "Filesystem.scratchDir is still salmon's own after a restart that changed the device number (Layer 2, podman)" $
+        requireExecutable "podman" $
+            ownImage >>= \image -> case image of
+                Nothing -> skipped "this machine is neither Debian nor Ubuntu: no image shares its C library"
+                Just img -> do
+                    exe <- getExecutablePath
+                    (probe, _, _) <- podman ["run", "--rm", "-v", exe <> ":/salmon-test:ro", img, "/salmon-test", "--help"]
+                    if probe /= ExitSuccess
+                        then skipped ("this executable does not start in " <> img)
+                        else bracket (started (["-v", exe <> ":/salmon-test:ro"] <> [img])) discard (scenario img)
+  where
+    skipped why = hPutStrLn stderr ("SKIPPED: " <> why)
+    podman args = readProcessWithExitCode "podman" args ""
+    podmanOrDie args = do
+        (code, out, err) <- podman args
+        assertEqual ("podman " <> unwords args <> "\n" <> out <> err) ExitSuccess code
+        pure (Text.unpack (Text.strip (Text.pack out)))
+    started args = podmanOrDie (["run", "-d", "--init"] <> init args <> [last args, "sleep", "infinity"])
+    discard c = podman ["rm", "-f", "-t", "0", c]
+
+    scenario img c = do
+        let device = podmanOrDie ["exec", c, "stat", "-c", "%d", "/srv"]
+            inside script = podmanOrDie ["exec", c, "sh", "-c", script]
+            claim = scratchChildDir </> FS.scratchClaimFile
+            child what = podmanOrDie ["exec", "-e", "LANG=C.UTF-8", "-e", scratchChildEnv <> "=" <> what, c, "/salmon-test"]
+        _ <- child "up"
+        before <- device
+        _ <- podmanOrDie ["stop", "-t", "0", c]
+        -- a filesystem gets the first number that is free: others take it
+        let restarted n = bracket (started [img]) discard $ \_ -> do
+                _ <- podmanOrDie ["start", c]
+                after <- device
+                case () of
+                    _
+                        | after /= before -> do
+                            assertEqual "check" "Success" =<< child "check"
+                            -- the claim as it was before, which named the device: refused, and the reason for the change
+                            _ <- inside ("cat " <> claim <> " > /srv/new; printf 'salmon-scratch-dir v1\\npath " <> scratchChildDir <> "\\ndevice " <> before <> "\\ninode %s\\n' $(stat -c %i " <> scratchChildDir <> ") > " <> claim)
+                            old <- child "check"
+                            assertBool old ("claim does not match" `isInfixOf` old)
+                            _ <- inside ("cat /srv/new > " <> claim)
+                            _ <- child "down"
+                            assertEqual "what is left of it" "new" =<< podmanOrDie ["exec", c, "ls", "-A", "/srv"]
+                        | n <= (0 :: Int) -> assertFailure ("the device number stayed " <> before)
+                        | otherwise -> podmanOrDie ["stop", "-t", "0", c] >> restarted (n - 1)
+        restarted 10
+
+scratchChildEnv :: String
+scratchChildEnv = "SALMON_TEST_SCRATCH_CHILD"
+
+-- | Run the suite, unless this process is the child in 'sandboxTests'' container.
+unlessScratchChild :: IO () -> IO ()
+unlessScratchChild suite = do
+    child <- lookupEnv scratchChildEnv
+    case child of
+        Nothing -> suite
+        Just "check" -> print =<< FS.checkScratchDir scratchChildDir
+        Just what -> do
+            ok <- (if what == "up" then runUp else runDown) (scratchAt scratchChildDir)
+            exitWith (if ok then ExitSuccess else ExitFailure 3)
+
+scratchChildDir :: FilePath
+scratchChildDir = "/srv/scratch"
 
 scratchRefusesSymlinkPath :: IO ()
 scratchRefusesSymlinkPath = withTempDir $ \d -> do

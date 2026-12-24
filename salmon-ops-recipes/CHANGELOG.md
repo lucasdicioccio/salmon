@@ -11,6 +11,11 @@
 * `SreBox.SsoFront`: `AllowEmailsFile` (the allowed e-mails in a file of the caller's, for private addresses), `ssoMessage` (a
   sentence on the sign-in page and on the page of a refusal) and `ssoPrivateAccounts` (who signs in is not in the front's log
   and not told to the upstream). Off, they render what they did.
+* `SreBox.PostgresPair`: a member rewound while the new primary was finishing the checkpoint of its promotion could be
+  left asking for ever for WAL that checkpoint had recycled. The rejoin now waits for that checkpoint (some seconds;
+  minutes on a busy primary) before `pg_rewind`. No declaration renders differently.
+* `SreBox.PostgresPair`: a member rewound onto an idle primary could refuse connections until somebody wrote there. The
+  rejoin now has the primary write one small record. No declaration renders differently.
 * `SreBox.MicroDNSZone` (new): microdns as the authoritative server of one delegated zone.
 * `SreBox.MicroDNS`: `UnitOptions` gained `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and
   `unit_fresh` (breaking for code building the record without `defaultUnitOptions`); the defaults render what they did.

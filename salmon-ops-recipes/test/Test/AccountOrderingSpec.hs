@@ -12,7 +12,7 @@ container of the machine's own distribution (same C library) with no
 @postgres@ account, brings an admin script and a pgBackRest configuration up
 as root, once per driver. The packages are installed for real.
 -}
-module Test.AccountOrderingSpec (tests, sandboxTests, unlessAccountChild) where
+module Test.AccountOrderingSpec (tests, sandboxTests, unlessAccountChild, ownImage) where
 
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set

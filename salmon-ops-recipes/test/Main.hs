@@ -253,7 +253,7 @@ bounded = adjustOption $ \t -> case t of
     given -> given
 
 main :: IO ()
-main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChild $ do
+main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChild . FilesystemSpec.unlessScratchChild $ do
     lease <- leaseConfigFromEnv
     defaultMain $
         testGroup
@@ -287,6 +287,8 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     MonitoringTlsSpec.tests
                   , -- a container of its own, systemd as PID 1, no PATH shim: under a minute once the image is cached
                     MonitoringSystemdSpec.tests
+                  , -- a container of its own, restarted, and a second beside it; no PATH shim: a few seconds
+                    FilesystemSpec.sandboxTests
                   , -- an Alpine container and an nft shim on PATH: about ten seconds
                     NetfilterVmsSpec.sandboxTests
                   , -- two containers of its own, no PATH shim, real packages: about two minutes

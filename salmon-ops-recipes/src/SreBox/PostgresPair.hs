@@ -1545,14 +1545,48 @@ stepCommand pair = go
                 <> " -c config_file=\"$confdir/postgresql.conf\" -c wal_keep_size=\"${keep}MB\""
                 <> " template1 </dev/null >/dev/null ;;"
             , "esac"
+            , -- A server that has just been promoted answers before the
+              -- checkpoint its promotion asked for is over, and until then
+              -- pg_control names the one before. pg_rewind reads that first
+              -- and has the member start from it; the checkpoint, ending
+              -- during the rewind, recycles that WAL, and the member asks for
+              -- it for ever ("the database system is starting up"). So wait
+              -- for a checkpoint of the timeline the primary is on: up to
+              -- checkpoint_completion_target of its checkpoint_timeout.
+              "tries=0"
+            , "while :; do"
+            , "  settled=$(" <> onPrimary <> " -c " <> shQuote promotionCheckpointedSql <> ")"
+            , "  [ \"$settled\" = t ] && break"
+            , "  tries=$((tries + 1))"
+            , "  [ \"$tries\" -lt 600 ] || { echo 'the primary has not finished the checkpoint of its promotion; not rewinding onto it yet' >&2; exit 1; }"
+            , "  sleep 1"
+            , "done"
             , "sudo -u postgres env PGPASSFILE=" <> shQuote pair.pair_rewind_passfile <> " \"$bindir/pg_rewind\""
                 <> " --target-pgdata=\"$datadir\" -R --source-server="
                 <> shQuote (sourceServer pair (other side))
+            , -- pg_rewind has the member wait for all the WAL up to where the
+              -- primary would write next. When the primary's last record ends
+              -- where a page does, that place is past the next page's header,
+              -- which is only there once something is written: a member of an
+              -- idle primary then waits, refusing connections, until somebody
+              -- writes or a checkpoint is due. So write one record, flushed by
+              -- its commit. `local`: a synchronous standby that is away must
+              -- not hold it.
+              onPrimary
+                <> " -c " <> shQuote "SET synchronous_commit = local"
+                <> " -c " <> shQuote "SELECT pg_logical_emit_message(true, 'salmon', 'rejoin')"
+                <> " >/dev/null || echo 'could not write a record on the primary; if it is idle, the member may wait for its next one' >&2"
             ]
                 <> standbyTail pair side
                 <> [ unwords ["pg_ctlcluster", "\"$version\"", cluster side, "start"]
                    , dropStaleSlot pair side
                    ]
+      where
+        onPrimary =
+            "sudo -u postgres env PGPASSFILE=" <> shQuote pair.pair_rewind_passfile <> " psql -v ON_ERROR_STOP=1 -tAX -d "
+                <> shQuote (sourceServer pair (other side))
+        promotionCheckpointedSql =
+            "SELECT ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::int = timeline_id FROM pg_control_checkpoint()"
 
     {- Holding the clients, rather than dropping them: with transaction
     pooling, PAUSE waits for the transactions in flight and queues what comes

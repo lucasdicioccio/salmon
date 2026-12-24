@@ -466,8 +466,7 @@ it: the documents in it say what the machine runs. Made only where there is
 nothing (or an empty directory), and claimed by a file in it with its path and
 inode; one without that claim is neither used nor removed.
 
-Not 'FS.scratchDir': its claim has the device number too, which can be another
-one after a restart of the machine.
+Not 'FS.scratchDir', which never takes a directory that is there, empty or not.
 -}
 stateDir :: FilePath -> Op
 stateDir path =

@@ -5177,9 +5177,18 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   `stateDirectory` did `removePathForcibly` behind a parent-name check). The recursive delete is
   guarded by the directory's identity: `up` creates the leaf itself (never `createDirectoryIfMissing`
   on the leaf, and never adopts a directory that is already there) and writes `.salmon-scratch-dir`
-  inside it with the declared path, device and inode; `down` deletes only when the path is, by
-  `lstat`, a real directory whose device and inode match that claim, so a copied claim, a directory
-  recreated at the same path or something mounted over it are refused. Also refused, at `up` as at
+  inside it with the declared path, the directory's inode and the claim file's own inode; `down`
+  deletes only when the path is, by `lstat`, a real directory whose inode and claim file match that
+  claim, so a copied claim, a directory recreated at the same path or something mounted over it are
+  refused. **The device number is not in the claim** (feature `3685203a`): it was, and it is not an
+  identity: an overlay (a container's root filesystem), like btrfs or LVM, gets the first number that is free
+  when it is mounted, so after a restart salmon refused its own directory, at `up` as at `down`. The claim
+  file's inode takes its place, which no copy of the file has. What it no longer tells apart is a block-level or
+  snapshot copy of the whole filesystem mounted at the same place, which has the same inodes and
+  which nothing here could tell from a reboot. A claim from before (`v1`, with the device) still
+  counts while the device is the same, and is refused after it changed: remove that directory by
+  hand. The node's `notes` still say "device and inode": they are part of what a declaration
+  renders. Callers: none in this repository (`SreBox.FollowService` has its own `stateDir`). Also refused, at `up` as at
   `down`: relative or `.`/`..` paths, `/` and top-level directories, `$HOME` and its ancestors, a
   symlink at the path (dangling included), and a tree with a directory on another device
   underneath (walked without following symlinks; symlinks inside are removed, never followed). It
@@ -5191,7 +5200,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   enclosing directory), since that `dir`'s own `down` fails on the non-empty tree. Run: Layer 0 in
   temp dirs (`Test/FilesystemSpec.hs`: acceptance up/fill/down/down, pre-existing, copied claim,
   symlinks, deleted claim, path refusals, home, and a pin of what `dir` renders). Not run: the
-  cross-device refusal (needs a mount) and any use under `serve`.
+  cross-device refusal (needs a mount) and any use under `serve`. Layer 2 (`FilesystemSpec.sandboxTests`): the
+  test executable in a container, up, a restart after which the device number is another, check and down.
   (`fileCopyWith`, the same for a copy, came with feature `f5e260b9`: see "Step 4" under `RunAs`.)
   **Owner and mode at creation** (`Filesystem.Ownership`, `dirWith`, `filecontentsWith`; L2 of
   `specs/multi-user-privilege-separation.md`, feature `25b64031`). The spec's open question was
@@ -7552,9 +7562,10 @@ binary, the public keys, the unit, then a look at what it fetched. Load-bearing:
 - **One node restarts the unit** (`Systemd.systemdServiceReading`): its check compares the ctimes of the unit file, the
   binary and the keys with the unit's start, so a pass that writes all three restarts once. Nothing about the
   keys is in the unit file, unlike with a watch line. `checkServiceFresh` is that check with no files.
-- **The state directory is not an `FS.scratchDir`**: that one's claim has the device number, and an Ubuntu container had
-  another one after its restart, so the next run refused its own directory. `stateDir` claims by path and inode, and
-  refuses to use or remove what it did not make. Do not use `scratchDir` for what has to outlive a reboot.
+- **The state directory is not an `FS.scratchDir`**: that one's claim had the device number then, and an Ubuntu container
+  had another one after its restart, so the next run refused its own directory. `stateDir` claims by path and inode, and
+  refuses to use or remove what it did not make. `scratchDir` outlives a reboot too since feature `3685203a`; `stateDir`
+  stays, since it also takes an empty directory and keeps the mode.
 - **`before` goes under the state directory, not onto the top node**: the loop applies documents from its first second,
   so the machine's setup must be over by then.
 - **A binary is asked `run serve --help` before it is renamed into place**, so one that cannot run there leaves the
@@ -8060,8 +8071,13 @@ failed one at `reset-failed`, and everything at a reboot. `jobStamp` (off by def
 before) is for those cases: `ExecStartPre=touch STAMP.running` and `ExecStartPost=mv -f STAMP.running STAMP`, so
 `STAMP`'s mtime is when the last successful run started and a `STAMP.running` newer than it is a run that did not
 succeed; the check takes the later of systemd's record and the stamp, and `down` removes both files. The stamp's
-directory is the caller's (existing, writable by the job's user). Without a timer and without a stamp the node runs at
-every pass, as `runJob` does. `Test/SystemdJobSpec.hs`: Layer 0 on `show` lines captured from 255, and two `userTests`
+directory is the caller's (existing, writable by the job's user). **The stamps and systemd's answer are of one moment**
+(`readRun`, `settledReading`, feature `3685203a`): the stamps are read before and after `systemctl show`, and all of it
+again when they changed. They were read once, before: a job that ended in between left a running stamp and a unit at
+rest, which is what a failed run looks like, so `completedRun` and `launchedRun` could fail a pass on a job that had
+worked (a 3 s job asked about every second does it often). Asking systemd first only moves it, to a run that starts in
+between. A stamp gone between being seen and being read (the `mv`) is no stamp, not an exception. Without a timer and
+without a stamp the node runs at every pass, as `runJob` does. `Test/SystemdJobSpec.hs`: Layer 0 on `show` lines captured from 255, and two `userTests`
 cases (stamped job: run, skip, re-run after a watched file is written, failing every pass also after `reset-failed`,
 cleared by a success, down; timer and no stamp: run then skip). Those user-scope cases sit in the serialized tier and
 were run on their own from a repl. Not run: system scope (root, `User=`), an actual reboot, a `Persistent=true` timer
@@ -10479,6 +10495,35 @@ stopped member under a declared seed is now started by the role node (`StartMemb
 and once after (passed, 162 s; the failback's decisions were `Promote A, RepointBouncers A,
 Rejoin B, Done`, never `StopMember B`). Not run: the clients variant, Layer 3, the
 `salmon-pgpair` binary, and the combination with #451 at Layer 2 (Layer 0 passed on it).
+
+**A member rewound across the end of the primary's promotion checkpoint never started (feature `3685203a`).**
+`pg_promote` returns, and the primary takes writes, before the checkpoint it asked for is over; until then `pg_control`
+names the last one from before, on the old timeline. `pg_rewind` reads the primary's `pg_control` first and, when that
+checkpoint is the older one, writes a `backup_label` that starts the member from it. The checkpoint ends during the
+rewind, recycles that WAL, and the member asks for it for ever ("the database system is starting up"; in its log,
+"requested WAL segment ... has already been removed"). A rewind wholly before or wholly after the end is fine, which is
+why the failover test failed on some days and not on others (the checkpoint takes some seconds, about when the rejoin
+runs). `rejoinScript` now waits, before the rewind, until the timeline in `pg_control_checkpoint()` is the one the
+primary writes on (any login role may ask). The checkpoint is a spread one, so on a busy primary this can take up to
+`checkpoint_completion_target` of `checkpoint_timeout`, four and a half minutes by default; clients are not held then.
+After ten minutes the step fails, with the member still stopped and nothing discarded, and the next pass tries again.
+By hand (two clusters in one container, rewinds started 0.05 to 3.4 s into it): 9 of 38 rewinds left a member that never
+started, 0 of 12 with the wait. `seedLeftDeclared` makes the case on purpose (`rewindAcrossTheCheckpoint`).
+
+**A member rewound onto an idle primary could be left waiting (feature `3685203a`).** `pg_rewind` sets the member's
+minimum recovery point to the primary's *insert* position, and the member accepts no connection before it has replayed
+that far. When the primary's last record ends exactly where a WAL page does, the insert position is 24 bytes further
+(past the next page's header), and no WAL up to there exists before somebody writes: the primary's flush position stays
+at the page's start. A primary with clients writes within moments; an idle one writes nothing (the background writer's
+snapshot comes once, within some 15 s of a write, and is not repeated), so the member answers "the database system is
+not yet accepting connections" until the next write: a client's, or a checkpoint's (`checkpoint_timeout`, five minutes
+by default, and only if there is something to checkpoint). `rejoinScript` now has the primary write one record right after the
+rewind (`pg_logical_emit_message(true, ...)`, transactional so that the commit flushes it, with `synchronous_commit =
+local` so that a synchronous standby that is away does not hold it; executable by `PUBLIC`, so the rewind role needs
+nothing new). It failing is said and is not fatal. No `ref`, `help` or `notes` changes, and no node runs again because
+of it. `seedLeftDeclared` makes the case on purpose (`rewindOntoAFullPage`: a `pg_rewind` wrapper on the returning
+machine that fills the primary's page first): without the record A refused connections for three minutes, until B's
+timed checkpoint; with it the test passes. Patroni does its own rewinds and is not covered by either.
 
 ## Conventions for node authors
 

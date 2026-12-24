@@ -325,7 +325,9 @@ PauseBouncers -> StopMember A -> Promote B -> RepointBouncers B -> Rejoin A -> D
   Never a restart: a restart drops every client the bouncer is there to hold.
 - **Rejoin** brings the old primary back as a standby through `pg_rewind`,
   onto the new primary's history — same machine, same data, only the records
-  that diverged replaced. Not a re-clone.
+  that diverged replaced. Not a re-clone. It first waits for the checkpoint
+  of the new primary's promotion to end: seconds as a rule, up to a few
+  minutes on a busy one. Clients are already served by then.
 
 Traffic moves through pgbouncer's admin console, and the routing lives in its
 own file pulled in with `%include`. That is a seam between two writers:

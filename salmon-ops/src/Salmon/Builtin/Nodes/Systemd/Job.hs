@@ -95,6 +95,7 @@ module Salmon.Builtin.Nodes.Systemd.Job (
     parseTimestamp,
     lastRunProperties,
     checkLastRun,
+    settledReading,
     completedRun,
     completedJob,
     completedScheduledJob,
@@ -132,8 +133,8 @@ module Salmon.Builtin.Nodes.Systemd.Job (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, IOException, throwIO, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Exception (Exception, IOException, throwIO, try, tryJust)
+import Control.Monad (forM, forM_, guard, unless, when)
 import Data.Char (isAlphaNum, isAscii)
 import Data.Maybe (catMaybes, fromMaybe, maybeToList)
 import Data.Text (Text)
@@ -143,6 +144,7 @@ import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, getSymbolicLinkTarget, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, takeDirectory, (</>))
+import System.IO.Error (isDoesNotExistError)
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
@@ -798,32 +800,63 @@ not answering (or not knowing @--timestamp@, which is systemd 247's) is
 checkLastRun :: Completion -> IO CheckResult
 checkLastRun c = maybe Unknown (uncurry interpretLastRun) <$> readRun lastRunProperties c
 
-{- | The files' times and @systemctl show@'s lines for these properties;
-'Nothing' when @systemctl@ did not answer.
+{- | The files' times and @systemctl show@'s lines for these properties, both
+of one moment ('settledReading'); 'Nothing' when @systemctl@ did not answer.
 -}
 readRun :: [String] -> Completion -> IO (Maybe (RunEvidence, [Text]))
-readRun properties c = do
-    written <- fmap catMaybes (forM c.completionWritten (\path -> fmap (fmap ((,) path)) (modified path)))
-    succeeded <- maybe (pure Nothing) modified c.completionStamp
-    started <- maybe (pure Nothing) (modified . stampRunning) c.completionStamp
-    (code, out, _err) <-
-        readCreateProcessWithExitCode
-            ( proc
-                "systemctl"
-                ( Systemd.scopeArgs c.completionScope
-                    <> ["show", Text.unpack c.completionUnit, "--timestamp=us+utc"]
-                    <> map ("--property=" <>) properties
-                )
-            )
-            ""
-    pure $ case code of
-        ExitSuccess -> Just (RunEvidence written succeeded started, Text.lines (Text.decodeUtf8Lenient out))
-        ExitFailure _ -> Nothing
+readRun properties c = settledReading 10 evidence ask
   where
+    evidence :: IO RunEvidence
+    evidence = do
+        written <- fmap catMaybes (forM c.completionWritten (\path -> fmap (fmap ((,) path)) (modified path)))
+        succeeded <- maybe (pure Nothing) modified c.completionStamp
+        started <- maybe (pure Nothing) (modified . stampRunning) c.completionStamp
+        pure (RunEvidence written succeeded started)
+
+    ask :: IO (Maybe [Text])
+    ask = do
+        (code, out, _err) <-
+            readCreateProcessWithExitCode
+                ( proc
+                    "systemctl"
+                    ( Systemd.scopeArgs c.completionScope
+                        <> ["show", Text.unpack c.completionUnit, "--timestamp=us+utc"]
+                        <> map ("--property=" <>) properties
+                    )
+                )
+                ""
+        pure $ case code of
+            ExitSuccess -> Just (Text.lines (Text.decodeUtf8Lenient out))
+            ExitFailure _ -> Nothing
+
     modified :: FilePath -> IO (Maybe UTCTime)
     modified path = do
         present <- doesFileExist path
-        if present then Just <$> getModificationTime path else pure Nothing
+        if present
+            then -- gone since it was seen: the running stamp of a run that ended
+                either (const Nothing) Just <$> tryJust (guard . isDoesNotExistError) (getModificationTime path)
+            else pure Nothing
+
+{- | Evidence and an answer that belong together: the evidence is read before
+and after asking, and the answer counts only when it is the same both times.
+Otherwise a run started or ended meanwhile, and all of it is read again, up to
+this many times; then 'Nothing', since nothing was learnt.
+
+Neither order alone will do. Evidence first, and a run that ends in between
+has a running stamp and a unit at rest, which is what a failed run looks like;
+the answer first, and a run that starts in between looks the same.
+-}
+settledReading :: (Monad m, Eq evidence) => Int -> m evidence -> m (Maybe answer) -> m (Maybe (evidence, answer))
+settledReading tries evidence ask = evidence >>= go tries
+  where
+    go n before
+        | n <= 0 = pure Nothing
+        | otherwise =
+            ask >>= \answered -> case answered of
+                Nothing -> pure Nothing
+                Just answer -> do
+                    now <- evidence
+                    if now == before then pure (Just (now, answer)) else go (n - 1) now
 
 {- | A job that has run: 'runJob' with 'checkLastRun' as its check. A pass
 skips it when the last run succeeded after everything in 'completionWritten'
