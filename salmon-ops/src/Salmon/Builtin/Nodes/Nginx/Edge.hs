@@ -175,6 +175,12 @@ data EdgeConfig
     -- request line of one that fails.
     , edge_gate :: Maybe Gate
     -- ^ one sign-in for many names; 'Nothing' renders nothing
+    , edge_sockets :: [(Text, FilePath)]
+    -- ^ routes, by name, that go to a unix socket of this machine and not to
+    -- their 'route_upstream', which is then not looked at. The socket must
+    -- let 'edge_worker_user' in. Such a route takes requests of up to 64 MB
+    -- and passes answers on as they come (an event stream). With none,
+    -- nothing is rendered.
     }
     deriving (Show)
 
@@ -233,6 +239,7 @@ edgeConfig tls routes =
         , edge_connect_timeout = Nothing
         , edge_private_names = []
         , edge_gate = Nothing
+        , edge_sockets = []
         }
 
 mainPath :: EdgeConfig -> FilePath
@@ -267,8 +274,8 @@ validate cfg =
     mconcat
         [ ["route name " <> quoted n <> " is not a lowercase DNS name" | n <- names, not (dnsName n)]
         , ["route name " <> quoted n <> " is declared more than once" | n <- duplicates names]
-        , ["route " <> quoted r.route_name <> " has upstream host " <> quoted r.route_upstream.upstream_host <> ", which is not a host name or address" | r <- cfg.edge_routes, not (hostWord r.route_upstream.upstream_host)]
-        , ["route " <> quoted r.route_name <> " has upstream port " <> tshow p <> ", which is not a port" | r <- cfg.edge_routes, let p = r.route_upstream.upstream_port, p < 1 || p > 65535]
+        , ["route " <> quoted r.route_name <> " has upstream host " <> quoted r.route_upstream.upstream_host <> ", which is not a host name or address" | r <- tcpRoutes, not (hostWord r.route_upstream.upstream_host)]
+        , ["route " <> quoted r.route_name <> " has upstream port " <> tshow p <> ", which is not a port" | r <- tcpRoutes, let p = r.route_upstream.upstream_port, p < 1 || p > 65535]
         , ["passthrough " <> quoted p.passthrough_name <> " has address " <> quoted h <> ", which is not an IP address" | p <- cfg.edge_passthrough, let h = p.passthrough_to.upstream_host, not (address h)]
         , ["passthrough " <> quoted p.passthrough_name <> " has port " <> tshow n <> ", which is not a port" | p <- cfg.edge_passthrough, let n = p.passthrough_to.upstream_port, n < 1 || n > 65535]
         , ["loopback ports " <> tshow a <> " and " <> tshow b <> " are not two ports other than 80 and 443" | not (null cfg.edge_passthrough), let (a, b) = cfg.edge_loopback_ports, a == b || any (\n -> n < 1 || n > 65535 || n `elem` [80, 443]) [a, b]]
@@ -276,10 +283,15 @@ validate cfg =
         , ["the connect timeout " <> tshow n <> " is not in 1..75 seconds" | Just n <- [cfg.edge_connect_timeout], n < 1 || n > 75]
         , ["private name " <> quoted n <> " is not a route's" | n <- cfg.edge_private_names, n `notElem` fmap (.route_name) cfg.edge_routes]
         , ["path " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | p <- paths, not (plainPath p)]
+        , ["the socket of " <> quoted n <> " is not a route's" | (n, _) <- cfg.edge_sockets, n `notElem` fmap (.route_name) cfg.edge_routes]
+        , ["route " <> quoted n <> " has more than one socket" | n <- duplicates (map fst cfg.edge_sockets)]
+        , -- nginx ends the path of a unix: address at a colon
+          ["the socket " <> quoted (Text.pack p) <> " is not an absolute path nginx can read unquoted" | (_, p) <- cfg.edge_sockets, not (plainPath p) || ':' `elem` p]
         , maybe [] gateProblems cfg.edge_gate
         , ["worker user " <> quoted cfg.edge_worker_user <> " is not a user name" | not (userName cfg.edge_worker_user)]
         ]
   where
+    tcpRoutes = [r | r <- cfg.edge_routes, r.route_name `notElem` map fst cfg.edge_sockets]
     names = fmap (.route_name) cfg.edge_routes <> fmap (.passthrough_name) cfg.edge_passthrough <> maybe [] gateNames cfg.edge_gate
     gateNames :: Gate -> [Text]
     gateNames g = g.gate_name : [a | f <- g.gate_families, Just a <- [f.family_apex]]
@@ -549,6 +561,7 @@ renderRouteTable cfg =
                     [ "    ssl_certificate " <> Text.pack t.tls_cert <> ";"
                     , "    ssl_certificate_key " <> Text.pack t.tls_key <> ";"
                     ]
+            , ["    client_max_body_size 64m;" | Just _ <- [socketOf r]]
             , concat [signInLocations g | Just g <- [gated r]]
             ,
                 [ ""
@@ -556,7 +569,7 @@ renderRouteTable cfg =
                 ]
             , concat [askSignIn | Just _ <- [gated r]]
             ,
-                [ "        proxy_pass http://" <> hostPort r.route_upstream <> ";"
+                [ "        proxy_pass http://" <> maybe (hostPort r.route_upstream) (\p -> "unix:" <> Text.pack p) (socketOf r) <> ";"
                 , "        proxy_http_version 1.1;"
                 , "        proxy_set_header Host $host;"
                 , "        proxy_set_header X-Real-IP $remote_addr;"
@@ -566,12 +579,16 @@ renderRouteTable cfg =
                 , "        proxy_set_header Connection $connection_upgrade;"
                 , "        proxy_read_timeout 3600s;"
                 ]
+            , ["        proxy_buffering off;" | Just _ <- [socketOf r]]
             , ["        proxy_set_header Cookie $salmon_cookies;" | Just _ <- [cfg.edge_gate]]
             ,
                 [ "    }"
                 , "}"
                 ]
             ]
+
+    socketOf :: Route -> Maybe FilePath
+    socketOf r = lookup r.route_name cfg.edge_sockets
 
     gated :: Route -> Maybe Gate
     gated r = case cfg.edge_gate of
