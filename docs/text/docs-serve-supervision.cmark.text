@@ -315,6 +315,8 @@ Two schedules, pointing in opposite directions, both on the `--follow-*` flags (
 
 **`fetch`** cuts both short: a round now, the ladder forgotten, and whatever is pending afterwards applied without waiting out the window — for the operator who just published and does not want to wait. Without `--follow` it only says nothing is being followed.
 
+`salmon-init-locally bootstrap --follow REGISTRY ...` installs such a loop as a systemd service, here or on another machine over ssh: see [its guide](/docs-salmon-apps.html#salmon-init-locally ).
+
 ### Across a restart: `--follow-cache`
 
 The world is in memory. Without more, a host restarted while its registry is unreachable comes up empty, tears nothing down, and looks converged — worse than no puller at all. `--follow-cache DIR` closes that: after every batch the fetcher writes each label's just-applied document to `DIR/<label>.applied.json` (bytes, sha256 and id; written to a temp file and renamed, so a crash mid-write leaves the previous entry), and at startup a label whose fetch _fails_ — the registry directory is missing, or the file does not parse — is replayed from there:

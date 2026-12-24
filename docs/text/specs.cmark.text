@@ -26,7 +26,7 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Two-node Postgres with salmon-driven switchover and failover**](/specs-pg-switchover.html ) — _Status:_ implemented — phases 1 to 6 of the phased plan and the disaster
 
-- [**Prompting a person: steps salmon cannot do itself**](/specs-prompting-a-person.html ) — _Status:_ design, with the owner's [decisions](#decisions ) of 2026-12-22 applied; nothing here is implemented. The masked
+- [**Prompting a person: steps salmon cannot do itself**](/specs-prompting-a-person.html ) — _Status:_ design, with the owner's [decisions](#decisions ) of 2026-12-22 applied. **Slice 1 is implemented**
 
 - [**Publishing container images: which ones, and how**](/specs-publishing-images.html ) — _Status:_ **decided by the owner on 2026-12-13; nothing published yet.** projectz feature
 

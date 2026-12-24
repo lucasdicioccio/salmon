@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-23T20:37:03Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/specs.html</id><title type="text">Specs</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="specs"&gt;Specs&lt;/h2&gt;
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-24T10:50:02Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/specs.html</id><title type="text">Specs</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="specs"&gt;Specs&lt;/h2&gt;
 &lt;p&gt;The &lt;code&gt;specs/&lt;/code&gt; directory holds design sketches: opinionated documents to react
 to, some of which then got built. Each starts with a &lt;strong&gt;Status&lt;/strong&gt; line saying
 what of it has shipped, which is reproduced here. These pages are generated
@@ -29,7 +29,7 @@ is the canonical source, and may be ahead of what is published here.&lt;/p&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/specs-pg-switchover.html"&gt;&lt;strong&gt;Two-node Postgres with salmon-driven switchover and failover&lt;/strong&gt;&lt;/a&gt; — &lt;em&gt;Status:&lt;/em&gt; implemented — phases 1 to 6 of the phased plan and the disaster
 &lt;/li&gt;
-&lt;li&gt;&lt;a href="/salmon/specs-prompting-a-person.html"&gt;&lt;strong&gt;Prompting a person: steps salmon cannot do itself&lt;/strong&gt;&lt;/a&gt; — &lt;em&gt;Status:&lt;/em&gt; design, with the owner’s &lt;a href="#decisions"&gt;decisions&lt;/a&gt; of 2026-12-22 applied; nothing here is implemented. The masked
+&lt;li&gt;&lt;a href="/salmon/specs-prompting-a-person.html"&gt;&lt;strong&gt;Prompting a person: steps salmon cannot do itself&lt;/strong&gt;&lt;/a&gt; — &lt;em&gt;Status:&lt;/em&gt; design, with the owner’s &lt;a href="#decisions"&gt;decisions&lt;/a&gt; of 2026-12-22 applied. &lt;strong&gt;Slice 1 is implemented&lt;/strong&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/specs-publishing-images.html"&gt;&lt;strong&gt;Publishing container images: which ones, and how&lt;/strong&gt;&lt;/a&gt; — &lt;em&gt;Status:&lt;/em&gt; &lt;strong&gt;decided by the owner on 2026-12-13; nothing published yet.&lt;/strong&gt; projectz feature
 &lt;/li&gt;
@@ -56,7 +56,7 @@ is the canonical source, and may be ahead of what is published here.&lt;/p&gt;
 &lt;li&gt;&lt;a href="/salmon/specs-wireguard-mesh.html"&gt;&lt;strong&gt;WireGuard mesh, UPnP port mapping, NetBird peer&lt;/strong&gt;&lt;/a&gt; — &lt;em&gt;Status:&lt;/em&gt; &lt;strong&gt;implemented, Layer 0 only&lt;/strong&gt;. This document describes what the code does today
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs.html" rel="alternate"/><summary type="text">The design sketches under specs/, each headed by a Status line saying what of it has shipped.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-patroni.html</id><title type="text">Postgres with automatic failover: salmon provisions, Patroni decides</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-patroni.md"&gt;&lt;code&gt;specs/pg-patroni.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs.html" rel="alternate"/><summary type="text">The design sketches under specs/, each headed by a Status line saying what of it has shipped.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-patroni.html</id><title type="text">Postgres with automatic failover: salmon provisions, Patroni decides</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-patroni.md"&gt;&lt;code&gt;specs/pg-patroni.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="postgres-with-automatic-failover-salmon-provisions-patroni-decides"&gt;Postgres with automatic failover: salmon provisions, Patroni decides&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented. A design sketch to react to, not a committed
 plan.&lt;/p&gt;
@@ -516,7 +516,7 @@ credentials come in as a pre-provisioned file.
 sensible one with current etcd. Say so in the builtin and do not offer v2.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-patroni.html" rel="alternate"/><summary type="text">Status: draft / not implemented. A design sketch to react to, not a committed</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-generic-server.html</id><title type="text">A generic salmon server: `serve` behind an API, with clients that show the DAG</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/generic-server.md"&gt;&lt;code&gt;specs/generic-server.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-patroni.html" rel="alternate"/><summary type="text">Status: draft / not implemented. A design sketch to react to, not a committed</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-generic-server.html</id><title type="text">A generic salmon server: `serve` behind an API, with clients that show the DAG</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/generic-server.md"&gt;&lt;code&gt;specs/generic-server.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="a-generic-salmon-server-serve-behind-an-api-with-clients-that-show-the-dag"&gt;A generic salmon server: &lt;code&gt;serve&lt;/code&gt; behind an API, with clients that show the DAG&lt;/h2&gt;
 &lt;p&gt;Status: milestones 1 to 8 below are implemented (&lt;code&gt;--json&lt;/code&gt; via
 &lt;code&gt;Salmon.Reporter.Tagged&lt;/code&gt;; &lt;code&gt;run serve --listen&lt;/code&gt; via &lt;code&gt;Salmon.Actions.Serve.Socket&lt;/code&gt;;
@@ -946,7 +946,7 @@ writes v3, and is what the test pins. Not done: the clients —
 this.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-generic-server.html" rel="alternate"/><summary type="text">Status: milestones 1 to 8 below are implemented (`--json` via</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html</id><title type="text">Per-node state machines: a supervised tree over a folded graph</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/per-node-state-machines.md"&gt;&lt;code&gt;specs/per-node-state-machines.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-generic-server.html" rel="alternate"/><summary type="text">Status: milestones 1 to 8 below are implemented (`--json` via</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html</id><title type="text">Per-node state machines: a supervised tree over a folded graph</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/per-node-state-machines.md"&gt;&lt;code&gt;specs/per-node-state-machines.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="per-node-state-machines-a-supervised-tree-over-a-folded-graph"&gt;Per-node state machines: a supervised tree over a folded graph&lt;/h2&gt;
 &lt;p&gt;Status: milestones 1 to 9 below are implemented, each marked &lt;em&gt;landed&lt;/em&gt; with
 its deviations recorded in place: &lt;code&gt;check :: IO CheckResult&lt;/code&gt;
@@ -2207,7 +2207,7 @@ decorates the &lt;code&gt;CreateProcess&lt;/code&gt; a node’s &lt;code&gt;up&l
 &lt;li&gt;&lt;code&gt;specs/advance-querying.md&lt;/code&gt; is the open question above.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html" rel="alternate"/><summary type="text">Status: milestones 1 to 9 below are implemented, each marked *landed* with</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html</id><title type="text">Developing on a rented server: remote builds, or a machine per take</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/dev-on-server.md"&gt;&lt;code&gt;specs/dev-on-server.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines.html" rel="alternate"/><summary type="text">Status: milestones 1 to 9 below are implemented, each marked *landed* with</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html</id><title type="text">Developing on a rented server: remote builds, or a machine per take</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/dev-on-server.md"&gt;&lt;code&gt;specs/dev-on-server.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="developing-on-a-rented-server-remote-builds-or-a-machine-per-take"&gt;Developing on a rented server: remote builds, or a machine per take&lt;/h2&gt;
 &lt;p&gt;Status: &lt;strong&gt;a study with a recommendation; nothing built.&lt;/strong&gt; projectz feature &lt;code&gt;48a97508&lt;/code&gt;, 2026-12-23. The owner
 asked how the robots that implement features could use a rented 8-core server: for compilation only, or by
@@ -2570,7 +2570,7 @@ the reserved share), or keep the build machine for builds only and move the publ
 &lt;li&gt;&lt;strong&gt;Other repositories&lt;/strong&gt;: salmon first (recommended), or a second toolchain image at once?
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html" rel="alternate"/><summary type="text">Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html</id><title type="text">HA Postgres + bouncer + app-instance + LB control plane</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-ha-control-plane.md"&gt;&lt;code&gt;specs/pg-ha-control-plane.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-dev-on-server.html" rel="alternate"/><summary type="text">Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html</id><title type="text">HA Postgres + bouncer + app-instance + LB control plane</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-ha-control-plane.md"&gt;&lt;code&gt;specs/pg-ha-control-plane.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="ha-postgres--bouncer--app-instance--lb-control-plane"&gt;HA Postgres + bouncer + app-instance + LB control plane&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented as a whole. Of the phased plan, only the
 first half of phase 1 exists: the operator-driven pair of
@@ -2906,7 +2906,7 @@ collector’s matching scrape configuration, are opt-in &lt;code&gt;mon_security
 if/when a second differently-shaped service needs the same treatment.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html" rel="alternate"/><summary type="text">Status: draft / not implemented as a whole. Of the phased plan, only the</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-netns-traffic-pinning.html</id><title type="text">Pinning an application's traffic to a chosen interface via dedicated network namespaces</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/netns-traffic-pinning.md"&gt;&lt;code&gt;specs/netns-traffic-pinning.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-ha-control-plane.html" rel="alternate"/><summary type="text">Status: draft / not implemented as a whole. Of the phased plan, only the</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-netns-traffic-pinning.html</id><title type="text">Pinning an application's traffic to a chosen interface via dedicated network namespaces</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/netns-traffic-pinning.md"&gt;&lt;code&gt;specs/netns-traffic-pinning.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="pinning-an-applications-traffic-to-a-chosen-interface-via-dedicated-network-namespaces"&gt;Pinning an application’s traffic to a chosen interface via dedicated network namespaces&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented. This is a design sketch to react to, not a
 committed plan.&lt;/p&gt;
@@ -3164,7 +3164,7 @@ all, or some other dynamic scheme) is ever actually needed, depending on
 the answer to the “static-per-restart” open question above.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-netns-traffic-pinning.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-switchover.html</id><title type="text">Two-node Postgres with salmon-driven switchover and failover</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-switchover.md"&gt;&lt;code&gt;specs/pg-switchover.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-netns-traffic-pinning.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pg-switchover.html</id><title type="text">Two-node Postgres with salmon-driven switchover and failover</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pg-switchover.md"&gt;&lt;code&gt;specs/pg-switchover.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="two-node-postgres-with-salmon-driven-switchover-and-failover"&gt;Two-node Postgres with salmon-driven switchover and failover&lt;/h2&gt;
 &lt;p&gt;Status: implemented — phases 1 to 6 of the phased plan and the disaster
 catalogue S1–S8, in &lt;code&gt;SreBox.PostgresPair&lt;/code&gt; (&lt;code&gt;member&lt;/code&gt;, &lt;code&gt;seedMember&lt;/code&gt; via
@@ -3537,6 +3537,13 @@ that was supposed to enable it. In an ordinary switchover nothing older than
 the shutdown checkpoint is ever wanted, so this never shows; after a split
 brain the histories parted long before, and stopping the loser is precisely
 what destroys the record of how.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;And the rewind waits for the checkpoint of the primary’s promotion.&lt;/strong&gt; The
+primary answers before it is over, and &lt;code&gt;pg_rewind&lt;/code&gt; would then have the member
+start from the checkpoint before it, whose WAL goes away when the new one ends.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;And the primary writes one record once the rewind is done.&lt;/strong&gt; The rewound
+member waits for all the WAL up to the primary’s insert position, which on an
+idle primary can be the first byte after a page header that is not written
+yet: it would refuse connections until somebody wrote.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;And the slot it will stream with is made here too.&lt;/strong&gt; &lt;code&gt;-R&lt;/code&gt; does not create
 one, and slots are not replicated, so a rejoining member creates its own on
 the machine it is about to stream from — over the replication connection,
@@ -3784,7 +3791,7 @@ members. That is now stated as a deployment rule in the guide (“Where to
 run it”) and in the &lt;code&gt;SreBox.PostgresPair&lt;/code&gt; haddock.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-switchover.html" rel="alternate"/><summary type="text">Status: implemented — phases 1 to 6 of the phased plan and the disaster</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html</id><title type="text">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/self-hosted-tunnel.md"&gt;&lt;code&gt;specs/self-hosted-tunnel.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pg-switchover.html" rel="alternate"/><summary type="text">Status: implemented — phases 1 to 6 of the phased plan and the disaster</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html</id><title type="text">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/self-hosted-tunnel.md"&gt;&lt;code&gt;specs/self-hosted-tunnel.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="self-hosted-tunnel-wireguard-edge-wildcard-https-a-turnup-binary-a-container-join-kit"&gt;Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit&lt;/h2&gt;
 &lt;p&gt;Status: &lt;strong&gt;mostly built, in &lt;code&gt;salmon-ops-recipes-experimental&lt;/code&gt;; no run against a real machine yet.&lt;/strong&gt;
 Written as a design (2026-12-11), since filled in as the work landed: the edge recipe, the
@@ -4932,11 +4939,17 @@ what to check at each step, how to read failures, what teardown leaves, and the 
 &lt;/table&gt;
 &lt;p&gt;Filed separately, not part of this list: kitchen-sink as the edge proxy with configured HTTP-01
 TLS (projectz &lt;code&gt;6cbf1a36&lt;/code&gt;), the owner’s “later” option of 9.1.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html" rel="alternate"/><summary type="text">Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html</id><title type="text">Study: rewriting salmon in PureScript, compiled to native binaries with purust</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-study.md"&gt;&lt;code&gt;specs/purescript-purust-study.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-self-hosted-tunnel.html" rel="alternate"/><summary type="text">Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html</id><title type="text">Study: rewriting salmon in PureScript, compiled to native binaries with purust</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-study.md"&gt;&lt;code&gt;specs/purescript-purust-study.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="study-rewriting-salmon-in-purescript-compiled-to-native-binaries-with-purust"&gt;Study: rewriting salmon in PureScript, compiled to native binaries with purust&lt;/h2&gt;
 &lt;p&gt;Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The
 experiment’s source and the exact steps are in &lt;code&gt;experiments/purescript-purust/&lt;/code&gt;, which is outside
 &lt;code&gt;cabal.project&lt;/code&gt; and every default build.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Corrected on 2026-12-24: the comparison with Haskell was not fair, and one conclusion drawn from it was wrong.&lt;/strong&gt; The
+first version timed the purust binary in a container limited to 4 CPUs and the Haskell one directly
+on a busy laptop, all runs of one and then all of the other. It said that purust folds graphs with
+shared nodes “about twice as fast”. Measured again in one container image, under the same limits, in
+turns, on an idle machine, the difference there is 1.1 to 1.3 times. What changed is in “Measurements”; the
+recommendation is the same.&lt;/p&gt;
 &lt;p&gt;The question, from the owner: rewrite salmon in PureScript and use
 &lt;a href="https://github.com/0x000000000000000000001/purust"&gt;purust&lt;/a&gt; to get efficient binaries that need no
 runtime, and graphs that span CPU architectures by cross-compiling, possibly with a “bootstrap
@@ -4968,9 +4981,9 @@ binary. This is not a judgement of its quality, which surprised me favourably: i
 statement about who would fix the next bug.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;It is not the efficiency win the request assumed&lt;/strong&gt; (measured). The binaries are small
-(3.5 MB static, against 55 MB for a static salmon binary). The fold runs at GHC’s speed up to
-100 000 nodes, about twice as fast on graphs that share nodes and at a million nodes, and a
-little slower on dense graphs and with conflicts, for 1 to 2.2 times the memory. Against that:
+(3.5 MB static, against 55 MB for a static salmon binary). At 100 000 nodes the fold is 1.1 to 1.6
+times as fast as GHC’s (hardly at all on graphs that share many nodes), at a million nodes 1.9 times, on small graphs slower (0.5 to 0.7) and level
+on dense graphs, for 0.8 to 2.2 times the memory. Against that:
 the same source was quadratic in one place and used 17 times the memory in another, where
 Haskell did neither, until the port was changed; and recursion depth is bounded by a fixed
 1 GiB stack that a chain of 850 000 nodes overflows. Salmon’s cost is not in the fold anyway:
@@ -5011,7 +5024,8 @@ container.
 run on Node 22.
 &lt;/li&gt;
 &lt;li&gt;A Haskell program (&lt;code&gt;experiments/purescript-purust/haskell-ref/&lt;/code&gt;) printing the same lines from
-salmon’s own &lt;code&gt;Salmon.Op.*&lt;/code&gt; and &lt;code&gt;Test.GraphFixture&lt;/code&gt;, built with GHC 9.10.3 on the host.
+salmon’s own &lt;code&gt;Salmon.Op.*&lt;/code&gt; and &lt;code&gt;Test.GraphFixture&lt;/code&gt;, built with GHC 9.10.3; timed on the host at first,
+and since the correction in the same container as the purust binary.
 &lt;/li&gt;
 &lt;li&gt;An &lt;code&gt;Aff&lt;/code&gt; probe: two CPU-bound fibers and an &lt;code&gt;AVar&lt;/code&gt;.
 &lt;/li&gt;
@@ -5106,11 +5120,24 @@ graph, which is built with &lt;code&gt;inject&lt;/code&gt;, &lt;code&gt;overlaid
 conflicts and the last-writer representative agree.&lt;/p&gt;
 &lt;p&gt;The aarch64 static binary prints the same under &lt;code&gt;qemu-aarch64&lt;/code&gt; (measured, &lt;code&gt;demo&lt;/code&gt; and two folds).&lt;/p&gt;
 &lt;h4 id="3-measurements"&gt;3. Measurements&lt;/h4&gt;
-&lt;p&gt;Machine: 13th Gen Intel Core i7-1370P, 8 CPUs available, 30 GB, Linux 7.0, &lt;strong&gt;shared&lt;/strong&gt;: the load
-average was between 5 and 12 from other work throughout, so read the ratios and the orders of
-magnitude, not the digits. The purust binary ran in a container limited to 4 CPUs; the Haskell
-one on the host. Both are single-threaded here. Haskell: GHC 9.10.3, &lt;code&gt;-O1&lt;/code&gt;, &lt;code&gt;-threaded&lt;/code&gt;, default
-RTS options. purust: release profile (&lt;code&gt;opt-level = 3&lt;/code&gt;, thin LTO), glibc, mimalloc.&lt;/p&gt;
+&lt;p&gt;Two sets, marked where they matter.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Start time, fold and the Haskell and purust rows of stack depth: measured again on 2026-12-24.&lt;/strong&gt; One container image
+(&lt;code&gt;experiments/purescript-purust/bench/&lt;/code&gt;) holds both programs; every run had 4 CPUs, 8 GB and no swap; the programs took turns,
+each once per graph and that five times over, one process at a time. Intel Xeon E5-1410 v2 at 2.8 GHz (4 cores, 8
+threads), 94 GB, Linux 7.0, otherwise idle: the load average was 0.3 to 0.6 at the start and stayed about 1
+during the fold, which is the measurement itself. No run was throttled by the CPU limit. Cells are the median, and the
+lowest and highest of the five.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Everything else is from 2026-12-22&lt;/strong&gt;: 13th Gen Intel Core i7-1370P, 8 CPUs available, 30 GB, Linux 7.0, shared, with a
+load average between 5 and 12 from other work. Read those for orders of magnitude.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Haskell: GHC 9.10.3, &lt;code&gt;-O1&lt;/code&gt;, &lt;code&gt;-threaded&lt;/code&gt;, default RTS options (one capability, a 4 MB nursery, the copying
+collector). purust 1.0.0: release profile (&lt;code&gt;opt-level = 3&lt;/code&gt;, thin LTO), glibc, mimalloc, reference
+counts that are not atomic, its default 1 GiB stack. Those are what each toolchain gives without being asked, and what salmon’s
+binaries use. Both programs are single-threaded, so the limit on CPUs does not favour either; what other RTS options
+change is in round two.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Size and dependencies&lt;/strong&gt; (measured, except the last two rows):&lt;/p&gt;
 &lt;table&gt;
 &lt;tr&gt;&lt;th&gt;binary&lt;/th&gt;&lt;th&gt;size&lt;/th&gt;&lt;th&gt;stripped&lt;/th&gt;&lt;th&gt;stripped, gzip -6&lt;/th&gt;&lt;th&gt;needs at run time&lt;/th&gt;&lt;/tr&gt;
@@ -5130,69 +5157,88 @@ magnitude between the two toolchains is real: a “hello” from purust is 0.77 
 &lt;p&gt;&lt;strong&gt;Start time&lt;/strong&gt; (measured):&lt;/p&gt;
 &lt;table&gt;
 &lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;per run, 300 runs of the &lt;code&gt;int&lt;/code&gt; command&lt;/th&gt;&lt;th&gt;peak RSS of that run&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;&lt;code&gt;/bin/true&lt;/code&gt; in the same loop&lt;/td&gt;&lt;td&gt;0.75 ms&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;purust, x86_64 glibc (in the container)&lt;/td&gt;&lt;td&gt;1.9 ms&lt;/td&gt;&lt;td&gt;7.7 MB&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;Haskell reference (on the host)&lt;/td&gt;&lt;td&gt;2.7 ms&lt;/td&gt;&lt;td&gt;5.4 MB&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-migrator&lt;/code&gt;, static musl (read)&lt;/td&gt;&lt;td&gt;3.6 ms&lt;/td&gt;&lt;td&gt;13.6 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;/bin/true&lt;/code&gt; in the same loop&lt;/td&gt;&lt;td&gt;1.5 ms (1.4–1.5)&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;purust, x86_64 glibc&lt;/td&gt;&lt;td&gt;3.5 ms (3.3–3.5)&lt;/td&gt;&lt;td&gt;7.3 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Haskell reference&lt;/td&gt;&lt;td&gt;2.8 ms (2.4–2.9)&lt;/td&gt;&lt;td&gt;4.6 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-migrator&lt;/code&gt;, static musl (read, another machine)&lt;/td&gt;&lt;td&gt;3.6 ms&lt;/td&gt;&lt;td&gt;13.6 MB&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;p&gt;Both start in one or two milliseconds. Start time is not a reason to change anything.&lt;/p&gt;
+&lt;p&gt;Both start in two milliseconds or less once the loop’s own cost is taken off, GHC’s a little sooner. (The first version had it the other way
+round, 1.9 against 2.7 ms, with only the purust one in a container.) Start time is not a reason to
+change anything.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Fold&lt;/strong&gt; (measured). &lt;code&gt;fold&lt;/code&gt; is &lt;code&gt;expandLazy&lt;/code&gt;/&lt;code&gt;evalDeps&lt;/code&gt; then &lt;code&gt;foldDag&lt;/code&gt;, then counting its nodes
-and edges, which forces it (the checksums are timed apart); time is in-process, best of 3; memory is the peak resident set of the whole process,
+and edges, which forces it (the checksums are timed apart); time is in-process; memory is the peak resident set of the whole process,
 which also runs &lt;code&gt;dagOf&lt;/code&gt;, &lt;code&gt;stuck&lt;/code&gt; and &lt;code&gt;fromMagma&lt;/code&gt; and keeps all their results alive, in both
 programs.&lt;/p&gt;
 &lt;table&gt;
-&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell fold&lt;/th&gt;&lt;th&gt;purust fold&lt;/th&gt;&lt;th&gt;ratio&lt;/th&gt;&lt;th&gt;Haskell whole run&lt;/th&gt;&lt;th&gt;purust whole run&lt;/th&gt;&lt;th&gt;Haskell peak RSS&lt;/th&gt;&lt;th&gt;purust peak RSS&lt;/th&gt;&lt;th&gt;same result&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;1 000&lt;/td&gt;&lt;td&gt;9 ms&lt;/td&gt;&lt;td&gt;14 ms&lt;/td&gt;&lt;td&gt;0.7x&lt;/td&gt;&lt;td&gt;0.0 s&lt;/td&gt;&lt;td&gt;0.1 s&lt;/td&gt;&lt;td&gt;12 MB&lt;/td&gt;&lt;td&gt;16 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;10 000&lt;/td&gt;&lt;td&gt;157 ms&lt;/td&gt;&lt;td&gt;187 ms&lt;/td&gt;&lt;td&gt;0.8x&lt;/td&gt;&lt;td&gt;0.5 s&lt;/td&gt;&lt;td&gt;0.7 s&lt;/td&gt;&lt;td&gt;32 MB&lt;/td&gt;&lt;td&gt;68 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.31 s&lt;/td&gt;&lt;td&gt;2.24 s&lt;/td&gt;&lt;td&gt;1.0x&lt;/td&gt;&lt;td&gt;8.2 s&lt;/td&gt;&lt;td&gt;7.8 s&lt;/td&gt;&lt;td&gt;231 MB&lt;/td&gt;&lt;td&gt;503 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.48 s&lt;/td&gt;&lt;td&gt;2.09 s&lt;/td&gt;&lt;td&gt;1.2x&lt;/td&gt;&lt;td&gt;7.7 s&lt;/td&gt;&lt;td&gt;7.1 s&lt;/td&gt;&lt;td&gt;259 MB&lt;/td&gt;&lt;td&gt;304 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.30 s&lt;/td&gt;&lt;td&gt;2.01 s&lt;/td&gt;&lt;td&gt;1.1x&lt;/td&gt;&lt;td&gt;8.0 s&lt;/td&gt;&lt;td&gt;7.3 s&lt;/td&gt;&lt;td&gt;273 MB&lt;/td&gt;&lt;td&gt;348 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;32.51 s&lt;/td&gt;&lt;td&gt;13.10 s&lt;/td&gt;&lt;td&gt;2.5x&lt;/td&gt;&lt;td&gt;123.8 s&lt;/td&gt;&lt;td&gt;55.2 s&lt;/td&gt;&lt;td&gt;2.30 GB&lt;/td&gt;&lt;td&gt;3.33 GB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;3.52 s&lt;/td&gt;&lt;td&gt;1.65 s&lt;/td&gt;&lt;td&gt;2.1x&lt;/td&gt;&lt;td&gt;11.5 s&lt;/td&gt;&lt;td&gt;5.8 s&lt;/td&gt;&lt;td&gt;383 MB&lt;/td&gt;&lt;td&gt;491 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;4.51 s&lt;/td&gt;&lt;td&gt;2.52 s&lt;/td&gt;&lt;td&gt;1.8x&lt;/td&gt;&lt;td&gt;14.6 s&lt;/td&gt;&lt;td&gt;7.3 s&lt;/td&gt;&lt;td&gt;572 MB&lt;/td&gt;&lt;td&gt;594 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;8.58 s&lt;/td&gt;&lt;td&gt;4.78 s&lt;/td&gt;&lt;td&gt;1.8x&lt;/td&gt;&lt;td&gt;23.9 s&lt;/td&gt;&lt;td&gt;10.9 s&lt;/td&gt;&lt;td&gt;972 MB&lt;/td&gt;&lt;td&gt;948 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3 (10% declared twice)&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;3.89 s&lt;/td&gt;&lt;td&gt;4.04 s&lt;/td&gt;&lt;td&gt;1.0x&lt;/td&gt;&lt;td&gt;6.7 s&lt;/td&gt;&lt;td&gt;6.7 s&lt;/td&gt;&lt;td&gt;596 MB&lt;/td&gt;&lt;td&gt;484 MB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;12.65 s&lt;/td&gt;&lt;td&gt;13.86 s&lt;/td&gt;&lt;td&gt;0.9x&lt;/td&gt;&lt;td&gt;15.4 s&lt;/td&gt;&lt;td&gt;15.8 s&lt;/td&gt;&lt;td&gt;2.11 GB&lt;/td&gt;&lt;td&gt;2.11 GB&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell fold&lt;/th&gt;&lt;th&gt;purust fold&lt;/th&gt;&lt;th&gt;ratio&lt;/th&gt;&lt;th&gt;Haskell whole run&lt;/th&gt;&lt;th&gt;purust whole run&lt;/th&gt;&lt;th&gt;Haskell peak RSS&lt;/th&gt;&lt;th&gt;purust peak RSS&lt;/th&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;1 000&lt;/td&gt;&lt;td&gt;9 ms (9–12)&lt;/td&gt;&lt;td&gt;17 ms (14–18)&lt;/td&gt;&lt;td&gt;0.5x&lt;/td&gt;&lt;td&gt;0.0 s&lt;/td&gt;&lt;td&gt;0.0 s&lt;/td&gt;&lt;td&gt;12 MB&lt;/td&gt;&lt;td&gt;16 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;10 000&lt;/td&gt;&lt;td&gt;125 ms (123–138)&lt;/td&gt;&lt;td&gt;173 ms (162–223)&lt;/td&gt;&lt;td&gt;0.7x&lt;/td&gt;&lt;td&gt;0.6 s&lt;/td&gt;&lt;td&gt;0.5 s&lt;/td&gt;&lt;td&gt;31 MB&lt;/td&gt;&lt;td&gt;68 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.40 s (2.34–2.66)&lt;/td&gt;&lt;td&gt;1.86 s (1.82–2.15)&lt;/td&gt;&lt;td&gt;1.3x&lt;/td&gt;&lt;td&gt;7.3 s&lt;/td&gt;&lt;td&gt;6.1 s&lt;/td&gt;&lt;td&gt;230 MB&lt;/td&gt;&lt;td&gt;503 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.54 s (2.50–2.81)&lt;/td&gt;&lt;td&gt;1.58 s (1.52–1.83)&lt;/td&gt;&lt;td&gt;1.6x&lt;/td&gt;&lt;td&gt;7.1 s&lt;/td&gt;&lt;td&gt;5.1 s&lt;/td&gt;&lt;td&gt;259 MB&lt;/td&gt;&lt;td&gt;304 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.51 s (2.22–2.51)&lt;/td&gt;&lt;td&gt;2.01 s (1.70–2.21)&lt;/td&gt;&lt;td&gt;1.2x&lt;/td&gt;&lt;td&gt;7.6 s&lt;/td&gt;&lt;td&gt;6.5 s&lt;/td&gt;&lt;td&gt;273 MB&lt;/td&gt;&lt;td&gt;348 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;35.5 s (35.0–36.1)&lt;/td&gt;&lt;td&gt;18.8 s (18.5–19.1)&lt;/td&gt;&lt;td&gt;1.9x&lt;/td&gt;&lt;td&gt;130.7 s&lt;/td&gt;&lt;td&gt;70.7 s&lt;/td&gt;&lt;td&gt;2 361 MB&lt;/td&gt;&lt;td&gt;3 405 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;3.35 s (3.05–3.37)&lt;/td&gt;&lt;td&gt;2.62 s (2.39–2.70)&lt;/td&gt;&lt;td&gt;1.3x&lt;/td&gt;&lt;td&gt;10.0 s&lt;/td&gt;&lt;td&gt;7.8 s&lt;/td&gt;&lt;td&gt;382 MB&lt;/td&gt;&lt;td&gt;489 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;4.06 s (4.03–4.32)&lt;/td&gt;&lt;td&gt;3.50 s (3.46–3.83)&lt;/td&gt;&lt;td&gt;1.2x&lt;/td&gt;&lt;td&gt;12.9 s&lt;/td&gt;&lt;td&gt;9.6 s&lt;/td&gt;&lt;td&gt;572 MB&lt;/td&gt;&lt;td&gt;594 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;7.05 s (6.76–7.15)&lt;/td&gt;&lt;td&gt;6.69 s (6.67–7.30)&lt;/td&gt;&lt;td&gt;1.1x&lt;/td&gt;&lt;td&gt;19.1 s&lt;/td&gt;&lt;td&gt;14.4 s&lt;/td&gt;&lt;td&gt;971 MB&lt;/td&gt;&lt;td&gt;948 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3 (10% declared twice)&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;3.87 s (3.58–3.90)&lt;/td&gt;&lt;td&gt;3.60 s (3.59–3.90)&lt;/td&gt;&lt;td&gt;1.1x&lt;/td&gt;&lt;td&gt;5.8 s&lt;/td&gt;&lt;td&gt;5.6 s&lt;/td&gt;&lt;td&gt;595 MB&lt;/td&gt;&lt;td&gt;482 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;11.3 s (11.1–11.6)&lt;/td&gt;&lt;td&gt;10.8 s (10.8–11.4)&lt;/td&gt;&lt;td&gt;1.0x&lt;/td&gt;&lt;td&gt;13.2 s&lt;/td&gt;&lt;td&gt;12.7 s&lt;/td&gt;&lt;td&gt;2 158 MB&lt;/td&gt;&lt;td&gt;2 159 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;161&lt;/td&gt;&lt;td&gt;479 ms (331–577)&lt;/td&gt;&lt;td&gt;286 ms (265–290)&lt;/td&gt;&lt;td&gt;1.7x&lt;/td&gt;&lt;td&gt;0.6 s&lt;/td&gt;&lt;td&gt;0.3 s&lt;/td&gt;&lt;td&gt;74 MB&lt;/td&gt;&lt;td&gt;77 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3 (10% declared twice)&lt;/td&gt;&lt;td&gt;4 001&lt;/td&gt;&lt;td&gt;397 ms (382–678)&lt;/td&gt;&lt;td&gt;397 ms (393–614)&lt;/td&gt;&lt;td&gt;1.0x&lt;/td&gt;&lt;td&gt;0.5 s&lt;/td&gt;&lt;td&gt;0.6 s&lt;/td&gt;&lt;td&gt;65 MB&lt;/td&gt;&lt;td&gt;72 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3 (10% declared twice)&lt;/td&gt;&lt;td&gt;8 001&lt;/td&gt;&lt;td&gt;797 ms (789–1.09 s)&lt;/td&gt;&lt;td&gt;892 ms (880–1.20 s)&lt;/td&gt;&lt;td&gt;0.9x&lt;/td&gt;&lt;td&gt;1.1 s&lt;/td&gt;&lt;td&gt;1.4 s&lt;/td&gt;&lt;td&gt;122 MB&lt;/td&gt;&lt;td&gt;138 MB&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3 (10% declared twice)&lt;/td&gt;&lt;td&gt;16 001&lt;/td&gt;&lt;td&gt;1.60 s (1.59–1.90)&lt;/td&gt;&lt;td&gt;2.12 s (1.85–2.16)&lt;/td&gt;&lt;td&gt;0.8x&lt;/td&gt;&lt;td&gt;2.8 s&lt;/td&gt;&lt;td&gt;3.1 s&lt;/td&gt;&lt;td&gt;303 MB&lt;/td&gt;&lt;td&gt;267 MB&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;p&gt;“ratio” is Haskell’s fold time over purust’s: above 1, purust is faster.&lt;/p&gt;
+&lt;p&gt;“ratio” is Haskell’s fold time over purust’s: above 1, purust is faster. All the
+results are equal (digests).&lt;/p&gt;
 &lt;p&gt;Reading it:&lt;/p&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;On graphs without sharing, up to 100 000 nodes, the two are the same speed&lt;/strong&gt; (0.7 to 1.2).
-GHC is the faster one on small graphs.
+&lt;li&gt;&lt;strong&gt;At 100 000 nodes purust is 1.1 to 1.6 times as fast&lt;/strong&gt;, and least on the graph with the most
+edges (&lt;code&gt;random8x3&lt;/code&gt;). On small graphs GHC is faster: up to twice, at 1 000 nodes and 9 ms.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;With sharing, and at a million nodes, the purust binary is about twice as fast&lt;/strong&gt; (1.8 to
-2.5). GHC’s time grows faster than the graph (2.3 s to 32.5 s for ten times the nodes; 2.0 s to
-13.1 s here), which is what a copying collector does with a large live heap.
+&lt;li&gt;&lt;strong&gt;At a million nodes it is 1.9 times as fast.&lt;/strong&gt; GHC’s time grows faster than the graph (2.5 s to 35.5 s
+for ten times the nodes; 2.0 s to 18.8 s here), which is what a copying collector does with a large live heap. A
+larger nursery takes some of that back (round two).
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;With conflicts and on the dense shape it is level or slightly slower&lt;/strong&gt; (0.9 to 1.0).
+&lt;li&gt;&lt;strong&gt;On the dense shape the two are level, and with conflicts too&lt;/strong&gt; (0.8 to 1.1). At 161 nodes the
+dense shape looks better for purust, with GHC’s times between 331 and 577 ms: I would not read much in it.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Memory: 1 to 2.2 times GHC’s.&lt;/strong&gt; The chain is the worst case, and deep recursion is the
-likely reason (the stack it touches stays resident; inferred).
+&lt;li&gt;&lt;strong&gt;Memory: 0.8 to 2.2 times GHC’s.&lt;/strong&gt; The chain is the worst case, and deep recursion is the
+likely reason (the stack it touches stays resident; inferred). It is lower than GHC’s where nodes
+are declared twice.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Round two times the same fold in shorter runs&lt;/strong&gt;, with nothing after it: 1.0 to 1.3 on the graphs with
+sharing, 1.1 to 1.8 without, 1.9 at a million nodes. The two sets agree.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;What was wrong before.&lt;/strong&gt; The first version of this table had ratios of 2.1 for &lt;code&gt;diamonds2&lt;/code&gt; and 1.8 for
+&lt;code&gt;layered8x2&lt;/code&gt; and &lt;code&gt;random8x3&lt;/code&gt;; they are 1.3, 1.2 and 1.1 here. With it went the sentence “with sharing, the
+purust binary is about twice as fast”. The memory columns were right: a peak does not depend on the load, and they are
+the same to 3%. The limits themselves
+matter to neither program: with 8 CPUs and 64 GB instead, &lt;code&gt;tree2&lt;/code&gt; and &lt;code&gt;random8x3&lt;/code&gt; at 100 000 nodes take the same times
+(three runs). So the difference came from the busy laptop or from its processor; which, I did not separate.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;The comparison flatters neither side exactly.&lt;/strong&gt; The Haskell side runs salmon’s real conflict
 test (&lt;code&gt;sameRepresentative&lt;/code&gt;: shorthand, help, notes, rendered dynamics) over real &lt;code&gt;Extension&lt;/code&gt;s;
-the port compares shorthand and help on a three-field record. Both sides are slower here than
-&lt;code&gt;resources/graph-profiles.md&lt;/code&gt; reports for Haskell (1.1 s for the chain of 100 000), because of
-the load on the machine.
+the port compares shorthand and help on a three-field record. &lt;code&gt;resources/graph-profiles.md&lt;/code&gt; reports 1.1 s for Haskell on the chain of
+100 000, on another machine.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;The same PureScript on Node 22&lt;/strong&gt;, for scale: &lt;code&gt;tree2&lt;/code&gt; 100 000 in 3.0 s, &lt;code&gt;random8x3&lt;/code&gt; 100 000
-in 12.4 s, and &lt;code&gt;diamonds2&lt;/code&gt; 100 000 crashes (stack). So purust is 1.5 to 2.6 times faster than
+in 12.4 s, and &lt;code&gt;diamonds2&lt;/code&gt; 100 000 crashes (stack). Those ran in a container with the same limits as purust’s, on the laptop of
+2026-12-22, where purust took 2.0 and 4.8 s. So purust is 1.5 to 2.6 times faster than
 PureScript’s reference backend on this code, not the order of magnitude its README charts
 suggest for its own benchmarks.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;A first version of this table said purust was two to three times faster throughout.&lt;/strong&gt; The
+&lt;li&gt;&lt;strong&gt;An even earlier version said purust was two to three times faster throughout.&lt;/strong&gt; The
 Haskell program was parsing node names with &lt;code&gt;read&lt;/code&gt; inside the timed region. It is mentioned
 because it is the kind of error a comparison like this invites, in either direction.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Stack depth&lt;/strong&gt; (measured). The generated &lt;code&gt;main&lt;/code&gt; runs the program on a thread with a 1 GiB stack
+&lt;p&gt;&lt;strong&gt;Stack depth&lt;/strong&gt; (measured; one run each, of the whole &lt;code&gt;fold&lt;/code&gt; command, and all but the Node row again on 2026-12-24). The generated &lt;code&gt;main&lt;/code&gt; runs the program on a thread with a 1 GiB stack
 (&lt;code&gt;PURUST_STACK_SIZE&lt;/code&gt; overrides it; read in the generated &lt;code&gt;main.rs&lt;/code&gt;, and not in purust’s
 documentation).&lt;/p&gt;
 &lt;table&gt;
 &lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;deepest chain tried that folds&lt;/th&gt;&lt;th&gt;fails&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;Haskell, GHC, default RTS options&lt;/td&gt;&lt;td&gt;1 000 000 (132 s, 2.5 GB)&lt;/td&gt;&lt;td&gt;not reached: the limit is memory&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;purust, default 1 GiB stack&lt;/td&gt;&lt;td&gt;700 000 (74 s, 3.6 GB)&lt;/td&gt;&lt;td&gt;850 000: &lt;code&gt;thread 'purust-main' has overflowed its stack&lt;/code&gt;, abort&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;purust, &lt;code&gt;PURUST_STACK_SIZE&lt;/code&gt; of 8 GiB&lt;/td&gt;&lt;td&gt;1 000 000 (86 s, 5.0 GB; measured before the &lt;code&gt;Expanded&lt;/code&gt; change)&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Haskell, GHC, default RTS options&lt;/td&gt;&lt;td&gt;1 000 000 (129 s, 2.4 GB)&lt;/td&gt;&lt;td&gt;5 000 000 with 8 GB: out of memory after 172 s&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;purust, default 1 GiB stack&lt;/td&gt;&lt;td&gt;700 000 (46 s, 3.4 GB)&lt;/td&gt;&lt;td&gt;850 000: &lt;code&gt;thread 'purust-main' has overflowed its stack&lt;/code&gt;, abort&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;purust, &lt;code&gt;PURUST_STACK_SIZE&lt;/code&gt; of 8 GiB&lt;/td&gt;&lt;td&gt;1 000 000 (68 s, 4.8 GB)&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;purust, 8 MiB stack (what any other thread gets)&lt;/td&gt;&lt;td&gt;4 000&lt;/td&gt;&lt;td&gt;6 000&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;purs&lt;/code&gt; on Node 22, default&lt;/td&gt;&lt;td&gt;2 000&lt;/td&gt;&lt;td&gt;4 000: &lt;code&gt;RangeError&lt;/code&gt;; with &lt;code&gt;--stack-size&lt;/code&gt; raised, 100 000 kills the process&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
@@ -5204,8 +5250,9 @@ with an explicit work list. GHC is the one place where the recursive version is 
 &lt;code&gt;do&lt;/code&gt; block in the &lt;code&gt;List&lt;/code&gt; monad, the direct translation of Haskell’s list comprehension. With
 colliding declarations the purust binary was quadratic: &lt;code&gt;random8x3&lt;/code&gt; with 10% colliders took
 1.1 s at 4 001 nodes, 3.4 s at 8 001 and 11.9 s at 16 001, while the same source on Node took
-1.4 s, 3.4 s and 5.9 s and Haskell 0.7 s, 1.6 s and 2.8 s. Stack samples put the time in
-&lt;code&gt;Data.List.Types.bindList&lt;/code&gt;. Rewriting those six lines as a fold removed it (2.7 s at 16 001). The point is not
+1.4 s, 3.4 s and 5.9 s (both in the container on the laptop). Haskell is linear there: 0.40, 0.80 and 1.60 s, measured
+again on 2026-12-24. Stack samples put the time in
+&lt;code&gt;Data.List.Types.bindList&lt;/code&gt;. Rewriting those six lines as a fold removed it (0.40, 0.89 and 2.12 s on 2026-12-24). The point is not
 that one function: it is that code which is linear in Haskell and in PureScript’s reference
 backend can be quadratic here, and finding it took a debugger.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Compile times&lt;/strong&gt; (measured, 4 CPUs, on the loaded machine):&lt;/p&gt;
@@ -5371,7 +5418,7 @@ a rewrite.
 &lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;what&lt;/th&gt;&lt;th&gt;gives&lt;/th&gt;&lt;th&gt;costs&lt;/th&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;strong&gt;A&lt;/strong&gt; (recommended)&lt;/td&gt;&lt;td&gt;Stay on Haskell. Static musl builds per architecture, and a bootstrap node.&lt;/td&gt;&lt;td&gt;No runtime dependency (already true of the musl build on x86_64). Cross-architecture graphs.&lt;/td&gt;&lt;td&gt;The bootstrap node, some hundreds of lines in &lt;code&gt;Nodes/Self.hs&lt;/code&gt;. An aarch64 builder: the existing Alpine/GHC builder on an arm64 runner or under emulation (about 14 minutes natively on x86_64 for a first full build, read; emulated, unknown). Binaries stay around 55 MB, 8 to 13 MB compressed (read).&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;strong&gt;B&lt;/strong&gt;&lt;/td&gt;&lt;td&gt;A small agent on targets (Rust, or PureScript with purust), with the Haskell salmon as the commander.&lt;/td&gt;&lt;td&gt;A 1 to 4 MB static binary per architecture, built for every target from one machine in minutes (measured for this experiment's binary).&lt;/td&gt;&lt;td&gt;An agent that can run a directive must implement every builtin's &lt;code&gt;up&lt;/code&gt;/&lt;code&gt;check&lt;/code&gt;/&lt;code&gt;down&lt;/code&gt;: that is &lt;code&gt;salmon-ops&lt;/code&gt; again. An agent that only fetches, verifies and starts the real binary is the bootstrap node of A, and needs no more than &lt;code&gt;ssh&lt;/code&gt; and &lt;code&gt;sha256sum&lt;/code&gt; on the target.&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;&lt;strong&gt;C&lt;/strong&gt;&lt;/td&gt;&lt;td&gt;Full rewrite in PureScript with purust.&lt;/td&gt;&lt;td&gt;Small binaries, easy cross-compilation, a faster fold.&lt;/td&gt;&lt;td&gt;The table above, and the risks.&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;strong&gt;C&lt;/strong&gt;&lt;/td&gt;&lt;td&gt;Full rewrite in PureScript with purust.&lt;/td&gt;&lt;td&gt;Small binaries, easy cross-compilation, a somewhat faster fold.&lt;/td&gt;&lt;td&gt;The table above, and the risks.&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;strong&gt;D&lt;/strong&gt;&lt;/td&gt;&lt;td&gt;Full rewrite in Rust.&lt;/td&gt;&lt;td&gt;The same as C.&lt;/td&gt;&lt;td&gt;If leaving Haskell were decided, this is the comparison C has to win, and I do not think it does: most of C is Rust already, and the part that would stay PureScript (the algebra of &lt;code&gt;Track&lt;/code&gt; and &lt;code&gt;Cofree&lt;/code&gt;) is 400 lines.&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;strong&gt;E&lt;/strong&gt;&lt;/td&gt;&lt;td&gt;Cross-compile GHC to aarch64 from x86_64.&lt;/td&gt;&lt;td&gt;One build machine.&lt;/td&gt;&lt;td&gt;A GHC cross toolchain, and Template Haskell (&lt;code&gt;file-embed&lt;/code&gt; in &lt;code&gt;Serve/Http.hs&lt;/code&gt;) needs an external interpreter under emulation. Not tried. Running the native builder on arm64 is simpler.&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
@@ -5453,7 +5500,7 @@ compile with &lt;code&gt;http-server&lt;/code&gt; off (below).
 not export. Nothing in the default build exercises that flag. Not fixed here.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html" rel="alternate"/><summary type="text">Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-publishing-images.html</id><title type="text">Publishing container images: which ones, and how</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/publishing-images.md"&gt;&lt;code&gt;specs/publishing-images.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-study.html" rel="alternate"/><summary type="text">Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-publishing-images.html</id><title type="text">Publishing container images: which ones, and how</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/publishing-images.md"&gt;&lt;code&gt;specs/publishing-images.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="publishing-container-images-which-ones-and-how"&gt;Publishing container images: which ones, and how&lt;/h2&gt;
 &lt;p&gt;Status: &lt;strong&gt;decided by the owner on 2026-12-13; nothing published yet.&lt;/strong&gt; projectz feature
 &lt;code&gt;212a6946&lt;/code&gt;. The owner’s answer on the tunnel kit’s card was “ok as is. we will publish images
@@ -5694,7 +5741,7 @@ put the manifest-list digest in the release notes.
 &lt;li&gt;Later: the &lt;code&gt;policy.json&lt;/code&gt; node, and cosign when signatures are wanted (section 4).
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-publishing-images.html" rel="alternate"/><summary type="text">Status: **decided by the owner on 2026-12-13; nothing published yet.** projectz feature</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-terraform-integration.html</id><title type="text">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/terraform-integration.md"&gt;&lt;code&gt;specs/terraform-integration.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-publishing-images.html" rel="alternate"/><summary type="text">Status: **decided by the owner on 2026-12-13; nothing published yet.** projectz feature</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-terraform-integration.html</id><title type="text">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/terraform-integration.md"&gt;&lt;code&gt;specs/terraform-integration.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="terraform-integration-consuming-and-optionally-driving-existing-terraform-managed-infra"&gt;Terraform integration: consuming (and optionally driving) existing Terraform-managed infra&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented. This is a design sketch to react to, not a
 committed plan.&lt;/p&gt;
@@ -5929,7 +5976,7 @@ external input.
 than a bare CLI flag.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-terraform-integration.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-serve-property-testing.html</id><title type="text">Property-based testing for `run serve`</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/serve-property-testing.md"&gt;&lt;code&gt;specs/serve-property-testing.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-terraform-integration.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-serve-property-testing.html</id><title type="text">Property-based testing for `run serve`</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/serve-property-testing.md"&gt;&lt;code&gt;specs/serve-property-testing.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="property-based-testing-for-run-serve"&gt;Property-based testing for &lt;code&gt;run serve&lt;/code&gt;&lt;/h2&gt;
 &lt;p&gt;Status: v1 implemented, in &lt;code&gt;salmon-ops-recipes/test/Test/ServeModelSpec.hs&lt;/code&gt;.
 It generates &lt;code&gt;up&lt;/code&gt;/&lt;code&gt;down&lt;/code&gt;/&lt;code&gt;only&lt;/code&gt;/&lt;code&gt;clear&lt;/code&gt;/&lt;code&gt;converge&lt;/code&gt; sequences over a fixed
@@ -6144,7 +6191,7 @@ freshly tracked, and a node that settles &lt;code&gt;TurnDown&lt;/code&gt; leave
 were found this way. Its haddock records them.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-serve-property-testing.html" rel="alternate"/><summary type="text">Status: v1 implemented, in `salmon-ops-recipes/test/Test/ServeModelSpec.hs`.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms-progress.html</id><title type="text">Implementation progress: `specs/qemu-test-vms.md`</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/qemu-test-vms-progress.md"&gt;&lt;code&gt;specs/qemu-test-vms-progress.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-serve-property-testing.html" rel="alternate"/><summary type="text">Status: v1 implemented, in `salmon-ops-recipes/test/Test/ServeModelSpec.hs`.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms-progress.html</id><title type="text">Implementation progress: `specs/qemu-test-vms.md`</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/qemu-test-vms-progress.md"&gt;&lt;code&gt;specs/qemu-test-vms-progress.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="implementation-progress-specsqemu-test-vmsmd"&gt;Implementation progress: &lt;code&gt;specs/qemu-test-vms.md&lt;/code&gt;&lt;/h2&gt;
 &lt;p&gt;Status: living doc, update as work continues. Companion to
 &lt;code&gt;specs/qemu-test-vms.md&lt;/code&gt; (the design) — this file tracks &lt;em&gt;what’s actually
@@ -6575,7 +6622,7 @@ how the &lt;em&gt;test harness&lt;/em&gt; itself authenticates to its own dispos
 harness-owned VM.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms-progress.html" rel="alternate"/><summary type="text">Status: living doc, update as work continues. Companion to</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html</id><title type="text">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/service-sandboxing.md"&gt;&lt;code&gt;specs/service-sandboxing.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms-progress.html" rel="alternate"/><summary type="text">Status: living doc, update as work continues. Companion to</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html</id><title type="text">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/service-sandboxing.md"&gt;&lt;code&gt;specs/service-sandboxing.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="lighter-weight-process-isolation-for-services-systemd-hardening-bubblewrap-firejail"&gt;Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented. This is a design sketch to react to, not a
 committed plan.&lt;/p&gt;
@@ -6938,7 +6985,7 @@ deployment, once real usage shows what the right default actually is.
 &lt;li&gt;Rootless-bwrap-unavailable fallback (detect, degrade to Tier A only, warn).
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html</id><title type="text">Salmon as PID 1: an init system whose unit graph is a real DAG</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/salmon-as-init.md"&gt;&lt;code&gt;specs/salmon-as-init.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html</id><title type="text">Salmon as PID 1: an init system whose unit graph is a real DAG</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/salmon-as-init.md"&gt;&lt;code&gt;specs/salmon-as-init.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="salmon-as-pid-1-an-init-system-whose-unit-graph-is-a-real-dag"&gt;Salmon as PID 1: an init system whose unit graph is a real DAG&lt;/h2&gt;
 &lt;p&gt;Status: milestone 1’s PID 1 exists as code — &lt;code&gt;rs/salmon-init&lt;/code&gt; (stage 0,
 the reaper, signals, a getty on &lt;code&gt;ttyS0&lt;/code&gt;, reboot/poweroff), tested in-process
@@ -7720,7 +7767,7 @@ the new one shows every slot &lt;code&gt;Standing&lt;/code&gt;.
 &lt;code&gt;PolicyBoot&lt;/code&gt; power-off checks the order on the console.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html" rel="alternate"/><summary type="text">Status: milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-future-work.html</id><title type="text">Future work: what a running world knows, and who gets to see it</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/future-work.md"&gt;&lt;code&gt;specs/future-work.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html" rel="alternate"/><summary type="text">Status: milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-future-work.html</id><title type="text">Future work: what a running world knows, and who gets to see it</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/future-work.md"&gt;&lt;code&gt;specs/future-work.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="future-work-what-a-running-world-knows-and-who-gets-to-see-it"&gt;Future work: what a running world knows, and who gets to see it&lt;/h2&gt;
 &lt;p&gt;Status: ideas, not a plan. Four notes taken after trying &lt;code&gt;run serve&lt;/code&gt; with the
 HTTP surface, the web UI and &lt;code&gt;salmon-tui&lt;/code&gt; on &lt;code&gt;salmon-gcp-toy&lt;/code&gt; (PR #8, #9),
@@ -7854,7 +7901,7 @@ it needs nothing more from the loop: it is a client.
 &lt;p&gt;Consensus, and any decision that a host is dead; those stay out on purpose
 (&lt;code&gt;specs/pg-switchover.md&lt;/code&gt;’s argument). The sensitive-data story deferred by
 &lt;code&gt;specs/generic-server.md&lt;/code&gt;, which sections 2 and 4 both lean on.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-future-work.html" rel="alternate"/><summary type="text">Status: ideas, not a plan. Four notes taken after trying `run serve` with the</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines-remaining.html</id><title type="text">What is left of `specs/per-node-state-machines.md`</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/per-node-state-machines-remaining.md"&gt;&lt;code&gt;specs/per-node-state-machines-remaining.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-future-work.html" rel="alternate"/><summary type="text">Status: ideas, not a plan. Four notes taken after trying `run serve` with the</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines-remaining.html</id><title type="text">What is left of `specs/per-node-state-machines.md`</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/per-node-state-machines-remaining.md"&gt;&lt;code&gt;specs/per-node-state-machines-remaining.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="what-is-left-of-specsper-node-state-machinesmd"&gt;What is left of &lt;code&gt;specs/per-node-state-machines.md&lt;/code&gt;&lt;/h2&gt;
 &lt;p&gt;Status: living plan, update as work continues. As of this writing every
 (R) item (R1–R9) and I1, I3, I5, I6 are done — e.g. &lt;code&gt;supReapply&lt;/code&gt;,
@@ -8974,7 +9021,7 @@ which is why the polling &lt;code&gt;getProcessExitCode&lt;/code&gt; reaper the 
 &lt;p&gt;&lt;code&gt;specs/advance-querying.md&lt;/code&gt; is R4. &lt;code&gt;specs/multi-user-privilege-separation.md&lt;/code&gt;
 still composes unchanged — an &lt;code&gt;Invoker&lt;/code&gt; decorates the &lt;code&gt;CreateProcess&lt;/code&gt; a node
 spawns, which is as true of a &lt;code&gt;Managed&lt;/code&gt; node’s process as of a &lt;code&gt;OneShot&lt;/code&gt;’s.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines-remaining.html" rel="alternate"/><summary type="text">Status: living plan, update as work continues. As of this writing every</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-multi-user-privilege-separation.html</id><title type="text">Multi-user / privilege separation: running parts of a graph as a lesser identity</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/multi-user-privilege-separation.md"&gt;&lt;code&gt;specs/multi-user-privilege-separation.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines-remaining.html" rel="alternate"/><summary type="text">Status: living plan, update as work continues. As of this writing every</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-multi-user-privilege-separation.html</id><title type="text">Multi-user / privilege separation: running parts of a graph as a lesser identity</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/multi-user-privilege-separation.md"&gt;&lt;code&gt;specs/multi-user-privilege-separation.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="multi-user--privilege-separation-running-parts-of-a-graph-as-a-lesser-identity"&gt;Multi-user / privilege separation: running parts of a graph as a lesser identity&lt;/h2&gt;
 &lt;p&gt;Status: draft / not implemented. This is a design sketch to react to, not a
 committed plan.&lt;/p&gt;
@@ -9440,7 +9487,7 @@ see whether “builds run as &lt;code&gt;builder&lt;/code&gt;” is now expressi
 after step 6.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-multi-user-privilege-separation.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-advance-querying.html</id><title type="text">Advanced querying: targeting `run` at a subset of nodes</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/advance-querying.md"&gt;&lt;code&gt;specs/advance-querying.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-multi-user-privilege-separation.html" rel="alternate"/><summary type="text">Status: draft / not implemented. This is a design sketch to react to, not a</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-advance-querying.html</id><title type="text">Advanced querying: targeting `run` at a subset of nodes</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/advance-querying.md"&gt;&lt;code&gt;specs/advance-querying.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="advanced-querying-targeting-run-at-a-subset-of-nodes"&gt;Advanced querying: targeting &lt;code&gt;run&lt;/code&gt; at a subset of nodes&lt;/h2&gt;
 &lt;p&gt;Status: implemented. &lt;code&gt;query show&lt;/code&gt;/&lt;code&gt;query plan&lt;/code&gt;/&lt;code&gt;query extract-directive&lt;/code&gt;,
 &lt;code&gt;--select&lt;/code&gt;/&lt;code&gt;--exclude&lt;/code&gt; path globs (plus &lt;code&gt;#ref&lt;/code&gt; selectors for rewrite-introduced
@@ -9732,7 +9779,7 @@ prefix of &lt;code&gt;shortRef&lt;/code&gt; or of the full ref text. It expands 
 declared refs only.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-advance-querying.html" rel="alternate"/><summary type="text">Status: implemented. `query show`/`query plan`/`query extract-directive`,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms.html</id><title type="text">Local qemu VMs + tap/bridge networking for recipe testing</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/qemu-test-vms.md"&gt;&lt;code&gt;specs/qemu-test-vms.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-advance-querying.html" rel="alternate"/><summary type="text">Status: implemented. `query show`/`query plan`/`query extract-directive`,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms.html</id><title type="text">Local qemu VMs + tap/bridge networking for recipe testing</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/qemu-test-vms.md"&gt;&lt;code&gt;specs/qemu-test-vms.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="local-qemu-vms--tapbridge-networking-for-recipe-testing"&gt;Local qemu VMs + tap/bridge networking for recipe testing&lt;/h2&gt;
 &lt;p&gt;Status: phases 1 to 5 of the phased plan are implemented:
 &lt;code&gt;Salmon.Builtin.Nodes.LinuxBridge&lt;/code&gt; (&lt;code&gt;bridge&lt;/code&gt;/&lt;code&gt;tap&lt;/code&gt;), &lt;code&gt;Debootstrap.ensureVm9pBoot&lt;/code&gt;
@@ -9986,11 +10033,11 @@ podman containers, once Layer 3 itself is proven out.
 make repeated test runs cheaper once the raw-image variant (§3b) exists.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms.html" rel="alternate"/><summary type="text">Status: phases 1 to 5 of the phased plan are implemented:</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-prompting-a-person.html</id><title type="text">Prompting a person: steps salmon cannot do itself</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/prompting-a-person.md"&gt;&lt;code&gt;specs/prompting-a-person.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-qemu-test-vms.html" rel="alternate"/><summary type="text">Status: phases 1 to 5 of the phased plan are implemented:</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-prompting-a-person.html</id><title type="text">Prompting a person: steps salmon cannot do itself</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/prompting-a-person.md"&gt;&lt;code&gt;specs/prompting-a-person.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="prompting-a-person-steps-salmon-cannot-do-itself"&gt;Prompting a person: steps salmon cannot do itself&lt;/h2&gt;
-&lt;p&gt;Status: design, with the owner’s &lt;a href="#decisions"&gt;decisions&lt;/a&gt; of 2026-12-22 applied; nothing here is implemented. The masked
-secret field opened &lt;a href="#still-open"&gt;four new questions&lt;/a&gt;. Asked for in chat about console steps such as Google’s consent
-screen. The nodes for that screen wait for this document.&lt;/p&gt;
+&lt;p&gt;Status: design, with the owner’s &lt;a href="#decisions"&gt;decisions&lt;/a&gt; of 2026-12-22 applied. &lt;strong&gt;Slice 1 is implemented&lt;/strong&gt;
+(2026-12-23), with Google’s consent screen as its first use; &lt;a href="#slices"&gt;Slices&lt;/a&gt; says where it differs from the text here.
+Slices 2 and 3 are not. Asked for in chat about console steps such as Google’s consent screen.&lt;/p&gt;
 &lt;p&gt;“Read” below means read in the source or in the linked page on 2026-12-22. What was tried, and what is only inferred,
 is listed under &lt;a href="#evidence"&gt;Evidence&lt;/a&gt;.&lt;/p&gt;
 &lt;h3 id="the-design-in-short"&gt;The design in short&lt;/h3&gt;
@@ -10480,14 +10527,19 @@ and the document would carry it sealed to &lt;code&gt;web-3&lt;/code&gt;.&lt;/p&
 &lt;h3 id="slices"&gt;Slices&lt;/h3&gt;
 &lt;p&gt;Sizes are guesses, in lines including tests.&lt;/p&gt;
 &lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;Ask from a terminal or markdown-eye&lt;/strong&gt; (about 1,700). &lt;code&gt;Question&lt;/code&gt; with its secret field, the store and the node;
+&lt;li&gt;&lt;strong&gt;Ask from a terminal or markdown-eye&lt;/strong&gt; (implemented; what was run is in &lt;code&gt;resources/module-notes.md&lt;/code&gt;). &lt;code&gt;Question&lt;/code&gt; with its secret field, the store and the node;
 &lt;code&gt;Waiting&lt;/code&gt; through both one-shot drivers, &lt;code&gt;Upkeep&lt;/code&gt; and &lt;code&gt;serve&lt;/code&gt;; exit 75; &lt;code&gt;run up --ask&lt;/code&gt; in the terminal and
 &lt;code&gt;--ask=markdown-eye&lt;/code&gt;, &lt;code&gt;run questions&lt;/code&gt;, &lt;code&gt;run answer&lt;/code&gt;; the read side of the wire with OpenAPI and goldens. The page
 shows a waiting node, without a form.
 &lt;em&gt;Done when&lt;/em&gt; example 1 runs up to a stand-in for the front, and a test that answers with a known secret finds it, its
 digests and its encodings in no output, event, status, answer file or log, as &lt;code&gt;Test/JWTSigningSpec.hs&lt;/code&gt; does for
-signing keys. That includes the refusals: a bad shape, broken JSON, a failed store. The consent-screen card can start
-here.
+signing keys. That includes the refusals: a bad shape, broken JSON, a failed store.
+&lt;em&gt;Built differently from the text above&lt;/em&gt;: a &lt;code&gt;SecretField&lt;/code&gt; takes a &lt;code&gt;SecretPlace&lt;/code&gt; (path, mode, an optional owner) and
+one &lt;code&gt;Shape&lt;/code&gt;, the same type a &lt;code&gt;TextField&lt;/code&gt; takes, so neither can quote a value; the project id and API nodes of example
+1 are the caller’s own; &lt;code&gt;awaiting-answers&lt;/code&gt; (serve stream) is new, said before &lt;code&gt;converge-stop&lt;/code&gt;; an unanswered node
+under &lt;code&gt;serve&lt;/code&gt; whose answer another process writes is found on the retry ladder, within a minute.
+&lt;em&gt;Left to slice 2&lt;/em&gt;: the &lt;code&gt;answered&lt;/code&gt; event, since nothing answers through &lt;code&gt;serve&lt;/code&gt; yet, and the TUI, which shows the
+state and not the question.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Answer in a browser&lt;/strong&gt; (about 1,150). &lt;code&gt;POST /answer&lt;/code&gt;, the page’s list and form, the TUI’s form, &lt;code&gt;run up --ask=web&lt;/code&gt;
 on the same form and handler, and &lt;code&gt;--http-user-header&lt;/code&gt;.
@@ -10513,25 +10565,16 @@ document and a substituted key are refused; and a parent answers a remote run’
 &lt;tr&gt;&lt;td&gt;6&lt;/td&gt;&lt;td&gt;The SSO e-mail as who answered&lt;/td&gt;&lt;td&gt;An opt-in flag, &lt;code&gt;--http-user-header&lt;/code&gt;, in slice 2&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;7&lt;/td&gt;&lt;td&gt;markdown-eye&lt;/td&gt;&lt;td&gt;In the first slice, as &lt;code&gt;--ask=markdown-eye&lt;/code&gt;&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;h4 id="still-open"&gt;Still open&lt;/h4&gt;
-&lt;p&gt;Decisions 4 and 5 together raise the first; the others follow from 4. The text above assumes the recommended answers.&lt;/p&gt;
-&lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;How does the operator learn a follower’s encryption key?&lt;/strong&gt; Copied once from the host over a channel already trusted,
-such as the provisioning step that installs &lt;code&gt;--follow-key&lt;/code&gt;; or taken from the status document, which is easier, but
-lets whoever can write to the sink receive the secret. &lt;em&gt;Recommended: copied once, and compared with the status.&lt;/em&gt;
-Needed before slice 3. The rest of the design does not depend on it.
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Does &lt;code&gt;down&lt;/code&gt; delete a stored secret?&lt;/strong&gt; Google shows a client secret once, so after a &lt;code&gt;down&lt;/code&gt; the client needs a new
-one. &lt;em&gt;Recommended: yes, if the file is still the one salmon installed&lt;/em&gt;, as &lt;code&gt;secretFile&lt;/code&gt; does today. A credential left
-behind by a teardown is worse than having to make another.
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;May a stored secret be kept when its question goes stale?&lt;/strong&gt; &lt;em&gt;Recommended: yes, by an explicit tick each time.&lt;/em&gt;
-Always asking again would force a new Google secret for every change of URL.
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Multi-line secrets, such as a private key?&lt;/strong&gt; Browsers and markdown-eye mask only single-line inputs. &lt;em&gt;Recommended:
-not as a field; a file and a probe.&lt;/em&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
+&lt;h4 id="decided-since"&gt;Decided since&lt;/h4&gt;
+&lt;p&gt;Decisions 4 and 5 together raised the first; the others follow from 4. The owner took the recommended answer to all four
+on 2026-12-22, and the text above already assumed them.&lt;/p&gt;
+&lt;table&gt;
+&lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;Question&lt;/th&gt;&lt;th&gt;Decision&lt;/th&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;8&lt;/td&gt;&lt;td&gt;How does the operator learn a follower's encryption key?&lt;/td&gt;&lt;td&gt;Copied once from the host, over a channel already trusted (such as the step that installs &lt;code&gt;--follow-key&lt;/code&gt;), and compared with the status. Taking it from the status document would let whoever can write to the sink receive the secret. For slice 3&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;9&lt;/td&gt;&lt;td&gt;Does &lt;code&gt;down&lt;/code&gt; delete a stored secret?&lt;/td&gt;&lt;td&gt;Yes, if the file is still the one salmon installed. A credential left behind by a teardown is worse than having to make another. Implemented&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;10&lt;/td&gt;&lt;td&gt;May a stored secret be kept when its question goes stale?&lt;/td&gt;&lt;td&gt;Yes, by an explicit tick each time. Always asking again would force a new Google secret for every change of URL. Implemented&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;11&lt;/td&gt;&lt;td&gt;Multi-line secrets, such as a private key?&lt;/td&gt;&lt;td&gt;Not as a field: a file and a check on it. Browsers and markdown-eye mask only single-line inputs&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
 &lt;h3 id="evidence"&gt;Evidence&lt;/h3&gt;
 &lt;p&gt;&lt;strong&gt;Read in this repository&lt;/strong&gt;: &lt;code&gt;Builtin/Guarded.hs&lt;/code&gt;, &lt;code&gt;Op/{Guard,Window,Contained,Status,CardTemplate}.hs&lt;/code&gt;,
 &lt;code&gt;Actions/{UpDown,Concurrent,Upkeep,Serve}.hs&lt;/code&gt;, &lt;code&gt;Actions/Serve/{Http,Events,StatusSink}.hs&lt;/code&gt;, &lt;code&gt;Actions/Follow.hs&lt;/code&gt; and
@@ -10548,11 +10591,11 @@ and reads the answer under a pseudo-terminal, and fails to open the device under
 &lt;p&gt;Also aeson’s &lt;code&gt;eitherDecode&lt;/code&gt; (2.2.5.1 and 2.3.3.0) on malformed bodies holding a made-up secret: two of three error
 messages repeated it, for instance &lt;code&gt;Unexpected &amp;quot;GOCSPX-hunter2&amp;quot;, expecting JSON value&lt;/code&gt;. &lt;code&gt;hpke&lt;/code&gt; 0.4.0 was seen in an
 existing build plan, as a dependency of &lt;code&gt;tls&lt;/code&gt;.&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;Inferred, not run&lt;/strong&gt;: every statement about how the new outcome will behave in the drivers; that &lt;code&gt;serve&lt;/code&gt; blocks behind
+&lt;p&gt;&lt;strong&gt;Inferred when this was written&lt;/strong&gt; (slice 1 has since run some of it, see &lt;code&gt;resources/module-notes.md&lt;/code&gt;): every statement about how the new outcome will behave in the drivers; that &lt;code&gt;serve&lt;/code&gt; blocks behind
 a waiting &lt;code&gt;up&lt;/code&gt;; that older followers and clients ignore the additions; &lt;code&gt;ssh -L&lt;/code&gt; to the page; everything about secret
 fields beyond the two points above, including masking in a terminal or browser and sealing with &lt;code&gt;hpke&lt;/code&gt;. Google’s console
 and APIs were not touched, and markdown-eye was not started.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-prompting-a-person.html" rel="alternate"/><summary type="text">Status: design, with the owner's [decisions](#decisions) of 2026-12-22 applied; nothing here is implemented. The masked</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html</id><title type="text">WireGuard mesh, UPnP port mapping, NetBird peer</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/wireguard-mesh.md"&gt;&lt;code&gt;specs/wireguard-mesh.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-prompting-a-person.html" rel="alternate"/><summary type="text">Status: design, with the owner's [decisions](#decisions) of 2026-12-22 applied. **Slice 1 is implemented**</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html</id><title type="text">WireGuard mesh, UPnP port mapping, NetBird peer</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/wireguard-mesh.md"&gt;&lt;code&gt;specs/wireguard-mesh.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="wireguard-mesh-upnp-port-mapping-netbird-peer"&gt;WireGuard mesh, UPnP port mapping, NetBird peer&lt;/h2&gt;
 &lt;p&gt;Status: &lt;strong&gt;implemented, Layer 0 only&lt;/strong&gt;. This document describes what the code does today
 (&lt;code&gt;SreBox.WireGuardMesh&lt;/code&gt; in &lt;code&gt;salmon-ops-recipes&lt;/code&gt;, &lt;code&gt;Salmon.Builtin.Nodes.WireGuard&lt;/code&gt;,
@@ -10890,7 +10933,7 @@ and a Layer 2 test (two or three network namespaces or containers with kernel Wi
 &lt;li&gt;NAT-PMP/PCP in &lt;code&gt;PortMapping&lt;/code&gt;; a NetBird enrolment against a running management server.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html" rel="alternate"/><summary type="text">Status: **implemented, Layer 0 only**. This document describes what the code does today</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pull-mode.html</id><title type="text">Pull mode: a `serve` that fetches its own declarations</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pull-mode.md"&gt;&lt;code&gt;specs/pull-mode.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-wireguard-mesh.html" rel="alternate"/><summary type="text">Status: **implemented, Layer 0 only**. This document describes what the code does today</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-pull-mode.html</id><title type="text">Pull mode: a `serve` that fetches its own declarations</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/pull-mode.md"&gt;&lt;code&gt;specs/pull-mode.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="pull-mode-a-serve-that-fetches-its-own-declarations"&gt;Pull mode: a &lt;code&gt;serve&lt;/code&gt; that fetches its own declarations&lt;/h2&gt;
 &lt;p&gt;Status: milestones 1 to 7 below are implemented (&lt;code&gt;Salmon.Actions.Follow&lt;/code&gt;,
 &lt;code&gt;Salmon.Actions.Follow.Scheduler&lt;/code&gt;, &lt;code&gt;Salmon.Actions.Follow.Registry&lt;/code&gt; and its
@@ -11171,6 +11214,10 @@ under a &lt;code&gt;Systemd.systemdService&lt;/code&gt; unit (which gives restar
 survives reboots). After that the controller &lt;strong&gt;only writes documents&lt;/strong&gt; and
 never ssh-es again. The push pattern isn’t replaced; it’s demoted to “day
 zero”.&lt;/p&gt;
+&lt;p&gt;&lt;em&gt;Shipped&lt;/em&gt; (feature &lt;code&gt;6b0e20b9&lt;/code&gt;; &lt;code&gt;SreBox.FollowService&lt;/code&gt;, &lt;code&gt;salmon-init-locally bootstrap --remote ... --follow ...&lt;/code&gt;): the binary goes through &lt;code&gt;Nodes.Bootstrap&lt;/code&gt;
+rather than &lt;code&gt;uploadSelf&lt;/code&gt;, for any architecture there is a build for, and may be
+another salmon binary than the one that sends it. The unit gives a restart after a
+crash; the cache gives what to apply when the registry does not answer at start.&lt;/p&gt;
 &lt;h3 id="interaction-with-the-rest-of-the-loop"&gt;Interaction with the rest of the loop&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;&lt;code&gt;stopTending&lt;/code&gt; before every command&lt;/strong&gt; — honoured unchanged; that’s why
@@ -11598,7 +11645,7 @@ flag without &lt;code&gt;--follow&lt;/code&gt; is refused as &lt;code&gt;--label
 default and the docs say so.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pull-mode.html" rel="alternate"/><summary type="text">Status: milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html</id><title type="text">GCP Support Plan for Salmon</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/gcloud-support.md"&gt;&lt;code&gt;specs/gcloud-support.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-pull-mode.html" rel="alternate"/><summary type="text">Status: milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html</id><title type="text">GCP Support Plan for Salmon</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/gcloud-support.md"&gt;&lt;code&gt;specs/gcloud-support.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="gcp-support-plan-for-salmon"&gt;GCP Support Plan for Salmon&lt;/h2&gt;
 &lt;p&gt;Status: phase 1 (gcloud-first) is implemented through all ten steps of §15:
 &lt;code&gt;Salmon.Builtin.Nodes.Gcp.{Core,Storage,Compute,SshAccess,Iam,ArtifactRegistry,CloudRun,LoadBalancing}&lt;/code&gt;
@@ -12027,7 +12074,7 @@ configurable &lt;code&gt;gcloud&lt;/code&gt; path (both deferred by §17). Kept 
 &lt;li&gt;&lt;strong&gt;gcloud binary&lt;/strong&gt;: support &lt;code&gt;gcloud&lt;/code&gt; on &lt;code&gt;PATH&lt;/code&gt; only for now. Configurable binary paths are deferred.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html" rel="alternate"/><summary type="text">Status: phase 1 (gcloud-first) is implemented through all ten steps of §15:</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html</id><title type="text">Study, round two: purust with less memory, and a port of salmon-migrator</title><updated>2026-12-23T20:37:03Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-round-two.md"&gt;&lt;code&gt;specs/purescript-purust-round-two.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html" rel="alternate"/><summary type="text">Status: phase 1 (gcloud-first) is implemented through all ten steps of §15:</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html</id><title type="text">Study, round two: purust with less memory, and a port of salmon-migrator</title><updated>2026-12-24T10:50:02Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-round-two.md"&gt;&lt;code&gt;specs/purescript-purust-round-two.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="study-round-two-purust-with-less-memory-and-a-port-of-salmon-migrator"&gt;Study, round two: purust with less memory, and a port of salmon-migrator&lt;/h2&gt;
 &lt;p&gt;Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact
 steps are in &lt;code&gt;experiments/purescript-purust/&lt;/code&gt;, outside &lt;code&gt;cabal.project&lt;/code&gt; and every default build.
@@ -12035,15 +12082,21 @@ Round one is &lt;code&gt;specs/purescript-purust-study.md&lt;/code&gt;: it porte
 rewrite salmon, which the owner agreed with. This round answers two narrower questions: can the
 memory be brought down with other data structures, and can real operations be written in it, without
 STM, up to a working &lt;code&gt;salmon-migrator&lt;/code&gt;?&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Corrected on 2026-12-24.&lt;/strong&gt; The first version timed the ports in a container on a busy laptop and
+Haskell directly on it, one program after the other while the load fell. The fold times and memory
+below were measured again in one container image, under the same limits, in turns, on an idle machine. The
+memory figures came out the same. &lt;strong&gt;The times did not: against the new fold they had made Haskell look up
+to 3.5 times slower than it is.&lt;/strong&gt; The conclusions rest on the memory and stand.&lt;/p&gt;
 &lt;p&gt;Statements are &lt;strong&gt;measured&lt;/strong&gt; (run here), &lt;strong&gt;read&lt;/strong&gt; (in source or documentation) or &lt;strong&gt;inferred&lt;/strong&gt; (a
 conclusion, not checked).&lt;/p&gt;
 &lt;h3 id="short-answers"&gt;Short answers&lt;/h3&gt;
 &lt;ol&gt;
-&lt;li&gt;&lt;strong&gt;Memory: yes&lt;/strong&gt; (measured). A fold over numbered nodes and flat integer arrays peaks at 40 to
-84 MB on graphs of 100 000 nodes, where round one’s took 289 to 939 and salmon’s Haskell fold
+&lt;li&gt;&lt;strong&gt;Memory: yes&lt;/strong&gt; (measured). A fold over numbered nodes and flat integer arrays peaks at 41 to
+85 MB on graphs of 100 000 nodes, where round one’s took 290 to 939 and salmon’s Haskell fold
 takes 208 to 925, with the same results: 3 to 22 times less than either. On the dense shape it is
 140 times less (15 MB against 2.1 GB). A chain of 5 000 000 nodes folds, where round one
-overflowed its stack at 850 000.
+overflowed its stack at 850 000. The new fold is also faster than Haskell’s: 1.7 to 4.9
+times at 100 000 nodes.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;Nearly all of that cost was the port’s, not purust’s&lt;/strong&gt;, and so the gain is the data
 structure’s, not the language’s. The Haskell column is salmon’s code as it is, never optimised for
@@ -12076,55 +12129,78 @@ rules of the Haskell &lt;code&gt;foldDag&lt;/code&gt;: one representative per &l
 listed. &lt;code&gt;Later&lt;/code&gt; recomputes a node’s predecessors when they are asked for again. The fold asks once
 per occurrence anyway, so this costs no extra step, and the expansion is never resident.&lt;/p&gt;
 &lt;h4 id="before-and-after"&gt;Before and after&lt;/h4&gt;
-&lt;p&gt;Peak resident set of a process that builds the graph and folds it, and nothing else, in MB; three
-runs each, which agreed to 1 MB except where conflicts were involved (2 MB). “Haskell” is salmon’s
-&lt;code&gt;foldDag&lt;/code&gt; on the same graphs, built as salmon’s binaries are, then with GHC’s compacting collector
-(&lt;code&gt;+RTS -c&lt;/code&gt;), which trades time for memory.&lt;/p&gt;
+&lt;p&gt;Peak resident set of a process that builds the graph and folds it, and nothing else, in MB: the
+median of five runs, which agreed to 1 MB in most rows and to 4 MB in the worst (the new fold on
+&lt;code&gt;diamonds2&lt;/code&gt;). “Haskell” is salmon’s &lt;code&gt;foldDag&lt;/code&gt; on the same graphs, built as salmon’s binaries are and with GHC’s default options, then
+with its compacting collector (&lt;code&gt;+RTS -c&lt;/code&gt;), which trades time for memory, then with a 64 MB nursery
+(&lt;code&gt;+RTS -A64m&lt;/code&gt;), which trades the other way.&lt;/p&gt;
+&lt;p&gt;Every program ran in the same image with 4 CPUs, 8 GB and no swap, one process at a time, taking turns on
+each graph (Intel Xeon E5-1410 v2, 2.8 GHz, otherwise idle: a load average of about 1, which is
+the measurement itself). The command is &lt;code&gt;experiments/purescript-purust/bench/compare.sh&lt;/code&gt;.&lt;/p&gt;
 &lt;table&gt;
-&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-c&lt;/code&gt;&lt;/th&gt;&lt;th&gt;round one&lt;/th&gt;&lt;th&gt;new fold, &lt;code&gt;Lazy&lt;/code&gt;&lt;/th&gt;&lt;th&gt;&lt;strong&gt;new fold, &lt;code&gt;Later&lt;/code&gt;&lt;/strong&gt;&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;208&lt;/td&gt;&lt;td&gt;146&lt;/td&gt;&lt;td&gt;451&lt;/td&gt;&lt;td&gt;91&lt;/td&gt;&lt;td&gt;&lt;strong&gt;40&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;233&lt;/td&gt;&lt;td&gt;175&lt;/td&gt;&lt;td&gt;289&lt;/td&gt;&lt;td&gt;90&lt;/td&gt;&lt;td&gt;&lt;strong&gt;84&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;225&lt;/td&gt;&lt;td&gt;149&lt;/td&gt;&lt;td&gt;294&lt;/td&gt;&lt;td&gt;70&lt;/td&gt;&lt;td&gt;&lt;strong&gt;40&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;2 127&lt;/td&gt;&lt;td&gt;1 568&lt;/td&gt;&lt;td&gt;2 848&lt;/td&gt;&lt;td&gt;574&lt;/td&gt;&lt;td&gt;&lt;strong&gt;266&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;301&lt;/td&gt;&lt;td&gt;220&lt;/td&gt;&lt;td&gt;480&lt;/td&gt;&lt;td&gt;133&lt;/td&gt;&lt;td&gt;&lt;strong&gt;48&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;417&lt;/td&gt;&lt;td&gt;339&lt;/td&gt;&lt;td&gt;564&lt;/td&gt;&lt;td&gt;217&lt;/td&gt;&lt;td&gt;&lt;strong&gt;45&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;925&lt;/td&gt;&lt;td&gt;615&lt;/td&gt;&lt;td&gt;939&lt;/td&gt;&lt;td&gt;433&lt;/td&gt;&lt;td&gt;&lt;strong&gt;42&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3, 10% declared twice&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;595&lt;/td&gt;&lt;td&gt;314&lt;/td&gt;&lt;td&gt;479&lt;/td&gt;&lt;td&gt;162&lt;/td&gt;&lt;td&gt;&lt;strong&gt;38&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;2 158&lt;/td&gt;&lt;td&gt;1 680&lt;/td&gt;&lt;td&gt;2 158&lt;/td&gt;&lt;td&gt;1 441&lt;/td&gt;&lt;td&gt;&lt;strong&gt;15&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;2 128&lt;/td&gt;&lt;td&gt;1 445&lt;/td&gt;&lt;td&gt;stack overflow&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;strong&gt;267&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;5 000 000&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;strong&gt;1 323&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-c&lt;/code&gt;&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-A64m&lt;/code&gt;&lt;/th&gt;&lt;th&gt;round one&lt;/th&gt;&lt;th&gt;round one, new &lt;code&gt;Ref&lt;/code&gt;&lt;/th&gt;&lt;th&gt;new fold, &lt;code&gt;Lazy&lt;/code&gt;&lt;/th&gt;&lt;th&gt;&lt;strong&gt;new fold, &lt;code&gt;Later&lt;/code&gt;&lt;/strong&gt;&lt;/th&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;208&lt;/td&gt;&lt;td&gt;146&lt;/td&gt;&lt;td&gt;264&lt;/td&gt;&lt;td&gt;452&lt;/td&gt;&lt;td&gt;436&lt;/td&gt;&lt;td&gt;94&lt;/td&gt;&lt;td&gt;&lt;strong&gt;41&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;233&lt;/td&gt;&lt;td&gt;175&lt;/td&gt;&lt;td&gt;204&lt;/td&gt;&lt;td&gt;290&lt;/td&gt;&lt;td&gt;278&lt;/td&gt;&lt;td&gt;91&lt;/td&gt;&lt;td&gt;&lt;strong&gt;85&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;225&lt;/td&gt;&lt;td&gt;149&lt;/td&gt;&lt;td&gt;254&lt;/td&gt;&lt;td&gt;295&lt;/td&gt;&lt;td&gt;271&lt;/td&gt;&lt;td&gt;71&lt;/td&gt;&lt;td&gt;&lt;strong&gt;41&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;2 127&lt;/td&gt;&lt;td&gt;1 589&lt;/td&gt;&lt;td&gt;2 146&lt;/td&gt;&lt;td&gt;2 849&lt;/td&gt;&lt;td&gt;2 633&lt;/td&gt;&lt;td&gt;575&lt;/td&gt;&lt;td&gt;&lt;strong&gt;267&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;301&lt;/td&gt;&lt;td&gt;220&lt;/td&gt;&lt;td&gt;290&lt;/td&gt;&lt;td&gt;480&lt;/td&gt;&lt;td&gt;457&lt;/td&gt;&lt;td&gt;133&lt;/td&gt;&lt;td&gt;&lt;strong&gt;51&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;417&lt;/td&gt;&lt;td&gt;316&lt;/td&gt;&lt;td&gt;501&lt;/td&gt;&lt;td&gt;565&lt;/td&gt;&lt;td&gt;518&lt;/td&gt;&lt;td&gt;217&lt;/td&gt;&lt;td&gt;&lt;strong&gt;45&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;925&lt;/td&gt;&lt;td&gt;615&lt;/td&gt;&lt;td&gt;962&lt;/td&gt;&lt;td&gt;939&lt;/td&gt;&lt;td&gt;857&lt;/td&gt;&lt;td&gt;433&lt;/td&gt;&lt;td&gt;&lt;strong&gt;43&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3, 10% declared twice&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;595&lt;/td&gt;&lt;td&gt;314&lt;/td&gt;&lt;td&gt;508&lt;/td&gt;&lt;td&gt;480&lt;/td&gt;&lt;td&gt;440&lt;/td&gt;&lt;td&gt;163&lt;/td&gt;&lt;td&gt;&lt;strong&gt;41&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;2 158&lt;/td&gt;&lt;td&gt;1 680&lt;/td&gt;&lt;td&gt;2 176&lt;/td&gt;&lt;td&gt;2 159&lt;/td&gt;&lt;td&gt;1 984&lt;/td&gt;&lt;td&gt;1 441&lt;/td&gt;&lt;td&gt;&lt;strong&gt;15&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;2 128&lt;/td&gt;&lt;td&gt;1 445&lt;/td&gt;&lt;td&gt;2 318&lt;/td&gt;&lt;td&gt;stack overflow&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;794&lt;/td&gt;&lt;td&gt;&lt;strong&gt;267&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;5 000 000&lt;/td&gt;&lt;td&gt;killed at 8 GB&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;strong&gt;1 323&lt;/strong&gt;&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;p&gt;(The two last rows are single runs, but for the new fold’s 1 000 000: three runs.) An empty process
-is 5 MB for GHC and 7.5 MB for purust, included above.&lt;/p&gt;
-&lt;p&gt;Fold time, median of the same runs, in seconds. &lt;strong&gt;The load of this shared machine fell from about 20
-to about 10 while these ran, in the order of the columns, so they favour the right-hand side.&lt;/strong&gt; Read
-them as “not slower”, not as ratios.&lt;/p&gt;
+&lt;p&gt;(The last row is one run of each; Haskell’s was not finished after 172 s.) An empty process
+is 5 MB for GHC and 7 MB for purust, included above.&lt;/p&gt;
+&lt;p&gt;Fold time in seconds, the same runs: the median, and the lowest and highest of the five.&lt;/p&gt;
 &lt;table&gt;
-&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-c&lt;/code&gt;&lt;/th&gt;&lt;th&gt;round one&lt;/th&gt;&lt;th&gt;new, &lt;code&gt;Lazy&lt;/code&gt;&lt;/th&gt;&lt;th&gt;new, &lt;code&gt;Later&lt;/code&gt;&lt;/th&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;4.3&lt;/td&gt;&lt;td&gt;4.6&lt;/td&gt;&lt;td&gt;2.1&lt;/td&gt;&lt;td&gt;1.2&lt;/td&gt;&lt;td&gt;1.2&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;5.6&lt;/td&gt;&lt;td&gt;4.6&lt;/td&gt;&lt;td&gt;2.8&lt;/td&gt;&lt;td&gt;1.0&lt;/td&gt;&lt;td&gt;1.0&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;4.3&lt;/td&gt;&lt;td&gt;4.3&lt;/td&gt;&lt;td&gt;2.7&lt;/td&gt;&lt;td&gt;1.3&lt;/td&gt;&lt;td&gt;1.2&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;85&lt;/td&gt;&lt;td&gt;149&lt;/td&gt;&lt;td&gt;29&lt;/td&gt;&lt;td&gt;12&lt;/td&gt;&lt;td&gt;12&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;11&lt;/td&gt;&lt;td&gt;6.5&lt;/td&gt;&lt;td&gt;3.5&lt;/td&gt;&lt;td&gt;1.9&lt;/td&gt;&lt;td&gt;1.7&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;17&lt;/td&gt;&lt;td&gt;9.7&lt;/td&gt;&lt;td&gt;3.1&lt;/td&gt;&lt;td&gt;3.6&lt;/td&gt;&lt;td&gt;3.5&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;24&lt;/td&gt;&lt;td&gt;18&lt;/td&gt;&lt;td&gt;7.9&lt;/td&gt;&lt;td&gt;7.5&lt;/td&gt;&lt;td&gt;7.2&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;random8x3, 10% twice&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;14&lt;/td&gt;&lt;td&gt;7.1&lt;/td&gt;&lt;td&gt;6.0&lt;/td&gt;&lt;td&gt;4.4&lt;/td&gt;&lt;td&gt;3.1&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;30&lt;/td&gt;&lt;td&gt;30&lt;/td&gt;&lt;td&gt;18&lt;/td&gt;&lt;td&gt;16&lt;/td&gt;&lt;td&gt;11&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;th&gt;shape&lt;/th&gt;&lt;th&gt;nodes&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-c&lt;/code&gt;&lt;/th&gt;&lt;th&gt;Haskell &lt;code&gt;-A64m&lt;/code&gt;&lt;/th&gt;&lt;th&gt;round one&lt;/th&gt;&lt;th&gt;round one, new &lt;code&gt;Ref&lt;/code&gt;&lt;/th&gt;&lt;th&gt;new fold, &lt;code&gt;Lazy&lt;/code&gt;&lt;/th&gt;&lt;th&gt;&lt;strong&gt;new fold, &lt;code&gt;Later&lt;/code&gt;&lt;/strong&gt;&lt;/th&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.40 (2.11–2.41)&lt;/td&gt;&lt;td&gt;2.93 (2.91–3.45)&lt;/td&gt;&lt;td&gt;2.10 (1.88–2.38)&lt;/td&gt;&lt;td&gt;1.86 (1.84–2.17)&lt;/td&gt;&lt;td&gt;3.09 (2.79–3.32)&lt;/td&gt;&lt;td&gt;0.72 (0.70–1.02)&lt;/td&gt;&lt;td&gt;0.75 (0.68–1.00)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;fan&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.78 (2.51–2.83)&lt;/td&gt;&lt;td&gt;3.51 (3.49–3.81)&lt;/td&gt;&lt;td&gt;2.30 (2.03–2.31)&lt;/td&gt;&lt;td&gt;1.58 (1.53–1.85)&lt;/td&gt;&lt;td&gt;2.18 (2.17–2.49)&lt;/td&gt;&lt;td&gt;0.56 (0.55–0.87)&lt;/td&gt;&lt;td&gt;0.57 (0.56–0.94)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;2.24 (2.21–2.53)&lt;/td&gt;&lt;td&gt;2.94 (2.93–3.18)&lt;/td&gt;&lt;td&gt;2.15 (1.88–2.17)&lt;/td&gt;&lt;td&gt;2.02 (1.70–2.05)&lt;/td&gt;&lt;td&gt;2.82 (2.52–2.96)&lt;/td&gt;&lt;td&gt;0.71 (0.68–1.01)&lt;/td&gt;&lt;td&gt;0.99 (0.68–1.01)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;tree2&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;35.3 (34.7–35.6)&lt;/td&gt;&lt;td&gt;55.0 (54.9–55.4)&lt;/td&gt;&lt;td&gt;30.4 (30.1–30.6)&lt;/td&gt;&lt;td&gt;19.1 (18.5–19.3)&lt;/td&gt;&lt;td&gt;36.5 (36.2–36.7)&lt;/td&gt;&lt;td&gt;7.12 (6.96–7.41)&lt;/td&gt;&lt;td&gt;6.81 (6.72–7.13)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;diamonds2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;3.13 (3.06–3.37)&lt;/td&gt;&lt;td&gt;4.33 (4.03–4.62)&lt;/td&gt;&lt;td&gt;2.92 (2.89–2.94)&lt;/td&gt;&lt;td&gt;2.73 (2.41–2.76)&lt;/td&gt;&lt;td&gt;3.65 (3.64–3.96)&lt;/td&gt;&lt;td&gt;1.07 (1.07–1.40)&lt;/td&gt;&lt;td&gt;1.08 (1.03–1.36)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;layered8x2&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;4.33 (4.05–4.62)&lt;/td&gt;&lt;td&gt;6.96 (6.62–7.50)&lt;/td&gt;&lt;td&gt;4.09 (4.07–4.35)&lt;/td&gt;&lt;td&gt;3.93 (3.84–4.17)&lt;/td&gt;&lt;td&gt;5.24 (4.97–5.56)&lt;/td&gt;&lt;td&gt;2.04 (2.03–2.38)&lt;/td&gt;&lt;td&gt;2.30 (1.98–2.33)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3&lt;/td&gt;&lt;td&gt;100 000&lt;/td&gt;&lt;td&gt;7.03 (6.75–7.15)&lt;/td&gt;&lt;td&gt;9.60 (9.50–9.80)&lt;/td&gt;&lt;td&gt;7.41 (7.11–7.77)&lt;/td&gt;&lt;td&gt;7.08 (6.79–7.45)&lt;/td&gt;&lt;td&gt;9.23 (8.94–9.37)&lt;/td&gt;&lt;td&gt;4.26 (4.25–4.58)&lt;/td&gt;&lt;td&gt;4.23 (4.14–4.72)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;random8x3, 10% declared twice&lt;/td&gt;&lt;td&gt;30 001&lt;/td&gt;&lt;td&gt;3.88 (3.87–3.89)&lt;/td&gt;&lt;td&gt;5.56 (5.53–5.84)&lt;/td&gt;&lt;td&gt;3.68 (3.66–3.96)&lt;/td&gt;&lt;td&gt;3.76 (3.70–4.08)&lt;/td&gt;&lt;td&gt;4.24 (4.19–4.53)&lt;/td&gt;&lt;td&gt;2.81 (2.77–3.05)&lt;/td&gt;&lt;td&gt;3.01 (2.72–3.04)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;dense32&lt;/td&gt;&lt;td&gt;3 201&lt;/td&gt;&lt;td&gt;11.3 (10.9–11.5)&lt;/td&gt;&lt;td&gt;18.2 (17.9–18.5)&lt;/td&gt;&lt;td&gt;13.2 (13.1–13.6)&lt;/td&gt;&lt;td&gt;11.1 (10.8–11.7)&lt;/td&gt;&lt;td&gt;11.3 (11.0–11.5)&lt;/td&gt;&lt;td&gt;8.57 (8.25–8.58)&lt;/td&gt;&lt;td&gt;8.31 (8.24–8.54)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;chain&lt;/td&gt;&lt;td&gt;1 000 000&lt;/td&gt;&lt;td&gt;34.3 (33.9–35.1)&lt;/td&gt;&lt;td&gt;51.0 (50.6–51.4)&lt;/td&gt;&lt;td&gt;29.1 (28.8–29.7)&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;7.26 (6.94–7.41)&lt;/td&gt;&lt;td&gt;6.81 (6.73–7.13)&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;p&gt;Every row’s result has the same digest in all five columns (counts, order, every dependency and
+&lt;p&gt;How to read the times:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;The new fold is the fastest everywhere&lt;/strong&gt;: Haskell’s takes 1.7 to 4.9 times as long at 100 000 nodes, 5 times at
+1 000 000, and 1.3 to 1.4 times on the two smaller, dense or conflicting graphs. Runs under a second vary by up to
+1.7 times, I think with the processor’s clock (its governor lowers it when idle; not checked); those above 4 s by 15% at most.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Round one’s fold is no faster than Haskell’s on graphs with many shared nodes&lt;/strong&gt; (1.0 to 1.15 times on
+&lt;code&gt;diamonds2&lt;/code&gt;, &lt;code&gt;layered8x2&lt;/code&gt;, &lt;code&gt;random8x3&lt;/code&gt; and &lt;code&gt;dense32&lt;/code&gt;), and 1.1 to 1.9 times as fast without sharing.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Options change little for Haskell.&lt;/strong&gt; A 64 MB nursery is worth up to 17% of the time and costs memory on most shapes; on
+&lt;code&gt;random8x3&lt;/code&gt; and &lt;code&gt;dense32&lt;/code&gt; it is slower. The compacting collector takes 1.2 to 1.6 times as long for 22 to 47% less memory.
+None of it moves Haskell to another order of magnitude, so the comparison with default options is a fair one. purust has no
+collector to tune; its allocator (mimalloc) and its counting without atomics are its defaults too.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;What was wrong before.&lt;/strong&gt; This table said that Haskell took 2.7 to 7.1 times as long as the new fold, 6.5 on
+&lt;code&gt;diamonds2&lt;/code&gt; and 4.9 on &lt;code&gt;layered8x2&lt;/code&gt;, where it takes 2.9 and 1.9. It also showed the compacting
+collector &lt;em&gt;faster&lt;/em&gt; than the default one on the graphs with sharing, which was the load falling while the columns were filled. It had a
+warning not to read ratios in it; it should not have been published.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Every row’s result has the same digest in all the columns (counts, order, every dependency and
 dependant list, conflicts).&lt;/p&gt;
 &lt;h4 id="whose-cost-was-it"&gt;Whose cost was it?&lt;/h4&gt;
 &lt;p&gt;&lt;strong&gt;The port’s&lt;/strong&gt; (it went away without touching purust):&lt;/p&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;em&gt;The graph as maps of lists, and the recursion.&lt;/em&gt; The largest part on graphs without sharing: 451
-to 91 MB on the chain. The recursion is also what overflowed the stack.
+&lt;li&gt;&lt;em&gt;The graph as maps of lists, and the recursion.&lt;/em&gt; The largest part on graphs without sharing: 452
+to 94 MB on the chain. The recursion is also what overflowed the stack.
 &lt;/li&gt;
 &lt;li&gt;&lt;em&gt;Remembering the expansion.&lt;/em&gt; The largest part on graphs with sharing: &lt;code&gt;Lazy&lt;/code&gt; against &lt;code&gt;Later&lt;/code&gt; is
-the only difference between the last two columns, 433 to 42 MB and 1 441 to 15 MB. Haskell pays
+the only difference between the last two columns, 433 to 43 MB and 1 441 to 15 MB. Haskell pays
 this as well.
 &lt;/li&gt;
-&lt;li&gt;&lt;em&gt;String &lt;code&gt;Ref&lt;/code&gt;s&lt;/em&gt;: little. Round one’s fold with the new &lt;code&gt;Ref&lt;/code&gt;s alone saves 3 to 9%, and was up to 2.4
-times &lt;strong&gt;slower&lt;/strong&gt; (4.8 against 2.1 s on the chain). Its graph also became generic in the evaluation
+&lt;li&gt;&lt;em&gt;String &lt;code&gt;Ref&lt;/code&gt;s&lt;/em&gt;: little. Round one’s fold with the new &lt;code&gt;Ref&lt;/code&gt;s alone saves 3 to 9%, and is up to 1.9
+times &lt;strong&gt;slower&lt;/strong&gt; (last table). Its graph also became generic in the evaluation
 monad. Which of the two costs the time was not looked into.
 &lt;/li&gt;
 &lt;/ul&gt;
@@ -12228,7 +12304,7 @@ with real data.&lt;/p&gt;
 hashes, SCRAM and the clock, and four pinned crates (&lt;code&gt;base64&lt;/code&gt;, &lt;code&gt;hmac&lt;/code&gt;, &lt;code&gt;sha2&lt;/code&gt;, &lt;code&gt;md-5&lt;/code&gt;). PostgreSQL is reached
 as salmon does, through &lt;code&gt;psql&lt;/code&gt;: no driver was needed or tried. It is ordinary Rust; the binding is a
 type signature, and an &lt;code&gt;Err&lt;/code&gt; becomes an exception PureScript can catch. This was the easy part.&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;In time&lt;/strong&gt; (measured, five loops each, load about 10):&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;In time&lt;/strong&gt; (measured on 2026-12-23, five loops each, both programs in turns in the same container, load about 10):&lt;/p&gt;
 &lt;table&gt;
 &lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;port&lt;/th&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;start a process, feed it, collect its output&lt;/td&gt;&lt;td&gt;0.9 to 1.9 ms&lt;/td&gt;&lt;td&gt;0.8 to 2.1 ms&lt;/td&gt;&lt;/tr&gt;
@@ -12239,7 +12315,8 @@ type signature, and an &lt;code&gt;Err&lt;/code&gt; becomes an exception PureScr
 &lt;p&gt;A bash loop starting &lt;code&gt;true&lt;/code&gt; takes 1.7 to 1.9 ms per process on the same machine: the process is the
 cost, the layer is not. The Haskell file figures are for &lt;code&gt;Data.Text.IO.readFile&lt;/code&gt;, which decodes by the
 locale; a &lt;code&gt;ByteString&lt;/code&gt; read was not measured.&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;Whole runs&lt;/strong&gt; (measured, five each). “Own peak” is the process without its children.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Whole runs&lt;/strong&gt; (measured on 2026-12-23, five each, both in the same container with the same limits, but the five of one and
+then the five of the other). “Own peak” is the process without its children.&lt;/p&gt;
 &lt;table&gt;
 &lt;tr&gt;&lt;th&gt;&lt;/th&gt;&lt;th&gt;Haskell&lt;/th&gt;&lt;th&gt;port&lt;/th&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;binary, stripped, stripped and gzipped&lt;/td&gt;&lt;td&gt;65.1, 41.1, 9.9 MB&lt;/td&gt;&lt;td&gt;6.6, 5.6, 2.0 MB&lt;/td&gt;&lt;/tr&gt;
@@ -12292,11 +12369,12 @@ build of the migrator without &lt;code&gt;serve&lt;/code&gt; (the &lt;code&gt;ht
 not compile) should be measured first.&lt;/p&gt;
 &lt;h3 id="what-was-run-and-what-was-not"&gt;What was run, and what was not&lt;/h3&gt;
 &lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; purust 1.0.0, the same pinned release as round one, in a rootless container without credentials or home; its
-output built with cargo for x86_64 glibc; the memory table and digests above; the migrator comparison
-in disposable containers with throwaway data; &lt;code&gt;purs&lt;/code&gt; 0.15.17 on both, and the core on Node. The machine was shared
-throughout, with a load average between 8 and 24.&lt;/p&gt;
+output built with cargo for x86_64 glibc; the memory and fold tables and their digests (again on 2026-12-24, with
+Haskell in the same image); the migrator comparison
+in disposable containers with throwaway data; &lt;code&gt;purs&lt;/code&gt; 0.15.17 on both, and the core on Node. The rest ran on a
+shared machine, with a load average between 8 and 24.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Not run:&lt;/strong&gt; aarch64 and static builds of the migrator (round one did both for the core); purust
-from source or at a newer commit; a memory-optimised Haskell fold; &lt;code&gt;run serve&lt;/code&gt; in any form; anything
+from source or at a newer commit; a memory-optimised Haskell fold; &lt;code&gt;leak&lt;/code&gt; and the migrator again on the idle machine; &lt;code&gt;run serve&lt;/code&gt; in any form; anything
 outside containers. The experiment’s &lt;code&gt;haskell-ref/&lt;/code&gt; program gained &lt;code&gt;mem&lt;/code&gt; and &lt;code&gt;ffi&lt;/code&gt; commands; no salmon
 package was changed.&lt;/p&gt;
 &lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-two.html" rel="alternate"/><summary type="text">Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact</summary></entry></feed>
