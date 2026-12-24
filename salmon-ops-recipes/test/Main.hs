@@ -2,6 +2,7 @@ module Main (main) where
 
 import qualified Test.AccountOrderingSpec as AccountOrderingSpec
 import qualified Test.AptRepositorySpec as AptRepositorySpec
+import qualified Test.AgentsExeSpec as AgentsExeSpec
 import qualified Test.AmendNodeSpec as AmendNodeSpec
 import qualified Test.BuiltinCardsSpec as BuiltinCardsSpec
 import qualified Test.CardTemplateSpec as CardTemplateSpec
@@ -373,6 +374,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DaemonSpec.tests
             , DetachedSpec.tests
             , DirectiveStdinSpec.tests
+            , AgentsExeSpec.tests
             , BinaryOutputSpec.tests
             , ConsoleEncodingSpec.tests
             , RemoteOutputSpec.tests

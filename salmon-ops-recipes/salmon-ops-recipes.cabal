@@ -46,6 +46,7 @@ library
                    , SreBox.TunnelSidecar
                    , SreBox.Experiments
                    , SreBox.Experiments.Names
+                   , SreBox.AgentsExe
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
                    , SreBox.FollowService
@@ -249,6 +250,7 @@ test-suite salmon-ops-recipes-test
                     , Test.HeavyLease
                     , Test.HeavyLeaseSpec
                     , Test.CheckSpec
+                    , Test.AgentsExeSpec
                     , Test.AmendNodeSpec
                     , Test.CardTemplateSpec
                     , Test.BuiltinCardsSpec
