@@ -7,9 +7,9 @@ catalogue S1–S8, in `SreBox.PostgresPair` (`member`, `seedMember` via
 `Test.PostgresSwitchoverSpec` and `Test.PgPairDemoSpec`. The paragraphs
 below record how it got there; where an earlier one says something is not
 done (the re-seeding half of phase 6), a later one says it since was.
-Still open: the questions at the end (`pair_synchronous` is not offered;
-the old `primaryReplicationSetup`/`standbyReplicationSetup` still exist
-beside the symmetric members). Kept as the design record.
+Still open: the questions at the end (`pair_synchronous` is not offered).
+The old `primaryReplicationSetup`/`standbyReplicationSetup` are deprecated in
+favour of the symmetric members, and still there. Kept as the design record.
 
 Done: the prerequisites P1-P5; the state table and the probe
 (`SreBox.PostgresPair`, phase 2), covered at Layer 0 including every
@@ -192,8 +192,7 @@ Both machines get the same configuration, whichever is primary today:
 switchover then changes exactly one node's declaration, the role node's, and
 under `run serve` (I6) the members are not marked `Stale` by it. This replaces
 the `primaryReplicationSetup`/`standbyReplicationSetup` asymmetry for this
-recipe. Those two stay for the existing fixture and
-`Test.PostgresReplicationSpec`.
+recipe. Those two are deprecated (see the open questions, answered there).
 
 The rewind role needs a plain login, not a replication one, with `EXECUTE` on
 `pg_ls_dir(text, boolean, boolean)`, `pg_stat_file(text, boolean)`,
@@ -659,9 +658,16 @@ unpromotable.
   reloadable `primary_conninfo`. The templates already need 13 for
   `DROP DATABASE ... WITH (FORCE)`.
 - **Should the symmetric members replace `primaryReplicationSetup` /
-  `standbyReplicationSetup`,** once the fixture and
-  `PostgresReplicationSpec` are ported? They are strictly less capable, and
-  they are where P1 and P3 live.
+  `standbyReplicationSetup`?** *Answered (feature `d356b623`): yes, by
+  deprecating the two, not removing them.* `Test.PostgresReplicationSpec` and
+  `Test.PostgresSwitchoverSpec` stand their machines up with `pairOp` and
+  `pair_seed`. The two functions are part of a released library, still render
+  what they did, and do one thing the pair does not: they run on the machine
+  they configure, with no controller, and one primary may have several
+  standbys. `salmon-pgpair` already is the hand-run binary on the symmetric
+  members, so `salmon-postgres-replication-fixture` was not rewritten into a
+  second one: it stays on the two functions, and goes when they do. When to
+  remove them is the owner's.
 - **Controller placement for real deployments.** *Answered:* in the harness it
   is the test process; for a low-SLA service it is whatever machine runs
   `run up` or `run serve` for the pair, and it must not be one of the two

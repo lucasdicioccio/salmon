@@ -312,6 +312,8 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                   , PatroniFailoverSpec.sandboxTests
                   , -- shims ssh on PATH (unknown logins go to the real one)
                     PgPairUnplannedFailoverSpec.sandboxTests
+                  , -- the same lab, and the same shim
+                    PostgresReplicationSpec.sandboxTests
                   , PatroniQuorumSpec.sandboxTests
                   , PatroniPartitionSpec.sandboxTests
                   , PatroniHaproxyPartitionSpec.sandboxTests
@@ -332,7 +334,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , CronTaskVmSpec.vmTests
                         , Arm64EmulationVmSpec.vmTests
                         , HardResetVmSpec.vmTests
-                        , PostgresReplicationSpec.tests
+                        , PostgresReplicationSpec.vmTests
                         , PostgresSwitchoverSpec.tests
                         , PgBackupSpec.tests
                         , PgPairDemoSpec.tests
@@ -458,6 +460,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , PatroniJoinSpec.tests
             , PgBackRestSpec.tests
             , PostgresPairSpec.tests
+            , PostgresReplicationSpec.tests
             , PostgresPairPrereqsSpec.tests
             , AppInstanceSpec.tests
             , PostgresTemplateSpec.tests

@@ -4,8 +4,8 @@
 {- | Layer 3 guest fixtures, built where the guest's glibc is (feature
 @07b258be@, bug @4c42a9dc@).
 
-A binary the qemu specs copy into a guest (@salmon-postgres-replication-fixture@,
-@salmon-wireguard-mesh-fixture@, @salmon-pg-backup@, @salmon-migrator@) links
+A binary the qemu specs copy into a guest (@salmon-wireguard-mesh-fixture@,
+@salmon-pg-backup@, @salmon-migrator@) links
 against the glibc of the machine that built it. Built on a newer host than the
 guest (Ubuntu 26.04, glibc 2.43, against a Debian 13 guest, glibc 2.41) it does
 not load there. These nodes build those binaries instead in a rootless podman
@@ -259,7 +259,9 @@ data GuestBuild = GuestBuild
     }
     deriving (Eq, Show)
 
--- | Every binary a Layer 3 spec copies into a guest.
+-- | Every binary a Layer 3 spec copies into a guest, and
+-- @salmon-postgres-replication-fixture@, which none copies since feature
+-- @d356b623@ (left here so that the default directive stays what it was).
 defaultTargets :: [Text]
 defaultTargets =
     [ "salmon-postgres-replication-fixture"

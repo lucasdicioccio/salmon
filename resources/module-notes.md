@@ -9874,6 +9874,28 @@ systemd's `NeedDaemonReload`. `restartCluster` and `promoteCluster` stay uncondi
 restart is not a state, and "not in recovery" is a fact about a *pair* of machines that one of
 them cannot answer alone.
 
+**`primaryReplicationSetup`/`standbyReplicationSetup` are deprecated, not removed (feature `d356b623`).** The pair's
+symmetric `member` and `seedMember` replace them. Kept because they are in a released library, render what they did
+(pinned in `Test.PostgresReplicationSpec.tests`), and are not strictly less capable: they run on the machine itself,
+with no controller, and one primary may have several standbys. The nodes they are made of are not deprecated.
+`salmon-postgres-replication-fixture` stays on the two (with `-Wno-deprecations`) and goes with them: `salmon-pgpair`
+is already the same thing on the pair. No spec copies it into a guest any more; it is still in
+`GuestFixtures.defaultTargets`, only so that the default directive stays what it was.
+- `Test.PostgresReplicationSpec` runs two scenarios at Layer 2 (`sandboxTests`, in `Test.PgPairUnplannedFailoverSpec`'s
+  podman lab) and Layer 3 (`vmTests`): `pairOp` with `pair_seed`, then a second pass, a promoted standby, a stranger's
+  cluster; and a standby made by the old clone script adopted by a pair (same data directory inodes, and it goes on
+  streaming with the *old* slot, which the pair never drops). `Test.PostgresSwitchoverSpec.buildPair` stands its
+  machines up with `pairOp` too, where it copied the fixture.
+- Read in the code, not changed: `pairOp` runs both `member` nodes before the seed, so on a stranger's cluster that is
+  a primary the pair has already set its settings, `pg_hba` lines and two roles by the time the clone refuses it. The
+  stranger's data is not touched.
+- **Run (2026-12-24, PostgreSQL 17 on Debian trixie, rootless podman):** Layer 0 and Layer 2 above. The code of the two
+  Layer 3 specs was also run, by a throwaway harness, on two such containers in place of the guests (ssh replaced by
+  `podman exec`): both replication scenarios and seven of the
+  eight switchover cases passed; the eighth, split brain, needs the controller's own ssh cut, which that stand-in
+  cannot do. The full `salmon-ops-recipes`
+  suite passed (4719, the qemu tier skipped). **Not run:** either spec on qemu guests since this change.
+
 `Salmon.Builtin.Nodes.PgTurret` (in `salmon-ops-recipes-experimental`, used by no recipe) makes one
 cluster ship its log lines through the `pg_turret` extension: `pgTurret` is the artifact's files
 (`pg-turret-file`, compared byte for byte), then `preloadLibrary`, then `restartClusterIfPending`,

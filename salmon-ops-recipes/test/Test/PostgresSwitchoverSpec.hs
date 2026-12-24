@@ -12,11 +12,9 @@ left behind comes back as a standby of the new primary through @pg_rewind@
 rather than a re-clone, and that running the whole thing again when it is
 already true changes nothing.
 
-It reuses the two rootfses and the fixture binary of
-"Test.PostgresReplicationSpec" (see that module for what they need and how
-to build them), plus what a switchover needs and plain replication does not:
-a rewind role, and @pg_hba.conf@ lines on /both/ machines, since after the
-first switchover each of them has to accept the other streaming from it.
+It reuses the two rootfses of "Test.PostgresReplicationSpec" (see that
+module for what they need and how to build them). Each case starts from a pair
+the recipe itself stood up ('buildPair': 'Pair.pairOp' with B seeded from A).
 -}
 module Test.PostgresSwitchoverSpec (tests) where
 
@@ -67,11 +65,10 @@ data directory was touched, which is the assertion a refusal is actually
 about.
 -}
 refusesAStrangersCluster :: IO ()
-refusesAStrangersCluster = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+refusesAStrangersCluster = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "on-the-real-cluster"
             waitForRows b ["on-the-real-cluster"]
@@ -127,11 +124,10 @@ switchover. The test asserts the write survives, which is the only assertion
 that can tell that apart from a promotion that happened to be quick.
 -}
 recoversFromBothStopped :: IO ()
-recoversFromBothStopped = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+recoversFromBothStopped = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "before-the-maintenance-window"
             waitForRows b ["before-the-maintenance-window"]
@@ -176,17 +172,15 @@ throwing a machine's data away and therefore an operator's, so the check says
 nothing at all.
 -}
 theSlotBudgetBoundsTheDisk :: IO ()
-theSlotBudgetBoundsTheDisk = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+theSlotBudgetBoundsTheDisk = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "before-the-slot-budget"
 
-            -- one switchover first, so that the slot in play is the pair's
-            -- own: what the fixture set up streams with a slot of the
-            -- fixture's making, and this is a test about the pair's.
+            -- one switchover first, so that the slot in play is the one a
+            -- rejoin made: A's, on B.
             let p = pairWith a b Pair.B
             passOrExplain "the switchover" p
             assertStandbyOf a testVmAddr2
@@ -279,11 +273,10 @@ refuses again. Only 'SreBox.PostgresPair.pair_may_discard', which names the
 side whose writes may go, turns either one into an action.
 -}
 splitBrainIsRewound :: IO ()
-splitBrainIsRewound = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+splitBrainIsRewound = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "replicated-before-the-partition"
             waitForRows b ["replicated-before-the-partition"]
@@ -362,11 +355,10 @@ declaration it keeps through a partition; the second is empty the moment the
 connection drops.
 -}
 holdsThroughAPartition :: IO ()
-holdsThroughAPartition = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+holdsThroughAPartition = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "before-the-partition"
             waitForRows b ["before-the-partition"]
@@ -421,11 +413,10 @@ are hard to tell apart afterwards -- same rows, same system identifier, same
 timeline -- so the test holds on to something only a re-clone destroys.
 -}
 failsOverFromACrash :: IO ()
-failsOverFromACrash = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+failsOverFromACrash = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             resetRows a
             insertRow a "replicated-before-the-crash"
             waitForRows b ["replicated-before-the-crash"]
@@ -476,11 +467,10 @@ machines' side. The direction alternates, so each @k@ lands part-way through
 a switchover going the other way than the last one did.
 -}
 resumesAfterInterruption :: IO ()
-resumesAfterInterruption = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+resumesAfterInterruption = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             insertRow a "before-any-interruption"
 
             forM_ (zip [1 :: Int, 2, 3] (cycle [Pair.B, Pair.A])) $ \(k, side) -> do
@@ -554,11 +544,10 @@ replPgpass = "/etc/postgresql/salmon-replication.pgpass"
 rewindPgpass = "/etc/postgresql/salmon-rewind.pgpass"
 
 switchesOverAndBack :: IO ()
-switchesOverAndBack = requirePgVmPrereqs $ do
-    fixtureBin <- resolveFixtureBinary
+switchesOverAndBack = requirePgVmPrereqs $
     withVmAt testVmAddr primaryRootfs $ \a ->
         withVmAt testVmAddr2 standbyRootfs $ \b -> do
-            buildPair a b fixtureBin
+            buildPair a b
             insertRow a "before-any-switchover"
 
             -- A -> B
@@ -629,60 +618,37 @@ pairWith a b side =
 
 -------------------------------------------------------------------------------
 
-{- | A pair as it stands before any switchover: A primary, B its standby,
-and both machines ready to swap those roles.
+{- | A pair as it stands before any switchover, built by the recipe: A
+primary, B seeded from it, and both machines ready to swap those roles.
 -}
-buildPair :: VmAccess -> VmAccess -> FilePath -> IO ()
-buildPair a b fixtureBin = do
-    -- whatever the last spec left: A may well be a standby of B, and the
-    -- fixture's primary half cannot run on a read-only server.
+buildPair :: VmAccess -> VmAccess -> IO ()
+buildPair a b = do
+    -- whatever the last spec left: A may well be a standby of B, and B is
+    -- only seeded from a primary.
     ensurePrimary a
     resetCluster b
-    mapM_ (\(vm, path) -> scpToVm vm fixtureBin path) [(a, "/root/fixture"), (b, "/root/fixture")]
-    mapM_ (\vm -> sshOrDie vm ["chmod", "+x", "/root/fixture"]) [a, b]
-    runFixture a ["primary", Text.unpack testVmAddr2 <> "/32"]
-    runFixture b ["standby", Text.unpack testVmAddr]
+    mapM_ writePasswords [a, b]
+    ok <- runUp (Pair.pairOp silent declared)
+    unless ok $ do
+        obsA <- Pair.observe declared Pair.A
+        obsB <- Pair.observe declared Pair.B
+        fail ("the pair could not be built:\n  A: " <> show obsA <> "\n  B: " <> show obsB)
     waitForStandby b
-    prepareForSwitchover a b
-
-{- | What a switchover needs and plain streaming replication does not: a
-rewind role, its password file and the replication one on both machines, and
-@pg_hba.conf@ lines letting each machine be the other's primary.
-
-The role and its grants are created on the primary only, since roles and
-grants are catalog rows and reach the standby through the WAL like any other.
--}
-prepareForSwitchover :: VmAccess -> VmAccess -> IO ()
-prepareForSwitchover a b = do
-    psqlOrDie a . unwords $
-        [ "DO $$ BEGIN CREATE ROLE rewinder LOGIN PASSWORD '" <> rewindPassword <> "';"
-        , "EXCEPTION WHEN duplicate_object THEN NULL; END $$;"
-        , "GRANT EXECUTE ON FUNCTION pg_ls_dir(text, boolean, boolean) TO rewinder;"
-        , "GRANT EXECUTE ON FUNCTION pg_stat_file(text, boolean) TO rewinder;"
-        , "GRANT EXECUTE ON FUNCTION pg_read_binary_file(text) TO rewinder;"
-        , "GRANT EXECUTE ON FUNCTION pg_read_binary_file(text, bigint, bigint, boolean) TO rewinder;"
-        ]
-    mapM_ prepareMachine [(a, testVmAddr2), (b, testVmAddr)]
   where
-    prepareMachine (vm, peer) = do
+    declared = (pairWith a b Pair.A){Pair.pair_seed = Just Pair.B}
+
+    -- the roles and the pg_hba.conf lines are the pair's own; only the
+    -- secrets are not
+    writePasswords vm =
         sshOrDie vm
             [ "bash"
             , "-c"
             , quoteForRemoteShell . unwords $
                 [ "set -e;"
-                , "version=$(pg_lsclusters --no-header | awk '{print $1}' | sort -n | tail -n1);"
-                , "hba=/etc/postgresql/$version/main/pg_hba.conf;"
-                , line "host replication replicator " peer <> ";"
-                , line "host all rewinder " peer <> ";"
                 , writePgpass replPgpass "replicator" replPassword <> ";"
-                , writePgpass rewindPgpass "rewinder" rewindPassword <> ";"
-                , "pg_ctlcluster \"$version\" main reload"
+                , writePgpass rewindPgpass "rewinder" rewindPassword
                 ]
             ]
-
-    line prefix peer =
-        let l = prefix <> Text.unpack peer <> "/32 md5"
-         in "grep -qxF '" <> l <> "' \"$hba\" || echo '" <> l <> "' >> \"$hba\""
 
     -- .pgpass format, which is what primary_conninfo's passfile= and
     -- pg_rewind's PGPASSFILE both read: host:port:database:user:password.

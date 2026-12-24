@@ -1669,7 +1669,17 @@ cluster), a @pg_hba.conf@ entry authorizing the standby, and the physical
 replication slot the standby will stream from. Does /not/ create the
 replication role itself — do that once via 'replicationUser' (it's shared
 infrastructure, not per-standby).
+
+Deprecated, not removed: it renders what it always did. For two machines,
+declare a pair (@SreBox.PostgresPair@ in @salmon-ops-recipes@), whose members
+are configured alike, so that the primary can move, and which adopts a standby
+'standbyReplicationSetup' made without cloning it again. It needs a third
+machine that reaches both over ssh. For more than two machines, see
+"Salmon.Builtin.Nodes.Patroni". The nodes this is made of ('alterSystemSet',
+'allowReplicationFrom', 'replicationSlot', 'restartClusterIfPending') are not
+deprecated.
 -}
+{-# DEPRECATED primaryReplicationSetup "Declare the two machines with SreBox.PostgresPair (salmon-ops-recipes), or use Patroni for more than two; this fixes which machine is the primary." #-}
 primaryReplicationSetup ::
     Reporter Report ->
     Track' (Binary "psql") ->
@@ -1689,7 +1699,13 @@ primaryReplicationSetup r psql pgctl port name tuning replRole cidr slot =
     restartOp = restartClusterIfPending r pgctl port name `inject` applySettings
     applySettings = op "pg-primary-wal-settings" (deps $ fmap (uncurry (alterSystemSet r psql port)) (replicationSettings tuning)) id
 
--- | Clones 'StandbySetup's cluster off its primary via @pg_basebackup -R@ and starts it as a streaming standby.
+{- | Clones 'StandbySetup's cluster off its primary via @pg_basebackup -R@ and starts it as a streaming standby.
+
+Deprecated with 'primaryReplicationSetup', and not removed either: the pair's
+@pair_seed@ is the same clone behind the same guard
+('cloneFromPrimaryScriptWith').
+-}
+{-# DEPRECATED standbyReplicationSetup "Declare the two machines with SreBox.PostgresPair (salmon-ops-recipes) and pair_seed, or use Patroni for more than two." #-}
 standbyReplicationSetup :: Reporter Report -> Track' (Binary "pg_ctlcluster") -> StandbySetup -> Op
 standbyReplicationSetup r pgctl setup =
     withBinary pgctl pgctlRun cmd $ \run ->
