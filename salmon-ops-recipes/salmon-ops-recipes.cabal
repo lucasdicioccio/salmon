@@ -287,6 +287,7 @@ test-suite salmon-ops-recipes-test
                     , Test.BinarySpec
                     , Test.DaemonSpec
                     , Test.DetachedSpec
+                    , Test.DirectiveStdinSpec
                     , Test.DagSpec
                     , Test.DagPerNodeSpec
                     , Test.DagReference
