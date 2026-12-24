@@ -11725,9 +11725,9 @@ refuses a login or query in an address and a key over plain http. **Limit**: a k
 `agents-exe check`, **which exits 0 when it cannot load an agent**: its output is read. Found on the real run, where the first version
 trusted the exit code and a broken template took the service down.
 
-**Hardening** leaves rootless podman working (for sessions in containers, card `a9ee91fb`): no `NoNewPrivileges`, namespace,
+**Hardening** leaves rootless podman working (for sessions in containers, below): no `NoNewPrivileges`, namespace,
 device, `/proc` or capability restriction. Not `ProtectHome=yes` but `InaccessiblePaths=-/home -/root`: `ProtectHome` takes `/run/user` away, and with
-`XDG_RUNTIME_DIR` elsewhere Ubuntu's AppArmor profile stops pasta. That card needs lingering, `XDG_RUNTIME_DIR` and subuids for the account.
+`XDG_RUNTIME_DIR` elsewhere Ubuntu's AppArmor profile stops pasta.
 
 **Run (2026-12-24)**, an Ubuntu 26.04 virtual machine (ufw on, `salmon-sites` applied before, a self-made certificate, stand-ins
 for GitHub and for two LLM services), by the two commands of the guide over ssh:
@@ -11746,6 +11746,64 @@ Layer 0: `Test.AgentsExeSpec`, `Test.PublicSitesSpec`, `Test.NginxEdgeSpec`.
 
 **Not run**: a real LLM service, a flavor other than `OpenAIv1`, a browser on the page, a real sign-in, `run serve`, a login other than one with
 passwordless sudo, an arm64 server, `--binaries`, an upgrade between two versions of agents-exe.
+
+### `SreBox.AgentsExe.Sessions`: a rootless Podman container per conversation (card `a9ee91fb`)
+
+agents-exe runs on the machine, not in a container, and starts its containers itself; no socket is shared. Without `agents_sessions`
+the rendering is what it was, pinned by hash in `Test.AgentsExeSpec` (computed on the code before).
+
+**The account** (`accountReady`): packages, a range of subordinate ids (`freeRange`: above all others of both files), lingering,
+its user manager started. `run down` disables lingering and stops the manager; it keeps the ids, because the files of the kept
+snapshots belong to them. `sessions.conf`, a second drop-in, has what needs the account's number.
+- **agents-exe runs in a scope of the account's user manager** (`amongItsContainers`: `systemd-run --user --scope`). Found on the real
+  run: from a system service's control group `podman run` works and `podman exec` gets `cgroup.procs: Permission denied`, as a process may
+  only be moved from below a group its user owns. The unit still has the process id, the mounts and the restart policy, but **a
+  resource limit put on the unit would not hold for the program**.
+- `ExecStartPre=+runuser ... podman unshare true`: the first Podman command of a boot makes the namespace all others join. Made in the
+  unit, it would have the unit's private view of the files.
+
+**Images** (`Podman.buildImageFrom`): the Containerfile's text is in the directive and on Podman's stdin, so there is no context to
+`COPY` from. A label has the text's hash and `check` reads it. A pulled image is `FROM X`, so agents name one kind of image. The
+unit's files wait for the images, but the unit does not read them: a rebuild restarts nothing. A container keeps the image it was made from.
+
+**What a container reaches** (`guardRules`): pasta connects as the account, so `meta skuid` on the account holds for the
+containers as well. Refused: every address of the machine, private, shared and link-local networks. Accepted: port 53 anywhere, `reach`, and
+loopback, **for the account's own processes only**: pasta forwards no loopback. `skuid` is empty on packets the kernel sends without a
+socket, hence a chain entered on a match and not a rule on "not". pasta gives the container the machine's own main address: a
+container that connects to it talks to itself, and reaches the machine at `host.containers.internal`. Test there.
+- agents-exe is under the same rules. `agents-endpoints` asks as the account and as root, and fails, naming `reach`, when only the account is refused.
+- `nft flush ruleset` opens this until the next start or `run up`, as for the port.
+
+**The disk limit** (`trimScript`, a job every ten minutes as the account): it measures the store without the layers of images that
+are no snapshot. It removes, oldest first and each session's newest last, only what has the label `agents-exe.host=NAME` **and** the exact name
+agents-exe gives; `podman rm` without force refuses the rest. If Podman or `du` fails nothing is removed. agents-exe's own
+`--session-sandbox-disk-quota-mb` is not used: it counts the base image again in each snapshot, and frees only snapshots of the session that asks.
+**Limits**: a running container's disk is not bounded; a session whose snapshot went stays failed until `recover` with `discard`.
+
+Each file of `/usr/local/lib/NAME` but the binary has a directory of its own: `run down` removes a file's directory with it. The first
+version had the script beside the binary, and `run down` failed on a directory that was not empty.
+
+**Taking `sessions` out of `agents.json`** leaves the drop-in, the timer and lingering: `run down` with the old file first.
+
+**Run (2026-12-24)**, an Ubuntu 26.04 virtual machine (Podman 5.7), a stand-in for the LLM, the guide's commands over ssh, two images
+(one built, one pulled):
+- a session runs a script, on both images; memory and CPU limits in its control group;
+- from inside: https to the internet works; refused at `host.containers.internal` and the bridge's address: agents-exe's port, a service on all
+  addresses, one on loopback, ssh, nginx; also the network's gateway and the metadata address. With the table deleted the service, ssh and the
+  gateway answer; with it back they do not. `reach` opens the named port and not the next one;
+- the state, the key file and another user's file: not there, also by `/proc/1/root`; no `mount`, no device node, the tool's directory read-only;
+- a reboot: the session goes on with its files, in the snapshot's image;
+- an image built again with a session running: same agents-exe process, the session keeps image and background process, a new one gets the new image;
+- the same directive twice: nothing restarted or built;
+- idle for five minutes: saved, removed, and back with its files at the next message; one conversation past `running` is refused;
+- a limit of 100 MB with 260 used: six snapshots removed; another image and stopped container of the account, the images and the running
+  session's snapshot kept. `discard`, then `resume`: the session starts again from the image;
+- the service restarted (containers saved) and killed with `SIGKILL` (the container and its process go on);
+- `run down` twice, `run up`: the sessions go on. The key in no argument, environment or report.
+Layer 0: `Test.AgentsExeSpec`, with the trim script against a stand-in for Podman (QuickCheck).
+
+**Not run**: a real LLM service, `run serve`, Debian or Podman 4, an image of a registry with a login, an
+IPv6 address of the internet, a script that tries to break out of its container.
 
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 

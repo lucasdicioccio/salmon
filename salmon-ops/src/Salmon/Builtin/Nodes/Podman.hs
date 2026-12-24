@@ -2,7 +2,7 @@ module Salmon.Builtin.Nodes.Podman where
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension
-import Salmon.Builtin.Nodes.Binary (Binary, Command (..), CommandIO (..), checkExitCode, withBinary, withBinaryIO)
+import Salmon.Builtin.Nodes.Binary (Binary, Command (..), CommandIO (..), Invoker, checkExitCode, invokerRef, untrackedInvokerExec, untrackedInvokerOutput, withBinary, withBinaryIO, withInvokerStdin)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -17,6 +17,7 @@ import qualified Data.ByteString.Char8 as ByteString
 import Data.Char (isHexDigit)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
@@ -37,6 +38,7 @@ import System.Process.ListLike (CreateProcess (..), proc)
 data Report
     = PullImage !Registry !Image !Binary.Report
     | BuildImage !FilePath !TagName !Binary.Report
+    | BuildImageFrom !TagName !Binary.Report
     | PushImage !(Maybe AuthFile) !TagName !Binary.Report
     | PushImageById !(Maybe AuthFile) !ImageId !TagName !Binary.Report
     | -- | The manifest digest a 'pushImageId' push wrote at the destination.
@@ -223,6 +225,48 @@ buildNotes :: BuildOptions -> [Text]
 buildNotes opts =
     maybe [] (\c -> ["build context: " <> Text.pack c]) opts.buildContext
         <> maybe [] (\t -> ["target stage: " <> t]) opts.buildTarget
+
+{- | An image built from the text of a Containerfile, in the store of
+whoever the 'Invoker' is, and built again when the text is another one. There
+is no build context: @COPY@ and @ADD@ take from other images, from the web
+(@ADD URL@) or from the file itself (@COPY \<\<EOF@), not from a directory.
+@FROM NAME@ alone is a pulled image under a name of one's own.
+
+The text's hash is a label of the image ('containerfileLabel') and the check
+reads it, so a text that has not changed is not built again: a newer base
+image or package behind the same words is not noticed.
+
+The new image takes the tag. Containers of the one before go on with it; it is
+removed (an untagged image with the label, which no container uses) by this
+build or a later one.
+-}
+buildImageFrom :: Reporter Report -> Invoker "podman" -> Text -> TagName -> Op
+buildImageFrom r podman containerfile tagname =
+    withInvokerStdin podman podmanCommand (BuildText hash tagname) (Text.encodeUtf8 containerfile) $ \build ->
+        op "podman-build" nodeps $ \actions ->
+            actions
+                { help = "builds the image " <> tagname
+                , notes = ["containerfile content-hash: " <> hash]
+                , ref = invokerRef podman "podman-build" tagname
+                , check = do
+                    (code, out, _) <- untrackedInvokerOutput podman podmanCommand (ImageLabel containerfileLabel tagname) ""
+                    pure $
+                        if code == ExitSuccess && Text.strip (Text.decodeUtf8Lenient out) == hash
+                            then Success
+                            else Failure (tagname <> " is not the image of this containerfile")
+                , up = do
+                    build r'
+                    -- what is left behind is found again by the next build
+                    void (untrackedInvokerOutput podman podmanCommand (PruneLabelled containerfileLabel) "")
+                , down = untrackedInvokerExec podman podmanCommand (RmiTag tagname) "" (contramap (RemoveBuiltImage tagname) r)
+                }
+  where
+    hash = FS.hashBytes (Text.encodeUtf8 containerfile)
+    r' = contramap (BuildImageFrom tagname) r
+
+-- | The label 'buildImageFrom' keeps the hash of a Containerfile's text in.
+containerfileLabel :: Text
+containerfileLabel = "salmon.containerfile"
 
 {- | The id of an image in the local store, as @podman image inspect
 --format {{.Id}}@ prints it: 64 lowercase hex digits, no @sha256:@ prefix.
@@ -858,6 +902,12 @@ data PodmanCommand
     | -- | 'BuildWith' 'defaultBuildOptions'.
       Build !FilePath !TagName
     | BuildWith !BuildOptions !FilePath !TagName
+    | -- | the value of 'containerfileLabel', the tag; the Containerfile is on standard input
+      BuildText !Text !TagName
+    | -- | the value of a label of an image
+      ImageLabel !Text !TagName
+    | -- | untagged images with this label that no container uses
+      PruneLabelled !Text
     | Push !(Maybe AuthFile) !TagName
     | -- | auth file, TLS verification, source id, destination, digest file
       PushId !(Maybe AuthFile) !Bool !ImageId !TagName !(Maybe FilePath)
@@ -880,6 +930,13 @@ podmanCommand = Command $ \cmd -> case cmd of
             ]
     (Build fullpath tagname) -> buildProc defaultBuildOptions fullpath tagname
     (BuildWith opts fullpath tagname) -> buildProc opts fullpath tagname
+    -- --layers=false: no cache, whose untagged images nothing would remove
+    (BuildText hash tagname) ->
+        proc "podman" ["build", "--layers=false", "--label", Text.unpack (containerfileLabel <> "=" <> hash), "-t", Text.unpack tagname, "-"]
+    (ImageLabel label tagname) ->
+        proc "podman" ["image", "inspect", "--format", "{{index .Labels \"" <> Text.unpack label <> "\"}}", Text.unpack tagname]
+    (PruneLabelled label) ->
+        proc "podman" ["image", "prune", "--force", "--filter", "label=" <> Text.unpack label]
     (Push mAuthFile tagname) ->
         proc "podman" $
             -- --authfile is a flag of `podman push`, not a global option:

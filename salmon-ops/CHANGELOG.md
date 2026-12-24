@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `Podman.buildImageFrom` (new): an image from the text of a Containerfile, for the account an `Invoker` names, built again only
+  when the text changes.
 * **`run` and `query` verbs that are handed no readable directive on standard input now exit 1** (`run answer` did already)
   and say why on standard error. They printed a line on standard output and exited 0, so `config ... | run up` looked like a
   success when `config` had failed and written nothing.

@@ -65,6 +65,13 @@ are hidden and @\/tmp@ is private. What rootless podman needs is left alone on
 purpose, because agents-exe can run a session's tools in containers: new
 privileges (@newuidmap@ is setuid), namespaces, devices, @\/proc@,
 @\/run\/user@ and the control groups, which are delegated to the unit.
+
+= Sessions in containers
+
+With 'agents_sessions', an agent that names an image ('agent_image') gets a
+tool that runs scripts, each conversation in a container of its own. What the
+account needs for it, and what a container can reach, is in
+"SreBox.AgentsExe.Sessions". Without it nothing is rendered differently.
 -}
 module SreBox.AgentsExe (
     -- * Declaration
@@ -73,6 +80,8 @@ module SreBox.AgentsExe (
     Agent (..),
     Compaction (..),
     Key (..),
+    Sessions (..),
+    Image (..),
     agentsProblems,
     agentsHost,
 
@@ -99,6 +108,7 @@ module SreBox.AgentsExe (
     stateDir,
     keysPath,
     binaryPath,
+    dropInPath,
     serviceSocket,
     frontSocket,
 
@@ -109,7 +119,7 @@ module SreBox.AgentsExe (
 ) where
 
 import Control.Exception (IOException, finally, throwIO, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Aeson.Key
@@ -146,6 +156,8 @@ import Salmon.Op.OpGraph (OpGraph (..), inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter
+import SreBox.AgentsExe.Sessions (Account (..), Image (..), Sessions (..))
+import qualified SreBox.AgentsExe.Sessions as Sessions
 
 -------------------------------------------------------------------------------
 
@@ -166,6 +178,8 @@ data Agents
     , agents_endpoints :: [Endpoint]
     , agents_keys :: [Key]
     , agents_agents :: [Agent]
+    , agents_sessions :: Maybe Sessions
+    -- ^ containers for the agents with an 'agent_image'
     }
     deriving (Eq, Show, Generic)
 
@@ -197,6 +211,10 @@ data Agent
     -- reads the same values, and its agent has the same slug.
     , agent_template_file :: Maybe FilePath
     -- ^ the file 'agent_template' is read from where the declaration is made
+    , agent_image :: Maybe Text
+    -- ^ an 'image_name': each conversation runs its tool in a container of it.
+    -- A template of your own finds it in @$ctx.SLUG.sandbox@, the tool in
+    -- @$ctx.SLUG.tool@.
     }
     deriving (Eq, Show, Generic)
 
@@ -283,6 +301,7 @@ agentsProblems a =
         , concatMap agentProblems a.agents_agents
         , ["the key's name " <> quoted k.key_id <> " is not lowercase letters, digits or dashes" | k <- a.agents_keys, not (word 60 k.key_id)]
         , concat [sourceProblems k.key_id k.key_from | k <- a.agents_keys]
+        , maybe [] Sessions.sessionsProblems a.agents_sessions
         ]
   where
     slugs :: Agent -> [Text]
@@ -303,6 +322,7 @@ agentsProblems a =
             <> ["the agent " <> quoted g.agent_slug <> " has no model" | any Text.null (g.agent_model : [c.compaction_model | Just c <- [g.agent_compaction]])]
             <> ["the agent " <> quoted g.agent_slug <> " would be summarized at " <> tshow n <> " bytes, which is not a size" | Just n <- [(.compaction_at_bytes) <$> g.agent_compaction], n < 1]
             <> ["the template file of " <> quoted g.agent_slug <> " was not read" | isJust g.agent_template_file, isNothing g.agent_template]
+            <> ["the agent " <> quoted g.agent_slug <> " runs in the image " <> quoted i <> ", which is not declared in \"sessions\"" | Just i <- [g.agent_image], i `notElem` maybe [] (map (.image_name) . (.sessions_images)) a.agents_sessions]
     flavors = ["OpenAIv1", "MistralV1", "KimiV1", "ClaudeV1"]
     duplicates what xs = ["the " <> what <> " " <> quoted x <> " is declared twice" | (x : _ : _) <- group (sort xs)]
     quoted t = "\"" <> t <> "\""
@@ -371,7 +391,7 @@ summarizerOf g = g.agent_slug <> "-summarizer"
 
 {- | An agent as a tramaj program. The values are all in @$ctx.SLUG@
 ('paramsValue'); the text here depends on the slug and on whether there is a
-compaction, on nothing else.
+compaction and an image, on nothing else.
 -}
 templateOf :: Agent -> Text
 templateOf g =
@@ -396,6 +416,13 @@ templateOf g =
                , line <-
                     [ "  extraAgents: [$a.helper({slug: \"" <> summarizerOf g <> "\", path: $v.summarizer})],"
                     , "  compaction: $v.compaction,"
+                    ]
+               ]
+            <> [ line
+               | isJust g.agent_image
+               , line <-
+                    [ "  bashToolboxes: [$a.tool({path: $v.tool})],"
+                    , "  sessionSandbox: $v.sandbox,"
                     ]
                ]
             <> [ "  parameters: [{name: \"" <> g.agent_slug <> "\", description: \"what the declaration says of this agent\"}]"
@@ -434,9 +461,9 @@ paramsValue a = paramsIn (configDir a) a
 paramsIn :: FilePath -> Agents -> Aeson.Value
 paramsIn dir a = Aeson.object (concatMap ofAgent a.agents_agents)
   where
-    ofAgent, own, summarized :: Agent -> [Aeson.Pair]
+    ofAgent, own, summarized, contained :: Agent -> [Aeson.Pair]
     ofAgent g =
-        (Aeson.Key.fromText g.agent_slug .= Aeson.object (own g <> summarized g))
+        (Aeson.Key.fromText g.agent_slug .= Aeson.object (own g <> summarized g <> contained g))
             : [Aeson.Key.fromText (summarizerOf g) .= Aeson.object (endpoint c.compaction_endpoint <> ["model" .= c.compaction_model]) | Just c <- [g.agent_compaction]]
     own g = endpoint g.agent_endpoint <> ["model" .= g.agent_model, "announce" .= g.agent_announce, "prompt" .= g.agent_prompt]
     summarized g =
@@ -450,6 +477,7 @@ paramsIn dir a = Aeson.object (concatMap ofAgent a.agents_agents)
               ]
             | Just c <- [g.agent_compaction]
             ]
+    contained g = concat [["sandbox" .= Sessions.sandboxValue s i, "tool" .= Sessions.toolPath a.agents_name] | Just s <- [a.agents_sessions], Just i <- [g.agent_image]]
     endpoint :: Text -> [Aeson.Pair]
     endpoint name =
         concat
@@ -463,13 +491,15 @@ paramsIn dir a = Aeson.object (concatMap ofAgent a.agents_agents)
 
 -------------------------------------------------------------------------------
 
-configDir, stateDir, keysPath, binaryPath, guardPath, dropInPath, runtimeDir, serviceSocket, frontSocket :: Agents -> FilePath
+configDir, stateDir, keysPath, binaryPath, guardPath, dropInPath, sessionsDropInPath, runtimeDir, serviceSocket, frontSocket :: Agents -> FilePath
 configDir a = "/etc" </> Text.unpack a.agents_name
 stateDir a = "/var/lib" </> Text.unpack a.agents_name
 keysPath a = configDir a </> "keys.json"
 guardPath a = configDir a </> "guard.nft"
 binaryPath a = "/usr/local/lib" </> Text.unpack a.agents_name </> "agents-exe"
 dropInPath a = unitDir </> Text.unpack a.agents_name <> ".service.d" </> "salmon.conf"
+-- read after the one above
+sessionsDropInPath a = takeDirectory (dropInPath a) </> "sessions.conf"
 runtimeDir a = "/run" </> Text.unpack a.agents_name
 serviceSocket a = runtimeDir a </> "http.sock"
 -- | Where the proxy connects.
@@ -490,11 +520,12 @@ guardName :: Agents -> Text
 guardName a = Text.replace "-" "_" a.agents_name <> "_guard"
 
 {- | A netfilter table of its own that refuses every connection to the port,
-from the machine itself too. It replaces itself, whatever was there.
+from the machine itself too. It replaces itself, whatever was there. With
+sessions it also has the rules on what the account may connect to.
 -}
 guardTable :: Agents -> Text
 guardTable a =
-    Text.unlines
+    Text.unlines $
         [ "# written by salmon (SreBox.AgentsExe): agents-exe asks nobody who they are on this port"
         , "table inet " <> guardName a <> " {}"
         , "delete table inet " <> guardName a
@@ -503,8 +534,9 @@ guardTable a =
         , "        type filter hook input priority -10; policy accept;"
         , "        " <> guardRule a
         , "    }"
-        , "}"
         ]
+        <> maybe [] (Sessions.guardRules a.agents_name) a.agents_sessions
+        <> ["}"]
 
 guardRule :: Agents -> Text
 guardRule a = "tcp dport " <> tshow a.agents_port <> " reject with tcp reset"
@@ -521,12 +553,14 @@ serveArguments a =
         <> fileArguments (configDir a) a
         <> ["serve", "--db", Text.pack (stateDir a </> "sessions.db"), "--socket", Text.pack (serviceSocket a)]
         <> ["--bind", "127.0.0.1", "--port", tshow a.agents_port, "--cors-origin", a.agents_url]
+        <> maybe [] (Sessions.sessionArguments a.agents_name) a.agents_sessions
 
 unitConfig :: Agents -> Systemd.Config
 unitConfig a = Systemd.Config Systemd.System unitDir (a.agents_name <> ".service") unit service (Systemd.Install "multi-user.target")
   where
+    (program, arguments) = maybe id (const Sessions.amongItsContainers) a.agents_sessions (binaryPath a, serveArguments a)
     unit = Systemd.Unit ("agents-exe behind " <> a.agents_url <> " (from Salmon)") "network-online.target"
-    service = Systemd.Service Systemd.Simple a.agents_name a.agents_name "0077" (Systemd.Start (binaryPath a) (serveArguments a)) Systemd.OnFailure Systemd.Process (stateDir a) hardening
+    service = Systemd.Service Systemd.Simple a.agents_name a.agents_name "0077" (Systemd.Start program arguments) Systemd.OnFailure Systemd.Process (stateDir a) hardening
     hardening =
         Systemd.noHardening
             { Systemd.harden_protect_system = Just Systemd.ProtectStrict
@@ -594,6 +628,7 @@ data Report
     = RunSystemd !Systemd.Report
     | RunUser !User.Report
     | RunDelivery !SecretDelivery.Report
+    | RunSessions !Sessions.Report
     deriving (Show)
 
 {- | Everything on this machine, as root. A declaration 'agentsProblems'
@@ -605,7 +640,9 @@ agentsOp r a = agentsOpFrom (pure a.agents_binary) r a
 -- | 'agentsOp' for a binary whose place is known when it runs only, instead of 'agents_binary'.
 agentsOpFrom :: IO FilePath -> Reporter Report -> Agents -> Op
 agentsOpFrom source r a = case agentsProblems a of
-    [] -> onlyThere a `inject` answering source r a
+    [] -> case a.agents_sessions of
+        Nothing -> online
+        Just s -> online `inject` (endpointsAllowed a `inject` answering source r a) `inject` Sessions.trimmed (contramap RunSessions r) (accountReady r a) (accountOf a) s
     ps ->
         op "agents-refused" nodeps $ \x ->
             x
@@ -614,6 +651,35 @@ agentsOpFrom source r a = case agentsProblems a of
                 , ref = mkRef "agents-refused" a.agents_name
                 , up = failing (Text.intercalate "; " ps)
                 }
+  where
+    online = onlyThere a `inject` answering source r a
+
+{- | The guard refuses the account the private networks, so an LLM service on
+one has to be named. Asked without its key, and only whether it can be
+connected to: a service that is down is not this node's to say.
+-}
+endpointsAllowed :: Agents -> Op
+endpointsAllowed a =
+    op "agents-endpoints" nodeps $ \x ->
+        x
+            { help = "the guard lets " <> a.agents_name <> " connect to its endpoints"
+            , ref = mkRef "agents-endpoints" a.agents_name
+            , up = do
+                refused <- filterM (\e -> (&&) <$> isRefused (asAccount a) e <*> (not <$> isRefused directly e)) a.agents_endpoints
+                unless (null refused) $
+                    failing
+                        ( "agents-exe cannot connect to "
+                            <> Text.intercalate ", " [e.endpoint_url | e <- refused]
+                            <> ", which is on this machine or a private network: add its ADDRESS:PORT to \"reach\" in \"sessions\" (the sessions reach it too)"
+                        )
+            }
+  where
+    isRefused :: ([Text] -> IO (ExitCode, Text, Text)) -> Endpoint -> IO Bool
+    isRefused run_ e = do
+        (code, _, _) <- run_ ["/usr/bin/curl", "--silent", "--insecure", "--connect-timeout", "5", "--max-time", "8", "--output", "/dev/null", e.endpoint_url]
+        pure (code == ExitFailure 7)
+    directly (program : args) = quietly (Text.unpack program) args
+    directly [] = pure (ExitSuccess, "", "")
 
 failing :: Text -> IO a
 failing = throwIO . userError . Text.unpack
@@ -685,7 +751,7 @@ compared by time, so no digest of the keys is written anywhere.
 service :: IO FilePath -> Reporter Report -> Agents -> Op
 service source r a =
     Systemd.systemdServiceReading
-        ([binaryPath a, paramsPath (configDir a), keysPath a, guardPath a, dropInPath a] <> map fst (agentFiles (configDir a) a))
+        ([binaryPath a, paramsPath (configDir a), keysPath a, guardPath a, dropInPath a] <> contained [sessionsDropInPath a, Sessions.toolPath a.agents_name] <> map fst (agentFiles (configDir a) a))
         (contramap RunSystemd r)
         ignoreTrack
         (Track (const files))
@@ -694,7 +760,7 @@ service source r a =
     -- under another directory first: templates agents-exe refuses change
     -- neither the running service nor what it starts from
     tried =
-        op "agents-tried" (deps [program, state, settings]) $ \x ->
+        op "agents-tried" (deps ([program, state, settings] <> contained [Sessions.tool a.agents_name])) $ \x ->
             x
                 { help = "agents-exe reads the agents of " <> a.agents_name
                 , notes = ["in " <> Text.pack trial <> ", which is removed again"]
@@ -718,18 +784,21 @@ service source r a =
         setFileMode path 0o640
     paramsText dir = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (paramsIn dir a))) <> "\n"
     files =
-        op "agents-files" (deps ([program, state, keys, guard, dropped, values] <> templates)) $ \x ->
+        op "agents-files" (deps ([program, state, keys, guard, dropped, values] <> templates <> maybe [] forSessions a.agents_sessions)) $ \x ->
             x{ref = mkRef "agents-files" a.agents_name}
 
-    user = User.serviceUser (contramap RunUser r) Debian.useradd (User.User a.agents_name)
+    contained xs = if isJust a.agents_sessions then xs else []
+    -- the unit does not read the images: one built again restarts nothing
+    forSessions s =
+        [Sessions.tool a.agents_name, Sessions.accountUnitFile (accountReady r a) (accountOf a) (sessionsDropInPath a)]
+            <> Sessions.images (contramap RunSessions r) (accountReady r a) (accountOf a) s
+
+    user = accountNode r a
     group_ = FS.Ownership (Just "root") (Just a.agents_name)
     settings = (FS.dirWith (group_ (Just 0o750)) (FS.Directory (configDir a))) `inject` user
     below name = FS.dirWith (group_ (Just 0o750)) (FS.Directory (configDir a </> name)) `inject` settings
 
-    -- the sessions: not salmon's to remove
-    state =
-        amended (\x -> x{down = pure (), notes = x.notes <> ["kept by run down, with the sessions"]}) $
-            FS.dirWith (FS.Ownership (Just a.agents_name) (Just a.agents_name) (Just 0o700)) (FS.Directory (stateDir a)) `inject` user
+    state = stateNode r a
 
     settingsFile dir path text = (FS.filecontentsWith (group_ (Just 0o640)) (FS.FileContents path (text :: Text))){predecessors = deps [dir, tried]}
     values = settingsFile settings (paramsPath (configDir a)) (paramsText (configDir a))
@@ -751,6 +820,19 @@ service source r a =
     program = (installed source a `inject` state) `inject` runtime
     -- what a build of agents-exe is linked to, beyond a bare Ubuntu
     runtime = op "agents-libraries" (deps [deb (Package "libgmp10"), deb (Package "libpq5"), user]) $ \x -> x{ref = mkRef "agents-libraries" a.agents_name}
+
+accountOf :: Agents -> Account
+accountOf a = Account a.agents_name (stateDir a)
+
+accountNode, stateNode :: Reporter Report -> Agents -> Op
+accountNode r a = User.serviceUser (contramap RunUser r) Debian.useradd (User.User a.agents_name)
+-- the sessions: not salmon's to remove
+stateNode r a =
+    amended (\x -> x{down = pure (), notes = x.notes <> ["kept by run down, with the sessions"]}) $
+        FS.dirWith (FS.Ownership (Just a.agents_name) (Just a.agents_name) (Just 0o700)) (FS.Directory (stateDir a)) `inject` accountNode r a
+
+accountReady :: Reporter Report -> Agents -> Op
+accountReady r a = Sessions.accountReady (stateNode r a) (accountOf a)
 
 amended :: (Extension -> Extension) -> Op -> Op
 amended = amendNode

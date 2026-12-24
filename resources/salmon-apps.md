@@ -64,7 +64,7 @@ entry says so, and says against what.
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
 | `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
 | `salmon-publish` | experiments from a laptop, each under its own name behind one GitHub sign-in | no | in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub |
-| `salmon-sites config agents` | agents-exe behind the sign-in of `salmon-sites`, with its agents, endpoints and keys (experimental package) | no | end to end in a virtual machine, with stand-ins for GitHub and the LLM services |
+| `salmon-sites config agents` | agents-exe behind the sign-in of `salmon-sites`, with its agents, endpoints and keys, and a container per conversation (experimental package) | no | end to end in a virtual machine, with stand-ins for GitHub and the LLM services |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
@@ -619,6 +619,68 @@ agents-exe. Without `--at` it does the same on the machine it runs on, as root.
 
 **Run** end to end in a virtual machine, with stand-ins for GitHub and for the
 two LLM services. Not run: a real LLM service, a browser, the public internet.
+
+#### Conversations in containers
+
+An agent can have a machine of its own in every conversation: a Podman container
+in which it runs scripts. Write an image next to `agents.json`, `Containerfile`:
+
+```dockerfile
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update && apt-get install -y curl git python3
+```
+
+and add to `agents.json` a `sessions` part, and an `image` to the agent:
+
+```json
+, "sessions":
+    { "images":
+        [ {"name": "workbench", "containerfile": "/home/me/agents/Containerfile"}
+        , {"name": "small",     "pull": "docker.io/library/alpine:3.20"} ]
+    , "disk_mb": 10000 }
+, "agents":
+    [ { "slug": "shell", "announce": "has its own Ubuntu machine"
+      , "prompt": ["Your bash tool runs scripts in your own container, in /work."]
+      , "endpoint": "big", "model": "a-big-model", "image": "workbench" } ]
+```
+
+Then the same two lines as above. salmon installs Podman, sets up the service's
+account for it (nobody has to log in), and builds or pulls the images there.
+Ask the agent to run something: it answers from inside its container.
+
+- **Files stay with the conversation**, also after the machine's reboot. Five minutes after the last
+  answer agents-exe saves the container as a snapshot and removes it; the next
+  message brings it back. Processes do not come back.
+- **To change an image**, edit its Containerfile and run both lines again.
+  Nothing restarts. New conversations get the new image; the others keep theirs.
+  The same text is not built again, so for newer packages change the text (a
+  comment is enough). There is no build directory: `COPY` cannot take a file of
+  your laptop. A pulled image needs its registry and a tag or digest, and is
+  pulled again only when that changes.
+- **The limits**, with their defaults: `running` 4 containers at once (the next
+  conversation is refused until one is idle), `memory_mb` 2048 and `cpus` 2 for
+  each, `disk_mb` 10000 for all of them.
+- **The disk limit** counts stopped containers and snapshots, not the images. Every ten minutes, when
+  they are over it, the oldest go. The conversation stays, but its next message
+  is refused until you choose "discard" in the page's recovery panel, which
+  starts it again from the image. Only what carries agents-exe's label and name
+  is removed. A container that runs is never touched, so **one that fills the disk is not
+  stopped by this**. What was removed: `journalctl -u agents-exe-trim`.
+- **What a conversation can reach**: the internet, and any DNS resolver. Not the
+  machine it runs on (agents-exe, its keys, its files, other services, other
+  users' files), not a private network, not the cloud's metadata service. It is `root`
+  in its container and nobody outside.
+- **An exception** is `"reach": ["10.0.0.5:8000"]` in `sessions`. The same rule
+  holds for agents-exe itself, so an LLM service on a private network, or on
+  another address of this machine than `127.0.0.1`, must be there. Then the
+  conversations can connect to it too. `run up` says so when one is missing.
+  From inside, this machine is `host.containers.internal`.
+- **To stop using containers**, `run down` with the old `agents.json` first.
+- **Your own template** finds the container in `$ctx.shell.sandbox` and the tool
+  in `$ctx.shell.tool`. A template can also ask for a directory of the machine or
+  for its network: salmon does not look for that.
+- **`salmon-sites run down`** also removes the images. Conversations and their
+  snapshots stay, and go on after a `run up`.
 
 ## Test harnesses and demos
 
