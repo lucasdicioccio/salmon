@@ -1,0 +1,10 @@
+limits	1	haskell	chain	1000000	0	0	34384791	-	2519196	128.68	127.60	1.55	1.00	4acf46ffeec7
+limits	1	round1	chain	700000	0	0	13611682	-	3556736	46.26	44.93	1.31	1.00	0ae2d1ca25fc
+limits	1	round1	chain	850000	0	134	-	-	3254896	12.84	11.70	0.98	1.04	-
+limits	1	round1-stack8G	chain	1000000	0	0	19981892	-	5077992	67.91	66.06	1.83	1.03	4acf46ffeec7
+limits	1	round1-stack8M	chain	4000	0	0	66030	-	30792	0.16	0.15	0.00	1.05	6faf8e049725
+limits	1	round1-stack8M	chain	6000	0	134	-	-	35308	0.43	0.11	0.01	1.05	-
+limits	1	compact-stack8M	chain	1000000	0	0	7161591	-	273188	7.78	7.75	0.03	1.05	0bf08670cc9b
+limits	1	compact	chain	5000000	0	0	38548944	-	1355008	41.72	41.54	0.16	1.05	150e2c5d09a2
+limits	1	haskell	chain	5000000	0	137	-	-	8376420	172.07	168.80	3.89	1.02	-
+# limits: nr_periods 4781 nr_throttled 0, swap peak 0

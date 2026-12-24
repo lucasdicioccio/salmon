@@ -1,0 +1,21 @@
+start	1	true	-	300	-	0	1425	-	1332	-	-	-	0.29	-
+start	1	haskell	-	300	-	0	2800	-	4912	-	-	-	0.29	-
+start	1	round1	-	300	-	0	3483	-	7456	-	-	-	0.43	-
+start	1	round2	-	300	-	0	3731	-	7364	-	-	-	0.43	-
+start	2	haskell	-	300	-	0	2877	-	4520	-	-	-	0.43	-
+start	2	round1	-	300	-	0	3487	-	7672	-	-	-	0.43	-
+start	2	round2	-	300	-	0	3655	-	7400	-	-	-	0.43	-
+start	2	true	-	300	-	0	1520	-	1152	-	-	-	0.48	-
+start	3	round1	-	300	-	0	3354	-	7644	-	-	-	0.48	-
+start	3	round2	-	300	-	0	3047	-	7576	-	-	-	0.48	-
+start	3	true	-	300	-	0	1399	-	1236	-	-	-	0.48	-
+start	3	haskell	-	300	-	0	2763	-	4520	-	-	-	0.48	-
+start	4	round2	-	300	-	0	3110	-	7796	-	-	-	0.48	-
+start	4	true	-	300	-	0	1471	-	1168	-	-	-	0.48	-
+start	4	haskell	-	300	-	0	2439	-	4712	-	-	-	0.52	-
+start	4	round1	-	300	-	0	3330	-	7516	-	-	-	0.52	-
+start	5	true	-	300	-	0	1479	-	1332	-	-	-	0.52	-
+start	5	haskell	-	300	-	0	2850	-	5088	-	-	-	0.52	-
+start	5	round1	-	300	-	0	3520	-	7336	-	-	-	0.52	-
+start	5	round2	-	300	-	0	3080	-	7532	-	-	-	0.56	-
+# start: nr_periods 167 nr_throttled 0, swap peak 0

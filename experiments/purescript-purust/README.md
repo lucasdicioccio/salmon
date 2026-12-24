@@ -6,7 +6,8 @@ compiler), and a Haskell program that prints the same lines from salmon's own co
 `migrator/`, a port of `salmon-migrator` on top of it, with the operations it needs. It is the
 experiment behind `specs/purescript-purust-study.md` (round one: the core) and
 `specs/purescript-purust-round-two.md` (round two: memory, and the migrator), which have the
-findings and the recommendations. Read those first.
+findings and the recommendations. Read those first. To run the comparison of the two again, with
+this purust or another, go straight to "The comparison".
 
 **This is not a salmon package.** It is outside `cabal.project`, outside the `rs/` cargo workspace
 and outside every default build and test run: nothing here is built unless you follow the steps
@@ -32,7 +33,7 @@ fetched by the steps below, at the pins recorded here.
 | `spago.yaml` | the manifest purust reads, with the purust library ports pinned by commit |
 | `registry/spago.yaml` | the same package against the plain PureScript registry, for `purs` and Node |
 | `Containerfile` | Rust, the cross targets, qemu-user and GNU time, pinned by image digest |
-| `scripts/bench.sh`, `scripts/mem.sh` | the timing loop, and the memory of a fold alone |
+| `bench/` | the comparison with Haskell: `compare.sh` runs all of it, `Containerfile` builds the one image it runs in, `measure.sh` is what runs there, `summary.py` makes the tables |
 
 ## Pins
 
@@ -43,6 +44,7 @@ fetched by the steps below, at the pins recorded here.
 | purust library ports | the commits in `spago.yaml` (those of purust's `bootstrap-sources.json` at `v1.0.0`) |
 | PureScript registry package set | `77.10.1` |
 | Rust | `rust:1-trixie` at the digest in `Containerfile` (rustc 1.100.1) |
+| Haskell reference | GHC 9.10.3, cabal's default `-O1`, `-threaded -rtsopts -with-rtsopts=-T`; in the comparison, the library versions of `bench/haskell.freeze` |
 | ordinary toolchain | `purescript@0.15.17`, `spago@1.0.6`, Node 22 (`node:22-bookworm`) |
 | crates | `mimalloc 0.1.52` and its build dependencies; the Aff probe adds `tokio 1.55.0`; the migrator the four in `migrator/Cargo.toml`, and `ryu-js 1.0.4` through the JSON port |
 
@@ -104,6 +106,9 @@ $H demo
 $H fold diamonds2 100000 7 0 vertices
 ```
 
+This is for looking at its output. **Do not time it like this against a binary in a container**: that
+is the mistake the first versions of both studies made. Use "The comparison" below.
+
 Every line except the one starting `time:` is the same as the PureScript binary's, for the same
 arguments. `int` differs on purpose: Haskell's `Int` is 64-bit.
 
@@ -132,33 +137,51 @@ run pasta docker.io/library/node:22-bookworm sh -c \
    && echo "import {main} from \"./output/Main/index.js\"; main();" > run.mjs && node run.mjs demo'
 ```
 
-### Timings
+### The comparison
 
 ```sh
-cp scripts/bench.sh "$W/"
-run none $I sh /w/bench.sh purust $B 3          # in the container
-sh scripts/bench.sh haskell "$H" 3              # on the host
+bench/compare.sh "$HOME/purust-results"
 ```
 
-Run them one after the other on an otherwise quiet machine. The rows are tab-separated; the last
-column is a digest of the result lines, equal between the two when the results are.
+That builds one image with round one's port (from its own commit, with a `mem` command added), round
+two's port and the Haskell reference, runs them in it under one set of limits (4 CPUs, 8 GB, no swap,
+no network, nothing mounted), and writes the rows (`*.tsv`) and the tables (`summary.md`). The
+programs run one at a time and take turns on each graph, five rounds, each round starting with
+another program. It needs podman, git with this repository's history, python3, about 20 GB of disk
+and **an otherwise idle machine**: the load before every run is in the rows. On an 8-thread 2.8 GHz
+Xeon the build takes about 25 minutes and the measurements about 1 h 45. It fails when a run fails
+or when two programs disagree on a result.
 
-### Memory of the fold
+With another purust:
 
 ```sh
-cp scripts/mem.sh "$W/"
-for how in round1 compact-lazy compact; do run none $I sh /w/mem.sh $how 3 $B mem $how; done
-sh scripts/mem.sh haskell 3 "$H" mem                  # on the host
-sh scripts/mem.sh haskell-c 3 "$H" +RTS -c -RTS mem   # GHC's compacting collector
-run none $I $B leak compact random8x3 10000 100       # fold and forget: what stays resident
+PURUST_VERSION=1.1.0 PURUST_SHA256=<of purust-1.1.0-linux-amd64> bench/compare.sh OUT
+PURUST_COMMIT=<sha> bench/compare.sh OUT      # through the JavaScript build in its repository
+STEPS="mem summary" RUNS=7 bench/compare.sh OUT   # some steps, on the image already built
+```
+
+`bench/results/purust-1.0.0/` holds the rows behind both studies, to compare a later purust with:
+`python3 bench/summary.py bench/results/purust-1.0.0` prints their tables.
+
+The library ports move to the commits that purust records in its `bootstrap-sources.json`; the build
+prints each one that changed, and `facts.tsv` lists what was used. The commit form needs no release: it runs the compiler's
+own JavaScript build, `bin/purust.js`, as committed there, which can be older than the sources beside it.
+Tried with `086b0d4` (2026-12-23): eight ports moved, everything built and gave equal results.
+A purust that wants another package set needs `registry:` changed in `spago.yaml` by hand.
+
+What the columns are: `fold` runs `fold SHAPE SIZE ...` of either program, which folds and then checks
+the result, keeping everything alive; `mem` runs the fold alone and reads the process's own peak
+(`VmHWM`) when it is done. The time is each program's own clock around the expansion and the fold.
+`haskell-c` is GHC's compacting collector and `haskell-A64m` a 64 MB nursery in place of 4 MB;
+`round1-refs` is round one's fold with round two's `Ref`, `compact-lazy` and `compact` are
+`DagCompact.purs` on a graph in `Lazy` and in `Later`.
+
+What stays resident after folding and forgetting, 100 times:
+
+```sh
+run none $I $B leak compact random8x3 10000 100
 run none $I $B leak cycle random8x3 10000 100         # the same through a reference cycle
 ```
-
-`mem` stops after the fold, so the peak is the fold's and nothing else's; the graphs, and the
-digest in the last column, are those of `fold`. `round1` is the fold of `Dag.purs`; `compact-lazy`
-and `compact` are `DagCompact.purs` on a graph in `Lazy` and in `Later`. CONFIGS picks others
-(`CONFIGS="chain:1000000:0"`). The `study1` rows of the report are round one's source at its own
-commit with a `mem` command added; `round1` here differs from it by the `Ref`.
 
 ### The migrator
 
@@ -219,5 +242,7 @@ run none  $I sh -c 'cd /w/aff/output/purust_output && cargo build --release --of
 
 ### Cleaning up
 
-`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1` and remove `$W`. `haskell-ref/dist-newstyle/` is
+`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1 localhost/salmon-purs-compare:v1.0.0` and
+remove `$W`. The comparison's build also leaves untagged layers of about 9 GB, which make the next build
+short: `podman image prune` drops them. `haskell-ref/dist-newstyle/` is
 ignored by git.

@@ -556,7 +556,8 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
   the crates are fetched by the README's steps at recorded pins, and run only in a container.
 - **What was run** (2026-12-22): purust 1.0.0 on the experiment, the result built for x86_64 and
   aarch64, glibc and static musl; the x86_64 binaries run in a container and the aarch64 ones under
-  `qemu-aarch64`; the same source through `purs` on Node; the Haskell reference on the host; equal
+  `qemu-aarch64`; the same source through `purs` on Node; the Haskell reference on the host (its times were
+  measured again, see below); equal
   result lines across all of them on seven shapes up to 1 000 000 nodes. **Not run:** purust built
   from source, any effectful part of `salmon-ops` in PureScript, a real aarch64 machine, a static or
   aarch64 build of the Haskell code.
@@ -564,7 +565,7 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
   (`Salmon.Builtin.CommandLine` uses names the `src-no-http-server` stub does not export). Not fixed.
 - **Round two (2026-12-23, feature `be93bcc9`), `specs/purescript-purust-round-two.md`.** Two additions.
   `src/Salmon/Op/DagCompact.purs` is the same fold over numbered nodes and flat integer arrays: same
-  results, 40 to 84 MB at 100 000 nodes where the first took 289 to 939. Its `Ref`s are 11 characters of
+  results, 41 to 85 MB at 100 000 nodes where the first took 290 to 939. Its `Ref`s are 11 characters of
   a hash of its own, still not salmon's. `migrator/` is a port of `salmon-migrator` (`migrate`,
   `template`, `clone`; `up`, `down`, `tree`) with the nodes it needs, its foreign functions in
   `migrator/src/Salmon/Host.rs`.
@@ -577,6 +578,15 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
     aarch64 or static builds of it.
   - **Found on the way, fixed by feature `7c50260c`:** `adminScript`'s file copy was given to the group `postgres`
     with no edge on the package that creates it.
+- **The comparison with Haskell was redone on 2026-12-24 (feature `f7122794`), because it was not fair**: the ports
+  had run in a container limited to 4 CPUs and the Haskell reference directly on a busy laptop. `bench/compare.sh` builds one image with
+  both ports and the reference and runs them in turns under the same limits; **it is the only way these two may be timed against
+  each other**, and it takes another purust version or commit. Peak memory came out as before. Fold times did not: round one's
+  port is 1.0 to 1.3 times as fast as `foldDag` on graphs with shared nodes (published: 1.8 to 2.1) and 1.9 times at 1 000 000
+  nodes; round two's takes 1/1.3 to 1/5 of `foldDag`'s time. **Run:** purust 1.0.0, GHC 9.10.3, seven shapes, five runs each, every
+  digest equal. **Not run again:** Node, compile times, `leak`, the migrator (both its binaries had run in the same container).
+  - `bench/haskell.freeze` pins the libraries of the published reference and is used only there. A new
+    dependency of `salmon-core` or `salmon-ops` still resolves without being in it; a raised lower bound can clash with it.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
