@@ -4,6 +4,13 @@ Status: a study with a small experiment, done on 2026-12-22. Nothing here change
 experiment's source and the exact steps are in `experiments/purescript-purust/`, which is outside
 `cabal.project` and every default build.
 
+**Corrected on 2026-12-24: the comparison with Haskell was not fair, and one conclusion drawn from it was wrong.** The
+first version timed the purust binary in a container limited to 4 CPUs and the Haskell one directly
+on a busy laptop, all runs of one and then all of the other. It said that purust folds graphs with
+shared nodes "about twice as fast". Measured again in one container image, under the same limits, in
+turns, on an idle machine, the difference there is 1.1 to 1.3 times. What changed is in "Measurements"; the
+recommendation is the same.
+
 The question, from the owner: rewrite salmon in PureScript and use
 [purust](https://github.com/0x000000000000000000001/purust) to get efficient binaries that need no
 runtime, and graphs that span CPU architectures by cross-compiling, possibly with a "bootstrap
@@ -35,9 +42,9 @@ architecture, and a static aarch64 build of today's code.**
    binary. This is not a judgement of its quality, which surprised me favourably: it is a
    statement about who would fix the next bug.
 4. **It is not the efficiency win the request assumed** (measured). The binaries are small
-   (3.5 MB static, against 55 MB for a static salmon binary). The fold runs at GHC's speed up to
-   100 000 nodes, about twice as fast on graphs that share nodes and at a million nodes, and a
-   little slower on dense graphs and with conflicts, for 1 to 2.2 times the memory. Against that:
+   (3.5 MB static, against 55 MB for a static salmon binary). At 100 000 nodes the fold is 1.1 to 1.6
+   times as fast as GHC's (hardly at all on graphs that share many nodes), at a million nodes 1.9 times, on small graphs slower (0.5 to 0.7) and level
+   on dense graphs, for 0.8 to 2.2 times the memory. Against that:
    the same source was quadratic in one place and used 17 times the memory in another, where
    Haskell did neither, until the port was changed; and recursion depth is bounded by a fixed
    1 GiB stack that a chain of 850 000 nodes overflows. Salmon's cost is not in the fold anyway:
@@ -71,7 +78,8 @@ What I recommend doing instead, in order:
 - The same PureScript source through the ordinary toolchain (`purs` 0.15.17, `spago` 1.0.6) and
   run on Node 22.
 - A Haskell program (`experiments/purescript-purust/haskell-ref/`) printing the same lines from
-  salmon's own `Salmon.Op.*` and `Test.GraphFixture`, built with GHC 9.10.3 on the host.
+  salmon's own `Salmon.Op.*` and `Test.GraphFixture`, built with GHC 9.10.3; timed on the host at first,
+  and since the correction in the same container as the purust binary.
 - An `Aff` probe: two CPU-bound fibers and an `AVar`.
 
 **Did not run:**
@@ -159,11 +167,22 @@ The aarch64 static binary prints the same under `qemu-aarch64` (measured, `demo`
 
 ### 3. Measurements
 
-Machine: 13th Gen Intel Core i7-1370P, 8 CPUs available, 30 GB, Linux 7.0, **shared**: the load
-average was between 5 and 12 from other work throughout, so read the ratios and the orders of
-magnitude, not the digits. The purust binary ran in a container limited to 4 CPUs; the Haskell
-one on the host. Both are single-threaded here. Haskell: GHC 9.10.3, `-O1`, `-threaded`, default
-RTS options. purust: release profile (`opt-level = 3`, thin LTO), glibc, mimalloc.
+Two sets, marked where they matter.
+
+- **Start time, fold and the Haskell and purust rows of stack depth: measured again on 2026-12-24.** One container image
+  (`experiments/purescript-purust/bench/`) holds both programs; every run had 4 CPUs, 8 GB and no swap; the programs took turns,
+  each once per graph and that five times over, one process at a time. Intel Xeon E5-1410 v2 at 2.8 GHz (4 cores, 8
+  threads), 94 GB, Linux 7.0, otherwise idle: the load average was 0.3 to 0.6 at the start and stayed about 1
+  during the fold, which is the measurement itself. No run was throttled by the CPU limit. Cells are the median, and the
+  lowest and highest of the five.
+- **Everything else is from 2026-12-22**: 13th Gen Intel Core i7-1370P, 8 CPUs available, 30 GB, Linux 7.0, shared, with a
+  load average between 5 and 12 from other work. Read those for orders of magnitude.
+
+Haskell: GHC 9.10.3, `-O1`, `-threaded`, default RTS options (one capability, a 4 MB nursery, the copying
+collector). purust 1.0.0: release profile (`opt-level = 3`, thin LTO), glibc, mimalloc, reference
+counts that are not atomic, its default 1 GiB stack. Those are what each toolchain gives without being asked, and what salmon's
+binaries use. Both programs are single-threaded, so the limit on CPUs does not favour either; what other RTS options
+change is in round two.
 
 **Size and dependencies** (measured, except the last two rows):
 
@@ -187,66 +206,83 @@ magnitude between the two toolchains is real: a "hello" from purust is 0.77 MB.
 
 | | per run, 300 runs of the `int` command | peak RSS of that run |
 |---|---|---|
-| `/bin/true` in the same loop | 0.75 ms | |
-| purust, x86_64 glibc (in the container) | 1.9 ms | 7.7 MB |
-| Haskell reference (on the host) | 2.7 ms | 5.4 MB |
-| `salmon-migrator`, static musl (read) | 3.6 ms | 13.6 MB |
+| `/bin/true` in the same loop | 1.5 ms (1.4–1.5) | |
+| purust, x86_64 glibc | 3.5 ms (3.3–3.5) | 7.3 MB |
+| Haskell reference | 2.8 ms (2.4–2.9) | 4.6 MB |
+| `salmon-migrator`, static musl (read, another machine) | 3.6 ms | 13.6 MB |
 
-Both start in one or two milliseconds. Start time is not a reason to change anything.
+Both start in two milliseconds or less once the loop's own cost is taken off, GHC's a little sooner. (The first version had it the other way
+round, 1.9 against 2.7 ms, with only the purust one in a container.) Start time is not a reason to
+change anything.
 
 **Fold** (measured). `fold` is `expandLazy`/`evalDeps` then `foldDag`, then counting its nodes
-and edges, which forces it (the checksums are timed apart); time is in-process, best of 3; memory is the peak resident set of the whole process,
+and edges, which forces it (the checksums are timed apart); time is in-process; memory is the peak resident set of the whole process,
 which also runs `dagOf`, `stuck` and `fromMagma` and keeps all their results alive, in both
 programs.
 
-| shape | nodes | Haskell fold | purust fold | ratio | Haskell whole run | purust whole run | Haskell peak RSS | purust peak RSS | same result |
-|---|---|---|---|---|---|---|---|---|---|
-| chain | 1 000 | 9 ms | 14 ms | 0.7x | 0.0 s | 0.1 s | 12 MB | 16 MB | yes |
-| chain | 10 000 | 157 ms | 187 ms | 0.8x | 0.5 s | 0.7 s | 32 MB | 68 MB | yes |
-| chain | 100 000 | 2.31 s | 2.24 s | 1.0x | 8.2 s | 7.8 s | 231 MB | 503 MB | yes |
-| fan | 100 000 | 2.48 s | 2.09 s | 1.2x | 7.7 s | 7.1 s | 259 MB | 304 MB | yes |
-| tree2 | 100 000 | 2.30 s | 2.01 s | 1.1x | 8.0 s | 7.3 s | 273 MB | 348 MB | yes |
-| tree2 | 1 000 000 | 32.51 s | 13.10 s | 2.5x | 123.8 s | 55.2 s | 2.30 GB | 3.33 GB | yes |
-| diamonds2 | 100 000 | 3.52 s | 1.65 s | 2.1x | 11.5 s | 5.8 s | 383 MB | 491 MB | yes |
-| layered8x2 | 100 000 | 4.51 s | 2.52 s | 1.8x | 14.6 s | 7.3 s | 572 MB | 594 MB | yes |
-| random8x3 | 100 000 | 8.58 s | 4.78 s | 1.8x | 23.9 s | 10.9 s | 972 MB | 948 MB | yes |
-| random8x3 (10% declared twice) | 30 001 | 3.89 s | 4.04 s | 1.0x | 6.7 s | 6.7 s | 596 MB | 484 MB | yes |
-| dense32 | 3 201 | 12.65 s | 13.86 s | 0.9x | 15.4 s | 15.8 s | 2.11 GB | 2.11 GB | yes |
+| shape | nodes | Haskell fold | purust fold | ratio | Haskell whole run | purust whole run | Haskell peak RSS | purust peak RSS |
+|---|---|---|---|---|---|---|---|---|
+| chain | 1 000 | 9 ms (9–12) | 17 ms (14–18) | 0.5x | 0.0 s | 0.0 s | 12 MB | 16 MB |
+| chain | 10 000 | 125 ms (123–138) | 173 ms (162–223) | 0.7x | 0.6 s | 0.5 s | 31 MB | 68 MB |
+| chain | 100 000 | 2.40 s (2.34–2.66) | 1.86 s (1.82–2.15) | 1.3x | 7.3 s | 6.1 s | 230 MB | 503 MB |
+| fan | 100 000 | 2.54 s (2.50–2.81) | 1.58 s (1.52–1.83) | 1.6x | 7.1 s | 5.1 s | 259 MB | 304 MB |
+| tree2 | 100 000 | 2.51 s (2.22–2.51) | 2.01 s (1.70–2.21) | 1.2x | 7.6 s | 6.5 s | 273 MB | 348 MB |
+| tree2 | 1 000 000 | 35.5 s (35.0–36.1) | 18.8 s (18.5–19.1) | 1.9x | 130.7 s | 70.7 s | 2 361 MB | 3 405 MB |
+| diamonds2 | 100 000 | 3.35 s (3.05–3.37) | 2.62 s (2.39–2.70) | 1.3x | 10.0 s | 7.8 s | 382 MB | 489 MB |
+| layered8x2 | 100 000 | 4.06 s (4.03–4.32) | 3.50 s (3.46–3.83) | 1.2x | 12.9 s | 9.6 s | 572 MB | 594 MB |
+| random8x3 | 100 000 | 7.05 s (6.76–7.15) | 6.69 s (6.67–7.30) | 1.1x | 19.1 s | 14.4 s | 971 MB | 948 MB |
+| random8x3 (10% declared twice) | 30 001 | 3.87 s (3.58–3.90) | 3.60 s (3.59–3.90) | 1.1x | 5.8 s | 5.6 s | 595 MB | 482 MB |
+| dense32 | 3 201 | 11.3 s (11.1–11.6) | 10.8 s (10.8–11.4) | 1.0x | 13.2 s | 12.7 s | 2 158 MB | 2 159 MB |
+| dense32 | 161 | 479 ms (331–577) | 286 ms (265–290) | 1.7x | 0.6 s | 0.3 s | 74 MB | 77 MB |
+| random8x3 (10% declared twice) | 4 001 | 397 ms (382–678) | 397 ms (393–614) | 1.0x | 0.5 s | 0.6 s | 65 MB | 72 MB |
+| random8x3 (10% declared twice) | 8 001 | 797 ms (789–1.09 s) | 892 ms (880–1.20 s) | 0.9x | 1.1 s | 1.4 s | 122 MB | 138 MB |
+| random8x3 (10% declared twice) | 16 001 | 1.60 s (1.59–1.90) | 2.12 s (1.85–2.16) | 0.8x | 2.8 s | 3.1 s | 303 MB | 267 MB |
 
-"ratio" is Haskell's fold time over purust's: above 1, purust is faster.
+"ratio" is Haskell's fold time over purust's: above 1, purust is faster. All the
+results are equal (digests).
 
 Reading it:
 
-- **On graphs without sharing, up to 100 000 nodes, the two are the same speed** (0.7 to 1.2).
-  GHC is the faster one on small graphs.
-- **With sharing, and at a million nodes, the purust binary is about twice as fast** (1.8 to
-  2.5). GHC's time grows faster than the graph (2.3 s to 32.5 s for ten times the nodes; 2.0 s to
-  13.1 s here), which is what a copying collector does with a large live heap.
-- **With conflicts and on the dense shape it is level or slightly slower** (0.9 to 1.0).
-- **Memory: 1 to 2.2 times GHC's.** The chain is the worst case, and deep recursion is the
-  likely reason (the stack it touches stays resident; inferred).
+- **At 100 000 nodes purust is 1.1 to 1.6 times as fast**, and least on the graph with the most
+  edges (`random8x3`). On small graphs GHC is faster: up to twice, at 1 000 nodes and 9 ms.
+- **At a million nodes it is 1.9 times as fast.** GHC's time grows faster than the graph (2.5 s to 35.5 s
+  for ten times the nodes; 2.0 s to 18.8 s here), which is what a copying collector does with a large live heap. A
+  larger nursery takes some of that back (round two).
+- **On the dense shape the two are level, and with conflicts too** (0.8 to 1.1). At 161 nodes the
+  dense shape looks better for purust, with GHC's times between 331 and 577 ms: I would not read much in it.
+- **Memory: 0.8 to 2.2 times GHC's.** The chain is the worst case, and deep recursion is the
+  likely reason (the stack it touches stays resident; inferred). It is lower than GHC's where nodes
+  are declared twice.
+- **Round two times the same fold in shorter runs**, with nothing after it: 1.0 to 1.3 on the graphs with
+  sharing, 1.1 to 1.8 without, 1.9 at a million nodes. The two sets agree.
+- **What was wrong before.** The first version of this table had ratios of 2.1 for `diamonds2` and 1.8 for
+  `layered8x2` and `random8x3`; they are 1.3, 1.2 and 1.1 here. With it went the sentence "with sharing, the
+  purust binary is about twice as fast". The memory columns were right: a peak does not depend on the load, and they are
+  the same to 3%. The limits themselves
+  matter to neither program: with 8 CPUs and 64 GB instead, `tree2` and `random8x3` at 100 000 nodes take the same times
+  (three runs). So the difference came from the busy laptop or from its processor; which, I did not separate.
 - **The comparison flatters neither side exactly.** The Haskell side runs salmon's real conflict
   test (`sameRepresentative`: shorthand, help, notes, rendered dynamics) over real `Extension`s;
-  the port compares shorthand and help on a three-field record. Both sides are slower here than
-  `resources/graph-profiles.md` reports for Haskell (1.1 s for the chain of 100 000), because of
-  the load on the machine.
+  the port compares shorthand and help on a three-field record. `resources/graph-profiles.md` reports 1.1 s for Haskell on the chain of
+  100 000, on another machine.
 - **The same PureScript on Node 22**, for scale: `tree2` 100 000 in 3.0 s, `random8x3` 100 000
-  in 12.4 s, and `diamonds2` 100 000 crashes (stack). So purust is 1.5 to 2.6 times faster than
+  in 12.4 s, and `diamonds2` 100 000 crashes (stack). Those ran in a container with the same limits as purust's, on the laptop of
+  2026-12-22, where purust took 2.0 and 4.8 s. So purust is 1.5 to 2.6 times faster than
   PureScript's reference backend on this code, not the order of magnitude its README charts
   suggest for its own benchmarks.
-- **A first version of this table said purust was two to three times faster throughout.** The
+- **An even earlier version said purust was two to three times faster throughout.** The
   Haskell program was parsing node names with `read` inside the timed region. It is mentioned
   because it is the kind of error a comparison like this invites, in either direction.
 
-**Stack depth** (measured). The generated `main` runs the program on a thread with a 1 GiB stack
+**Stack depth** (measured; one run each, of the whole `fold` command, and all but the Node row again on 2026-12-24). The generated `main` runs the program on a thread with a 1 GiB stack
 (`PURUST_STACK_SIZE` overrides it; read in the generated `main.rs`, and not in purust's
 documentation).
 
 | | deepest chain tried that folds | fails |
 |---|---|---|
-| Haskell, GHC, default RTS options | 1 000 000 (132 s, 2.5 GB) | not reached: the limit is memory |
-| purust, default 1 GiB stack | 700 000 (74 s, 3.6 GB) | 850 000: `thread 'purust-main' has overflowed its stack`, abort |
-| purust, `PURUST_STACK_SIZE` of 8 GiB | 1 000 000 (86 s, 5.0 GB; measured before the `Expanded` change) | |
+| Haskell, GHC, default RTS options | 1 000 000 (129 s, 2.4 GB) | 5 000 000 with 8 GB: out of memory after 172 s |
+| purust, default 1 GiB stack | 700 000 (46 s, 3.4 GB) | 850 000: `thread 'purust-main' has overflowed its stack`, abort |
+| purust, `PURUST_STACK_SIZE` of 8 GiB | 1 000 000 (68 s, 4.8 GB) | |
 | purust, 8 MiB stack (what any other thread gets) | 4 000 | 6 000 |
 | `purs` on Node 22, default | 2 000 | 4 000: `RangeError`; with `--stack-size` raised, 100 000 kills the process |
 
@@ -259,8 +295,9 @@ with an explicit work list. GHC is the one place where the recursive version is 
 `do` block in the `List` monad, the direct translation of Haskell's list comprehension. With
 colliding declarations the purust binary was quadratic: `random8x3` with 10% colliders took
 1.1 s at 4 001 nodes, 3.4 s at 8 001 and 11.9 s at 16 001, while the same source on Node took
-1.4 s, 3.4 s and 5.9 s and Haskell 0.7 s, 1.6 s and 2.8 s. Stack samples put the time in
-`Data.List.Types.bindList`. Rewriting those six lines as a fold removed it (2.7 s at 16 001). The point is not
+1.4 s, 3.4 s and 5.9 s (both in the container on the laptop). Haskell is linear there: 0.40, 0.80 and 1.60 s, measured
+again on 2026-12-24. Stack samples put the time in
+`Data.List.Types.bindList`. Rewriting those six lines as a fold removed it (0.40, 0.89 and 2.12 s on 2026-12-24). The point is not
 that one function: it is that code which is linear in Haskell and in PureScript's reference
 backend can be quadratic here, and finding it took a debugger.
 
@@ -422,7 +459,7 @@ languages, with the existing test suite unable to referee until its own harness 
 |---|---|---|---|
 | **A** (recommended) | Stay on Haskell. Static musl builds per architecture, and a bootstrap node. | No runtime dependency (already true of the musl build on x86_64). Cross-architecture graphs. | The bootstrap node, some hundreds of lines in `Nodes/Self.hs`. An aarch64 builder: the existing Alpine/GHC builder on an arm64 runner or under emulation (about 14 minutes natively on x86_64 for a first full build, read; emulated, unknown). Binaries stay around 55 MB, 8 to 13 MB compressed (read). |
 | **B** | A small agent on targets (Rust, or PureScript with purust), with the Haskell salmon as the commander. | A 1 to 4 MB static binary per architecture, built for every target from one machine in minutes (measured for this experiment's binary). | An agent that can run a directive must implement every builtin's `up`/`check`/`down`: that is `salmon-ops` again. An agent that only fetches, verifies and starts the real binary is the bootstrap node of A, and needs no more than `ssh` and `sha256sum` on the target. |
-| **C** | Full rewrite in PureScript with purust. | Small binaries, easy cross-compilation, a faster fold. | The table above, and the risks. |
+| **C** | Full rewrite in PureScript with purust. | Small binaries, easy cross-compilation, a somewhat faster fold. | The table above, and the risks. |
 | **D** | Full rewrite in Rust. | The same as C. | If leaving Haskell were decided, this is the comparison C has to win, and I do not think it does: most of C is Rust already, and the part that would stay PureScript (the algebra of `Track` and `Cofree`) is 400 lines. |
 | **E** | Cross-compile GHC to aarch64 from x86_64. | One build machine. | A GHC cross toolchain, and Template Haskell (`file-embed` in `Serve/Http.hs`) needs an external interpreter under emulation. Not tried. Running the native builder on arm64 is simpler. |
 

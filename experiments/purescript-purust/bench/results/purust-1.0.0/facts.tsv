@@ -1,0 +1,37 @@
+# haskell: The Glorious Glasgow Haskell Compilation System, version 9.10.3
+# haskell: ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
+# haskell: optimisation: cabal's default, -O1
+# purust: purust 1.0.0, source bd66c3adb56bbb83d39f763486b4efef34285a8c
+# port: https://github.com/0x000000000000000000001/purust-arrays.git 1c35709c900a109f1e898677bab64408c88c0121
+# port: https://github.com/0x000000000000000000001/purust-console.git ae4f0510649d5ff41372a7ec8ff174338a274309
+# port: https://github.com/0x000000000000000000001/purust-effect.git 812e11f6d4e28477e6f1b9df220c549a9f5b1600
+# port: https://github.com/0x000000000000000000001/purust-exists.git 8bfa09e9cb44f753060bb2e669f19b213644d759
+# port: https://github.com/0x000000000000000000001/purust-foldable-traversable.git 9255835edfb3991d24fcaaed47d916903543eb36
+# port: https://github.com/0x000000000000000000001/purust-free.git 8f03e10b3db20555c0bc5f3493cb9cdeabfd5323
+# port: https://github.com/0x000000000000000000001/purust-functions.git 2e1acf0f2acbb3fa202b6402f6e75ce4cb1b49d9
+# port: https://github.com/0x000000000000000000001/purust-integers.git c639fd5295a6995256d10e22daa6729ea9280a99
+# port: https://github.com/0x000000000000000000001/purust-lazy.git 7aeaa6100877e4f60671d3509e505fe185eff10b
+# port: https://github.com/0x000000000000000000001/purust-numbers.git 18aaf7c0f040a377745ca972c91a19c47a40ae16
+# port: https://github.com/0x000000000000000000001/purust-ordered-collections.git 2d66ced6f55c8345d1efaacdf3d866f480a33af2
+# port: https://github.com/0x000000000000000000001/purust-partial.git 9aaadefb8c7ccaca4adc6d5517ed1e3aedf4915d
+# port: https://github.com/0x000000000000000000001/purust-prelude.git e2e24f26bcd241c5f72e476d77a069cbc97acfeb
+# port: https://github.com/0x000000000000000000001/purust-refs.git b4aa651eac00c14d36b8d500cdef82a9b60ac55b
+# port: https://github.com/0x000000000000000000001/purust-st.git 6407fd5b747c5bddd43ae23c67d80fc29b762c1a
+# port: https://github.com/0x000000000000000000001/purust-unfoldable.git 7f7e0b8f9453bc4070e0e1e6b759136a54c8dfd7
+# port: https://github.com/0x000000000000000000001/purust-unsafe-coerce.git 3b4339b9bd47a0418c85e3a7fdb0ec8dbdf7cf1a
+# round1: rustc 1.100.1 (20ddd0171 2026-11-25)
+# round1: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# round1: name = "libmimalloc-sys"	version = "0.1.49"
+# round1: name = "mimalloc"	version = "0.1.52"
+# round2: rustc 1.100.1 (20ddd0171 2026-11-25)
+# round2: [profile.release] debug = false opt-level = 3 lto = "thin" 
+# round2: name = "libmimalloc-sys"	version = "0.1.49"
+# round2: name = "mimalloc"	version = "0.1.52"
+# Intel(R) Xeon(R) CPU E5-1410 v2 @ 2.80GHz, 8 CPUs seen, Linux 7.0
+# limits: cpu.max=400000 100000 memory.max=8589934592 memory.swap.max=0
+# transparent huge pages: always [madvise] never; governor: schedutil
+# haskell: 18664104 bytes stripped, 4127446 gzipped, needs libm.so.6 libz.so.1 libgmp.so.10 libc.so.6
+# round1: 3601024 bytes stripped, 1245492 gzipped, needs libgcc_s.so.1 libc.so.6
+# round2: 5581568 bytes stripped, 1781672 gzipped, needs libgcc_s.so.1 libc.so.6
+#  ,("GHC version", "9.10.3")
+#  ,("RTS way", "rts_thr")

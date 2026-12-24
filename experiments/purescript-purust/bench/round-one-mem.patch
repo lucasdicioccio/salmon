@@ -1,0 +1,42 @@
+--- a/src/Main.purs
++++ b/src/Main.purs
+@@ -21,7 +21,7 @@
+ import Effect (Effect)
+ import Effect.Console (log)
+ import Fixture (EdgeForm(..), Ext, Shape(..), colliderCount, counts, dagOf, generateWith, successors)
+-import Fixture.Host (args, nowMs)
++import Fixture.Host (args, nowMs, statusKb)
+ import Salmon.FoldBranch (foldBranch)
+ import Salmon.Op.Actions (Actions(..))
+ import Salmon.Op.Dag (Dag, dagEdges, dagOrder, dependantsOf, dependenciesOf, foldDag, fromMagma, leaves, roots, stuck)
+@@ -42,6 +42,10 @@
+       case parseShape shape, Int.fromString size, Int.fromString seed, Int.fromString perMille, parseEdges edges of
+         Just sh, Just n, Just s, Just c, Just e -> fold shape sh n s c e
+         _, _, _, _, _ -> usage
++    [ "mem", shape, size, seed, perMille, edges ] ->
++      case parseShape shape, Int.fromString size, Int.fromString seed, Int.fromString perMille, parseEdges edges of
++        Just sh, Just n, Just s, Just c, Just e -> memory shape sh n s c e
++        _, _, _, _, _ -> usage
+     [ "expand-strict", shape, size ] ->
+       case parseShape shape, Int.fromString size of
+         Just sh, Just n -> expandStrict shape sh n
+@@ -173,6 +177,19 @@
+   where
+   verdict ok = if ok then "ok" else "MISMATCH"
+ 
++memory :: String -> Shape -> Int -> Int -> Int -> EdgeForm -> Effect Unit
++memory name shape size seed perMille edges = do
++  let opts = { edges, collisionsPerMille: perMille }
++  base <- statusKb "VmHWM"
++  t0 <- nowMs
++  let dag = foldDag sameAct (expandLazy (generateWith opts shape size seed))
++  log ("folded: " <> weigh dag)
++  t1 <- nowMs
++  peak <- statusKb "VmHWM"
++  held <- statusKb "VmRSS"
++  log ("mem: round1 " <> name <> " " <> show size <> " fold=" <> ms (t1 - t0) <> " base=" <> show base <> " peak=" <> show peak <> " held=" <> show held)
++  log (describe dag <> " conflicts=" <> show (List.length dag.conflicts))
++
+ -- | The strict, monadic `expand` in `Identity`: builds every occurrence.
+ expandStrict :: String -> Shape -> Int -> Effect Unit
+ expandStrict name shape size = do

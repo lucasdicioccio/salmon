@@ -7,16 +7,23 @@ rewrite salmon, which the owner agreed with. This round answers two narrower que
 memory be brought down with other data structures, and can real operations be written in it, without
 STM, up to a working `salmon-migrator`?
 
+**Corrected on 2026-12-24.** The first version timed the ports in a container on a busy laptop and
+Haskell directly on it, one program after the other while the load fell. The fold times and memory
+below were measured again in one container image, under the same limits, in turns, on an idle machine. The
+memory figures came out the same. **The times did not: against the new fold they had made Haskell look up
+to 3.5 times slower than it is.** The conclusions rest on the memory and stand.
+
 Statements are **measured** (run here), **read** (in source or documentation) or **inferred** (a
 conclusion, not checked).
 
 ## Short answers
 
-1. **Memory: yes** (measured). A fold over numbered nodes and flat integer arrays peaks at 40 to
-   84 MB on graphs of 100 000 nodes, where round one's took 289 to 939 and salmon's Haskell fold
+1. **Memory: yes** (measured). A fold over numbered nodes and flat integer arrays peaks at 41 to
+   85 MB on graphs of 100 000 nodes, where round one's took 290 to 939 and salmon's Haskell fold
    takes 208 to 925, with the same results: 3 to 22 times less than either. On the dense shape it is
    140 times less (15 MB against 2.1 GB). A chain of 5 000 000 nodes folds, where round one
-   overflowed its stack at 850 000.
+   overflowed its stack at 850 000. The new fold is also faster than Haskell's: 1.7 to 4.9
+   times at 100 000 nodes.
 2. **Nearly all of that cost was the port's, not purust's**, and so the gain is the data
    structure's, not the language's. The Haskell column is salmon's code as it is, never optimised for
    memory: the same design should shrink it too (inferred, not tried).
@@ -48,58 +55,78 @@ per occurrence anyway, so this costs no extra step, and the expansion is never r
 
 ### Before and after
 
-Peak resident set of a process that builds the graph and folds it, and nothing else, in MB; three
-runs each, which agreed to 1 MB except where conflicts were involved (2 MB). "Haskell" is salmon's
-`foldDag` on the same graphs, built as salmon's binaries are, then with GHC's compacting collector
-(`+RTS -c`), which trades time for memory.
+Peak resident set of a process that builds the graph and folds it, and nothing else, in MB: the
+median of five runs, which agreed to 1 MB in most rows and to 4 MB in the worst (the new fold on
+`diamonds2`). "Haskell" is salmon's `foldDag` on the same graphs, built as salmon's binaries are and with GHC's default options, then
+with its compacting collector (`+RTS -c`), which trades time for memory, then with a 64 MB nursery
+(`+RTS -A64m`), which trades the other way.
 
-| shape | nodes | Haskell | Haskell `-c` | round one | new fold, `Lazy` | **new fold, `Later`** |
-|---|---|---|---|---|---|---|
-| chain | 100 000 | 208 | 146 | 451 | 91 | **40** |
-| fan | 100 000 | 233 | 175 | 289 | 90 | **84** |
-| tree2 | 100 000 | 225 | 149 | 294 | 70 | **40** |
-| tree2 | 1 000 000 | 2 127 | 1 568 | 2 848 | 574 | **266** |
-| diamonds2 | 100 000 | 301 | 220 | 480 | 133 | **48** |
-| layered8x2 | 100 000 | 417 | 339 | 564 | 217 | **45** |
-| random8x3 | 100 000 | 925 | 615 | 939 | 433 | **42** |
-| random8x3, 10% declared twice | 30 001 | 595 | 314 | 479 | 162 | **38** |
-| dense32 | 3 201 | 2 158 | 1 680 | 2 158 | 1 441 | **15** |
-| chain | 1 000 000 | 2 128 | 1 445 | stack overflow | | **267** |
-| chain | 5 000 000 | | | | | **1 323** |
+Every program ran in the same image with 4 CPUs, 8 GB and no swap, one process at a time, taking turns on
+each graph (Intel Xeon E5-1410 v2, 2.8 GHz, otherwise idle: a load average of about 1, which is
+the measurement itself). The command is `experiments/purescript-purust/bench/compare.sh`.
 
-(The two last rows are single runs, but for the new fold's 1 000 000: three runs.) An empty process
-is 5 MB for GHC and 7.5 MB for purust, included above.
+| shape | nodes | Haskell | Haskell `-c` | Haskell `-A64m` | round one | round one, new `Ref` | new fold, `Lazy` | **new fold, `Later`** |
+|---|---|---|---|---|---|---|---|---|
+| chain | 100 000 | 208 | 146 | 264 | 452 | 436 | 94 | **41** |
+| fan | 100 000 | 233 | 175 | 204 | 290 | 278 | 91 | **85** |
+| tree2 | 100 000 | 225 | 149 | 254 | 295 | 271 | 71 | **41** |
+| tree2 | 1 000 000 | 2 127 | 1 589 | 2 146 | 2 849 | 2 633 | 575 | **267** |
+| diamonds2 | 100 000 | 301 | 220 | 290 | 480 | 457 | 133 | **51** |
+| layered8x2 | 100 000 | 417 | 316 | 501 | 565 | 518 | 217 | **45** |
+| random8x3 | 100 000 | 925 | 615 | 962 | 939 | 857 | 433 | **43** |
+| random8x3, 10% declared twice | 30 001 | 595 | 314 | 508 | 480 | 440 | 163 | **41** |
+| dense32 | 3 201 | 2 158 | 1 680 | 2 176 | 2 159 | 1 984 | 1 441 | **15** |
+| chain | 1 000 000 | 2 128 | 1 445 | 2 318 | stack overflow |  | 794 | **267** |
+| chain | 5 000 000 | killed at 8 GB | | | | | | **1 323** |
 
-Fold time, median of the same runs, in seconds. **The load of this shared machine fell from about 20
-to about 10 while these ran, in the order of the columns, so they favour the right-hand side.** Read
-them as "not slower", not as ratios.
+(The last row is one run of each; Haskell's was not finished after 172 s.) An empty process
+is 5 MB for GHC and 7 MB for purust, included above.
 
-| shape | nodes | Haskell | Haskell `-c` | round one | new, `Lazy` | new, `Later` |
-|---|---|---|---|---|---|---|
-| chain | 100 000 | 4.3 | 4.6 | 2.1 | 1.2 | 1.2 |
-| fan | 100 000 | 5.6 | 4.6 | 2.8 | 1.0 | 1.0 |
-| tree2 | 100 000 | 4.3 | 4.3 | 2.7 | 1.3 | 1.2 |
-| tree2 | 1 000 000 | 85 | 149 | 29 | 12 | 12 |
-| diamonds2 | 100 000 | 11 | 6.5 | 3.5 | 1.9 | 1.7 |
-| layered8x2 | 100 000 | 17 | 9.7 | 3.1 | 3.6 | 3.5 |
-| random8x3 | 100 000 | 24 | 18 | 7.9 | 7.5 | 7.2 |
-| random8x3, 10% twice | 30 001 | 14 | 7.1 | 6.0 | 4.4 | 3.1 |
-| dense32 | 3 201 | 30 | 30 | 18 | 16 | 11 |
+Fold time in seconds, the same runs: the median, and the lowest and highest of the five.
 
-Every row's result has the same digest in all five columns (counts, order, every dependency and
+| shape | nodes | Haskell | Haskell `-c` | Haskell `-A64m` | round one | round one, new `Ref` | new fold, `Lazy` | **new fold, `Later`** |
+|---|---|---|---|---|---|---|---|---|
+| chain | 100 000 | 2.40 (2.11–2.41) | 2.93 (2.91–3.45) | 2.10 (1.88–2.38) | 1.86 (1.84–2.17) | 3.09 (2.79–3.32) | 0.72 (0.70–1.02) | 0.75 (0.68–1.00) |
+| fan | 100 000 | 2.78 (2.51–2.83) | 3.51 (3.49–3.81) | 2.30 (2.03–2.31) | 1.58 (1.53–1.85) | 2.18 (2.17–2.49) | 0.56 (0.55–0.87) | 0.57 (0.56–0.94) |
+| tree2 | 100 000 | 2.24 (2.21–2.53) | 2.94 (2.93–3.18) | 2.15 (1.88–2.17) | 2.02 (1.70–2.05) | 2.82 (2.52–2.96) | 0.71 (0.68–1.01) | 0.99 (0.68–1.01) |
+| tree2 | 1 000 000 | 35.3 (34.7–35.6) | 55.0 (54.9–55.4) | 30.4 (30.1–30.6) | 19.1 (18.5–19.3) | 36.5 (36.2–36.7) | 7.12 (6.96–7.41) | 6.81 (6.72–7.13) |
+| diamonds2 | 100 000 | 3.13 (3.06–3.37) | 4.33 (4.03–4.62) | 2.92 (2.89–2.94) | 2.73 (2.41–2.76) | 3.65 (3.64–3.96) | 1.07 (1.07–1.40) | 1.08 (1.03–1.36) |
+| layered8x2 | 100 000 | 4.33 (4.05–4.62) | 6.96 (6.62–7.50) | 4.09 (4.07–4.35) | 3.93 (3.84–4.17) | 5.24 (4.97–5.56) | 2.04 (2.03–2.38) | 2.30 (1.98–2.33) |
+| random8x3 | 100 000 | 7.03 (6.75–7.15) | 9.60 (9.50–9.80) | 7.41 (7.11–7.77) | 7.08 (6.79–7.45) | 9.23 (8.94–9.37) | 4.26 (4.25–4.58) | 4.23 (4.14–4.72) |
+| random8x3, 10% declared twice | 30 001 | 3.88 (3.87–3.89) | 5.56 (5.53–5.84) | 3.68 (3.66–3.96) | 3.76 (3.70–4.08) | 4.24 (4.19–4.53) | 2.81 (2.77–3.05) | 3.01 (2.72–3.04) |
+| dense32 | 3 201 | 11.3 (10.9–11.5) | 18.2 (17.9–18.5) | 13.2 (13.1–13.6) | 11.1 (10.8–11.7) | 11.3 (11.0–11.5) | 8.57 (8.25–8.58) | 8.31 (8.24–8.54) |
+| chain | 1 000 000 | 34.3 (33.9–35.1) | 51.0 (50.6–51.4) | 29.1 (28.8–29.7) |  |  | 7.26 (6.94–7.41) | 6.81 (6.73–7.13) |
+
+How to read the times:
+
+- **The new fold is the fastest everywhere**: Haskell's takes 1.7 to 4.9 times as long at 100 000 nodes, 5 times at
+  1 000 000, and 1.3 to 1.4 times on the two smaller, dense or conflicting graphs. Runs under a second vary by up to
+  1.7 times, I think with the processor's clock (its governor lowers it when idle; not checked); those above 4 s by 15% at most.
+- **Round one's fold is no faster than Haskell's on graphs with many shared nodes** (1.0 to 1.15 times on
+  `diamonds2`, `layered8x2`, `random8x3` and `dense32`), and 1.1 to 1.9 times as fast without sharing.
+- **Options change little for Haskell.** A 64 MB nursery is worth up to 17% of the time and costs memory on most shapes; on
+  `random8x3` and `dense32` it is slower. The compacting collector takes 1.2 to 1.6 times as long for 22 to 47% less memory.
+  None of it moves Haskell to another order of magnitude, so the comparison with default options is a fair one. purust has no
+  collector to tune; its allocator (mimalloc) and its counting without atomics are its defaults too.
+- **What was wrong before.** This table said that Haskell took 2.7 to 7.1 times as long as the new fold, 6.5 on
+  `diamonds2` and 4.9 on `layered8x2`, where it takes 2.9 and 1.9. It also showed the compacting
+  collector *faster* than the default one on the graphs with sharing, which was the load falling while the columns were filled. It had a
+  warning not to read ratios in it; it should not have been published.
+
+Every row's result has the same digest in all the columns (counts, order, every dependency and
 dependant list, conflicts).
 
 ### Whose cost was it?
 
 **The port's** (it went away without touching purust):
 
-- *The graph as maps of lists, and the recursion.* The largest part on graphs without sharing: 451
-  to 91 MB on the chain. The recursion is also what overflowed the stack.
+- *The graph as maps of lists, and the recursion.* The largest part on graphs without sharing: 452
+  to 94 MB on the chain. The recursion is also what overflowed the stack.
 - *Remembering the expansion.* The largest part on graphs with sharing: `Lazy` against `Later` is
-  the only difference between the last two columns, 433 to 42 MB and 1 441 to 15 MB. Haskell pays
+  the only difference between the last two columns, 433 to 43 MB and 1 441 to 15 MB. Haskell pays
   this as well.
-- *String `Ref`s*: little. Round one's fold with the new `Ref`s alone saves 3 to 9%, and was up to 2.4
-  times **slower** (4.8 against 2.1 s on the chain). Its graph also became generic in the evaluation
+- *String `Ref`s*: little. Round one's fold with the new `Ref`s alone saves 3 to 9%, and is up to 1.9
+  times **slower** (last table). Its graph also became generic in the evaluation
   monad. Which of the two costs the time was not looked into.
 
 **purust's** (still there, or worked around):
@@ -195,7 +222,7 @@ hashes, SCRAM and the clock, and four pinned crates (`base64`, `hmac`, `sha2`, `
 as salmon does, through `psql`: no driver was needed or tried. It is ordinary Rust; the binding is a
 type signature, and an `Err` becomes an exception PureScript can catch. This was the easy part.
 
-**In time** (measured, five loops each, load about 10):
+**In time** (measured on 2026-12-23, five loops each, both programs in turns in the same container, load about 10):
 
 | | Haskell | port |
 |---|---|---|
@@ -208,7 +235,8 @@ A bash loop starting `true` takes 1.7 to 1.9 ms per process on the same machine:
 cost, the layer is not. The Haskell file figures are for `Data.Text.IO.readFile`, which decodes by the
 locale; a `ByteString` read was not measured.
 
-**Whole runs** (measured, five each). "Own peak" is the process without its children.
+**Whole runs** (measured on 2026-12-23, five each, both in the same container with the same limits, but the five of one and
+then the five of the other). "Own peak" is the process without its children.
 
 | | Haskell | port |
 |---|---|---|
@@ -260,11 +288,12 @@ not compile) should be measured first.
 ## What was run, and what was not
 
 **Run:** purust 1.0.0, the same pinned release as round one, in a rootless container without credentials or home; its
-output built with cargo for x86_64 glibc; the memory table and digests above; the migrator comparison
-in disposable containers with throwaway data; `purs` 0.15.17 on both, and the core on Node. The machine was shared
-throughout, with a load average between 8 and 24.
+output built with cargo for x86_64 glibc; the memory and fold tables and their digests (again on 2026-12-24, with
+Haskell in the same image); the migrator comparison
+in disposable containers with throwaway data; `purs` 0.15.17 on both, and the core on Node. The rest ran on a
+shared machine, with a load average between 8 and 24.
 
 **Not run:** aarch64 and static builds of the migrator (round one did both for the core); purust
-from source or at a newer commit; a memory-optimised Haskell fold; `run serve` in any form; anything
+from source or at a newer commit; a memory-optimised Haskell fold; `leak` and the migrator again on the idle machine; `run serve` in any form; anything
 outside containers. The experiment's `haskell-ref/` program gained `mem` and `ffi` commands; no salmon
 package was changed.
