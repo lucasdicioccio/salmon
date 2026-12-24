@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **`run` and `query` verbs that are handed no readable directive on standard input now exit 1** (`run answer` did already)
+  and say why on standard error. They printed a line on standard output and exited 0, so `config ... | run up` looked like a
+  success when `config` had failed and written nothing.
 * `Nginx.Edge.EdgeConfig` gained `edge_gate`: one sign-in for many names, families of names by suffix, and the session's
   cookie kept from every service. `Nothing` renders what it did.
 * `Podman.Quadlet.Container` gained `containerPodmanArgs` (`PodmanArgs=`). `[]` renders what it did.

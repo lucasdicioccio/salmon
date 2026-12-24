@@ -991,7 +991,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             (upR, sayContained) <- countingContained (updownFor fmt)
             result <- listening fmt $ withGraph (runUp ask upR (windowsFor wins override) phase Set.empty)
             sayContained
-            traverse_ exitWithVerdict result
+            exitWithVerdict result
         (Run (RunUp (Just planPath) forceStale fmt wins override phase asking)) -> withAsk asking $ \ask -> do
             (upR, sayContained) <- countingContained (updownFor fmt)
             result <- listening fmt $ withGraphAndBytes $ \dirBytes op -> do
@@ -1023,9 +1023,9 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                                 <> Text.unpack actual
                                         exitFailure
             sayContained
-            traverse_ exitWithVerdict result
+            exitWithVerdict result
         (Run (RunQuestions asJson)) ->
-            void $ withGraph $ \op -> do
+            withGraph $ \op -> do
                 qs <- questionsOf op
                 if asJson
                     then mapM Question.questionView qs >>= LBysteString.putStr . (<> "\n") . encode
@@ -1035,22 +1035,21 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
         (Run (RunAnswer args)) -> do
             result <- withGraph (\op -> questionsOf op >>= Ask.answerWith args)
             case result of
-                Just (Right q) -> hPutStrLn stderr ("run answer: stored in " <> Question.answerPath q)
-                Just (Left why) -> do
+                Right q -> hPutStrLn stderr ("run answer: stored in " <> Question.answerPath q)
+                Left why -> do
                     traverse_ (Text.hPutStrLn stderr . ("run answer: " <>)) why
                     exitFailure
-                Nothing -> exitFailure
         (Run (RunDown fmt)) -> do
             result <- listening fmt $ withGraph (runDown (updownFor fmt))
-            when (result == Just False) exitFailure
+            when (not result) exitFailure
         (Run RunTree) -> do
             -- (R4): the computed 'Dag' is what @run up@ would actually walk
             -- once any "Salmon.Op.Rewrite" phases are registered; with none
             -- registered `computed` is the declared graph, still collapsed
             -- to one line per 'Ref' rather than one per path.
-            void $ withGraph (\op -> computedTreeDag op >>= Help.printDagTree)
+            withGraph (\op -> computedTreeDag op >>= Help.printDagTree)
         (Run RunDAG) -> do
-            void $ withGraph (\op -> computedTreeDag (injectRemoteSubgraphs 0 op) >>= Dot.printDagCograph)
+            withGraph (\op -> computedTreeDag (injectRemoteSubgraphs 0 op) >>= Dot.printDagCograph)
         (Run (RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger)) -> do
             reportByLine
             -- a directive named on the command line is looked for before
@@ -1281,13 +1280,13 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         hPutStrLn stderr "serve: --once: the session ended before any convergence pass ran"
                         exitFailure
         (Query (QueryShow (QuerySelection sel exc) dedupe showDescriptions)) -> do
-            void $ withGraph $ \op -> do
+            withGraph $ \op -> do
                 let cograph = runIdentity (expand op)
                 computed <- computedRewritten op
                 let (selected, excluded) = Query.resolveRewrittenSelectors cograph computed sel exc
                 Query.printAnnotated cograph selected excluded dedupe showDescriptions
         (Query (QueryPlan (QuerySelection sel exc) embedDirective)) -> do
-            void $ withGraphAndBytes $ \dirBytes op -> do
+            withGraphAndBytes $ \dirBytes op -> do
                 let cograph = runIdentity (expand op)
                 computed <- computedRewritten op
                 let (_, excluded) = Query.resolveRewrittenSelectors cograph computed sel exc
@@ -1545,25 +1544,34 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                     then UpDown.Required
                     else UpDown.Skippable
 
-    -- | 'Nothing' iff the incoming JSON graph failed to parse (in which case @cont@ never ran).
-    withGraph :: (Op -> IO a) -> IO (Maybe a)
+    -- | Reads the directive from standard input. One that does not parse ends
+    -- the process with a failure ('unreadableDirective'), and @cont@ never runs.
+    withGraph :: (Op -> IO a) -> IO a
     withGraph cont = withGraphAndBytes (const cont)
 
     -- | Like 'withGraph', but also hands the continuation the exact raw
     -- bytes read off stdin — needed to digest the directive itself (see
     -- 'Query.digestBytes'), since re-'encode'ing the decoded value gives no
     -- guarantee of hashing to the same bytes.
-    withGraphAndBytes :: (LBysteString.ByteString -> Op -> IO a) -> IO (Maybe a)
+    withGraphAndBytes :: (LBysteString.ByteString -> Op -> IO a) -> IO a
     withGraphAndBytes cont = do
         jsonbody <- LBysteString.getContents
         _ <- pure $! LBysteString.length jsonbody
         stdinOnDevNull
         case eitherDecode jsonbody of
-            Left err -> do
-                putStrLn ("failed to json-parse graph: " <> err)
-                pure Nothing
-            Right a -> do
-                Just <$> cont jsonbody (run traceBase a)
+            Left err -> unreadableDirective jsonbody err
+            Right a -> cont jsonbody (run traceBase a)
+
+    -- | Said on standard error (standard output may be @--json@'s, or a graph
+    -- going to another program), and exit 1: @config ... | run up@ otherwise
+    -- reads as a success when @config@ failed and wrote nothing.
+    unreadableDirective :: LBysteString.ByteString -> String -> IO a
+    unreadableDirective bytes err = do
+        hPutStrLn stderr $
+            if LBysteString.null bytes
+                then "no directive on standard input (did the command before the pipe fail?)"
+                else "failed to json-parse graph: " <> err
+        exitFailure
 
 {- | Points descriptor 0 at @\/dev\/null@ once the directive has been read.
 The lazy read closes standard input at its end, and a closed descriptor 0 is

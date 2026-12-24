@@ -26,6 +26,7 @@ import qualified Test.SalmonInitServiceSpec as SalmonInitServiceSpec
 import qualified Test.SalmonInitFromSystemdSpec as SalmonInitFromSystemdSpec
 import qualified Test.DaemonSpec as DaemonSpec
 import qualified Test.DetachedSpec as DetachedSpec
+import qualified Test.DirectiveStdinSpec as DirectiveStdinSpec
 import qualified Test.DagPerNodeSpec as DagPerNodeSpec
 import qualified Test.DagStuckSpec as DagStuckSpec
 import qualified Test.EdgeListSpec as EdgeListSpec
@@ -371,6 +372,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , InvokerCwdSpec.tests
             , DaemonSpec.tests
             , DetachedSpec.tests
+            , DirectiveStdinSpec.tests
             , BinaryOutputSpec.tests
             , ConsoleEncodingSpec.tests
             , RemoteOutputSpec.tests
