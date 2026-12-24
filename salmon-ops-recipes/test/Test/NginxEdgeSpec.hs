@@ -71,6 +71,15 @@ tests =
                 ( "proxy_pass http://[fd00::2]:8080;"
                     `Text.isInfixOf` Edge.renderRouteTable cfg{Edge.edge_routes = [blog{Edge.route_upstream = Nginx.Upstream "fd00::2" 8080}]}
                 )
+        , testCase "a route to a unix socket: its server alone changes, its upstream is not looked at" $ do
+            let there p = cfg{Edge.edge_sockets = [(wiki.route_name, p)], Edge.edge_routes = [blog, wiki{Edge.route_upstream = Nginx.Upstream "" 0}]}
+                one = Text.lines (Edge.renderRouteTable (there "/run/wiki.sock"))
+                changed = [l | l <- one, l `notElem` Text.lines (Edge.renderRouteTable cfg)]
+            assertEqual "" [] (Edge.validate (there "/run/wiki.sock"))
+            assertEqual "" ["    client_max_body_size 64m;", "        proxy_pass http://unix:/run/wiki.sock;", "        proxy_buffering off;"] changed
+            mapM_ (\p -> assertBool p (not (null (Edge.validate (there p))))) ["run/wiki.sock", "/run/wiki.sock:/x", "/run/w iki.sock", "/run/wiki;"]
+            assertBool "no route's" (not (null (Edge.validate cfg{Edge.edge_sockets = [("other.example.com", "/run/x")]})))
+            assertBool "twice" (not (null (Edge.validate cfg{Edge.edge_sockets = [(wiki.route_name, "/run/x"), (wiki.route_name, "/run/y")]})))
         , testCase "no routes is still an edge: redirect and 404" $
             assertEqual "" 2 (length (filter (== "server {") (Text.lines (Edge.renderRouteTable cfg{Edge.edge_routes = []}))))
         , testCase "a sound configuration has nothing said against it" $
