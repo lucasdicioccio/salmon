@@ -29,6 +29,8 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (choose, counterexample, elements, forAll, listOf, property, testProperty, (.&&.), (===))
 
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Bootstrap as Bootstrap
+import qualified Salmon.Builtin.Nodes.Self as Self
 import Salmon.Builtin.Nodes.Nginx (Upstream (..))
 import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Filesystem as FS
@@ -41,9 +43,11 @@ import Salmon.Op.Eval (expand)
 import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Reporter (silent)
 
+import qualified SreBox.AgentsExe as AgentsExe
 import qualified SreBox.Experiments as Laptop
 import qualified SreBox.Experiments.Names as Names
 import SreBox.PublicSites
+import qualified SreBox.RemoteBootstrap as Remote
 import qualified SreBox.SsoFront as Sso
 import SreBox.TunnelJoin (JoinDoc (..))
 import qualified SreBox.WireGuardMesh as Mesh
@@ -90,6 +94,21 @@ experiments =
         , experiments_laptops = [LaptopEntry "laptop" 8080 Nothing, LaptopEntry "desk" 8080 (Just True)]
         , experiments_projects = Just ["hello"]
         }
+
+plan :: AgentsPlan
+plan = AgentsPlan "/etc/example/sites.json" False agents
+
+agents :: AgentsExe.Agents
+agents =
+    AgentsExe.Agents
+        "agents-exe"
+        "https://agents.proj.lab.example.org"
+        "/opt/agents-exe"
+        8377
+        "www-data"
+        [AgentsExe.Endpoint "main" "https://llm.example.org/v1" (Just "main") Nothing]
+        [AgentsExe.Key "main" (AgentsExe.FromFile "/etc/example/llm.key")]
+        [AgentsExe.Agent "chat" "answers" ["You answer."] "main" "big-model" Nothing Nothing Nothing]
 
 hello :: ContainerProject
 hello = ContainerProject "docker.io/example/hello@sha256:0" 80 9001 ["--name=hello"] True
@@ -347,6 +366,42 @@ tests =
             assertEqual "root's alone" 0o700 mode
             mapM_ (\n -> n.extension.down) stateDirs
             mapM_ (\f -> assertBool f =<< doesFileExist f) files
+        , testCase "agents: a name behind the shared sign-in, over a socket" $ do
+            let added = either (error . show) id (agentsAddition open plan)
+                s = withAddition open added
+                table = NginxEdge.renderRouteTable (edgeConfigOf s)
+                block = Text.unlines (takeWhile (/= "}") (dropWhile (not . ("server_name agents.proj" `Text.isInfixOf`)) (Text.lines table)))
+            assertEqual "" (Addition [Project "agents" (AtSocket "/run/agents-exe-front.sock")] ["agents"]) added
+            assertEqual "" [] (problems s)
+            assertEqual "" [] (NginxEdge.validate (edgeConfigOf s))
+            assertEqual "the declaration's own list stays" (Just ["hello", "agents"]) (sites_experiments s >>= experiments_projects)
+            mapM_ (\t -> assertBool (Text.unpack (t <> "\n" <> table)) (t `Text.isInfixOf` block)) ["proxy_pass http://unix:/run/agents-exe-front.sock;", "proxy_buffering off;", "auth_request ", "client_max_body_size 64m;"]
+            assertEqual "nothing for the others" (1 + Text.count "proxy_buffering off" (NginxEdge.renderRouteTable (edgeConfigOf open))) (Text.count "proxy_buffering off" table)
+            assertEqual "nothing without it" 0 (Text.count "agents" (NginxEdge.renderRouteTable (edgeConfigOf open)))
+        , testCase "agents: refused where they would be open to everybody" $ do
+            let refused s p = assertBool (show p) (either (not . null) (const False) (agentsAddition s p))
+                at u = plan{plan_agents = agents{AgentsExe.agents_url = u}}
+            refused full plan
+            refused spec plan
+            refused open (at "https://agents.example.net")
+            refused open (at "https://a.agents.proj.lab.example.org")
+            refused open (at "https://hello.proj.lab.example.org")
+            refused open (at "https://signin.proj.lab.example.org")
+        , testCase "agents: what is added stays when the declaration is applied by itself" $ withSystemTempDirectory "sites" $ \tmp -> do
+            let file = tmp </> "sites.json"
+                Right added = agentsAddition open plan
+            LC8.writeFile file (Aeson.encode open)
+            assertEqual "none yet" open =<< readDeclaration file
+            createDirectoryIfMissing True (additionsDir file)
+            LC8.writeFile (additionsDir file </> "agents-exe.json") (Aeson.encode added)
+            TextIO.writeFile (additionsDir file </> "agents-exe.json.new") "half a fi"
+            assertEqual "" (withAddition open added) =<< readDeclaration file
+        , testCase "agents: directives come back, and a key's file is all that is said of a key" $ do
+            let there = Remote.destination ("op", "server") (Bootstrap.ThisPlatformOnly (Self.SelfPath "/opt/salmon-sites"))
+                ds = [AgentsHere plan, AgentsAt there plan]
+            mapM_ (\d -> assertEqual "" (Just d) (Aeson.decode (Aeson.encode d))) ds
+            assertBool "" ("agents-only-there" `elem` shorthands (AgentsHere plan))
+            assertEqual "nothing is sent of an invalid one" ["agents-refused"] (shorthands (AgentsAt there plan{plan_agents = agents{AgentsExe.agents_agents = []}}))
         ]
   where
     behind f = spec{sites_projects = [Project "private" (BehindSignIn f), Project "hello" (InContainer hello)]}

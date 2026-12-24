@@ -23,6 +23,10 @@ run __on that machine__, as root. "SreBox.MicroDNSZone" serves the names.
   The interface is not kept over a reboot by itself: with a tunnel, the
   renewal's timer also fires after a boot and puts it back.
 
+* __Agents__ ('AgentsHere', a command of its own): agents-exe as a service of
+  this machine ("SreBox.AgentsExe"), under a name behind the same sign-in. Its
+  name is written beside the declaration ('additionsDir').
+
 * __Experiments__ ('sites_experiments', optional): names that come and go
   without a change here. Each laptop of the list publishes what it likes under
   names that end in its own ("SreBox.Experiments.Names"), through its tunnel
@@ -58,9 +62,15 @@ module SreBox.PublicSites (
     LaptopEntry (..),
     SharedSignIn (..),
     Directive (..),
+    AgentsPlan (..),
+    Addition (..),
     problems,
 
     -- * Pure parts
+    additionsDir,
+    withAddition,
+    agentsAddition,
+    readDeclaration,
     directoryUrl,
     projectName,
     edgeConfigOf,
@@ -94,6 +104,8 @@ module SreBox.PublicSites (
 
 import Control.Applicative ((<|>))
 import Control.Exception (throwIO, try)
+import Control.Monad (unless, when)
+import Data.Functor.Identity (runIdentity)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -109,20 +121,23 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as TextIO
 import GHC.Generics (Generic)
 import qualified Network.HTTP.Client as HTTP
-import Options.Applicative (command, fullDesc, header, helper, info, long, metavar, optional, progDesc, strOption, subparser, (<**>))
+import Options.Applicative (command, fullDesc, header, helper, info, long, many, metavar, optional, progDesc, strOption, subparser, (<**>))
 import qualified Options.Applicative as Options
 import Options.Generic (ParseRecord (..))
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute, removeFile, renameFile)
+import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..))
-import System.FilePath (isAbsolute, takeDirectory, (</>))
+import System.FilePath (isAbsolute, takeDirectory, takeExtension, (</>))
 import System.Posix.Files (setFileMode)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 import System.Process.ListLike (proc)
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.Nodes.Acme as Acme
+import qualified Salmon.Builtin.Nodes.Bootstrap as Bootstrap
 import qualified Salmon.Builtin.Nodes.Certificates as Certs
 import qualified Salmon.Builtin.Nodes.Debian.OS as Debian
 import Salmon.Builtin.Nodes.Debian.Package (Package (..), deb, packagesKept)
@@ -134,7 +149,10 @@ import qualified Salmon.Builtin.Nodes.Nginx.Edge as NginxEdge
 import qualified Salmon.Builtin.Nodes.Podman as Podman
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import qualified Salmon.Builtin.Nodes.Readiness as Readiness
+import qualified Salmon.Builtin.Nodes.SecretDelivery as SecretDelivery
 import qualified Salmon.Builtin.Nodes.Secrets as Secrets
+import qualified Salmon.Builtin.Nodes.Self as Self
+import qualified Salmon.Builtin.Nodes.Ssh as Ssh
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
 import qualified Salmon.Builtin.Nodes.Ufw as Ufw
@@ -145,11 +163,13 @@ import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter
 
+import qualified SreBox.AgentsExe as AgentsExe
 import SreBox.CertSigning (AcmeConfig (..), CsrNames (..), acmeSignWith)
 import qualified SreBox.CertSigning as CertSigning
 import SreBox.DnsFanout (parseIPv4, renderIPv4)
 import qualified SreBox.Experiments.Names as Names
 import SreBox.MicroDNS (MicroDNSConfig (..))
+import qualified SreBox.RemoteBootstrap as Remote
 import qualified SreBox.SsoFront as Sso
 import SreBox.TunnelEdge (postTxtLoopback)
 import SreBox.TunnelJoin (JoinDoc (..), isWireGuardKey, joinProblems)
@@ -168,6 +188,11 @@ data Report
     | RunPeers !WG.Report
     | RunNft !Nft.Report
     | RunApp !TunnelledApp.Report
+    | RunAgents !AgentsExe.Report
+    | RunRemote !Remote.Report
+    | RunUpload !SecretDelivery.Report
+    | -- | this machine's sites, applied again with the agents' name or without
+      RunSites !(UpDown.Report Extension)
     deriving (Show)
 
 -------------------------------------------------------------------------------
@@ -218,6 +243,8 @@ data Project
 data Backend
     = -- | somewhere this machine reaches: a loopback port, a tunnel address
       At Text Int
+    | -- | a unix socket of this machine that nginx's workers (@www-data@) can open
+      AtSocket FilePath
     | InContainer ContainerProject
     | -- | somewhere this machine reaches, for who signs in and is allowed
       BehindSignIn SignIn
@@ -378,20 +405,23 @@ instance ToJSON LaptopEntry where toJSON = Aeson.genericToJSON (options 7)
 instance FromJSON SharedSignIn where parseJSON = Aeson.genericParseJSON (options 7)
 instance ToJSON SharedSignIn where toJSON = Aeson.genericToJSON (options 7)
 
--- | @{"at": {"host": H, "port": P}}@, @{"container": {...}}@ or @{"sign_in": {...}}@.
+-- | @{"at": {"host": H, "port": P}}@, @{"at_socket": PATH}@, @{"container": {...}}@ or @{"sign_in": {...}}@.
 instance FromJSON Backend where
     parseJSON = Aeson.withObject "backend" $ \o -> do
         at <- o Aeson..:? "at"
         inside <- o Aeson..:? "container"
         front <- o Aeson..:? "sign_in"
+        socket <- o Aeson..:? "at_socket"
         case (at, inside, front, length o) of
+            (Nothing, Nothing, Nothing, 1) | Just path <- socket -> pure (AtSocket path)
             (Just a, Nothing, Nothing, 1) -> Aeson.withObject "at" (\u -> At <$> u Aeson..: "host" <*> u Aeson..: "port") a
             (Nothing, Just c, Nothing, 1) -> pure (InContainer c)
             (Nothing, Nothing, Just f, 1) -> pure (BehindSignIn f)
-            _ -> fail "a backend is either \"at\", \"container\" or \"sign_in\""
+            _ -> fail "a backend is either \"at\", \"at_socket\", \"container\" or \"sign_in\""
 
 instance ToJSON Backend where
     toJSON (At h p) = Aeson.object ["at" Aeson..= Aeson.object ["host" Aeson..= h, "port" Aeson..= p]]
+    toJSON (AtSocket p) = Aeson.object ["at_socket" Aeson..= p]
     toJSON (InContainer c) = Aeson.object ["container" Aeson..= c]
     toJSON (BehindSignIn f) = Aeson.object ["sign_in" Aeson..= f]
 
@@ -408,10 +438,73 @@ data Directive
       Only Text SitesSpec
     | -- | on another machine: an app behind this one's tunnel
       App TunnelledApp
+    | -- | agents-exe on this machine, and its name among this machine's sites
+      AgentsHere AgentsPlan
+    | -- | the same on another machine, from here
+      AgentsAt Remote.Destination AgentsPlan
     deriving (Eq, Show, Generic)
 
 instance FromJSON Directive
 instance ToJSON Directive
+
+-- | agents-exe behind the shared sign-in ("SreBox.AgentsExe").
+data AgentsPlan
+    = AgentsPlan
+    { plan_sites :: FilePath
+    -- ^ the sites' declaration, on the machine that has it
+    , plan_beside :: Bool
+    -- ^ agents-exe is beside the running binary, where 'AgentsAt' sent it
+    , plan_agents :: AgentsExe.Agents
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON AgentsPlan where parseJSON = Aeson.genericParseJSON (options 5)
+instance ToJSON AgentsPlan where toJSON = Aeson.genericToJSON (options 5)
+
+{- | What a file of 'additionsDir' adds to a declaration: another command's
+part, which stays when the declaration is applied again.
+-}
+data Addition
+    = Addition
+    { addition_projects :: [Project]
+    , addition_behind_sign_in :: [Text]
+    -- ^ more of 'experiments_projects'
+    }
+    deriving (Eq, Show, Generic)
+
+instance FromJSON Addition where parseJSON = Aeson.genericParseJSON (options 9)
+instance ToJSON Addition where toJSON = Aeson.genericToJSON (options 9)
+
+-- | Beside a declaration: every @.json@ file in it is an 'Addition'.
+additionsDir :: FilePath -> FilePath
+additionsDir path = path <> ".d"
+
+-- | A declaration and what is added to it.
+withAddition :: SitesSpec -> Addition -> SitesSpec
+withAddition s x =
+    s
+        { sites_projects = s.sites_projects <> x.addition_projects
+        , sites_experiments = behind <$> s.sites_experiments
+        }
+  where
+    behind e
+        | null x.addition_behind_sign_in = e
+        | otherwise = e{experiments_projects = Just (maybe [] id e.experiments_projects <> x.addition_behind_sign_in)}
+
+-- | The name of a plan's agents under a machine's sites, or why it cannot be one.
+agentsAddition :: SitesSpec -> AgentsPlan -> Either [Text] Addition
+agentsAddition s plan = case (Text.stripSuffix ("." <> s.sites_projects_domain) host, s.sites_experiments) of
+    (Nothing, _) -> Left [host <> " is not a name under " <> s.sites_projects_domain <> ", the domain of " <> Text.pack plan.plan_sites]
+    (_, Nothing) -> Left [Text.pack plan.plan_sites <> " has no \"experiments\", so no shared sign-in to put the agents behind"]
+    (Just name, Just _)
+        | name `elem` map (.project_name) s.sites_projects -> Left [Text.pack plan.plan_sites <> " already has a project " <> name]
+        | null ps -> Right added
+        | otherwise -> Left ps
+      where
+        added = Addition [Project name (AtSocket (AgentsExe.frontSocket plan.plan_agents))] [name]
+        ps = problems (withAddition s added)
+  where
+    host = AgentsExe.agentsHost plan.plan_agents
 
 -------------------------------------------------------------------------------
 
@@ -534,6 +627,7 @@ edgeConfigOf s =
           NginxEdge.edge_connect_timeout = 5 <$ s.sites_tunnel
         , NginxEdge.edge_private_names = [projectName s p | p@(Project _ (BehindSignIn f)) <- s.sites_projects, f.signin_private_accounts == Just True]
         , NginxEdge.edge_gate = gate <$> s.sites_experiments
+        , NginxEdge.edge_sockets = [(projectName s p, path) | p@(Project _ (AtSocket path)) <- s.sites_projects]
         }
   where
     gate x =
@@ -552,6 +646,7 @@ edgeConfigOf s =
             : [NginxEdge.Family (Names.suffix s.sites_projects_domain l.laptop_spoke Names.Public) Nothing (Upstream k.spoke_address l.laptop_port) True | l.laptop_public == Just True]
     route p = NginxEdge.Route (projectName s p) (upstream p.project_backend) Nothing
     upstream (At h n) = Upstream h n
+    upstream (AtSocket _) = Upstream "127.0.0.1" 0 -- not looked at: 'edge_sockets'
     upstream (InContainer c) = Upstream "127.0.0.1" c.container_loopback_port
     upstream (BehindSignIn f) = Upstream "127.0.0.1" f.signin_loopback_port
 
@@ -806,6 +901,8 @@ sitesOp r directive = case directive of
     Apply s -> checked s $ op "public-sites" (deps (everything s)) (named s ("everything" :: Text))
     Renew s -> checked s $ op "public-sites-renewal" (deps (front r s : tunnel r s)) (named s ("renewal" :: Text))
     App a -> TunnelledApp.appOp (contramap RunApp r) a
+    AgentsHere plan -> agentsHere r plan
+    AgentsAt there plan -> agentsAt r there plan
     Only name s -> checked s $ case [projectContainer r p c | p@(Project n (InContainer c)) <- s.sites_projects, n == name] <> [signInFront r s p f | p@(Project n (BehindSignIn f)) <- s.sites_projects, n == name] <> [signInFront r s p f | Just x <- [s.sites_experiments], (p, f) <- [sharedProject x], p.project_name == name] <> [siteService r s site | site <- s.sites_kitchen_sink, site.site_name == name] of
         [] -> refused s [name <> " is neither a project in a container or behind a sign-in, nor a site"]
         ops -> fmap (fmap (keepShared s)) (op "public-sites-one" (deps ops) (named s name))
@@ -857,6 +954,95 @@ sitesOp r directive = case directive of
         op "public-sites-renewal-files" (deps ([copyOf "/proc/self/exe" (binaryPath s), directiveFile s, front r s] <> before)) $ \a ->
             a{ref = mkRef "public-sites-renewal-files" s.sites_run_dir}
     directiveFile s = FS.filecontents (FS.FileContents (renewalDirectivePath s) (Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (Renew s)))))
+
+{- | agents-exe on this machine, its name behind the sign-in of the sites
+declared here, and the sites applied with it. The name goes in a file of
+'additionsDir', so that applying the declaration by itself keeps it.
+
+The declaration is looked at first: where the name cannot be put behind the
+sign-in, nothing is installed.
+-}
+agentsHere :: Reporter Report -> AgentsPlan -> Op
+agentsHere r plan = named `inject` (agents `inject` possible)
+  where
+    a = plan.plan_agents
+    key = (AgentsExe.agents_name a, plan.plan_sites)
+    fragment = additionsDir plan.plan_sites </> Text.unpack a.agents_name <> ".json"
+
+    agents = AgentsExe.agentsOpFrom source (contramap RunAgents r) a
+    source
+        | plan.plan_beside = (\self -> takeDirectory self </> Text.unpack (Remote.deliveredBeside agentsBinaryName)) <$> getExecutablePath
+        | otherwise = pure a.agents_binary
+
+    possible =
+        op "agents-name" nodeps $ \x ->
+            x
+                { help = a.agents_url <> " can go behind the sign-in of " <> Text.pack plan.plan_sites
+                , ref = mkRef "agents-name" key
+                , up = () <$ addition
+                }
+
+    named =
+        op "agents-online" nodeps $ \x ->
+            x
+                { help = "puts " <> a.agents_url <> " among the sites of " <> Text.pack plan.plan_sites <> ", behind the shared sign-in"
+                , notes = ["applies those sites again; run down applies them without the name"]
+                , ref = mkRef "agents-online" key
+                , up = do
+                    (s, added) <- addition
+                    createDirectoryIfMissing True (takeDirectory fragment)
+                    LByteString.writeFile (fragment <> ".new") (Aeson.encode added)
+                    renameFile (fragment <> ".new") fragment
+                    applied (withAddition s added)
+                , down = do
+                    there <- doesFileExist fragment
+                    when there $ do
+                        s <- readDeclarationWithout [fragment] plan.plan_sites
+                        case problems s of
+                            [] -> removeFile fragment >> applied s
+                            ps -> failing ps
+                }
+
+    addition = do
+        s <- readDeclarationWithout [fragment] plan.plan_sites
+        either failing (pure . (,) s) (agentsAddition s plan)
+
+    applied s = do
+        ok <- UpDown.upTree (contramap RunSites r) (pure . runIdentity) (sitesOp r (Apply s))
+        unless ok $ failing ["the sites of " <> Text.pack plan.plan_sites <> " could not be applied"]
+    failing :: [Text] -> IO a
+    failing = throwIO . userError . Text.unpack . Text.intercalate "; "
+
+-- | What agents-exe is called beside salmon on a machine it was sent to.
+agentsBinaryName :: Text
+agentsBinaryName = "agents-exe"
+
+{- | 'agentsHere' on another machine: this binary, agents-exe and the keys go
+there over ssh first.
+-}
+agentsAt :: Reporter Report -> Remote.Destination -> AgentsPlan -> Op
+agentsAt r d plan = case AgentsExe.agentsProblems a of
+    [] ->
+        Remote.runThereWith
+            Remote.defaultOptions
+                { Remote.there_binaries = [(agentsBinaryName, Bootstrap.ThisPlatformOnly (Self.SelfPath a.agents_binary))]
+                , Remote.there_before = concatMap fst sent
+                , Remote.there_down = Just there
+                }
+            (contramap RunRemote r)
+            "salmon-sites"
+            d
+            (Track (sitesOp r))
+            there
+    ps ->
+        op "agents-refused" nodeps $ \x ->
+            x{help = "refuses an invalid declaration of agents", notes = ps, ref = mkRef "agents-refused" a.agents_name, up = throwIO (userError (Text.unpack (Text.intercalate "; " ps)))}
+  where
+    a = plan.plan_agents
+    remote = Ssh.Remote d.dest_user d.dest_host
+    elevation = if d.dest_user == "root" then SecretDelivery.AsLoginUser else SecretDelivery.WithSudo
+    sent = [AgentsExe.sendKey (contramap RunUpload r) (Remote.clientOpts d) remote elevation a k | k <- a.agents_keys]
+    there = AgentsHere plan{plan_beside = True, plan_agents = a{AgentsExe.agents_keys = map snd sent}}
 
 copyOf :: FilePath -> FilePath -> Op
 copyOf = FS.fileCopyWith FS.noOwnership{FS.ownershipMode = Just 0o755}
@@ -1052,16 +1238,35 @@ keepingState s = fmap (fmap keep)
 data Seed
     = Seed FilePath (Maybe Text)
     | AppSeed FilePath
+    | AgentsSeed FilePath FilePath (Maybe Elsewhere)
+    deriving (Eq, Show)
+
+-- | A machine to reach over ssh.
+data Elsewhere = Elsewhere (Text, Text) (Maybe FilePath) (Maybe FilePath) [(Text, Text)] (Maybe FilePath)
     deriving (Eq, Show)
 
 instance ParseRecord Seed where
     parseRecord =
         subparser
             ( command "sites" (info seed (progDesc "every project and site of a file, or one of them"))
+                <> command "agents" (info agentsSeed (progDesc "agents-exe behind the sites' shared sign-in, on this machine or, with --at, on another"))
                 <> command "app" (info app (progDesc "on a machine without a public address, as its user: an app behind the tunnel"))
             )
             <**> helper
       where
+        agentsSeed =
+            AgentsSeed
+                <$> strOption (long "file" <> metavar "PATH" <> Options.help "the agents, their endpoints and where their keys are, JSON")
+                <*> strOption (long "sites" <> metavar "PATH" <> Options.help "the sites' declaration, on the machine that has them")
+                <*> optional elsewhere
+        elsewhere =
+            Elsewhere
+                <$> Options.option (reading Remote.parseLogin) (long "at" <> metavar "USER@HOST" <> Options.help "do it on this machine, over ssh, as root or a login with passwordless sudo")
+                <*> optional (strOption (long "identity" <> metavar "FILE" <> Options.help "with --at: the private key to log in with (default: what ssh would use)"))
+                <*> optional (strOption (long "known-hosts" <> metavar "FILE" <> Options.help "with --at: a known-hosts file of its own; a host not in it yet is accepted and added"))
+                <*> many (Options.option (reading Remote.parseSshOption) (long "ssh-option" <> metavar "KEY=VALUE" <> Options.help "with --at: an ssh_config option, e.g. Port=2222 (repeatable)"))
+                <*> optional (strOption (long "binaries" <> metavar "MANIFEST" <> Options.help "with --at: a JSON file naming this binary's builds per architecture (default: send this very binary)"))
+        reading f = Options.eitherReader (either (Left . Text.unpack) Right . f . Text.pack)
         app = AppSeed <$> strOption (long "file" <> metavar "PATH" <> Options.help "the declaration, JSON")
         seed =
             Seed
@@ -1128,7 +1333,16 @@ answer ask = case ask of
                 if null names then TextIO.putStrLn (l.laptop_spoke <> "  publishes nothing") else mapM_ (\(h, access) -> TextIO.putStrLn (l.laptop_spoke <> "  https://" <> h <> (if access == Names.Public then "  PUBLIC" <> (if l.laptop_public == Just True then "" else ", which this server does not serve") else ""))) names
 
 readDeclaration :: FilePath -> IO SitesSpec
-readDeclaration path = withClientIds =<< decodedFile path
+readDeclaration = readDeclarationWithout []
+
+-- | A declaration with what its 'additionsDir' has, but for these files.
+readDeclarationWithout :: [FilePath] -> FilePath -> IO SitesSpec
+readDeclarationWithout leftOut path = do
+    s <- decodedFile path
+    there <- doesDirectoryExist (additionsDir path)
+    names <- if there then sort <$> listDirectory (additionsDir path) else pure []
+    added <- mapM decodedFile [f | n <- names, takeExtension n == ".json", let f = additionsDir path </> n, f `notElem` leftOut]
+    withClientIds (foldl withAddition s added)
 
 decodedFile :: (FromJSON a) => FilePath -> IO a
 decodedFile path = either (fail . ((path <> ": ") <>)) pure =<< Aeson.eitherDecodeFileStrict path
@@ -1141,7 +1355,23 @@ configure = Configure $ \seed -> case seed of
     AppSeed path -> do
         a <- decodedFile path
         accept (TunnelledApp.problems a) (App a)
+    AgentsSeed path sites at -> do
+        a <- decodedFile path
+        templates <- mapM withTemplate (AgentsExe.agents_agents a)
+        let plan = AgentsPlan sites False a{AgentsExe.agents_agents = templates}
+        there <- traverse destination at
+        accept (AgentsExe.agentsProblems plan.plan_agents <> ["the path of the sites' declaration is not absolute" | not (isAbsolute sites)]) (maybe (AgentsHere plan) (`AgentsAt` plan) there)
   where
+    withTemplate g = case AgentsExe.agent_template_file g of
+        Nothing -> pure g
+        Just file -> (\t -> g{AgentsExe.agent_template = Just t, AgentsExe.agent_template_file = Nothing}) <$> TextIO.readFile file
+    destination (Elsewhere login identity knownHosts sshOptions manifest) = do
+        key <- traverse makeAbsolute identity
+        known <- traverse makeAbsolute knownHosts
+        binaries <- case manifest of
+            Just m -> (`Bootstrap.FromManifest` Nothing) <$> makeAbsolute m
+            Nothing -> Bootstrap.ThisPlatformOnly <$> Self.readSelfPath_linux
+        pure (Remote.destination login binaries){Remote.dest_identity = key, Remote.dest_known_hosts = known, Remote.dest_ssh_options = sshOptions}
     accept :: [Text] -> a -> IO a
     accept [] a = pure a
     accept ps _ = fail (Text.unpack (Text.intercalate "; " ps))

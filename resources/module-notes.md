@@ -11692,6 +11692,61 @@ directory, so no ACME order), two laptops' halves on one laptop, 24 experiments 
 internet between the two; a browser (the `Sec-Fetch-*` headers were sent by curl); more than 24 experiments; websockets
 end to end. `run down` on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.
 
+## `SreBox.AgentsExe` and `salmon-sites config agents`: agents-exe behind the shared sign-in (card `9b048fe2`)
+
+User guide: `resources/salmon-apps.md`, "salmon-sites config agents". `SreBox.AgentsExe` (`salmon-ops-recipes`) is the service on
+its own machine; `AgentsHere`/`AgentsAt` in `SreBox.PublicSites` put its name behind the sign-in, here or over ssh
+(`RemoteBootstrap`, whose `there_before` carries the keys). Nothing existing renders differently.
+
+**The only way in.** agents-exe runs without tokens of its own, so whoever reaches it uses it.
+- `serve --socket` is *in addition to* a TCP port, which cannot be turned off. The unit's `ExecStartPre=+nft -f guard.nft`
+  loads a table of its own that resets every connection to that port, loopback included, before the program starts; no table, no
+  start. `agents-only-there` asks the port on every pass and loads the table again. **Limit**: `nft flush ruleset` (or stopping
+  `nftables.service`) opens the port to local programs until the unit's next start or the next `run up`. Nothing watches it.
+- The declared port is below 32768: above, the kernel gives it to outgoing connections, whose answers the rule would reset.
+- agents-exe makes its socket `0600`. nginx comes in by `NAME-front.socket` (`root:www-data 0660`) and `systemd-socket-proxyd` as the
+  service's account. So `www-data` (any other program of that account too), root and the account itself get in unasked.
+- `--cors-origin URL`: without it agents-exe refuses the page's own requests, its `Origin` not being loopback; with it, other
+  origins still get 403.
+- The name is refused (`agentsAddition`) when the sites have no shared sign-in, or it is not one label under their domain.
+
+**The sites' file is not edited.** The name goes in `SITES.json.d/NAME.json` (`Addition`), which `readDeclaration` merges, so that
+`config sites` run again keeps it. No such directory: nothing changes. `agents-online` applies the merged sites as a nested
+`upTree`, after the service answers; `run down` applies them without the name first.
+
+**Keys.** `KeySource` is the replaceable part: a constructor, plus a case in `sendKey` (the declaring machine's nodes) and in
+`readKey` (the bytes, on the running machine). `FromFile`: `SecretDelivery` to `/var/lib/salmon-agents/NAME/keys/ID` (root, `0600`), then assembled
+into `keys.json` (the account, `0400`) at `up` time. `systemdServiceReading` compares times, so no digest exists. An
+`apiKeyId` that is not in agents-exe's file is a call without authentication, not an error: `agentsProblems` checks the names, and
+refuses a login or query in an address and a key over plain http. **Limit**: a key dropped from the declaration leaves its uploaded file.
+
+**Templates** depend on the slug and on whether there is a compaction, on nothing else; the values are one parameter per agent, in
+`--params-file` (visible in `GET /v1/agents` and kept with sessions). They are tried in `/etc/NAME/trial` first, as the account, with
+`agents-exe check`, **which exits 0 when it cannot load an agent**: its output is read. Found on the real run, where the first version
+trusted the exit code and a broken template took the service down.
+
+**Hardening** leaves rootless podman working (for sessions in containers, card `a9ee91fb`): no `NoNewPrivileges`, namespace,
+device, `/proc` or capability restriction. Not `ProtectHome=yes` but `InaccessiblePaths=-/home -/root`: `ProtectHome` takes `/run/user` away, and with
+`XDG_RUNTIME_DIR` elsewhere Ubuntu's AppArmor profile stops pasta. That card needs lingering, `XDG_RUNTIME_DIR` and subuids for the account.
+
+**Run (2026-12-24)**, an Ubuntu 26.04 virtual machine (ufw on, `salmon-sites` applied before, a self-made certificate, stand-ins
+for GitHub and for two LLM services), by the two commands of the guide over ssh:
+- signed out: 302, a POST 401; after the sign-in the page, a chat turn on the first endpoint with the first key, an event stream live;
+- compaction, asked for and past the size: the second endpoint, key and model, then the first again;
+- the port refused to a user, root, the account, a container on the host's network and from outside; both sockets refused to
+  other accounts;
+- the same directive twice, and `config sites` applied again: nothing restarted, the name kept. A key changed: one restart of agents-exe
+  alone, the new key in use, the old one in no file, the session going on. The table deleted: put back;
+- refused with the service untouched: a broken template, an empty key, a name of another domain;
+- a reboot: everything back, sessions too. `run down`, twice: nginx's files byte for byte those of before, no key left, sessions kept,
+  and there after `run up`;
+- keys in no argument, environment, unit, journal, session database or report; their SHA-256 in no journal, unit or report;
+- `podman run` as the account under the unit's settings, with lingering, subuids and `XDG_RUNTIME_DIR` set by hand.
+Layer 0: `Test.AgentsExeSpec`, `Test.PublicSitesSpec`, `Test.NginxEdgeSpec`.
+
+**Not run**: a real LLM service, a flavor other than `OpenAIv1`, a browser on the page, a real sign-in, `run serve`, a login other than one with
+passwordless sudo, an arm64 server, `--binaries`, an upgrade between two versions of agents-exe.
+
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 
 `salmon-sites config app --file app.json | salmon-sites run up`, on the machine without a public address, as the user who

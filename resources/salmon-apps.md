@@ -64,6 +64,7 @@ entry says so, and says against what.
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
 | `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
 | `salmon-publish` | experiments from a laptop, each under its own name behind one GitHub sign-in | no | in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub |
+| `salmon-sites config agents` | agents-exe behind the sign-in of `salmon-sites`, with its agents, endpoints and keys (experimental package) | no | end to end in a virtual machine, with stand-ins for GitHub and the LLM services |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
@@ -553,6 +554,71 @@ and end to end, with 24 experiments, against a virtual machine as the server and
 a stand-in for GitHub. An experiment that is a
 small Go server takes 2.6 MiB in all. Not
 run: a real GitHub account on the shared sign-in, and a laptop's real sleep.
+
+### salmon-sites config agents
+
+Puts [agents-exe](https://github.com/lucasdicioccio/agents-exe) online on the
+server of `salmon-sites`, behind the same sign-in as the experiments above: its
+agents, its LLM endpoints and its keys, from one file on your laptop.
+
+You need: a server that already runs `salmon-sites` with an `experiments`
+section (the sign-in), its `sites.json` in a place that stays, an ssh login
+there with passwordless sudo, and an `agents-exe` binary built for a system no
+newer than the server's. `agents.json`:
+
+```json
+{ "url": "https://agents.proj.example.org"
+, "binary": "/home/me/bin/agents-exe"
+, "endpoints":
+    [ {"name": "big",   "url": "https://llm.example.org/v1",   "key": "big"}
+    , {"name": "cheap", "url": "https://small.example.net/v1", "key": "cheap"} ]
+, "keys":
+    [ {"id": "big",   "from": {"file": "/home/me/keys/big"}}
+    , {"id": "cheap", "from": {"file": "/home/me/keys/cheap"}} ]
+, "agents":
+    [ { "slug": "chat", "announce": "answers questions"
+      , "prompt": ["You answer questions briefly."]
+      , "endpoint": "big", "model": "a-big-model"
+      , "compaction":
+          {"endpoint": "cheap", "model": "a-small-model", "at_bytes": 400000} } ] }
+```
+
+A key's file has the key and nothing else. Then, from the laptop:
+
+```sh
+salmon-sites config agents --file agents.json --sites /etc/salmon/sites.json \
+  --at me@server.example.org > agents.directive
+salmon-sites run up < agents.directive
+```
+
+and `https://agents.proj.example.org` asks for the sign-in and shows
+agents-exe. Without `--at` it does the same on the machine it runs on, as root.
+
+- **Change anything** (a prompt, a model, a key's file, the binary) and run both
+  lines again. agents-exe restarts once if something it reads changed, and not
+  otherwise. Sessions stay; a run under way at that moment is stopped.
+- **Keys** go over ssh into a file only the service's account reads. They are in
+  no argument, unit, log or report. A new key is used from the restart on.
+- **Compaction**: when a conversation passes `at_bytes`, or somebody asks for it,
+  the summary is written by `cheap`, with its key. The size counts answers and
+  tool results; what people type is not counted by agents-exe. A template that
+  lets the model compact by itself (the `compact` tool) uses the agent's own
+  endpoint for that.
+- **Your own template**: `"template_file": "chat.tramaj"` in an agent. It finds
+  the same values in `$ctx.chat`, and must keep the slug. A template agents-exe
+  cannot load is refused, and the running service is left alone.
+- **Everybody the sign-in lets in shares one agents-exe**: all sessions, and the
+  prompts, models and addresses above. Put no secret in a prompt.
+- **An endpoint** takes `"flavor"` when it does not speak OpenAI's protocol:
+  `MistralV1`, `KimiV1` or `ClaudeV1`. A key is sent over `https` only, except to
+  the machine itself.
+- **`salmon-sites run down`** with the same directive takes the name away and
+  removes the service, the keys and the settings. The sessions stay in
+  `/var/lib/agents-exe`. A key you renamed or dropped from the file earlier
+  stays in `/var/lib/salmon-agents/agents-exe/keys` until you delete it.
+
+**Run** end to end in a virtual machine, with stand-ins for GitHub and for the
+two LLM services. Not run: a real LLM service, a browser, the public internet.
 
 ## Test harnesses and demos
 
