@@ -191,6 +191,32 @@ systemdServiceWatchingFresh ::
 systemdServiceWatchingFresh digest watched r systemctl t cfg =
     authoredService (unitFileNodeStanding digest watched [run t cfg] cfg) (checkServiceFresh cfg) r systemctl t cfg
 
+{- | 'systemdService' for a unit that must be restarted when one of these
+files changes, with nothing about their contents written anywhere: the unit
+file is what 'systemdService' writes, and the check compares the files'
+ctimes, and the unit file's, with the start of the unit's current activation
+('checkServiceReading').
+
+For a file whose digest has no place in a world-readable unit file, and for
+one that is long to read (a binary). One node restarts the unit, so however
+many of the files a pass wrote, that is one restart. As for
+'systemdServiceWatchingFresh', the unit file node stands on the 'Track'';
+the service does too, so declare the nodes that write the files there.
+
+The files are not in the node's @notes@; name them there if they matter to
+a reader. Anything that touches an inode counts as a change; a file that is
+missing does not. Needs systemd 248 or later.
+-}
+systemdServiceReading ::
+    [FilePath] ->
+    Reporter Report ->
+    Track' (Binary "systemctl") ->
+    Track' Config ->
+    Config ->
+    Op
+systemdServiceReading files r systemctl t cfg =
+    authoredService (unitFileNodeStanding PlainDigest [] [run t cfg] cfg) (checkServiceReading files cfg) r systemctl t cfg
+
 {- | The service node of an authored unit, given its unit file node and its
 check: what 'systemdServiceWatchingWith' and 'systemdServiceWatchingFresh'
 share.
@@ -602,7 +628,13 @@ file's ctime against @InactiveExitTimestamp@ (at microseconds, under
 past it. One @systemctl show@ and one @stat@, judged by 'interpretShowFresh'.
 -}
 checkServiceFresh :: Config -> IO CheckResult
-checkServiceFresh cfg = do
+checkServiceFresh = checkServiceReading []
+
+{- | 'checkServiceFresh', for these files as for the unit file: a change to
+any of them after the unit started is a 'Failure' naming it.
+-}
+checkServiceReading :: [FilePath] -> Config -> IO CheckResult
+checkServiceReading files cfg = do
     environment <- getEnvironment
     let utc = ("TZ", "UTC") : ("LC_ALL", "C") : [kv | kv@(k, _) <- environment, k /= "TZ", k /= "LC_ALL"]
     (code, out, _err) <-
@@ -627,8 +659,12 @@ checkServiceFresh cfg = do
     case code of
         ExitFailure _ -> pure Unknown
         ExitSuccess -> do
-            changes <- watchedChangeTimes [cfg.config_unit_dir </> Text.unpack cfg.config_target]
-            pure (interpretShowFresh (Text.lines (Text.decodeUtf8With TextError.lenientDecode out)) changes)
+            let shown = Text.lines (Text.decodeUtf8With TextError.lenientDecode out)
+            unitFile <- watchedChangeTimes [cfg.config_unit_dir </> Text.unpack cfg.config_target]
+            changes <- watchedChangeTimes files
+            pure $ case interpretShowFresh shown unitFile of
+                Success -> interpretShowReading shown changes
+                other -> other
 
 {- | 'interpretShow', and when that says 'Success', a 'Failure' if the unit
 file (its path and ctime; absent when there is no file) changed strictly
@@ -636,19 +672,27 @@ after @InactiveExitTimestamp@. An active unit whose start cannot be read is
 'Unknown'. Pure.
 -}
 interpretShowFresh :: [Text] -> [(FilePath, POSIXTime)] -> CheckResult
-interpretShowFresh ls changes = case interpretShow ls of
-    Success -> case parseShowTimestamp =<< property "InactiveExitTimestamp" of
+interpretShowFresh = interpretShowSince "the unit file changed since the unit started: "
+
+-- | 'interpretShowFresh' for files the unit reads.
+interpretShowReading :: [Text] -> [(FilePath, POSIXTime)] -> CheckResult
+interpretShowReading = interpretShowSince "changed since the unit started: "
+
+interpretShowSince :: Text -> [Text] -> [(FilePath, POSIXTime)] -> CheckResult
+interpretShowSince what ls changes = case interpretShow ls of
+    Success -> case unitStarted ls of
         Nothing -> Unknown
         Just started -> case [path | (path, ctime) <- changes, ctime > started] of
             [] -> Success
-            changed -> Failure ("the unit file changed since the unit started: " <> Text.intercalate ", " (map Text.pack changed))
+            changed -> Failure (what <> Text.intercalate ", " (map Text.pack changed))
     other -> other
-  where
-    property :: Text -> Maybe Text
-    property name =
-        case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
-            (x : _) | not (Text.null x) -> Just x
-            _ -> Nothing
+
+-- | @InactiveExitTimestamp@ among the lines of a @systemctl show@ under @TZ=UTC@.
+unitStarted :: [Text] -> Maybe POSIXTime
+unitStarted ls =
+    case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == "InactiveExitTimestamp"] of
+        (x : _) | not (Text.null x) -> parseShowTimestamp x
+        _ -> Nothing
 
 {- | 'checkService' for any unit, with the caller's own reading of what
 @systemctl show@ printed: the one @systemctl show@ and its "we could not ask"

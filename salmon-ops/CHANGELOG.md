@@ -4,6 +4,8 @@
 
 * `Filesystem.appendLineIfMissing`: a file whose last line had no line end got the new line joined to it.
 * `Bootstrap.onTarget` is exported.
+* `Systemd.systemdServiceReading` (new): an authored service restarted, once, when a file it reads changes, with no
+  digest of the file in the unit. `Follow.Signature`: `publicKeyText`, `parsePublicOnly` (new).
 * `Nginx.Edge.EdgeConfig` gained `edge_private_names`: routes whose access log leaves the query out. `[]` renders what it did.
 * `Salmon.Builtin.Nodes.Ufw` (new): `allow`, one ufw rule for a port on a local address. Never enables ufw.
 * `Salmon.Builtin.Question` (new): a node that asks a person something, secrets included, and reads the stored answer.

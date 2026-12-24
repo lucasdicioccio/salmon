@@ -7513,8 +7513,8 @@ the target as it was, the manifest's `linux-aarch64` entry chosen when `uname` s
 so); `bootPlatform` against a target; busybox; under `run serve`; `callAsSudo`.
 
 **The first setup of a machine, here or over ssh** (`SreBox.Initialize`, `SreBox.RemoteBootstrap`,
-`salmon-init-locally [bootstrap] --remote USER@HOST`, feature `6b0e20b9`, its first half: the `run serve --follow`
-service is not here). `runThere` = a probe, `deliverBinary`, the self call under sudo. Load-bearing:
+`salmon-init-locally [bootstrap] --remote USER@HOST`, feature `6b0e20b9`, its first half; the `run serve --follow`
+service is the next entry). `runThere` = a probe, `deliverBinary`, the self call under sudo. Load-bearing:
 - **The probe comes before everything, the `mkdir` included** (declared again standing on it, as `VmProvision` does):
   no ssh or no passwordless sudo means nothing was sent, and the message says so.
 - **The remote directive is the local one with `remote` taken out**; no path of this machine is sent. A local
@@ -7535,6 +7535,45 @@ an unknown host key, a key not accepted and a sudo that wants a password, with n
 had another owner, mode, size, mtime or ctime; as `salmon`, a key added to a file without its last line end; a
 failure over there told here, with a non-zero exit. By hand in a container: the local `bootstrap` as root. **Never run:** a real machine or VM; an arm64 target;
 `--binaries` through this binary (`Test.BootstrapSpec` covers the node); a target whose sudo is sudo-rs; `run serve`.
+
+**A machine that follows its registry as a service** (`SreBox.FollowService`, `salmon-init-locally ... --follow`,
+feature `6b0e20b9`, its second half). `followService` = a state directory (`stateDir`, 0700), a copy of the
+binary, the public keys, the unit, then a look at what it fetched. Load-bearing:
+- **One node restarts the unit** (`Systemd.systemdServiceReading`): its check compares the ctimes of the unit file, the
+  binary and the keys with the unit's start, so a pass that writes all three restarts once. Nothing about the
+  keys is in the unit file, unlike with a watch line. `checkServiceFresh` is that check with no files.
+- **The state directory is not an `FS.scratchDir`**: that one's claim has the device number, and an Ubuntu container had
+  another one after its restart, so the next run refused its own directory. `stateDir` claims by path and inode, and
+  refuses to use or remove what it did not make. Do not use `scratchDir` for what has to outlive a reboot.
+- **`before` goes under the state directory, not onto the top node**: the loop applies documents from its first second,
+  so the machine's setup must be over by then.
+- **A binary is asked `run serve --help` before it is renamed into place**, so one that cannot run there leaves the
+  service alone. The running process keeps its inode; `KillMode=process`, as for every authored service, leaves the
+  commands of an interrupted pass to finish. Card `7692d923` (a document that replaces its own follower's binary)
+  is not built: a restart made by the loop itself would kill the pass that made it.
+- **The loop's `HOME` paths are resolved on the target**: `program` takes the home directory of whoever runs it, so a
+  directive for a user's service names no path under a home. A remote graph is shown with `~`.
+- **No package node**: a systemd that runs is installed, and a user's service must need no root. `git` (for `git+`) and
+  `dig` (for `dns:`) have to be there.
+- **git's credential goes through a helper of our own** (`credentialEnv`), over `git credential-store ... get`: the `store`
+  helper itself erases the login from the file once a server refuses it. `/usr/bin/env` in `ExecStart=` sets it,
+  `Systemd.Service` having no environment.
+- **A registry address is refused without being quoted** when it has a userinfo (a user alone is fine over ssh) or a
+  query. `TunnelHost.registryWithoutPassword` is narrower and quotes it redacted; it was left as it is.
+- **`judge` reads the loop's own `--status-sink` file**, and only one written after the unit started. `mode: replay` is
+  not "fetched". The reason of a failure is taken from the journal (`follow: ` lines), as `last.follow` is mostly the backoff.
+- Over ssh, `run down` here runs `run down` there, of the follower only (`there_down`). Without `--follow` it is still nothing.
+- **Known gaps**: a seed retired while the service is stopped is never taken down (no `World` journal, see the spec);
+  the unit has one status sink, a local file, so a fleet-wide sink needs something to collect it; `systemdServiceReading`
+  sees a clock set back as "not changed".
+`salmon-ops-recipes/test/Test/FollowServiceSpec.hs`, `salmon-apps/test/Test/FollowRemoteSpec.hs`,
+`salmon-apps/test/Test/InitializerSpec.hs`. **Run (2026-12-24, one laptop, rootless podman):**
+Layer 0; `FollowServiceSpec` Layer 2 under the user's systemd, with a directory registry and with a git one over
+http that wants a login (publish, change, unsigned document, SIGKILL with the registry away, a broken binary, another
+binary, `run down`); `FollowRemoteSpec`, static binary, over ssh to a booted Ubuntu 24.04 container: system scope with a
+restart of the container, then a login without sudo. **Not run:** a real machine or VM, arm64, `git+ssh://`, `https`,
+`dns` and bucket registries under this unit, the lingering message with lingering off, a system-scope run on the
+machine itself without ssh.
 
 **arm64 emulation** (`Nodes/Arm64Emulation.hs`, same feature): qemu's user-mode emulator registered with the kernel's
 `binfmt_misc`, so that arm64 programs and containers run. **A setting of the whole host's kernel; root.**

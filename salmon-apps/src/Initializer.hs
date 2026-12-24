@@ -9,6 +9,10 @@ reached over ssh ("SreBox.RemoteBootstrap").
 Either way the directive is computed here, so the files it needs are read
 here; a remote machine is handed the directive a local run would have.
 
+With @--follow REGISTRY@ the machine then follows a registry by itself: a
+systemd service running @run serve --follow@, with this binary or another
+salmon one ("SreBox.FollowService").
+
 @bootstrap@ is @config@ and @run up@ in one command, with reports for a person.
 -}
 module Initializer (
@@ -16,28 +20,36 @@ module Initializer (
     Command (..),
     Seed (..),
     RemoteSeed (..),
+    FollowSeed (..),
     Spec (..),
     configure,
     program,
     binaryName,
 ) where
 
-import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:?), (.=))
+import Control.Monad (unless, when)
+import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.!=), (.:?), (.=))
+import Data.Char (isAsciiLower, isDigit)
 import Data.Functor.Identity (runIdentity)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
 import GHC.Generics (Generic)
-import Options.Applicative (Parser, ReadM, command, eitherReader, fullDesc, header, helper, info, long, many, metavar, option, optional, progDesc, strOption, subparser, (<**>), (<|>))
+import Options.Applicative (Parser, ReadM, auto, command, eitherReader, flag', fullDesc, header, helper, info, long, many, metavar, option, optional, progDesc, strOption, subparser, switch, (<**>), (<|>))
 import qualified Options.Applicative
 import Options.Generic (ParseRecord (..))
-import System.Directory (makeAbsolute)
+import System.Directory (getHomeDirectory, makeAbsolute)
 import System.Exit (exitFailure)
+import System.FilePath (takeFileName)
 import System.IO (BufferMode (..), hSetBuffering, stdout)
 
+import qualified Salmon.Actions.Follow.Registry as Registry
+import qualified Salmon.Actions.Follow.Signature as Signature
+import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
-import Salmon.Builtin.Extension (Extension (..), Track')
+import Salmon.Builtin.Extension (Extension (..), Op, Track')
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import qualified Salmon.Builtin.Nodes.Bootstrap as Bootstrap
 import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
@@ -48,6 +60,7 @@ import Salmon.Reporter (Reporter, ReporterM (..), reportPrint, silent)
 import Salmon.Reporter.Tagged (reportNodeLogText)
 import Salmon.Reporter.UpDownText (renderReport)
 
+import qualified SreBox.FollowService as FollowService
 import qualified SreBox.Initialize as Initialize
 import qualified SreBox.RemoteBootstrap as Remote
 
@@ -56,9 +69,10 @@ main = do
     let desc = fullDesc <> progDesc "Runs the salmon setup (sudoers, salmon user/group, an authorized key) on this machine or, over ssh, on another" <> header "for Salmon"
     let opts = info parseRecord desc
     cmd <- CLI.parseCommandLine opts
+    home <- getHomeDirectory
     case cmd of
-        Usual usual -> CLI.execCommandOrSeed reportPrint configure (if asksJson usual then programWith silent silent else program) usual
-        BootstrapNow seed -> bootstrapNow seed
+        Usual usual -> CLI.execCommandOrSeed reportPrint configure (if asksJson usual then programWith silent silent home else program home) usual
+        BootstrapNow seed -> bootstrapNow home seed
 
 data Command
     = -- | what every salmon binary has
@@ -83,13 +97,13 @@ asksJson cmd = case cmd of
     CLI.Run (CLI.RunDown CLI.ReportJson) -> True
     _ -> False
 
-bootstrapNow :: Seed -> IO ()
-bootstrapNow seed = do
+bootstrapNow :: FilePath -> Seed -> IO ()
+bootstrapNow home seed = do
     hSetBuffering stdout LineBuffering
     spec <- gen configure seed
     ok <-
         NodeLog.withSink (reportNodeLogText stdout) $
-            UpDown.upTree lines' (pure . runIdentity) (run (programWith silent progress) spec)
+            UpDown.upTree lines' (pure . runIdentity) (run (programWith silent progress home) spec)
     Text.putStrLn (if ok then "bootstrap: done" else "bootstrap: FAILED, see the lines marked failed above")
     if ok then pure () else exitFailure
   where
@@ -103,6 +117,7 @@ bootstrapNow seed = do
 data Seed = Seed
     { authorizedKeyFile :: Maybe FilePath
     , remoteSeed :: Maybe RemoteSeed
+    , followSeed :: Maybe FollowSeed
     }
     deriving (Eq, Show, Generic)
 
@@ -115,6 +130,40 @@ data RemoteSeed = RemoteSeed
     }
     deriving (Eq, Show, Generic)
 
+-- | What @--follow@ and its options say.
+data FollowSeed = FollowSeed
+    { followRegistry :: Text
+    , followLabels :: [Text]
+    , followKeyFiles :: [Text]
+    -- ^ as @run serve --follow-key@ takes them
+    , followUnsigned :: Bool
+    , followBinary :: Maybe FollowBinary
+    , followName :: Maybe Text
+    , followCredential :: Maybe FilePath
+    , followEvery :: Maybe Int
+    , followWait :: Int
+    , followMode :: FollowMode
+    }
+    deriving (Eq, Show, Generic)
+
+data FollowBinary = FollowFile FilePath | FollowManifest FilePath
+    deriving (Eq, Show, Generic)
+
+data FollowMode
+    = -- | the machine's setup, then a system service
+      SetupThenFollow
+    | -- | a system service, and nothing of the setup
+      OnlyFollow
+    | -- | a service of the user, and nothing of the setup, which needs root
+      OnlyFollowAsUser
+    deriving (Eq, Show, Generic)
+
+instance FromJSON FollowSeed
+instance ToJSON FollowSeed
+instance FromJSON FollowBinary
+instance ToJSON FollowBinary
+instance FromJSON FollowMode
+instance ToJSON FollowMode
 instance FromJSON Seed
 instance ToJSON Seed
 instance FromJSON RemoteSeed
@@ -133,6 +182,27 @@ instance ParseRecord Seed where
                         )
                     )
                 <*> optional remoteP
+                <*> optional followP
+
+followP :: Parser FollowSeed
+followP =
+    FollowSeed
+        <$> strOption (long "follow" <> metavar "REGISTRY" <> Options.Applicative.help "then have the machine follow this registry by itself, as a systemd service: a directory there, git+URL, https://URL, dns:ZONE, s3:// or gs:// (as run serve --follow)")
+        <*> many (strOption (long "label" <> metavar "LABEL" <> Options.Applicative.help "with --follow: a label whose document the machine applies (repeatable, at least one)"))
+        <*> many (strOption (long "follow-key" <> metavar "[LABEL=]FILE" <> Options.Applicative.help "with --follow: the public key (FILE.pub of salmon-fleet keygen) the documents must be signed by. Read here and sent; a private key is refused (repeatable)"))
+        <*> switch (long "follow-unsigned" <> Options.Applicative.help "with --follow and no key: apply documents nobody signed")
+        <*> optional
+            ( FollowFile <$> strOption (long "follow-binary" <> metavar "FILE" <> Options.Applicative.help "with --follow: the salmon binary that follows, built for that machine (default: this one)")
+                <|> FollowManifest <$> strOption (long "follow-binaries" <> metavar "MANIFEST" <> Options.Applicative.help "with --follow: the same, from a JSON file naming its builds per architecture; needs --follow-name")
+            )
+        <*> optional (strOption (long "follow-name" <> metavar "NAME" <> Options.Applicative.help "with --follow: the service is salmon-follow-NAME (default: the name of the binary that follows, without salmon-)"))
+        <*> optional (strOption (long "follow-credential" <> metavar "PATH" <> Options.Applicative.help "with --follow git+...: a file already on that machine, which git logs in with: an ssh key, or a line https://USER:TOKEN@HOST"))
+        <*> optional (option auto (long "follow-every" <> metavar "SECONDS" <> Options.Applicative.help "with --follow: between two looks at the registry (default 30)"))
+        <*> option auto (long "follow-wait" <> metavar "SECONDS" <> Options.Applicative.value 60 <> Options.Applicative.showDefault <> Options.Applicative.help "with --follow: how long to wait for a first document per label before saying that it failed; 0 waits for none")
+        <*> ( flag' OnlyFollow (long "follow-only" <> Options.Applicative.help "with --follow: leave out the salmon setup")
+                <|> flag' OnlyFollowAsUser (long "follow-as-user" <> Options.Applicative.help "with --follow: a service of the login, without root or sudo; leaves out the salmon setup")
+                <|> pure SetupThenFollow
+            )
 
 remoteP :: Parser RemoteSeed
 remoteP =
@@ -152,36 +222,128 @@ data Spec = Spec
     { authorizedKey :: Maybe Text
     , remote :: Maybe Remote.Destination
     -- ^ 'Nothing' is this machine
+    , setup :: Bool
+    , follow :: Maybe FollowService.Follower
+    , followedWith :: Maybe (Text, Bootstrap.Binaries)
+    -- ^ with a 'remote': the binary to deliver for 'follow', when it is another one
     }
     deriving (Eq, Show, Generic)
 
 instance FromJSON Spec where
-    parseJSON = withObject "Spec" $ \o -> Spec <$> o .:? "authorizedKey" <*> o .:? "remote"
+    parseJSON = withObject "Spec" $ \o ->
+        Spec
+            <$> o .:? "authorizedKey"
+            <*> o .:? "remote"
+            <*> o .:? "setup" .!= True
+            <*> o .:? "follow"
+            <*> o .:? "followedWith"
 
--- | A local directive is what it was before there were remote ones.
+-- | A directive that says nothing of what came later is what it was before.
 instance ToJSON Spec where
-    toJSON spec = object (["authorizedKey" .= spec.authorizedKey] <> ["remote" .= d | Just d <- [spec.remote]])
+    toJSON spec =
+        object $
+            ["authorizedKey" .= spec.authorizedKey]
+                <> ["remote" .= d | Just d <- [spec.remote]]
+                <> ["setup" .= False | not spec.setup]
+                <> ["follow" .= f | Just f <- [spec.follow]]
+                <> ["followedWith" .= b | Just b <- [spec.followedWith]]
 
 -- | What the binary is called on a remote machine.
 binaryName :: Text
 binaryName = "salmon-init-locally"
 
-program :: Track' Spec
+-- | Given the home directory of whoever runs this, which a user's service goes under.
+program :: FilePath -> Track' Spec
 program = programWith reportPrint reportPrint
 
 -- | With what the local setup's commands, and the remote steps, report to.
-programWith :: (forall a. (Show a) => Reporter a) -> Reporter Remote.Report -> Track' Spec
-programWith r rRemote = packagesKeptTrack self
+programWith :: (forall a. (Show a) => Reporter a) -> Reporter Remote.Report -> FilePath -> Track' Spec
+programWith r rRemote home = packagesKeptTrack (Track go)
   where
-    self = Track $ \spec -> case spec.remote of
-        Nothing -> Initialize.initialize r spec.authorizedKey
-        Just d -> Remote.runThere rRemote binaryName d self spec{remote = Nothing}
+    go spec = case spec.remote of
+        Nothing -> local home spec
+        Just d -> Remote.runThereWith (options spec) rRemote binaryName d (Track (local "~")) (there spec)
+
+    -- nothing of this machine's
+    there spec = spec{remote = Nothing, followedWith = Nothing}
+
+    options spec =
+        Remote.Options
+            { Remote.there_as_root = maybe True ((== FollowService.SystemScope) . FollowService.follow_scope) spec.follow
+            , Remote.there_binaries = maybe [] pure spec.followedWith
+            , -- the setup stays, as it always has
+              Remote.there_down = (there spec){setup = False, authorizedKey = Nothing} <$ spec.follow
+            }
+
+    local :: FilePath -> Spec -> Op
+    local at spec = case spec.follow of
+        Nothing -> machine
+        Just f -> FollowService.followService r [machine | spec.setup] (FollowService.placeOf at f.follow_scope) f
+      where
+        machine = Initialize.initialize r spec.authorizedKey
 
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> do
     mbKey <- traverse readKeyFile seed.authorizedKeyFile
-    Spec mbKey <$> traverse place seed.remoteSeed
+    let isSetup = maybe True ((== SetupThenFollow) . followMode) seed.followSeed
+    when (isJust mbKey && not isSetup) $
+        fail "--authorized-key-file is for the salmon setup, which --follow-only and --follow-as-user leave out"
+    destination <- traverse place seed.remoteSeed
+    following <- traverse (follower (isJust destination)) seed.followSeed
+    pure (Spec mbKey destination isSetup (fst <$> following) (snd =<< following))
   where
+    follower :: Bool -> FollowSeed -> IO (FollowService.Follower, Maybe (Text, Bootstrap.Binaries))
+    follower elsewhere f = do
+        keys <- traverse readFollowKey f.followKeyFiles
+        registry <- case Registry.parseAddress f.followRegistry of
+            Right (Registry.Directory dir) | not elsewhere -> Text.pack <$> makeAbsolute dir
+            _ -> pure f.followRegistry
+        (binary, delivered, called) <- case f.followBinary of
+            Nothing -> pure (FollowService.ThisBinary, Nothing, Just binaryName)
+            Just (FollowFile path) -> do
+                abspath <- makeAbsolute path
+                let name = Text.pack (takeFileName path)
+                pure $
+                    if elsewhere
+                        then (FollowService.Beside (Remote.deliveredBeside name), Just (name, Bootstrap.ThisPlatformOnly (Self.SelfPath abspath)), Just name)
+                        else (FollowService.AtPath abspath, Nothing, Just name)
+            Just (FollowManifest path) -> do
+                manifest <- (`Bootstrap.FromManifest` Nothing) <$> makeAbsolute path
+                name <- maybe (fail "--follow-binaries needs --follow-name") pure f.followName
+                if elsewhere
+                    then pure (FollowService.Beside (Remote.deliveredBeside name), Just (name, manifest), Nothing)
+                    else do
+                        chosen <- either (fail . Text.unpack) pure =<< Bootstrap.choose manifest Bootstrap.localPlatform
+                        pure (FollowService.AtPath chosen.chosenPath, Nothing, Nothing)
+        credential <- if elsewhere then pure f.followCredential else traverse makeAbsolute f.followCredential
+        let declared =
+                FollowService.Follower
+                    { FollowService.follow_name = fromMaybe (maybe "" serviceName called) f.followName
+                    , FollowService.follow_scope = if f.followMode == OnlyFollowAsUser then FollowService.UserScope else FollowService.SystemScope
+                    , FollowService.follow_program = binary
+                    , FollowService.follow_registry = registry
+                    , FollowService.follow_labels = f.followLabels
+                    , FollowService.follow_keys = keys
+                    , FollowService.follow_unsigned = f.followUnsigned
+                    , FollowService.follow_credential = credential
+                    , FollowService.follow_every = f.followEvery
+                    , FollowService.follow_wait = f.followWait
+                    }
+            wrong = FollowService.problems declared
+        unless (null wrong) $ fail ("--follow: " <> Text.unpack (Text.intercalate "; " wrong))
+        pure (declared, delivered)
+
+    serviceName :: Text -> Text
+    serviceName name =
+        Text.dropWhile (`elem` ("-_" :: String)) . Text.map (\c -> if isAsciiLower c || isDigit c || c == '_' then c else '-') . Text.toLower $
+            fromMaybe name (Text.stripPrefix "salmon-" name)
+
+    readFollowKey :: Text -> IO FollowService.FollowKey
+    readFollowKey spec = do
+        (label, path) <- either (fail . Text.unpack) pure (Signature.parseKeySpec spec)
+        text <- Text.readFile path
+        either (\why -> fail (path <> ": " <> Text.unpack why)) (pure . FollowService.FollowKey (Follow.labelText <$> label)) (FollowService.publicKeyOf text)
+
     readKeyFile :: FilePath -> IO Text
     readKeyFile path =
         either (\why -> fail (path <> ": " <> Text.unpack why)) pure . Initialize.publicKeyLine =<< Text.readFile path

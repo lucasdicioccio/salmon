@@ -567,6 +567,10 @@ is pending afterwards applied without waiting out the window — for the
 operator who just published and does not want to wait. Without `--follow`
 it only says nothing is being followed.
 
+`salmon-init-locally bootstrap --follow REGISTRY ...` installs such a loop as a
+systemd service, here or on another machine over ssh: see
+[its guide](salmon-apps.md#salmon-init-locally).
+
 ### Across a restart: `--follow-cache`
 
 The world is in memory. Without more, a host restarted while its registry is

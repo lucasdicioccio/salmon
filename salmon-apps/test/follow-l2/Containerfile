@@ -1,0 +1,21 @@
+# The image of Test.FollowRemoteSpec: a freshly rented Ubuntu machine that
+# boots, systemd its first process, with an sshd and a login `ubuntu` that has
+# passwordless sudo and a systemd manager of its own. Nothing of salmon's, and
+# no library a dynamic salmon binary needs. The same image is the operator's
+# machine, started with `sleep` instead.
+#
+#   podman build -t localhost/salmon-follow-l2:1 salmon-apps/test/follow-l2
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv dbus dbus-user-session libpam-systemd openssh-server openssh-client sudo \
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_* \
+ && echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-cloud-init-users \
+ && chmod 0440 /etc/sudoers.d/90-cloud-init-users \
+ && usermod -p '*' ubuntu \
+ && install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.ssh \
+ && printf '[Unit]\nBefore=ssh.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/ssh-keygen -A\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/host-keys.service \
+ && systemctl enable host-keys.service ssh.service \
+ && systemctl mask systemd-resolved.service systemd-networkd.service || true
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

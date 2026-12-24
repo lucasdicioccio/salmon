@@ -292,6 +292,7 @@ test-suite salmon-apps-test
                     , Test.Arm64BuildSpec
                     , Test.GuestFixturesSpec
                     , Test.InitializerSpec
+                    , Test.FollowRemoteSpec
                     , Test.FleetSpec
                     , Test.GcpLive
                     , Test.GcpLiveSpec

@@ -43,7 +43,7 @@ import System.Posix.User (getRealUserID)
 import System.Process (readProcessWithExitCode)
 import System.Process.ListLike (CmdSpec (..), CreateProcess (..))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode, statusChangeTimeHiRes)
-import Test.QuickCheck (Gen, counterexample, elements, forAll, ioProperty, listOf, listOf1, (.&&.), (===), (==>))
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, ioProperty, listOf, listOf1, (.&&.), (===), (==>))
 import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (testProperty)
@@ -547,6 +547,18 @@ freshTests =
             (Failure ("the unit file changed since the unit started: " <> Text.pack path))
             (Systemd.interpretShowFresh (shown started) [(path, 100.500001)])
         assertEqual "no unit file" Success (Systemd.interpretShowFresh (shown started) [])
+    , testProperty "a file the unit reads: a Failure exactly when one changed after the start, naming those" $
+        forAll (listOf ((,) <$> elements ["/a", "/b"] <*> (fromIntegral <$> choose (98 :: Int, 103)))) $ \files ->
+            Systemd.interpretShowReading (shown started) files
+                === case [p | (p, at) <- files, at > 100.5] of
+                    [] -> Success
+                    ps -> Failure ("changed since the unit started: " <> Text.intercalate ", " (map Text.pack ps))
+    , testCase "systemdServiceReading renders what systemdService does: the files are nowhere" $ do
+        let cfg = service "/etc/systemd/system" "app"
+            reading = Systemd.systemdServiceReading ["/etc/k.pub"] silent ignoreTrack ignoreTrack cfg
+            authored = Systemd.systemdService silent ignoreTrack ignoreTrack cfg
+        assertEqual "the service" (describeFull authored) (describeFull reading)
+        assertEqual "the unit file" (map describeFull (predecessorsOf authored)) (map describeFull (predecessorsOf reading))
     , testCase "what checkService refuses is still refused, whatever the times" $ do
         assertBool "needs a reload" (isFailure (Systemd.interpretShowFresh (reloadNeeded : drop 1 (shown started)) [(path, 1)]))
         assertBool "inactive" (isFailure (Systemd.interpretShowFresh ["ActiveState=inactive", "UnitFileState=enabled", "NeedDaemonReload=no", "InactiveExitTimestamp="] []))

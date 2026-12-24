@@ -13,7 +13,7 @@ run, inside the containers. Needs, else skipped loudly (reported as passing):
 @salmon-guest-fixtures config build --static --target salmon-init-locally@
 puts it).
 -}
-module Test.InitializerSpec (tests) where
+module Test.InitializerSpec (tests, staticBinary) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket_, try)
@@ -40,7 +40,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcessWithExitCode)
-import Test.QuickCheck (Gen, counterexample, elements, forAll, ioProperty, listOf, oneof, vectorOf, (===), (.&&.), (==>))
+import Test.QuickCheck (Gen, arbitrary, counterexample, elements, forAll, ioProperty, listOf, oneof, vectorOf, (===), (.&&.), (==>))
 import qualified Test.QuickCheck as QC
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -62,6 +62,7 @@ import Salmon.Op.Track (run)
 import Salmon.Reporter (silent)
 
 import Initializer
+import qualified SreBox.FollowService as FollowService
 import qualified SreBox.GuestFixtures as GF
 import qualified SreBox.Initialize as Initialize
 import SreBox.RemoteBootstrap
@@ -74,6 +75,7 @@ tests =
         , testGroup "the public key" keyTests
         , testGroup "this machine" localTests
         , testGroup "another machine" remoteTests
+        , testGroup "--follow" followTests
         , testCase "Layer 2: a fresh Ubuntu over ssh, twice, and the refusals (podman)" layer2
         ]
 
@@ -150,7 +152,35 @@ genLogin :: Gen Text
 genLogin = Text.pack <$> listOf (elements "ab1@.-:_ '$;\n=")
 
 genSpec :: Gen Spec
-genSpec = Spec <$> QC.liftArbitrary (oneof [pure aKey, plain]) <*> QC.liftArbitrary genDestination
+genSpec = Spec <$> QC.liftArbitrary (oneof [pure aKey, plain]) <*> QC.liftArbitrary genDestination <*> arbitrary <*> QC.liftArbitrary genFollower <*> QC.liftArbitrary ((,) <$> plain <*> pure (Bootstrap.FromManifest "/m" Nothing))
+
+genFollower :: Gen FollowService.Follower
+genFollower = do
+    scope <- elements [FollowService.SystemScope, FollowService.UserScope]
+    program' <- elements [FollowService.ThisBinary, FollowService.Beside "with-app", FollowService.AtPath "/opt/app"]
+    pure (aFollower{FollowService.follow_scope = scope, FollowService.follow_program = program'})
+
+aFollower :: FollowService.Follower
+aFollower =
+    FollowService.Follower
+        { FollowService.follow_name = "app"
+        , FollowService.follow_scope = FollowService.SystemScope
+        , FollowService.follow_program = FollowService.ThisBinary
+        , FollowService.follow_registry = "https://fleet.example/hosts"
+        , FollowService.follow_labels = ["web"]
+        , FollowService.follow_keys = [FollowService.FollowKey (Just "web") aFollowKey]
+        , FollowService.follow_unsigned = False
+        , FollowService.follow_credential = Nothing
+        , FollowService.follow_every = Nothing
+        , FollowService.follow_wait = 60
+        }
+
+aFollowKey :: Text
+aFollowKey = "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"
+
+-- | A directive with nothing of 'follow' in it.
+only :: Maybe Text -> Maybe Destination -> Spec
+only key d = Spec key d True Nothing Nothing
 
 genDestination :: Gen Destination
 genDestination =
@@ -203,7 +233,7 @@ rendered o = do
 localTests :: [TestTree]
 localTests =
     [ testCase "the nodes it always had" $ do
-        names <- sort . nub . map (\(s, _, _) -> s) <$> rendered (run program (Spec (Just aKey) Nothing))
+        names <- sort . nub . map (\(s, _, _) -> s) <$> rendered (run (program "/root") (only (Just aKey) Nothing))
         assertEqual
             "kinds"
             ["append-line-if-missing", "apt-index", "chown", "deb", "directory", "file-contents", "group", "initialize", "passwordless", "shared-directory", "user"]
@@ -259,7 +289,7 @@ below dag r0 = go Set.empty (next r0)
 remoteTests :: [TestTree]
 remoteTests =
     [ testCase "nothing is sent, not even a directory made, before ssh and sudo have answered; the call is last" $ do
-        dag <- dagOf (run program (Spec (Just aKey) (Just dest)))
+        dag <- dagOf (run (program "/root") (only (Just aKey) (Just dest)))
         let named n = [r | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], a.shorthand == n]
             helpOf r = maybe "" (\a -> a.extension.help) (Dag.representativeOf dag r)
         [ready] <- pure (named "remote-ready")
@@ -273,16 +303,16 @@ remoteTests =
         assertBool (Text.unpack (helpOf call)) ("calls sudo on host.example with args tmp/salmon-init-locally run up --json" `Text.isPrefixOf` helpOf call)
     , testCase "root needs no sudo" $ do
         let d = dest{dest_user = "root"}
-        nodes <- rendered (run program (Spec Nothing (Just d)))
+        nodes <- rendered (run (program "/root") (only Nothing (Just d)))
         assertBool "no sudo in the call" (or ["calls tmp/salmon-init-locally" `Text.isPrefixOf` h | (_, h, _) <- nodes])
         assertEqual "nor in the probe" "true" (readyScript d)
     , testProperty "public text holds neither the key authorized nor the operator's paths to private ones" $ forAll genDestination $ \d ->
         ioProperty $ do
-            nodes <- rendered (run program (Spec (Just aKey) (Just d{dest_identity = Just "/home/me/.ssh/private-one"})))
+            nodes <- rendered (run (program "/root") (only (Just aKey) (Just d{dest_identity = Just "/home/me/.ssh/private-one"})))
             let public = Text.unlines (concat [s : h : ns | (s, h, ns) <- nodes])
             pure (counterexample (Text.unpack public) (not (any (`Text.isInfixOf` public) [aKey, "private-one"])))
     , testProperty "the same declaration is the same nodes" $ forAll genDestination $ \d -> ioProperty $ do
-        let refs = Dag.dagOrder <$> dagOf (run program (Spec (Just aKey) (Just d)))
+        let refs = Dag.dagOrder <$> dagOf (run (program "/root") (only (Just aKey) (Just d)))
         (===) <$> refs <*> refs
     , testProperty "ssh never asks, and the operator's options come first" $ forAll genDestination $ \d ->
         let extra = (clientOpts d).optExtra
@@ -305,6 +335,68 @@ remoteTests =
     ]
   where
     partitionOn p f xs = (filter (p . f) xs, filter (not . p . f) xs)
+
+followTests :: [TestTree]
+followTests =
+    [ testCase "this machine: the setup, then this binary as a system service" $ withKey $ \dir -> do
+        spec <- gen configure =<< seedOf ["--authorized-key-file", dir </> "k.pub", "--follow", "https://fleet.example", "--label", "web", "--follow-key", "web=" <> dir </> "f.pub"]
+        assertEqual "" (Just aFollower{FollowService.follow_name = "init-locally", FollowService.follow_registry = "https://fleet.example"}) spec.follow
+        assertBool "with the setup" spec.setup
+        dag <- dagOf (run (program "/root") spec)
+        let named n = [r | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], a.shorthand == n]
+        [setupNode] <- pure (named "initialize")
+        forM_ ["follow-state", "follow-binary", "follow-key", "systemd-service", "follow-service"] $ \n -> do
+            [r] <- pure (named n)
+            assertBool (Text.unpack n <> " waits for the setup") (Set.member setupNode (below dag r))
+    , testCase "this machine: another binary, a directory, a service of the user" $ withKey $ \dir -> do
+        spec <- gen configure =<< seedOf ["--follow", "registry", "--label", "web", "--follow-key", dir </> "f.pub", "--follow-binary", dir </> "salmon-My.app", "--follow-as-user"]
+        f <- maybe (assertFailure "no follower") pure spec.follow
+        assertEqual "" ("my-app", FollowService.UserScope, FollowService.AtPath (dir </> "salmon-My.app")) (f.follow_name, f.follow_scope, f.follow_program)
+        assertBool "the directory made absolute" ("/" `Text.isPrefixOf` f.follow_registry)
+        nodes <- rendered (run (program "/home/me") spec)
+        assertBool "nothing that needs root" (null [() | (s, _, _) <- nodes, s `elem` ["user", "initialize", "deb"]])
+        assertBool "under the home" (or ["/home/me/.config/systemd/user/salmon-follow-my-app.service" `Text.isInfixOf` h | (_, h, _) <- nodes])
+    , testCase "another machine: the other binary is delivered beside, after the probe and before the call" $ withKey $ \dir -> do
+        spec <- gen configure =<< seedOf ["--remote", "ubuntu@host.example", "--follow-only", "--follow", "/srv/registry", "--label", "web", "--follow-key", dir </> "f.pub", "--follow-binary", dir </> "app"]
+        assertEqual "" (Just (FollowService.Beside "with-app")) (FollowService.follow_program <$> spec.follow)
+        dag <- dagOf (run (program "/root") spec)
+        let named n = [(r, a.extension) | r <- Dag.dagOrder dag, Just a <- [Dag.representativeOf dag r], a.shorthand == n]
+            binaries = named "bootstrap-binary"
+        [(ready, _)] <- pure (named "remote-ready")
+        [(call, _)] <- pure [n | n@(_, e) <- named "ssh:call", "run up --json" `Text.isInfixOf` e.help]
+        assertEqual "two binaries" 2 (length binaries)
+        forM_ binaries $ \(b, _) -> do
+            assertBool "after the probe" (Set.member ready (below dag b))
+            assertBool "before the call" (Set.member b (below dag call))
+    , testCase "a service of the login asks for no sudo" $ do
+        nodes <- rendered (run (program "/root") ((only Nothing (Just dest)){setup = False, follow = Just aFollower{FollowService.follow_scope = FollowService.UserScope}}))
+        assertBool "in the probe or the call" (not (any (\(_, h, _) -> "sudo" `Text.isInfixOf` h) nodes))
+    , testCase "refused, and said why" $ withKey $ \dir -> do
+        let key = ["--follow-key", dir </> "f.pub"]
+            to = ["--follow", "https://fleet.example", "--label", "web"]
+            refuses what args why = do
+                r <- try (gen configure =<< seedOf args)
+                case r of
+                    Right _ -> assertFailure (what <> " was accepted")
+                    Left (e :: SomeException) -> assertBool (what <> ": " <> show e) (why `isInfixOf` show e && not ("nWGxne" `isInfixOf` show e))
+        refuses "no key" to "no public key"
+        refuses "a private key" (to <> ["--follow-key", dir </> "f"]) "private key"
+        refuses "no label" (["--follow", "https://fleet.example"] <> key) "no label"
+        refuses "a relative directory over there" (["--remote", "u@h", "--follow", "registry", "--label", "web"] <> key) "not absolute"
+        refuses "a key to authorize and no setup" (to <> key <> ["--follow-only", "--authorized-key-file", dir </> "k.pub"]) "--authorized-key-file"
+        refuses "a manifest without a name" (to <> key <> ["--follow-binaries", "/m"]) "--follow-name"
+        assertBool "a label without --follow" (isLeft (parseWith ["config", "--label", "web"] :: Either String Command))
+    , testProperty "what is sent names nothing of this machine" $ forAll genSpec $ \spec ->
+        forAll genDestination $ \d -> ioProperty $ do
+            nodes <- rendered (run (program "/root") spec{remote = Just d{dest_identity = Just "/home/me/private-one"}})
+            pure (not (any (\(s, h, ns) -> "private-one" `Text.isInfixOf` Text.unlines (s : h : ns)) nodes))
+    ]
+  where
+    withKey act = withSystemTempDirectory "salmon-init" $ \dir -> do
+        writeFile (dir </> "k.pub") (Text.unpack aKey <> "\n")
+        writeFile (dir </> "f.pub") (Text.unpack aFollowKey <> "\n")
+        writeFile (dir </> "f") "{\"crv\":\"Ed25519\",\"d\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\",\"kty\":\"OKP\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"
+        act dir
 
 probeScript :: IO ()
 probeScript = withSystemTempDirectory "salmon-init" $ \dir -> do

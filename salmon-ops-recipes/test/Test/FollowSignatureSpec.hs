@@ -64,6 +64,15 @@ tests =
         [ testGroup
             "Layer 0: the envelope"
             [ testCase "sign then verify: the inner document comes back, canonical, and parses as the document signed" roundTrip
+            , testCase "a public key is written as one line and read back; a private or a secret one is refused, unquoted" $ do
+                k <- Signature.generateKeyPair
+                let text = Signature.publicKeyText (Signature.publicKey k)
+                assertEqual "read back" (Right text) (Signature.publicKeyText <$> Signature.parsePublicOnly text)
+                assertBool "a private part" (not ("\"d\"" `Text.isInfixOf` text))
+                let private = "{\"crv\":\"Ed25519\",\"d\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\",\"kty\":\"OKP\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"
+                case Signature.parsePublicOnly private of
+                    Left why -> assertBool (Text.unpack why) (not ("nWGxne" `Text.isInfixOf` why))
+                    Right _ -> assertFailure "accepted a private key"
             , testCase "a document altered inside its envelope is refused, and the reason says so" tampered
             , testCase "a document signed by a key the host does not hold is refused, naming the unknown key" unknownKey
             , testCase "one of several keys suffices, whichever order they are given in" severalKeys
