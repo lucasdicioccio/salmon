@@ -1,8 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | What the Layer 3 Postgres specs share: the two VM rootfses, the
-replication fixture binary, and the handful of remote commands every one of
-them needs.
+{- | What the Layer 3 Postgres specs share: the two VM rootfses, and the
+handful of remote commands every one of them needs.
 
 The reason this module exists is the state a guest leaves behind. A rootfs
 is a directory on the host, so it outlives its VM and a spec starts from
@@ -15,9 +14,6 @@ module Test.PostgresVms (
     primaryRootfs,
     standbyRootfs,
     requirePgVmPrereqs,
-    resolveFixtureBinary,
-    installFixture,
-    runFixture,
     psql,
     psqlOrDie,
     sshOrDie,
@@ -48,7 +44,7 @@ import System.Exit (ExitCode (..))
 import System.IO (hPutStrLn, stderr)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import System.Process (CmdSpec (..), cmdspec, readProcessWithExitCode)
+import System.Process (CmdSpec (..), cmdspec)
 
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Netfilter as Netfilter
@@ -81,66 +77,6 @@ requirePgVmPrereqs act = do
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
     buildHint tree = " (build it: salmon-qemu-pg-rootfs-fixture postgres USER " <> tree <> ", as root or under salmon-qemu-rootless-rootfs; see Test.PostgresReplicationSpec)"
-
-{- | The container-built fixture when there is one ('guestBinary'); else,
-since the fixture binary isn't on PATH, its build location via cabal
-itself rather than hardcoding a dist-newstyle path that'd break on a
-different GHC\/cabal version.
--}
-resolveFixtureBinary :: IO FilePath
-resolveFixtureBinary = guestBinary "salmon-postgres-replication-fixture" hostFixtureBinary
-
-hostFixtureBinary :: IO FilePath
-hostFixtureBinary = do
-    (code, out, err) <- readProcessWithExitCode "cabal" ["list-bin", "salmon-postgres-replication-fixture"] ""
-    case code of
-        -- `cabal` can print extra notices before the path on stdout (e.g. as
-        -- root under sudo, with no prior cabal config); the bin path is
-        -- always the last non-blank line.
-        ExitSuccess -> case filter (not . null) (lines out) of
-            [] -> error "resolveFixtureBinary: `cabal list-bin` produced no output"
-            ls -> pure (last ls)
-        ExitFailure n ->
-            error $
-                "resolveFixtureBinary: `cabal list-bin salmon-postgres-replication-fixture` failed with exit "
-                    <> show n
-                    <> " -- build it first: cabal build salmon-postgres-replication-fixture\n"
-                    <> err
-
--- | Copies the fixture onto a guest and makes it executable.
-installFixture :: VmAccess -> FilePath -> IO ()
-installFixture vm bin = do
-    scpToVm vm bin "/root/fixture"
-    -- scp doesn't reliably carry the exec bit over without -p; set it explicitly.
-    sshOrDie vm ["chmod", "+x", "/root/fixture"]
-
--- | Runs the fixture, and on failure says what the machine looked like.
-runFixture :: VmAccess -> [String] -> IO ()
-runFixture vm args = do
-    (code, out, err) <- sshToVm vm (["/root/fixture"] <> args)
-    unless (code == ExitSuccess) $ do
-        (_, lsOut, _) <- sshToVm vm ["pg_lsclusters"]
-        (_, logOut, _) <-
-            sshToVm
-                vm
-                [ "bash"
-                , "-c"
-                , quoteForRemoteShell "cat /var/log/postgresql/*.log 2>&1; echo ---journal---; journalctl --no-pager -n 100 2>&1 | grep -i postgres; echo ---run---; ls -la /var/run/postgresql 2>&1"
-                ]
-        assertBool
-            ( "fixture "
-                <> unwords args
-                <> " failed: "
-                <> show code
-                <> "\n"
-                <> out
-                <> err
-                <> "\n--- pg_lsclusters ---\n"
-                <> lsOut
-                <> "\n--- logs ---\n"
-                <> logOut
-            )
-            False
 
 psql :: VmAccess -> String -> IO (ExitCode, String, String)
 psql vm sql = sshToVm vm ["sudo", "-u", "postgres", "psql", "-tAXc", quoteForRemoteShell sql]

@@ -1,14 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE OverloadedRecordDot #-}
+-- Kept to run the two deprecated setups by hand for as long as they exist.
+{-# OPTIONS_GHC -Wno-deprecations #-}
 
 {- | A fixture demonstrating "Salmon.Builtin.Nodes.Postgres"'s WAL streaming
 replication primitives end to end: one node running the (Debian-default,
 \"main\") cluster as a primary, another cloning it and running as a
 streaming standby.
 
-This repo has no automated test suite (see CLAUDE.md) — like
-'salmon-ops-dot-fixture', this binary is meant to be run and eyeballed by
-hand, against two real machines (or, easiest, two podman containers on
+It runs 'Postgres.primaryReplicationSetup' and
+'Postgres.standbyReplicationSetup', which are deprecated: use @salmon-pgpair@
+("SreBox.PostgresPair") for two machines. This binary is what is left to run
+the two by hand, goes when they do, and is copied by no test any more
+(@Test.PostgresReplicationSpec@ drives the pair). Like
+'salmon-ops-dot-fixture', it is meant to be run and eyeballed by hand, against two real machines (or, easiest, two podman containers on
 podman's default network, which resolves containers by name via embedded
 DNS). For example:
 

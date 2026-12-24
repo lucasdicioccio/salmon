@@ -78,6 +78,21 @@ module Test.PgPairUnplannedFailoverSpec (
     unplannedFailover,
     seedLeftDeclared,
 
+    -- * The lab's pieces, for "Test.PostgresReplicationSpec"
+    withPodmanLab,
+    declare,
+    freshMember,
+    machineOf,
+    pass,
+    passReports,
+    shOrDie,
+    psqlAs,
+    trim,
+    waitFor,
+    assertPrimary,
+    awaitStandbyOf,
+    dataDirectoryIdentity,
+
     -- * Reading the clients' logs (pure)
     Attempt (..),
     Outage (..),
@@ -331,12 +346,18 @@ if the pass did not succeed.
 -}
 pass :: String -> Pair.Pair -> IO [Pair.Report]
 pass what pair = do
+    (ok, reports) <- passReports pair
+    unless ok $ assertFailure (what <> ": the pass failed; the pair reported:\n" <> unlines (map show reports))
+    pure reports
+
+-- | 'pass' for a pass that may be meant to fail: whether it succeeded, and the reports.
+passReports :: Pair.Pair -> IO (Bool, [Pair.Report])
+passReports pair = do
     ref <- newIORef []
     let r = ReporterM $ \x -> atomicModifyIORef' ref (\xs -> (x : xs, ()))
     ok <- runUp (Pair.pairOp r pair)
     reports <- reverse <$> readIORef ref
-    unless ok $ assertFailure (what <> ": the pass failed; the pair reported:\n" <> unlines (map show reports))
-    pure reports
+    pure (ok, reports)
 
 -------------------------------------------------------------------------------
 -- The scenario
@@ -631,26 +652,36 @@ psqlAs sql = "cd /tmp && sudo -u postgres psql -v ON_ERROR_STOP=1 -tAXc " <> shQ
 shQuote :: String -> String
 shQuote s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) s <> "'"
 
-{- | Both clusters dropped and created again (so the two have different
-system identifiers, and nothing is left of a previous run), the secrets a
-deployment provisions put in place, and the application's database, role
-and tables on A.
+{- | The machine's cluster dropped and created again (so no two members share
+a system identifier, and nothing is left of a previous run), and the two
+password files a deployment provisions put in place.
+-}
+freshMember :: Lab -> Machine -> IO ()
+freshMember lab m =
+    void . shOrDie lab m . unlines $
+        [ "export LANG=C LC_ALL=C"
+        , "set -e"
+        , pgVersion
+        , "pg_dropcluster \"$version\" main --stop 2>/dev/null || true"
+        , "rm -rf \"/etc/postgresql/$version/main\" \"/var/lib/postgresql/$version/main\""
+        , "pg_createcluster \"$version\" main -p 5432 -- --auth-local=peer --auth-host=md5 >/dev/null"
+        , "pg_ctlcluster \"$version\" main start"
+        , "printf '*:*:*:replicator:fixture-replication-password\\n' > /etc/postgresql/salmon-replication.pgpass"
+        , "printf '*:*:*:rewinder:fixture-rewind-password\\n' > /etc/postgresql/salmon-rewind.pgpass"
+        , "chown postgres:postgres /etc/postgresql/salmon-replication.pgpass /etc/postgresql/salmon-rewind.pgpass"
+        , "chmod 0600 /etc/postgresql/salmon-replication.pgpass /etc/postgresql/salmon-rewind.pgpass"
+        ]
+
+{- | Two fresh members ('freshMember'), the application's database, role and
+tables on A, and the bouncer's secrets.
 -}
 prepare :: Lab -> IO ()
 prepare lab = do
     forM_ [MachineA, MachineB] $ \m -> do
+        freshMember lab m
         void . shOrDie lab m . unlines $
-            [ "export LANG=C LC_ALL=C"
-            , "set -e"
+            [ "set -e"
             , pgVersion
-            , "pg_dropcluster \"$version\" main --stop 2>/dev/null || true"
-            , "rm -rf \"/etc/postgresql/$version/main\" \"/var/lib/postgresql/$version/main\""
-            , "pg_createcluster \"$version\" main -p 5432 -- --auth-local=peer --auth-host=md5 >/dev/null"
-            , "pg_ctlcluster \"$version\" main start"
-            , "printf '*:*:*:replicator:fixture-replication-password\\n' > /etc/postgresql/salmon-replication.pgpass"
-            , "printf '*:*:*:rewinder:fixture-rewind-password\\n' > /etc/postgresql/salmon-rewind.pgpass"
-            , "chown postgres:postgres /etc/postgresql/salmon-replication.pgpass /etc/postgresql/salmon-rewind.pgpass"
-            , "chmod 0600 /etc/postgresql/salmon-replication.pgpass /etc/postgresql/salmon-rewind.pgpass"
             , "echo " <> shQuote ("host all app " <> Text.unpack lab.lab_bouncerAddr <> "/32 md5") <> " >> \"/etc/postgresql/$version/main/pg_hba.conf\""
             ]
     void . shOrDie lab MachineA . unlines $

@@ -62,7 +62,7 @@ below is new work:
 
 | Diagram box | Existing code |
 |---|---|
-| pg primary/standby, WAL streaming | `Salmon.Builtin.Nodes.Postgres` (`primaryReplicationSetup`/`standbyReplicationSetup`/`replicationUser`/`EnsurePhysicalReplicationSlot`) — exercised today only by the hand-run `salmon-postgres-replication-fixture`, not wired into a real recipe |
+| pg primary/standby, WAL streaming | `Salmon.Builtin.Nodes.Postgres` (`primaryReplicationSetup`/`standbyReplicationSetup`/`replicationUser`/`EnsurePhysicalReplicationSlot`); the first two are deprecated since, in favour of `SreBox.PostgresPair` |
 | bouncer.a / bouncer.b | `Salmon.Builtin.Nodes.PgBouncer` — takes plain host/port/dbname/user/password, deliberately decoupled from how the upstream cluster was provisioned |
 | LB | `Salmon.Builtin.Nodes.Nginx` — vhost list → upstream group, reverse proxy. Nothing HA (keepalived/VRRP) for "load-balancer(s)" plural yet |
 | DNS | `SreBox.MicroDNS`, `SreBox.DNSRegistration` |

@@ -167,6 +167,27 @@ and the pass goes on to the role node, as the member nodes do. It is *not* the
 way back from a standby that has fallen too far behind (see the slot budget
 below): that is `--reseed`.
 
+### Coming from `primaryReplicationSetup` and `standbyReplicationSetup`
+
+Those two (`Salmon.Builtin.Nodes.Postgres`) are deprecated in favour of the
+pair. They still work, and render what they did. To move a primary and a
+standby they made, declare the pair over the same two machines, with the same
+replication role, and take the two old declarations out. A pass then finds
+that the standby already holds the primary's data and does not clone it again,
+with or without `--seed`. What is different afterwards:
+
+- The pair runs from a third machine that reaches both over ssh. The two
+  functions ran on the machine they configured. If you have no such machine,
+  or several standbys, keep the two functions, or look at
+  [Patroni](patroni.md).
+- It needs a second secret, the rewind role's passfile, on each machine.
+- Neither cluster is started at boot any more, unless `pair_start_at_boot`
+  says so (see "When a machine comes back").
+- The standby goes on streaming with its old slot until its first rejoin. The
+  pair makes slots of its own and never drops that one: once nothing uses it,
+  drop it with `pg_drop_replication_slot`, or it holds WAL up to
+  `max_slot_wal_keep_size`.
+
 ## Where to run it
 
 On **a machine that is not one of the pair's two members**: whatever runs
@@ -651,6 +672,11 @@ real machines:
 through the whole `pairOp` with a psql and a PostgREST client: a primary's
 machine dies and comes back with its cluster stopped (`start.conf` `manual`),
 and is rewound with no `wal_keep_size` declared.
+
+`Test.PostgresReplicationSpec` (the same containers, and two VMs) is about the
+clone: a second pass does not repeat it, a promoted standby is left alone, a
+stranger's cluster is refused, and a standby made by the deprecated
+`standbyReplicationSetup` is adopted as it is.
 
 Between them these cost the recipe twelve defects, and not one was on the
 happy path: S1 and S8 found nothing, and every other defect needed a machine

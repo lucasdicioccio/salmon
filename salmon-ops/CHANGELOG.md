@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `Postgres.primaryReplicationSetup` and `Postgres.standbyReplicationSetup` are deprecated in favour of `SreBox.PostgresPair`
+  (`salmon-ops-recipes`), or Patroni for more than two machines. They render what they did, and the nodes they are made of
+  are not deprecated.
 * `Podman.buildImageFrom` (new): an image from the text of a Containerfile, for the account an `Invoker` names, built again only
   when the text changes.
 * **`run` and `query` verbs that are handed no readable directive on standard input now exit 1** (`run answer` did already)
