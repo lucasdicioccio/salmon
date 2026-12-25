@@ -58,6 +58,7 @@ entry says so, and says against what.
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
+| `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
@@ -440,6 +441,110 @@ same front and nginx are tested against a stand-in for GitHub), Google, a
 registry's login (`auth_file`), the installation of the packages. Code:
 [`Recipes.hs`](../salmon-ops-recipes/src/SreBox/Recipes.hs).
 
+### salmon-openbao
+
+Runs [OpenBao](https://openbao.org), a store for secrets, in a container on the
+machine it is run on, and gives each program that needs some a credential for
+those and no others. It is made so that salmon never holds what opens the store.
+
+You need an Ubuntu or Debian server, the binary there, and an OpenPGP key pair
+for each **holder**, a person who keeps a share of the key that opens the store.
+A holder's private key stays on a machine of theirs; the declaration has the
+public one (`gpg --export --armor alice@example.org > alice.pub`).
+`openbao.json`:
+
+```json
+{ "holders":
+    [ {"name": "alice", "key_file": "alice.pub"}
+    , {"name": "bob",   "key_file": "bob.pub"}
+    , {"name": "carol", "key_file": "carol.pub"} ]
+, "threshold": 2
+, "root_holder": "alice"
+, "clients":
+    [ {"name": "operator",   "writes": ["agents-exe/*"]}
+    , {"name": "agents-exe", "reads":  ["agents-exe/*"]} ] }
+```
+
+Alone? One holder and `"threshold": 1`. Who loses the shares loses the store:
+nobody can open it without them, and salmon has no copy.
+
+**The first time.** From a laptop, with the binary copied to the server:
+
+```sh
+salmon-openbao config --file openbao.json > openbao.directive   # public: no secret in it
+ssh server sudo salmon-openbao run up < openbao.directive
+```
+
+It starts the server and initialises it, then stops with exit code 75, because a
+person comes next:
+
+1. Each holder fetches their file, `NAME.share.gpg` of `/etc/openbao/handover`,
+   and keeps it. It is encrypted to them:
+   `ssh server sudo cat /etc/openbao/handover/alice.share.gpg > alice.share.gpg`
+2. Two of them open the store, each from their own machine:
+   `gpg --decrypt alice.share.gpg | ssh server sudo salmon-openbao unseal`
+3. `alice` gives the root token, for one use:
+   `ssh server sudo cat /etc/openbao/handover/root-token.gpg | gpg --decrypt | ssh server sudo salmon-openbao setup-token`
+4. `run up` once more. It sets the clients up, revokes the token and removes it.
+
+`sudo salmon-openbao run up --ask < openbao.directive`, in a terminal on the
+server, waits at each of these steps instead of stopping.
+
+**A secret.** `/etc/openbao/clients/NAME.json` is a client's credential, root's
+alone. Write with one that may, the value on standard input:
+
+```sh
+ssh server sudo salmon-openbao put --as /etc/openbao/clients/operator.json agents-exe/main < main.key
+```
+
+**agents-exe's keys from it**: in `agents.json` of
+[`salmon-sites config agents`](#salmon-sites-config-agents), for an agents-exe on
+the same server,
+
+```json
+, "keys":
+    [ {"id": "main", "from": {"openbao":
+        {"credential": "/etc/openbao/clients/agents-exe.json", "path": "agents-exe/main"}}} ]
+```
+
+(`"field"` says which field, `value` when not said). The key is read when
+`run up` runs, so after writing another one, `run up` of agents-exe again. On
+another machine than OpenBao's, copy the credential there; it has the address and
+the certificate in it, and `"listen"` in `openbao.json` has to be an address
+that machine reaches.
+
+- **After a reboot the store is closed**, and after any other restart of the
+  container: a new image, another address. Two holders do step 2 again. What
+  runs already goes on: agents-exe starts from its own key file and does not
+  ask OpenBao.
+- **Other clients** (added, changed, removed) take a root token again, and there
+  is none left. `ssh server sudo salmon-openbao new-root-token`, then two holders
+  `gpg --decrypt bob.share.gpg | ssh server sudo salmon-openbao root-share`, then
+  steps 3 and 4. A client taken out of the file loses its access and its
+  credential.
+- **A credential does not end by itself.** To replace one, remove its file, make a
+  root token as above and `run up`: the old one stops working.
+- **Backup**: `sudo salmon-openbao backup /somewhere/new`. It has the store,
+  encrypted, and one credential, which reads no secret. Keep it like a key all
+  the same.
+- **Restore**, on a machine that has no store: the same declaration, the first
+  time's steps 1 to 3 with that machine's new shares, then instead of step 4
+  `sudo salmon-openbao restore /somewhere/new`. From there on the **old** shares
+  count: open the store with them, make a root token as for other clients, and
+  `run up`.
+- **The store's data is gone** but the machine knows it had one: `run up` refuses
+  to begin again and says which files to move away if that is what you want.
+- **`run down`** stops the container and removes its unit. The store, the audit
+  log (`/var/lib/openbao/audit/audit.log`, every request, never a secret in the
+  clear), the certificate and the credentials stay.
+- The audit log is not rotated. When its disk is full, OpenBao answers nothing.
+- Holders declared later get no share: the shares are those of the first time.
+
+**Run**: all of the above against a real OpenBao 2.7.4 with real `gpg` keys: by the
+test suite as a user, and by hand with these commands as root inside a container
+with systemd. agents-exe asked a stand-in for an LLM service with a key from the
+store. **Not run**: a real server, ssh, a real reboot, an upgrade of the image.
+
 ### salmon-fleet
 
 The controller's side of pull mode (see the
@@ -713,7 +818,9 @@ agents-exe. Without `--at` it does the same on the machine it runs on, as root.
   lines again. agents-exe restarts once if something it reads changed, and not
   otherwise. Sessions stay; a run under way at that moment is stopped.
 - **Keys** go over ssh into a file only the service's account reads. They are in
-  no argument, unit, log or report. A new key is used from the restart on.
+  no argument, unit, log or report. A new key is used from the restart on. They
+  can come from an OpenBao store instead ([salmon-openbao](#salmon-openbao)).
+- **An endpoint without a `key`** is asked without authentication.
 - **Compaction**: when a conversation passes `at_bytes`, or somebody asks for it,
   the summary is written by `cheap`, with its key. The size counts answers and
   tool results; what people type is not counted by agents-exe. A template that

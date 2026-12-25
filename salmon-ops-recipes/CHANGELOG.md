@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* `SreBox.OpenBao`, `SreBox.OpenBao.Client` (new): an OpenBao server in a container, initialised with its holders' OpenPGP keys
+  so that salmon never has a share nor the root token in the clear, with a policy and a credential per client.
+* `SreBox.AgentsExe.KeySource` gained `FromOpenBao` (breaking for code that matches it): a key read from such a store.
+* `SreBox.AgentsExe`: **an endpoint declared without a key renders `"key": ""`** and not `"none"`, which is how agents-exe is told
+  that there is none on purpose. The next `run up` of such a declaration restarts agents-exe once. Others render what they did.
 * `SreBox.Recipes` (new): files, systemd services, containers and web sites behind a sign-in, as data with a strict reading
   that names the wrong field.
 * `SreBox.FollowService`: when no document is applied in time, the reason one was refused is among the words it fails with.

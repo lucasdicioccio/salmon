@@ -18,6 +18,7 @@ import qualified Test.ConsoleEncodingSpec as ConsoleEncodingSpec
 import qualified Test.BinarySpec as BinarySpec
 import qualified Test.InvokerSpec as InvokerSpec
 import qualified Test.InvokerBuildToolsSpec as InvokerBuildToolsSpec
+import qualified Test.OpenBaoSpec as OpenBaoSpec
 import qualified Test.OwnedOutputSpec as OwnedOutputSpec
 import qualified Test.InvokerEnvSpec as InvokerEnvSpec
 import qualified Test.InvokerCwdSpec as InvokerCwdSpec
@@ -280,6 +281,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     , BucketteNotifierSpec.userTests
                     , BwrapSpec.userTests
                     , FollowServiceSpec.userTests
+                    , OpenBaoSpec.serverTests
                     ]
                 , sequentialTestGroup "containers (Layer 2)" AllFinish
                   [ -- first, so a -p on it pulls in nothing before it: one
@@ -378,6 +380,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , DetachedSpec.tests
             , DirectiveStdinSpec.tests
             , AgentsExeSpec.tests
+            , OpenBaoSpec.tests
             , BinaryOutputSpec.tests
             , ConsoleEncodingSpec.tests
             , RemoteOutputSpec.tests

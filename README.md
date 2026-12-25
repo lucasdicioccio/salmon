@@ -267,6 +267,7 @@ command line and what of it has been run:
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is a declaration — see [`resources/postgres-pair.md`](resources/postgres-pair.md) |
 | `salmon-pg-backup` | take a Postgres dump now, or install the cron job that keeps taking one, here or on another machine |
 | `salmon-pgvector-demo` | index a directory into pgvector with a local or stand-in embedder, then search it by similarity |
+| `salmon-openbao` | an OpenBao secret store on a machine, initialised so that only its holders can open it, with a credential per client — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-openbao) |
 | `salmon-init-locally` | the salmon setup of a machine (sudoers, the salmon user and group), this one or another over ssh; then, with `--follow`, a service that follows a registry, whose documents can declare files, services, containers and web sites — see [`resources/salmon-apps.md`](resources/salmon-apps.md#what-a-machine-runs-from-a-document-alone) |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins against a real project — see [`resources/gcp-toy-validation.md`](resources/gcp-toy-validation.md) |
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (run once against a real project, without the load balancer; the rest is Layer 0 only) |

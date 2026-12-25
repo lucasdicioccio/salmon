@@ -35,7 +35,9 @@ the summary itself, so on the agent's own endpoint.)
 
 'KeySource' is where a key comes from, and the one part to extend for another
 place: 'sendKey' is what the machine that declares does about it, 'readKey'
-how the machine that runs gets the bytes. They are read when a node runs, put
+how the machine that runs gets the bytes. 'FromFile' is a file sent over ssh;
+'FromOpenBao' a secret of an OpenBao store ("SreBox.OpenBao"), which the
+machine that runs asks for with the credential of its own. They are read when a node runs, put
 together into agents-exe's key file, and are in no note, argument, unit,
 report or digest. agents-exe reads that file when it starts, so a key that
 changes restarts the service (runs under way are stored as stopped, sessions
@@ -87,6 +89,7 @@ module SreBox.AgentsExe (
 
     -- * Where keys come from
     KeySource (..),
+    BaoSecret (..),
     sendKey,
     readKey,
     keyFileBytes,
@@ -123,6 +126,7 @@ import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Aeson.Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson (Pair)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
@@ -158,6 +162,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter
 import SreBox.AgentsExe.Sessions (Account (..), Image (..), Sessions (..))
 import qualified SreBox.AgentsExe.Sessions as Sessions
+import qualified SreBox.OpenBao.Client as OpenBao
 
 -------------------------------------------------------------------------------
 
@@ -245,18 +250,43 @@ data KeySource
       -- ignored). On the machine that declares; 'sendKey' puts it on the one
       -- that runs.
       FromFile FilePath
+    | -- | a secret of an OpenBao store ("SreBox.OpenBao"), asked for by the
+      -- machine that runs
+      FromOpenBao BaoSecret
     deriving (Eq, Show)
 
--- | @{"file": PATH}@
+{- | A field of a secret, and the client that reads it: a credential file __on
+the machine that runs__, where "SreBox.OpenBao" made it or somebody put it.
+-}
+data BaoSecret
+    = BaoSecret
+    { secret_credential :: FilePath
+    -- ^ e.g. @\/etc\/openbao\/clients\/agents-exe.json@
+    , secret_path :: Text
+    -- ^ e.g. @agents-exe\/main@
+    , secret_field :: Text
+    -- ^ @value@ when not said
+    }
+    deriving (Eq, Show, Generic)
+
+-- | @{"file": PATH}@ or @{"openbao": {"credential": PATH, "path": PATH, "field": NAME}}@
 instance FromJSON KeySource where
     parseJSON = Aeson.withObject "key source" $ \o -> do
         file <- o Aeson..:? "file"
-        case file of
-            Just path | length o == 1 -> pure (FromFile path)
-            _ -> fail "a key comes from a \"file\""
+        secret <- o Aeson..:? "openbao"
+        case (file, secret) of
+            (Just path, Nothing) | length o == 1 -> pure (FromFile path)
+            (Nothing, Just at) | length o == 1 -> pure (FromOpenBao at)
+            _ -> fail "a key comes from a \"file\" or from \"openbao\""
 
 instance ToJSON KeySource where
-    toJSON (FromFile path) = Aeson.object ["file" .= path]
+    toJSON source = case source of
+        FromFile path -> Aeson.object ["file" .= path]
+        FromOpenBao at -> Aeson.object ["openbao" .= at]
+
+instance FromJSON BaoSecret where
+    parseJSON = Aeson.withObject "openbao" $ \o -> Aeson.genericParseJSON (options 7) (Aeson.Object (o <> KeyMap.singleton "field" "value"))
+instance ToJSON BaoSecret where toJSON = Aeson.genericToJSON (options 7)
 
 instance FromJSON Agents where
     parseJSON = Aeson.withObject "agents" $ \o -> do
@@ -338,6 +368,10 @@ agentsProblems a =
 sourceProblems :: Text -> KeySource -> [Text]
 sourceProblems name source = case source of
     FromFile path -> ["the file of the key \"" <> name <> "\" has no absolute path without a line break" | not (isAbsolute path) || any Char.isControl path]
+    FromOpenBao at ->
+        ["the credential of the key \"" <> name <> "\" has no absolute path without a line break" | not (isAbsolute at.secret_credential) || any Char.isControl at.secret_credential]
+            <> ["the key \"" <> name <> "\": " <> why | why <- OpenBao.pathProblems at.secret_path]
+            <> ["the key \"" <> name <> "\" names no field of its secret" | Text.null at.secret_field || Text.any Char.isControl at.secret_field]
 
 tshow :: (Show a) => a -> Text
 tshow = Text.pack . show
@@ -358,6 +392,8 @@ sendKey r opts remote elevation a k = case k.key_from of
         let there = "/var/lib/salmon-agents" </> Text.unpack a.agents_name </> "keys" </> Text.unpack k.key_id
             placed = SecretDelivery.Placement there "root" "root" "0600"
          in ([SecretDelivery.uploadSecretFile opts r Debian.ssh (SecretDelivery.SecretUpload path remote placed elevation)], k{key_from = FromFile there})
+    -- the machine that runs asks by itself
+    FromOpenBao _ -> ([], k)
 
 {- | The key's bytes, on the machine that runs agents-exe. What is wrong is
 said without what is in it.
@@ -369,6 +405,10 @@ readKey source = case source of
         pure $ case got of
             Left _ -> Left (Text.pack path <> " cannot be read")
             Right bytes -> either (Left . ((Text.pack path <> " ") <>)) Right (oneLine bytes)
+    FromOpenBao s -> do
+        credential <- OpenBao.readCredential s.secret_credential
+        got <- either (pure . Left) (\c -> either (Left . ((s.secret_path <> ": ") <>) . OpenBao.explain) Right <$> OpenBao.readValue c s.secret_path s.secret_field) credential
+        pure (got >>= either (Left . ((s.secret_path <> " ") <>)) Right . oneLine . Text.encodeUtf8)
   where
     oneLine bytes
         | ByteString.null trimmed = Left "is empty"
@@ -483,8 +523,9 @@ paramsIn dir a = Aeson.object (concatMap ofAgent a.agents_agents)
         concat
             [ [ "url" .= e.endpoint_url
               , "flavor" .= fromMaybe "OpenAIv1" e.endpoint_flavor
-              , -- agents-exe wants a name; one it has no key for sends none
-                "key" .= fromMaybe "none" e.endpoint_key
+              , -- agents-exe's way to say that there is none on purpose: it
+                -- sends no authentication
+                "key" .= fromMaybe "" e.endpoint_key
               ]
             | e <- take 1 [e | e <- a.agents_endpoints, e.endpoint_name == name]
             ]
