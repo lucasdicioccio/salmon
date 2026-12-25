@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `salmon-init-locally`: a document (or `run up`) can declare `{"recipes": {...}}`: files, services, containers and web sites
+  (`SreBox.Recipes`). A machine that follows with this binary refuses a document whole when any entry of it is wrong;
+  before, the good entries were applied. `check FILE` (new) reads a document before it is published. A setup directive
+  is read and rendered as it was, but one with a field that is not a setup's is now refused.
 * `salmon-publish` (new): publishes experiments from a laptop behind one shared sign-in, one command each
   (`SreBox.Experiments`; the server's half is `salmon-sites`, in the experimental package).
 * `salmon-init-locally --remote USER@HOST`: the same setup on another machine over ssh; the binary and the

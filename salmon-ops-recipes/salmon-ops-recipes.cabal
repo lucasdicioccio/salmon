@@ -51,6 +51,7 @@ library
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
                    , SreBox.FollowService
+                   , SreBox.Recipes
                    , SreBox.BucketteNotifier
                    , SreBox.KitchenSinkRefresh
                    , SreBox.Gcp.VmProvision
@@ -308,6 +309,7 @@ test-suite salmon-ops-recipes-test
                     , Test.Arm64EmulationVmSpec
                     , Test.BootstrapSpec
                     , Test.FollowServiceSpec
+                    , Test.RecipesSpec
                     , Test.DownTreeSpec
                     , Test.FilesystemSpec
                     , Test.FollowCacheSpec

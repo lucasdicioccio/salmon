@@ -334,6 +334,7 @@ superviseRoleWith producers role serveR r rewrites configure program = do
             , CLI.hookEnding = Just Serve.QuitRefused
             , CLI.hookReadStdin = False
             , CLI.hookProducers = producers
+            , CLI.hookDocument = Nothing
             }
         serveR
         r

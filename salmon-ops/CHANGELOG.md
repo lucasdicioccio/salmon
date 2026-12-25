@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `Follow.checkingDocuments` (new) and `CommandLine.ServeHooks.hookDocument`: a binary can look at a whole document of the
+  registry before any of it is declared, and refuse it. `Nothing`, the default, does what it did.
 * `Postgres.primaryReplicationSetup` and `Postgres.standbyReplicationSetup` are deprecated in favour of `SreBox.PostgresPair`
   (`salmon-ops-recipes`), or Patroni for more than two machines. They render what they did, and the nodes they are made of
   are not deprecated.

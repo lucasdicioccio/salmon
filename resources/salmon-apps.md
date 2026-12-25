@@ -57,7 +57,7 @@ entry says so, and says against what.
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
-| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry | no | the remote runs against throwaway Ubuntu containers (Layer 2) |
+| `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
@@ -291,7 +291,8 @@ service's last words. The service stays and keeps trying. Give
   login's rights and no sudo. It survives a logout and a reboot only if
   `loginctl enable-linger` is on for the login; the command says so when it is not.
 - **Without `--follow-binary`** the machine follows with `salmon-init-locally`
-  itself. `--follow-binaries MANIFEST --follow-name NAME` is for a machine of
+  itself, which [runs files, services, containers and sites from a
+  document](#what-a-machine-runs-from-a-document-alone). `--follow-binaries MANIFEST --follow-name NAME` is for a machine of
   another architecture.
 - **Keys**: `--follow-key [LABEL=]FILE` is read here and only a public key is
   accepted. Documents that nobody signed are applied only with
@@ -324,6 +325,120 @@ a real machine or VM, an arm64 target, a registry over `git+ssh://`, and an
 `https`, `dns` or bucket registry under this service. Code:
 [`Initializer.hs`](../salmon-apps/src/Initializer.hs), over
 `SreBox.Initialize`, `SreBox.RemoteBootstrap` and `SreBox.FollowService`.
+
+#### What a machine runs from a document alone
+
+A machine that follows with `salmon-init-locally` itself (no `--follow-binary`)
+runs files, services, containers and web sites that a document describes.
+Nobody writes Haskell for it. A whole example:
+
+```sh
+salmon-fleet keygen --out fleet.jwk
+salmon-init-locally bootstrap --remote ubuntu@HOST \
+  --follow git+https://git.example/fleet.git#main:hosts --label web --follow-key fleet.jwk.pub --follow-wait 0
+```
+
+Then write `web.json`:
+
+```json
+{"salmon": 1, "id": "web@1", "seeds": [{"directive": {"recipes": {
+  "files": [
+    {"path": "/etc/hello/index.html", "contents": "<h1>Hello</h1>\n"},
+    {"path": "/opt/clock.sh", "mode": "0755", "contents": "#!/bin/sh\nwhile date > now; do sleep 1; done\n"}
+  ],
+  "services": [
+    {"name": "clock", "command": ["/opt/clock.sh"]}
+  ],
+  "containers": [
+    {"name": "hello", "image": "docker.io/library/nginx:1.29-alpine",
+     "ports": [{"host": 8080, "container": 80}],
+     "volumes": [{"host": "/etc/hello", "container": "/usr/share/nginx/html", "read_only": true}]}
+  ],
+  "web": {
+    "certificate": "/etc/tls/example.pem", "certificate_key": "/etc/tls/example.key",
+    "sign_in": {
+      "name": "auth.example.org", "domain": "example.org",
+      "provider": "github", "allow": ["alice", "bob"], "client_id": "Iv1.0123456789",
+      "client_secret_file": "/etc/sso/client-secret", "cookie_secret_file": "/etc/sso/cookie-secret"},
+    "sites": [
+      {"name": "hello.example.org", "port": 8080}]}
+}}}]}
+```
+
+and publish it:
+
+```sh
+salmon-init-locally check web.json                                  # says what is wrong, and where
+salmon-fleet sign --key fleet.jwk --label web < web.json > hosts/web.json
+git add hosts/web.json && git commit -m 'web@1' && git push
+```
+
+To change the machine, change the document and its `id`, and publish it again.
+What is taken out of it is taken off the machine. Its status document
+(`salmon-fleet status`) names the last document it applied.
+
+| In `recipes` | Fields (those in *italics* can be left out) |
+|---|---|
+| `files` | `path`, `contents`, *`mode`* (`"0644"`), *`owner`*, *`group`* |
+| `services` | `name`, `command` (an absolute path, then its arguments), *`user`*, *`directory`*, *`env`*, *`env_file`*, *`restart_on`* |
+| `containers` | `name`, `image` (whole, with its registry), *`command`*, *`ports`* (`host`, `container`, *`public`*), *`env`*, *`env_file`*, *`volumes`* (`host`, `container`, *`read_only`*), *`auth_file`*, *`restart_on`* |
+| `web` | `certificate`, `certificate_key`, *`sign_in`*, *`sites`* (`name`, `port`, *`open`*) |
+| `web.sign_in` | `name`, `domain`, `provider` (`github` or `google`), `allow` (logins or addresses) or `allow_file`, `client_id`, `client_secret_file`, `cookie_secret_file`, *`image`*, *`port`* (4180) |
+
+- **A document with a mistake changes nothing.** All of it is read first. The
+  service's journal has the path of the wrong field
+  (`$.seeds[0].directive.recipes.containers[0].image`), and the machine keeps
+  the document it had. A mistake that only the machine can see (an image that is
+  not there, a port in use) stops that entry and what needs it, not the others.
+- **Secrets are never in a document.** Put them in files on the machine first
+  and give their paths. `env` is public; `env_file` is a file of `NAME=value`
+  lines. A variable called like a secret (`DB_PASSWORD`) and a private key in
+  `contents` are refused. A secret that everybody on the machine can read is refused too.
+- **A service** runs under an account that systemd makes for it. It starts in
+  `/var/lib/salmon-app-NAME`, the only place it can write to. With `user` it runs as that
+  account of the machine, which must exist. It is `salmon-app-NAME.service`
+  for `systemctl` and `journalctl`. Its command has to stay in the foreground.
+- **A container** is `salmon-app-NAME` for `podman` and `systemctl`. Its ports are open to
+  the machine only, unless `"public": true`. A directory of `volumes` is made when it
+  is missing.
+- **What restarts them**: a change of their own entry; of `env_file`; of a file in
+  `restart_on`; and of a file of the document that the command names, or that is
+  itself a volume. All the files of an entry are written before its services
+  and containers start.
+- **Sites** are behind the sign-in unless one says `"open": true`. nginx answers on 80
+  and 443 for all of them with the one certificate, so it is a wildcard or names
+  them all. Getting and renewing it is not done here; a renewed file is seen
+  and nginx restarts. A machine whose nginx serves something already is left alone.
+- **The sign-in** needs an OAuth application of the provider, with the callback
+  `https://NAME/oauth2/callback`, `NAME` being the sign-in's. Its two secret files belong to user 65532, the sign-in's:
+
+  ```sh
+  printf %s 'the client secret' > /etc/sso/client-secret
+  openssl rand -hex 16 | tr -d '\n' > /etc/sso/cookie-secret
+  chown 65532 /etc/sso/*-secret && chmod 400 /etc/sso/*-secret
+  ```
+
+- **What stays** when an entry is taken out: directories of `volumes`, a service's
+  `/var/lib/salmon-app-NAME`, images, and packages (`podman` and `nginx` are installed
+  when needed). A file that was there before salmon is neither overwritten nor
+  removed: the entry fails and says so.
+- **It needs root**: not with `--follow-as-user`.
+- **A newer field and an older machine**: a machine refuses a document with a
+  field it does not know, whole, and keeps running what it had. So bring a
+  newer `salmon-init-locally` to a machine (`bootstrap` again) before a document uses a newer
+  field, or give the machines that have it a label of their own.
+
+It works without a registry too: `{"recipes": {...}}` on the standard input of
+`salmon-init-locally run up`, and `run down` to take it back.
+
+**Run:** `Test.RecipesSpec` and `Test.InitializerSpec` (Layer 0);
+`Test.RecipesRemoteSpec` (Layer 2): an Ubuntu 24.04 container that boots with
+systemd is bootstrapped, then each kind is published, changed and taken out, with
+a wrong document, a file of somebody else's and missing secrets in between. **Not
+run:** a real machine or VM, arm64, a sign-in that succeeds through a document (the
+same front and nginx are tested against a stand-in for GitHub), Google, a
+registry's login (`auth_file`), the installation of the packages. Code:
+[`Recipes.hs`](../salmon-ops-recipes/src/SreBox/Recipes.hs).
 
 ### salmon-fleet
 
