@@ -137,6 +137,7 @@ module Salmon.Actions.Follow (
     Follow (..),
     Verifier,
     noVerifier,
+    checkingDocuments,
     follower,
     followerWith,
     gated,
@@ -473,6 +474,22 @@ type Verifier = Label -> Digest -> ByteString -> IO (Either Text ByteString)
 -- | Accepts everything as it is: the default, and unsigned mode.
 noVerifier :: Verifier
 noVerifier _ _ bytes = pure (Right bytes)
+
+{- | A verifier that also looks at what the document says, once the given one
+has accepted the bytes: any reason refuses the document whole. Without it, an
+entry the loop cannot read is reported when it is declared, after the other
+entries of the document were, and the entry it replaces is taken down. Bytes
+that are no document are left to the parser, which says so.
+-}
+checkingDocuments :: (Document -> [Text]) -> Verifier -> Verifier
+checkingDocuments wrong before lbl digest bytes = do
+    verdict <- before lbl digest bytes
+    pure $ case verdict of
+        Right inner
+            | Right doc <- eitherDecode inner
+            , why@(_ : _) <- wrong doc ->
+                Left (Text.intercalate "\n" why)
+        _ -> verdict
 
 -- | 'followVerify' with a throw contained as a refusal.
 verify :: Follow -> Label -> Digest -> ByteString -> IO (Either Text ByteString)

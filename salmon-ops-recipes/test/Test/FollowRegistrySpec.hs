@@ -77,6 +77,17 @@ tests =
         , testCase "dns: the record's digest is the stamp; the store disagreeing with the index is refused; no record is absent" dnsRegistry
         , testCase "bucket: an s3:// address under an endpoint is the HTTP backend at BUCKET/PREFIX/<label>.json" bucketRegistry
         , testCase "verify: a refused document is a failed round, reaches neither the loop nor the cache; a refused cache entry is not replayed" verifyHook
+        , testCase "verify: what a document says is looked at after its bytes were accepted, and refuses it whole" $ do
+            let wrong :: Document -> [Text]
+                wrong d = ["no " <> d.docId | d.docId /= "web@1"]
+                ask before bytes = Follow.checkingDocuments wrong before (label "web") (Follow.digestOf bytes) bytes
+                good = document "web@1" [["a"]]
+                bad = document "web@2" [["a"]]
+            assertEqual "accepted as it is" (Right good) =<< ask Follow.noVerifier good
+            assertEqual "refused" (Left "no web@2") =<< ask Follow.noVerifier bad
+            assertEqual "what the verifier hands on is looked at" (Left "no web@2") =<< ask (\_ _ _ -> pure (Right bad)) good
+            assertEqual "the verifier's word is first" (Left "unsigned") =<< ask (\_ _ _ -> pure (Left "unsigned")) bad
+            assertEqual "no document: the parser says so" (Right "{") =<< ask Follow.noVerifier "{"
         ]
 
 -------------------------------------------------------------------------------

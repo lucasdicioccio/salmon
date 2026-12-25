@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `SreBox.Recipes` (new): files, systemd services, containers and web sites behind a sign-in, as data with a strict reading
+  that names the wrong field.
+* `SreBox.FollowService`: when no document is applied in time, the reason one was refused is among the words it fails with.
 * `SreBox.AgentsExe` (new): `agents-exe serve` as a hardened systemd service from a description of its agents, endpoints and
   keys, with a second endpoint and key for compactions, reachable by the proxy that signs visitors in and by nobody else.
 * `SreBox.AgentsExe.Sessions` (new), `Agents.agents_sessions`, `Agent.agent_image`: each conversation of an agent in a rootless

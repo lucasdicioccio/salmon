@@ -200,6 +200,11 @@ tests =
                     isRunning = case verdict of Running _ -> True; _ -> False
                  in counterexample (show verdict) $
                         isRunning === (age > (0 :: Int) && (not wants || (not replay && have == labels)))
+        , testCase "the reason a document was refused is among the last words" $
+            assertEqual
+                ""
+                ["follow: refusing the document for web (sha256=00):", "Error in $.x: no", "follow: no document for db"]
+                (followLines ["serve: up", "follow: refusing the document for web (sha256=00):", "Error in $.x: no", "[ab] ran", "follow: 2 failed round(s) in a row; next in 4s", "[ab] ran", "follow: no document for db", "x"])
         , testCase "a service that stopped is not waited for" $ do
             assertEqual "failed" (Stopped "failed (exit-code)") (judge True labels ["ActiveState=failed", "Result=exit-code"] Nothing)
             assertEqual "between two attempts" (NotYet "it was activating") (judge True labels ["ActiveState=activating"] Nothing)

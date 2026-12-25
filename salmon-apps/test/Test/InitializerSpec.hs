@@ -47,6 +47,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Actions.UpDown (CheckResult (..))
+import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.CommandLine as CLI
 import Salmon.Builtin.Extension
@@ -65,6 +66,7 @@ import Initializer
 import qualified SreBox.FollowService as FollowService
 import qualified SreBox.GuestFixtures as GF
 import qualified SreBox.Initialize as Initialize
+import qualified SreBox.Recipes as Recipes
 import SreBox.RemoteBootstrap
 
 tests :: TestTree
@@ -76,6 +78,7 @@ tests =
         , testGroup "this machine" localTests
         , testGroup "another machine" remoteTests
         , testGroup "--follow" followTests
+        , testGroup "what a document can declare" documentTests
         , testCase "Layer 2: a fresh Ubuntu over ssh, twice, and the refusals (podman)" layer2
         ]
 
@@ -107,9 +110,11 @@ directiveTests =
                 Right (Usual (CLI.Run _)) -> "run"
                 Right (Usual (CLI.Query _)) -> "query"
                 Right (BootstrapNow _) -> "bootstrap"
+                Right (CheckDocument _) -> "check"
                 Left _ -> "refused" :: String
         assertEqual "config" "config" (kind ["config", "--authorized-key-file", "k"])
         assertEqual "run" "run" (kind ["run", "up"])
+        assertEqual "check" "check" (kind ["check", "web.json"])
         assertEqual "bootstrap" "bootstrap" (kind ["bootstrap", "--remote", "ubuntu@host", "--authorized-key-file", "k"])
         assertEqual "an identity without a remote" "refused" (kind ["bootstrap", "--identity", "k"])
         assertEqual "no login" "refused" (kind ["bootstrap", "--remote", "host"])
@@ -397,6 +402,40 @@ followTests =
         writeFile (dir </> "f.pub") (Text.unpack aFollowKey <> "\n")
         writeFile (dir </> "f") "{\"crv\":\"Ed25519\",\"d\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\",\"kty\":\"OKP\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"
         act dir
+
+documentTests :: [TestTree]
+documentTests =
+    [ testProperty "a setup is read and written as it was, and makes the nodes it made" $ forAll genSpec $ \spec ->
+        (Aeson.encode (SetUp spec) === Aeson.encode spec)
+            .&&. (Aeson.eitherDecode (Aeson.encode spec) === Right (SetUp spec))
+            .&&. ioProperty ((===) <$> rendered (run (directiveProgram "/root") (SetUp spec)) <*> rendered (run (program "/root") spec))
+    , testCase "recipes make no salmon user" $ do
+        d <- either assertFailure pure (Aeson.eitherDecode "{\"recipes\":{\"files\":[{\"path\":\"/etc/a\",\"contents\":\"\"}]}}")
+        assertEqual "" (Run Recipes.noRecipes{Recipes.recipe_files = [Recipes.File "/etc/a" "" "0644" Nothing Nothing]}) d
+        names <- sort . nub . map (\(s, _, _) -> s) <$> rendered (run (directiveProgram "/root") d)
+        assertEqual "" ["file-contents", "recipes", "shared-directory"] names
+    , testCase "a document is read whole, and what is wrong has its path" $ do
+        let doc seeds = "{\"salmon\":1,\"id\":\"web@1\",\"seeds\":[" <> seeds <> "]}"
+            file p = "{\"directive\":{\"recipes\":{\"files\":[{\"path\":\"" <> p <> "\",\"contents\":\"\"}]}}}"
+            refused what seeds whys = case checkDocument (doc seeds) of
+                Right _ -> assertFailure (what <> " was accepted")
+                Left why -> forM_ whys $ \w -> assertBool (what <> ": no " <> show w <> " in " <> show why) (any (w `Text.isInfixOf`) why)
+        assertEqual "good" (Right "web@1: fine, 4 entries") (checkDocument (doc (file "/etc/a" <> "," <> file "/etc/b" <> ",{\"directive\":{\"authorizedKey\":null}},{\"seed\":[\"--authorized-key-file\",\"/k.pub\"]}")))
+        assertEqual "no entry" (Right "web@1: fine, 0 entries") (checkDocument (doc ""))
+        refused "a relative path" (file "/etc/a" <> "," <> file "b") ["$.seeds[1].directive.recipes.files[0].path"]
+        refused "the same file in two entries" (file "/etc/a" <> "," <> file "/etc/a") ["/etc/a is there twice"]
+        refused "recipes and more" "{\"directive\":{\"recipes\":{},\"setup\":true}}" ["$.seeds[0].directive.setup"]
+        refused "a misspelt name is not a setup" "{\"directive\":{\"recipe\":{}}}" ["$.seeds[0].directive.recipe"]
+        refused "options it does not have" "{\"seed\":[\"--nope\"]}" ["$.seeds[0].seed"]
+        refused "two mistakes" (file "a" <> "," <> file "b") ["seeds[0]", "seeds[1]"]
+        assertBool "no document" (isLeft (checkDocument "{}"))
+    , testCase "the example of the guide is one" $ do
+        guide <- readFile "../resources/salmon-apps.md"
+        let example = unlines (takeWhile (/= "```") (dropWhile (not . ("{\"salmon\": 1" `isInfixOf`)) (lines guide)))
+        assertEqual example (Right "web@1: fine, 1 entry") (checkDocument (LChar8.pack example))
+        ds <- maybe (assertFailure "no document") (pure . Follow.docSeeds) (Aeson.decode (LChar8.pack example))
+        assertEqual "one entry" 1 (length ds)
+    ]
 
 probeScript :: IO ()
 probeScript = withSystemTempDirectory "salmon-init" $ \dir -> do

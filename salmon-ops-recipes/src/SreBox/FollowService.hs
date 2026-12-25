@@ -80,6 +80,7 @@ module SreBox.FollowService (
     credentialEnv,
     Verdict (..),
     judge,
+    followLines,
 ) where
 
 import Control.Concurrent (threadDelay)
@@ -683,13 +684,13 @@ waiting place f =
                     unless lingers $
                         NodeLog.say nodeRef "it stops when this user's last session ends, and does not start at boot: loginctl enable-linger changes that"
             Stopped why -> do
-                said <- journal (const True)
+                said <- journal id
                 throwIO (userError (Text.unpack (unit <> " does not run: " <> why <> said)))
             NotYet why
                 | now - began < patience -> threadDelay 500000 >> go began
                 | otherwise -> do
                     -- what went wrong, not how long until the next round
-                    said <- journal (\l -> "follow: " `Text.isPrefixOf` l && not ("failed round(s) in a row" `Text.isInfixOf` l))
+                    said <- journal followLines
                     throwIO (userError (Text.unpack (unit <> " is installed and keeps trying, but after " <> Text.pack (show (round patience :: Int)) <> "s " <> why <> said)))
 
     showUnit = do
@@ -716,18 +717,31 @@ waiting place f =
             Right b -> either (const Nothing) Just (eitherDecode (LByteString.fromStrict b))
 
     -- the last of what it printed since it started, for a person
-    journal :: (Text -> Bool) -> IO Text
+    journal :: ([Text] -> [Text]) -> IO Text
     journal wanted = do
         r <- try (readCreateProcessWithExitCode (proc "journalctl" (scopeArgs <> ["-u", Text.unpack unit, "-n", "200", "-o", "cat", "--no-pager"])) "")
         pure $ case r of
             Right (ExitSuccess, out, _)
-                | ls@(_ : _) <- lastOf 4 (filter wanted (Text.lines (decoded out))) -> ". Its last words: " <> Text.takeEnd 1200 (Text.intercalate " | " ls)
+                | ls@(_ : _) <- lastOf 4 (wanted (Text.lines (decoded out))) -> ". Its last words: " <> Text.takeEnd 1200 (Text.intercalate " | " ls)
             Right _ -> look
             Left (_ :: IOException) -> look
     look = ". See journalctl " <> Text.pack (unwords scopeArgs) <> " -u " <> unit
     lastOf n xs = drop (length xs - n) xs
     scopeArgs = Systemd.scopeArgs (systemdScope f.follow_scope)
     decoded = Text.decodeUtf8With TextError.lenientDecode
+
+{- | What the fetcher said, out of all the loop did: its own lines, and the
+reasons under one that ends with a colon (a document refused).
+-}
+followLines :: [Text] -> [Text]
+followLines = go False
+  where
+    go _ [] = []
+    go reasons (l : ls)
+        | "follow: " `Text.isPrefixOf` l =
+            if "failed round(s) in a row" `Text.isInfixOf` l then go False ls else l : go (":" `Text.isSuffixOf` l) ls
+        | reasons = l : go False ls
+        | otherwise = go False ls
 
 data Verdict
     = -- | the labels asked for and their documents

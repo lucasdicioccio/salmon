@@ -61,6 +61,7 @@ import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.Arm64EmulationVmSpec as Arm64EmulationVmSpec
 import qualified Test.BootstrapSpec as BootstrapSpec
 import qualified Test.FollowServiceSpec as FollowServiceSpec
+import qualified Test.RecipesSpec as RecipesSpec
 import qualified Test.SelfUploadSpec as SelfUploadSpec
 import qualified Test.DownTreeSpec as DownTreeSpec
 import qualified Test.FilesystemSpec as FilesystemSpec
@@ -412,6 +413,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , SelfUploadSpec.tests
             , BootstrapSpec.tests
             , FollowServiceSpec.tests
+            , RecipesSpec.tests
             , Arm64BuildSpec.tests
             , DownTreeSpec.tests
             , FilesystemSpec.tests

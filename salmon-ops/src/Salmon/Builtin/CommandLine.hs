@@ -967,10 +967,15 @@ data ServeHooks = ServeHooks
     , hookProducers :: ![Serve.Producer]
     -- ^ more producers, beside the sockets' (the role supervisor's
     -- stand-down on @SIGTERM@); behind the start-up lines like the others
+    , hookDocument :: !(Maybe (Follow.Document -> [Text]))
+    -- ^ what is wrong with a document of the @--follow@ registry, for a
+    -- binary that can tell before anything of it is declared: a document
+    -- with any reason is refused whole, and the one before stays in force
+    -- ('Follow.checkingDocuments'). 'Nothing' asks nothing.
     }
 
 defaultServeHooks :: ServeHooks
-defaultServeHooks = ServeHooks [] Nothing True []
+defaultServeHooks = ServeHooks [] Nothing True [] Nothing
 
 -- | 'execCommandOrSeedWithRewrites' with 'ServeHooks' for @run serve@; the
 -- other commands ignore them.
@@ -1167,7 +1172,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                 , Follow.followSchedule = followSchedule followOptions
                                 , Follow.followCache = followOptions.followCacheDir
                                 , Follow.followRefuseOlder = followOptions.followRefuseOlder
-                                , Follow.followVerify = verifier
+                                , Follow.followVerify = maybe id Follow.checkingDocuments hooks.hookDocument verifier
                                 }
             -- the fetcher's first round is in the inbox before standard
             -- input is even read, so the first convergence is what the

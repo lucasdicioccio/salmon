@@ -16,6 +16,7 @@ import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
 import qualified Test.InitializerSpec as InitializerSpec
 import qualified Test.FollowRemoteSpec as FollowRemoteSpec
+import qualified Test.RecipesRemoteSpec as RecipesRemoteSpec
 import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpLiveSpec as GcpLiveSpec
 import qualified Test.GcpToySpec as GcpToySpec
@@ -44,6 +45,7 @@ main =
             , GuestFixturesSpec.tests
             , InitializerSpec.tests
             , FollowRemoteSpec.tests
+            , RecipesRemoteSpec.tests
             , FleetSpec.tests
             , GcpLiveSpec.tests
             , GcpToySpec.tests

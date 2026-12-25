@@ -302,6 +302,7 @@ test-suite salmon-apps-test
                     , Test.GuestFixturesSpec
                     , Test.InitializerSpec
                     , Test.FollowRemoteSpec
+                    , Test.RecipesRemoteSpec
                     , Test.FleetSpec
                     , Test.GcpLive
                     , Test.GcpLiveSpec

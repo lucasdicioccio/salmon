@@ -11714,6 +11714,59 @@ directory, so no ACME order), two laptops' halves on one laptop, 24 experiments 
 internet between the two; a browser (the `Sec-Fetch-*` headers were sent by curl); more than 24 experiments; websockets
 end to end. `run down` on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.
 
+## `SreBox.Recipes`: what a document alone can declare (card `c96051bd`)
+
+User guide: `resources/salmon-apps.md`, "What a machine runs from a document alone". The nodes and the format are in
+`salmon-ops-recipes`; `Initializer.Directive` puts them beside the setup (`{"recipes": ...}`), and `documentProblems` is
+what `run serve --follow` and `check FILE` ask of a document.
+
+**In `salmon-init-locally` itself, not in a second binary it delivers.** Everything used is in `salmon-ops` and
+`salmon-ops-recipes`, which it links already: 1.9 MB more on 41.5 (stripped, dynamic, 4.5 %). A second binary would need its
+own delivery and its own upgrade for each machine. The sites of `SreBox.PublicSites` are in the experimental package and
+cannot be here, so `web` is built from the parts of theirs that are not: `Nginx.Edge`'s `edge_gate` and `SsoFront`'s `ssoShared`. It takes
+a certificate and never orders one.
+
+**A wrong document changes nothing.** The loop alone does not give that: `DeclareInline` reports a directive it cannot read
+*after* the other entries of the batch, and the `down` of the entry it replaced still runs, so a typo in a changed entry took the
+old one off the machine. `Follow.checkingDocuments` runs as part of the verifier, after the signature: the round fails,
+the document before stays in force, a cached one is asked the same. Only this binary asks it (`hookDocument`).
+
+**How the format grows.** `strict` refuses a field nobody knows, with its path. An older machine so refuses a newer document whole
+and keeps running what it had, and its status goes on naming the old document. Ignoring the field was weighed and refused: the field it skips may be
+the one that restricts something. No version number: a field is its own. The rules for a new field: optional, absent
+renders nothing, left out by `ToJSON` at its default (the ledger's key is the encoded directive). A changed default
+(`signInImage`) is a restart on every machine that does not name it.
+
+- **One reading**: every check is in `FromJSON`; `problems` encodes and reads again. `clashes` is what two entries of one document cannot both have
+  and is asked over all of them together. Two *labels* that declare one file are not seen.
+- **`claimedFile`** refuses a file that is there without a claim (`/var/lib/salmon-recipes/files/HASH-OF-PATH`, holding the path): `filecontents`
+  would overwrite `/etc/ssh/sshd_config` and, once the entry is taken out, delete it. The claim is written first. A file with the same bytes and mode already
+  is left without a claim, so it stays at `down`; a later change of that entry is then refused.
+- **`salmon-app-NAME`** for units and containers, so a document cannot replace the machine's `ssh.service`. The follower's are
+  `salmon-follow-NAME`, the sign-in's is `salmon-sign-in`. 20 characters, as an account's name has 31 at most.
+- **A service's drop-in** (`UNIT.d/salmon.conf`) has what `Systemd.Service` has no field for: `DynamicUser=`, `StateDirectory=`, the environment,
+  `KillMode=control-group` (the builtin's is `process`, which leaves a script's children running), an empty `Group=` for a named account. It is one of the files of `systemdServiceReading`.
+- **`staysUp`** waits 3 s and asks: a `Type=simple` unit is "started" even when its program is not there. Containers have `stillUp 3`.
+- **All files first**, even those nothing names: a program may read one the entry does not tie to it. The price: a file that fails holds back
+  the services and containers of *its* entry. Two entries in one document are independent.
+- **Ports are on the loopback** unless public, and a public port under a site behind the sign-in is refused: it would go around it.
+- **`"open": true` is always said**; a site without it and without a `sign_in` is refused.
+- **`nginxFree`**: `Nginx.Edge` replaces the package's `nginx.service`, so a machine whose nginx serves something else is refused.
+- **`given`** looks at the owner and mode of each secret, at every pass, and never reads it. The sign-in runs as uid 65532 with nothing mapped (system scope).
+- **Known gaps**: an entry taken out while the follower is stopped is never taken down (the follower's own gap); TCP ports only; no
+  user scope; no packages, timers or databases; a certificate has to come from somewhere else.
+
+- **`forgotten`**: a program that ends with an error when it is stopped (`traefik/whoami` exits 2) left its unit "failed" in systemd's list after
+  the entry was taken out, until a reboot. Found by the Layer 2 run; the node's `down`, after the unit's, is `reset-failed`.
+
+**Run (2026-12-25, one laptop, rootless podman):** Layer 0, `Test.RecipesSpec` (round trip, unknown field at every place, mistakes and their paths, no
+contents in public text, the unit, drop-in and quadlet by golden, claimed files), `Test.InitializerSpec`, and the hook in
+`Test.FollowRegistrySpec`. Layer 2, `Test.RecipesRemoteSpec` with the static musl binary: bootstrap, each kind published, changed, taken out, a wrong document, a
+file of somebody else's, missing certificate and secrets, an open site and one behind the sign-in, all of it gone at the end.
+**Not run:** a real machine or a VM, arm64, a git or HTTP registry with this format, a sign-in that succeeds through a document, Google,
+`auth_file`, a service's `user` and `directory`, a renewed certificate, the installation of podman and nginx. The guide's example is read by a
+test and was never applied.
+
 ## `SreBox.AgentsExe` and `salmon-sites config agents`: agents-exe behind the shared sign-in (card `9b048fe2`)
 
 User guide: `resources/salmon-apps.md`, "salmon-sites config agents". `SreBox.AgentsExe` (`salmon-ops-recipes`) is the service on

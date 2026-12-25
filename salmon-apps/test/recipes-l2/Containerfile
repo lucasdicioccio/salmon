@@ -1,0 +1,12 @@
+# The machine of Test.RecipesRemoteSpec: Test.FollowRemoteSpec's booted Ubuntu,
+# with the packages the recipes would install already on it, so that the test
+# asks nothing of a package mirror. curl, openssl and python3 are the test's.
+# Its containers' store must be a volume: overlay does not stack on overlay.
+#
+#   podman build -t localhost/salmon-follow-l2:1 salmon-apps/test/follow-l2
+#   podman build -t localhost/salmon-recipes-l2:1 salmon-apps/test/recipes-l2
+FROM localhost/salmon-follow-l2:1
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends podman nginx curl openssl python3 \
+ && rm -rf /var/lib/apt/lists/*
+VOLUME /var/lib/containers
