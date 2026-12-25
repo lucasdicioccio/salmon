@@ -775,6 +775,44 @@ a stand-in for GitHub. An experiment that is a
 small Go server takes 2.6 MiB in all. Not
 run: a real GitHub account on the shared sign-in, and a laptop's real sleep.
 
+### salmon-sites config app
+
+One app in a rootless container on a machine nobody can reach, and the tunnel
+that makes it reachable from a server running `salmon-sites` with a `tunnel`.
+With `site`, the app is a folder of generated pages (a kitchen-sink site, or any
+static site), so that it can be read behind the server's sign-in and be stored
+nowhere else. In the experimental package.
+
+```json
+{ "name": "notes"
+, "image": "docker.io/library/nginx:alpine", "args": [], "hardened": true
+, "site": "/home/anna/notes/site"
+, "kit_image": "localhost/salmon-tunnel-kit:1"
+, "unit_dir": "/home/anna/.config/containers/systemd"
+, "state_dir": "/home/anna/.local/state/notes"
+, "join": { "version": 1, "endpoint": "lab.example.org:51820", "edge_public_key": "..."
+          , "address": "10.99.0.3", "subnet": "10.99.0.0/24", "keepalive_seconds": 25, "ports": [8080] } }
+```
+
+```sh
+salmon-sites config app --file app.json | salmon-sites run up
+journalctl --user -u notes-tunnel     # its first line has the public key
+```
+
+On the server, add that key and address to the tunnel's `spokes`, and make the
+address the `host` of a project with a `sign_in`.
+
+- **Give it an address of its own.** A project without a sign-in that points at the
+  same address and port shows the same pages to everybody.
+- The folder is mounted read-only. Its files that start with a dot are not served,
+  and a folder with `.git` or `kitchen-sink.json` in it is refused: serve what
+  `kitchen-sink produce` writes, not its sources.
+- The pages carry headers that keep them out of search engines and caches, send no
+  referrer, and **let a page load nothing from another site**: an embedded
+  video or a font from elsewhere will not show.
+- Rebuild into the same folder (`rsync --delete`, not `mv`); nothing to restart. For
+  another folder, change `site` and apply again.
+
 ### salmon-sites config agents
 
 Puts [agents-exe](https://github.com/lucasdicioccio/agents-exe) online on the
