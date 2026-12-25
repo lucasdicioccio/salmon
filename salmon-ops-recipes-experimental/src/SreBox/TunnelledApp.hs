@@ -20,6 +20,16 @@ which holds no secret. The hub is another machine's, e.g.
 * @run down@ removes the two containers and @join.json@, and keeps the key:
   the hub goes on knowing this machine.
 
+With @site@ the app is a folder of generated pages, e.g. what @kitchen-sink
+produce@ writes: @image@ is the official nginx, salmon writes its
+configuration ('renderSiteServer') and mounts the folder read-only. Another
+folder is another value of that one field. The pages say they are private: not
+to be indexed, kept by no cache, giving their address to no other site and
+loading nothing from one. The visitor still has to be stopped somewhere: that is
+the hub's part (its @sign_in@). A folder is mounted once, when the container
+starts: rebuild a site into the same folder rather than moving another in its
+place.
+
 Stopping NAME stops both containers. Starting NAME-tunnel starts both;
 starting NAME starts the app alone.
 -}
@@ -32,6 +42,9 @@ module SreBox.TunnelledApp (
     kitOf,
     keyPath,
     joinPath,
+    siteConfigPath,
+    renderSiteServer,
+    siteProblems,
 
     -- * Nodes
     Report (..),
@@ -39,12 +52,14 @@ module SreBox.TunnelledApp (
 ) where
 
 import Control.Exception (throwIO)
+import Control.Monad (unless)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.Char as Char
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
+import System.Directory (doesFileExist, doesPathExist)
 import System.FilePath (isAbsolute, (</>))
 import System.Posix.Files (setFileMode)
 
@@ -88,6 +103,10 @@ data TunnelledApp
     -- ^ the key and @join.json@; made for the user alone
     , app_join :: JoinDoc
     -- ^ the hub, this machine's address in the tunnel, the ports forwarded
+    , app_site :: Maybe FilePath
+    -- ^ a folder of generated pages to serve: 'app_image' is then nginx, with
+    -- no 'app_args', always 'Quadlet.hardened', on the first port of
+    -- 'app_join'. 'Nothing' is written and renders nothing.
     }
     deriving (Eq, Show, Generic)
 
@@ -95,14 +114,16 @@ instance FromJSON TunnelledApp where parseJSON = Aeson.genericParseJSON options
 instance ToJSON TunnelledApp where toJSON = Aeson.genericToJSON options
 
 options :: Aeson.Options
-options = Aeson.defaultOptions{Aeson.fieldLabelModifier = drop 4, Aeson.rejectUnknownFields = True}
+options = Aeson.defaultOptions{Aeson.fieldLabelModifier = drop 4, Aeson.rejectUnknownFields = True, Aeson.omitNothingFields = True}
 
 -- | What is wrong with a declaration; empty when it can be applied.
 problems :: TunnelledApp -> [Text]
 problems a =
     mconcat
         [ ["\"" <> a.app_name <> "\" is not a lowercase name of letters, digits and dashes" | not (nameOk a.app_name)]
-        , ["the " <> what <> "'s path must be absolute, without a colon or a space" | (what, p) <- [("unit directory" :: Text, a.app_unit_dir), ("state directory", a.app_state_dir)], not (pathOk p)]
+        , ["the " <> what <> "'s path must be absolute, without a colon or a space" | (what, p) <- [("unit directory" :: Text, a.app_unit_dir), ("state directory", a.app_state_dir)] <> [("site", p) | Just p <- [a.app_site]], not (pathOk p)]
+        , ["a site is served by nginx with salmon's configuration: args must be empty" | Just _ <- [a.app_site], not (null a.app_args)]
+        , ["a site needs a port in join" | Just _ <- [a.app_site], null a.app_join.join_ports]
         , joinProblems a.app_join
         , Quadlet.containerProblems (appContainer a)
         , Quadlet.containerProblems (Sidecar.kitContainer (appContainer a) (kitOf a))
@@ -115,10 +136,33 @@ keyPath, joinPath :: TunnelledApp -> FilePath
 keyPath a = a.app_state_dir </> "tunnel.key"
 joinPath a = a.app_state_dir </> "join.json"
 
+-- | nginx's configuration, with 'app_site' only.
+siteConfigPath :: TunnelledApp -> FilePath
+siteConfigPath a = a.app_state_dir </> "site.conf"
+
+siteConfigGuest, siteGuest :: FilePath
+siteConfigGuest = "/etc/salmon/site.conf"
+siteGuest = "/srv/site"
+
 -- | The app: nothing published, and no address of the machine's inside.
 appContainer :: TunnelledApp -> Quadlet.Container
-appContainer a =
-    (if a.app_hardened then Quadlet.hardened else id) $
+appContainer a = case a.app_site of
+    Nothing -> (if a.app_hardened then Quadlet.hardened else id) base
+    -- the operator is the image's own user inside, so nginx needs no
+    -- capability to read the operator's private files
+    Just site ->
+        Quadlet.hardened
+            base
+                { Quadlet.containerExec = ["nginx", "-c", Text.pack siteConfigGuest]
+                , Quadlet.containerKeepId = Just (Quadlet.keepIdAs 101 101)
+                , Quadlet.containerVolumes =
+                    [ Podman.VolumeMount (siteConfigPath a) siteConfigGuest Podman.ReadOnly
+                    , Podman.VolumeMount site siteGuest Podman.ReadOnly
+                    ]
+                , Quadlet.containerWatched = [siteConfigPath a]
+                }
+  where
+    base =
         (Quadlet.container (Podman.ContainerName a.app_name) a.app_image)
             { Quadlet.containerScope = Systemd.User
             , Quadlet.containerUnitDir = a.app_unit_dir
@@ -126,6 +170,66 @@ appContainer a =
             , Quadlet.containerNetwork = Just "bridge"
             , Quadlet.containerWantedBy = Just "default.target"
             }
+
+{- | nginx for one folder. It listens on loopback, where the kit is. A name that
+starts with a dot and a kitchen-sink source are 404s, wherever they are. The
+headers are on errors too. @X-Accel-Buffering@ is for the nginx on the hub: it
+then passes a page on without a temporary file.
+-}
+renderSiteServer :: Int -> Text
+renderSiteServer port =
+    Text.unlines
+        [ "# written by salmon (SreBox.TunnelledApp); edits are overwritten"
+        , "daemon off;"
+        , "worker_processes 1;"
+        , "pid /tmp/nginx.pid;"
+        , "error_log stderr error;"
+        , ""
+        , "events {"
+        , "    worker_connections 1024;"
+        , "}"
+        , ""
+        , "http {"
+        , "    include /etc/nginx/mime.types;"
+        , "    default_type application/octet-stream;"
+        , "    charset utf-8;"
+        , "    access_log off;"
+        , "    log_not_found off;"
+        , "    server_tokens off;"
+        , "    client_body_temp_path /tmp/body;"
+        , "    proxy_temp_path /tmp/proxy;"
+        , "    fastcgi_temp_path /tmp/fastcgi;"
+        , "    uwsgi_temp_path /tmp/uwsgi;"
+        , "    scgi_temp_path /tmp/scgi;"
+        , ""
+        , "    server {"
+        , "        listen 127.0.0.1:" <> Text.pack (show port) <> ";"
+        , "        root " <> Text.pack siteGuest <> ";"
+        , "        index index.html;"
+        , "        absolute_redirect off;"
+        , ""
+        , "        add_header X-Robots-Tag \"noindex, nofollow, noarchive\" always;"
+        , "        add_header Referrer-Policy no-referrer always;"
+        , "        add_header Cache-Control \"private, no-store\" always;"
+        , "        add_header X-Content-Type-Options nosniff always;"
+        , "        add_header Content-Security-Policy \"default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; base-uri 'self'; form-action 'self'; frame-ancestors 'self'\" always;"
+        , "        add_header X-Accel-Buffering no always;"
+        , ""
+        , "        location ~ (/\\.|\\.cmark$|/kitchen-sink\\.json$) {"
+        , "            return 404;"
+        , "        }"
+        , "    }"
+        , "}"
+        ]
+
+-- | What makes a folder not a generated site: looked at by each @up@.
+siteProblems :: FilePath -> IO [Text]
+siteProblems dir = do
+    hasIndex <- doesFileExist (dir </> "index.html")
+    sources <- mapM (\n -> (,) n <$> doesPathExist (dir </> n)) [".git", "kitchen-sink.json"]
+    pure $
+        [Text.pack dir <> " has no index.html: is the site built?" | not hasIndex]
+            <> [Text.pack dir <> " has " <> Text.pack n <> ": it is a source folder, not a generated site" | (n, True) <- sources]
 
 kitOf :: TunnelledApp -> Sidecar.Sidecar
 kitOf a = Sidecar.sidecar (appContainer a) a.app_kit_image (joinPath a) (keyPath a)
@@ -152,11 +256,28 @@ appOp r a = case problems a of
                 }
   where
     containers =
-        Sidecar.tunnelSidecar (contramap RunSystemd r) ignoreTrack ignoreTrack (Track (const kitFiles)) (appContainer a) (kitOf a)
+        Sidecar.tunnelSidecar (contramap RunSystemd r) ignoreTrack (maybe ignoreTrack (Track . const . siteFiles) a.app_site) (Track (const kitFiles)) (appContainer a) (kitOf a)
 
     kitFiles =
         op "tunnelled-app-kit-files" (deps [privateKey, joinFile]) $ \actions ->
             actions{ref = mkRef "tunnelled-app-kit-files" a.app_name}
+
+    siteFiles dir =
+        op "tunnelled-app-site" (deps [siteConfig]) $ \actions ->
+            actions
+                { help = "a generated site's folder"
+                , notes = ["served read-only: " <> Text.pack dir]
+                , ref = mkRef "tunnelled-app-site" a.app_name
+                , up = do
+                    ps <- siteProblems dir
+                    unless (null ps) (throwIO (userError (Text.unpack (Text.intercalate "; " ps))))
+                }
+
+    siteConfig =
+        inPrivateDir (FS.filecontents (FS.FileContents (siteConfigPath a) (renderSiteServer sitePort)))
+    sitePort = case a.app_join.join_ports of
+        ((_, local) : _) -> local
+        [] -> 8080 -- 'problems' refuses it
 
     -- 32 random bytes in base64 are a WireGuard private key (its users clamp
     -- them), so wireguard-tools is not needed here

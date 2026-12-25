@@ -11965,6 +11965,32 @@ app was back after 101 s, without touching the laptop: the kit keeps its old ses
 see "`rs/salmon-tunnel-kit`"). Layer 0: `Test.TunnelledAppSpec`. **Not run**: a reboot of the laptop, a change of its network,
 `run down`, sleep and wake. An app whose program exits non-zero on SIGTERM shows as `failed` when stopped.
 
+**`site`: a folder of generated pages (card `2e98cddb`).** `app_site`, optional; without it the JSON, both quadlets and
+the graph are what they were. User guide: `resources/salmon-apps.md`, "salmon-sites config app". `image` is then nginx,
+always `hardened`, `UserNS=keep-id` with the operator as the image's uid 101 (as `SreBox.Experiments`' gateway: nginx as
+root wants `CAP_SETGID`), on a configuration salmon writes to `state_dir/site.conf`.
+
+- **One field changes the site**: `/srv/site` inside is the same whatever the folder, so another value is one changed
+  `Volume=` line and one restart.
+- **The bind is of one directory, by inode**: rebuild in place. A folder moved into its place is not seen before a restart.
+- **`siteProblems`** (no `index.html`, or `.git`/`kitchen-sink.json` in it) is read by each `up`, before the quadlet.
+- nginx listens on the container's loopback only, where the kit is.
+- **Headers**, on errors too: `noindex`, `no-referrer`, `private, no-store`, and a content policy of `'self'` (inline scripts
+  allowed, kitchen-sink's pages have some), which is what stops a page from calling another site with its address.
+  `X-Accel-Buffering: no` is for the hub's nginx, which may otherwise put a large answer in a temporary file.
+- It is no access control: the hub's `sign_in` is. Its tunnel address must be in no project without one.
+
+**Run (2026-12-25)**: a kitchen-sink site of 161 files on the laptop of the entry above, with a kit and a tunnel address of its
+own, behind the hub's Google front. Layer 0: `Test.TunnelledAppSpec`. Live, from outside: 12 kinds of file, on every declared name, an
+undeclared one and the server's address with a made-up `Host`, and with forged identity headers, session cookie and callback:
+no file of the site came back. `up` twice restarts nothing; stopped and taken down, the address does not answer; another `site` is one apply; a rebuild
+in place needs no restart; the laptop has the same listening ports, addresses and routes. The signed-in path in
+containers, with this configuration, oauth2-proxy `v7.15.0` and a stand-in for Google: the listed account reads the site, another is a
+403, the site stopped is a 502 page. In Firefox, without the sign-in, the policy denied the one image from another site.
+`X-Accel-Buffering` passes the front and is consumed by the edge; no temporary file was seen at the edge **with or without** it
+(60 MB to a slow client), so that it is needed is not shown. **Not run**: a real Google session on the site; a sleep and wake;
+a site whose pages need another one (an embedded video, a font).
+
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 
 Step 4 of `specs/pg-ha-control-plane.md`'s plan, §6's "DNS fan-out first": one name answered with every

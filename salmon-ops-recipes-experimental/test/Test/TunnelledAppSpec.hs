@@ -6,14 +6,16 @@ the two quadlets, and the key and @join.json@ written in a scratch directory
 -}
 module Test.TunnelledAppSpec (tests) where
 
+import Control.Exception (IOException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LC8
 import Data.Functor.Identity (runIdentity)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
-import System.Directory (doesFileExist)
+import System.Directory (createDirectory, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Files (fileMode, getFileStatus)
@@ -43,6 +45,7 @@ app =
         , app_unit_dir = "/home/me/.config/containers/systemd"
         , app_state_dir = "/home/me/.local/state/demo"
         , app_join = JoinDoc "edge.example.org:51820" (Text.replicate 43 "A" <> "=") "10.99.0.2" "10.99.0.0/24" 25 [(8080, 8080)]
+        , app_site = Nothing
         }
 
 declaration :: LC8.ByteString
@@ -55,6 +58,9 @@ declaration =
         , "  , \"address\": \"10.99.0.2\", \"subnet\": \"10.99.0.0/24\", \"keepalive_seconds\": 25, \"ports\": [8080]} }"
         ]
 
+site :: FilePath -> TunnelledApp
+site dir = app{app_image = "docker.io/library/nginx:alpine", app_args = [], app_site = Just dir}
+
 tests :: TestTree
 tests =
     testGroup
@@ -62,6 +68,8 @@ tests =
         [ testCase "the declaration's file and its round trip" $ do
             assertEqual "" (Right app) (Aeson.eitherDecode declaration)
             assertEqual "" (Just app) (Aeson.decode (Aeson.encode app))
+            assertEqual "" (Just (site "/home/me/site")) (Aeson.decode (Aeson.encode (site "/home/me/site")))
+            assertBool "without a site nothing says so" (not ("site" `isInfixOf` LC8.unpack (Aeson.encode app)))
         , testCase "refusals" $ do
             assertEqual "" [] (problems app)
             mapM_
@@ -70,6 +78,10 @@ tests =
                 , app{app_state_dir = "state"}
                 , app{app_unit_dir = "/home/me/a b"}
                 , app{app_join = (app_join app){join_address = "10.98.0.2"}}
+                , site "site"
+                , site "/home/me/a:b"
+                , (site "/home/me/site"){app_args = ["-v"]}
+                , (site "/home/me/site"){app_join = (app_join app){join_ports = []}}
                 ]
             assertEqual "one node, nothing applied" ["tunnelled-app-refused"] (map (.shorthand) (Map.elems (nodes app{app_name = ""})))
         , testCase "nothing is published, and the app has no address of the machine's" $ do
@@ -79,6 +91,38 @@ tests =
             assertBool (Text.unpack kit) ("Network=container:demo" `Text.isInfixOf` kit)
             mapM_ (\t -> assertBool (Text.unpack t) (not ("PublishPort" `Text.isInfixOf` t))) [service, kit]
             mapM_ (\t -> assertBool (Text.unpack t) ("DropCapability=ALL" `Text.isInfixOf` t)) [service, kit]
+        , testCase "a site: the folder read-only, one setting, private headers" $ do
+            let quadlet = Quadlet.renderContainer . appContainer . site
+                rendered = quadlet "/home/me/site"
+                conf = renderSiteServer 8080
+            assertEqual "" [] (problems (site "/home/me/site"))
+            mapM_
+                (\l -> assertBool (Text.unpack (l <> " in " <> rendered)) (l `elem` Text.lines rendered))
+                [ "Volume=/home/me/site:/srv/site:ro"
+                , "Volume=/home/me/.local/state/demo/site.conf:/etc/salmon/site.conf:ro"
+                , "Network=bridge"
+                , "ReadOnly=true"
+                , "DropCapability=ALL"
+                ]
+            assertBool "" (not ("PublishPort" `Text.isInfixOf` rendered))
+            assertEqual "another folder changes one line" (Text.replace "/home/me/site" "/home/me/other" rendered) (quadlet "/home/me/other")
+            mapM_
+                (\l -> assertBool (Text.unpack l) (l `Text.isInfixOf` conf))
+                [ "listen 127.0.0.1:8080;"
+                , "X-Robots-Tag \"noindex, nofollow, noarchive\" always;"
+                , "Referrer-Policy no-referrer always;"
+                , "Cache-Control \"private, no-store\" always;"
+                , "default-src 'self'"
+                ]
+        , testCase "a site's folder: built, and not the sources" $ withSystemTempDirectory "site" $ \tmp -> do
+            let check = maybe (assertFailure "no site node") (pure . (.extension)) (Map.lookup siteRef (nodes (site tmp)))
+                refused = check >>= \ext -> either (\e -> const True (e :: IOException)) (const False) <$> try ext.up
+            assertEqual "nothing built" True =<< refused
+            TextIO.writeFile (tmp </> "index.html") "<p>hello</p>"
+            assertEqual "built" False =<< refused
+            createDirectory (tmp </> ".git")
+            assertEqual "a checkout" True =<< refused
+            assertBool "no site, no node" (Map.notMember siteRef (nodes app))
         , testCase "the key and join.json: private, readable by the kit, the key kept by down" $ withSystemTempDirectory "app" $ \tmp -> do
             let here = app{app_state_dir = tmp </> "state"}
                 node ref = maybe (assertFailure (show ref)) (pure . (.extension)) (Map.lookup ref (nodes here))
@@ -98,6 +142,7 @@ tests =
             assertEqual "join.json is not" False =<< doesFileExist (joinPath here)
         ]
   where
+    siteRef = mkRef "tunnelled-app-site" ("demo" :: Text)
     mode f = (`mod` 0o1000) . fileMode <$> getFileStatus f
 
 nodes = Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . runIdentity . expand . appOp silent
