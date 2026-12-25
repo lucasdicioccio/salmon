@@ -49,6 +49,7 @@ library
                     DevHost
                     Arm64Build
                     MicrodnsZone
+                    OpenBao
                     Publish
                     GuestFixtures
                     Initializer
@@ -135,6 +136,14 @@ executable salmon-arm64-build
 
 executable salmon-microdns-zone
     main-is:          MicrodnsZoneApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-apps
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+executable salmon-openbao
+    main-is:          OpenBaoApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-apps
     hs-source-dirs:   app

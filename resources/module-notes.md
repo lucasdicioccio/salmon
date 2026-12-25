@@ -11822,6 +11822,15 @@ Layer 0: `Test.AgentsExeSpec`, `Test.PublicSitesSpec`, `Test.NginxEdgeSpec`.
 **Not run**: a real LLM service, a flavor other than `OpenAIv1`, a browser on the page, a real sign-in, `run serve`, a login other than one with
 passwordless sudo, an arm64 server, `--binaries`, an upgrade between two versions of agents-exe.
 
+**An endpoint without a key renders `"key": ""`** (card `6d595e4b`; it was `"none"`): agents-exe is to warn about a name its key file
+does not have, and `""` is the agreed "none on purpose". Tried with the agents-exe binary against a stand-in: the agent loads and
+the request has no `Authorization`. Such a declaration's `params.json` changes, which restarts agents-exe once; one with a key
+on every endpoint renders what it did.
+
+**`FromOpenBao`** (card `6d595e4b`): `sendKey` makes no node, the running machine asks with the credential file named (root's), at
+`up` and at every `check` of the key file. While the store is sealed, `run up` of agents-exe fails at that node and says so; the
+running service has its `keys.json` and goes on, also through its own restart. See `SreBox.OpenBao`.
+
 ### `SreBox.AgentsExe.Sessions`: a rootless Podman container per conversation (card `a9ee91fb`)
 
 agents-exe runs on the machine, not in a container, and starts its containers itself; no socket is shared. Without `agents_sessions`
@@ -11879,6 +11888,61 @@ Layer 0: `Test.AgentsExeSpec`, with the trim script against a stand-in for Podma
 
 **Not run**: a real LLM service, `run serve`, Debian or Podman 4, an image of a registry with a login, an
 IPv6 address of the internet, a script that tries to break out of its container.
+
+## `SreBox.OpenBao`, `SreBox.OpenBao.Client`, `salmon-openbao`: a secret store (card `6d595e4b`)
+
+User guide: `resources/salmon-apps.md`, "salmon-openbao". OpenBao 2.7.4 in a quadlet, raft storage on the machine's disk.
+
+**Who holds the shares and the root token.** `sys/init` is asked with the holders' OpenPGP public keys, so its answer has only
+encrypted shares and an encrypted token: salmon never has one in the clear, and `encryptedPart` keeps nothing that is not an
+OpenPGP message. No option takes them unencrypted. The files wait in `/etc/NAME/handover` (root's) until the holders take them.
+- The root token is given back for one `run up`, in `/run` (memory), and `configured` revokes and removes it. **It does so also when there is
+  nothing to change** (`check` fails while the file is there): found by hand, where a token given for nothing stayed there, valid.
+- Any later change of the clients needs another token: `keeper` may begin one (`sys/generate-root-token`; the unauthenticated way is off by
+  default), the holders' shares finish it, and it comes out encrypted too. `root-share`
+  gives a share only to the attempt this machine began (its nonce), so another one begun with a stolen `keeper.json` gets none.
+- Not offered: the `static` seal, a key file on the same machine that opens the store by itself. It protects a stolen copy of the
+  storage and nothing else, and it would be salmon keeping the key.
+
+**After a start it is sealed**: a reboot, another image, configuration or certificate. `run up` waits at a question (exit 75; `--ask` stays).
+So an unchanged declaration must never restart the container. The first version did, on every pass: `openssl x509 -checkip -checkend`
+answers only the second, the certificate was made again, and the unit watches it. One call each now, and the test compares container ids.
+
+**Never twice.** `initialised` refuses when OpenBao says "not initialised" and the machine has the record, the handover or a credential of
+an earlier one. The answer to `sys/init` is given a single time, so room for it is made on the disk before, and it is synced before the
+record is written. **Limit**: a crash between the two leaves a store nobody can open, and empty; the record is not there, so it says "initialised" and
+waits for shares that do not exist: remove `/var/lib/NAME/store`.
+
+**One policy per client**, `salmon-CLIENT`: exactly the declared paths of `kv/` (version 2; reading apart from writing), its own policy
+and role (so that `check` needs no other right), and giving its token back. Tokens live 120 s. A path's `*` is only allowed as the
+last word. `secret_id`s do not end: to replace one, remove its file and `run up` with a root token, which retires the others of that client.
+Roles that are not declared are removed only when their policy has salmon's first line.
+
+**The client** (`SreBox.OpenBao.Client`) is in this process: nothing in an argument. It trusts the server's own certificate alone, follows no
+redirect and no proxy. **OpenBao's error texts are never quoted** (they can repeat the request): a status and our own words.
+
+**The restore** (`snapshot-force`) wants an initialised store with nothing in it and a root token. It answers seconds before it seals: a share
+given in between was answered "open already", so `restoreBackup` waits for the seal.
+
+**Swap**: OpenBao no longer locks its memory; the container has `--memory-swap` equal to `--memory`, so none.
+
+**Run (2026-12-25)**
+- `Test.OpenBaoSpec`, Layer 2: a real 2.7.4 in a rootless container of the user's systemd, real `gpg` keys of three holders, twice: initialised;
+  a wrong share, two of three; set up, the token refused afterwards; a second run, same container; written, read, refused elsewhere;
+  agents-exe's key file from it, and the real agents-exe sending that key to a stand-in for an LLM service; a restart, sealed, opened;
+  a client added, one removed and shut out, with a token two holders made; a backup; `run down` and `up`; the store moved away: refused;
+  restored in another place, opened with the old shares, read. Then no share, token, value or secret id, nor their base64, hex or SHA-256,
+  in the reports, the units, the journal, the audit log and any file but the credentials. It needs the image on the machine and says so when it skips.
+- By hand, the binary as root in system scope, in a privileged rootless container with systemd and a nested Podman: the guide's commands from
+  the first start to the restore on a second such container, `run up --ask` on a terminal, and that container restarted in place of a reboot.
+- Layer 0: declarations, public keys, policies (QuickCheck), rendering.
+
+**Not run**: a real server or its reboot, ssh, a client on another machine, `run serve`, another image than 2.7.4 (so no upgrade),
+`salmon-sites config agents` as a whole with a key from the store, arm64, a disk that fills up.
+
+**Limits**: one server. One audit device, not rotated: when it cannot be written OpenBao answers nothing. The certificate is self-made, for
+ten years, and made again (a restart, sealed) in its last thirty days. In system scope the container's user 100 is the host's user 100; the
+parent directory is root's `0700`. Holders are those of the initialisation. A snapshot goes through memory, and OpenBao limits a request's size.
 
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 

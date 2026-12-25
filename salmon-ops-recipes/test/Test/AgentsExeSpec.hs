@@ -92,7 +92,7 @@ tests =
                     assertEqual "" ("agents-exe", 8377, "www-data") (a.agents_name, a.agents_port, a.agents_proxy_group)
                     assertEqual "" [] (agentsProblems a)
                     assertEqual "" (Just a) (Aeson.decode (Aeson.encode a))
-            forM_ ["{\"file\":\"/a\",\"value\":\"x\"}", "{\"value\":\"x\"}", "{}", "\"x\""] $ \s ->
+            forM_ ["{\"file\":\"/a\",\"value\":\"x\"}", "{\"value\":\"x\"}", "{}", "\"x\"", "{\"file\":\"/a\",\"openbao\":{\"credential\":\"/c\",\"path\":\"a\"}}", "{\"openbao\":{\"credential\":\"/c\"}}", "{\"openbao\":{\"credential\":\"/c\",\"path\":\"a\",\"token\":\"x\"}}"] $ \s ->
                 assertBool (show s) (isLeft (Aeson.eitherDecode s :: Either String KeySource))
             assertBool "an unknown field" (isLeft (Aeson.eitherDecode "{\"url\":\"https://a.b\",\"api_key\":\"x\"}" :: Either String Agents))
         , testCase "what cannot work, or would show a key, is refused" $ do
@@ -146,6 +146,22 @@ tests =
         , testCase "a key goes to a file of root's on the other machine, by name only" $ do
             let (ops, there) = sendKey silent (Ssh.ClientOpts Nothing Nothing []) (Ssh.Remote "op" "server") SecretDelivery.WithSudo declared (Key "main" (FromFile "/keys/main"))
             assertEqual "" (1, Key "main" (FromFile "/var/lib/salmon-agents/agents-exe/keys/main")) (length ops, there)
+        , testCase "a key of an OpenBao store is asked for where agents-exe runs, and its field is \"value\" unless said" $ do
+            let source = FromOpenBao (BaoSecret "/etc/openbao/clients/agents-exe.json" "agents-exe/main" "value")
+                key = Key "main" source
+                with s = declared{agents_keys = [Key "main" s, Key "small-key" (FromFile "/keys/small")]}
+            assertEqual "" (Right source) (Aeson.eitherDecode "{\"openbao\":{\"credential\":\"/etc/openbao/clients/agents-exe.json\",\"path\":\"agents-exe/main\"}}")
+            let (ops, there) = sendKey silent (Ssh.ClientOpts Nothing Nothing []) (Ssh.Remote "op" "server") SecretDelivery.WithSudo declared key
+            assertEqual "" (0, key) (length ops, there)
+            assertEqual "" [] (agentsProblems (with source))
+            forM_ [BaoSecret "clients/a.json" "a" "value", BaoSecret "/c.json" "a/../b" "value", BaoSecret "/c.json" "a/*" "value", BaoSecret "/c.json" "a" ""] $ \s ->
+                assertBool (show s) (not (null (agentsProblems (with (FromOpenBao s)))))
+        , testCase "an endpoint without a key says so with an empty name" $ do
+            let open' = declared{agents_endpoints = [e{endpoint_key = Nothing} | e <- declared.agents_endpoints]}
+                named slug v = case v of
+                    Aeson.Object o | Just (Aeson.Object g) <- KeyMap.lookup slug o -> KeyMap.lookup "key" g
+                    _ -> Nothing
+            assertEqual "" [Just "", Just ""] [named slug (paramsValue open') | slug <- ["chat", "chat-summarizer"]]
         , testCase "without sessions, everything is rendered as before there were any" $ do
             assertEqual "" "MgBLHuIIBlGn" (FS.hashBytes (Text.encodeUtf8 (Text.unlines (publicText declared : rendered declared))))
             assertBool "" (not ("sessions" `C8.isInfixOf` LByteString.toStrict (Aeson.encode declared)))
@@ -357,8 +373,9 @@ anyAgents = do
     slugs <- (nub <$> listOf1 anyWord) `suchThat` all (not . Text.isSuffixOf "-summarizer")
     agents <- mapM (\s -> Agent s <$> anyText <*> listOf anyText <*> elements names <*> (("m" <>) <$> anyWord) <*> oneof [pure Nothing, fmap Just (Compaction <$> elements names <*> anyWord <*> choose (1, 1000000) <*> oneof [pure Nothing, Just <$> anyText])] <*> pure Nothing <*> pure Nothing <*> pure Nothing) (take 4 slugs)
     containers <- oneof [pure Nothing, Just <$> anySessions]
+    sources <- mapM (\k -> elements [FromFile ("/keys/" <> Text.unpack k), FromOpenBao (BaoSecret "/etc/openbao/clients/agents-exe.json" ("agents-exe/" <> k) "value")]) keys
     let imaged g = g{agent_image = (\s -> (s.sessions_images !! 0).image_name) <$> containers}
-    pure declared{agents_sessions = containers, agents_keys = [Key k (FromFile ("/keys/" <> Text.unpack k)) | k <- keys], agents_endpoints = endpoints, agents_agents = map imaged agents}
+    pure declared{agents_sessions = containers, agents_keys = [Key k source | (k, source) <- zip keys sources], agents_endpoints = endpoints, agents_agents = map imaged agents}
 
 anySessions :: Gen Sessions
 anySessions = do

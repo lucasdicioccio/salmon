@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-openbao` (new): an OpenBao secret store on a machine, and what its holders and operators do there (`unseal`,
+  `setup-token`, `new-root-token`, `root-share`, `put`, `backup`, `restore`) (`SreBox.OpenBao`).
 * `salmon-init-locally`: a document (or `run up`) can declare `{"recipes": {...}}`: files, services, containers and web sites
   (`SreBox.Recipes`). A machine that follows with this binary refuses a document whole when any entry of it is wrong;
   before, the good entries were applied. `check FILE` (new) reads a document before it is published. A setup directive

@@ -25,6 +25,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
 - `salmon-apps`: binaries. `salmon-migrator`, `salmon-pgpair`, `salmon-report` (read-only
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
+  `salmon-openbao` (an OpenBao store whose holders alone can open it),
   `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
@@ -220,6 +221,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Running this salmon on a remote machine: self upload, bootstrap (binary per architecture, verified), the first setup of a machine here or over ssh, then its follower service (`salmon-init-locally`) | `Nodes/{Self,Bootstrap}.hs`, `SreBox.{Initialize,RemoteBootstrap,FollowService}` | `specs/pull-mode.md` |
 | arm64: the emulator registered with the kernel, a static arm64 build through it (`salmon-arm64-build`) | `Nodes/Arm64Emulation.hs`, `SreBox.Arm64Build` | |
 | Secrets delivery, non-secret remote files, deferred sub-graphs | `Nodes/{SecretDelivery,RemoteFile,Deferred}.hs` | |
+| OpenBao secret store (`salmon-openbao`), a policy and credential per client, agents-exe's keys from it | `SreBox.OpenBao`, `SreBox.OpenBao.Client`, `SreBox.AgentsExe` (`KeySource`) | `resources/salmon-apps.md` |
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
 | kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | NetBird self-hosted control plane (experimental package, Layer 0 only) | `SreBox.NetbirdControlPlane` in `salmon-ops-recipes-experimental` | |

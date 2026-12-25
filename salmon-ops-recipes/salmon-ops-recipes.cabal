@@ -48,6 +48,8 @@ library
                    , SreBox.Experiments.Names
                    , SreBox.AgentsExe
                    , SreBox.AgentsExe.Sessions
+                   , SreBox.OpenBao
+                   , SreBox.OpenBao.Client
                    , SreBox.SsoFront
                    , SreBox.RemoteBootstrap
                    , SreBox.FollowService
@@ -253,6 +255,7 @@ test-suite salmon-ops-recipes-test
                     , Test.HeavyLeaseSpec
                     , Test.CheckSpec
                     , Test.AgentsExeSpec
+                    , Test.OpenBaoSpec
                     , Test.AmendNodeSpec
                     , Test.CardTemplateSpec
                     , Test.BuiltinCardsSpec
