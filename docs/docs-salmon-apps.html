@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - The salmon-apps binaries</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - The salmon-apps binaries"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - The salmon-apps binaries"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><meta property="og:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="article:published_time" content="2026-12-24T10:50:02Z"><meta name="article:modified_time" content="2026-12-24T10:50:02Z"><meta name="ks:article_json" content="/salmon/json/docs-salmon-apps.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-salmon-apps.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-24T10:50:02Z","datePublished":"2026-12-24T10:50:02Z","description":"`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,","headline":"The salmon-apps binaries","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html" class="doc-nav-current" aria-current="page">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#the-salmon-apps-binaries">The salmon-apps binaries</a></li><li class="doc-toc-level-3"><a href="#getting-them">Getting them</a></li><li class="doc-toc-level-3"><a href="#how-what-has-been-run-is-meant">How “what has been run” is meant</a></li><li class="doc-toc-level-3"><a href="#at-a-glance">At a glance</a></li><li class="doc-toc-level-3"><a href="#postgres">Postgres</a></li><li class="doc-toc-level-3"><a href="#machines-and-fleets">Machines and fleets</a></li><li class="doc-toc-level-3"><a href="#google-cloud">Google Cloud</a></li><li class="doc-toc-level-3"><a href="#test-harnesses-and-demos">Test harnesses and demos</a></li><li class="doc-toc-level-3"><a href="#repository-tooling">Repository tooling</a></li></ul></nav><article><header class="heading"><h1>The salmon-apps binaries</h1><p>On <span>Thu, 24 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3690 words, 23 code snippets, 23 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-tunnel-first-try.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">12/14</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-howto-ops.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-apps.md"><code>resources/salmon-apps.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - The salmon-apps binaries</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - The salmon-apps binaries"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - The salmon-apps binaries"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html"><meta property="og:description" content="`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,"><meta name="article:published_time" content="2026-12-26T21:26:49Z"><meta name="article:modified_time" content="2026-12-26T21:26:49Z"><meta name="ks:article_json" content="/salmon/json/docs-salmon-apps.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-salmon-apps.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T21:26:49Z","datePublished":"2026-12-26T21:26:49Z","description":"`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,","headline":"The salmon-apps binaries","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li><li><a href="/salmon/docs-service-scale.html">What a thousand services cost on one machine</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html" class="doc-nav-current" aria-current="page">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#the-salmon-apps-binaries">The salmon-apps binaries</a></li><li class="doc-toc-level-3"><a href="#getting-them">Getting them</a></li><li class="doc-toc-level-3"><a href="#how-what-has-been-run-is-meant">How “what has been run” is meant</a></li><li class="doc-toc-level-3"><a href="#at-a-glance">At a glance</a></li><li class="doc-toc-level-3"><a href="#postgres">Postgres</a></li><li class="doc-toc-level-3"><a href="#machines-and-fleets">Machines and fleets</a></li><li class="doc-toc-level-3"><a href="#google-cloud">Google Cloud</a></li><li class="doc-toc-level-3"><a href="#publishing-from-a-laptop">Publishing from a laptop</a></li><li class="doc-toc-level-3"><a href="#test-harnesses-and-demos">Test harnesses and demos</a></li><li class="doc-toc-level-3"><a href="#repository-tooling">Repository tooling</a></li></ul></nav><article><header class="heading"><h1>The salmon-apps binaries</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6896 words, 43 code snippets, 30 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-tunnel-first-try.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">13/15</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-howto-ops.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-apps.md"><code>resources/salmon-apps.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
 <h2 id="the-salmon-apps-binaries">The salmon-apps binaries</h2>
 <p><code>salmon-apps</code> is the package of shipped binaries: each one is a small <code>Main</code>
 over a recipe or a reader, and this page has one entry per binary, saying what
@@ -42,12 +42,15 @@ entry says so, and says against what.</p>
 <tr><td><code>salmon-pgpair</code></td><td>a Postgres primary/standby pair whose primary is declared</td><td>yes</td><td>switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers</td></tr>
 <tr><td><code>salmon-pg-backup</code></td><td>a <code>pg_dump</code> now, or the cron job that keeps taking one, here or over ssh</td><td>no</td><td><code>dump --over</code> and <code>schedule</code> in a VM (Layer 3)</td></tr>
 <tr><td><code>salmon-pgvector-demo</code></td><td>index a directory into pgvector, then search it by similarity</td><td>no</td><td>Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary</td></tr>
-<tr><td><code>salmon-init-locally</code></td><td>the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry</td><td>no</td><td>the remote runs against throwaway Ubuntu containers (Layer 2)</td></tr>
+<tr><td><code>salmon-init-locally</code></td><td>the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites</td><td>no</td><td>the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2)</td></tr>
+<tr><td><code>salmon-openbao</code></td><td>an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it</td><td>no</td><td>a real server in a rootless container (Layer 2), and the binary by hand as root in a container</td></tr>
 <tr><td><code>salmon-fleet</code></td><td>the controller's side of pull mode: fold status documents, make and use signing keys</td><td>yes</td><td>Layer 0</td></tr>
 <tr><td><code>salmon-tui</code></td><td>a terminal client of <code>run serve --http</code> / <code>--http-tcp</code></td><td>yes</td><td>its client library against a real in-process server; the screen has no test</td></tr>
 <tr><td><code>salmon-report</code></td><td>a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability)</td><td>no</td><td>end to end on loopback; no real NAT or gateway</td></tr>
 <tr><td><code>salmon-gcp-toy</code></td><td>a tiered, throwaway exercise of the GCP builtins</td><td>no</td><td>tiers 0 and 1 against a real project; several later options not yet</td></tr>
 <tr><td><code>salmon-cloudrun</code></td><td>Cloud Run services, secrets and a load balancer from one JSON file</td><td>no</td><td>Layer 0 only</td></tr>
+<tr><td><code>salmon-publish</code></td><td>experiments from a laptop, each under its own name behind one GitHub sign-in</td><td>no</td><td>in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub</td></tr>
+<tr><td><code>salmon-sites config agents</code></td><td>agents-exe behind the sign-in of <code>salmon-sites</code>, with its agents, endpoints and keys, and a container per conversation (experimental package)</td><td>no</td><td>end to end in a virtual machine, with stand-ins for GitHub and the LLM services</td></tr>
 <tr><td><code>salmon-toy-qemu-pg-ha</code></td><td>the <code>salmon-pgpair</code> demo on three qemu guests it makes itself</td><td>no</td><td>the one-shot demo; the <code>run serve</code> session not with guests booted</td></tr>
 <tr><td><code>salmon-toy-clickhouse</code></td><td>a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill</td><td>no</td><td>Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary</td></tr>
 <tr><td><code>salmon-patroni-rootfs</code></td><td>the root filesystems of the three-VM Patroni test harness</td><td>no</td><td>builds what that harness boots; no test of its own</td></tr>
@@ -230,6 +233,11 @@ service’s last words. The service stays and keeps trying. Give
 with nothing changed: it does not. A binary that does not run there is refused
 before it replaces the one in use.
 </li>
+<li><strong>Newer binaries without connecting again</strong>: with <code>--follow-switch</code>, a document
+may <a href="/salmon/docs-serve-supervision.html#a-document-that-brings-its-own-binary---follow-switch">name the binary that applies it</a>.
+It needs a <code>--follow-key</code>: whoever holds that key can then run any program on the
+machine, with the service’s rights.
+</li>
 <li><strong>A machine set up already</strong>: <code>--follow-only</code> leaves the salmon setup out.
 </li>
 <li><strong>Without root</strong>: <code>--follow-as-user</code> makes it a service of the login, with that
@@ -237,7 +245,8 @@ login’s rights and no sudo. It survives a logout and a reboot only if
 <code>loginctl enable-linger</code> is on for the login; the command says so when it is not.
 </li>
 <li><strong>Without <code>--follow-binary</code></strong> the machine follows with <code>salmon-init-locally</code>
-itself. <code>--follow-binaries MANIFEST --follow-name NAME</code> is for a machine of
+itself, which <a href="#what-a-machine-runs-from-a-document-alone">runs files, services, containers and sites from a
+document</a>. <code>--follow-binaries MANIFEST --follow-name NAME</code> is for a machine of
 another architecture.
 </li>
 <li><strong>Keys</strong>: <code>--follow-key [LABEL=]FILE</code> is read here and only a public key is
@@ -275,6 +284,219 @@ a real machine or VM, an arm64 target, a registry over <code>git+ssh://</code>, 
 <code>https</code>, <code>dns</code> or bucket registry under this service. Code:
 <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Initializer.hs"><code>Initializer.hs</code></a>, over
 <code>SreBox.Initialize</code>, <code>SreBox.RemoteBootstrap</code> and <code>SreBox.FollowService</code>.</p>
+<h5 id="what-a-machine-runs-from-a-document-alone">What a machine runs from a document alone</h5>
+<p>A machine that follows with <code>salmon-init-locally</code> itself (no <code>--follow-binary</code>)
+runs files, services, containers and web sites that a document describes.
+Nobody writes Haskell for it. A whole example:</p>
+<pre><code class="language-sh">salmon-fleet keygen --out fleet.jwk
+salmon-init-locally bootstrap --remote ubuntu@HOST \
+  --follow git+https://git.example/fleet.git#main:hosts --label web --follow-key fleet.jwk.pub --follow-wait 0
+</code></pre>
+<p>Then write <code>web.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;salmon&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span> <span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;web@1&quot;</span><span class="fu">,</span> <span class="dt">&quot;seeds&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;directive&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;recipes&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;files&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/hello/index.html&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;&lt;h1&gt;Hello&lt;/h1&gt;</span><span class="ch">\n</span><span class="st">&quot;</span><span class="fu">}</span><span class="ot">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;/opt/clock.sh&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;0755&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;#!/bin/sh</span><span class="ch">\n</span><span class="st">while date &gt; now; do sleep 1; done</span><span class="ch">\n</span><span class="st">&quot;</span><span class="fu">}</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;services&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;clock&quot;</span><span class="fu">,</span> <span class="dt">&quot;command&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;/opt/clock.sh&quot;</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;containers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;hello&quot;</span><span class="fu">,</span> <span class="dt">&quot;image&quot;</span><span class="fu">:</span> <span class="st">&quot;docker.io/library/nginx:1.29-alpine&quot;</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>     <span class="dt">&quot;ports&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">,</span> <span class="dt">&quot;container&quot;</span><span class="fu">:</span> <span class="dv">80</span><span class="fu">}</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>     <span class="dt">&quot;volumes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/hello&quot;</span><span class="fu">,</span> <span class="dt">&quot;container&quot;</span><span class="fu">:</span> <span class="st">&quot;/usr/share/nginx/html&quot;</span><span class="fu">,</span> <span class="dt">&quot;read_only&quot;</span><span class="fu">:</span> <span class="kw">true</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;web&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;certificate&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/tls/example.pem&quot;</span><span class="fu">,</span> <span class="dt">&quot;certificate_key&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/tls/example.key&quot;</span><span class="fu">,</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;sign_in&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;auth.example.org&quot;</span><span class="fu">,</span> <span class="dt">&quot;domain&quot;</span><span class="fu">:</span> <span class="st">&quot;example.org&quot;</span><span class="fu">,</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;provider&quot;</span><span class="fu">:</span> <span class="st">&quot;github&quot;</span><span class="fu">,</span> <span class="dt">&quot;allow&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;alice&quot;</span><span class="ot">,</span> <span class="st">&quot;bob&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;client_id&quot;</span><span class="fu">:</span> <span class="st">&quot;Iv1.0123456789&quot;</span><span class="fu">,</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;client_secret_file&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/sso/client-secret&quot;</span><span class="fu">,</span> <span class="dt">&quot;cookie_secret_file&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/sso/cookie-secret&quot;</span><span class="fu">},</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;sites&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;hello.example.org&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">}</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="22"><a href="#22" aria-hidden="true" tabindex="-1"></a><span class="fu">}}}</span><span class="ot">]</span><span class="fu">}</span></span></code></pre></div></div><p>and publish it:</p>
+<pre><code class="language-sh">salmon-init-locally check web.json                                  # says what is wrong, and where
+salmon-fleet sign --key fleet.jwk --label web &lt; web.json &gt; hosts/web.json
+git add hosts/web.json &amp;&amp; git commit -m 'web@1' &amp;&amp; git push
+</code></pre>
+<p>To change the machine, change the document and its <code>id</code>, and publish it again.
+What is taken out of it is taken off the machine. Its status document
+(<code>salmon-fleet status</code>) names the last document it applied.</p>
+<table>
+<tr><th>In <code>recipes</code></th><th>Fields (those in <em>italics</em> can be left out)</th></tr>
+<tr><td><code>files</code></td><td><code>path</code>, <code>contents</code>, <em><code>mode</code></em> (<code>"0644"</code>), <em><code>owner</code></em>, <em><code>group</code></em></td></tr>
+<tr><td><code>services</code></td><td><code>name</code>, <code>command</code> (an absolute path, then its arguments), <em><code>user</code></em>, <em><code>directory</code></em>, <em><code>env</code></em>, <em><code>env_file</code></em>, <em><code>restart_on</code></em></td></tr>
+<tr><td><code>containers</code></td><td><code>name</code>, <code>image</code> (whole, with its registry), <em><code>command</code></em>, <em><code>ports</code></em> (<code>host</code>, <code>container</code>, <em><code>public</code></em>), <em><code>env</code></em>, <em><code>env_file</code></em>, <em><code>volumes</code></em> (<code>host</code>, <code>container</code>, <em><code>read_only</code></em>), <em><code>auth_file</code></em>, <em><code>restart_on</code></em></td></tr>
+<tr><td><code>web</code></td><td><code>certificate</code>, <code>certificate_key</code>, <em><code>sign_in</code></em>, <em><code>sites</code></em> (<code>name</code>, <code>port</code>, <em><code>open</code></em>)</td></tr>
+<tr><td><code>web.sign_in</code></td><td><code>name</code>, <code>domain</code>, <code>provider</code> (<code>github</code> or <code>google</code>), <code>allow</code> (logins or addresses) or <code>allow_file</code>, <code>client_id</code>, <code>client_secret_file</code>, <code>cookie_secret_file</code>, <em><code>image</code></em>, <em><code>port</code></em> (4180)</td></tr>
+</table>
+<ul>
+<li>
+<p><strong>A document with a mistake changes nothing.</strong> All of it is read first. The
+service’s journal has the path of the wrong field
+(<code>$.seeds[0].directive.recipes.containers[0].image</code>), and the machine keeps
+the document it had. A mistake that only the machine can see (an image that is
+not there, a port in use) stops that entry and what needs it, not the others.</p>
+</li>
+<li>
+<p><strong>Secrets are never in a document.</strong> Put them in files on the machine first
+and give their paths. <code>env</code> is public; <code>env_file</code> is a file of <code>NAME=value</code>
+lines. A variable called like a secret (<code>DB_PASSWORD</code>) and a private key in
+<code>contents</code> are refused. A secret that everybody on the machine can read is refused too.</p>
+</li>
+<li>
+<p><strong>A service</strong> runs under an account that systemd makes for it. It starts in
+<code>/var/lib/salmon-app-NAME</code>, the only place it can write to. With <code>user</code> it runs as that
+account of the machine, which must exist. It is <code>salmon-app-NAME.service</code>
+for <code>systemctl</code> and <code>journalctl</code>. Its command has to stay in the foreground.</p>
+</li>
+<li>
+<p><strong>A container</strong> is <code>salmon-app-NAME</code> for <code>podman</code> and <code>systemctl</code>. Its ports are open to
+the machine only, unless <code>&quot;public&quot;: true</code>. A directory of <code>volumes</code> is made when it
+is missing.</p>
+</li>
+<li>
+<p><strong>What restarts them</strong>: a change of their own entry; of <code>env_file</code>; of a file in
+<code>restart_on</code>; and of a file of the document that the command names, or that is
+itself a volume. All the files of an entry are written before its services
+and containers start.</p>
+</li>
+<li>
+<p><strong>Sites</strong> are behind the sign-in unless one says <code>&quot;open&quot;: true</code>. nginx answers on 80
+and 443 for all of them with the one certificate, so it is a wildcard or names
+them all. Getting and renewing it is not done here; a renewed file is seen
+and nginx restarts. A machine whose nginx serves something already is left alone.</p>
+</li>
+<li>
+<p><strong>The sign-in</strong> needs an OAuth application of the provider, with the callback
+<code>https://NAME/oauth2/callback</code>, <code>NAME</code> being the sign-in’s. Its two secret files belong to user 65532, the sign-in’s:</p>
+<pre><code class="language-sh">printf %s 'the client secret' &gt; /etc/sso/client-secret
+openssl rand -hex 16 | tr -d '\n' &gt; /etc/sso/cookie-secret
+chown 65532 /etc/sso/*-secret &amp;&amp; chmod 400 /etc/sso/*-secret
+</code></pre>
+</li>
+<li>
+<p><strong>What stays</strong> when an entry is taken out: directories of <code>volumes</code>, a service’s
+<code>/var/lib/salmon-app-NAME</code>, images, and packages (<code>podman</code> and <code>nginx</code> are installed
+when needed). A file that was there before salmon is neither overwritten nor
+removed: the entry fails and says so.</p>
+</li>
+<li>
+<p><strong>It needs root</strong>: not with <code>--follow-as-user</code>.</p>
+</li>
+<li>
+<p><strong>A newer field and an older machine</strong>: a machine refuses a document with a
+field it does not know, whole, and keeps running what it had. So bring a
+newer <code>salmon-init-locally</code> to a machine (<code>bootstrap</code> again, or a document that names it, with
+<code>--follow-switch</code>) before a document uses a newer field, or give the machines that have it a label of their own.</p>
+</li>
+</ul>
+<p>It works without a registry too: <code>{&quot;recipes&quot;: {...}}</code> on the standard input of
+<code>salmon-init-locally run up</code>, and <code>run down</code> to take it back.</p>
+<p><strong>Run:</strong> <code>Test.RecipesSpec</code> and <code>Test.InitializerSpec</code> (Layer 0);
+<code>Test.RecipesRemoteSpec</code> (Layer 2): an Ubuntu 24.04 container that boots with
+systemd is bootstrapped, then each kind is published, changed and taken out, with
+a wrong document, a file of somebody else’s and missing secrets in between. <strong>Not
+run:</strong> a real machine or VM, arm64, a sign-in that succeeds through a document (the
+same front and nginx are tested against a stand-in for GitHub), Google, a
+registry’s login (<code>auth_file</code>), the installation of the packages. Code:
+<a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-ops-recipes/src/SreBox/Recipes.hs"><code>Recipes.hs</code></a>.</p>
+<h4 id="salmon-openbao">salmon-openbao</h4>
+<p>Runs <a href="https://openbao.org">OpenBao</a>, a store for secrets, in a container on the
+machine it is run on, and gives each program that needs some a credential for
+those and no others. It is made so that salmon never holds what opens the store.</p>
+<p>You need an Ubuntu or Debian server, the binary there, and an OpenPGP key pair
+for each <strong>holder</strong>, a person who keeps a share of the key that opens the store.
+A holder’s private key stays on a machine of theirs; the declaration has the
+public one (<code>gpg --export --armor alice@example.org &gt; alice.pub</code>).
+<code>openbao.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;holders&quot;</span><span class="fu">:</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;alice&quot;</span><span class="fu">,</span> <span class="dt">&quot;key_file&quot;</span><span class="fu">:</span> <span class="st">&quot;alice.pub&quot;</span><span class="fu">}</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;bob&quot;</span><span class="fu">,</span>   <span class="dt">&quot;key_file&quot;</span><span class="fu">:</span> <span class="st">&quot;bob.pub&quot;</span><span class="fu">}</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;carol&quot;</span><span class="fu">,</span> <span class="dt">&quot;key_file&quot;</span><span class="fu">:</span> <span class="st">&quot;carol.pub&quot;</span><span class="fu">}</span> <span class="ot">]</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;threshold&quot;</span><span class="fu">:</span> <span class="dv">2</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;root_holder&quot;</span><span class="fu">:</span> <span class="st">&quot;alice&quot;</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;clients&quot;</span><span class="fu">:</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;operator&quot;</span><span class="fu">,</span>   <span class="dt">&quot;writes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;agents-exe/*&quot;</span><span class="ot">]</span><span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;agents-exe&quot;</span><span class="fu">,</span> <span class="dt">&quot;reads&quot;</span><span class="fu">:</span>  <span class="ot">[</span><span class="st">&quot;agents-exe/*&quot;</span><span class="ot">]</span><span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span></code></pre></div></div><p>Alone? One holder and <code>&quot;threshold&quot;: 1</code>. Who loses the shares loses the store:
+nobody can open it without them, and salmon has no copy.</p>
+<p><strong>The first time.</strong> From a laptop, with the binary copied to the server:</p>
+<pre><code class="language-sh">salmon-openbao config --file openbao.json &gt; openbao.directive   # public: no secret in it
+ssh server sudo salmon-openbao run up &lt; openbao.directive
+</code></pre>
+<p>It starts the server and initialises it, then stops with exit code 75, because a
+person comes next:</p>
+<ol>
+<li>Each holder fetches their file, <code>NAME.share.gpg</code> of <code>/etc/openbao/handover</code>,
+and keeps it. It is encrypted to them:
+<code>ssh server sudo cat /etc/openbao/handover/alice.share.gpg &gt; alice.share.gpg</code>
+</li>
+<li>Two of them open the store, each from their own machine:
+<code>gpg --decrypt alice.share.gpg | ssh server sudo salmon-openbao unseal</code>
+</li>
+<li><code>alice</code> gives the root token, for one use:
+<code>ssh server sudo cat /etc/openbao/handover/root-token.gpg | gpg --decrypt | ssh server sudo salmon-openbao setup-token</code>
+</li>
+<li><code>run up</code> once more. It sets the clients up, revokes the token and removes it.
+</li>
+</ol>
+<p><code>sudo salmon-openbao run up --ask &lt; openbao.directive</code>, in a terminal on the
+server, waits at each of these steps instead of stopping.</p>
+<p><strong>A secret.</strong> <code>/etc/openbao/clients/NAME.json</code> is a client’s credential, root’s
+alone. Write with one that may, the value on standard input:</p>
+<pre><code class="language-sh">ssh server sudo salmon-openbao put --as /etc/openbao/clients/operator.json agents-exe/main &lt; main.key
+</code></pre>
+<p><strong>agents-exe’s keys from it</strong>: in <code>agents.json</code> of
+<a href="#salmon-sites-config-agents"><code>salmon-sites config agents</code></a>, for an agents-exe on
+the same server,</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">,</span> <span class="st">&quot;keys&quot;</span><span class="er">:</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;main&quot;</span><span class="fu">,</span> <span class="dt">&quot;from&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;openbao&quot;</span><span class="fu">:</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>        <span class="fu">{</span><span class="dt">&quot;credential&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/openbao/clients/agents-exe.json&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;agents-exe/main&quot;</span><span class="fu">}}}</span> <span class="ot">]</span></span></code></pre></div></div><p>(<code>&quot;field&quot;</code> says which field, <code>value</code> when not said). The key is read when
+<code>run up</code> runs, so after writing another one, <code>run up</code> of agents-exe again. On
+another machine than OpenBao’s, copy the credential there; it has the address and
+the certificate in it, and <code>&quot;listen&quot;</code> in <code>openbao.json</code> has to be an address
+that machine reaches.</p>
+<ul>
+<li><strong>After a reboot the store is closed</strong>, and after any other restart of the
+container: a new image, another address. Two holders do step 2 again. What
+runs already goes on: agents-exe starts from its own key file and does not
+ask OpenBao.
+</li>
+<li><strong>Other clients</strong> (added, changed, removed) take a root token again, and there
+is none left. <code>ssh server sudo salmon-openbao new-root-token</code>, then two holders
+<code>gpg --decrypt bob.share.gpg | ssh server sudo salmon-openbao root-share</code>, then
+steps 3 and 4. A client taken out of the file loses its access and its
+credential.
+</li>
+<li><strong>A credential does not end by itself.</strong> To replace one, remove its file, make a
+root token as above and <code>run up</code>: the old one stops working.
+</li>
+<li><strong>Backup</strong>: <code>sudo salmon-openbao backup /somewhere/new</code>. It has the store,
+encrypted, and one credential, which reads no secret. Keep it like a key all
+the same.
+</li>
+<li><strong>Restore</strong>, on a machine that has no store: the same declaration, the first
+time’s steps 1 to 3 with that machine’s new shares, then instead of step 4
+<code>sudo salmon-openbao restore /somewhere/new</code>. From there on the <strong>old</strong> shares
+count: open the store with them, make a root token as for other clients, and
+<code>run up</code>.
+</li>
+<li><strong>The store’s data is gone</strong> but the machine knows it had one: <code>run up</code> refuses
+to begin again and says which files to move away if that is what you want.
+</li>
+<li><strong><code>run down</code></strong> stops the container and removes its unit. The store, the audit
+log (<code>/var/lib/openbao/audit/audit.log</code>, every request, never a secret in the
+clear), the certificate and the credentials stay.
+</li>
+<li>The audit log is not rotated. When its disk is full, OpenBao answers nothing.
+</li>
+<li>Holders declared later get no share: the shares are those of the first time.
+</li>
+</ul>
+<p><strong>Run</strong>: all of the above against a real OpenBao 2.7.4 with real <code>gpg</code> keys: by the
+test suite as a user, and by hand with these commands as root inside a container
+with systemd. agents-exe asked a stand-in for an LLM service with a key from the
+store. <strong>Not run</strong>: a real server, ssh, a real reboot, an upgrade of the image.</p>
 <h4 id="salmon-fleet">salmon-fleet</h4>
 <p>The controller’s side of pull mode (see the
 <a href="/salmon/docs-serve-supervision.html"><code>run serve</code> guide</a>). It writes nothing a host reads.</p>
@@ -405,6 +627,287 @@ argument list are tested (<code>salmon-apps/test/Test/CloudrunSpec.hs</code>), a
 <code>up</code>, <code>check</code> or <code>down</code> has been run, and nothing has been run against a real
 project. The example file is in the module header of
 <a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Cloudrun.hs"><code>Cloudrun.hs</code></a>.</p>
+<h3 id="publishing-from-a-laptop">Publishing from a laptop</h3>
+<h4 id="salmon-publish">salmon-publish</h4>
+<p>Publishes experiments from a laptop, each under its own name, behind <strong>one</strong>
+GitHub sign-in. An experiment is a container image or a port something already
+listens on. The laptop needs rootless podman and a user systemd; nothing runs
+as root, and no port is opened on it.</p>
+<p><strong>Once, on the server</strong> (it already runs <code>salmon-sites</code>, in the experimental
+package, with a <code>tunnel</code>). Add to its <code>sites.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;experiments&quot;</span><span class="er">:</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">{</span> <span class="dt">&quot;sign_in&quot;</span><span class="fu">:</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;signin&quot;</span><span class="fu">,</span> <span class="dt">&quot;provider&quot;</span><span class="fu">:</span> <span class="st">&quot;github&quot;</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;image&quot;</span><span class="fu">:</span> <span class="st">&quot;quay.io/oauth2-proxy/oauth2-proxy:v7.15.0&quot;</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;client_id_file&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/example/github.client-id&quot;</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;client_secret_file&quot;</span><span class="fu">:</span> <span class="st">&quot;/etc/example/github.client-secret&quot;</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;allow&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;alice&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;loopback_port&quot;</span><span class="fu">:</span> <span class="dv">9012</span> <span class="fu">}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">,</span> <span class="dt">&quot;laptops&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;spoke&quot;</span><span class="fu">:</span> <span class="st">&quot;anna&quot;</span><span class="fu">,</span> <span class="dt">&quot;port&quot;</span><span class="fu">:</span> <span class="dv">8080</span><span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span></code></pre></div></div><p>and the laptop to the tunnel’s <code>spokes</code>, with the key <code>salmon-publish key</code>
+prints on it. In the GitHub OAuth app, add <strong>one</strong> callback address,
+<code>https://signin.proj.example.org/oauth2/callback</code>, with wildcard matching
+<strong>off</strong>. Then:</p>
+<pre><code class="language-sh">salmon-sites config sites --file sites.json | sudo salmon-sites run up
+sudo salmon-sites laptop-file --file sites.json --laptop anna   # no secret in it
+</code></pre>
+<p><strong>Once, on the laptop.</strong> Put that output in <code>~/.config/salmon-publish/laptop.json</code>,
+build the tunnel’s image, start the gateway and the tunnel:</p>
+<pre><code class="language-sh">podman build -f rs/salmon-tunnel-kit/docker/Dockerfile -t localhost/salmon-tunnel-kit:1 rs/
+salmon-publish laptop up
+</code></pre>
+<p><strong>Then, for each experiment</strong>, one command and nothing on the server or at GitHub:</p>
+<pre><code class="language-sh">salmon-publish add demo --image docker.io/traefik/whoami --port 80 --relaxed
+# https://demo-anna.proj.example.org
+salmon-publish add notes --local-port 3000
+salmon-publish list
+salmon-publish remove demo
+</code></pre>
+<ul>
+<li><strong>Names</strong> are <code>EXPERIMENT-LAPTOP.DOMAIN</code>. The server sends every name that
+ends in <code>-anna</code> to anna’s tunnel and to no other, so no laptop can take
+another’s name, and a laptop tells the server nothing at all.
+</li>
+<li><strong>Everybody signs in, unless you say otherwise.</strong> <code>--public</code> publishes
+without the sign-in, under another name, <code>demo-anna-public.DOMAIN</code>, and only
+if the server’s file has <code>&quot;public&quot;: true</code> for this laptop. Otherwise that
+name is a 404.
+</li>
+<li><strong>What an experiment can reach</strong>: nothing but the visitor’s requests. Not the
+internet (<code>--internet</code> opens it), not the laptop, the home network or another
+experiment. It never sees the sign-in’s cookie, nor who is signed in. A
+container that needs capabilities or a writable image wants <code>--relaxed</code>.
+</li>
+<li><strong><code>--local-port</code> confines nothing</strong>: the program runs as you, as before.
+</li>
+<li><strong>Stopped</strong> (<code>systemctl --user stop exp-demo</code>) or crashed, the name says so in about
+two seconds; when the laptop is away, in about three.
+</li>
+<li><strong>What is published</strong>: <code>salmon-publish list</code>, <code>https://anna.DOMAIN/</code> (behind
+the sign-in), and on the server <code>salmon-sites published --file sites.json</code>
+for every laptop.
+</li>
+<li>After the server’s reboot the names can stay away for about three minutes, until
+the tunnel gives its old session up.
+</li>
+<li>After the laptop’s reboot the containers start with your session, or at boot
+with <code>loginctl enable-linger</code>.
+</li>
+</ul>
+<p>What the shared sign-in cannot prevent: a page of an experiment runs in the
+visitor’s browser on a sibling name. It can sign the visitor out, and it can
+send them to another experiment’s page by a link; it cannot read that page,
+post to it, frame it or call it. An account taken off the list keeps a session
+it already has for up to 24 hours. Do not publish a page you would not open.</p>
+<p><strong>Run</strong> in containers (Layer 2: <code>Test.ExperimentsSpec</code>, <code>Test.ExperimentsEdgeSpec</code>)
+and end to end, with 24 experiments, against a virtual machine as the server and
+a stand-in for GitHub. An experiment that is a
+small Go server takes 2.6 MiB in all. Not
+run: a real GitHub account on the shared sign-in, and a laptop’s real sleep.</p>
+<h4 id="salmon-sites-config-app">salmon-sites config app</h4>
+<p>One app in a rootless container on a machine nobody can reach, and the tunnel
+that makes it reachable from a server running <code>salmon-sites</code> with a <code>tunnel</code>.
+With <code>site</code>, the app is a folder of generated pages (a kitchen-sink site, or any
+static site), so that it can be read behind the server’s sign-in and be stored
+nowhere else. In the experimental package.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;notes&quot;</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;image&quot;</span><span class="fu">:</span> <span class="st">&quot;docker.io/library/nginx:alpine&quot;</span><span class="fu">,</span> <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span> <span class="dt">&quot;hardened&quot;</span><span class="fu">:</span> <span class="kw">true</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;site&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/anna/notes/site&quot;</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;kit_image&quot;</span><span class="fu">:</span> <span class="st">&quot;localhost/salmon-tunnel-kit:1&quot;</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;unit_dir&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/anna/.config/containers/systemd&quot;</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;state_dir&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/anna/.local/state/notes&quot;</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;join&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;version&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span> <span class="dt">&quot;endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;lab.example.org:51820&quot;</span><span class="fu">,</span> <span class="dt">&quot;edge_public_key&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>          <span class="fu">,</span> <span class="dt">&quot;address&quot;</span><span class="fu">:</span> <span class="st">&quot;10.99.0.3&quot;</span><span class="fu">,</span> <span class="dt">&quot;subnet&quot;</span><span class="fu">:</span> <span class="st">&quot;10.99.0.0/24&quot;</span><span class="fu">,</span> <span class="dt">&quot;keepalive_seconds&quot;</span><span class="fu">:</span> <span class="dv">25</span><span class="fu">,</span> <span class="dt">&quot;ports&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="dv">8080</span><span class="ot">]</span> <span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><pre><code class="language-sh">salmon-sites config app --file app.json | salmon-sites run up
+journalctl --user -u notes-tunnel     # its first line has the public key
+</code></pre>
+<p>On the server, add that key and address to the tunnel’s <code>spokes</code>, and make the
+address the <code>host</code> of a project with a <code>sign_in</code>.</p>
+<ul>
+<li><strong>Give it an address of its own.</strong> A project without a sign-in that points at the
+same address and port shows the same pages to everybody.
+</li>
+<li>The folder is mounted read-only. Its files that start with a dot are not served,
+and a folder with <code>.git</code> or <code>kitchen-sink.json</code> in it is refused: serve what
+<code>kitchen-sink produce</code> writes, not its sources.
+</li>
+<li>The pages carry headers that keep them out of search engines and caches, send no
+referrer, and <strong>let a page load nothing from another site</strong>: an embedded
+video or a font from elsewhere will not show.
+</li>
+<li>Rebuild into the same folder (<code>rsync --delete</code>, not <code>mv</code>); nothing to restart. For
+another folder, change <code>site</code> and apply again.
+</li>
+</ul>
+<h5 id="rebuild-the-site-when-its-source-changes">Rebuild the site when its source changes</h5>
+<p>Add <code>rebuild</code> next to <code>site</code>, and apply again:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">,</span> <span class="st">&quot;rebuild&quot;</span><span class="er">:</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;command&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;/home/anna/notes/build&quot;</span><span class="ot">]</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">,</span> <span class="dt">&quot;watch&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;/home/anna/notes/src&quot;</span><span class="ot">,</span> <span class="st">&quot;/home/anna/notes/build&quot;</span><span class="ot">]</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">,</span> <span class="dt">&quot;every_minutes&quot;</span><span class="fu">:</span> <span class="dv">15</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">,</span> <span class="dt">&quot;unit_dir&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/anna/.config/systemd/user&quot;</span> <span class="fu">}</span></span></code></pre></div></div><p>Every <code>every_minutes</code> (15 when left out; it must divide an hour, or be whole
+hours that divide a day), a timer of yours looks at the files in <code>watch</code> and runs
+<code>command</code> if a name or a content changed since the last build that worked. At
+most one runs at a time, at the lowest priority, and a look missed while the
+machine slept is made up for.</p>
+<p><code>command</code> builds the site <strong>and</strong> puts it in the <code>site</code> folder. Two rules: build
+somewhere else first, and exit non-zero, with <code>site</code> untouched, when the build
+failed. It starts in <code>/</code> with <code>HOME</code>, <code>USER</code>, a system <code>PATH</code>, <code>LANG</code> and
+<code>SALMON_REBUILD=1</code>, and no other variable: use absolute paths, and read a key from
+a file if it needs one.</p>
+<pre><code class="language-sh">systemctl --user status notes-rebuild            # did the last build work?
+journalctl --user -u notes-rebuild               # when it built, and why not
+less ~/.local/state/notes/rebuild.log            # what the last build printed
+bash ~/.local/state/notes/rebuild --force        # build now
+systemctl --user disable --now notes-rebuild.timer   # stop, until the next `run up`
+</code></pre>
+<ul>
+<li><strong>A source that comes from elsewhere</strong>: add <code>&quot;update&quot;: [&quot;/home/anna/notes/pull&quot;]</code>, a
+command run before each look, five minutes at most, with the same rules and
+variables as <code>command</code>. Let it fetch into a copy that nothing else uses, not
+into a checkout you work in. When it fails (offline), nothing is built, the pages
+stay, the unit fails, and the next look tries again. Its output is in
+<code>~/.local/state/notes/rebuild-update.log</code>.
+</li>
+<li><strong>A build that fails</strong> leaves the unit failed until one works. The next change
+is built at the next look; the same source is tried again after one period, then
+two, four, up to six hours.
+</li>
+<li>An edit made during a build is built at the look after it.
+</li>
+<li><code>.git</code> and editors’ leftovers (<code>*~</code>, <code>.#*</code>, <code>.*.swp</code>) are not watched. A symbolic
+link is watched as a link: what it points to is not.
+</li>
+<li>The first look builds once, whatever is served. The site must have been built
+once by hand before the first <code>run up</code>.
+</li>
+<li>After you take <code>rebuild</code> out of the file, disable the timer as above:
+<code>run up</code> removes nothing. <code>run down</code> with <code>rebuild</code> in it removes the timer.
+</li>
+<li>Your timers run while you have a session, or always with <code>loginctl enable-linger</code>.
+</li>
+</ul>
+<h4 id="salmon-sites-config-agents">salmon-sites config agents</h4>
+<p>Puts <a href="https://github.com/lucasdicioccio/agents-exe">agents-exe</a> online on the
+server of <code>salmon-sites</code>, behind the same sign-in as the experiments above: its
+agents, its LLM endpoints and its keys, from one file on your laptop.</p>
+<p>You need: a server that already runs <code>salmon-sites</code> with an <code>experiments</code>
+section (the sign-in), its <code>sites.json</code> in a place that stays, an ssh login
+there with passwordless sudo, and an <code>agents-exe</code> binary built for a system no
+newer than the server’s. <code>agents.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://agents.proj.example.org&quot;</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;binary&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/me/bin/agents-exe&quot;</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;endpoints&quot;</span><span class="fu">:</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;big&quot;</span><span class="fu">,</span>   <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://llm.example.org/v1&quot;</span><span class="fu">,</span>   <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="st">&quot;big&quot;</span><span class="fu">}</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;cheap&quot;</span><span class="fu">,</span> <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://small.example.net/v1&quot;</span><span class="fu">,</span> <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="st">&quot;cheap&quot;</span><span class="fu">}</span> <span class="ot">]</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;keys&quot;</span><span class="fu">:</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;big&quot;</span><span class="fu">,</span>   <span class="dt">&quot;from&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;file&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/me/keys/big&quot;</span><span class="fu">}}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;cheap&quot;</span><span class="fu">,</span> <span class="dt">&quot;from&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;file&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/me/keys/cheap&quot;</span><span class="fu">}}</span> <span class="ot">]</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="fu">,</span> <span class="dt">&quot;agents&quot;</span><span class="fu">:</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;chat&quot;</span><span class="fu">,</span> <span class="dt">&quot;announce&quot;</span><span class="fu">:</span> <span class="st">&quot;answers questions&quot;</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;prompt&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;You answer questions briefly.&quot;</span><span class="ot">]</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;big&quot;</span><span class="fu">,</span> <span class="dt">&quot;model&quot;</span><span class="fu">:</span> <span class="st">&quot;a-big-model&quot;</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;compaction&quot;</span><span class="fu">:</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>          <span class="fu">{</span><span class="dt">&quot;endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;cheap&quot;</span><span class="fu">,</span> <span class="dt">&quot;model&quot;</span><span class="fu">:</span> <span class="st">&quot;a-small-model&quot;</span><span class="fu">,</span> <span class="dt">&quot;at_bytes&quot;</span><span class="fu">:</span> <span class="dv">400000</span><span class="fu">}</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span></code></pre></div></div><p>A key’s file has the key and nothing else. Then, from the laptop:</p>
+<pre><code class="language-sh">salmon-sites config agents --file agents.json --sites /etc/salmon/sites.json \
+  --at me@server.example.org &gt; agents.directive
+salmon-sites run up &lt; agents.directive
+</code></pre>
+<p>and <code>https://agents.proj.example.org</code> asks for the sign-in and shows
+agents-exe. Without <code>--at</code> it does the same on the machine it runs on, as root.</p>
+<ul>
+<li><strong>Change anything</strong> (a prompt, a model, a key’s file, the binary) and run both
+lines again. agents-exe restarts once if something it reads changed, and not
+otherwise. Sessions stay; a run under way at that moment is stopped.
+</li>
+<li><strong>Keys</strong> go over ssh into a file only the service’s account reads. They are in
+no argument, unit, log or report. A new key is used from the restart on. They
+can come from an OpenBao store instead (<a href="#salmon-openbao">salmon-openbao</a>).
+</li>
+<li><strong>An endpoint without a <code>key</code></strong> is asked without authentication.
+</li>
+<li><strong>Compaction</strong>: when a conversation passes <code>at_bytes</code>, or somebody asks for it,
+the summary is written by <code>cheap</code>, with its key. The size counts answers and
+tool results; what people type is not counted by agents-exe. A template that
+lets the model compact by itself (the <code>compact</code> tool) uses the agent’s own
+endpoint for that.
+</li>
+<li><strong>Your own template</strong>: <code>&quot;template_file&quot;: &quot;chat.tramaj&quot;</code> in an agent. It finds
+the same values in <code>$ctx.chat</code>, and must keep the slug. A template agents-exe
+cannot load is refused, and the running service is left alone.
+</li>
+<li><strong>Everybody the sign-in lets in shares one agents-exe</strong>: all sessions, and the
+prompts, models and addresses above. Put no secret in a prompt.
+</li>
+<li><strong>An endpoint</strong> takes <code>&quot;flavor&quot;</code> when it does not speak OpenAI’s protocol:
+<code>MistralV1</code>, <code>KimiV1</code> or <code>ClaudeV1</code>. A key is sent over <code>https</code> only, except to
+the machine itself.
+</li>
+<li><strong><code>salmon-sites run down</code></strong> with the same directive takes the name away and
+removes the service, the keys and the settings. The sessions stay in
+<code>/var/lib/agents-exe</code>. A key you renamed or dropped from the file earlier
+stays in <code>/var/lib/salmon-agents/agents-exe/keys</code> until you delete it.
+</li>
+</ul>
+<p><strong>Run</strong> end to end in a virtual machine, with stand-ins for GitHub and for the
+two LLM services. Not run: a real LLM service, a browser, the public internet.</p>
+<h5 id="conversations-in-containers">Conversations in containers</h5>
+<p>An agent can have a machine of its own in every conversation: a Podman container
+in which it runs scripts. Write an image next to <code>agents.json</code>, <code>Containerfile</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="kw">FROM</span> docker.io/library/ubuntu:24.04</span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="kw">RUN</span> <span class="ex">apt-get</span> update <span class="kw">&amp;&amp;</span> <span class="ex">apt-get</span> install <span class="at">-y</span> curl git python3</span></code></pre></div></div><p>and add to <code>agents.json</code> a <code>sessions</code> part, and an <code>image</code> to the agent:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">,</span> <span class="st">&quot;sessions&quot;</span><span class="er">:</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;images&quot;</span><span class="fu">:</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>        <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;workbench&quot;</span><span class="fu">,</span> <span class="dt">&quot;containerfile&quot;</span><span class="fu">:</span> <span class="st">&quot;/home/me/agents/Containerfile&quot;</span><span class="fu">}</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>        <span class="ot">,</span> <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;small&quot;</span><span class="fu">,</span>     <span class="dt">&quot;pull&quot;</span><span class="fu">:</span> <span class="st">&quot;docker.io/library/alpine:3.20&quot;</span><span class="fu">}</span> <span class="ot">]</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">,</span> <span class="dt">&quot;disk_mb&quot;</span><span class="fu">:</span> <span class="dv">10000</span> <span class="fu">}</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="er">,</span> <span class="st">&quot;agents&quot;</span><span class="er">:</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;shell&quot;</span><span class="fu">,</span> <span class="dt">&quot;announce&quot;</span><span class="fu">:</span> <span class="st">&quot;has its own Ubuntu machine&quot;</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;prompt&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;Your bash tool runs scripts in your own container, in /work.&quot;</span><span class="ot">]</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="fu">,</span> <span class="dt">&quot;endpoint&quot;</span><span class="fu">:</span> <span class="st">&quot;big&quot;</span><span class="fu">,</span> <span class="dt">&quot;model&quot;</span><span class="fu">:</span> <span class="st">&quot;a-big-model&quot;</span><span class="fu">,</span> <span class="dt">&quot;image&quot;</span><span class="fu">:</span> <span class="st">&quot;workbench&quot;</span> <span class="fu">}</span> <span class="ot">]</span></span></code></pre></div></div><p>Then the same two lines as above. salmon installs Podman, sets up the service’s
+account for it (nobody has to log in), and builds or pulls the images there.
+Ask the agent to run something: it answers from inside its container.</p>
+<ul>
+<li><strong>Files stay with the conversation</strong>, also after the machine’s reboot. Five minutes after the last
+answer agents-exe saves the container as a snapshot and removes it; the next
+message brings it back. Processes do not come back.
+</li>
+<li><strong>To change an image</strong>, edit its Containerfile and run both lines again.
+Nothing restarts. New conversations get the new image; the others keep theirs.
+The same text is not built again, so for newer packages change the text (a
+comment is enough). There is no build directory: <code>COPY</code> cannot take a file of
+your laptop. A pulled image needs its registry and a tag or digest, and is
+pulled again only when that changes.
+</li>
+<li><strong>The limits</strong>, with their defaults: <code>running</code> 4 containers at once (the next
+conversation is refused until one is idle), <code>memory_mb</code> 2048 and <code>cpus</code> 2 for
+each, <code>disk_mb</code> 10000 for all of them.
+</li>
+<li><strong>The disk limit</strong> counts stopped containers and snapshots, not the images. Every ten minutes, when
+they are over it, the oldest go. The conversation stays, but its next message
+is refused until you choose “discard” in the page’s recovery panel, which
+starts it again from the image. Only what carries agents-exe’s label and name
+is removed. A container that runs is never touched, so <strong>one that fills the disk is not
+stopped by this</strong>. What was removed: <code>journalctl -u agents-exe-trim</code>.
+</li>
+<li><strong>What a conversation can reach</strong>: the internet, and any DNS resolver. Not the
+machine it runs on (agents-exe, its keys, its files, other services, other
+users’ files), not a private network, not the cloud’s metadata service. It is <code>root</code>
+in its container and nobody outside.
+</li>
+<li><strong>An exception</strong> is <code>&quot;reach&quot;: [&quot;10.0.0.5:8000&quot;]</code> in <code>sessions</code>. The same rule
+holds for agents-exe itself, so an LLM service on a private network, or on
+another address of this machine than <code>127.0.0.1</code>, must be there. Then the
+conversations can connect to it too. <code>run up</code> says so when one is missing.
+From inside, this machine is <code>host.containers.internal</code>.
+</li>
+<li><strong>To stop using containers</strong>, <code>run down</code> with the old <code>agents.json</code> first.
+</li>
+<li><strong>Your own template</strong> finds the container in <code>$ctx.shell.sandbox</code> and the tool
+in <code>$ctx.shell.tool</code>. A template can also ask for a directory of the machine or
+for its network: salmon does not look for that.
+</li>
+<li><strong><code>salmon-sites run down</code></strong> also removes the images. Conversations and their
+snapshots stay, and go on after a <code>run up</code>.
+</li>
+</ul>
 <h3 id="test-harnesses-and-demos">Test harnesses and demos</h3>
 <h4 id="salmon-toy-qemu-pg-ha">salmon-toy-qemu-pg-ha</h4>
 <p>The <code>salmon-pgpair</code> demo, on three qemu guests the binary makes for itself (two

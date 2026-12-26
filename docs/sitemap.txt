@@ -43,6 +43,7 @@ https://lucasdicioccio.github.io/salmon/specs-per-node-state-machines-remaining.
 https://lucasdicioccio.github.io/salmon/specs-future-work.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-user-passfile.html
 https://lucasdicioccio.github.io/salmon/specs-salmon-as-init.html
+https://lucasdicioccio.github.io/salmon/docs-service-scale.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-configuration.html
 https://lucasdicioccio.github.io/salmon/reference-binaries.html
 https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html

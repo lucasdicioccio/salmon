@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - CLAUDE.md</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-module-notes.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - CLAUDE.md"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - CLAUDE.md"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-module-notes.html"><meta property="og:description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="article:published_time" content="2026-12-24T10:50:02Z"><meta name="article:modified_time" content="2026-12-24T10:50:02Z"><meta name="ks:article_json" content="/salmon/json/docs-module-notes.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-module-notes.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-24T10:50:02Z","datePublished":"2026-12-24T10:50:02Z","description":"This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\\\"xyz-dependencies\\\") as D","headline":"CLAUDE.md","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-module-notes.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html" class="doc-nav-current" aria-current="page">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#claudemd">CLAUDE.md</a></li><li class="doc-toc-level-3"><a href="#what-this-is">What this is</a></li><li class="doc-toc-level-3"><a href="#packages-cabal-multi-package-project">Packages (cabal multi-package project)</a></li><li class="doc-toc-level-3"><a href="#experimentspurescript-purust-a-purescript-port-of-the-core-compiled-with-purust-feature-5b569ad9">experiments/purescript-purust/: a PureScript port of the core, compiled with purust (feature 5b569ad9)</a></li><li class="doc-toc-level-3"><a href="#rs-experimental-rust-clients-of-run-serve---http">rs/: experimental Rust clients of run serve --http</a></li><li class="doc-toc-level-3"><a href="#rssalmon-tunnel-kit-the-self-hosted-tunnels-join-kit-f8">rs/salmon-tunnel-kit: the self-hosted tunnel’s join kit (F8)</a></li><li class="doc-toc-level-3"><a href="#rssalmon-init-pid-1-milestone-1-of-specssalmon-as-initmd-feature-390c873a">rs/salmon-init: PID 1, milestone 1 of specs/salmon-as-init.md (feature 390c873a)</a></li><li class="doc-toc-level-3"><a href="#nodesinitimagehs-salmon-init-image-assembly-and-its-boot-test-feature-c174f970">Nodes/InitImage.hs: salmon-init image assembly, and its boot test (feature c174f970)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelsidecar-the-join-kit-as-a-podman-sidecar-f9">SreBox.TunnelSidecar: the join kit as a podman sidecar (F9)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunneledge-the-tunnels-edge-directive-f5">SreBox.TunnelEdge: the tunnel’s edge directive (F5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostspokespec-a-host-spoke-following-the-edges-name-layer-2-feature-4bb5fc38">Test.TunnelHostSpokeSpec: a host spoke following the edge’s name (Layer 2, feature 4bb5fc38)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelturnup-and-salmon-tunnel-the-tunnels-turnup-f6">SreBox.TunnelTurnup and salmon-tunnel: the tunnel’s turnup (F6)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelhost-a-host-spoke-following-its-document-under-systemd-part-6-of-the-layer-2-follow-ups-feature-777d5dc5">SreBox.TunnelHost: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature 777d5dc5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowedgespec-the-host_follow-unit-with-an-edge-an-http-registry-and-endpoint_name-part-7-of-the-layer-2-follow-ups-feature-b90eb6aa">Test.TunnelHostFollowEdgeSpec: the host_follow unit with an edge, an HTTP registry and endpoint_name (part 7 of the Layer 2 follow-ups, feature b90eb6aa)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowregistriesspec-the-host_follow-unit-from-a-git-registry-and-a-dns-index-over-https-part-8-of-the-layer-2-follow-ups-feature-654b897c">Test.TunnelHostFollowRegistriesSpec: the host_follow unit from a git registry and a DNS index over HTTPS (part 8 of the Layer 2 follow-ups, feature 654b897c)</a></li><li class="doc-toc-level-3"><a href="#git-over-https-under-the-unit-part-10-of-the-layer-2-follow-ups-feature-8ca3a6b1">git over HTTPS under the unit (part 10 of the Layer 2 follow-ups, feature 8ca3a6b1)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowgitsshspec-the-host_follow-unit-from-git-over-ssh-part-11-of-the-layer-2-follow-ups-feature-f763afd5">Test.TunnelHostFollowGitSshSpec: the host_follow unit from git over ssh (part 11 of the Layer 2 follow-ups, feature f763afd5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowrealedgespec-the-host_follow-unit-against-the-real-edge-directive-part-9-of-the-layer-2-follow-ups-feature-15382fb6">Test.TunnelHostFollowRealEdgeSpec: the host_follow unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature 15382fb6)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelkitjoin-the-salmon-binary-kit-kernel-wireguard-spec-711-feature-99a4efb0">SreBox.TunnelKitJoin: the salmon-binary kit, kernel WireGuard (spec 7.11, feature 99a4efb0)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinservespec-the-kernel-kit-under-run-serve-following-the-edges-name-spec-714-feature-fe1bc2f7">Test.TunnelKitJoinServeSpec: the kernel kit under run serve, following the edge’s name (spec 7.14, feature fe1bc2f7)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinedgespec-the-kernel-kit-against-the-real-edge-directive-and-kit-issue-feature-c18c9e10">Test.TunnelKitJoinEdgeSpec: the kernel kit against the real edge directive and kit-issue (feature c18c9e10)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinedgeservespec-the-kernel-kit-under-run-serve-against-the-real-edge-a-revoke-and-a-re-admission-feature-279795d9">Test.TunnelKitJoinEdgeServeSpec: the kernel kit under run serve against the real edge, a revoke and a re-admission (feature 279795d9)</a></li><li class="doc-toc-level-3"><a href="#testtunnellayer2spec-the-tunnel-end-to-end-under-rootless-podman-f12">Test.TunnelLayer2Spec: the tunnel end to end under rootless podman (F12)</a></li><li class="doc-toc-level-3"><a href="#sreboxkitchensinkedge-kitchen-sink-as-the-tunnels-edge-proxy-feature-6cbf1a36">SreBox.KitchenSinkEdge: kitchen-sink as the tunnel’s edge proxy (feature 6cbf1a36)</a></li><li class="doc-toc-level-3"><a href="#nodesapparmorhs-local-profile-overrides-feature-55db4b4a">Nodes/AppArmor.hs: local profile overrides (feature 55db4b4a)</a></li><li class="doc-toc-level-3"><a href="#nodessysctlhs-set-reads-the-value-back-feature-1f6a4647">Nodes/Sysctl.hs: set reads the value back (feature 1f6a4647)</a></li><li class="doc-toc-level-3"><a href="#nodesrunashs-whose-identity-a-command-runs-under-feature-7c12dc78">Nodes/RunAs.hs: whose identity a command runs under (feature 7c12dc78)</a></li><li class="doc-toc-level-3"><a href="#nodesnetnamespacehs-persistent-network-namespaces-feature-34c209cb">Nodes/NetNamespace.hs: persistent network namespaces (feature 34c209cb)</a></li><li class="doc-toc-level-3"><a href="#routesrouteat-wireguardifaceat-ip-inside-a-namespace-feature-7558ee2e">Routes.routeAt, WireGuard.ifaceAt: ip inside a namespace (feature 7558ee2e)</a></li><li class="doc-toc-level-3"><a href="#sreboxpinnedegress-one-services-egress-through-wireguard-in-a-namespace-feature-cb486976">SreBox.PinnedEgress: one service’s egress through WireGuard in a namespace (feature cb486976)</a></li><li class="doc-toc-level-3"><a href="#sreboxterraformstate-reading-a-captured-terraform-output--json-feature-58d0431b">SreBox.TerraformState: reading a captured terraform output -json (feature 58d0431b)</a></li><li class="doc-toc-level-3"><a href="#build">Build</a></li><li class="doc-toc-level-3"><a href="#core-architecture-salmon-core">Core architecture (salmon-core)</a></li><li class="doc-toc-level-3"><a href="#salmon-ops-layer">salmon-ops layer</a></li><li class="doc-toc-level-3"><a href="#conventions-for-node-authors">Conventions for node authors</a></li><li class="doc-toc-level-3"><a href="#the-seed--spec--ops-cli-protocol">The seed → spec → ops CLI protocol</a></li><li class="doc-toc-level-3"><a href="#namingvocabulary-from-the-salmon-core-readme">Naming/vocabulary from the salmon-core README</a></li><li class="doc-toc-level-3"><a href="#things-to-be-careful-about-in-this-working-tree">Things to be careful about in this working tree</a></li><li class="doc-toc-level-3"><a href="#sreboxmicrodns-self-signed-cert-lifetime-and-restarts">SreBox.MicroDNS (self-signed cert lifetime and restarts)</a></li><li class="doc-toc-level-3"><a href="#sreboxmicrodnszone-salmon-microdns-zone-and-nodesufw-a-delegated-zone-on-a-public-machine-feature-32d0003f">SreBox.MicroDNSZone, salmon-microdns-zone and Nodes.Ufw: a delegated zone on a public machine (feature 32d0003f)</a></li><li class="doc-toc-level-3"><a href="#sreboxpublicsites-and-salmon-sites-small-projects-and-kitchen-sink-sites-behind-one-nginx-card-46704d46-items-1-and-2">SreBox.PublicSites and salmon-sites: small projects and kitchen-sink sites behind one nginx (card 46704d46, items 1 and 2)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelledapp-an-app-in-a-container-behind-the-tunnel-card-46704d46-item-3">SreBox.TunnelledApp: an app in a container behind the tunnel (card 46704d46, item 3)</a></li><li class="doc-toc-level-3"><a href="#sreboxdnsfanout-one-name-several-a-records-for-several-nginx-lbs-feature-61f4c7ea">SreBox.DnsFanout (one name, several A records, for several nginx LBs; feature 61f4c7ea)</a></li><li class="doc-toc-level-3"><a href="#salmon-control-plane-controlplaneseedgenspecops-feature-459c95e2">salmon-control-plane (ControlPlane.{Seed,Gen,Spec,Ops}, feature 459c95e2)</a></li><li class="doc-toc-level-3"><a href="#acme-over-microdns-tested-against-pebble-f2-of-the-self-hosted-tunnel">ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)</a></li><li class="doc-toc-level-3"><a href="#nodesbwraphs-bubblewrap-argv-wrapstart-runsandboxed-feature-b03d23ed">Nodes/Bwrap.hs: bubblewrap argv, wrapStart, runSandboxed (feature b03d23ed)</a></li><li class="doc-toc-level-3"><a href="#devhost-and-salmon-dev-host-the-dev-hosts-prerequisites-feature-70194c67">DevHost and salmon-dev-host: the dev host’s prerequisites (feature 70194c67)</a></li><li class="doc-toc-level-3"><a href="#testcertclockvmspec-and-sreboxcertclock-certificate-issuance-and-rotation-against-a-guests-own-clock-layer-3-feature-d0ff846c">Test.CertClockVmSpec and SreBox.CertClock: certificate issuance and rotation against a guest’s own clock (Layer 3, feature d0ff846c)</a></li><li class="doc-toc-level-3"><a href="#the-website-groups-generated-reference-pages-maturity-matrix-feature-6b5d26dd">The website: groups, generated reference pages, maturity matrix (feature 6b5d26dd)</a></li><li class="doc-toc-level-3"><a href="#sreboxgcptrainingrun-a-disposable-gpu-training-run-features-fff760ac-6d375e23">SreBox.Gcp.TrainingRun: a disposable GPU training run (features fff760ac, 6d375e23)</a></li><li class="doc-toc-level-3"><a href="#salmonbuiltinconsole-a-non-utf-8-locale-and-non-ascii-text-feature-2d47b5ea">Salmon.Builtin.Console: a non-UTF-8 locale and non-ASCII text (feature 2d47b5ea)</a></li><li class="doc-toc-level-3"><a href="#salmonbuiltinquestion-salmonactionsask-asking-a-person-feature-4457fc1d">Salmon.Builtin.Question, Salmon.Actions.Ask: asking a person (feature 4457fc1d)</a></li><li class="doc-toc-level-3"><a href="#nodesgcpconsentscreen-googles-consent-screen-and-web-client-feature-4457fc1d">Nodes.Gcp.ConsentScreen: Google’s consent screen and web client (feature 4457fc1d)</a></li><li class="doc-toc-level-3"><a href="#sreboxssofront-a-sign-in-front-google-github-oidc-for-a-unix-socket-or-a-tcp-address-feature-c4ca2f37">SreBox.SsoFront: a sign-in front (Google, GitHub, OIDC) for a unix socket or a TCP address (feature c4ca2f37)</a></li><li class="doc-toc-level-3"><a href="#sreboxbuckettenotifier-a-self-hosted-buckette-notifier-feature-0f43bc7c">SreBox.BucketteNotifier: a self-hosted buckette notifier (feature 0f43bc7c)</a></li></ul></nav><article><header class="heading"><h1>CLAUDE.md</h1><p>On <span>Thu, 24 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 196823 words, 10 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-graph-profiles.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">7/14</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-patroni.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/module-notes.md"><code>resources/module-notes.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - CLAUDE.md</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-module-notes.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - CLAUDE.md"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - CLAUDE.md"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-module-notes.html"><meta property="og:description" content="This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\&quot;xyz-dependencies\&quot;) as D"><meta name="article:published_time" content="2026-12-26T21:26:49Z"><meta name="article:modified_time" content="2026-12-26T21:26:49Z"><meta name="ks:article_json" content="/salmon/json/docs-module-notes.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-module-notes.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T21:26:49Z","datePublished":"2026-12-26T21:26:49Z","description":"This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\\\"xyz-dependencies\\\") as D","headline":"CLAUDE.md","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-module-notes.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li><li><a href="/salmon/docs-service-scale.html">What a thousand services cost on one machine</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html" class="doc-nav-current" aria-current="page">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#claudemd">CLAUDE.md</a></li><li class="doc-toc-level-3"><a href="#what-this-is">What this is</a></li><li class="doc-toc-level-3"><a href="#packages-cabal-multi-package-project">Packages (cabal multi-package project)</a></li><li class="doc-toc-level-3"><a href="#experimentsacme-http01-a-certificate-by-http-01-with-the-published-packages-feature-a4cb9ce9">experiments/acme-http01/: a certificate by HTTP-01 with the published packages (feature a4cb9ce9)</a></li><li class="doc-toc-level-3"><a href="#experimentspurescript-purust-a-purescript-port-of-the-core-compiled-with-purust-feature-5b569ad9">experiments/purescript-purust/: a PureScript port of the core, compiled with purust (feature 5b569ad9)</a></li><li class="doc-toc-level-3"><a href="#rs-experimental-rust-clients-of-run-serve---http">rs/: experimental Rust clients of run serve --http</a></li><li class="doc-toc-level-3"><a href="#rssalmon-tunnel-kit-the-self-hosted-tunnels-join-kit-f8">rs/salmon-tunnel-kit: the self-hosted tunnel’s join kit (F8)</a></li><li class="doc-toc-level-3"><a href="#rssalmon-init-pid-1-milestone-1-of-specssalmon-as-initmd-feature-390c873a">rs/salmon-init: PID 1, milestone 1 of specs/salmon-as-init.md (feature 390c873a)</a></li><li class="doc-toc-level-3"><a href="#nodesinitimagehs-salmon-init-image-assembly-and-its-boot-test-feature-c174f970">Nodes/InitImage.hs: salmon-init image assembly, and its boot test (feature c174f970)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelsidecar-the-join-kit-as-a-podman-sidecar-f9">SreBox.TunnelSidecar: the join kit as a podman sidecar (F9)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunneledge-the-tunnels-edge-directive-f5">SreBox.TunnelEdge: the tunnel’s edge directive (F5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostspokespec-a-host-spoke-following-the-edges-name-layer-2-feature-4bb5fc38">Test.TunnelHostSpokeSpec: a host spoke following the edge’s name (Layer 2, feature 4bb5fc38)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelturnup-and-salmon-tunnel-the-tunnels-turnup-f6">SreBox.TunnelTurnup and salmon-tunnel: the tunnel’s turnup (F6)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelhost-a-host-spoke-following-its-document-under-systemd-part-6-of-the-layer-2-follow-ups-feature-777d5dc5">SreBox.TunnelHost: a host spoke following its document under systemd (part 6 of the Layer 2 follow-ups, feature 777d5dc5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowedgespec-the-host_follow-unit-with-an-edge-an-http-registry-and-endpoint_name-part-7-of-the-layer-2-follow-ups-feature-b90eb6aa">Test.TunnelHostFollowEdgeSpec: the host_follow unit with an edge, an HTTP registry and endpoint_name (part 7 of the Layer 2 follow-ups, feature b90eb6aa)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowregistriesspec-the-host_follow-unit-from-a-git-registry-and-a-dns-index-over-https-part-8-of-the-layer-2-follow-ups-feature-654b897c">Test.TunnelHostFollowRegistriesSpec: the host_follow unit from a git registry and a DNS index over HTTPS (part 8 of the Layer 2 follow-ups, feature 654b897c)</a></li><li class="doc-toc-level-3"><a href="#git-over-https-under-the-unit-part-10-of-the-layer-2-follow-ups-feature-8ca3a6b1">git over HTTPS under the unit (part 10 of the Layer 2 follow-ups, feature 8ca3a6b1)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowgitsshspec-the-host_follow-unit-from-git-over-ssh-part-11-of-the-layer-2-follow-ups-feature-f763afd5">Test.TunnelHostFollowGitSshSpec: the host_follow unit from git over ssh (part 11 of the Layer 2 follow-ups, feature f763afd5)</a></li><li class="doc-toc-level-3"><a href="#testtunnelhostfollowrealedgespec-the-host_follow-unit-against-the-real-edge-directive-part-9-of-the-layer-2-follow-ups-feature-15382fb6">Test.TunnelHostFollowRealEdgeSpec: the host_follow unit against the real edge directive (part 9 of the Layer 2 follow-ups, feature 15382fb6)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelkitjoin-the-salmon-binary-kit-kernel-wireguard-spec-711-feature-99a4efb0">SreBox.TunnelKitJoin: the salmon-binary kit, kernel WireGuard (spec 7.11, feature 99a4efb0)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinservespec-the-kernel-kit-under-run-serve-following-the-edges-name-spec-714-feature-fe1bc2f7">Test.TunnelKitJoinServeSpec: the kernel kit under run serve, following the edge’s name (spec 7.14, feature fe1bc2f7)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinedgespec-the-kernel-kit-against-the-real-edge-directive-and-kit-issue-feature-c18c9e10">Test.TunnelKitJoinEdgeSpec: the kernel kit against the real edge directive and kit-issue (feature c18c9e10)</a></li><li class="doc-toc-level-3"><a href="#testtunnelkitjoinedgeservespec-the-kernel-kit-under-run-serve-against-the-real-edge-a-revoke-and-a-re-admission-feature-279795d9">Test.TunnelKitJoinEdgeServeSpec: the kernel kit under run serve against the real edge, a revoke and a re-admission (feature 279795d9)</a></li><li class="doc-toc-level-3"><a href="#testtunnellayer2spec-the-tunnel-end-to-end-under-rootless-podman-f12">Test.TunnelLayer2Spec: the tunnel end to end under rootless podman (F12)</a></li><li class="doc-toc-level-3"><a href="#sreboxkitchensinkedge-kitchen-sink-as-the-tunnels-edge-proxy-feature-6cbf1a36">SreBox.KitchenSinkEdge: kitchen-sink as the tunnel’s edge proxy (feature 6cbf1a36)</a></li><li class="doc-toc-level-3"><a href="#nodesapparmorhs-local-profile-overrides-feature-55db4b4a">Nodes/AppArmor.hs: local profile overrides (feature 55db4b4a)</a></li><li class="doc-toc-level-3"><a href="#nodessysctlhs-set-reads-the-value-back-feature-1f6a4647">Nodes/Sysctl.hs: set reads the value back (feature 1f6a4647)</a></li><li class="doc-toc-level-3"><a href="#nodesrunashs-whose-identity-a-command-runs-under-feature-7c12dc78">Nodes/RunAs.hs: whose identity a command runs under (feature 7c12dc78)</a></li><li class="doc-toc-level-3"><a href="#nodesnetnamespacehs-persistent-network-namespaces-feature-34c209cb">Nodes/NetNamespace.hs: persistent network namespaces (feature 34c209cb)</a></li><li class="doc-toc-level-3"><a href="#routesrouteat-wireguardifaceat-ip-inside-a-namespace-feature-7558ee2e">Routes.routeAt, WireGuard.ifaceAt: ip inside a namespace (feature 7558ee2e)</a></li><li class="doc-toc-level-3"><a href="#sreboxpinnedegress-one-services-egress-through-wireguard-in-a-namespace-feature-cb486976">SreBox.PinnedEgress: one service’s egress through WireGuard in a namespace (feature cb486976)</a></li><li class="doc-toc-level-3"><a href="#sreboxterraformstate-reading-a-captured-terraform-output--json-feature-58d0431b">SreBox.TerraformState: reading a captured terraform output -json (feature 58d0431b)</a></li><li class="doc-toc-level-3"><a href="#build">Build</a></li><li class="doc-toc-level-3"><a href="#core-architecture-salmon-core">Core architecture (salmon-core)</a></li><li class="doc-toc-level-3"><a href="#salmon-ops-layer">salmon-ops layer</a></li><li class="doc-toc-level-3"><a href="#conventions-for-node-authors">Conventions for node authors</a></li><li class="doc-toc-level-3"><a href="#the-seed--spec--ops-cli-protocol">The seed → spec → ops CLI protocol</a></li><li class="doc-toc-level-3"><a href="#namingvocabulary-from-the-salmon-core-readme">Naming/vocabulary from the salmon-core README</a></li><li class="doc-toc-level-3"><a href="#things-to-be-careful-about-in-this-working-tree">Things to be careful about in this working tree</a></li><li class="doc-toc-level-3"><a href="#sreboxmicrodns-self-signed-cert-lifetime-and-restarts">SreBox.MicroDNS (self-signed cert lifetime and restarts)</a></li><li class="doc-toc-level-3"><a href="#sreboxmicrodnszone-salmon-microdns-zone-and-nodesufw-a-delegated-zone-on-a-public-machine-feature-32d0003f">SreBox.MicroDNSZone, salmon-microdns-zone and Nodes.Ufw: a delegated zone on a public machine (feature 32d0003f)</a></li><li class="doc-toc-level-3"><a href="#sreboxpublicsites-and-salmon-sites-small-projects-and-kitchen-sink-sites-behind-one-nginx-card-46704d46-items-1-and-2">SreBox.PublicSites and salmon-sites: small projects and kitchen-sink sites behind one nginx (card 46704d46, items 1 and 2)</a></li><li class="doc-toc-level-3"><a href="#sreboxexperiments-salmon-publish-and-one-sign-in-for-many-names-card-1a9e115c">SreBox.Experiments, salmon-publish and one sign-in for many names (card 1a9e115c)</a></li><li class="doc-toc-level-3"><a href="#sreboxrecipes-what-a-document-alone-can-declare-card-c96051bd">SreBox.Recipes: what a document alone can declare (card c96051bd)</a></li><li class="doc-toc-level-3"><a href="#sreboxagentsexe-and-salmon-sites-config-agents-agents-exe-behind-the-shared-sign-in-card-9b048fe2">SreBox.AgentsExe and salmon-sites config agents: agents-exe behind the shared sign-in (card 9b048fe2)</a></li><li class="doc-toc-level-3"><a href="#sreboxopenbao-sreboxopenbaoclient-salmon-openbao-a-secret-store-card-6d595e4b">SreBox.OpenBao, SreBox.OpenBao.Client, salmon-openbao: a secret store (card 6d595e4b)</a></li><li class="doc-toc-level-3"><a href="#sreboxtunnelledapp-an-app-in-a-container-behind-the-tunnel-card-46704d46-item-3">SreBox.TunnelledApp: an app in a container behind the tunnel (card 46704d46, item 3)</a></li><li class="doc-toc-level-3"><a href="#sreboxdnsfanout-one-name-several-a-records-for-several-nginx-lbs-feature-61f4c7ea">SreBox.DnsFanout (one name, several A records, for several nginx LBs; feature 61f4c7ea)</a></li><li class="doc-toc-level-3"><a href="#salmon-control-plane-controlplaneseedgenspecops-feature-459c95e2">salmon-control-plane (ControlPlane.{Seed,Gen,Spec,Ops}, feature 459c95e2)</a></li><li class="doc-toc-level-3"><a href="#acme-over-microdns-tested-against-pebble-f2-of-the-self-hosted-tunnel">ACME over microdns, tested against pebble (F2 of the self-hosted tunnel)</a></li><li class="doc-toc-level-3"><a href="#nodesbwraphs-bubblewrap-argv-wrapstart-runsandboxed-feature-b03d23ed">Nodes/Bwrap.hs: bubblewrap argv, wrapStart, runSandboxed (feature b03d23ed)</a></li><li class="doc-toc-level-3"><a href="#devhost-and-salmon-dev-host-the-dev-hosts-prerequisites-feature-70194c67">DevHost and salmon-dev-host: the dev host’s prerequisites (feature 70194c67)</a></li><li class="doc-toc-level-3"><a href="#testcertclockvmspec-and-sreboxcertclock-certificate-issuance-and-rotation-against-a-guests-own-clock-layer-3-feature-d0ff846c">Test.CertClockVmSpec and SreBox.CertClock: certificate issuance and rotation against a guest’s own clock (Layer 3, feature d0ff846c)</a></li><li class="doc-toc-level-3"><a href="#the-website-groups-generated-reference-pages-maturity-matrix-feature-6b5d26dd">The website: groups, generated reference pages, maturity matrix (feature 6b5d26dd)</a></li><li class="doc-toc-level-3"><a href="#sreboxgcptrainingrun-a-disposable-gpu-training-run-features-fff760ac-6d375e23">SreBox.Gcp.TrainingRun: a disposable GPU training run (features fff760ac, 6d375e23)</a></li><li class="doc-toc-level-3"><a href="#salmonbuiltinconsole-a-non-utf-8-locale-and-non-ascii-text-feature-2d47b5ea">Salmon.Builtin.Console: a non-UTF-8 locale and non-ASCII text (feature 2d47b5ea)</a></li><li class="doc-toc-level-3"><a href="#salmonbuiltinquestion-salmonactionsask-asking-a-person-feature-4457fc1d">Salmon.Builtin.Question, Salmon.Actions.Ask: asking a person (feature 4457fc1d)</a></li><li class="doc-toc-level-3"><a href="#nodesgcpconsentscreen-googles-consent-screen-and-web-client-feature-4457fc1d">Nodes.Gcp.ConsentScreen: Google’s consent screen and web client (feature 4457fc1d)</a></li><li class="doc-toc-level-3"><a href="#sreboxssofront-a-sign-in-front-google-github-oidc-for-a-unix-socket-or-a-tcp-address-feature-c4ca2f37">SreBox.SsoFront: a sign-in front (Google, GitHub, OIDC) for a unix socket or a TCP address (feature c4ca2f37)</a></li><li class="doc-toc-level-3"><a href="#sreboxbuckettenotifier-a-self-hosted-buckette-notifier-feature-0f43bc7c">SreBox.BucketteNotifier: a self-hosted buckette notifier (feature 0f43bc7c)</a></li></ul></nav><article><header class="heading"><h1>CLAUDE.md</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 203652 words, 10 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-graph-profiles.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">8/15</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-patroni.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/module-notes.md"><code>resources/module-notes.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
 <h2 id="claudemd">CLAUDE.md</h2>
 <p>This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.</p>
 <h3 id="what-this-is">What this is</h3>
@@ -500,6 +500,19 @@ tested against pebble”). It resolves from Hackage
 with no <code>allow-newer</code> (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the kitchen-sink
 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. <strong>Not run:</strong> the tunnel Layer 2
 suites (no edge image here).</p>
+<h3 id="experimentsacme-http01-a-certificate-by-http-01-with-the-published-packages-feature-a4cb9ce9"><code>experiments/acme-http01/</code>: a certificate by HTTP-01 with the published packages (feature <code>a4cb9ce9</code>)</h3>
+<p>A program of its own, with its own <code>cabal.project</code>: nothing in the repository builds it or depends on it. It shows that
+<code>acme-not-a-joke-warp</code> 0.1.0.0 (whose default challenge is HTTP-01), on <code>acme-not-a-joke-wai</code> 0.1.0.1 and
+<code>acme-not-a-joke</code> 0.3.0.0, gets and renews a Let’s Encrypt certificate behind an nginx that passes on only
+<code>/.well-known/acme-challenge/</code> of one name. What was run, the errors seen and what was not run are in its README.</p>
+<ul>
+<li><strong>No recipe has this.</strong> The nginx lines were written by hand on the server for the test and removed after it:
+<code>Nginx.Edge</code> sends all of port 80 to https, and <code>SreBox.PublicSites</code> uses TLS-ALPN-01, which needs no port 80.
+</li>
+<li>The library’s certificate manager reports every refused proof as “the ACME server could not validate the challenge”.
+The reason is in the authorization, which the program’s <code>explain</code> mode fetches.
+</li>
+</ul>
 <h3 id="experimentspurescript-purust-a-purescript-port-of-the-core-compiled-with-purust-feature-5b569ad9"><code>experiments/purescript-purust/</code>: a PureScript port of the core, compiled with purust (feature <code>5b569ad9</code>)</h3>
 <p><strong>Not a package of anything</strong>: outside <code>cabal.project</code>, outside the <code>rs/</code> cargo workspace, built by
 no default build, test run or workflow. It is the experiment behind <code>specs/purescript-purust-study.md</code>
@@ -1339,9 +1352,12 @@ boot of a cabal-built role supervisor under salmon-init as PID 1. The existing s
 After the owner’s broken-document change (same day, rebased on master): <code>cabal build all</code>; <code>-p '/role supervisor: entry point/'</code>, 16 cases (13 Layer 0 + 3 Layer 1) pass. The <code>RoleBoot</code> VM boot was <strong>not</strong> re-run (it uses a good
 document, which the change does not touch).
 </li>
-<li><strong>What was not run</strong>: <code>--follow</code> from inside a guest (only the flag parsing is tested), <code>--http</code> in the guest, a
-supervisor restart by PID 1 while the role’s socket is held (the stale socket is replaced by <code>Socket</code>’s own rule,
-untested here), <code>reboot</code>/<code>halt</code> (only <code>poweroff</code>), a build with <code>salmon-ops -http-server</code>, and any real role (the
+<li><strong>With <code>--follow</code> in <code>roleServeArgs</code></strong> (feature <code>7692d923</code>): <code>SIGHUP</code> is a <code>fetch</code> (it ended the supervisor), and with
+<code>--follow-switch</code> the chosen binary is executed <em>before</em> the fd-3 channel is taken (<code>launchChosen</code>), since PID 1 has one
+channel to hand and the descriptor goes through the exec. <code>serve-check NONCE</code> as argv is a fourth personality.
+</li>
+<li><strong>What was not run</strong>: (<code>--follow</code> in a guest and a supervisor restarted by PID 1 have been run since, by
+<code>Test.FollowSwitchVmSpec</code>), <code>--http</code> in the guest, <code>reboot</code>/<code>halt</code> (only <code>poweroff</code>), a build with <code>salmon-ops -http-server</code>, and any real role (the
 only role is the fixture). Note under salmon-init the loop’s own text reports (<code>serve: ...</code>, including what a ctl
 client typed) go to the console.
 </li>
@@ -1464,11 +1480,76 @@ that day the smoke guest never answered SSH (<code>withVm: &quot;root@10.99.0.2&
 too, which copies no fixture, so the guest’s <code>--help</code> of the new binary was not seen.
 </li>
 <li><strong>Not run</strong>: a supervisor that is a real <code>run serve</code> binary (the fixture is Upkeep alone: no seeds, no <code>World</code>);
-<code>status</code> from the new supervisor (milestone 5’s check); a user switch; agetty/PAM login (the stand-in shell replaces
+(<code>status</code> from a new supervisor has been, since: <code>Test.FollowSwitchVmSpec</code>); a user switch; agetty/PAM login (the stand-in shell replaces
 them); a missing conf (the Rust tests cover it); salmon-init’s own <code>/run</code> and <code>/dev</code> mounts (the initrd made them);
 TCG (only KVM was used).
 </li>
 </ul>
+<h4 id="actionsfollowswitchhs-a-document-names-the-binary-that-applies-it-feature-7692d923-milestone-5-of-specssalmon-as-initmd"><code>Actions/Follow/Switch.hs</code>: a document names the binary that applies it (feature <code>7692d923</code>, milestone 5 of <code>specs/salmon-as-init.md</code>)</h4>
+<p><code>run serve --follow ... --follow-switch DIR</code>. The document’s <code>binary</code> member has a <code>Named</code> (url, sha256, size) per
+platform; the envelope’s signature covers it (<code>namedBinary</code>). Guide: <code>resources/serve-supervision.md</code>; rules:
+<code>specs/pull-mode.md</code>, “A document names its binary”. The follower asks <code>Switch.elect</code> before a document is injected
+(<code>Follow.followElect</code>), and <code>Leave</code>/<code>Refuse</code> keep it out of the ledger. Load-bearing:</p>
+<ul>
+<li><strong>The digest is taken from the open descriptor that is executed</strong> (<code>fexecve</code>), at the start too, not from a
+path that could change between. The directory is 0700, the follower’s own, no link, and under no directory others can
+write to without a sticky bit (<code>prepareDirectory</code>). A download is a new file (<code>O_EXCL</code>), 0500, renamed when it is right.
+</li>
+<li><strong><code>run serve-check --nonce N</code></strong> is asked of the <em>stored</em> file with the loop’s own argv, the documents already in its
+cache (it verifies them again with its own keys); the
+nonce has to come back, so a program that exits 0 at anything (<code>true</code>) does not pass. It parses, configures every seed
+and stops; it opens no socket and applies nothing. The answer says whose fault it is: the binary’s (refused until a
+newer document names it) or the machine’s (tried again).
+</li>
+<li><strong><code>state.json</code></strong> holds the current binary, the one before, the trial, refusals and each label’s floor. It is written
+before the switch and before each start (<code>startWith</code> counts), so a crash at any point leaves one that is right.
+A state that cannot be read is never taken for an empty one, since the floor is in it: the installed binary goes on with
+its cached documents, refuses every fetched one and says why, until somebody repairs or deletes the file.
+</li>
+<li><strong>A binary has its own document cache</strong> (<code>DIR/&lt;sha256&gt;.cache</code>): after a rollback the previous one replays <em>its</em> last
+document, not one it may not be able to read.
+</li>
+<li><strong><code>Serve.AtRest</code></strong> is a line of the loop: it runs its action with the machines stood down and hands it the names of the
+managed nodes that neither re-attach nor outlive the process. If there are any, there is no switch.
+</li>
+<li><strong>Two endings.</strong> An ordinary process: <code>fexecve</code> in place. Under salmon-init: <code>exitImmediately</code>, PID 1 starts the slot’s
+command (the image’s binary) and <code>launchChosen</code> execs the chosen one. So the bootstrap always runs first, and a
+damaged or missing stored file is noticed by a binary that works.
+</li>
+<li><code>Installed</code> is whatever file the service names, not a digest: replacing it is the installer’s affair.
+</li>
+<li><strong>A refusal is the document’s too</strong>: a document whose binary is not taken is not applied by the old one, which might
+read it differently.
+</li>
+<li><strong>The floor starts with the first document that names a binary.</strong> A host that applied newer documents before that,
+without one, would still take an older one that names one; <code>--follow-refuse-older</code> closes that too.
+</li>
+<li><strong>Known gaps</strong>: what the old document declared and the new one does not is left behind (no <code>World</code> journal), and so are
+declarations typed by hand; a slow download (30 minutes at most, one minute without a byte) holds up the other labels;
+a binary that starts and hangs is on trial for ever; only <code>linux</code> on <code>x86_64</code> and
+<code>aarch64</code> are recognised in a file’s header; an https registry of binaries with a login is not supported (put the
+permission in the url: its query is never shown).
+</li>
+</ul>
+<p><strong>Tests.</strong> <code>Test.FollowSwitchSpec</code>: Layer 0 (properties for the decisions: no loop, a refused binary is never started, at
+most three starts and then the one before, the floor, the refusals; the directory, the fetch over files and a loopback
+http server), Layer 1 (real processes of <code>salmon-ops-serve-fixture</code>: a stranger’s signature, a wrong digest, a missing
+file, a script, another architecture, a program that is no salmon, seeds it cannot read; then the switch with the same
+pid and kernel start time; a replayed document; a restart; two labels; a held <code>Daemon</code>; a rollback; a damaged file).
+<code>Test.FollowServiceSpec</code> (Layer 2): under the user’s systemd, same <code>MainPID</code>, <code>InvocationID</code> and start time.
+<code>Test.FollowSwitchVmSpec</code> (Layer 3, <code>SALMON_TEST_VMS=1</code>): the guest of <code>InitReattachVmSpec</code> with the role
+<code>SreBox.SwitchRoleFixture</code>; PID 1 is <code>salmon-init</code>. The variants are the same file with a word appended, which it reads
+back from its own end, so one static build gives a binary that works, one that dies as the supervisor and one that
+fails its check, each with a digest of its own.
+<strong>Run (2026-12-26, one laptop, x86_64):</strong> all of the above; the guest under qemu with KVM and the static (musl) build of
+the fixture, with the first document, six refusals, the rollback after exactly three starts, the switch, a <code>kill -9</code> of the
+new supervisor and the replay in one boot (about a minute), both services keeping pid and start time throughout and each
+spawned once; the full suites of <code>salmon-ops-recipes</code> (VM tier apart) and <code>salmon-apps</code>; <code>salmon-ops</code> built without its
+<code>http-server</code> flag. <strong>Not run:</strong> arm64 (only its header is recognised, and refused here); a download over <code>https</code> or from a
+real server (loopback http and <code>file://</code> only); a system-scope unit (the user’s systemd only); the switch of a real
+role or of <code>salmon-init-locally</code> itself; a machine losing power during the switch; the two timeouts of a download.
+In the same guest, <code>InitReattachVmSpec</code>’s <code>PolicyBoot</code> failed 4 runs of 5 there: the shell’s prompt landed inside the
+supervisor’s stand-down line on the serial console. <code>powerOff</code> now keeps the shell busy (5 of 5 pass).</p>
 <h4 id="testinitreattachvmspec-policyboot-supervision-by-declared-policy-feature-94991615-milestone-4--testing-3"><code>Test.InitReattachVmSpec</code>: PolicyBoot, supervision by declared policy (feature <code>94991615</code>, milestone 4 / Testing 3)</h4>
 <p><code>specs/salmon-as-init.md</code> milestone 4 (“nothing to build”): a killed service comes back by its <code>Supervision</code>, a
 crash-looper parks after <code>supGiveUpAfter</code>, and the boot order is what <code>run tree</code> printed. A fifth boot of the same
@@ -7667,8 +7748,13 @@ so the machine’s setup must be over by then.
 </li>
 <li><strong>A binary is asked <code>run serve --help</code> before it is renamed into place</strong>, so one that cannot run there leaves the
 service alone. The running process keeps its inode; <code>KillMode=process</code>, as for every authored service, leaves the
-commands of an interrupted pass to finish. Card <code>7692d923</code> (a document that replaces its own follower’s binary)
-is not built: a restart made by the loop itself would kill the pass that made it.
+commands of an interrupted pass to finish. A restart made by the loop itself would kill the pass that made it, which
+is why a document that replaces its own follower’s binary (<code>follow_switch</code>, feature <code>7692d923</code>) does it by an exec in
+place, with the loop at rest (<code>Follow/Switch.hs</code>): systemd sees the same process, and <code>systemdServiceReading</code> no change.
+</li>
+<li><strong><code>follow_switch</code></strong>: the directory is <code>binaries</code> in the state directory; refused without a key; the installed binary is
+asked whether it knows <code>--follow-switch</code> before it is renamed into place. The installed file stays the bootstrap: a
+newer one installed later does not override the binary a document chose.
 </li>
 <li><strong>The loop’s <code>HOME</code> paths are resolved on the target</strong>: <code>program</code> takes the home directory of whoever runs it, so a
 directive for a user’s service names no path under a home. A remote graph is shown with <code>~</code>.
@@ -9959,6 +10045,32 @@ than running commands that exit non-zero when there is nothing to do, and
 systemd’s <code>NeedDaemonReload</code>. <code>restartCluster</code> and <code>promoteCluster</code> stay unconditional: a
 restart is not a state, and “not in recovery” is a fact about a <em>pair</em> of machines that one of
 them cannot answer alone.</p>
+<p><strong><code>primaryReplicationSetup</code>/<code>standbyReplicationSetup</code> are deprecated, not removed (feature <code>d356b623</code>).</strong> The pair’s
+symmetric <code>member</code> and <code>seedMember</code> replace them. Kept because they are in a released library, render what they did
+(pinned in <code>Test.PostgresReplicationSpec.tests</code>), and are not strictly less capable: they run on the machine itself,
+with no controller, and one primary may have several standbys. The nodes they are made of are not deprecated.
+<code>salmon-postgres-replication-fixture</code> stays on the two (with <code>-Wno-deprecations</code>) and goes with them: <code>salmon-pgpair</code>
+is already the same thing on the pair. No spec copies it into a guest any more; it is still in
+<code>GuestFixtures.defaultTargets</code>, only so that the default directive stays what it was.</p>
+<ul>
+<li><code>Test.PostgresReplicationSpec</code> runs two scenarios at Layer 2 (<code>sandboxTests</code>, in <code>Test.PgPairUnplannedFailoverSpec</code>’s
+podman lab) and Layer 3 (<code>vmTests</code>): <code>pairOp</code> with <code>pair_seed</code>, then a second pass, a promoted standby, a stranger’s
+cluster; and a standby made by the old clone script adopted by a pair (same data directory inodes, and it goes on
+streaming with the <em>old</em> slot, which the pair never drops). <code>Test.PostgresSwitchoverSpec.buildPair</code> stands its
+machines up with <code>pairOp</code> too, where it copied the fixture.
+</li>
+<li>Read in the code, not changed: <code>pairOp</code> runs both <code>member</code> nodes before the seed, so on a stranger’s cluster that is
+a primary the pair has already set its settings, <code>pg_hba</code> lines and two roles by the time the clone refuses it. The
+stranger’s data is not touched.
+</li>
+<li><strong>Run (2026-12-24, PostgreSQL 17 on Debian trixie, rootless podman):</strong> Layer 0 and Layer 2 above. The code of the two
+Layer 3 specs was also run, by a throwaway harness, on two such containers in place of the guests (ssh replaced by
+<code>podman exec</code>): both replication scenarios and seven of the
+eight switchover cases passed; the eighth, split brain, needs the controller’s own ssh cut, which that stand-in
+cannot do. The full <code>salmon-ops-recipes</code>
+suite passed (4719, the qemu tier skipped). <strong>Not run:</strong> either spec on qemu guests since this change.
+</li>
+</ul>
 <p><code>Salmon.Builtin.Nodes.PgTurret</code> (in <code>salmon-ops-recipes-experimental</code>, used by no recipe) makes one
 cluster ship its log lines through the <code>pg_turret</code> extension: <code>pgTurret</code> is the artifact’s files
 (<code>pg-turret-file</code>, compared byte for byte), then <code>preloadLibrary</code>, then <code>restartClusterIfPending</code>,
@@ -11630,6 +11742,12 @@ refuses a non-empty directory, and nothing orders a directory after its subdirec
 </li>
 <li>No contact address is sent to the CA.
 </li>
+<li><strong>How far it goes</strong> (<code>resources/service-scale.md</code>, measured in a VM with fake services): names led elsewhere cost
+nothing up to 3000. Containers: a <code>daemon-reload</code> each, which takes 15 s once there are 1000, makes an apply slow
+first; then the kernel’s table of neighbours and packet queue (502s between 300 and 1000); then the bridge’s 1023
+ports. <code>--only NAME</code> with <code>run up</code> starts one container without looking at the others, and leaves its route to the
+next full apply.
+</li>
 </ul>
 <p><strong>acme-not-a-joke-wai 0.1.0.0 cannot do TLS-ALPN-01</strong>: its step handler has no case for <code>Authorizing</code>, so every order
 throws “Non-exhaustive patterns” before the proof. kitchen-sink 0.3.0.0 from Hackage never got a certificate; the run
@@ -11713,6 +11831,350 @@ headers, session cookie and callback get nothing; two more <code>run up</code> r
 journal, a unit, <code>podman inspect</code>, an argv, or the declaration, directive and log of the apply. The first apply was made
 under umask 077 and both fronts failed to start on a page they could not read: the page’s mode is now part of its node.
 <strong>Not run</strong>: a completed Google sign-in, and a refused account with either real provider.</p>
+<h3 id="sreboxexperiments-salmon-publish-and-one-sign-in-for-many-names-card-1a9e115c"><code>SreBox.Experiments</code>, <code>salmon-publish</code> and one sign-in for many names (card <code>1a9e115c</code>)</h3>
+<p>User guide: <code>resources/salmon-apps.md</code>, “salmon-publish”. The laptop’s half is <code>SreBox.Experiments</code> (rootless, user systemd,
+<code>salmon-ops-recipes</code>); the server’s is <code>experiments</code> in <code>SreBox.PublicSites</code>, on <code>Nginx.Edge</code>’s <code>edge_gate</code> and <code>SsoFront</code>’s
+<code>ssoShared</code>.</p>
+<p><strong>Names.</strong> <code>EXPERIMENT-LAPTOP.DOMAIN</code>, one label, so the wildcard certificate covers it. A laptop’s name has no dash and is
+not <code>public</code>, which is what makes suffixes of two laptops disjoint (<code>readHost</code> is the inverse; both are properties in the
+specs). nginx sends <code>-LAPTOP.</code> to that spoke’s tunnel address, which WireGuard ties to its key. <strong>A laptop tells the server
+nothing</strong>: the alternative weighed, signed documents followed by the server (<code>SreBox.FollowService</code>), gives each laptop
+a way to write the server’s configuration and needs a collision rule and a wait. The price: the server does not know
+which names exist, so an unknown name gets its 404 from the laptop, after the sign-in.</p>
+<p><strong>One callback.</strong> The front has one name (<code>signin.DOMAIN</code>) and one callback; nginx asks it with <code>auth_request</code>. A callback
+per name was refused: GitHub (documentation read 2026-12-24) accepts several callbacks and a wildcard option, but with the
+wildcard on a sign-in’s one-time code can be sent to any subdomain, an experiment’s included.</p>
+<p><strong>The cookie</strong> is for the whole domain, so the browser sends it to every name. <code>edge_gate</code> takes it out of <strong>every</strong> request
+to <strong>every</strong> upstream below the domain, declared projects included, and <code>validate</code> refuses a passthrough below the domain
+(it would carry the cookie past nginx). The maps remove it eight times; if the name is still there, no cookie at all is
+passed on (fails closed). What a neighbour could do <em>through</em> the browser is refused by <code>Sec-Fetch-Site</code>, and by <code>Origin</code>
+where that is missing: only a top-level GET passes from another site. Also: <code>X-Accel-*</code> of an answer is ignored, <code>Set-Cookie</code>
+for the domain is narrowed to the host. <strong>Not prevented</strong>: a page’s script can set or crowd out cookies of the domain (it signs the visitor
+out); a link to a neighbour’s page opens it, so a GET that changes something is a neighbour’s to trigger.</p>
+<ul>
+<li><code>@salmon_home</code> is reached by <code>try_files</code>: <code>return</code> runs before <code>auth_request</code>, so a <code>return 200</code> there would answer anybody.
+</li>
+<li><strong>Forwarding.</strong> A laptop takes what comes through the tunnel for signed in, and podman turns on <code>ip_forward</code> on the
+server. Without ufw’s <code>DROP</code>, a container on the server reached a laptop’s experiments past the sign-in (seen on the
+VM with ufw off and the rule flushed). Hence the chain <code>experiments_IFACE</code>, hook forward, drop both ways; with <code>experiments</code> only.
+</li>
+<li>Processes on the server itself (host network) can ask a laptop directly. The server is trusted.
+</li>
+</ul>
+<p><strong>On the laptop.</strong> One gateway (nginx, uid 101 under keep-id, no capability, read-only) listens on <code>127.0.0.1</code> of its own
+network namespace, which the tunnel’s kit shares: nothing in an experiment’s network can connect to it. Each experiment
+has an <code>--internal</code> network of its own with the gateway as the only neighbour. On podman’s default network a
+container reaches the laptop, the other bridges and the internet, so nobody is on it but the gateway.</p>
+<ul>
+<li><code>--internet</code> is a second network, <code>isolate=strict</code>, whose private ranges are routed to an address nobody has. A
+<em>public</em> address of the laptop or router stays reachable.
+</li>
+<li><code>--hosts-file=none</code>: podman writes the laptop’s host name into <code>/etc/hosts</code> otherwise.
+</li>
+<li><strong>Fixed MAC addresses</strong> (from the IP): a restarted container had a new one and the gateway’s neighbour entry was stale
+for seconds.
+</li>
+<li>An attachment is a quadlet drop-in of the gateway (for its next start) and <code>podman network connect</code> (for now): adding or
+removing one experiment restarts nobody.
+</li>
+<li>A local port is a socket unit and <code>systemd-socket-proxyd</code>, which gives the gateway a unix socket to that port only.
+</li>
+<li><code>salmon-publish</code>’s lock is opened close-on-exec: podman’s <code>aardvark-dns</code> outlives the command and kept it.
+</li>
+<li><code>run down</code> of an experiment without a unit (its image could not be had) works, and <code>reset-failed</code> forgets a program that
+exits non-zero on SIGTERM. Both are here, not in <code>Quadlet</code>.
+</li>
+<li><code>experimentOpWith</code> is the seam for other recipes: it amends the container and takes nodes that go before it.
+</li>
+<li>The state directory (key, record of each experiment) stays after <code>laptop down</code>.
+</li>
+</ul>
+<p><strong>Run (2026-12-24).</strong> Layer 2, in the default suite when the images are there: <code>Test.ExperimentsSpec</code> (real user systemd
+and podman, prefix of its own; <code>SALMON_TEST_EXPERIMENTS</code> sets how many; reachability asked from inside, with a positive
+control) and <code>Test.ExperimentsEdgeSpec</code> (rendered nginx, real oauth2-proxy, a stand-in for GitHub, curl as the browser).
+By hand, end to end: <code>salmon-sites run up</code> in an Ubuntu 26.04 virtual machine (ufw on, a self-made certificate already in the state
+directory, so no ACME order), two laptops’ halves on one laptop, 24 experiments on the first:</p>
+<ul>
+<li>24 of 24 answered under their own name after one sign-in; <code>add</code> 1.5 to 2.0 s, <code>remove</code> 1.5 s; page in about 10 ms;
+</li>
+<li>memory: 2.6 MiB per experiment for its whole service cgroup (a small Go server, 1.6 MiB of it anonymous), about 0.3 MiB of <code>conmon</code> within;
+the gateway went from 7.6 to 9.1 MB, the kit stayed at 0.7 MB. Kernel memory of the networks is not counted;
+</li>
+<li>the kit restarted: back in 0.1 s; the gateway: 1.1 s, all 24; the path between them cut for 36 s and back with other
+ports: 10 s; every container of the laptop frozen for about three minutes: a 503 in 3 s meanwhile, back at once;
+</li>
+<li>the server rebooted: the timer brings hub and rule back within a minute, but <strong>the names came back only 3 min 10 s after the
+reboot</strong> when the tunnel’s session was fresh (44 s when it was old): the kit keeps using a session the hub has forgotten until it is
+three minutes old, and the hub no longer knows where the spoke is. Restarting the kit’s unit on the laptop ends the wait;
+</li>
+<li>a refused account gets no session. No secret or login in the journal or in a file under the unit, nginx and run directories.
+</li>
+</ul>
+<p><strong>Not run</strong>: a real GitHub account through the shared sign-in; Google; a laptop’s real sleep, network change or reboot; the public
+internet between the two; a browser (the <code>Sec-Fetch-*</code> headers were sent by curl); more than 24 experiments; websockets
+end to end. <code>run down</code> on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.</p>
+<h3 id="sreboxrecipes-what-a-document-alone-can-declare-card-c96051bd"><code>SreBox.Recipes</code>: what a document alone can declare (card <code>c96051bd</code>)</h3>
+<p>User guide: <code>resources/salmon-apps.md</code>, “What a machine runs from a document alone”. The nodes and the format are in
+<code>salmon-ops-recipes</code>; <code>Initializer.Directive</code> puts them beside the setup (<code>{&quot;recipes&quot;: ...}</code>), and <code>documentProblems</code> is
+what <code>run serve --follow</code> and <code>check FILE</code> ask of a document.</p>
+<p><strong>In <code>salmon-init-locally</code> itself, not in a second binary it delivers.</strong> Everything used is in <code>salmon-ops</code> and
+<code>salmon-ops-recipes</code>, which it links already: 1.9 MB more on 41.5 (stripped, dynamic, 4.5 %). A second binary would need its
+own delivery and its own upgrade for each machine. The sites of <code>SreBox.PublicSites</code> are in the experimental package and
+cannot be here, so <code>web</code> is built from the parts of theirs that are not: <code>Nginx.Edge</code>’s <code>edge_gate</code> and <code>SsoFront</code>’s <code>ssoShared</code>. It takes
+a certificate and never orders one.</p>
+<p><strong>A wrong document changes nothing.</strong> The loop alone does not give that: <code>DeclareInline</code> reports a directive it cannot read
+<em>after</em> the other entries of the batch, and the <code>down</code> of the entry it replaced still runs, so a typo in a changed entry took the
+old one off the machine. <code>Follow.checkingDocuments</code> runs as part of the verifier, after the signature: the round fails,
+the document before stays in force, a cached one is asked the same. Only this binary asks it (<code>hookDocument</code>).</p>
+<p><strong>How the format grows.</strong> <code>strict</code> refuses a field nobody knows, with its path. An older machine so refuses a newer document whole
+and keeps running what it had, and its status goes on naming the old document. Ignoring the field was weighed and refused: the field it skips may be
+the one that restricts something. No version number: a field is its own. The rules for a new field: optional, absent
+renders nothing, left out by <code>ToJSON</code> at its default (the ledger’s key is the encoded directive). A changed default
+(<code>signInImage</code>) is a restart on every machine that does not name it.</p>
+<ul>
+<li>
+<p><strong>One reading</strong>: every check is in <code>FromJSON</code>; <code>problems</code> encodes and reads again. <code>clashes</code> is what two entries of one document cannot both have
+and is asked over all of them together. Two <em>labels</em> that declare one file are not seen.</p>
+</li>
+<li>
+<p><strong><code>claimedFile</code></strong> refuses a file that is there without a claim (<code>/var/lib/salmon-recipes/files/HASH-OF-PATH</code>, holding the path): <code>filecontents</code>
+would overwrite <code>/etc/ssh/sshd_config</code> and, once the entry is taken out, delete it. The claim is written first. A file with the same bytes and mode already
+is left without a claim, so it stays at <code>down</code>; a later change of that entry is then refused.</p>
+</li>
+<li>
+<p><strong><code>salmon-app-NAME</code></strong> for units and containers, so a document cannot replace the machine’s <code>ssh.service</code>. The follower’s are
+<code>salmon-follow-NAME</code>, the sign-in’s is <code>salmon-sign-in</code>. 20 characters, as an account’s name has 31 at most.</p>
+</li>
+<li>
+<p><strong>A service’s drop-in</strong> (<code>UNIT.d/salmon.conf</code>) has what <code>Systemd.Service</code> has no field for: <code>DynamicUser=</code>, <code>StateDirectory=</code>, the environment,
+<code>KillMode=control-group</code> (the builtin’s is <code>process</code>, which leaves a script’s children running), an empty <code>Group=</code> for a named account. It is one of the files of <code>systemdServiceReading</code>.</p>
+</li>
+<li>
+<p><strong><code>staysUp</code></strong> waits 3 s and asks: a <code>Type=simple</code> unit is “started” even when its program is not there. Containers have <code>stillUp 3</code>.</p>
+</li>
+<li>
+<p><strong>All files first</strong>, even those nothing names: a program may read one the entry does not tie to it. The price: a file that fails holds back
+the services and containers of <em>its</em> entry. Two entries in one document are independent.</p>
+</li>
+<li>
+<p><strong>Ports are on the loopback</strong> unless public, and a public port under a site behind the sign-in is refused: it would go around it.</p>
+</li>
+<li>
+<p><strong><code>&quot;open&quot;: true</code> is always said</strong>; a site without it and without a <code>sign_in</code> is refused.</p>
+</li>
+<li>
+<p><strong><code>nginxFree</code></strong>: <code>Nginx.Edge</code> replaces the package’s <code>nginx.service</code>, so a machine whose nginx serves something else is refused.</p>
+</li>
+<li>
+<p><strong><code>given</code></strong> looks at the owner and mode of each secret, at every pass, and never reads it. The sign-in runs as uid 65532 with nothing mapped (system scope).</p>
+</li>
+<li>
+<p><strong>Known gaps</strong>: an entry taken out while the follower is stopped is never taken down (the follower’s own gap); TCP ports only; no
+user scope; no packages, timers or databases; a certificate has to come from somewhere else.</p>
+</li>
+<li>
+<p><strong><code>forgotten</code></strong>: a program that ends with an error when it is stopped (<code>traefik/whoami</code> exits 2) left its unit “failed” in systemd’s list after
+the entry was taken out, until a reboot. Found by the Layer 2 run; the node’s <code>down</code>, after the unit’s, is <code>reset-failed</code>.</p>
+</li>
+</ul>
+<p><strong>Run (2026-12-25, one laptop, rootless podman):</strong> Layer 0, <code>Test.RecipesSpec</code> (round trip, unknown field at every place, mistakes and their paths, no
+contents in public text, the unit, drop-in and quadlet by golden, claimed files), <code>Test.InitializerSpec</code>, and the hook in
+<code>Test.FollowRegistrySpec</code>. Layer 2, <code>Test.RecipesRemoteSpec</code> with the static musl binary: bootstrap, each kind published, changed, taken out, a wrong document, a
+file of somebody else’s, missing certificate and secrets, an open site and one behind the sign-in, all of it gone at the end.
+<strong>Not run:</strong> a real machine or a VM, arm64, a git or HTTP registry with this format, a sign-in that succeeds through a document, Google,
+<code>auth_file</code>, a service’s <code>user</code> and <code>directory</code>, a renewed certificate, the installation of podman and nginx. The guide’s example is read by a
+test and was never applied.</p>
+<h3 id="sreboxagentsexe-and-salmon-sites-config-agents-agents-exe-behind-the-shared-sign-in-card-9b048fe2"><code>SreBox.AgentsExe</code> and <code>salmon-sites config agents</code>: agents-exe behind the shared sign-in (card <code>9b048fe2</code>)</h3>
+<p>User guide: <code>resources/salmon-apps.md</code>, “salmon-sites config agents”. <code>SreBox.AgentsExe</code> (<code>salmon-ops-recipes</code>) is the service on
+its own machine; <code>AgentsHere</code>/<code>AgentsAt</code> in <code>SreBox.PublicSites</code> put its name behind the sign-in, here or over ssh
+(<code>RemoteBootstrap</code>, whose <code>there_before</code> carries the keys). Nothing existing renders differently.</p>
+<p><strong>The only way in.</strong> agents-exe runs without tokens of its own, so whoever reaches it uses it.</p>
+<ul>
+<li><code>serve --socket</code> is <em>in addition to</em> a TCP port, which cannot be turned off. The unit’s <code>ExecStartPre=+nft -f guard.nft</code>
+loads a table of its own that resets every connection to that port, loopback included, before the program starts; no table, no
+start. <code>agents-only-there</code> asks the port on every pass and loads the table again. <strong>Limit</strong>: <code>nft flush ruleset</code> (or stopping
+<code>nftables.service</code>) opens the port to local programs until the unit’s next start or the next <code>run up</code>. Nothing watches it.
+</li>
+<li>The declared port is below 32768: above, the kernel gives it to outgoing connections, whose answers the rule would reset.
+</li>
+<li>agents-exe makes its socket <code>0600</code>. nginx comes in by <code>NAME-front.socket</code> (<code>root:www-data 0660</code>) and <code>systemd-socket-proxyd</code> as the
+service’s account. So <code>www-data</code> (any other program of that account too), root and the account itself get in unasked.
+</li>
+<li><code>--cors-origin URL</code>: without it agents-exe refuses the page’s own requests, its <code>Origin</code> not being loopback; with it, other
+origins still get 403.
+</li>
+<li>The name is refused (<code>agentsAddition</code>) when the sites have no shared sign-in, or it is not one label under their domain.
+</li>
+</ul>
+<p><strong>The sites’ file is not edited.</strong> The name goes in <code>SITES.json.d/NAME.json</code> (<code>Addition</code>), which <code>readDeclaration</code> merges, so that
+<code>config sites</code> run again keeps it. No such directory: nothing changes. <code>agents-online</code> applies the merged sites as a nested
+<code>upTree</code>, after the service answers; <code>run down</code> applies them without the name first.</p>
+<p><strong>Keys.</strong> <code>KeySource</code> is the replaceable part: a constructor, plus a case in <code>sendKey</code> (the declaring machine’s nodes) and in
+<code>readKey</code> (the bytes, on the running machine). <code>FromFile</code>: <code>SecretDelivery</code> to <code>/var/lib/salmon-agents/NAME/keys/ID</code> (root, <code>0600</code>), then assembled
+into <code>keys.json</code> (the account, <code>0400</code>) at <code>up</code> time. <code>systemdServiceReading</code> compares times, so no digest exists. An
+<code>apiKeyId</code> that is not in agents-exe’s file is a call without authentication, not an error: <code>agentsProblems</code> checks the names, and
+refuses a login or query in an address and a key over plain http. <strong>Limit</strong>: a key dropped from the declaration leaves its uploaded file.</p>
+<p><strong>Templates</strong> depend on the slug and on whether there is a compaction, on nothing else; the values are one parameter per agent, in
+<code>--params-file</code> (visible in <code>GET /v1/agents</code> and kept with sessions). They are tried in <code>/etc/NAME/trial</code> first, as the account, with
+<code>agents-exe check</code>, <strong>which exits 0 when it cannot load an agent</strong>: its output is read. Found on the real run, where the first version
+trusted the exit code and a broken template took the service down.</p>
+<p><strong>Hardening</strong> leaves rootless podman working (for sessions in containers, below): no <code>NoNewPrivileges</code>, namespace,
+device, <code>/proc</code> or capability restriction. Not <code>ProtectHome=yes</code> but <code>InaccessiblePaths=-/home -/root</code>: <code>ProtectHome</code> takes <code>/run/user</code> away, and with
+<code>XDG_RUNTIME_DIR</code> elsewhere Ubuntu’s AppArmor profile stops pasta.</p>
+<p><strong>Run (2026-12-24)</strong>, an Ubuntu 26.04 virtual machine (ufw on, <code>salmon-sites</code> applied before, a self-made certificate, stand-ins
+for GitHub and for two LLM services), by the two commands of the guide over ssh:</p>
+<ul>
+<li>signed out: 302, a POST 401; after the sign-in the page, a chat turn on the first endpoint with the first key, an event stream live;
+</li>
+<li>compaction, asked for and past the size: the second endpoint, key and model, then the first again;
+</li>
+<li>the port refused to a user, root, the account, a container on the host’s network and from outside; both sockets refused to
+other accounts;
+</li>
+<li>the same directive twice, and <code>config sites</code> applied again: nothing restarted, the name kept. A key changed: one restart of agents-exe
+alone, the new key in use, the old one in no file, the session going on. The table deleted: put back;
+</li>
+<li>refused with the service untouched: a broken template, an empty key, a name of another domain;
+</li>
+<li>a reboot: everything back, sessions too. <code>run down</code>, twice: nginx’s files byte for byte those of before, no key left, sessions kept,
+and there after <code>run up</code>;
+</li>
+<li>keys in no argument, environment, unit, journal, session database or report; their SHA-256 in no journal, unit or report;
+</li>
+<li><code>podman run</code> as the account under the unit’s settings, with lingering, subuids and <code>XDG_RUNTIME_DIR</code> set by hand.
+Layer 0: <code>Test.AgentsExeSpec</code>, <code>Test.PublicSitesSpec</code>, <code>Test.NginxEdgeSpec</code>.
+</li>
+</ul>
+<p><strong>Not run</strong>: a real LLM service, a flavor other than <code>OpenAIv1</code>, a browser on the page, a real sign-in, <code>run serve</code>, a login other than one with
+passwordless sudo, an arm64 server, <code>--binaries</code>, an upgrade between two versions of agents-exe.</p>
+<p><strong>An endpoint without a key renders <code>&quot;key&quot;: &quot;&quot;</code></strong> (card <code>6d595e4b</code>; it was <code>&quot;none&quot;</code>): agents-exe is to warn about a name its key file
+does not have, and <code>&quot;&quot;</code> is the agreed “none on purpose”. Tried with the agents-exe binary against a stand-in: the agent loads and
+the request has no <code>Authorization</code>. Such a declaration’s <code>params.json</code> changes, which restarts agents-exe once; one with a key
+on every endpoint renders what it did.</p>
+<p><strong><code>FromOpenBao</code></strong> (card <code>6d595e4b</code>): <code>sendKey</code> makes no node, the running machine asks with the credential file named (root’s), at
+<code>up</code> and at every <code>check</code> of the key file. While the store is sealed, <code>run up</code> of agents-exe fails at that node and says so; the
+running service has its <code>keys.json</code> and goes on, also through its own restart. See <code>SreBox.OpenBao</code>.</p>
+<h4 id="sreboxagentsexesessions-a-rootless-podman-container-per-conversation-card-a9ee91fb"><code>SreBox.AgentsExe.Sessions</code>: a rootless Podman container per conversation (card <code>a9ee91fb</code>)</h4>
+<p>agents-exe runs on the machine, not in a container, and starts its containers itself; no socket is shared. Without <code>agents_sessions</code>
+the rendering is what it was, pinned by hash in <code>Test.AgentsExeSpec</code> (computed on the code before).</p>
+<p><strong>The account</strong> (<code>accountReady</code>): packages, a range of subordinate ids (<code>freeRange</code>: above all others of both files), lingering,
+its user manager started. <code>run down</code> disables lingering and stops the manager; it keeps the ids, because the files of the kept
+snapshots belong to them. <code>sessions.conf</code>, a second drop-in, has what needs the account’s number.</p>
+<ul>
+<li><strong>agents-exe runs in a scope of the account’s user manager</strong> (<code>amongItsContainers</code>: <code>systemd-run --user --scope</code>). Found on the real
+run: from a system service’s control group <code>podman run</code> works and <code>podman exec</code> gets <code>cgroup.procs: Permission denied</code>, as a process may
+only be moved from below a group its user owns. The unit still has the process id, the mounts and the restart policy, but <strong>a
+resource limit put on the unit would not hold for the program</strong>.
+</li>
+<li><code>ExecStartPre=+runuser ... podman unshare true</code>: the first Podman command of a boot makes the namespace all others join. Made in the
+unit, it would have the unit’s private view of the files.
+</li>
+</ul>
+<p><strong>Images</strong> (<code>Podman.buildImageFrom</code>): the Containerfile’s text is in the directive and on Podman’s stdin, so there is no context to
+<code>COPY</code> from. A label has the text’s hash and <code>check</code> reads it. A pulled image is <code>FROM X</code>, so agents name one kind of image. The
+unit’s files wait for the images, but the unit does not read them: a rebuild restarts nothing. A container keeps the image it was made from.</p>
+<p><strong>What a container reaches</strong> (<code>guardRules</code>): pasta connects as the account, so <code>meta skuid</code> on the account holds for the
+containers as well. Refused: every address of the machine, private, shared and link-local networks. Accepted: port 53 anywhere, <code>reach</code>, and
+loopback, <strong>for the account’s own processes only</strong>: pasta forwards no loopback. <code>skuid</code> is empty on packets the kernel sends without a
+socket, hence a chain entered on a match and not a rule on “not”. pasta gives the container the machine’s own main address: a
+container that connects to it talks to itself, and reaches the machine at <code>host.containers.internal</code>. Test there.</p>
+<ul>
+<li>agents-exe is under the same rules. <code>agents-endpoints</code> asks as the account and as root, and fails, naming <code>reach</code>, when only the account is refused.
+</li>
+<li><code>nft flush ruleset</code> opens this until the next start or <code>run up</code>, as for the port.
+</li>
+</ul>
+<p><strong>The disk limit</strong> (<code>trimScript</code>, a job every ten minutes as the account): it measures the store without the layers of images that
+are no snapshot. It removes, oldest first and each session’s newest last, only what has the label <code>agents-exe.host=NAME</code> <strong>and</strong> the exact name
+agents-exe gives; <code>podman rm</code> without force refuses the rest. If Podman or <code>du</code> fails nothing is removed. agents-exe’s own
+<code>--session-sandbox-disk-quota-mb</code> is not used: it counts the base image again in each snapshot, and frees only snapshots of the session that asks.
+<strong>Limits</strong>: a running container’s disk is not bounded; a session whose snapshot went stays failed until <code>recover</code> with <code>discard</code>.</p>
+<p>Each file of <code>/usr/local/lib/NAME</code> but the binary has a directory of its own: <code>run down</code> removes a file’s directory with it. The first
+version had the script beside the binary, and <code>run down</code> failed on a directory that was not empty.</p>
+<p><strong>Taking <code>sessions</code> out of <code>agents.json</code></strong> leaves the drop-in, the timer and lingering: <code>run down</code> with the old file first.</p>
+<p><strong>Run (2026-12-24)</strong>, an Ubuntu 26.04 virtual machine (Podman 5.7), a stand-in for the LLM, the guide’s commands over ssh, two images
+(one built, one pulled):</p>
+<ul>
+<li>a session runs a script, on both images; memory and CPU limits in its control group;
+</li>
+<li>from inside: https to the internet works; refused at <code>host.containers.internal</code> and the bridge’s address: agents-exe’s port, a service on all
+addresses, one on loopback, ssh, nginx; also the network’s gateway and the metadata address. With the table deleted the service, ssh and the
+gateway answer; with it back they do not. <code>reach</code> opens the named port and not the next one;
+</li>
+<li>the state, the key file and another user’s file: not there, also by <code>/proc/1/root</code>; no <code>mount</code>, no device node, the tool’s directory read-only;
+</li>
+<li>a reboot: the session goes on with its files, in the snapshot’s image;
+</li>
+<li>an image built again with a session running: same agents-exe process, the session keeps image and background process, a new one gets the new image;
+</li>
+<li>the same directive twice: nothing restarted or built;
+</li>
+<li>idle for five minutes: saved, removed, and back with its files at the next message; one conversation past <code>running</code> is refused;
+</li>
+<li>a limit of 100 MB with 260 used: six snapshots removed; another image and stopped container of the account, the images and the running
+session’s snapshot kept. <code>discard</code>, then <code>resume</code>: the session starts again from the image;
+</li>
+<li>the service restarted (containers saved) and killed with <code>SIGKILL</code> (the container and its process go on);
+</li>
+<li><code>run down</code> twice, <code>run up</code>: the sessions go on. The key in no argument, environment or report.
+Layer 0: <code>Test.AgentsExeSpec</code>, with the trim script against a stand-in for Podman (QuickCheck).
+</li>
+</ul>
+<p><strong>Not run</strong>: a real LLM service, <code>run serve</code>, Debian or Podman 4, an image of a registry with a login, an
+IPv6 address of the internet, a script that tries to break out of its container.</p>
+<h3 id="sreboxopenbao-sreboxopenbaoclient-salmon-openbao-a-secret-store-card-6d595e4b"><code>SreBox.OpenBao</code>, <code>SreBox.OpenBao.Client</code>, <code>salmon-openbao</code>: a secret store (card <code>6d595e4b</code>)</h3>
+<p>User guide: <code>resources/salmon-apps.md</code>, “salmon-openbao”. OpenBao 2.7.4 in a quadlet, raft storage on the machine’s disk.</p>
+<p><strong>Who holds the shares and the root token.</strong> <code>sys/init</code> is asked with the holders’ OpenPGP public keys, so its answer has only
+encrypted shares and an encrypted token: salmon never has one in the clear, and <code>encryptedPart</code> keeps nothing that is not an
+OpenPGP message. No option takes them unencrypted. The files wait in <code>/etc/NAME/handover</code> (root’s) until the holders take them.</p>
+<ul>
+<li>The root token is given back for one <code>run up</code>, in <code>/run</code> (memory), and <code>configured</code> revokes and removes it. <strong>It does so also when there is
+nothing to change</strong> (<code>check</code> fails while the file is there): found by hand, where a token given for nothing stayed there, valid.
+</li>
+<li>Any later change of the clients needs another token: <code>keeper</code> may begin one (<code>sys/generate-root-token</code>; the unauthenticated way is off by
+default), the holders’ shares finish it, and it comes out encrypted too. <code>root-share</code>
+gives a share only to the attempt this machine began (its nonce), so another one begun with a stolen <code>keeper.json</code> gets none.
+</li>
+<li>Not offered: the <code>static</code> seal, a key file on the same machine that opens the store by itself. It protects a stolen copy of the
+storage and nothing else, and it would be salmon keeping the key.
+</li>
+</ul>
+<p><strong>After a start it is sealed</strong>: a reboot, another image, configuration or certificate. <code>run up</code> waits at a question (exit 75; <code>--ask</code> stays).
+So an unchanged declaration must never restart the container. The first version did, on every pass: <code>openssl x509 -checkip -checkend</code>
+answers only the second, the certificate was made again, and the unit watches it. One call each now, and the test compares container ids.</p>
+<p><strong>Never twice.</strong> <code>initialised</code> refuses when OpenBao says “not initialised” and the machine has the record, the handover or a credential of
+an earlier one. The answer to <code>sys/init</code> is given a single time, so room for it is made on the disk before, and it is synced before the
+record is written. <strong>Limit</strong>: a crash between the two leaves a store nobody can open, and empty; the record is not there, so it says “initialised” and
+waits for shares that do not exist: remove <code>/var/lib/NAME/store</code>.</p>
+<p><strong>One policy per client</strong>, <code>salmon-CLIENT</code>: exactly the declared paths of <code>kv/</code> (version 2; reading apart from writing), its own policy
+and role (so that <code>check</code> needs no other right), and giving its token back. Tokens live 120 s. A path’s <code>*</code> is only allowed as the
+last word. <code>secret_id</code>s do not end: to replace one, remove its file and <code>run up</code> with a root token, which retires the others of that client.
+Roles that are not declared are removed only when their policy has salmon’s first line.</p>
+<p><strong>The client</strong> (<code>SreBox.OpenBao.Client</code>) is in this process: nothing in an argument. It trusts the server’s own certificate alone, follows no
+redirect and no proxy. <strong>OpenBao’s error texts are never quoted</strong> (they can repeat the request): a status and our own words.</p>
+<p><strong>The restore</strong> (<code>snapshot-force</code>) wants an initialised store with nothing in it and a root token. It answers seconds before it seals: a share
+given in between was answered “open already”, so <code>restoreBackup</code> waits for the seal.</p>
+<p><strong>Swap</strong>: OpenBao no longer locks its memory; the container has <code>--memory-swap</code> equal to <code>--memory</code>, so none.</p>
+<p><strong>Run (2026-12-25)</strong></p>
+<ul>
+<li><code>Test.OpenBaoSpec</code>, Layer 2: a real 2.7.4 in a rootless container of the user’s systemd, real <code>gpg</code> keys of three holders, twice: initialised;
+a wrong share, two of three; set up, the token refused afterwards; a second run, same container; written, read, refused elsewhere;
+agents-exe’s key file from it, and the real agents-exe sending that key to a stand-in for an LLM service; a restart, sealed, opened;
+a client added, one removed and shut out, with a token two holders made; a backup; <code>run down</code> and <code>up</code>; the store moved away: refused;
+restored in another place, opened with the old shares, read. Then no share, token, value or secret id, nor their base64, hex or SHA-256,
+in the reports, the units, the journal, the audit log and any file but the credentials. It needs the image on the machine and says so when it skips.
+</li>
+<li>By hand, the binary as root in system scope, in a privileged rootless container with systemd and a nested Podman: the guide’s commands from
+the first start to the restore on a second such container, <code>run up --ask</code> on a terminal, and that container restarted in place of a reboot.
+</li>
+<li>Layer 0: declarations, public keys, policies (QuickCheck), rendering.
+</li>
+</ul>
+<p><strong>Not run</strong>: a real server or its reboot, ssh, a client on another machine, <code>run serve</code>, another image than 2.7.4 (so no upgrade),
+<code>salmon-sites config agents</code> as a whole with a key from the store, arm64, a disk that fills up.</p>
+<p><strong>Limits</strong>: one server. One audit device, not rotated: when it cannot be written OpenBao answers nothing. The certificate is self-made, for
+ten years, and made again (a restart, sealed) in its last thirty days. In system scope the container’s user 100 is the host’s user 100; the
+parent directory is root’s <code>0700</code>. Holders are those of the initialisation. A snapshot goes through memory, and OpenBao limits a request’s size.</p>
 <h3 id="sreboxtunnelledapp-an-app-in-a-container-behind-the-tunnel-card-46704d46-item-3"><code>SreBox.TunnelledApp</code>: an app in a container behind the tunnel (card <code>46704d46</code>, item 3)</h3>
 <p><code>salmon-sites config app --file app.json | salmon-sites run up</code>, on the machine without a public address, as the user who
 owns the containers: no root. The app and <code>SreBox.TunnelSidecar</code>’s kit as two user quadlets, plus what the sidecar takes
@@ -11735,6 +12197,85 @@ and no new listening port; from the hub only the declared port answers. With the
 app was back after 101 s, without touching the laptop: the kit keeps its old session until it ages out (up to about 200 s,
 see “<code>rs/salmon-tunnel-kit</code>”). Layer 0: <code>Test.TunnelledAppSpec</code>. <strong>Not run</strong>: a reboot of the laptop, a change of its network,
 <code>run down</code>, sleep and wake. An app whose program exits non-zero on SIGTERM shows as <code>failed</code> when stopped.</p>
+<p><strong><code>site</code>: a folder of generated pages (card <code>2e98cddb</code>).</strong> <code>app_site</code>, optional; without it the JSON, both quadlets and
+the graph are what they were. User guide: <code>resources/salmon-apps.md</code>, “salmon-sites config app”. <code>image</code> is then nginx,
+always <code>hardened</code>, <code>UserNS=keep-id</code> with the operator as the image’s uid 101 (as <code>SreBox.Experiments</code>’ gateway: nginx as
+root wants <code>CAP_SETGID</code>), on a configuration salmon writes to <code>state_dir/site.conf</code>.</p>
+<ul>
+<li><strong>One field changes the site</strong>: <code>/srv/site</code> inside is the same whatever the folder, so another value is one changed
+<code>Volume=</code> line and one restart.
+</li>
+<li><strong>The bind is of one directory, by inode</strong>: rebuild in place. A folder moved into its place is not seen before a restart.
+</li>
+<li><strong><code>siteProblems</code></strong> (no <code>index.html</code>, or <code>.git</code>/<code>kitchen-sink.json</code> in it) is read by each <code>up</code>, before the quadlet.
+</li>
+<li>nginx listens on the container’s loopback only, where the kit is.
+</li>
+<li><strong>Headers</strong>, on errors too: <code>noindex</code>, <code>no-referrer</code>, <code>private, no-store</code>, and a content policy of <code>'self'</code> (inline scripts
+allowed, kitchen-sink’s pages have some), which is what stops a page from calling another site with its address.
+<code>X-Accel-Buffering: no</code> is for the hub’s nginx, which may otherwise put a large answer in a temporary file.
+</li>
+<li>It is no access control: the hub’s <code>sign_in</code> is. Its tunnel address must be in no project without one.
+</li>
+</ul>
+<p><strong>Run (2026-12-25)</strong>: a kitchen-sink site of 161 files on the laptop of the entry above, with a kit and a tunnel address of its
+own, behind the hub’s Google front. Layer 0: <code>Test.TunnelledAppSpec</code>. Live, from outside: 12 kinds of file, on every declared name, an
+undeclared one and the server’s address with a made-up <code>Host</code>, and with forged identity headers, session cookie and callback:
+no file of the site came back. <code>up</code> twice restarts nothing; stopped and taken down, the address does not answer; another <code>site</code> is one apply; a rebuild
+in place needs no restart; the laptop has the same listening ports, addresses and routes. The signed-in path in
+containers, with this configuration, oauth2-proxy <code>v7.15.0</code> and a stand-in for Google: the listed account reads the site, another is a
+403, the site stopped is a 502 page. In Firefox, without the sign-in, the policy denied the one image from another site.
+<code>X-Accel-Buffering</code> passes the front and is consumed by the edge; no temporary file was seen at the edge <strong>with or without</strong> it
+(60 MB to a slow client), so that it is needed is not shown. <strong>Not run</strong>: a real Google session on the site; a sleep and wake;
+a site whose pages need another one (an embedded video, a font).</p>
+<p><strong><code>rebuild</code>: the site built again when its source has changed (feature <code>567830ed</code>, <code>SreBox.SiteRebuild</code>).</strong> <code>app_rebuild</code>,
+optional, beside <code>site</code>; without it every node and both quadlets are what they were (hashes taken from the code before the
+field, <code>Test.TunnelledAppSpec</code>). User guide: <code>resources/salmon-apps.md</code>, “Rebuild the site when its source changes”. A user
+<code>Systemd.Job</code> and its timer, <code>NAME-rebuild</code>, on a bash script salmon writes in <code>state_dir</code>; the build itself is the
+caller’s command, which writes the served folder and must leave it alone when it fails.</p>
+<ul>
+<li><strong>The timer is a calendar one</strong>, since <code>Persistent=</code> applies to no other, so the period divides an hour or a day. The
+whole decision is in the script: a run by hand (<code>rebuild --force</code>) then has the same lock and the same records.
+</li>
+<li><strong>“Changed”</strong> is a hash of names, kinds, link targets and contents, and of the declaration’s command and paths. Contents
+are read again only when a name, size, mtime or ctime moved (<code>rebuild.seen</code>). The hash recorded after a good build is the one
+from <strong>before</strong> it, so an edit during a build is one more build and never a lost one.
+</li>
+<li><strong>The attempt is recorded before the build starts</strong>: one that is killed or times out (an hour) waits like one that failed.
+While the source of the failure stands, each tick exits 1 without building, so the unit does not read as healthy
+between two attempts. The wait is one period, doubled each time, six hours at most (<code>retryWait</code>).
+</li>
+<li><strong><code>update</code></strong>, optional: a command run under the lock before the hash, e.g. a <code>git fetch</code> into a copy of its own. It runs at every
+tick, also while a failed source waits, since what it brings may be the fix. Its failure exits 1 before anything is recorded:
+no failed build, no wait. <code>git</code> needs <code>gc.autoDetach=false</code> and <code>maintenance.autoDetach=false</code> there, or its housekeeping
+keeps the lock.
+</li>
+<li><strong>The lock is inherited by the build</strong> (<code>flock</code> on a descriptor left open): it lasts as long as any process of the build. A
+build that leaves a daemon behind would hold it for ever by hand; under systemd the unit’s end kills what is left.
+</li>
+<li><strong>The journal gets no line of the build</strong>, whose output may quote a page: <code>rebuild.log</code>, <code>0600</code>. The unit’s lines, <code>help</code> and
+<code>notes</code> do not name the source either.
+</li>
+<li><code>env -i</code>: what a desktop session imported in the user’s manager does not reach the build.
+</li>
+<li><code>Job.jobLowPriority</code> (<code>Nodes/Systemd/Job.hs</code>, off and rendering nothing by default): <code>CPUWeight=idle</code> is the line that
+counts, because units have cgroups of their own and <code>Nice=</code> only ranks processes inside one.
+</li>
+<li><code>run down</code> keeps the records and the log, as it keeps the key. <code>up</code> prunes nothing: a field taken out leaves its timer.
+</li>
+<li>Not detected: a build that exits 0 with a page missing. That is the command’s to say.
+</li>
+</ul>
+<p><strong>Run (2026-12-26)</strong>, on a laptop (systemd 259), the user’s own manager. An invented site with a period of a minute, containers
+included: a changed, a deleted and an added file were right on the served pages at the next tick; no change, no build; a
+broken file gave a failed unit, the old pages and none of its text in the journal; mended, built at the next tick; a second
+<code>up</code> restarted nothing; a tick missed while the timer was stopped was made up for when it started; <code>run down</code> left the key
+and the records only. Then on a real kitchen-sink site (257 MB of source): <code>up</code> added the timer without restarting the two containers,
+a build of some minutes ran under it, a second start beside it did nothing and one with <code>--force</code> waited its turn.
+With <code>update</code> fetching a sparse, shallow copy of the source, the timer’s own next run brought in and served the pages that were
+missing, in six minutes for 100 s of processor time on a busy machine, the containers still the same ones.
+Layer 0 and the script itself against a model (random edits, renames, deletions, failures, waits): <code>Test.SiteRebuildSpec</code>.
+<strong>Not run</strong>: a real sleep and wake, a reboot, a login without linger, a fetch that fails or hangs on a real network, a build that reaches the hour, a systemd before 259.</p>
 <h3 id="sreboxdnsfanout-one-name-several-a-records-for-several-nginx-lbs-feature-61f4c7ea"><code>SreBox.DnsFanout</code> (one name, several A records, for several nginx LBs; feature <code>61f4c7ea</code>)</h3>
 <p>Step 4 of <code>specs/pg-ha-control-plane.md</code>’s plan, §6’s “DNS fan-out first”: one name answered with every
 load-balancer box’s address, clients choosing among them. Pure; the nodes that publish it are the existing ones.</p>

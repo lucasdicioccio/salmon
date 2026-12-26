@@ -47,7 +47,7 @@ Salmon already has most of the _leaf_ building blocks this needs; nothing below 
 ```html
 <table>
 <tr><th>Diagram box</th><th>Existing code</th></tr>
-<tr><td>pg primary/standby, WAL streaming</td><td><code>Salmon.Builtin.Nodes.Postgres</code> (<code>primaryReplicationSetup</code>/<code>standbyReplicationSetup</code>/<code>replicationUser</code>/<code>EnsurePhysicalReplicationSlot</code>) — exercised today only by the hand-run <code>salmon-postgres-replication-fixture</code>, not wired into a real recipe</td></tr>
+<tr><td>pg primary/standby, WAL streaming</td><td><code>Salmon.Builtin.Nodes.Postgres</code> (<code>primaryReplicationSetup</code>/<code>standbyReplicationSetup</code>/<code>replicationUser</code>/<code>EnsurePhysicalReplicationSlot</code>); the first two are deprecated since, in favour of <code>SreBox.PostgresPair</code></td></tr>
 <tr><td>bouncer.a / bouncer.b</td><td><code>Salmon.Builtin.Nodes.PgBouncer</code> — takes plain host/port/dbname/user/password, deliberately decoupled from how the upstream cluster was provisioned</td></tr>
 <tr><td>LB</td><td><code>Salmon.Builtin.Nodes.Nginx</code> — vhost list → upstream group, reverse proxy. Nothing HA (keepalived/VRRP) for "load-balancer(s)" plural yet</td></tr>
 <tr><td>DNS</td><td><code>SreBox.MicroDNS</code>, <code>SreBox.DNSRegistration</code></td></tr>
