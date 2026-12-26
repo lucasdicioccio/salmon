@@ -35,6 +35,7 @@ library
                    , SreBox.TunnelHost
                    , SreBox.TunnelKitJoin
                    , SreBox.TunnelledApp
+                   , SreBox.SiteRebuild
                    , Salmon.Builtin.Nodes.Acme
                    , Salmon.Builtin.Nodes.PgTurret
     build-depends:    base >=4.16.3.0
@@ -123,6 +124,7 @@ test-suite salmon-ops-recipes-experimental-test
                     , Test.KitchenSinkEdgeSpec
                     , Test.PublicSitesSpec
                     , Test.TunnelledAppSpec
+                    , Test.SiteRebuildSpec
     -- puts salmon-tunnel on the PATH of `cabal test` (Test.TunnelLayer2Spec bind-mounts it)
     build-tool-depends: salmon-ops-recipes-experimental:salmon-tunnel
     build-depends:    base

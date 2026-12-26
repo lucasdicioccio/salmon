@@ -12054,6 +12054,45 @@ containers, with this configuration, oauth2-proxy `v7.15.0` and a stand-in for G
 (60 MB to a slow client), so that it is needed is not shown. **Not run**: a real Google session on the site; a sleep and wake;
 a site whose pages need another one (an embedded video, a font).
 
+**`rebuild`: the site built again when its source has changed (feature `567830ed`, `SreBox.SiteRebuild`).** `app_rebuild`,
+optional, beside `site`; without it every node and both quadlets are what they were (hashes taken from the code before the
+field, `Test.TunnelledAppSpec`). User guide: `resources/salmon-apps.md`, "Rebuild the site when its source changes". A user
+`Systemd.Job` and its timer, `NAME-rebuild`, on a bash script salmon writes in `state_dir`; the build itself is the
+caller's command, which writes the served folder and must leave it alone when it fails.
+
+- **The timer is a calendar one**, since `Persistent=` applies to no other, so the period divides an hour or a day. The
+  whole decision is in the script: a run by hand (`rebuild --force`) then has the same lock and the same records.
+- **"Changed"** is a hash of names, kinds, link targets and contents, and of the declaration's command and paths. Contents
+  are read again only when a name, size, mtime or ctime moved (`rebuild.seen`). The hash recorded after a good build is the one
+  from **before** it, so an edit during a build is one more build and never a lost one.
+- **The attempt is recorded before the build starts**: one that is killed or times out (an hour) waits like one that failed.
+  While the source of the failure stands, each tick exits 1 without building, so the unit does not read as healthy
+  between two attempts. The wait is one period, doubled each time, six hours at most (`retryWait`).
+- **`update`**, optional: a command run under the lock before the hash, e.g. a `git fetch` into a copy of its own. It runs at every
+  tick, also while a failed source waits, since what it brings may be the fix. Its failure exits 1 before anything is recorded:
+  no failed build, no wait. `git` needs `gc.autoDetach=false` and `maintenance.autoDetach=false` there, or its housekeeping
+  keeps the lock.
+- **The lock is inherited by the build** (`flock` on a descriptor left open): it lasts as long as any process of the build. A
+  build that leaves a daemon behind would hold it for ever by hand; under systemd the unit's end kills what is left.
+- **The journal gets no line of the build**, whose output may quote a page: `rebuild.log`, `0600`. The unit's lines, `help` and
+  `notes` do not name the source either.
+- `env -i`: what a desktop session imported in the user's manager does not reach the build.
+- `Job.jobLowPriority` (`Nodes/Systemd/Job.hs`, off and rendering nothing by default): `CPUWeight=idle` is the line that
+  counts, because units have cgroups of their own and `Nice=` only ranks processes inside one.
+- `run down` keeps the records and the log, as it keeps the key. `up` prunes nothing: a field taken out leaves its timer.
+- Not detected: a build that exits 0 with a page missing. That is the command's to say.
+
+**Run (2026-12-26)**, on a laptop (systemd 259), the user's own manager. An invented site with a period of a minute, containers
+included: a changed, a deleted and an added file were right on the served pages at the next tick; no change, no build; a
+broken file gave a failed unit, the old pages and none of its text in the journal; mended, built at the next tick; a second
+`up` restarted nothing; a tick missed while the timer was stopped was made up for when it started; `run down` left the key
+and the records only. Then on a real kitchen-sink site (257 MB of source): `up` added the timer without restarting the two containers,
+a build of some minutes ran under it, a second start beside it did nothing and one with `--force` waited its turn.
+With `update` fetching a sparse, shallow copy of the source, the timer's own next run brought in and served the pages that were
+missing, in six minutes for 100 s of processor time on a busy machine, the containers still the same ones.
+Layer 0 and the script itself against a model (random edits, renames, deletions, failures, waits): `Test.SiteRebuildSpec`.
+**Not run**: a real sleep and wake, a reboot, a login without linger, a fetch that fails or hangs on a real network, a build that reaches the hour, a systemd before 259.
+
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 
 Step 4 of `specs/pg-ha-control-plane.md`'s plan, §6's "DNS fan-out first": one name answered with every

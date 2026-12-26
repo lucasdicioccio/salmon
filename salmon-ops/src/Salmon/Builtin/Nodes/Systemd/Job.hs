@@ -191,6 +191,11 @@ data Job
     , jobTimeout :: Maybe Int
     -- ^ @TimeoutStartSec=@ in seconds: how long one run may take. systemd's
     -- default for a oneshot unit is no limit at all.
+    , jobLowPriority :: Bool
+    -- ^ gives way to everything else: @Nice=19@, @IOSchedulingClass=idle@ and
+    -- @CPUWeight=idle@. The last one is what counts between units, whose
+    -- shares @Nice=@ does not change (a systemd before 252 logs that it does
+    -- not know the value, and goes on). 'False' renders nothing.
     , jobStamp :: Maybe FilePath
     -- ^ a file the unit keeps as the record of its last successful run, for
     -- 'completedRun' to read where systemd's own memory does not reach (see
@@ -224,6 +229,7 @@ job name command =
         , jobEnvironment = []
         , jobEnvFile = Nothing
         , jobTimeout = Nothing
+        , jobLowPriority = False
         , jobStamp = Nothing
         }
 
@@ -250,6 +256,7 @@ renderJobService j =
             , ["WorkingDirectory=" <> Text.pack d | d <- maybeToList j.jobWorkingDir]
             , ["Environment=" <> assignment k v | (k, v) <- j.jobEnvironment]
             , ["EnvironmentFile=" <> Text.pack f | f <- maybeToList j.jobEnvFile]
+            , if j.jobLowPriority then ["Nice=19", "IOSchedulingClass=idle", "CPUWeight=idle"] else []
             , ["TimeoutStartSec=" <> Text.pack (show t) | t <- maybeToList j.jobTimeout]
             , ["ExecStartPre=" <> command ["touch", Text.pack (stampRunning s)] | s <- maybeToList j.jobStamp]
             , ["ExecStart=" <> command j.jobCommand]
