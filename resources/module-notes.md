@@ -534,6 +534,18 @@ with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the
 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2
 suites (no edge image here).
 
+## `experiments/acme-http01/`: a certificate by HTTP-01 with the published packages (feature `a4cb9ce9`)
+
+A program of its own, with its own `cabal.project`: nothing in the repository builds it or depends on it. It shows that
+`acme-not-a-joke-warp` 0.1.0.0 (whose default challenge is HTTP-01), on `acme-not-a-joke-wai` 0.1.0.1 and
+`acme-not-a-joke` 0.3.0.0, gets and renews a Let's Encrypt certificate behind an nginx that passes on only
+`/.well-known/acme-challenge/` of one name. What was run, the errors seen and what was not run are in its README.
+
+- **No recipe has this.** The nginx lines were written by hand on the server for the test and removed after it:
+  `Nginx.Edge` sends all of port 80 to https, and `SreBox.PublicSites` uses TLS-ALPN-01, which needs no port 80.
+- The library's certificate manager reports every refused proof as "the ACME server could not validate the challenge".
+  The reason is in the authorization, which the program's `explain` mode fetches.
+
 ## `experiments/purescript-purust/`: a PureScript port of the core, compiled with purust (feature `5b569ad9`)
 
 **Not a package of anything**: outside `cabal.project`, outside the `rs/` cargo workspace, built by

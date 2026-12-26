@@ -1,0 +1,8 @@
+-- Its own project: nothing in the repository's cabal.project refers to it.
+packages: .
+
+-- The published packages this experiment is about, exactly.
+constraints:
+  acme-not-a-joke ==0.3.0.0,
+  acme-not-a-joke-wai ==0.1.0.1,
+  acme-not-a-joke-warp ==0.1.0.0
