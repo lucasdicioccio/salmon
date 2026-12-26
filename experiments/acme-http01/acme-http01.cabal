@@ -1,0 +1,22 @@
+cabal-version:      2.4
+name:               acme-http01
+version:            0
+synopsis:           A page served with a certificate obtained by HTTP-01
+license:            BSD-3-Clause
+build-type:         Simple
+
+executable acme-http01
+    main-is:            Main.hs
+    ghc-options:        -Wall -threaded
+    default-language:   GHC2021
+    default-extensions: OverloadedRecordDot OverloadedStrings
+    build-depends:
+        acme-not-a-joke,
+        acme-not-a-joke-wai,
+        acme-not-a-joke-warp,
+        base,
+        bytestring,
+        http-types,
+        text,
+        wai,
+        warp,

@@ -42,6 +42,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `specs/purescript-purust-study.md` and `specs/purescript-purust-round-two.md` (a PureScript port of
   `salmon-core`, `foldDag` and `salmon-migrator`, compiled with purust), kept to repeat their
   measurements. Outside every build; see its README.
+- `experiments/acme-http01/`: one small program that gets a Let's Encrypt certificate by HTTP-01 with the
+  published `acme-not-a-joke-*` packages. Its own `cabal.project`, outside every build; see its README.
 
 ## Build and test
 
