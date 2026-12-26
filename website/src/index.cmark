@@ -17,6 +17,9 @@
 
 # salmon
 
+Salmon's development is [sponsored](/sponsors.html) by
+[Koli SAS](https://www.getkoli.co/) and [Buckette](https://www.buckette.co/).
+
 Yet another approach to xyz-dependencies: express provisioning, CI/CD and
 general infrastructure operations as DAGs of idempotent operations ("ops"),
 with uniform `up`/`down`/`check` semantics whether a node is as small as
@@ -114,8 +117,6 @@ reach each builtin and recipe.
 [the tunnel's modes](/log-tunnel-modes.html) and
 [four ways to put an app online](/log-live-lab.html): how far each part has been
 taken, and what has actually been run.
-
-**Sponsors.** [Koli SAS and Buckette](/sponsors.html).
 
 <script src="js/topicgraph.js"></script>
 
