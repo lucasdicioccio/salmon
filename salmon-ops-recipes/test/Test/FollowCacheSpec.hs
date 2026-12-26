@@ -138,6 +138,7 @@ withFollowing root knobs labels body = do
                 , Follow.followCache = knobs.knobCache
                 , Follow.followRefuseOlder = knobs.knobRefuseOlder
                 , Follow.followVerify = Follow.noVerifier
+                , Follow.followElect = Nothing
                 }
         producers =
             [ Follow.follower followReporter pk modeVar appliedVar follow (putMVar gate ())

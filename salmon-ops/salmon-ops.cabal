@@ -51,6 +51,7 @@ library
                    , Salmon.Actions.Follow.Registry.Http
                    , Salmon.Actions.Follow.Scheduler
                    , Salmon.Actions.Follow.Signature
+                   , Salmon.Actions.Follow.Switch
                    , Salmon.Actions.Help
                    , Salmon.Actions.Serve
                    , Salmon.Actions.Serve.Events
@@ -75,6 +76,7 @@ library
                    , Salmon.Builtin.Question
                    , Salmon.Builtin.CommandLine
                    , Salmon.Builtin.Console
+                   , Salmon.Builtin.Platform
                    , Salmon.Builtin.RoleSupervisor
                    , Salmon.Builtin.Helpers
                    , Salmon.Builtin.Migrations

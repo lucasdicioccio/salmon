@@ -3197,6 +3197,74 @@
           "error"
         ]
       },
+      "Serve_binary": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "binary"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "trial",
+              "switching",
+              "kept"
+            ],
+            "description": "`running`: this binary is the one its documents name, or they name none. `trial`: started from a document, its first pass not over. `switching`: another one is being fetched, checked or started. `kept`: another one was asked for and could not be used."
+          },
+          "running": {
+            "type": "string",
+            "description": "SHA-256 of the program that runs."
+          },
+          "named": {
+            "type": "boolean",
+            "description": "Whether a document named it; false for the one installed there."
+          },
+          "wanted": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the one a document asks for."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label of that document."
+          },
+          "document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its id."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the running one was kept."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "state",
+          "running",
+          "named",
+          "wanted",
+          "label",
+          "document",
+          "why"
+        ],
+        "description": "Only with `--follow-switch`."
+      },
       "Follow_following": {
         "type": "object",
         "properties": {
@@ -3578,6 +3646,74 @@
           "error"
         ]
       },
+      "Follow_binary": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "follow"
+          },
+          "kind": {
+            "const": "binary"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "trial",
+              "switching",
+              "kept"
+            ],
+            "description": "`running`: this binary is the one its documents name, or they name none. `trial`: started from a document, its first pass not over. `switching`: another one is being fetched, checked or started. `kept`: another one was asked for and could not be used."
+          },
+          "running": {
+            "type": "string",
+            "description": "SHA-256 of the program that runs."
+          },
+          "named": {
+            "type": "boolean",
+            "description": "Whether a document named it; false for the one installed there."
+          },
+          "wanted": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the one a document asks for."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label of that document."
+          },
+          "document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its id."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the running one was kept."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "state",
+          "running",
+          "named",
+          "wanted",
+          "label",
+          "document",
+          "why"
+        ],
+        "description": "Only with `--follow-switch`."
+      },
       "UpDownReport": {
         "oneOf": [
           {
@@ -3866,6 +4002,9 @@
           },
           {
             "$ref": "#/components/schemas/Serve_sink-failed"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_binary"
           }
         ],
         "description": ""
@@ -3913,6 +4052,9 @@
           },
           {
             "$ref": "#/components/schemas/Follow_cache-failed"
+          },
+          {
+            "$ref": "#/components/schemas/Follow_binary"
           }
         ],
         "description": ""
@@ -4051,6 +4193,9 @@
           },
           "seq": {
             "type": "integer"
+          },
+          "binary": {
+            "$ref": "#/components/schemas/Binary"
           }
         },
         "required": [
@@ -4061,6 +4206,66 @@
           "seq"
         ],
         "description": "What `status --json` prints, plus `seq` (see DagResponse)."
+      },
+      "Binary": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "trial",
+              "switching",
+              "kept"
+            ],
+            "description": "`running`: this binary is the one its documents name, or they name none. `trial`: started from a document, its first pass not over. `switching`: another one is being fetched, checked or started. `kept`: another one was asked for and could not be used."
+          },
+          "running": {
+            "type": "string",
+            "description": "SHA-256 of the program that runs."
+          },
+          "named": {
+            "type": "boolean",
+            "description": "Whether a document named it; false for the one installed there."
+          },
+          "wanted": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the one a document asks for."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label of that document."
+          },
+          "document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its id."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the running one was kept."
+          }
+        },
+        "required": [
+          "state",
+          "running",
+          "named",
+          "wanted",
+          "label",
+          "document",
+          "why"
+        ],
+        "description": "Which binary a loop with `--follow-switch` runs, and which one a document wants."
       },
       "HistoryResponse": {
         "type": "object",
@@ -4359,6 +4564,9 @@
               "converge",
               "follow"
             ]
+          },
+          "binary": {
+            "$ref": "#/components/schemas/Binary"
           }
         },
         "required": [

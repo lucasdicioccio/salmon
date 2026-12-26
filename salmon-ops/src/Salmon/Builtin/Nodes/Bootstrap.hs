@@ -83,7 +83,6 @@ import qualified Data.Text.Encoding.Error as Text
 import GHC.Generics (Generic)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
-import qualified System.Info
 import System.Process (CreateProcess, proc)
 
 import Salmon.Actions.UpDown (CheckResult (..))
@@ -95,40 +94,13 @@ import Salmon.Builtin.Nodes.RemoteFile (contentDigest)
 import Salmon.Builtin.Nodes.SecretDelivery (Elevation (..), remoteCommand, shellQuote)
 import qualified Salmon.Builtin.Nodes.Self as Self
 import qualified Salmon.Builtin.Nodes.Ssh as Ssh
+import Salmon.Builtin.Platform (Platform (..), localPlatform, mkPlatform, platformName)
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref
 import Salmon.Op.Track (Track (..), Tracked (..), bindTracked)
 import Salmon.Reporter hiding (choose)
 
 -------------------------------------------------------------------------------
-
-{- | A kind of machine a binary is built for, named as @uname@ names it with
-the aliases folded ('parseUname'): @linux@ and @x86_64@, @linux@ and
-@aarch64@.
--}
-data Platform = Platform
-    { platformOs :: Text
-    , platformArch :: Text
-    }
-    deriving (Eq, Ord, Show, Generic)
-
-instance ToJSON Platform
-instance FromJSON Platform
-
--- | @OS-ARCH@: a manifest's key, and part of the name a binary is stored under.
-platformName :: Platform -> Text
-platformName p = p.platformOs <> "-" <> p.platformArch
-
-mkPlatform :: Text -> Text -> Platform
-mkPlatform os arch = Platform (Text.toLower os) (canonical (Text.toLower arch))
-  where
-    canonical "amd64" = "x86_64"
-    canonical "arm64" = "aarch64"
-    canonical a = a
-
--- | What this binary was built for.
-localPlatform :: Platform
-localPlatform = mkPlatform (Text.pack System.Info.os) (Text.pack System.Info.arch)
 
 {- | Reads @uname -s -m@: exactly two words, of the characters such words
 have (they end up in a file name). Anything else, a login banner printed by

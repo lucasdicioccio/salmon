@@ -9,8 +9,9 @@ consumers.
 module Test.FleetSpec (tests) where
 
 import Control.Monad (forM_)
-import Data.Aeson (Value (..), decode, encode)
+import Data.Aeson (Value (..), decode, encode, toJSON)
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
 import Data.Time.Calendar (fromGregorian)
@@ -21,9 +22,12 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
-import Fleet (decidePretty, describeValue, foldStatusDir, prettyTable)
+import Fleet (decidePretty, describeValue, foldStatusDir, nameBinaries, prettyTable)
 import Salmon.Actions.Fleet (Row (..), renderHeader, renderRow, rowValue)
+import Salmon.Actions.Follow.Switch (Named (..), namedBinary)
+import Salmon.Actions.Query (digestBytes)
 import Salmon.Actions.Serve (AppliedDocument (..))
+import Salmon.Builtin.Platform (mkPlatform)
 
 tests :: TestTree
 tests =
@@ -34,7 +38,36 @@ tests =
         , testCase "the plain TSV is unchanged (golden)" tsvGolden
         , testCase "color on paints only stale/errored data rows, leaving borders/header/ok rows alone" prettyColorOn
         , testGroup "agents-exe bash-toolbox: describe/run" toolboxTests
+        , testCase "sign --binary: named for its own platform, with a published; without the flag, the same bytes" namesBinaries
         ]
+
+namesBinaries :: IO ()
+namesBinaries = withSystemTempDirectory "salmon-fleet" $ \dir -> do
+    let elf machine tl = LByteString.fromStrict ("\DELELF\2\1" <> ByteString.replicate 12 0 <> ByteString.pack [machine, 0]) <> tl
+        linux = mkPlatform "linux" "x86_64"
+        arm = mkPlatform "linux" "aarch64"
+        plain = "{\"seeds\": [],  \"salmon\":1}"
+        url = Just "https://b.example/{platform}/{sha256}"
+        name = nameBinaries epoch
+        refused what r = assertBool what . either (const True) (const False) =<< r
+        file f = dir </> f
+    LByteString.writeFile (file "x") (elf 62 "one")
+    LByteString.writeFile (file "a") (elf 183 "two")
+    LByteString.writeFile (file "s") "#!/bin/sh\n: no program at all\n"
+    assertEqual "as it was" (Right plain) =<< name [] Nothing plain
+    out <- either (assertFailure . Text.unpack) pure =<< name [file "x", file "a"] url plain
+    let digest = digestBytes (elf 62 "one")
+    assertEqual "" (Right (Just (Named ("https://b.example/linux-x86_64/" <> digest) digest 23))) (namedBinary linux out)
+    assertEqual "" (Right (Just (digestBytes (elf 183 "two")))) (fmap namedDigest <$> namedBinary arm out)
+    assertEqual "published now" (Just (toJSON epoch)) (KeyMap.lookup "published" =<< decode out)
+    kept <- either (assertFailure . Text.unpack) pure =<< name [file "x"] url "{\"salmon\":1,\"published\":\"2020-01-01T00:00:00Z\"}"
+    assertEqual "a published of its own" (Just (String "2020-01-01T00:00:00Z")) (KeyMap.lookup "published" =<< decode kept)
+    refused "a script" (name [file "s"] url plain)
+    refused "twice the platform" (name [file "x", file "x"] url plain)
+    refused "no url" (name [file "x"] Nothing plain)
+    refused "a url alone" (name [] url plain)
+    refused "a url no host would take" (name [file "x"] (Just "ftp://b.example") plain)
+    refused "one named already" (name [file "x"] url out)
 
 -------------------------------------------------------------------------------
 -- decidePretty: pretty-when-tty, TSV-when-not, either overridable

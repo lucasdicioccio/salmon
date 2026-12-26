@@ -12,12 +12,16 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, void, when)
 import Data.Foldable (traverse_)
 import Control.Monad.Identity
-import Data.Aeson (FromJSON, ToJSON, eitherDecode, encode)
+import Data.Aeson (FromJSON (..), ToJSON, eitherDecode, encode)
+import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString.Lazy as LBysteString
 import Data.Maybe (fromJust, fromMaybe, isJust)
+import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import System.Directory (doesFileExist)
+import System.Environment (getArgs)
+import System.FilePath (isAbsolute)
 import Data.Either (rights)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -30,6 +34,7 @@ import System.Exit (ExitCode (..), exitFailure, exitWith)
 import Control.Exception (IOException, try)
 import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, openFile, stderr, stdin, stdout)
 import qualified System.Posix.IO as Posix
+import qualified System.Posix.Signals as Signals
 
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Concurrency as Concurrency
@@ -51,6 +56,7 @@ import qualified Salmon.Actions.Follow.Registry as Registry
 import qualified Salmon.Actions.Follow.Registry.Http as Registry.Http
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Follow.Signature as Signature
+import qualified Salmon.Actions.Follow.Switch as Switch
 import Salmon.Actions.Help as Help
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Serve as Serve
@@ -155,6 +161,10 @@ data RunCommand
       -- (keep the listeners answering reads that long before exiting; only
       -- with @--once@).
       RunServe !(Maybe Int) !StartupOptions !Bool !ReportFormat !(Maybe FilePath) ![Text] !FollowOptions !(Maybe FilePath) !(Maybe FilePath) !Int !SinkOptions !TcpOptions !Bool ![Text] !Bool !Bool !(Maybe Int)
+    | -- | @run serve-check --nonce N@ and the flags of @run serve@: what a
+      -- follower runs another binary with before it takes its place
+      -- ('Switch.checkCandidate'). Reads, and answers on standard output.
+      RunServeCheck !Text !RunCommand
     deriving (Eq, Ord, Generic, Show)
 
 {- | The four flags that put the HTTP surface on a network, as typed. What
@@ -373,6 +383,10 @@ data FollowOptions = FollowOptions
     -- speaks for that label only)
     , followAcceptUnlabelled :: !Bool
     -- ^ the migration flag: accept a signed document that names no label
+    , followSwitch :: !(Maybe FilePath)
+    -- ^ let a document name the binary that applies it, kept in this
+    -- directory ("Salmon.Actions.Follow.Switch"); 'Nothing', the default,
+    -- never looks at what a document names
     }
     deriving (Eq, Ord, Generic, Show)
 
@@ -471,6 +485,7 @@ runCommandParser =
             , command "questions" (info (RunQuestions <$> switch (long "json" <> Options.Applicative.help "As a JSON array.")) (progDesc "Lists what the directive on stdin asks a person, and where each question stands."))
             , command "answer" (info (RunAnswer <$> answerP) (progDesc "Answers one question of the directive on stdin."))
             , command "serve" (info serveP (progDesc "Reads a stream of seed declarations on stdin and converges."))
+            , command "serve-check" (info (RunServeCheck <$> strOption (long "nonce" <> Options.Applicative.metavar "WORD" <> Options.Applicative.help "Given back in the answer.") <*> serveP) (progDesc "Says whether this binary could take the place of a `run serve` with these flags (--follow-switch runs it; changes nothing)."))
             ]
   where
     serveP =
@@ -742,6 +757,13 @@ runCommandParser =
                 ( long "follow-accept-unlabelled"
                     <> Options.Applicative.help "The migration flag: accept a signed document that names no label (signed before documents named theirs). Off by default; it lets a validly signed document be served at another label's address, so turn it off once documents are re-signed with --label."
                 )
+            <*> optional
+                ( strOption
+                    ( long "follow-switch"
+                        <> Options.Applicative.metavar "DIR"
+                        <> Options.Applicative.help "Let a signed document name the binary that applies it (its `binary` member): it is fetched into DIR, checked against the digest in the document, run once to check itself, and then takes this process's place, no service restarted; otherwise this one stays and `status` says why. Needs --follow-key and --follow-cache. DIR is absolute and nobody else's to write. SIGHUP then means `fetch`. Without this flag a `binary` member is ignored."
+                    )
+                )
     defaultSecs :: (Scheduler.Config -> Int) -> Int
     defaultSecs f = f Scheduler.defaultConfig `div` 1000000
     upP =
@@ -972,10 +994,79 @@ data ServeHooks = ServeHooks
     -- binary that can tell before anything of it is declared: a document
     -- with any reason is refused whole, and the one before stays in force
     -- ('Follow.checkingDocuments'). 'Nothing' asks nothing.
+    , hookStartOver :: !(Maybe (IO ()))
+    -- ^ how a process with @--follow-switch@ makes room for another binary,
+    -- when it cannot exec it in place: end at once, for whoever started it
+    -- to start it again ('Switch.setupStartOver')
+    , hookCheckArgs :: !(Maybe (String -> [String]))
+    -- ^ the arguments that make a binary of this kind check itself, given
+    -- the nonce; 'Nothing': @run serve-check@ and this process's own
+    , hookHangupFetches :: !Bool
+    -- ^ whether @SIGHUP@ is @fetch@ whenever something is followed; with
+    -- @--follow-switch@ it always is
     }
 
 defaultServeHooks :: ServeHooks
-defaultServeHooks = ServeHooks [] Nothing True [] Nothing
+defaultServeHooks = ServeHooks [] Nothing True [] Nothing Nothing Nothing False
+
+{- | Where @--follow-switch@ keeps binaries, if these are the flags of a @run
+serve@ that has it; a reason when it is given with flags it cannot go with.
+Nothing unsigned may choose a program, and without a cache a rolled back
+binary would have nothing to go on from.
+-}
+switchDirectory :: RunCommand -> Either Text (Maybe FilePath)
+switchDirectory = \case
+    RunServe _ _ _ _ followDir _ o _ _ _ _ _ _ _ _ once _
+        | Just dir <- o.followSwitch -> do
+            needs (isJust followDir) "a --follow REGISTRY whose documents may name a binary"
+            needs (not (null o.followKeys)) "at least one --follow-key: an unsigned document must not choose what program runs"
+            needs (isJust o.followCacheDir) "a --follow-cache DIR, for the binary before to have its documents if the new one has to be given up"
+            needs (not o.followAcceptUnlabelled) "every document to name its label: not with --follow-accept-unlabelled"
+            needs (not once) "a loop that goes on: not with --once"
+            needs (isAbsolute dir) "an absolute DIR"
+            pure (Just dir)
+    _ -> pure Nothing
+  where
+    needs ok what = if ok then Right () else Left ("--follow-switch needs " <> what)
+
+{- | 'switchDirectory' and 'Switch.launch': what a process with
+@--follow-switch@ does before it opens anything. Does not come back if
+another binary was chosen; exits when it cannot be told.
+-}
+launchChosen :: RunCommand -> IO (Maybe (FilePath, Switch.Launched))
+launchChosen cmd = case switchDirectory cmd of
+    Left why -> hPutStrLn stderr (Text.unpack why) >> exitFailure
+    Right Nothing -> pure Nothing
+    Right (Just dir) -> do
+        launched <- try (Switch.launch (Text.hPutStrLn stderr . ("follow: " <>)) dir)
+        case launched of
+            Left e -> hPutStrLn stderr ("--follow-switch: " <> Text.unpack (Switch.because e)) >> exitFailure
+            Right l -> pure (Just (dir, l))
+
+-- | The public keys of @--follow-key@, or no return: one that cannot be
+-- loaded must not start a loop that would then refuse everything, or accept
+-- everything.
+loadFollowKeys :: FollowOptions -> IO [Signature.TrustedKey]
+loadFollowKeys o = forM o.followKeys $ \spec -> do
+    (scope, path) <- case Signature.parseKeySpec (Text.pack spec) of
+        Left err -> hPutStrLn stderr ("--follow-key " <> spec <> ": " <> Text.unpack err) >> exitFailure
+        Right parsed -> pure parsed
+    loaded <- Signature.readPublicKeyFile path
+    case loaded of
+        Left err -> hPutStrLn stderr ("--follow-key " <> path <> ": " <> Text.unpack err) >> exitFailure
+        Right k -> pure (maybe (Signature.trustsAnyLabel k) (\l -> Signature.trustsOnly l k) scope)
+
+{- | What of a document this binary's own command line and directive cannot
+read: asked under @--follow-switch@, where a document may well be another
+binary's.
+-}
+unreadableSeeds :: forall seed directive. (ParseRecord seed, FromJSON directive) => Proxy seed -> Proxy directive -> Follow.Document -> [Text]
+unreadableSeeds _ _ doc =
+    ["seeds[" <> Text.pack (show n) <> "] is not for this binary: " <> why | (n, e) <- zip [0 :: Int ..] doc.docSeeds, Left why <- [entry e]]
+  where
+    entry (Follow.SeedWords ws) = either (Left . firstLine) (const (Right ())) (parseSeedArgs ws :: Either Text seed)
+    entry (Follow.SeedDirective v) = either (Left . Text.pack) (const (Right ())) (parseEither parseJSON v :: Either String directive)
+    firstLine = Text.takeWhile (/= '\n')
 
 -- | 'execCommandOrSeedWithRewrites' with 'ServeHooks' for @run serve@; the
 -- other commands ignore them.
@@ -1055,8 +1146,22 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             withGraph (\op -> computedTreeDag op >>= Help.printDagTree)
         (Run RunDAG) -> do
             withGraph (\op -> computedTreeDag (injectRemoteSubgraphs 0 op) >>= Dot.printDagCograph)
-        (Run (RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger)) -> do
+        (Run (RunServeCheck nonce serving)) -> case (serving, switchDirectory serving) of
+            (_, Left why) -> hPutStrLn stderr (Text.unpack why) >> exitFailure
+            (RunServe _ _ _ _ (Just addr) labels followOptions _ _ _ _ _ _ _ _ _ _, Right (Just dir)) -> do
+                lbls <- either (\why -> hPutStrLn stderr (Text.unpack why) >> exitFailure) pure (traverse Follow.mkLabel labels)
+                _ <- either (\why -> hPutStrLn stderr (Text.unpack why) >> exitFailure) pure (Registry.parseAddress (Text.pack addr))
+                keys <- loadFollowKeys followOptions
+                answer <- Switch.answerCheck dir nonce lbls (Signature.signedVerifier Signature.RefuseUnlabelled keys) cannotApply
+                case answer of
+                    Right a -> LBysteString.putStr (encode a <> "\n")
+                    Left why -> traverse_ (Text.hPutStrLn stderr) why >> exitFailure
+            _ -> hPutStrLn stderr "run serve-check: nothing to check without --follow-switch" >> exitFailure
+        (Run serving@(RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger)) -> do
             reportByLine
+            -- first of all: with --follow-switch this may become another
+            -- program, which starts from here again
+            chosen <- launchChosen serving
             -- a directive named on the command line is looked for before
             -- anything is bound, rather than reported as a bad seed by a
             -- loop that then waits for input nobody is going to type
@@ -1123,7 +1228,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                 hPutStrLn stderr "--http-read-only needs --http PATH or --http-tcp HOST:PORT to apply to; there is no HTTP listener without one"
                 exitFailure
             let access = if httpReadOnly then Http.ReadOnly else Http.ReadWrite
-            follow <- case (followDir, traverse Follow.mkLabel labels) of
+            following <- case (followDir, traverse Follow.mkLabel labels) of
                 (Nothing, _) | not (null followOptions.followKeys) -> do
                     hPutStrLn stderr "--follow-key needs a --follow REGISTRY whose documents it verifies"
                     exitFailure
@@ -1143,16 +1248,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                     address <- case Registry.parseAddress (Text.pack addr) of
                         Left err -> hPutStrLn stderr (Text.unpack err) >> exitFailure
                         Right a -> pure a
-                    -- a key that cannot be loaded must not start a loop that
-                    -- would then refuse everything, or accept everything
-                    keys <- forM followOptions.followKeys $ \spec -> do
-                        (scope, path) <- case Signature.parseKeySpec (Text.pack spec) of
-                            Left err -> hPutStrLn stderr ("--follow-key " <> spec <> ": " <> Text.unpack err) >> exitFailure
-                            Right parsed -> pure parsed
-                        loaded <- Signature.readPublicKeyFile path
-                        case loaded of
-                            Left err -> hPutStrLn stderr ("--follow-key " <> path <> ": " <> Text.unpack err) >> exitFailure
-                            Right k -> pure (maybe (Signature.trustsAnyLabel k) (\l -> Signature.trustsOnly l k) scope)
+                    keys <- loadFollowKeys followOptions
                     let legacy = if followOptions.followAcceptUnlabelled then Signature.AcceptUnlabelled else Signature.RefuseUnlabelled
                         verifier = if null keys then Follow.noVerifier else Signature.signedVerifier legacy keys
                     registry <-
@@ -1164,16 +1260,36 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                                 , Registry.optBucketEndpoint = followOptions.followBucketEndpoint
                                 }
                             address
+                    switch <- forM chosen $ \(dir, launched) -> do
+                        mgr <- Registry.Http.newManager Registry.Http.Options{Registry.Http.optTimeout = seconds followOptions.followTimeout}
+                        args <- getArgs
+                        Switch.newSwitch
+                            Switch.Setup
+                                { Switch.setupDir = dir
+                                , Switch.setupCache = fromMaybe dir followOptions.followCacheDir
+                                , Switch.setupLabels = lbls
+                                , Switch.setupLaunched = launched
+                                , Switch.setupWrong = cannotApply
+                                , Switch.setupManager = mgr
+                                , Switch.setupCheckArgs = maybe (`checkArgs` args) (Just .) hooks.hookCheckArgs
+                                , Switch.setupStartOver = hooks.hookStartOver
+                                , Switch.setupSay = Text.hPutStrLn stderr . ("follow: " <>)
+                                }
                     pure $
-                        Just
+                        Just . (,) switch $
                             Follow.Follow
                                 { Follow.followRegistry = registry
                                 , Follow.followLabels = lbls
                                 , Follow.followSchedule = followSchedule followOptions
-                                , Follow.followCache = followOptions.followCacheDir
+                                , Follow.followCache = maybe followOptions.followCacheDir (Just . Switch.switchCache) switch
                                 , Follow.followRefuseOlder = followOptions.followRefuseOlder
-                                , Follow.followVerify = maybe id Follow.checkingDocuments hooks.hookDocument verifier
+                                , -- with a switch, whether this binary can read a
+                                  -- document is asked once it is known to be for it
+                                  Follow.followVerify = if isJust switch then verifier else maybe id Follow.checkingDocuments hooks.hookDocument verifier
+                                , Follow.followElect = Switch.elect <$> switch
                                 }
+            let follow = snd <$> following
+                switching = fst =<< following
             -- the fetcher's first round is in the inbox before standard
             -- input is even read, so the first convergence is what the
             -- registry says, deterministically; after that both interleave
@@ -1188,7 +1304,10 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             modeVar <- Follow.newMode
             appliedVar <- Follow.newApplied
             host <- maybe StatusSink.hostName pure sinkOptions.sinkHost
-            let onFetch = Follow.followed pk modeVar appliedVar <$ follow
+            when (isJust follow && (isJust switching || hooks.hookHangupFetches)) $
+                void (Signals.installHandler Signals.sigHUP (Signals.Catch (Scheduler.poke pk)) Nothing)
+            let withBinary f = maybe f (\sw -> f{Serve.followedBinary = Just <$> Switch.switchStatus sw}) switching
+                onFetch = withBinary (Follow.followed pk modeVar appliedVar) <$ follow
                 sinkConfig path =
                     StatusSink.Config
                         { StatusSink.configPath = path
@@ -1241,12 +1360,30 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                             traverse_ (`Http.serverObserver` acc) mserver
                             traverse_ (`StatusSink.sinkObserver` acc) msink
                         more = foldMap (pure . Socket.listenerProducer) mlistener <> foldMap (pure . Http.serverProducer) mserver <> hooks.hookProducers
+                        -- the fetcher's reports also go to /events, as its own stream
+                        followR = maybe id (\srv fr -> reportBoth fr (Http.serverFollowReporter srv)) mserver (Tagged.followStream tagged)
+                        -- a binary on trial is confirmed by the end of a pass
+                        passR = case switching of
+                            Nothing -> id
+                            Just sw -> reportBoth . ReporterM $ \rep -> case Serve.attributed rep of
+                                Serve.ConvergeStop _ _ -> Switch.firstPassOver sw
+                                Serve.Declared{} | noAutoConverge -> Switch.firstPassOver sw
+                                _ -> pure ()
+                        followR' = case switching of
+                            Nothing -> followR
+                            Just sw -> reportBoth followR . ReporterM $ \rep -> case rep of
+                                -- nothing to declare is a pass too
+                                Follow.NoDiff{} -> Switch.firstPassOver sw
+                                _ -> pure ()
                         -- what a node says while it works: to the loop's own
                         -- reporter (text or JSON, as `fmt` says), with a
                         -- server to /events on the `output` stream, and with
                         -- a socket to the client whose command it belongs to
                         nodeLogR = maybe id (\srv nr -> reportBoth nr (Http.serverNodeLogReporter srv)) mserver (Tagged.nodeLogStream tagged)
                         saidR = maybe id (\listener sr -> reportBoth sr (Socket.listenerNodeLogReporter listener)) mlistener (contramap Serve.attributed nodeLogR)
+                    forM_ switching $ \sw -> do
+                        Switch.switchReporter sw (runReporter followR . Follow.Binary)
+                        forM_ mserver (`Http.serverBinaryStatus` (Just <$> Switch.switchStatus sw))
                     void $
                         Serve.serveSayingEnding
                             (fromMaybe (if once then Serve.AfterFirstPass else Serve.UntilQuit) hooks.hookEnding)
@@ -1256,14 +1393,13 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                             rewrites
                             limit
                             (not noAutoConverge)
-                            (if once then reportBoth serveR' verdictR else serveR')
+                            (passR (if once then reportBoth serveR' verdictR else serveR'))
                             r'
                             parseSeedArgs
                             genBase
                             traceBase
                             onFetch
-                            -- the fetcher's reports also go to /events, as its own stream
-                            (producersWith (maybe id (\srv r -> reportBoth r (Http.serverFollowReporter srv)) mserver (Tagged.followStream tagged)) more)
+                            (producersWith followR' (foldMap (pure . Switch.switchProducer) switching <> more))
                     -- the loop is over and its producers are gone, so the
                     -- listeners answer reads from the final world and
                     -- refuse commands; they close when these brackets end
@@ -1316,6 +1452,9 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             LBysteString.putStr $ encode dir
   where
     nat = pure . runIdentity
+
+    cannotApply :: Follow.Document -> [Text]
+    cannotApply doc = maybe [] ($ doc) hooks.hookDocument <> unreadableSeeds (Proxy @seed) (Proxy @directive) doc
 
     {- | The one 'Tagged.Tagged' reporter a @run up@\/@run down@\/@run
     serve@ speaks through, by 'ReportFormat': for 'ReportText' it dispatches
@@ -1647,6 +1786,13 @@ seedHelpText p =
         Failure failure -> Text.pack (fst (renderFailure failure "config"))
         Success _ -> ""
         CompletionInvoked _ -> ""
+
+-- | This process's arguments with @run serve@ made a @run serve-check@.
+checkArgs :: String -> [String] -> Maybe [String]
+checkArgs nonce args = case args of
+    ("run" : "serve" : rest) -> Just (["run", "serve-check", "--nonce", nonce] <> rest)
+    (w : rest) -> (w :) <$> checkArgs nonce rest
+    [] -> Nothing
 
 {- | Runs a seed's own command-line parser over the arguments of one @run
 serve@ declaration — i.e. the same words that would follow @config@ on an

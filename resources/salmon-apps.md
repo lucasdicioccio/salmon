@@ -287,6 +287,10 @@ service's last words. The service stays and keeps trying. Give
 - **Again, with a newer binary, key or label**: the service restarts once. Again
   with nothing changed: it does not. A binary that does not run there is refused
   before it replaces the one in use.
+- **Newer binaries without connecting again**: with `--follow-switch`, a document
+  may [name the binary that applies it](serve-supervision.md#a-document-that-brings-its-own-binary---follow-switch).
+  It needs a `--follow-key`: whoever holds that key can then run any program on the
+  machine, with the service's rights.
 - **A machine set up already**: `--follow-only` leaves the salmon setup out.
 - **Without root**: `--follow-as-user` makes it a service of the login, with that
   login's rights and no sudo. It survives a logout and a reboot only if
@@ -426,8 +430,8 @@ What is taken out of it is taken off the machine. Its status document
 - **It needs root**: not with `--follow-as-user`.
 - **A newer field and an older machine**: a machine refuses a document with a
   field it does not know, whole, and keeps running what it had. So bring a
-  newer `salmon-init-locally` to a machine (`bootstrap` again) before a document uses a newer
-  field, or give the machines that have it a label of their own.
+  newer `salmon-init-locally` to a machine (`bootstrap` again, or a document that names it, with
+  `--follow-switch`) before a document uses a newer field, or give the machines that have it a label of their own.
 
 It works without a registry too: `{"recipes": {...}}` on the standard input of
 `salmon-init-locally run up`, and `run down` to take it back.

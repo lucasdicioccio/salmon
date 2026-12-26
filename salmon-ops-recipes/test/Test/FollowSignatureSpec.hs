@@ -432,6 +432,7 @@ withFollowing root reg verifier labels body = do
                 , Follow.followCache = Just (root </> "cache")
                 , Follow.followRefuseOlder = False
                 , Follow.followVerify = verifier
+                , Follow.followElect = Nothing
                 }
         producers =
             [ Follow.follower followReporter pk modeVar appliedVar follow (putMVar gate ())

@@ -1260,9 +1260,11 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
   After the owner's broken-document change (same day, rebased on master): `cabal build all`; `-p '/role supervisor:
   entry point/'`, 16 cases (13 Layer 0 + 3 Layer 1) pass. The `RoleBoot` VM boot was **not** re-run (it uses a good
   document, which the change does not touch).
-- **What was not run**: `--follow` from inside a guest (only the flag parsing is tested), `--http` in the guest, a
-  supervisor restart by PID 1 while the role's socket is held (the stale socket is replaced by `Socket`'s own rule,
-  untested here), `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
+- **With `--follow` in `roleServeArgs`** (feature `7692d923`): `SIGHUP` is a `fetch` (it ended the supervisor), and with
+  `--follow-switch` the chosen binary is executed *before* the fd-3 channel is taken (`launchChosen`), since PID 1 has one
+  channel to hand and the descriptor goes through the exec. `serve-check NONCE` as argv is a fourth personality.
+- **What was not run**: (`--follow` in a guest and a supervisor restarted by PID 1 have been run since, by
+  `Test.FollowSwitchVmSpec`), `--http` in the guest, `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
   only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl
   client typed) go to the console.
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
@@ -1373,9 +1375,66 @@ not card `3cd0511d` (building the debootstrapped rootfses rootless): it needs no
   that day the smoke guest never answered SSH (`withVm: "root@10.99.0.2" never answered SSH`), in the first case
   too, which copies no fixture, so the guest's `--help` of the new binary was not seen.
 - **Not run**: a supervisor that is a real `run serve` binary (the fixture is Upkeep alone: no seeds, no `World`);
-  `status` from the new supervisor (milestone 5's check); a user switch; agetty/PAM login (the stand-in shell replaces
+  (`status` from a new supervisor has been, since: `Test.FollowSwitchVmSpec`); a user switch; agetty/PAM login (the stand-in shell replaces
   them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them);
   TCG (only KVM was used).
+
+### `Actions/Follow/Switch.hs`: a document names the binary that applies it (feature `7692d923`, milestone 5 of `specs/salmon-as-init.md`)
+
+`run serve --follow ... --follow-switch DIR`. The document's `binary` member has a `Named` (url, sha256, size) per
+platform; the envelope's signature covers it (`namedBinary`). Guide: `resources/serve-supervision.md`; rules:
+`specs/pull-mode.md`, "A document names its binary". The follower asks `Switch.elect` before a document is injected
+(`Follow.followElect`), and `Leave`/`Refuse` keep it out of the ledger. Load-bearing:
+
+- **The digest is taken from the open descriptor that is executed** (`fexecve`), at the start too, not from a
+  path that could change between. The directory is 0700, the follower's own, no link, and under no directory others can
+  write to without a sticky bit (`prepareDirectory`). A download is a new file (`O_EXCL`), 0500, renamed when it is right.
+- **`run serve-check --nonce N`** is asked of the *stored* file with the loop's own argv, the documents already in its
+  cache (it verifies them again with its own keys); the
+  nonce has to come back, so a program that exits 0 at anything (`true`) does not pass. It parses, configures every seed
+  and stops; it opens no socket and applies nothing. The answer says whose fault it is: the binary's (refused until a
+  newer document names it) or the machine's (tried again).
+- **`state.json`** holds the current binary, the one before, the trial, refusals and each label's floor. It is written
+  before the switch and before each start (`startWith` counts), so a crash at any point leaves one that is right.
+  A state that cannot be read is never taken for an empty one, since the floor is in it: the installed binary goes on with
+  its cached documents, refuses every fetched one and says why, until somebody repairs or deletes the file.
+- **A binary has its own document cache** (`DIR/<sha256>.cache`): after a rollback the previous one replays *its* last
+  document, not one it may not be able to read.
+- **`Serve.AtRest`** is a line of the loop: it runs its action with the machines stood down and hands it the names of the
+  managed nodes that neither re-attach nor outlive the process. If there are any, there is no switch.
+- **Two endings.** An ordinary process: `fexecve` in place. Under salmon-init: `exitImmediately`, PID 1 starts the slot's
+  command (the image's binary) and `launchChosen` execs the chosen one. So the bootstrap always runs first, and a
+  damaged or missing stored file is noticed by a binary that works.
+- `Installed` is whatever file the service names, not a digest: replacing it is the installer's affair.
+- **A refusal is the document's too**: a document whose binary is not taken is not applied by the old one, which might
+  read it differently.
+- **The floor starts with the first document that names a binary.** A host that applied newer documents before that,
+  without one, would still take an older one that names one; `--follow-refuse-older` closes that too.
+- **Known gaps**: what the old document declared and the new one does not is left behind (no `World` journal), and so are
+  declarations typed by hand; a slow download (30 minutes at most, one minute without a byte) holds up the other labels;
+  a binary that starts and hangs is on trial for ever; only `linux` on `x86_64` and
+  `aarch64` are recognised in a file's header; an https registry of binaries with a login is not supported (put the
+  permission in the url: its query is never shown).
+
+**Tests.** `Test.FollowSwitchSpec`: Layer 0 (properties for the decisions: no loop, a refused binary is never started, at
+most three starts and then the one before, the floor, the refusals; the directory, the fetch over files and a loopback
+http server), Layer 1 (real processes of `salmon-ops-serve-fixture`: a stranger's signature, a wrong digest, a missing
+file, a script, another architecture, a program that is no salmon, seeds it cannot read; then the switch with the same
+pid and kernel start time; a replayed document; a restart; two labels; a held `Daemon`; a rollback; a damaged file).
+`Test.FollowServiceSpec` (Layer 2): under the user's systemd, same `MainPID`, `InvocationID` and start time.
+`Test.FollowSwitchVmSpec` (Layer 3, `SALMON_TEST_VMS=1`): the guest of `InitReattachVmSpec` with the role
+`SreBox.SwitchRoleFixture`; PID 1 is `salmon-init`. The variants are the same file with a word appended, which it reads
+back from its own end, so one static build gives a binary that works, one that dies as the supervisor and one that
+fails its check, each with a digest of its own.
+**Run (2026-12-26, one laptop, x86_64):** all of the above; the guest under qemu with KVM and the static (musl) build of
+the fixture, with the first document, six refusals, the rollback after exactly three starts, the switch, a `kill -9` of the
+new supervisor and the replay in one boot (about a minute), both services keeping pid and start time throughout and each
+spawned once; the full suites of `salmon-ops-recipes` (VM tier apart) and `salmon-apps`; `salmon-ops` built without its
+`http-server` flag. **Not run:** arm64 (only its header is recognised, and refused here); a download over `https` or from a
+real server (loopback http and `file://` only); a system-scope unit (the user's systemd only); the switch of a real
+role or of `salmon-init-locally` itself; a machine losing power during the switch; the two timeouts of a download.
+In the same guest, `InitReattachVmSpec`'s `PolicyBoot` failed 4 runs of 5 there: the shell's prompt landed inside the
+supervisor's stand-down line on the serial console. `powerOff` now keeps the shell busy (5 of 5 pass).
 
 ### `Test.InitReattachVmSpec`: PolicyBoot, supervision by declared policy (feature `94991615`, milestone 4 / Testing 3)
 
@@ -7570,8 +7629,12 @@ binary, the public keys, the unit, then a look at what it fetched. Load-bearing:
   so the machine's setup must be over by then.
 - **A binary is asked `run serve --help` before it is renamed into place**, so one that cannot run there leaves the
   service alone. The running process keeps its inode; `KillMode=process`, as for every authored service, leaves the
-  commands of an interrupted pass to finish. Card `7692d923` (a document that replaces its own follower's binary)
-  is not built: a restart made by the loop itself would kill the pass that made it.
+  commands of an interrupted pass to finish. A restart made by the loop itself would kill the pass that made it, which
+  is why a document that replaces its own follower's binary (`follow_switch`, feature `7692d923`) does it by an exec in
+  place, with the loop at rest (`Follow/Switch.hs`): systemd sees the same process, and `systemdServiceReading` no change.
+- **`follow_switch`**: the directory is `binaries` in the state directory; refused without a key; the installed binary is
+  asked whether it knows `--follow-switch` before it is renamed into place. The installed file stays the bootstrap: a
+  newer one installed later does not override the binary a document chose.
 - **The loop's `HOME` paths are resolved on the target**: `program` takes the home directory of whoever runs it, so a
   directive for a user's service names no path under a home. A remote graph is shown with `~`.
 - **No package node**: a systemd that runs is installed, and a user's service must need no root. `git` (for `git+`) and

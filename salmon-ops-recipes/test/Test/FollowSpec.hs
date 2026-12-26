@@ -150,6 +150,7 @@ withFollowing root labels body = do
                 , Follow.followCache = Nothing
                 , Follow.followRefuseOlder = False
                 , Follow.followVerify = Follow.noVerifier
+                , Follow.followElect = Nothing
                 }
         producers =
             [ Follow.follower followReporter pk modeVar appliedVar follow (putMVar gate ())

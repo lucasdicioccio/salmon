@@ -326,6 +326,51 @@ rather than `uploadSelf`, for any architecture there is a build for, and may be
 another salmon binary than the one that sends it. The unit gives a restart after a
 crash; the cache gives what to apply when the registry does not answer at start.
 
+### A document names its binary
+
+*Shipped* (feature `7692d923`; `Salmon.Actions.Follow.Switch`, `run serve
+--follow-switch DIR`, `salmon-fleet sign --binary FILE --binary-url TEMPLATE`).
+A new graph shape needs a new binary; without this, somebody has to bring it to
+each machine before the document that needs it. So the document names it:
+
+```json
+{"salmon": 1, "id": "web@43", "label": "web", "published": "2026-01-02T00:00:00Z",
+ "binary": {"linux-x86_64": {"url": "https://bin.example/my-salmon", "sha256": "<64 hex>", "size": 57123456}},
+ "seeds": [{"seed": ["--port", "8443"]}]}
+```
+
+The signature is the document's own: it covers the digest, and the digest covers
+the bytes. Where they come from is not trusted. Rules:
+
+- **Off without the flag**, and refused at start without a key and a cache, with
+  unlabelled documents accepted, or with a directory others may write to. A
+  follower without the flag ignores `binary`, as any member it does not know.
+- **Nothing runs before its digest is right.** The download goes to a new file,
+  has a size (the one signed, at most 512 MiB) and time limits, and is hashed
+  from the file that will be executed. At each start the chosen file is hashed
+  again, and it is that open file which is executed, not its path.
+- **It is run before it is trusted with the machine**: `run serve-check` with the
+  loop's own arguments, the documents already in its own cache. It must understand
+  its command line, verify the documents and read every seed. It declares and applies nothing.
+- **The switch** is an exec in place (same pid, for systemd nothing happened), or,
+  under salmon-init, an exit. The new process attaches to the services there.
+  A binary is not switched to while the loop itself holds a process that would
+  end with it (a `Daemon`): it says which.
+- **A trial**: until its first pass is over the new binary is on trial. Started
+  three times without getting there, it is refused and the one before is back,
+  with its own last document. It is tried again when a *newer* document names it.
+- **No going back by replay**: once a label's document has named a binary, a
+  document of that label published before the last one applied is refused, across
+  restarts. A document that names a binary must have a `published`.
+- **`status` says it** (`binary`: what runs, what was wanted, by which document,
+  and why it was not taken), on the socket, over HTTP and in the status sink.
+
+Not covered: what the old document declared and the new one does not is left
+behind by the switch, as by any restart (no `World` journal); retire it with a
+document for the old binary first. A binary that starts and hangs in its first
+pass is not found out. With several labels, one binary applies them all, so
+their documents have to name the same one before it is taken.
+
 ## Interaction with the rest of the loop
 
 - **`stopTending` before every command** — honoured unchanged; that's why

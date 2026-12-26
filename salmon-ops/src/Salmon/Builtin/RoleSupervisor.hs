@@ -108,6 +108,7 @@ import System.Environment (getArgs, getProgName, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (BufferMode (LineBuffering), hFlush, hPutStr, hPutStrLn, hSetBuffering, stderr, stdout)
+import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (Handler (CatchOnce), installHandler, sigTERM)
 
 import Data.Aeson (FromJSON, ToJSON)
@@ -195,6 +196,10 @@ data Personality
       Supervisor
     | -- | @\<role\>ctl ARGS@ or @\<role\> ctl ARGS@: the arguments after
       Ctl ![String]
+    | -- | @\<role\> serve-check NONCE@: whether this binary could take the
+      -- place of the supervisor that runs it so (@--follow-switch@ among
+      -- 'roleServeArgs', "Salmon.Actions.Follow.Switch")
+      SelfCheck !String
     | -- | anything else: the ordinary command line
       Cli
     | -- | no argument and no @SALMON_INIT_FD@
@@ -208,6 +213,7 @@ personality :: Role -> String -> [String] -> Bool -> Personality
 personality role prog args underInit
     | takeFileName prog == roleCtlName role = Ctl args
     | ("ctl" : rest) <- args = Ctl rest
+    | ["serve-check", nonce] <- args = SelfCheck nonce
     | null args && underInit = Supervisor
     | null args = NotUnderInit
     | otherwise = Cli
@@ -270,7 +276,14 @@ roleMainWith role serveR r rewrites configure mkProgram = do
             client <- SalmonInit.newSystemClient
             cmd <- getRecord (Text.pack role.roleName)
             CLI.execCommandOrSeedWithRewrites serveR r rewrites configure (mkProgram client) cmd
+        SelfCheck nonce -> do
+            client <- SalmonInit.newSystemClient
+            cmd <- serveCommandOrExit role
+            CLI.execCommandOrSeedHooked CLI.defaultServeHooks serveR r rewrites configure (mkProgram client) (CLI.Run (CLI.RunServeCheck (Text.pack nonce) cmd))
         Supervisor -> do
+            -- before the channel is taken: another binary chosen by a
+            -- document ("Salmon.Actions.Follow.Switch") takes it instead
+            _ <- serveCommandOrExit role >>= CLI.launchChosen
             client <- SalmonInit.newSystemClient
             reached <- try @SomeException (SalmonInit.request client (P.OpQuery Nothing))
             say role $ case reached of
@@ -317,11 +330,7 @@ superviseRoleWith producers role serveR r rewrites configure program = do
     hSetBuffering stdout LineBuffering
     -- the console is not this process's to read, and no child may inherit it
     CLI.stdinOnDevNull
-    cmd <- case serveCommand role of
-        Left err -> do
-            say role ("cannot start: " <> Text.pack err)
-            exitWith (ExitFailure 2)
-        Right c -> pure c
+    cmd <- serveCommandOrExit role
     createDirectoryIfMissing True (takeDirectory role.roleListen)
     boot <-
         if following cmd
@@ -335,6 +344,13 @@ superviseRoleWith producers role serveR r rewrites configure program = do
             , CLI.hookReadStdin = False
             , CLI.hookProducers = producers
             , CLI.hookDocument = Nothing
+            , -- the channel this process took from its environment cannot be
+              -- handed to another program: PID 1 gives a new one to the
+              -- supervisor it starts next. At once, and not by ending the
+              -- loop, which would stop every service first.
+              CLI.hookStartOver = Just (exitImmediately ExitSuccess)
+            , CLI.hookCheckArgs = Just (\nonce -> ["serve-check", nonce])
+            , CLI.hookHangupFetches = True
             }
         serveR
         r
@@ -479,6 +495,13 @@ serveCommand role =
         CompletionInvoked _ -> Left "the role's serve flags asked for completion"
   where
     argv = ["serve", "--listen", role.roleListen] <> role.roleServeArgs
+
+serveCommandOrExit :: Role -> IO CLI.RunCommand
+serveCommandOrExit role = case serveCommand role of
+    Left err -> do
+        say role ("cannot start: " <> Text.pack err)
+        exitWith (ExitFailure 2)
+    Right c -> pure c
 
 -- | Where the supervisor's seeds came from.
 data Boot

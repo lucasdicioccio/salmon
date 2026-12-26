@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* `salmon-fleet sign --binary FILE --binary-url TEMPLATE` (new): the document names the binary that applies it.
+* `salmon-init-locally --follow-switch` (new): the machine that follows replaces its own binary with the one a signed
+  document names.
 * `salmon-openbao` (new): an OpenBao secret store on a machine, and what its holders and operators do there (`unseal`,
   `setup-token`, `new-root-token`, `root-share`, `put`, `backup`, `restore`) (`SreBox.OpenBao`).
 * `salmon-init-locally`: a document (or `run up`) can declare `{"recipes": {...}}`: files, services, containers and web sites

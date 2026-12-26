@@ -58,6 +58,7 @@ module Salmon.Reporter.Tagged (
     nodeStatePairs,
     representativeValue,
     nodeStateValue,
+    binaryValue,
     epochValue,
     originValue,
 ) where
@@ -468,6 +469,7 @@ instance ToJSON Serve.Report where
             -- more structured to say about it.
             Serve.HelpText mtopic -> [kind "help", "topic" .= mtopic, "lines" .= Serve.renderReport rep]
             Serve.SinkFailed path err -> [kind "sink-failed", "path" .= path, "error" .= err]
+            Serve.BinaryReport b -> kind "binary" : binaryPairs b
 
 -------------------------------------------------------------------------------
 
@@ -494,9 +496,29 @@ instance ToJSON Follow.Report where
             Follow.BadCache lbl err -> kind "bad-cache" : labelled lbl ++ ["error" .= err]
             Follow.Rejected lbl dg err -> kind "rejected" : labelled lbl ++ ["sha256" .= dg.unDigest, "reason" .= err]
             Follow.CacheFailed lbl err -> kind "cache-failed" : labelled lbl ++ ["error" .= err]
+            Follow.Binary b -> kind "binary" : binaryPairs b
       where
         labelled :: Follow.Label -> [(Key, Value)]
         labelled lbl = ["label" .= Follow.labelText lbl]
+
+{- | Which binary the process runs and which one a document wants. Every key is
+there each time, @null@ for what there is nothing to say of.
+-}
+binaryPairs :: Serve.BinaryStatus -> [(Key, Value)]
+binaryPairs b =
+    [ "state" .= Serve.renderBinaryState b.binaryState
+    , "running" .= b.binaryRunning
+    , "named" .= b.binaryNamed
+    , "wanted" .= b.binaryWanted
+    , "label" .= b.binaryLabel
+    , "document" .= b.binaryDocument
+    , "why" .= b.binaryWhy
+    ]
+
+-- | 'binaryPairs' as an object of its own: @binary@ in @GET \/status@ and in
+-- the status sink's document.
+binaryValue :: Serve.BinaryStatus -> Value
+binaryValue = object . binaryPairs
 
 scheduleValue :: Scheduler.Config -> Value
 scheduleValue cfg =

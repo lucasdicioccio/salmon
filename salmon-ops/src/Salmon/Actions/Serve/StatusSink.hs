@@ -61,7 +61,9 @@ The document, @salmon-status: 1@:
 @status@ is the same object the loop's own @status@ emits under @--json@
 and the HTTP @/status@ answers; @last.converge@ and @last.follow@ are the
 tagged report objects exactly as @--json@ prints them (@stream@ included),
-@null@ until there has been one.
+@null@ until there has been one. A loop that may replace its own binary
+(@--follow-switch@) adds @"binary"@: which one runs, which one a document
+wants, and why that one is not running.
 -}
 module Salmon.Actions.Serve.StatusSink (
     -- * Configuration
@@ -109,7 +111,7 @@ import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Serve as Serve
 import Salmon.Actions.Serve (AppliedDocument (..), Followed (..), World (..))
 import Salmon.Reporter
-import Salmon.Reporter.Tagged (Tagged (..))
+import Salmon.Reporter.Tagged (Tagged (..), binaryValue)
 
 -------------------------------------------------------------------------------
 
@@ -151,12 +153,15 @@ data Document = Document
     -- ^ the last @converge-stop@ object, as @--json@ prints it
     , docLastFollow :: !(Maybe Value)
     -- ^ the last follow-stream object, as @--json@ prints it
+    , docBinary :: !(Maybe Value)
+    -- ^ 'binaryValue', from a loop that may replace its own binary; the
+    -- member is left out otherwise
     }
     deriving (Show, Eq)
 
 instance ToJSON Document where
     toJSON d =
-        object
+        object $
             [ "salmon-status" .= formatVersion
             , "host" .= d.docHost
             , "written" .= d.docWritten
@@ -165,6 +170,7 @@ instance ToJSON Document where
             , "status" .= d.docStatus
             , "last" .= object ["converge" .= d.docLastConverge, "follow" .= d.docLastFollow]
             ]
+                <> ["binary" .= b | Just b <- [d.docBinary]]
 
 instance FromJSON Document where
     parseJSON = withObject "salmon status document" $ \o -> do
@@ -183,6 +189,7 @@ instance FromJSON Document where
             <*> o .: "status"
             <*> pure lc
             <*> pure lf
+            <*> o .:? "binary"
 
 -------------------------------------------------------------------------------
 
@@ -267,6 +274,7 @@ sinkReporter sink = ReporterM $ \tagged ->
   where
     wake = atomically (writeTVar sink.sinkWake True)
     injected Follow.Injected{} = True
+    injected Follow.Binary{} = True
     injected _ = False
 
 {- | Write the document once, now. Nothing before the observer has
@@ -283,6 +291,7 @@ writeNow sink = do
                 status <- readStatus
                 mode <- maybe (pure Serve.Interactive) followedMode sink.sinkFollowed
                 labels <- maybe (pure []) followedApplied sink.sinkFollowed
+                binary <- maybe (pure Nothing) followedBinary sink.sinkFollowed
                 (lastConverge, lastFollow) <- readIORef sink.sinkLast
                 let doc =
                         Document
@@ -293,6 +302,7 @@ writeNow sink = do
                             , docStatus = status
                             , docLastConverge = lastConverge
                             , docLastFollow = lastFollow
+                            , docBinary = binaryValue <$> binary
                             }
                 case sink.sinkManager of
                     Just manager -> postDocument manager sink.sinkConfig.configPath (encode doc)

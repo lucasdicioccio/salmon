@@ -178,6 +178,7 @@ aFollower =
         , FollowService.follow_credential = Nothing
         , FollowService.follow_every = Nothing
         , FollowService.follow_wait = 60
+        , FollowService.follow_switch = False
         }
 
 aFollowKey :: Text
@@ -361,6 +362,13 @@ followTests =
         nodes <- rendered (run (program "/home/me") spec)
         assertBool "nothing that needs root" (null [() | (s, _, _) <- nodes, s `elem` ["user", "initialize", "deb"]])
         assertBool "under the home" (or ["/home/me/.config/systemd/user/salmon-follow-my-app.service" `Text.isInfixOf` h | (_, h, _) <- nodes])
+    , testCase "--follow-switch: the follower may replace its binary; without it the directive has no word of that" $ withKey $ \dir -> do
+        let flags = ["--follow", "https://fleet.example", "--label", "web", "--follow-key", dir </> "f.pub"]
+        without <- gen configure =<< seedOf flags
+        with <- gen configure =<< seedOf (flags <> ["--follow-switch"])
+        assertEqual "" (Just False, Just True) (FollowService.follow_switch <$> without.follow, FollowService.follow_switch <$> with.follow)
+        assertBool "" (not ("\"switch\"" `Text.isInfixOf` Text.pack (LChar8.unpack (Aeson.encode without))))
+        assertEqual "read back" (Just with) (Aeson.decode (Aeson.encode with))
     , testCase "another machine: the other binary is delivered beside, after the probe and before the call" $ withKey $ \dir -> do
         spec <- gen configure =<< seedOf ["--remote", "ubuntu@host.example", "--follow-only", "--follow", "/srv/registry", "--label", "web", "--follow-key", dir </> "f.pub", "--follow-binary", dir </> "app"]
         assertEqual "" (Just (FollowService.Beside "with-app")) (FollowService.follow_program <$> spec.follow)

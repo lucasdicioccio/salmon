@@ -15,6 +15,7 @@ module Salmon.Actions.Serve.NoHttp (
     Server,
     withHttpServerAccess,
     serverObserver,
+    serverBinaryStatus,
     serverProducer,
     serverReporters,
     serverFollowReporter,
@@ -23,7 +24,7 @@ module Salmon.Actions.Serve.NoHttp (
 
 import Data.Text (Text)
 
-import Salmon.Actions.Serve (Producer, Mode)
+import Salmon.Actions.Serve (BinaryStatus, Producer, Mode)
 import qualified Salmon.Actions.Serve.Events as Events
 import Salmon.Actions.Serve.HttpBind
 import Salmon.Reporter (Reporter)
@@ -36,6 +37,9 @@ withHttpServerAccess _ _ _ _ _ _ = ioError (userError "salmon-ops was built with
 
 serverObserver :: Server -> IO w -> IO ()
 serverObserver s = case s of {}
+
+serverBinaryStatus :: Server -> IO (Maybe BinaryStatus) -> IO ()
+serverBinaryStatus s = case s of {}
 
 serverProducer :: Server -> Producer
 serverProducer s = case s of {}

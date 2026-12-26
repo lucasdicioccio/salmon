@@ -138,6 +138,9 @@ module Salmon.Actions.Follow (
     Verifier,
     noVerifier,
     checkingDocuments,
+    Elect,
+    Election (..),
+    Occasion (..),
     follower,
     followerWith,
     gated,
@@ -457,7 +460,33 @@ data Follow = Follow
     , followVerify :: Verifier
     -- ^ run on the raw bytes of every document before it is parsed, cache
     -- replay included; 'noVerifier' accepts everything
+    , followElect :: Maybe Elect
+    -- ^ whether a verified document is this process's to apply, asked before
+    -- its seeds are read: it may name another binary for that
+    -- ("Salmon.Actions.Follow.Switch"). 'Nothing' asks nothing.
     }
+
+{- | The label, the digest and the bytes as fetched, and what the verifier
+made of them. May not return at all: the process may be another one by then.
+-}
+type Elect = Occasion -> Label -> Cached -> ByteString -> IO Election
+
+data Election
+    = -- | this process's document: the loop hears of it
+      Apply
+    | -- | not applied, the last one stays in force and the round is a failed
+      -- one (tried again on the ladder); whoever answers has said why
+      Leave
+    | -- | the same, 'Rejected' for this reason
+      Refuse !Text
+    deriving (Show, Eq)
+
+data Occasion
+    = -- | read back from this process's own cache at startup: only looked at
+      Replaying
+    | -- | from the registry
+      FromRegistry
+    deriving (Show, Eq)
 
 {- | The verify-before-inject hook: the label the bytes were fetched *for*,
 the digest and the bytes exactly as fetched; a reason to refuse them, or the
@@ -498,6 +527,16 @@ verify follow lbl digest bytes = do
     pure $ case outcome of
         Left (ex :: SomeException) -> Left (Text.pack (show ex))
         Right verdict -> verdict
+
+-- | 'followElect', where there is one.
+elected :: Follow -> Occasion -> Label -> Cached -> ByteString -> IO Election
+elected follow occasion lbl c inner = case follow.followElect of
+    Nothing -> pure Apply
+    Just elect -> do
+        outcome <- try (elect occasion lbl c inner)
+        pure $ case outcome of
+            Left (ex :: SomeException) -> Refuse (Text.pack (show ex))
+            Right e -> e
 
 {- | The document last applied for a label: what the next diff is against.
 The stamp is 'Nothing' for a document replayed from the cache — a stamp
@@ -553,6 +592,9 @@ data Report
       -- injected, not cached; a failed round. For a cached document at
       -- startup, not replayed.
       Rejected !Label !Digest !Text
+    | -- | under 'followElect': where this process stands with the binary its
+      -- documents name, each time that changes
+      Binary !Serve.BinaryStatus
     deriving (Show, Eq)
 
 -- | One write per report, for the same reason as 'Serve.reportText': the
@@ -603,6 +645,9 @@ renderReport rep =
         BadCache lbl err -> ("follow: ignoring the cached document for " <> labelText lbl <> ":") : Text.lines err
         CacheFailed lbl err -> ("follow: could not cache the document for " <> labelText lbl <> ":") : Text.lines err
         Rejected lbl dg err -> ("follow: refusing the document for " <> labelText lbl <> " (sha256=" <> Text.take 12 dg.unDigest <> "):") : Text.lines err
+        Binary b -> case Serve.renderBinary b of
+            (l : ls) -> ("follow: " <> l) : ls
+            [] -> []
 
 {- | The diff-batch for a label whose document changed: what to declare up
 (in the new document, not in the old one) and down (in the old one, not in
@@ -642,6 +687,7 @@ followed pk mode applied =
         { Serve.followedFetch = Scheduler.poke pk
         , Serve.followedMode = readIORef mode
         , Serve.followedApplied = appliedDocuments applied
+        , Serve.followedBinary = pure Nothing
         }
 
 -- | The document last applied per label, in label order, as the status
@@ -727,9 +773,13 @@ followerWith r clock rng mode applied follow primed = Producer $ \inbox -> do
                             verdict <- verify follow lbl c.cachedDigest c.cachedBytes
                             case verdict of
                                 Left why -> runReporter r (Rejected lbl c.cachedDigest why) >> pure Nothing
-                                Right inner -> case eitherDecode inner of
-                                    Left err -> runReporter r (BadCache lbl ("the cached document does not parse: " <> Text.pack err)) >> pure Nothing
-                                    Right doc -> pure (Just (lbl, (c, doc)))
+                                Right inner -> do
+                                    ours <- elected follow Replaying lbl c inner
+                                    case eitherDecode inner of
+                                        _ | Leave <- ours -> pure Nothing
+                                        _ | Refuse why <- ours -> runReporter r (Rejected lbl c.cachedDigest why) >> pure Nothing
+                                        Left err -> runReporter r (BadCache lbl ("the cached document does not parse: " <> Text.pack err)) >> pure Nothing
+                                        Right doc -> pure (Just (lbl, (c, doc)))
 
 {- | A producer that does not start until the 'MVar' is filled — what puts
 standard input behind the fetcher's first round. -}
@@ -812,7 +862,9 @@ fetchOne r follow st lbl = do
                 verdict <- verify follow lbl digest bytes
                 case verdict of
                     Left why -> complain (Rejected lbl digest why) >> pure Scheduler.Failed
-                    Right inner -> case eitherDecode inner :: Either String Document of
+                    Right inner -> elected follow FromRegistry lbl (Cached "" digest bytes) inner >>= \ours -> case eitherDecode inner :: Either String Document of
+                        _ | Leave <- ours -> pure Scheduler.Failed
+                        _ | Refuse why <- ours -> complain (Rejected lbl digest why) >> pure Scheduler.Failed
                         Left err -> complain (Malformed lbl digest (Text.pack err)) >> pure Scheduler.Failed
                         Right doc
                             | follow.followRefuseOlder

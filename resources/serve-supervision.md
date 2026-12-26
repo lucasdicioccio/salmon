@@ -541,6 +541,7 @@ flags (seconds unless said otherwise):
 | `--follow-max-wait` | 60 | the longest a change waits while the registry keeps changing |
 | `--follow-cache` | none | a directory to keep each label's last applied document in, replayed at startup if the registry cannot be reached (below) |
 | `--follow-refuse-older` | off | refuse a document whose `published` is older than the one already applied for its label (below) |
+| `--follow-switch` | none | a directory for the binaries documents name: with it, a signed document may replace this very binary (below) |
 | `--follow-timeout` | 30 | the longest one HTTP fetch may take (the `http(s)://`, `dns:` and bucket registries) |
 | `--follow-workdir` | see below | where a `git+` registry is checked out |
 | `--follow-bucket-endpoint` | none | an S3-compatible endpoint for an `s3://` registry, path-style |
@@ -600,6 +601,51 @@ A cache entry that cannot be read is reported once and ignored, one that
 cannot be written is reported and the batch goes in regardless; the cache
 never takes the loop down. Without the flag nothing is cached, and a restart
 against an unreachable registry declares nothing, as before.
+
+### A document that brings its own binary: `--follow-switch`
+
+A document can only say what its follower's binary knows. With `--follow-switch
+DIR` it can also name the binary that applies it, and the follower replaces
+itself with it:
+
+```sh
+salmon-fleet sign --key fleet.jwk --label web \
+  --binary ./my-salmon --binary-url 'https://bin.example/{sha256}/{platform}' < web.json > signed/web.json
+```
+
+`--binary` can be repeated, one file per platform; `{platform}` (`linux-x86_64`)
+and `{sha256}` are filled in, and the files have to be put there by you, before
+the document is published. The follower then downloads it, checks its size and
+sha256 (which the signature covers), asks it whether it can apply the document,
+and becomes it: the same process, so systemd sees nothing, and services are not
+restarted.
+
+- It needs `--follow-key` and `--follow-cache`, and is refused with
+  `--follow-accept-unlabelled` and `--once`. DIR has to belong to the follower
+  alone; it is made if missing. Two followers cannot share one.
+- **When it does not work** (away, other bytes, another machine's, does not
+  start, does not know a seed) the running binary stays, the document that asked
+  for it is not applied, and `status` says why:
+
+  ```
+  serve: binary: 5f0c1e9d7a21 (the one installed here) was kept, not replaced by 9b7d3c55e0f2 for web (id=web@43):
+  serve: https://bin.example/... answered 404
+  ```
+
+  A fetch is tried again with the follower's backoff. A binary that is at fault
+  is tried again only when a newer document names it.
+- **When it dies later**, before its first pass is over, it is started three
+  times in all; then the previous one is back and says so. The previous one
+  stays in DIR.
+- `--follow-switch` also refuses documents older than the last one applied, once
+  one has named a binary. Add `--follow-refuse-older` to have that from the first
+  document on.
+- `kill -HUP` of the follower is then a `fetch`.
+- **Take away first, switch second**: what the old document declared and the new
+  one does not is left on the machine by a switch, as by any restart.
+
+`salmon-init-locally bootstrap --follow ... --follow-switch` installs a service
+that does this, so the binary sent first can be a small one.
 
 ### Which mode is this?
 
