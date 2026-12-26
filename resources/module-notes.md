@@ -11645,6 +11645,11 @@ on the machine that has the public address. The file declares both kinds; **a pr
 - The names need their own A records in the zone (`zone_names` of `SreBox.MicroDNSZone`, `--name`): the proof at
   `_acme-challenge.proj` makes `proj` exist, and then `*` one level up no longer answers for names below it.
 - No contact address is sent to the CA.
+- **How far it goes** (`resources/service-scale.md`, measured in a VM with fake services): names led elsewhere cost
+  nothing up to 3000. Containers: a `daemon-reload` each, which takes 15 s once there are 1000, makes an apply slow
+  first; then the kernel's table of neighbours and packet queue (502s between 300 and 1000); then the bridge's 1023
+  ports. `--only NAME` with `run up` starts one container without looking at the others, and leaves its route to the
+  next full apply.
 
 **acme-not-a-joke-wai 0.1.0.0 cannot do TLS-ALPN-01**: its step handler has no case for `Authorizing`, so every order
 throws "Non-exhaustive patterns" before the proof. kitchen-sink 0.3.0.0 from Hackage never got a certificate; the run
