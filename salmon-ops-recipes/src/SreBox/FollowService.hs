@@ -27,9 +27,13 @@ each of its labels ('waiting').
   not run here leaves the old one in place and the service alone; the
   running process keeps the file it started from until the restart. A
   restart in the middle of a pass ends that pass; the next process starts
-  from the registry, or from its cache, and does what is left. That is also
-  what a document that delivers a new binary to its own follower would have
-  to rely on; nothing here does that.
+  from the registry, or from its cache, and does what is left.
+* __A document may name the binary that applies it__, with 'follow_switch'
+  (off by default; "Salmon.Actions.Follow.Switch"). The unit keeps starting
+  the binary installed here, which then becomes the one last chosen: the
+  service's main process is the same one before and after, so nothing is
+  restarted. Installing another binary here later restarts the service, but
+  the one a document chose still wins.
 * __A registry that does not answer__ does not stop the service: it applies
   the last documents it had (its cache), or nothing on a new machine, and
   asks again at growing intervals. That is why the unit does not wait for
@@ -193,6 +197,10 @@ data Follower = Follower
     , follow_wait :: Int
     -- ^ seconds to wait for a first document of each label; with 0, only
     -- for the service to run
+    , follow_switch :: Bool
+    -- ^ let a signed document name the binary that applies it: whoever holds
+    -- a key's private half then chooses what program runs here, not only what
+    -- the installed one does. Needs 'follow_keys'
     }
     deriving (Eq, Show)
 
@@ -210,6 +218,7 @@ instance ToJSON Follower where
                 <> ["unsigned" .= True | f.follow_unsigned]
                 <> ["credential" .= c | c <- maybeToList f.follow_credential]
                 <> ["every" .= n | n <- maybeToList f.follow_every]
+                <> ["switch" .= True | f.follow_switch]
 
 instance FromJSON Follower where
     parseJSON = withObject "Follower" $ \o ->
@@ -224,6 +233,7 @@ instance FromJSON Follower where
             <*> o .:? "credential"
             <*> o .:? "every"
             <*> o .: "wait"
+            <*> o .:? "switch" .!= False
 
 {- | The one line kept of a verification key's file. A private key is refused:
 the signing key has no business on the machine that verifies.
@@ -251,6 +261,7 @@ problems f =
           , not f.follow_unsigned
           ]
         , ["unsigned documents and keys to verify them with were both asked for" | f.follow_unsigned, not (null f.follow_keys)]
+        , ["a document may name the binary that applies it only if it is signed: give a key" | f.follow_switch, null f.follow_keys]
         , case f.follow_credential of
             Nothing -> []
             Just path ->
@@ -333,6 +344,8 @@ data Paths = Paths
     , path_cache :: FilePath
     , path_socket :: FilePath
     , path_status :: FilePath
+    , path_binaries :: FilePath
+    -- ^ the ones documents named ('follow_switch')
     }
     deriving (Eq, Show)
 
@@ -345,6 +358,7 @@ pathsOf place f =
         , path_cache = d </> "cache"
         , path_socket = d </> "serve.sock"
         , path_status = d </> "status.json"
+        , path_binaries = d </> "binaries"
         }
   where
     d = place.place_state_root </> Text.unpack f.follow_name
@@ -364,6 +378,7 @@ serveArgs p f =
         <> ["--follow-cache", Text.pack p.path_cache]
         <> ["--listen", Text.pack p.path_socket]
         <> ["--status-sink", Text.pack p.path_status]
+        <> concat [["--follow-switch", Text.pack p.path_binaries] | f.follow_switch]
 
 {- | What tells the loop's git where the credential is. The stored login is
 only ever read: git's own @store@ helper also erases a login from the file
@@ -460,7 +475,7 @@ followService r before place f
     after o = foldl inject o before
 
     binary :: Op
-    binary = programCopy f.follow_program p.path_binary `inject` state
+    binary = programCopy f.follow_switch f.follow_program p.path_binary `inject` state
 
 {- | The directory for its owner alone, which 'down' removes with what is in
 it: the documents in it say what the machine runs. Made only where there is
@@ -574,10 +589,11 @@ credential path =
                         else Nothing
 
 {- | The binary the service runs. The new one has to answer @run serve
---help@ under another name before it replaces the old one.
+--help@ under another name before it replaces the old one, and to know
+@--follow-switch@ if the service is started with it.
 -}
-programCopy :: Program -> FilePath -> Op
-programCopy program path =
+programCopy :: Bool -> Program -> FilePath -> Op
+programCopy switches program path =
     op "follow-binary" nodeps $ \actions ->
         actions
             { help = "the salmon binary the service runs, at " <> Text.pack path
@@ -598,7 +614,10 @@ programCopy program path =
                     setFileMode new 0o755
                     serves <- try (Binary.execDetached (proc new ["run", "serve", "--help"]))
                     case serves of
-                        Right _ -> pure ()
+                        Right said
+                            | switches && not ("--follow-switch" `ByteString.isInfixOf` said) ->
+                                throwIO (userError "the binary to follow with is too old to let a document name another one (it has no --follow-switch); nothing was replaced")
+                            | otherwise -> pure ()
                         Left (e :: Binary.CommandFailed) ->
                             throwIO (userError ("the binary to follow with does not run here, or has no `run serve`; nothing was replaced. " <> take 600 (show e)))
                     renameFile new path

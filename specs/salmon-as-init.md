@@ -537,7 +537,7 @@ Two properties worth calling out:
   thing a VM boots from when the registry is unreachable — and SIGHUP, if
   kept at all, is `fetch` (force a round now). Given the build model this
   only ever changes *parameters*; a new graph shape is a new supervisor
-  binary, and PID 1 restarting the supervisor is the same code path as PID 1
+  binary (which the document can name, since feature `7692d923`), and PID 1 restarting the supervisor is the same code path as PID 1
   restarting a crashed one — which, with 1b's re-attach, no service notices.
 
 ## Why the VM assumption buys so much
@@ -807,6 +807,17 @@ for something whose failure mode is "the VM does not boot".
    supervisor binary replacement without dropping services — which is 1b's
    re-attach, tested by killing the supervisor and checking `status` from
    the new one shows every slot `Standing`.
+   *Done (feature `7692d923`):* a published document may name the binary that
+   applies it (`"binary"`, one entry per platform: url, sha256, size), and a
+   follower started with `--follow-switch DIR` fetches it, checks it, and hands
+   over to it (`Salmon.Actions.Follow.Switch`). Under PID 1 the supervisor
+   exits and the slot's own command, started again, becomes the chosen binary
+   before it takes the channel, so the image's binary is the bootstrap and need
+   not know the recipes of the documents. `SIGHUP` to a following role
+   supervisor is `fetch`. `Test.FollowSwitchVmSpec` runs it in a guest: the
+   refusals, a rollback, the switch, a killed supervisor and a replayed
+   document, with the services' pids and start times compared throughout. See
+   `specs/pull-mode.md`, "A document names its binary".
 6. **Ordered shutdown**: `downTree` with a global deadline, then `reboot(2)`.
    *Built (feature `c05432a7`):* see "Shutdown ordering" above and
    `resources/module-notes.md`, "Ordered shutdown"; `Test.InitReattachVmSpec`'s

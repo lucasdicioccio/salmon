@@ -166,6 +166,7 @@ withHost root host sinkPath labels body = do
                 , Follow.followCache = Nothing
                 , Follow.followRefuseOlder = False
                 , Follow.followVerify = Follow.noVerifier
+                , Follow.followElect = Nothing
                 }
         followed = Follow.followed pk modeVar appliedVar
         own = Tagged.reportTexts serveReporter nodeReporter silent followReporter silent
@@ -500,6 +501,7 @@ pureFold = do
                 , StatusSink.docStatus = status convergences
                 , StatusSink.docLastConverge = Nothing
                 , StatusSink.docLastFollow = Nothing
+                , StatusSink.docBinary = Nothing
                 }
         docs =
             [ ("/sinks/web-2.json", doc "web-2" (at (-5)) [applied "web" "web@42", applied "canary" "canary@7"] ["converged", "converged", "errored"])

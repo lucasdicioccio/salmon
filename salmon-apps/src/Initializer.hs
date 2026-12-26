@@ -180,6 +180,8 @@ data FollowSeed = FollowSeed
     , followCredential :: Maybe FilePath
     , followEvery :: Maybe Int
     , followWait :: Int
+    , followSwitches :: Bool
+    -- ^ let a signed document name the binary that applies it
     , followMode :: FollowMode
     }
     deriving (Eq, Show, Generic)
@@ -237,6 +239,7 @@ followP =
         <*> optional (strOption (long "follow-credential" <> metavar "PATH" <> Options.Applicative.help "with --follow git+...: a file already on that machine, which git logs in with: an ssh key, or a line https://USER:TOKEN@HOST"))
         <*> optional (option auto (long "follow-every" <> metavar "SECONDS" <> Options.Applicative.help "with --follow: between two looks at the registry (default 30)"))
         <*> option auto (long "follow-wait" <> metavar "SECONDS" <> Options.Applicative.value 60 <> Options.Applicative.showDefault <> Options.Applicative.help "with --follow: how long to wait for a first document per label before saying that it failed; 0 waits for none")
+        <*> switch (long "follow-switch" <> Options.Applicative.help "with --follow and a --follow-key: let a signed document name the binary that applies it, fetched and checked by the machine (salmon-fleet sign --binary)")
         <*> ( flag' OnlyFollow (long "follow-only" <> Options.Applicative.help "with --follow: leave out the salmon setup")
                 <|> flag' OnlyFollowAsUser (long "follow-as-user" <> Options.Applicative.help "with --follow: a service of the login, without root or sudo; leaves out the salmon setup")
                 <|> pure SetupThenFollow
@@ -434,6 +437,7 @@ configure = Configure $ \seed -> do
                     , FollowService.follow_credential = credential
                     , FollowService.follow_every = f.followEvery
                     , FollowService.follow_wait = f.followWait
+                    , FollowService.follow_switch = f.followSwitches
                     }
             wrong = FollowService.problems declared
         unless (null wrong) $ fail ("--follow: " <> Text.unpack (Text.intercalate "; " wrong))

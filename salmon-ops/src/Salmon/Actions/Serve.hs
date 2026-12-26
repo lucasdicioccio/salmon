@@ -137,6 +137,11 @@ module Salmon.Actions.Serve (
     quitRefusedText,
     Followed (..),
     AppliedDocument (..),
+    BinaryStatus (..),
+    BinaryState (..),
+    renderBinaryState,
+    renderBinary,
+    Rest (..),
     Mode (..),
     renderMode,
 
@@ -233,6 +238,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Ledger (Ledger)
 import qualified Salmon.Op.Ledger as Ledger
 import qualified Salmon.Op.Mailbox as Mailbox
+import Salmon.Op.Reattach (reattaches)
 import Salmon.Op.Ref (Ref, unRef)
 import Salmon.Op.Rewrite (Phase (..), Rewrite, Rewritten)
 import qualified Salmon.Op.Rewrite as Rewrite
@@ -759,6 +765,9 @@ data Report
       -- once per run of failures rather than once per attempt, and never
       -- attributed to a typist; the loop keeps serving.
       SinkFailed !FilePath !Text
+    | -- | said after a 'StatusReport' by a loop that may replace its own
+      -- binary (@--follow-switch@), and by no other
+      BinaryReport !BinaryStatus
     deriving (Show)
 
 -- | Prints 'Report's in a human-readable, one-event-per-block form.
@@ -839,6 +848,9 @@ renderReport rep =
                 Just detailed -> detailed
                 Nothing -> commandReference
         SinkFailed path err -> ("serve: status sink " <> Text.pack path <> " could not be written:") : Text.lines err
+        BinaryReport b -> case renderBinary b of
+            (l : ls) -> ("serve: " <> l) : ls
+            [] -> []
   where
     statusOrder :: (Ref, NodeState) -> (Direction, Convergence, ShortHand, Text)
     statusOrder (r, st) = (st.nodeDirection, st.nodeConvergence, st.nodeShorthand, unRef r)
@@ -1586,7 +1598,26 @@ data Line
       the loop ends. Never read from text.
       -}
       ShutdownFullDown !Origin !Int
+    | {- | run this once the command in hand is over and every machine that
+      holds nothing has stood down: no pass, and no @up@ or @down@, is in
+      flight. For something that ends or replaces this process while its
+      services go on ("Salmon.Actions.Follow.Switch"): the action is handed
+      the shorthands of the nodes whose effect would end with this process,
+      because it holds them itself and nothing re-attaches to them
+      ("Salmon.Op.Reattach"). If the action comes back the loop goes on. It
+      must not throw. Never read from text.
+      -}
+      AtRest !Origin !Rest
     deriving (Show, Eq)
+
+-- | What an 'AtRest' runs. Shown as a name and equal to nothing.
+newtype Rest = Rest {atRest :: [Text] -> IO ()}
+
+instance Show Rest where
+    show _ = "Rest"
+
+instance Eq Rest where
+    _ == _ = False
 
 {- | What the full down at shutdown ('ShutdownFullDown') leaves alone: every
 node marked 'Salmon.Op.KeptAtShutdown.KeptAtShutdown' (a node whose @down@
@@ -1698,7 +1729,64 @@ data Followed = Followed
     -- ^ the document last applied per label, for the status sink
     -- ("Salmon.Actions.Serve.StatusSink"); read-only, a plain read of the
     -- fetcher's own cell
+    , followedBinary :: IO (Maybe BinaryStatus)
+    -- ^ which binary this process is, and which one a document wants
+    -- ("Salmon.Actions.Follow.Switch"); 'Nothing' without @--follow-switch@
     }
+
+{- | Where this process stands with the binary its documents name
+(@run serve --follow-switch@, "Salmon.Actions.Follow.Switch"), for @status@.
+Defined here for the reason 'AppliedDocument' is.
+-}
+data BinaryStatus = BinaryStatus
+    { binaryState :: !BinaryState
+    , binaryRunning :: !Text
+    -- ^ the SHA-256 of the program this process runs
+    , binaryNamed :: !Bool
+    -- ^ whether a document named it; 'False' is the one the service or the
+    -- slot was installed with
+    , binaryWanted :: !(Maybe Text)
+    -- ^ the SHA-256 of the one a document asks for and this process is not
+    , binaryLabel :: !(Maybe Text)
+    , binaryDocument :: !(Maybe Text)
+    -- ^ the document this is about
+    , binaryWhy :: !(Maybe Text)
+    -- ^ why the running one was kept
+    }
+    deriving (Show, Eq)
+
+data BinaryState
+    = -- | the documents applied are for this one, or name none
+      BinaryRuns
+    | -- | started from a document, its first pass not over yet
+      BinaryTrial
+    | -- | another one is being fetched, looked at or started
+      BinarySwitching
+    | -- | another one was asked for and could not be used
+      BinaryKept
+    deriving (Show, Eq, Ord, Enum, Bounded)
+
+renderBinaryState :: BinaryState -> Text
+renderBinaryState st = case st of
+    BinaryRuns -> "running"
+    BinaryTrial -> "trial"
+    BinarySwitching -> "switching"
+    BinaryKept -> "kept"
+
+-- | One line, and the reason under it.
+renderBinary :: BinaryStatus -> [Text]
+renderBinary b =
+    Text.unwords
+        ( ["binary:", Text.take 12 b.binaryRunning, if b.binaryNamed then "(named by a document)" else "(the one installed here)"]
+            <> case b.binaryState of
+                BinaryRuns -> ["runs"]
+                BinaryTrial -> ["runs, on trial until its first pass is over"]
+                BinarySwitching -> ["runs, being replaced by" <> wanted]
+                BinaryKept -> ["was kept" <> maybe "" (const (", not replaced by" <> wanted)) b.binaryWanted <> maybe "" (const ":") b.binaryWhy]
+        )
+        : maybe [] Text.lines b.binaryWhy
+  where
+    wanted = foldMap (\w -> " " <> Text.take 12 w) b.binaryWanted <> foldMap (" for " <>) b.binaryLabel <> foldMap (\d -> " (id=" <> d <> ")") b.binaryDocument
 
 {- | What the fetcher last applied for one label, as the status sink
 publishes it: the label, the document's @id@, its sha256 and when it was
@@ -2053,6 +2141,12 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         standDown tending world
                         writeIORef handling Nothing
                         runReporter r Stopped
+                    AtRest origin act -> do
+                        writeIORef handling (Just origin)
+                        kept <- readIORef (tendingKept tending)
+                        atRest act [a.shorthand | a <- Map.elems (Upkeep.keptHeld kept), not (reattaches a.extension)]
+                        writeIORef handling Nothing
+                        continue True
                     Line origin l -> do
                         writeIORef handling (Just origin)
                         keepGoing <- step tending 0 world origin l
@@ -2556,6 +2650,8 @@ serveLoop ending windows observe rewrites limit autoConverge0 handling r nodeRep
                         w <- readIORef world
                         mode <- maybe (pure Interactive) followedMode onFetch
                         runReporter r (StatusReport mode (filterNodes w sel) (worldPaths w))
+                        binary <- maybe (pure Nothing) followedBinary onFetch
+                        forM_ binary (runReporter r . BinaryReport)
                         pure True
                     History sel -> do
                         w <- readIORef world

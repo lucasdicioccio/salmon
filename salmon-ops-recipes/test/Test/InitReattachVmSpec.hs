@@ -108,6 +108,19 @@ module Test.InitReattachVmSpec (
     policyNodeLine,
     isFlatRestart,
     elfIsStatic,
+
+    -- * The guest, for "Test.FollowSwitchVmSpec"
+    Inputs (..),
+    Guest (..),
+    prerequisitesWith,
+    withGuest,
+    makeTree,
+    consoleTarget,
+    busyboxTarget,
+    confTarget,
+    awaitLine,
+    askShell,
+    shellReady,
 ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -641,7 +654,15 @@ defaultKernelRoot :: FilePath
 defaultKernelRoot = vmRootfs "smoke"
 
 prerequisites :: Boot -> IO (Either String Inputs)
-prerequisites b = do
+prerequisites b = case b of
+    RoleBoot -> prerequisitesWith "SALMON_ROLE_SUPERVISOR_FIXTURE" "salmon-role-supervisor-fixture"
+    PolicyBoot -> prerequisitesWith "SALMON_SUPERVISION_ROLE_FIXTURE" "salmon-supervision-role-fixture"
+    _ -> prerequisitesWith "SALMON_INIT_SUPERVISOR_FIXTURE" "salmon-init-supervisor-fixture"
+
+-- | With the variable that says where the supervisor is, and the name of the
+-- guest fixture it is otherwise.
+prerequisitesWith :: String -> String -> IO (Either String Inputs)
+prerequisitesWith supVar supName = do
     optedIn <- vmTierOptedIn
     qemu <- findExecutable "qemu-system-x86_64"
     case qemu of
@@ -654,10 +675,7 @@ prerequisites b = do
             busybox <- firstOf [lookupEnv "SALMON_INIT_VM_BUSYBOX", pure (Just "/usr/bin/busybox")]
             fixtures <- GuestFixtures.defaultOutputRoot
             let built name = pure (Just (GuestFixtures.flavourOutputDirFor GuestFixtures.MuslStatic fixtures </> name))
-            sup <- case b of
-                RoleBoot -> firstOf [lookupEnv "SALMON_ROLE_SUPERVISOR_FIXTURE", built "salmon-role-supervisor-fixture"]
-                PolicyBoot -> firstOf [lookupEnv "SALMON_SUPERVISION_ROLE_FIXTURE", built "salmon-supervision-role-fixture"]
-                _ -> firstOf [lookupEnv "SALMON_INIT_SUPERVISOR_FIXTURE", built "salmon-init-supervisor-fixture"]
+            sup <- firstOf [lookupEnv supVar, built supName]
             case kernel of
                 Left (e :: SomeException) ->
                     pure (Left ("no 9p-capable kernel and initrd under " <> kroot <> "/boot (set SALMON_INIT_VM_KERNEL_ROOT): " <> show e))
@@ -667,10 +685,7 @@ prerequisites b = do
                             (uncurry staticOr)
                             [ (initBin, "a static salmon-init (SALMON_INIT_BIN; cd rs && cargo build -p salmon-init --release --target x86_64-unknown-linux-musl)")
                             , (busybox, "a static busybox (SALMON_INIT_VM_BUSYBOX; busybox-static)")
-                            , case b of
-                                RoleBoot -> (sup, "a static salmon-role-supervisor-fixture (SALMON_ROLE_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static --target salmon-role-supervisor-fixture | salmon-guest-fixtures run up)")
-                                PolicyBoot -> (sup, "a static salmon-supervision-role-fixture (SALMON_SUPERVISION_ROLE_FIXTURE; salmon-guest-fixtures config build --static --target salmon-supervision-role-fixture | salmon-guest-fixtures run up)")
-                                _ -> (sup, "a static salmon-init-supervisor-fixture (SALMON_INIT_SUPERVISOR_FIXTURE; salmon-guest-fixtures config build --static | salmon-guest-fixtures run up)")
+                            , (sup, "a static " <> supName <> " (" <> supVar <> "; salmon-guest-fixtures config build --static --target " <> supName <> " | salmon-guest-fixtures run up)")
                             ]
                     pure $ case [m | Just m <- checks] of
                         (m : _) -> Left m
@@ -752,7 +767,9 @@ withGuest inputs root b body = withSocketDir $ \dir -> do
                         , gQemuLog = qemuLog
                         , gTranscript = transcript
                         , linesAfter = \from -> wholeLines from <$> readIORef transcript
-                        , powerOff = poweringOff serial ph qemuLog transcript monitorPath "kill -USR2 1"
+                        , -- the sleep keeps the shell from printing its prompt
+                          -- into the supervisor's last lines
+                          powerOff = poweringOff serial ph qemuLog transcript monitorPath "kill -USR2 1; sleep 120"
                         , powerOffBy = poweringOff serial ph qemuLog transcript monitorPath
                         }
             -- dumped when the case fails too: that is when it is wanted

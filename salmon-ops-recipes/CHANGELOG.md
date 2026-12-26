@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.FollowService.Follower` gained `follow_switch`: the service may replace its own binary with the one a signed
+  document names. `False` renders what it did.
 * `SreBox.OpenBao`, `SreBox.OpenBao.Client` (new): an OpenBao server in a container, initialised with its holders' OpenPGP keys
   so that salmon never has a share nor the root token in the clear, with a policy and a credential per client.
 * `SreBox.AgentsExe.KeySource` gained `FromOpenBao` (breaking for code that matches it): a key read from such a store.

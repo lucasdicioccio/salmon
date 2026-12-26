@@ -179,6 +179,7 @@ module Salmon.Actions.Serve.Http (
 
     -- * Plugging into the loop
     serverObserver,
+    serverBinaryStatus,
     serverProducer,
     awaitLoop,
     serverReporters,
@@ -255,7 +256,7 @@ import Salmon.Op.Ref (Ref)
 import Salmon.Op.Status (Direction (..))
 import qualified Salmon.Actions.Follow as Follow
 import Salmon.Reporter
-import Salmon.Reporter.Tagged (Tagged (..), nodeStatePairs, refValue, representativeValue)
+import Salmon.Reporter.Tagged (Tagged (..), binaryValue, nodeStatePairs, refValue, representativeValue)
 
 -------------------------------------------------------------------------------
 
@@ -279,6 +280,8 @@ data Server = Server
     , serverEvents :: Events
     -- ^ the counter, the ring and the broadcast behind @\/events@
     , serverMode :: IO Serve.Mode
+    , serverBinary :: TVar (IO (Maybe Serve.BinaryStatus))
+    -- ^ 'serverBinaryStatus' sets it
     -- ^ what @status@ says first: interactive, following, or replaying a
     -- cached document ("Salmon.Actions.Follow"); the loop's own accessor
     , serverStopped :: TVar Bool
@@ -345,6 +348,7 @@ withHttpServerAccess cfg access binds seedHelp mode act = do
             <*> newIORef 0
             <*> Events.newEvents cfg
             <*> pure mode
+            <*> newTVarIO (pure Nothing)
             <*> newTVarIO False
             <*> pure access
     listenOn server binds
@@ -726,6 +730,11 @@ serverObserver :: Server -> IO (World seed directive) -> IO ()
 serverObserver server readWorld =
     atomically (writeTVar (serverView server) (Just (viewWorld <$> readWorld)))
 
+-- | Where @GET \/status@ reads its @binary@ from ('Serve.followedBinary');
+-- without this call, or on a 'Nothing', the answer has none.
+serverBinaryStatus :: Server -> IO (Maybe Serve.BinaryStatus) -> IO ()
+serverBinaryStatus server = atomically . writeTVar (serverBinary server)
+
 {- | The producer to run beside the loop's others. It types nothing of its
 own: it publishes the inbox for requests to push into and then waits to be
 killed with the loop, at which point the inbox is withdrawn and a command
@@ -964,7 +973,8 @@ application server req respond =
             respond (json HTTP.status200 (withSeq seqNo (dagValueWith tails mode v)))
         ("GET", ["status"]) -> withView $ \seqNo v -> do
             mode <- serverMode server
-            respond (json HTTP.status200 (withSeq seqNo (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v))))))
+            binary <- join (readTVarIO (serverBinary server))
+            respond (json HTTP.status200 (withSeq seqNo (withBinary binary (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v)))))))
         ("GET", ["history"]) -> withView $ \_ v ->
             respond (json HTTP.status200 (withElided (viewElided v) (toJSON (FromServe (Serve.HistoryReport (viewHistory v))))))
         ("GET", ["help", "seed"]) ->
@@ -1027,6 +1037,10 @@ application server req respond =
 
     -- the history object as `--json` prints it, with the count `history`
     -- would print as a second object folded in as a field.
+    withBinary :: Maybe Serve.BinaryStatus -> Value -> Value
+    withBinary (Just b) (Object o) = Object (KeyMap.insert "binary" (binaryValue b) o)
+    withBinary _ v = v
+
     withElided :: Int -> Value -> Value
     withElided n (Object o) = Object (KeyMap.insert "elided" (toJSON n) o)
     withElided n v = object ["report" .= v, "elided" .= n]

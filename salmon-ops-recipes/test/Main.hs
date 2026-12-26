@@ -70,6 +70,8 @@ import qualified Test.FollowCacheSpec as FollowCacheSpec
 import qualified Test.FollowRegistrySpec as FollowRegistrySpec
 import qualified Test.FollowSchedulerSpec as FollowSchedulerSpec
 import qualified Test.FollowSignatureSpec as FollowSignatureSpec
+import qualified Test.FollowSwitchSpec as FollowSwitchSpec
+import qualified Test.FollowSwitchVmSpec as FollowSwitchVmSpec
 import qualified Test.FollowSpec as FollowSpec
 import qualified Test.GcpObservabilitySpec as GcpObservabilitySpec
 import qualified Test.GcpQuietSpec as GcpQuietSpec
@@ -424,6 +426,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , FollowRegistrySpec.tests
             , FollowSchedulerSpec.tests
             , FollowSignatureSpec.tests
+            , FollowSwitchSpec.tests
             , FollowSpec.tests
             , GcpObservabilitySpec.tests
             , GcpQuietSpec.tests
@@ -492,6 +495,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
               InitBootVmSpec.tests
             , -- the same, with a tree it builds itself (no root, no bridge)
               InitReattachVmSpec.tests
+            , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
             , ServeLatchSpec.tests

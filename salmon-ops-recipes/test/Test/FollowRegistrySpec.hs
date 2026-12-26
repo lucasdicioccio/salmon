@@ -167,6 +167,7 @@ withFollowing root registry knobs labels body = do
                 , Follow.followCache = knobs.knobCache
                 , Follow.followRefuseOlder = False
                 , Follow.followVerify = knobs.knobVerify
+                , Follow.followElect = Nothing
                 }
         producers =
             [ Follow.follower followReporter pk modeVar appliedVar follow (putMVar gate ())

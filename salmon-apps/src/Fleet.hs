@@ -60,16 +60,19 @@ module Fleet (
     -- * The agents-exe bash-toolbox protocol (exposed for tests)
     describeValue,
     foldStatusDir,
+    nameBinaries,
 ) where
 
 import Control.Monad (forM_, unless, when)
-import Data.Aeson (Value, encode, object, (.=))
+import Data.Aeson (ToJSON (..), Value (..), eitherDecode, encode, object, (.=))
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (intercalate)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
-import Data.Time.Clock (getCurrentTime)
+import Data.Time.Clock (UTCTime, getCurrentTime)
 import qualified Layoutz as L
 import Options.Applicative
 import System.Directory (doesFileExist)
@@ -81,11 +84,14 @@ import Salmon.Actions.Serve.StatusSink (Document)
 import qualified Salmon.Actions.Fleet as Fleet
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Signature as Signature
+import qualified Salmon.Actions.Follow.Switch as Switch
+import Salmon.Actions.Query (digestBytes)
+import qualified Salmon.Builtin.Platform as Platform
 
 data Command
     = Status FilePath (Maybe String) Double Bool (Maybe Bool)
     | Keygen FilePath Signature.KeyKind
-    | Sign FilePath (Maybe FilePath) (Maybe String)
+    | Sign FilePath (Maybe FilePath) (Maybe String) [FilePath] (Maybe Text)
     | Describe
     | Run FilePath (Maybe String) Double
 
@@ -101,12 +107,15 @@ main = do
             key <- Signature.generateKeyPairOf kind
             Signature.writeKeyPair path key
             hPutStrLn stderr ("salmon-fleet: wrote " <> path <> " (private, 0600) and " <> path <> ".pub (public); key id " <> Text.unpack (Signature.keyId (Signature.publicKey key)))
-        Sign keyPath out mlabel -> do
+        Sign keyPath out mlabel binaries url -> do
             loaded <- Signature.readPrivateKeyFile keyPath
             key <- case loaded of
                 Left err -> hPutStrLn stderr ("salmon-fleet: --key " <> Text.unpack err) >> exitFailure
                 Right k -> pure k
-            document <- LByteString.getContents
+            plain <- LByteString.getContents
+            now <- getCurrentTime
+            named <- nameBinaries now binaries url plain
+            document <- either (\err -> hPutStrLn stderr ("salmon-fleet: " <> Text.unpack err) >> exitFailure) pure named
             lbl <- case traverse (Follow.mkLabel . Text.pack) mlabel of
                 Left err -> hPutStrLn stderr ("salmon-fleet: --label: " <> Text.unpack err) >> exitFailure
                 Right l -> pure l
@@ -132,6 +141,42 @@ main = do
             (docs, rows, rejected) <- foldStatusDir dir label stale
             LByteString.putStr (encode rows <> "\n")
             reportStatusOutcome docs rows rejected label
+
+{- | The document with a @binary@ member for these files, each under the
+platform its own header says, and a @published@ (now) unless it has one:
+what @run serve --follow-switch@ reads ("Salmon.Actions.Follow.Switch"). The
+url is a template, @{platform}@ and @{sha256}@ replaced. No file, no change.
+-}
+nameBinaries :: UTCTime -> [FilePath] -> Maybe Text -> LByteString.ByteString -> IO (Either Text LByteString.ByteString)
+nameBinaries _ [] Nothing document = pure (Right document)
+nameBinaries _ [] _ _ = pure (Left "--binary-url needs a --binary FILE")
+nameBinaries _ _ Nothing _ = pure (Left "--binary needs --binary-url URL, where hosts fetch it")
+nameBinaries now files (Just template) document = case eitherDecode document of
+    Left err -> pure (Left ("the document is not JSON: " <> Text.pack err))
+    Right (Object o)
+        | KeyMap.member "binary" o -> pure (Left "the document already names a binary")
+        | otherwise -> do
+            entries <- traverse entry files
+            pure $ do
+                found <- sequence entries
+                let byPlatform = Map.fromList found
+                if Map.size byPlatform /= length found
+                    then Left "two --binary files are for the same platform"
+                    else do
+                        let whole = encode (Object (KeyMap.insert "binary" (toJSON byPlatform) (KeyMap.insertWith (\_ old -> old) "published" (toJSON now) o)))
+                        -- a host would say the same, later
+                        mapM_ (\p -> Switch.namedBinary p whole) [p | p <- [Platform.mkPlatform "linux" "x86_64", Platform.mkPlatform "linux" "aarch64"], Map.member (Platform.platformName p) byPlatform]
+                        Right whole
+    Right _ -> pure (Left "the document is not a JSON object")
+  where
+    entry path = do
+        bytes <- LByteString.readFile path
+        pure $ case Platform.elfPlatform (LByteString.toStrict (LByteString.take 20 bytes)) of
+            Nothing -> Left ("--binary " <> Text.pack path <> " is not a program for a platform known here")
+            Just p ->
+                let digest = digestBytes bytes
+                    url = Text.replace "{sha256}" digest (Text.replace "{platform}" (Platform.platformName p) template)
+                 in Right (Platform.platformName p, Switch.Named url digest (fromIntegral (LByteString.length bytes)))
 
 -- | @status@ and @run@'s shared work: read the directory, fold it. Kept in
 -- one place so the toolbox @run@ path (which always emits JSON) can't drift
@@ -315,6 +360,8 @@ commandP =
             <$> strOption (long "key" <> metavar "FILE" <> help "The private key (JWK) to sign with, as `keygen --out FILE` wrote it.")
             <*> optional (strOption (long "out" <> metavar "FILE" <> help "Write the signed envelope here instead of standard output."))
             <*> optional (strOption (long "label" <> metavar "LABEL" <> help "The label this document is for; put into the signed document so a host following another label refuses it. Hosts run with --follow-key refuse a signed document that names none, unless --follow-accept-unlabelled."))
+            <*> many (strOption (long "binary" <> metavar "FILE" <> help "The salmon binary that is to apply this document, on hosts that run with --follow-switch: its sha256, size and platform go into the signed document, and `published` (now) if it has none. Repeat for another architecture."))
+            <*> optional (strOption (long "binary-url" <> metavar "URL" <> help "With --binary: where hosts fetch it (https://, http:// or file:///); {platform} (linux-x86_64) and {sha256} are replaced."))
     statusP =
         Status
             <$> strArgument (metavar "DIR" <> help "A directory of *.json status sink documents (one per host).")

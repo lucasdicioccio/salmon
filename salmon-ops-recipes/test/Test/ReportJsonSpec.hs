@@ -317,6 +317,11 @@ serveGoldens =
     , ("Serve.HistoryElided", Tagged.FromServe (Serve.HistoryElided 40), "{\"kind\":\"history-elided\",\"elided\":40}")
     , ("Serve.SinkFailed", Tagged.FromServe (Serve.SinkFailed "/var/lib/salmon/status.json" "permission denied"), "{\"kind\":\"sink-failed\",\"path\":\"/var/lib/salmon/status.json\",\"error\":\"permission denied\"}")
     ,
+        ( "Serve.BinaryReport"
+        , Tagged.FromServe (Serve.BinaryReport (Serve.BinaryStatus Serve.BinaryRuns "aa" True Nothing Nothing Nothing Nothing))
+        , "{\"kind\":\"binary\",\"state\":\"running\",\"running\":\"aa\",\"named\":true,\"wanted\":null,\"label\":null,\"document\":null,\"why\":null}"
+        )
+    ,
         ( "Serve.QueryReport"
         , Tagged.FromServe (Serve.QueryReport [(fixtureRef, tendedState), (otherRef, untendedState)] (Set.singleton fixtureRef) (Set.singleton otherRef) paths)
         , "{\"kind\":\"query\",\"nodes\":["
@@ -419,6 +424,11 @@ followGoldens =
     , ("Follow.Stale", Tagged.FromFollow (Follow.Stale web "web@0"), "{\"kind\":\"stale\",\"label\":\"web\",\"document\":\"web@0\"}")
     , ("Follow.BadCache", Tagged.FromFollow (Follow.BadCache web "digest mismatch"), "{\"kind\":\"bad-cache\",\"label\":\"web\",\"error\":\"digest mismatch\"}")
     , ("Follow.CacheFailed", Tagged.FromFollow (Follow.CacheFailed web "read-only file system"), "{\"kind\":\"cache-failed\",\"label\":\"web\",\"error\":\"read-only file system\"}")
+    ,
+        ( "Follow.Binary"
+        , Tagged.FromFollow (Follow.Binary (Serve.BinaryStatus Serve.BinaryKept "aa" False (Just "bb") (Just "web") (Just "web@2") (Just "it does not run here")))
+        , "{\"kind\":\"binary\",\"state\":\"kept\",\"running\":\"aa\",\"named\":false,\"wanted\":\"bb\",\"label\":\"web\",\"document\":\"web@2\",\"why\":\"it does not run here\"}"
+        )
     , ("Follow.Rejected", Tagged.FromFollow (Follow.Rejected web digest "signature does not verify"), "{\"kind\":\"rejected\",\"label\":\"web\",\"sha256\":\"" <> hex <> "\",\"reason\":\"signature does not verify\"}")
     ]
   where
@@ -542,6 +552,7 @@ sinkDocumentGolden = do
                 , StatusSink.docStatus = toJSON (Serve.StatusReport Serve.Following [] Map.empty)
                 , StatusSink.docLastConverge = Just (toJSON (Tagged.FromServe (Serve.ConvergeStop True 0)))
                 , StatusSink.docLastFollow = Just (toJSON (Tagged.FromFollow (Follow.Backoff 2 60000000)))
+                , StatusSink.docBinary = Nothing
                 }
         expectedText = sinkDocumentText
     expected <- case eitherDecode (LText.encodeUtf8 (LText.fromStrict expectedText)) of
@@ -635,6 +646,7 @@ _serveCovered rep = case rep of
     Serve.QueryReport{} -> ()
     Serve.HelpText{} -> ()
     Serve.SinkFailed{} -> ()
+    Serve.BinaryReport{} -> ()
 
 _followCovered :: Follow.Report -> ()
 _followCovered rep = case rep of
@@ -651,4 +663,5 @@ _followCovered rep = case rep of
     Follow.Stale{} -> ()
     Follow.BadCache{} -> ()
     Follow.CacheFailed{} -> ()
+    Follow.Binary{} -> ()
     Follow.Rejected{} -> ()

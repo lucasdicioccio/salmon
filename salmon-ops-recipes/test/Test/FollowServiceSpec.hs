@@ -17,9 +17,11 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, finally)
 import Control.Monad (forM_, unless, void)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Functor.Identity (runIdentity)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
@@ -43,12 +45,15 @@ import Test.Tasty.QuickCheck (testProperty)
 
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Signature as Signature
+import qualified Salmon.Actions.Follow.Switch as Switch
+import Salmon.Actions.Query (digestBytes)
 import Salmon.Actions.Serve (AppliedDocument (..))
 import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Builtin.Extension
 import qualified Salmon.Builtin.NodeLog as NodeLog
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
+import qualified Salmon.Builtin.Platform as Platform
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Reporter
@@ -76,6 +81,7 @@ plain =
         , follow_credential = Nothing
         , follow_every = Just 60
         , follow_wait = 60
+        , follow_switch = False
         }
 
 place :: Scope -> Place
@@ -115,6 +121,7 @@ genFollower = do
         <*> elements credentials
         <*> elements [Nothing, Just 1, Just 3600]
         <*> elements [0, 60]
+        <*> (if signed then QC.arbitrary else pure False)
 
 tests :: TestTree
 tests =
@@ -162,6 +169,12 @@ tests =
             refuses "a credential nobody asks for" plain{follow_credential = Just "/etc/fleet/login"}
             forM_ ["", "A", "-a", "a/b", "a b", "a%b", Text.replicate 41 "a"] $ \n -> refuses (show n) plain{follow_name = n}
             forM_ ["login", "/etc/a b", "/etc/$x", "/etc/a'b"] $ \c -> refuses c plain{follow_registry = "git+https://git.example/f.git", follow_credential = Just c}
+        , testCase "a document may name the binary: a flag more, only when asked for, and only with a key" $ do
+            let f = plain{follow_switch = True}
+                args x = serveArgs (pathsOf (place x.follow_scope) x) x
+            assertEqual "one flag more" (args plain <> ["--follow-switch", "/var/lib/salmon-follow/app/binaries"]) (args f)
+            assertBool "not a word of it without" (not ("switch" `Text.isInfixOf` (unitText plain <> Text.pack (show (Aeson.encode plain)))))
+            assertBool "unsigned" (not (null (problems f{follow_keys = [], follow_unsigned = True})))
         , testCase "a refused declaration is one node that fails" $ do
             nodes <- rendered (followService silent [] (place SystemScope) plain{follow_labels = []})
             assertEqual "" ["follow-service-refused"] [s | (s, _, _) <- nodes]
@@ -237,7 +250,7 @@ tests =
 
 status :: Int -> Text -> [Text] -> StatusSink.Document
 status at mode have =
-    StatusSink.Document "h" (posixSecondsToUTCTime (fromIntegral at)) mode [AppliedDocument l (l <> "@1") "00" (posixSecondsToUTCTime 0) | l <- have] Aeson.Null Nothing Nothing
+    StatusSink.Document "h" (posixSecondsToUTCTime (fromIntegral at)) mode [AppliedDocument l (l <> "@1") "00" (posixSecondsToUTCTime 0) | l <- have] Aeson.Null Nothing Nothing Nothing
 
 gitReadsLogin :: IO ()
 gitReadsLogin = withSystemTempDirectory "salmon-follow" $ \dir ->
@@ -268,6 +281,7 @@ userTests =
         "FollowService (user scope, Layer 2)"
         AllFinish
         [ testCaseSteps "publish, change, crash, another binary, down" lifeCycle
+        , testCaseSteps "a document that names another binary: same service process, nothing restarted" switchesBinary
         , testCaseSteps "a registry that is away at the first start" startsAlone
         , testCaseSteps "a git registry that wants a login" withLogin
         ]
@@ -457,6 +471,62 @@ lifeCycle step = withRig $ \rig -> do
     assertBool "what the document made stays" =<< has ["c"]
     assertBool "so does the registry" =<< doesFileExist (rig.rig_dir </> "registry" </> "web.json")
     void (expect True (applying False rig f'))
+
+switchesBinary :: (String -> IO ()) -> IO ()
+switchesBinary step = withRig $ \rig -> do
+    let f = (follower rig){follow_switch = True}
+        paths = pathsOf (placeFor rig) f
+        standing = traverse (property rig) ["MainPID", "InvocationID", "NRestarts", "ExecMainStartTimestampMonotonic"]
+        newer = rig.rig_dir </> "newer"
+        -- the document as published, naming the newer binary
+        naming at name files digest = do
+            plainDoc <- document rig False name files
+            size <- getFileSize newer
+            let extra =
+                    [ "published" Aeson..= (at :: Text)
+                    , "binary" Aeson..= Switch.binaryMember (Map.fromList [(Platform.platformName Platform.localPlatform, Switch.Named (Text.pack ("file://" <> newer)) digest (fromIntegral size))])
+                    ]
+            whole <- case Aeson.decode plainDoc of
+                Just (Aeson.Object o) -> pure (Aeson.encode (Aeson.Object (o <> KeyMap.fromList extra)))
+                _ -> assertFailure "no object"
+            signed <- either (assertFailure . Text.unpack) pure =<< Signature.signDocumentFor rig.rig_key (either (const Nothing) Just (Follow.mkLabel "web")) whole
+            StatusSink.writeAtomically (rig.rig_dir </> "registry" </> "web.json") signed
+        running = do
+            pid <- property rig "MainPID"
+            digestBytes <$> LByteString.readFile ("/proc/" <> pid <> "/exe")
+
+    step "installed, with the switch"
+    publish rig True "web@1" ["a"]
+    void (expect True (applying True rig f))
+    before <- standing
+    old <- running
+
+    copyFile rig.rig_fixture newer
+    appendFile newer "x"
+    new <- digestBytes <$> LByteString.readFile newer
+
+    step "a digest that is not the file's: the old one stays, and the status says why"
+    naming "2026-01-01T00:00:00Z" "web@2" ["b"] (Text.replicate 64 "a")
+    eventually "said" (Text.isInfixOf "is not what the document signs" . Text.pack <$> readFile' paths.path_status)
+    assertEqual "the same process" before =<< standing
+    assertEqual "the same program" old =<< running
+    assertEqual "" ["a"] =<< applied rig
+
+    step "the right one: it applies the document, in the same process"
+    naming "2026-01-02T00:00:00Z" "web@3" ["b"] new
+    eventually "the new program" ((== new) <$> running)
+    eventually "b is there" (elem "b" <$> applied rig)
+    assertEqual "systemd saw nothing" before =<< standing
+    void (expect True (applying True rig f))
+    assertEqual "nor did another run of the installer" before =<< standing
+
+    step "the service restarted: the installed binary starts, and becomes the one chosen"
+    void (systemctl ["restart", rig.rig_unit])
+    eventually "the new program" ((== new) <$> running)
+    void (expect True (applying False rig f))
+    assertBool "the state is left" . not =<< doesPathExist paths.path_state
+  where
+    readFile' p = Text.unpack <$> Text.readFile p
 
 startsAlone :: (String -> IO ()) -> IO ()
 startsAlone step = withRig $ \rig -> do
