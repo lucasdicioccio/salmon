@@ -7,6 +7,7 @@ import qualified Test.AcmeMicrodnsSpec as AcmeMicrodnsSpec
 import qualified Test.GeneratedSiteSpec as GeneratedSiteSpec
 import qualified Test.KitchenSinkEdgeSpec as KitchenSinkEdgeSpec
 import qualified Test.PublicSitesSpec as PublicSitesSpec
+import qualified Test.SiteRebuildSpec as SiteRebuildSpec
 import qualified Test.TunnelledAppSpec as TunnelledAppSpec
 import qualified Test.NetbirdControlPlaneSpec as NetbirdControlPlaneSpec
 import qualified Test.PgTurretSpec as PgTurretSpec
@@ -48,4 +49,4 @@ main = do
     case threads of
         Nothing -> setEnv "TASTY_NUM_THREADS" "1"
         Just _ -> pure ()
-    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelTurnupSshSpec.tests, TunnelHostFollowSpec.tests, TunnelHostFollowEdgeSpec.tests, TunnelHostFollowRegistriesSpec.tests, TunnelHostFollowGitSshSpec.tests, TunnelHostFollowRealEdgeSpec.tests, TunnelKitJoinSpec.tests, TunnelKitJoinLayer2Spec.tests, TunnelKitJoinServeSpec.tests, TunnelKitJoinEdgeSpec.tests, TunnelKitJoinEdgeServeSpec.tests, KitchenSinkEdgeSpec.tests, PublicSitesSpec.tests, TunnelledAppSpec.tests])
+    defaultMain (testGroup "salmon-ops-recipes-experimental" [PgTurretSpec.tests, NetbirdControlPlaneSpec.tests, GeneratedSiteSpec.tests, AcmeMicrodnsSpec.tests, TunnelEdgeSpec.tests, TunnelTurnupSpec.tests, TunnelLayer2Spec.tests, TunnelHostSpokeSpec.tests, TunnelSshDeliverySpec.tests, TunnelTurnupSshSpec.tests, TunnelHostFollowSpec.tests, TunnelHostFollowEdgeSpec.tests, TunnelHostFollowRegistriesSpec.tests, TunnelHostFollowGitSshSpec.tests, TunnelHostFollowRealEdgeSpec.tests, TunnelKitJoinSpec.tests, TunnelKitJoinLayer2Spec.tests, TunnelKitJoinServeSpec.tests, TunnelKitJoinEdgeSpec.tests, TunnelKitJoinEdgeServeSpec.tests, KitchenSinkEdgeSpec.tests, PublicSitesSpec.tests, TunnelledAppSpec.tests, SiteRebuildSpec.tests])

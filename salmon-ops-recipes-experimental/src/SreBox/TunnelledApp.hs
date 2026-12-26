@@ -30,6 +30,9 @@ the hub's part (its @sign_in@). A folder is mounted once, when the container
 starts: rebuild a site into the same folder rather than moving another in its
 place.
 
+With @rebuild@ as well, a timer of the user's builds the site again when its
+source has changed: "SreBox.SiteRebuild".
+
 Stopping NAME stops both containers. Starting NAME-tunnel starts both;
 starting NAME starts the app alone.
 -}
@@ -45,6 +48,7 @@ module SreBox.TunnelledApp (
     siteConfigPath,
     renderSiteServer,
     siteProblems,
+    rebuildOf,
 
     -- * Nodes
     Report (..),
@@ -74,6 +78,7 @@ import Salmon.Op.Ref (mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter
 
+import qualified SreBox.SiteRebuild as SiteRebuild
 import SreBox.TunnelKitJoin (JoinDoc (..), joinProblems, renderJoin)
 import qualified SreBox.TunnelSidecar as Sidecar
 
@@ -107,6 +112,11 @@ data TunnelledApp
     -- ^ a folder of generated pages to serve: 'app_image' is then nginx, with
     -- no 'app_args', always 'Quadlet.hardened', on the first port of
     -- 'app_join'. 'Nothing' is written and renders nothing.
+    , app_rebuild :: Maybe SiteRebuild.Rebuild
+    -- ^ how 'app_site' is built, and when: a timer and its job, @NAME-rebuild@,
+    -- up and down with the app. 'Nothing' is written and renders nothing;
+    -- taking it out of a file stops no timer (@run down@ does, or
+    -- @systemctl --user disable --now NAME-rebuild.timer@).
     }
     deriving (Eq, Show, Generic)
 
@@ -124,6 +134,8 @@ problems a =
         , ["the " <> what <> "'s path must be absolute, without a colon or a space" | (what, p) <- [("unit directory" :: Text, a.app_unit_dir), ("state directory", a.app_state_dir)] <> [("site", p) | Just p <- [a.app_site]], not (pathOk p)]
         , ["a site is served by nginx with salmon's configuration: args must be empty" | Just _ <- [a.app_site], not (null a.app_args)]
         , ["a site needs a port in join" | Just _ <- [a.app_site], null a.app_join.join_ports]
+        , ["a rebuild needs a site" | Just _ <- [a.app_rebuild], Nothing <- [a.app_site]]
+        , mconcat [SiteRebuild.problems around rebuild | Just (around, rebuild) <- [rebuildOf a]]
         , joinProblems a.app_join
         , Quadlet.containerProblems (appContainer a)
         , Quadlet.containerProblems (Sidecar.kitContainer (appContainer a) (kitOf a))
@@ -139,6 +151,13 @@ joinPath a = a.app_state_dir </> "join.json"
 -- | nginx's configuration, with 'app_site' only.
 siteConfigPath :: TunnelledApp -> FilePath
 siteConfigPath a = a.app_state_dir </> "site.conf"
+
+-- | The rebuild, with both fields.
+rebuildOf :: TunnelledApp -> Maybe (SiteRebuild.Around, SiteRebuild.Rebuild)
+rebuildOf a = do
+    site <- a.app_site
+    rebuild <- a.app_rebuild
+    pure (SiteRebuild.Around a.app_name a.app_state_dir site, rebuild)
 
 siteConfigGuest, siteGuest :: FilePath
 siteConfigGuest = "/etc/salmon/site.conf"
@@ -240,7 +259,7 @@ kitOf a = Sidecar.sidecar (appContainer a) a.app_kit_image (joinPath a) (keyPath
 appOp :: Reporter Report -> TunnelledApp -> Op
 appOp r a = case problems a of
     [] ->
-        op "tunnelled-app" (deps [containers]) $ \actions ->
+        op "tunnelled-app" (deps (containers : rebuilds)) $ \actions ->
             actions
                 { help = "the app " <> a.app_name <> " and its tunnel to " <> a.app_join.join_endpoint
                 , notes = ["run down keeps the tunnel's key at " <> Text.pack (keyPath a)]
@@ -257,6 +276,11 @@ appOp r a = case problems a of
   where
     containers =
         Sidecar.tunnelSidecar (contramap RunSystemd r) ignoreTrack (maybe ignoreTrack (Track . const . siteFiles) a.app_site) (Track (const kitFiles)) (appContainer a) (kitOf a)
+
+    rebuilds =
+        [ SiteRebuild.rebuildOp (\path text -> inPrivateDir (FS.filecontents (FS.FileContents path text))) (contramap RunSystemd r) around rebuild
+        | Just (around, rebuild) <- [rebuildOf a]
+        ]
 
     kitFiles =
         op "tunnelled-app-kit-files" (deps [privateKey, joinFile]) $ \actions ->

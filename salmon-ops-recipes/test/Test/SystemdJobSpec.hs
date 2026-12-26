@@ -164,6 +164,10 @@ jobRenderTests =
             ""
             (Text.unlines ["[Unit]", "Description=job tidy (salmon)", "", "[Service]", "Type=oneshot", "ExecStart=/usr/bin/tidy"])
             (Job.renderJobService (Job.job "tidy" ["/usr/bin/tidy"]))
+    , testCase "low priority is three lines more" $ do
+        let low = Text.lines (Job.renderJobService backup{Job.jobLowPriority = True})
+        assertEqual "" ["Nice=19", "IOSchedulingClass=idle", "CPUWeight=idle"] (filter (`notElem` Text.lines (Job.renderJobService backup)) low)
+        assertEqual "" (Text.lines (Job.renderJobService backup)) (filter (`notElem` ["Nice=19", "IOSchedulingClass=idle", "CPUWeight=idle"]) low)
     , testCase "nothing starts a job at boot" $
         assertBool "" (not ("[Install]" `Text.isInfixOf` Job.renderJobService backup))
     , testCase "a user-scope job names no user" $ do
@@ -971,7 +975,7 @@ containerTests =
 verifyTests :: [TestTree]
 verifyTests =
     [ testCase "systemd reads the job and its timer without complaint" $ withAnalyze $ withTempDir $ \dir -> do
-        let j = (Job.job "salmon-verify-job" ["/bin/sh", "-c", "echo $HOME 100%; exit 0", ""]){Job.jobScope = Systemd.User, Job.jobUnitDir = dir, Job.jobEnvironment = [("A", "b c"), ("P", "1%")]}
+        let j = (Job.job "salmon-verify-job" ["/bin/sh", "-c", "echo $HOME 100%; exit 0", ""]){Job.jobScope = Systemd.User, Job.jobUnitDir = dir, Job.jobEnvironment = [("A", "b c"), ("P", "1%")], Job.jobLowPriority = True}
             tm = (Job.jobTimer j [Job.OnCalendar "Mon..Fri *-*-* 03:00:00", Job.OnBootSec "15min"]){Job.timerPersistent = True, Job.timerRandomizedDelay = Just "10min", Job.timerAccuracy = Just "1s"}
         Text.writeFile (Job.jobServicePath j) (Job.renderJobService j)
         Text.writeFile (Job.timerPath tm) (Job.renderTimer tm)

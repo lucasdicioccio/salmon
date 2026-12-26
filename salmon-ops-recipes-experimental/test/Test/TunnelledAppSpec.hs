@@ -12,8 +12,10 @@ import qualified Data.ByteString.Lazy.Char8 as LC8
 import Data.Functor.Identity (runIdentity)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as TextIO
 import System.Directory (createDirectory, doesFileExist)
 import System.FilePath ((</>))
@@ -23,6 +25,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import Salmon.Builtin.Extension
+import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Podman.Quadlet as Quadlet
 import Salmon.Op.Actions (Act (..))
 import qualified Salmon.Op.Dag as Dag
@@ -30,6 +33,7 @@ import Salmon.Op.Eval (expand)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter (silent)
 
+import SreBox.SiteRebuild (Rebuild (..))
 import SreBox.TunnelKitJoin (JoinDoc (..), isWireGuardKey, parseJoin)
 import qualified SreBox.TunnelSidecar as Sidecar
 import SreBox.TunnelledApp
@@ -46,6 +50,7 @@ app =
         , app_state_dir = "/home/me/.local/state/demo"
         , app_join = JoinDoc "edge.example.org:51820" (Text.replicate 43 "A" <> "=") "10.99.0.2" "10.99.0.0/24" 25 [(8080, 8080)]
         , app_site = Nothing
+        , app_rebuild = Nothing
         }
 
 declaration :: LC8.ByteString
@@ -61,6 +66,9 @@ declaration =
 site :: FilePath -> TunnelledApp
 site dir = app{app_image = "docker.io/library/nginx:alpine", app_args = [], app_site = Just dir}
 
+rebuilt :: TunnelledApp
+rebuilt = (site "/home/me/site"){app_rebuild = Just (Rebuild ["/home/me/build"] ["/home/me/src"] Nothing (Just 60) "/home/me/.config/systemd/user")}
+
 tests :: TestTree
 tests =
     testGroup
@@ -69,7 +77,11 @@ tests =
             assertEqual "" (Right app) (Aeson.eitherDecode declaration)
             assertEqual "" (Just app) (Aeson.decode (Aeson.encode app))
             assertEqual "" (Just (site "/home/me/site")) (Aeson.decode (Aeson.encode (site "/home/me/site")))
+            assertEqual "" (Just rebuilt) (Aeson.decode (Aeson.encode rebuilt))
             assertBool "without a site nothing says so" (not ("site" `isInfixOf` LC8.unpack (Aeson.encode app)))
+            assertBool "nor a rebuild" (not ("rebuild" `isInfixOf` LC8.unpack (Aeson.encode app)))
+        , testCase "without a rebuild, both kinds of app render what they always did" $ do
+            assertEqual "an app, a site" ("AAuL-P4UserI", "ez5u6BND0nuv") (fingerprint app, fingerprint (site "/home/me/site"))
         , testCase "refusals" $ do
             assertEqual "" [] (problems app)
             mapM_
@@ -84,6 +96,20 @@ tests =
                 , (site "/home/me/site"){app_join = (app_join app){join_ports = []}}
                 ]
             assertEqual "one node, nothing applied" ["tunnelled-app-refused"] (map (.shorthand) (Map.elems (nodes app{app_name = ""})))
+        , testCase "a rebuild adds a timer, its job and a script, and changes nothing else" $ do
+            assertEqual "" [] (problems rebuilt)
+            assertBool "a rebuild of no site" (not (null (problems rebuilt{app_site = Nothing})))
+            assertBool "its problems are the declaration's" (not (null (problems rebuilt{app_state_dir = "/home/me/src/state"})))
+            let before = nodes (site "/home/me/site")
+                after = nodes rebuilt
+                script = mkRef "file-contents" ("/home/me/.local/state/demo/rebuild" :: FilePath)
+            assertEqual
+                "added"
+                (Set.fromList (script : [mkRef "systemd-unit" (u :: Text) | u <- ["demo-rebuild.timer", "demo-rebuild.service"]] <> [mkRef "systemd-unit-dir" ("/home/me/.config/systemd/user" :: FilePath)] <> [mkRef "file-contents" f | f <- ["/home/me/.config/systemd/user/demo-rebuild.timer", "/home/me/.config/systemd/user/demo-rebuild.service" :: FilePath]]))
+                (Map.keysSet after `Set.difference` Map.keysSet before)
+            assertEqual "gone" Set.empty (Map.keysSet before `Set.difference` Map.keysSet after)
+            assertEqual "the quadlet" (Quadlet.renderContainer (appContainer (site "/home/me/site"))) (Quadlet.renderContainer (appContainer rebuilt))
+            assertBool "the source is named in a report" (not (any ("/home/me/src" `Text.isInfixOf`) (concat [n.extension.help : n.extension.notes | n <- Map.elems after])))
         , testCase "nothing is published, and the app has no address of the machine's" $ do
             let service = Quadlet.renderContainer (appContainer app)
                 kit = Quadlet.renderContainer (Sidecar.kitContainer (appContainer app) (kitOf app))
@@ -143,6 +169,11 @@ tests =
         ]
   where
     siteRef = mkRef "tunnelled-app-site" ("demo" :: Text)
+    -- every node as a reader sees it, and both quadlets
+    fingerprint a =
+        FS.hashBytes . Text.encodeUtf8 . Text.unlines $
+            [Text.pack (show ref) <> n.shorthand <> Text.unlines (n.extension.help : n.extension.notes) | (ref, n) <- Map.toList (nodes a)]
+                <> [Quadlet.renderContainer (appContainer a), Quadlet.renderContainer (Sidecar.kitContainer (appContainer a) (kitOf a))]
     mode f = (`mod` 0o1000) . fileMode <$> getFileStatus f
 
 nodes = Dag.dagNodes . Dag.foldDag Dag.sameRepresentative . runIdentity . expand . appOp silent

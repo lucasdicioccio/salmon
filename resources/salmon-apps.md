@@ -817,6 +817,56 @@ address the `host` of a project with a `sign_in`.
 - Rebuild into the same folder (`rsync --delete`, not `mv`); nothing to restart. For
   another folder, change `site` and apply again.
 
+#### Rebuild the site when its source changes
+
+Add `rebuild` next to `site`, and apply again:
+
+```json
+, "rebuild":
+    { "command": ["/home/anna/notes/build"]
+    , "watch": ["/home/anna/notes/src", "/home/anna/notes/build"]
+    , "every_minutes": 15
+    , "unit_dir": "/home/anna/.config/systemd/user" }
+```
+
+Every `every_minutes` (15 when left out; it must divide an hour, or be whole
+hours that divide a day), a timer of yours looks at the files in `watch` and runs
+`command` if a name or a content changed since the last build that worked. At
+most one runs at a time, at the lowest priority, and a look missed while the
+machine slept is made up for.
+
+`command` builds the site **and** puts it in the `site` folder. Two rules: build
+somewhere else first, and exit non-zero, with `site` untouched, when the build
+failed. It starts in `/` with `HOME`, `USER`, a system `PATH`, `LANG` and
+`SALMON_REBUILD=1`, and no other variable: use absolute paths, and read a key from
+a file if it needs one.
+
+```sh
+systemctl --user status notes-rebuild            # did the last build work?
+journalctl --user -u notes-rebuild               # when it built, and why not
+less ~/.local/state/notes/rebuild.log            # what the last build printed
+bash ~/.local/state/notes/rebuild --force        # build now
+systemctl --user disable --now notes-rebuild.timer   # stop, until the next `run up`
+```
+
+- **A source that comes from elsewhere**: add `"update": ["/home/anna/notes/pull"]`, a
+  command run before each look, five minutes at most, with the same rules and
+  variables as `command`. Let it fetch into a copy that nothing else uses, not
+  into a checkout you work in. When it fails (offline), nothing is built, the pages
+  stay, the unit fails, and the next look tries again. Its output is in
+  `~/.local/state/notes/rebuild-update.log`.
+- **A build that fails** leaves the unit failed until one works. The next change
+  is built at the next look; the same source is tried again after one period, then
+  two, four, up to six hours.
+- An edit made during a build is built at the look after it.
+- `.git` and editors' leftovers (`*~`, `.#*`, `.*.swp`) are not watched. A symbolic
+  link is watched as a link: what it points to is not.
+- The first look builds once, whatever is served. The site must have been built
+  once by hand before the first `run up`.
+- After you take `rebuild` out of the file, disable the timer as above:
+  `run up` removes nothing. `run down` with `rebuild` in it removes the timer.
+- Your timers run while you have a session, or always with `loginctl enable-linger`.
+
 ### salmon-sites config agents
 
 Puts [agents-exe](https://github.com/lucasdicioccio/agents-exe) online on the
