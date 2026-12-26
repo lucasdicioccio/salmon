@@ -209,6 +209,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |
 | Query, selectors, rewrites | `Actions/Query.hs`, `Op/Rewrite.hs` | `specs/advance-querying.md` |
 | Graph fixture and scaling profiles | `Test.GraphFixture`, `salmon-ops-recipes/bench/GraphProfiles.hs` | `resources/graph-profiles.md` |
+| What 1000 services cost on one machine: apply times, memory, what breaks first | `experiments/service-scale/` | `resources/service-scale.md` |
 | Processes, output routing, node logs, daemons | `Builtin/Nodes/{Binary,Daemon,Detached}.hs`, `Builtin/NodeLog.hs` | `specs/salmon-as-init.md` |
 | Postgres, replication, templates | `Nodes/Postgres.hs`, `SreBox.PostgresTemplate` | |
 | CDC: logical decoding prerequisites, PeerDB peers and mirrors into ClickHouse | `Nodes/Postgres/Logical.hs`, `Nodes/PeerDB.hs`, `Nodes/ClickHouse.hs` | |
