@@ -1,0 +1,260 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - What a thousand services cost on one machine</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/docs-service-scale.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - What a thousand services cost on one machine"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - What a thousand services cost on one machine"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/docs-service-scale.html"><meta property="og:description" content="`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-"><meta name="article:published_time" content="2026-12-26T21:26:49Z"><meta name="article:modified_time" content="2026-12-26T21:26:49Z"><meta name="ks:article_json" content="/salmon/json/docs-service-scale.cmark.json"><meta name="ks:article_text" content="/salmon/text/docs-service-scale.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T21:26:49Z","datePublished":"2026-12-26T21:26:49Z","description":"`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-","headline":"What a thousand services cost on one machine","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/docs-service-scale.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li><li><a href="/salmon/docs-service-scale.html" class="doc-nav-current" aria-current="page">What a thousand services cost on one machine</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#what-a-thousand-services-cost-on-one-machine">What a thousand services cost on one machine</a></li><li class="doc-toc-level-3"><a href="#how-far-to-trust-the-figures">How far to trust the figures</a></li><li class="doc-toc-level-3"><a href="#time-to-apply">Time to apply</a></li><li class="doc-toc-level-3"><a href="#what-they-hold">What they hold</a></li><li class="doc-toc-level-3"><a href="#how-fast-they-answer">How fast they answer</a></li><li class="doc-toc-level-3"><a href="#what-broke-in-order">What broke, in order</a></li><li class="doc-toc-level-3"><a href="#salmons-own-part-without-a-machine">salmon’s own part, without a machine</a></li><li class="doc-toc-level-3"><a href="#sizing-for-3000-services">Sizing for 3000 services</a></li><li class="doc-toc-level-3"><a href="#what-would-help-in-order">What would help, in order</a></li><li class="doc-toc-level-3"><a href="#running-it-again">Running it again</a></li></ul></nav><article><header class="heading"><h1>What a thousand services cost on one machine</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1779 words, 1 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/docs-gcp-real-tests.html">‹</a></span><a class="topic-link" href="/salmon/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">6/15</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/docs-graph-profiles.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/service-scale.md"><code>resources/service-scale.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="what-a-thousand-services-cost-on-one-machine">What a thousand services cost on one machine</h2>
+<p><code>salmon-sites</code> with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply
+takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on
+2026-12-26 with the scripts of <code>experiments/service-scale/</code>; nothing in salmon was changed.</p>
+<p><strong>In short.</strong> Names led to somebody else’s machine cost nearly nothing: 3000 apply in 3 s and hold
+0.05 MB each. Small containers run well up to about 300 on the settings a distribution ships;
+at 1000 one request in six fails until two kernel settings are raised, and 1023 is the most one
+bridge can hold. Long before memory matters, <em>applying</em> them does: salmon has systemd read all its
+units again for every container it starts, and waits three seconds more for each.</p>
+<h3 id="how-far-to-trust-the-figures">How far to trust the figures</h3>
+<p><strong>They come from a virtual machine</strong>, not from a machine with real services: <code>salmon-sites</code> owns
+<code>nginx.service</code>, ports 80 and 443 and a timer, so fake services cannot run beside live ones. The VM
+had 4 threads and 28 GB (Ubuntu 26.04, Linux 7.0, podman 5.7.0, nginx 1.28.3, all as shipped) on a
+server with 8 threads, spinning disks and other work. A hosted service is busybox’s web server with
+one small page: the least a container can be. The callers ran inside the VM too.</p>
+<p>What it says of memory was compared with the live services of that server, read and not touched:
+systemd’s account of each unit (<code>memory.current</code>, which includes podman’s <code>conmon</code>).</p>
+<table>
+<tr><th></th><th>in the VM</th><th>live, same software versions</th></tr>
+<tr><td>a container</td><td>0.98 MB at 100 services, 0.94 at 300 and 1000</td><td>4.4 MB (a one-page Go server), 8.4 MB (nginx, 9 processes)</td></tr>
+<tr><td>a sign-in program</td><td>3.8 MB</td><td>5.8, 7.9 and 8.4 MB</td></tr>
+<tr><td>nginx, few services</td><td>about 6 MB (4 workers)</td><td>14.7 MB (8 workers)</td></tr>
+</table>
+<p>So the VM gives the floor, and a real small service holds <strong>five to nine times</strong> as much. Times were
+not compared: no apply was made on the live machine.</p>
+<p><em>Measured</em> below means measured there; <em>estimated</em> figures are worked out from them, and say how.
+Where three runs were made, the table has the median and (lowest to highest).</p>
+<h3 id="time-to-apply">Time to apply</h3>
+<p>Seconds. “First” starts from a machine that has the packages, the images and the certificate.
+“Add one” applies the file with one more service. <code>run up</code> handles one node at a time;
+“16 at once” is <code>run serve --once --max-concurrency 16</code>.</p>
+<table>
+<tr><th></th><th>first</th><th>no change</th><th>add one</th></tr>
+<tr><td>proxied, 10</td><td>3.5 (3.2 to 6.1)</td><td>0.4</td><td>2.2 (2.1 to 4.3)</td></tr>
+<tr><td>proxied, 100</td><td>3.6 (3.1 to 6.1)</td><td>0.5</td><td>2.3 (2.2 to 4.4)</td></tr>
+<tr><td>proxied, 300</td><td>3.4 (3.3 to 5.2)</td><td>0.5</td><td>2.8 (2.5 to 4.2)</td></tr>
+<tr><td>proxied, 1000</td><td>3.6 (3.3 to 5.9)</td><td>0.6</td><td>3.0 (2.5 to 4.6)</td></tr>
+<tr><td>proxied, 3000</td><td>3.2 (3.1 to 6.1)</td><td>0.3</td><td>2.9 (2.8 to 5.2)</td></tr>
+<tr><td>hosted, 10</td><td>44 (43 to 47)</td><td>2.4 (2.2 to 2.5)</td><td>8.7 (8.7 to 12)</td></tr>
+<tr><td>hosted, 10, 16 at once</td><td>12 (11 to 14)</td><td>0.4 (0.4 to 0.5)</td><td>6.5 (6.3 to 8.0)</td></tr>
+<tr><td>hosted, 100</td><td>446 (443 to 446)</td><td>20 (20 to 21)</td><td>31 (30 to 35)</td></tr>
+<tr><td>hosted, 100, 16 at once</td><td>131 (127 to 133)</td><td>3.7 (3.5 to 4.0)</td><td>11 (10 to 13)</td></tr>
+<tr><td>hosted, 300</td><td>1579 (one run)</td><td>61 (59 to 61)</td><td>82 (79 to 89)</td></tr>
+<tr><td>hosted, 300, 16 at once</td><td>651 (one run)</td><td>13 (13 to 13)</td><td>31 (31 to 34)</td></tr>
+<tr><td>hosted, 300, no cap</td><td><strong>failed</strong> after 177: 155 of 300 up</td><td></td><td></td></tr>
+<tr><td>hosted, 1000</td><td>not run (estimated: 3 hours)</td><td>243 (241 to 252)</td><td>331 (323 to 469)</td></tr>
+<tr><td>hosted, 1000, 16 at once</td><td><strong>stopped</strong> at 1800: 466 of 1000 up</td><td></td><td></td></tr>
+<tr><td>a sign-in each, 10</td><td>14 (14 to 20)</td><td>2.5 (2.5 to 2.6)</td><td>6.0 (5.6 to 9.5)</td></tr>
+<tr><td>a sign-in each, 100, 16 at once</td><td>95 (one run)</td><td>4.9 (4.7 to 6.0)</td><td>11 (10 to 11)</td></tr>
+<tr><td>one shared sign-in, 10</td><td>5.0 (4.4 to 9.9)</td><td>1.1 (0.6 to 1.2)</td><td>2.7 (2.6 to 4.4)</td></tr>
+<tr><td>one shared sign-in, 100</td><td>4.4 (4.0 to 8.1)</td><td>1.1 (0.6 to 1.1)</td><td>2.9 (2.5 to 5.0)</td></tr>
+<tr><td>one shared sign-in, 1000</td><td>4.5 (4.4 to 8.6)</td><td>1.1 (0.7 to 1.1)</td><td>2.8 (2.6 to 6.5)</td></tr>
+<tr><td>1000 machines of a tunnel, one service each</td><td>12 (10 to 15)</td><td>8.0 (4.2 to 8.0)</td><td>8.8 (8.7 to 11)</td></tr>
+</table>
+<p>The proxied rows do not grow because nginx’s configuration is one file, whatever is in it.</p>
+<p><strong>Where a hosted service’s time goes.</strong></p>
+<ul>
+<li><code>run up</code> starts a container, waits for its port, then waits <strong>3 seconds</strong> more to see that it
+stays up: at 10 services, 3 of the 4.4 seconds each takes.
+</li>
+<li>Each start is preceded by <code>systemctl daemon-reload</code>, which reads <em>every</em> unit of the machine and
+runs podman’s generator over every container file again. One takes 0.4 s with no container,
+1.3 s with 100, 2.9 to 5.4 s with 300 and <strong>15 to 17 s with 1000</strong>. systemd does one at a time,
+so more nodes at once do not help: that is why 300 take 651 s with 16 at once and not 100.
+</li>
+<li>With no change, salmon still asks podman and systemd about each container: about 0.24 s each.
+</li>
+<li>Adding one service costs <em>five</em> reloads: one for the container, four around nginx’s unit. With
+1000 services that is 75 of the 331 s.
+</li>
+</ul>
+<p><strong>What one reload for all would give</strong> (measured, with <code>measure.py --bulk</code>: salmon writes the files,
+then systemd reads them once and starts the units 16 at a time, without the 3 seconds):</p>
+<table>
+<tr><th>hosted</th><th>write the files</th><th>reload</th><th>start</th><th>total</th><th>with salmon, 16 at once</th></tr>
+<tr><td>100</td><td>10.6</td><td>1.1</td><td>11.4</td><td><strong>23 s</strong></td><td>131 s</td></tr>
+<tr><td>300</td><td>31</td><td>1.7</td><td>48</td><td><strong>81 s</strong></td><td>651 s</td></tr>
+<tr><td>1000</td><td>100</td><td>1.6</td><td>363</td><td><strong>465 s</strong></td><td>over 1800 s, 466 up</td></tr>
+</table>
+<p><strong>A way to add one container today:</strong> <code>config sites --file F --only NAME</code>, then <code>run up</code>: 20 s with
+1000 services (19.9 to 20.5) instead of 331, 7 s with 300 instead of 82. It starts the container
+alone; its name is led to it by the next full apply.</p>
+<p>Taking all services away has the same cost per container: <code>run down</code> took 13 s for 10 hosted
+services and 141 to 143 s for 100. Larger steps were cleared without salmon.</p>
+<h3 id="what-they-hold">What they hold</h3>
+<p>At rest, after the page cache was dropped. “Each” is the machine’s use minus its use before.</p>
+<table>
+<tr><th></th><th>whole machine</th><th>each</th><th>processes each</th><th>open files each</th></tr>
+<tr><td>proxied, 1000</td><td>nginx's processes: 93 MB</td><td>0.05 MB</td><td>0</td><td>0</td></tr>
+<tr><td>proxied, 3000</td><td>nginx's processes: 191 MB</td><td>0.05 MB</td><td>0</td><td>0</td></tr>
+<tr><td>hosted, 100</td><td>791 MB</td><td>1.2 to 1.3 MB</td><td>2</td><td>44</td></tr>
+<tr><td>hosted, 300</td><td>1083 to 1269 MB</td><td>1.5 to 2.1 MB</td><td>2</td><td>43</td></tr>
+<tr><td>hosted, 1000</td><td>2682 MB</td><td><strong>2.1 MB</strong></td><td>2</td><td>43</td></tr>
+<tr><td>a sign-in each, 100</td><td>1131 MB</td><td>5.5 MB</td><td>2</td><td>42</td></tr>
+<tr><td>one shared sign-in, 1000</td><td>sign-in program: 18 MB; nginx's: 121 MB</td><td>0.1 MB</td><td>0</td><td>0</td></tr>
+</table>
+<p>(The figures for nginx include 17 to 37 MB of the nginx that stands in for everybody’s machines.)
+Of a hosted service’s 2.1 MB at 1000, 0.9 are in its own unit; the rest is outside it. The
+kernel’s own objects (slab), some of them in the units, grew from 0.5 MB each at 100 to 1.6 at 1000;
+which ones make it grow was not traced. A machine of
+a tunnel costs one kernel thread each.</p>
+<p>salmon itself peaks at 138 to 142 MB in <code>run up</code> up to 300 services, 159 MB at 1000, and up to
+195 MB with 16 nodes at once.</p>
+<p><strong>Turning the machine off costs more than running it.</strong> systemd stops all containers at once and
+each stop is a podman process: with 1006 containers the VM’s memory rose by 13 GB and the shutdown
+took 5 minutes. Starting the machine with 1000 containers was not measured.</p>
+<h3 id="how-fast-they-answer">How fast they answer</h3>
+<p>600 requests over all names, 300 at once, each with a TLS connection of its own; three runs.
+“Alone” is one request after another.</p>
+<table>
+<tr><th></th><th>alone</th><th>median</th><th>95 of 100 within</th><th>per second</th><th>failed</th></tr>
+<tr><td>proxied, 10</td><td>17 ms</td><td>261 ms</td><td>441 ms</td><td>961</td><td>0</td></tr>
+<tr><td>proxied, 1000</td><td>17</td><td>234</td><td>448</td><td>835</td><td>0</td></tr>
+<tr><td>proxied, 3000</td><td>17</td><td>278</td><td>440</td><td>825</td><td>0</td></tr>
+<tr><td>hosted, 10</td><td>10 to 18</td><td>337</td><td>613</td><td>719</td><td>0</td></tr>
+<tr><td>hosted, 100</td><td>10 to 18</td><td>289</td><td>558</td><td>726</td><td>0</td></tr>
+<tr><td>hosted, 300</td><td>12 to 21</td><td>244 to 307</td><td>556 to 589</td><td>771 to 808</td><td>0</td></tr>
+<tr><td><strong>hosted, 1000</strong></td><td>24</td><td>519</td><td><strong>39 s</strong></td><td>15</td><td><strong>82 to 99 of 600</strong></td></tr>
+<tr><td>hosted, 1000, two settings raised</td><td></td><td>525</td><td>1.3 s</td><td>389</td><td>0</td></tr>
+<tr><td>a sign-in each, 100</td><td>17</td><td>294</td><td>571</td><td>686</td><td>0</td></tr>
+<tr><td>one shared sign-in, 1000</td><td>19</td><td>331</td><td>774</td><td>625</td><td>0</td></tr>
+</table>
+<p>For the sign-in rows the answer is the redirection to the provider; nobody signed in. nginx takes
+0.15 s to reload with 10 services, 0.8 s with 1000 and 1.8 s with 3000. <strong>salmon restarts nginx
+rather than reloading it whenever a service is added</strong>, which cuts the open connections of all.</p>
+<h3 id="what-broke-in-order">What broke, in order</h3>
+<ol>
+<li><strong>About 110 containers: <code>fs.inotify.max_user_instances</code> (128 for root).</strong> Each <code>conmon</code> takes
+one. Nothing fails visibly and the containers run, but nothing else run by root can watch a file:
+<code>systemctl --user</code> for root no longer starts, <code>journalctl -f</code> and <code>tail -f</code> complain. Raise it
+on a machine with more than 100 containers.
+</li>
+<li><strong>300 containers with nothing holding salmon back</strong> (<code>run serve --once</code> without
+<code>--max-concurrency</code>): it asks systemd for a reload for all of them at the same moment, and
+systemd drops the callers: 137 failed with <code>Reload daemon failed: Transport endpoint is not connected</code>, and 155 containers of 300 were up at the end. salmon’s own threads were no trouble
+(250 MB). With 16 at once no reload failed. Give <code>serve</code> a cap on such a machine.
+</li>
+<li><strong>Between 300 and 1000 containers: answers.</strong> Two limits of the kernel at once, both counted
+while it happened: the table of neighbours (<code>net.ipv4.neigh.default.gc_thresh3</code>, 1024 for the
+whole machine, the containers’ own entries included) was full about 800 times per run, and one
+question “who has this address” goes to all 1000 containers, more than a processor’s queue of
+packets takes (<code>net.core.netdev_max_backlog</code>, 1000): 210 000 to 480 000 dropped per run. nginx
+gets “no route to host” and answers 502. In the VM, 600 requests, three runs each:
+</li>
+</ol>
+<table>
+<tr><th></th><th>failed</th><th>slowest</th><th>per second</th></tr>
+<tr><td>as shipped</td><td>69 to 75</td><td>39 to 60 s</td><td>10 to 15</td></tr>
+<tr><td><code>netdev_max_backlog</code> 100000</td><td>6 to 8</td><td>37 to 60 s</td><td>10 to 16</td></tr>
+<tr><td><code>gc_thresh3</code> 16384, <code>gc_thresh2</code> 8192</td><td>2</td><td>3.4 to 3.7 s</td><td>162 to 176</td></tr>
+<tr><td>both</td><td><strong>0</strong></td><td>1.0 to 1.5 s</td><td>386 to 439</td></tr>
+<tr><td>as shipped again</td><td>76 to 151</td><td>39 to 60 s</td><td>10 to 15</td></tr>
+</table>
+<ol start="4">
+<li><strong>1023 containers: the bridge.</strong> Linux gives a bridge 1023 ports. Of 1100 containers, 1023 ran
+and 77 failed with <code>netavark: create veth pair: Netlink error: Exchange full</code>, started again by
+systemd without end. No setting raises it: more containers need more networks, which
+<code>salmon-sites</code> cannot declare today.
+</li>
+<li><strong>Two thousand answers in progress: nginx.</strong> Its default of 1024 connections for a worker, two
+for each visitor, held 2020 visitors whose answer was slow with 4 workers; the next ones waited
+and gave up. With 8 workers, about twice that (estimated).
+</li>
+<li><strong>254 machines: a tunnel’s /24.</strong> Refused when declared, with a clear message. A /16 took 1000.
+</li>
+</ol>
+<h3 id="salmons-own-part-without-a-machine">salmon’s own part, without a machine</h3>
+<p>The same declarations with every action replaced by one that does nothing, on a laptop, three runs
+(<code>graph-cost.sh</code>). Seconds, and the peak memory.</p>
+<table>
+<tr><th></th><th>nodes</th><th>build and fold</th><th>walk, one by one</th><th>walk, all at once</th><th>tend</th></tr>
+<tr><td>proxied, 1000 and 3000</td><td>36</td><td>0.01 and 0.04</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td>hosted, 1000</td><td>3 039</td><td>0.18, 23 MB</td><td>0.02</td><td>0.12 to 0.14</td><td>0.2 to 0.3</td></tr>
+<tr><td>hosted, 3000</td><td>9 039</td><td>0.6 to 0.7, 71 MB</td><td>0.1</td><td><strong>0.75, 26 and 27</strong></td><td>0.9 to 1.1, 121 MB</td></tr>
+<tr><td>a sign-in each, 1000</td><td>9 040</td><td>2.4 to 2.7, 67 MB</td><td>0.1</td><td>0.4 to 0.5</td><td>0.6 to 0.8, 115 MB</td></tr>
+<tr><td>a sign-in each, 3000</td><td>27 040</td><td><strong>13 to 16</strong>, 164 MB</td><td>0.3 to 0.4</td><td>2.1, 2.2 and <strong>65</strong></td><td>1.8 to 2.9, 269 MB</td></tr>
+</table>
+<p>Two things are not in proportion. Folding a sign-in each is quadratic: <code>keepingState</code> in
+<code>SreBox.PublicSites</code> looks every node up in a list with one entry per sign-in (read in the code;
+a set was not tried). And the concurrent walk over a wide graph is sometimes thirty times slower
+for the same graph, which <code>graph-profiles.md</code> has as the unfixed part of its finding 3. Neither
+matters beside what the containers themselves take.</p>
+<h3 id="sizing-for-3000-services">Sizing for 3000 services</h3>
+<table>
+<tr><th></th><th>proxied</th><th>hosted</th><th>a sign-in each</th><th>one shared sign-in</th></tr>
+<tr><td>memory</td><td>0.15 GB (measured)</td><td>6 to 8 GB for the smallest container, 17 to 29 GB for small real ones</td><td>16 to 30 GB</td><td>0.35 GB</td></tr>
+<tr><td>processes</td><td>5</td><td>6 000</td><td>6 000</td><td>7</td></tr>
+<tr><td>first apply, <code>run up</code></td><td>3 s (measured)</td><td>about a day</td><td>about a day</td><td>5 s</td></tr>
+<tr><td>first apply, one reload for all</td><td></td><td>about 45 minutes</td><td></td><td></td></tr>
+<tr><td>no change</td><td>0.3 s (measured)</td><td>12 minutes</td><td>12 minutes</td><td>1 to 2 s</td></tr>
+<tr><td>add one</td><td>3 s (measured)</td><td>16 minutes</td><td>16 minutes</td><td>3 to 4 s</td></tr>
+<tr><td>needs</td><td>more connections for nginx if many answers are slow</td><td>at least 3 bridges, the kernel settings above</td><td>inotify; no bridge, the programs run in the host's network</td><td></td></tr>
+</table>
+<p>Estimated, except where it says measured:</p>
+<ul>
+<li><em>Memory, hosted</em>: 2.1 MB each as at 1000, or 2.7 if the kernel’s share goes on growing; for real
+ones, the 4.4 to 8.4 MB of the live services plus the 1.2 MB that is outside their units. Leave
+room for the stop: 13 GB at 1000 would be about 40 GB at 3000 if all stop at once.
+</li>
+<li><em>Memory, a sign-in each</em>: 5.5 MB as measured at 100; for the largest live one, its 8.4 plus
+the 1.7 that is outside its unit.
+</li>
+<li><em>First apply, hosted</em>: 4 s each, plus a reload each that grows as measured (3.5 s at 300, 15 at
+1000, about 60 at 3000). The same sum gives 27 minutes for 300, where 26 were
+measured. <em>A sign-in each</em> takes 1.4 s and the same reloads, taken to grow alike (not measured
+past 100).
+</li>
+<li><em>One reload for all</em>: 0.1 s to write each file; the starts took 48 s for 300 and 363 s for 1000,
+and are taken to go on growing that way.
+</li>
+<li><em>No change</em>: 0.24 s each. <em>Add one</em>: that, plus five reloads.
+</li>
+</ul>
+<p><strong>On one machine, then:</strong> 3000 proxied services or 3000 behind one sign-in are fine as salmon is
+today. For hosted ones, 100 are comfortable, 300 bearable (26 minutes for a first
+apply, 11 with 16 at once), 1000 work with the settings raised but each change takes 5 minutes and
+a first apply hours, and 3000 need the first two changes below
+and three networks. A sign-in each is the costly way to protect many services; one shared does
+the same for 18 MB.</p>
+<h3 id="what-would-help-in-order">What would help, in order</h3>
+<ol>
+<li>One <code>daemon-reload</code> for a pass rather than one per container, going up and down.
+</li>
+<li>The 3 second hold for all containers together, or <code>--max-concurrency</code> for <code>run up</code>: today only
+<code>run serve --once</code> starts more than one at a time.
+</li>
+<li>A sysctl node with the three kernel settings, for a machine that declares more than 100
+containers (<code>Nodes/Sysctl.hs</code> exists), and more than one network past 1000.
+</li>
+<li>nginx reloaded, not restarted, when only its sites changed; <code>worker_connections</code> as a setting.
+</li>
+<li>An apply that goes on when the certificate authority does not answer: <code>acme-account</code> has no
+check, so today <em>every</em> <code>run up</code> asks it, and fails if it is away.
+</li>
+<li><code>keepingState</code> with a set.
+</li>
+</ol>
+<h3 id="running-it-again">Running it again</h3>
+<p>On a server with KVM, a user with <code>sudo</code> and <code>qemu-system-x86</code>, <code>qemu-utils</code> installed. Everything
+is in one folder and one systemd slice (32 GB, 4 threads); nothing listens but one port on the
+loopback, and <code>remove</code> leaves nothing. <code>salmon-sites</code> is in <code>salmon-ops-recipes-experimental</code>.</p>
+<pre><code class="language-sh">cd experiments/service-scale
+./vm.sh boot                                            # the disk, checked against Ubuntu's signature
+./vm.sh put declare.py measure.py prepare.sh salmon-sites
+./vm.sh ssh 'install salmon-sites /usr/local/bin/ &amp;&amp; bash prepare.sh'
+./vm.sh reboot                                          # from here on without a network
+./vm.sh ssh python3 measure.py proxied 1000 --held
+./vm.sh ssh python3 measure.py hosted 100 --concurrency 16
+./vm.sh ssh python3 measure.py hosted 1000 --bulk --keep
+./vm.sh ssh python3 measure.py load 1000                # the kernel settings, one by one
+./vm.sh remove
+</code></pre>
+<p><code>measure.py</code> writes a line of JSON per measure. Restart the VM after a large step: <code>run down</code> and
+a plain stop of hundreds of containers take minutes. The part without a machine is
+<code>experiments/service-scale/graph-cost.sh OUTDIR</code>, from the repository’s root.</p>
+<p><strong>Not covered:</strong> services with traffic of their own, images that differ, disks under load, a real
+sign-in, a machine that starts with 1000 containers, a hosted apply under <code>serve</code>’s continuous
+tending, IPv6.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/howtos.html">How-tos</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

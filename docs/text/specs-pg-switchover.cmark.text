@@ -2,7 +2,7 @@ _Generated from [`specs/pg-switchover.md`](https://github.com/lucasdicioccio/sal
 
 # Two-node Postgres with salmon-driven switchover and failover
 
-Status: implemented — phases 1 to 6 of the phased plan and the disaster catalogue S1–S8, in `SreBox.PostgresPair` (`member`, `seedMember` via `pair_seed`, `bouncerSetup`, `pairRole`, `pairOp`), `salmon-pgpair` and `salmon-toy-qemu-pg-ha`, tested by `Test.PostgresPairSpec`, `Test.PostgresSwitchoverSpec` and `Test.PgPairDemoSpec`. The paragraphs below record how it got there; where an earlier one says something is not done (the re-seeding half of phase 6), a later one says it since was. Still open: the questions at the end (`pair_synchronous` is not offered; the old `primaryReplicationSetup`/`standbyReplicationSetup` still exist beside the symmetric members). Kept as the design record.
+Status: implemented — phases 1 to 6 of the phased plan and the disaster catalogue S1–S8, in `SreBox.PostgresPair` (`member`, `seedMember` via `pair_seed`, `bouncerSetup`, `pairRole`, `pairOp`), `salmon-pgpair` and `salmon-toy-qemu-pg-ha`, tested by `Test.PostgresPairSpec`, `Test.PostgresSwitchoverSpec` and `Test.PgPairDemoSpec`. The paragraphs below record how it got there; where an earlier one says something is not done (the re-seeding half of phase 6), a later one says it since was. Still open: the questions at the end (`pair_synchronous` is not offered). The old `primaryReplicationSetup`/`standbyReplicationSetup` are deprecated in favour of the symmetric members, and still there. Kept as the design record.
 
 Done: the prerequisites P1-P5; the state table and the probe (`SreBox.PostgresPair`, phase 2), covered at Layer 0 including every refusal; the role node over ssh (phase 3) and `pair_may_discard`'s failover and split-brain paths (phase 5), covered by Layer 3 tests that move a real primary between two VMs and back (S1, minus the client assertions), stop a controller after each step in turn and let an ordinary pass finish it (S2), kill a primary outright and fail over onto its standby (S3), cut the two machines off from each other and change nothing (S4), and fail over across a partition that hides the old primary from the controller too, then heal it and rewind the loser (S5).
 
@@ -95,7 +95,7 @@ Both machines get the same configuration, whichever is primary today:
 - the replication role and the rewind role. Roles live in the catalog, so they are created on whichever member is primary and replicate to the other.
 
 
-**No member node mentions a role in its `ref`, `help` or `notes`.** A switchover then changes exactly one node's declaration, the role node's, and under `run serve` (I6) the members are not marked `Stale` by it. This replaces the `primaryReplicationSetup`/`standbyReplicationSetup` asymmetry for this recipe. Those two stay for the existing fixture and `Test.PostgresReplicationSpec`.
+**No member node mentions a role in its `ref`, `help` or `notes`.** A switchover then changes exactly one node's declaration, the role node's, and under `run serve` (I6) the members are not marked `Stale` by it. This replaces the `primaryReplicationSetup`/`standbyReplicationSetup` asymmetry for this recipe. Those two are deprecated (see the open questions, answered there).
 
 The rewind role needs a plain login, not a replication one, with `EXECUTE` on `pg_ls_dir(text, boolean, boolean)`, `pg_stat_file(text, boolean)`, `pg_read_binary_file(text)` and `pg_read_binary_file(text, bigint, bigint, boolean)`. That is the documented minimum for `pg_rewind --source-server` without a superuser.
 
@@ -351,7 +351,7 @@ S6 turned up the state the pair had no answer for at all: once slots are in use,
 
 - **Minimum Postgres version: 13.** It brings `max_slot_wal_keep_size`, `wal_status`, `pg_rewind -R` and its automatic crash recovery, and a reloadable `primary_conninfo`. The templates already need 13 for `DROP DATABASE ... WITH (FORCE)`.
 
-- **Should the symmetric members replace `primaryReplicationSetup` / `standbyReplicationSetup`,** once the fixture and `PostgresReplicationSpec` are ported? They are strictly less capable, and they are where P1 and P3 live.
+- **Should the symmetric members replace `primaryReplicationSetup` / `standbyReplicationSetup`?** _Answered (feature `d356b623`): yes, by deprecating the two, not removing them._ `Test.PostgresReplicationSpec` and `Test.PostgresSwitchoverSpec` stand their machines up with `pairOp` and `pair_seed`. The two functions are part of a released library, still render what they did, and do one thing the pair does not: they run on the machine they configure, with no controller, and one primary may have several standbys. `salmon-pgpair` already is the hand-run binary on the symmetric members, so `salmon-postgres-replication-fixture` was not rewritten into a second one: it stays on the two functions, and goes when they do. When to remove them is the owner's.
 
 - **Controller placement for real deployments.** _Answered:_ in the harness it is the test process; for a low-SLA service it is whatever machine runs `run up` or `run serve` for the pair, and it must not be one of the two members. That is now stated as a deployment rule in the guide ("Where to run it") and in the `SreBox.PostgresPair` haddock.
 

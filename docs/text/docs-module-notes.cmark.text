@@ -57,6 +57,15 @@ Every external `build-depends` of the four released packages (every component) i
 
 **`acme-not-a-joke ^>=0.3` (2026-12-14, feature 88b76e24).** 0.3.0.0 reads pebble's directory as served: the `meta` fields are optional, and a base URL without a trailing slash is the directory's full URL. So `Test.AcmeMicrodnsSpec` lost its directory shim and talks to `https://localhost:PORT/dir`, and `Test.TunnelLayer2Spec`'s nginx `acmeshim` serves pebble's directory unchanged (it stays only so that step 10 can point the edge at a second pebble). Pebble stayed at 2.9.0: 2.10.3 asks for some TXT lookups over TCP and microdns answered UDP only (feature 4afb5708 moved it, see "ACME over microdns, tested against pebble"). It resolves from Hackage with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the kitchen-sink 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2 suites (no edge image here).
 
+## `experiments/acme-http01/`: a certificate by HTTP-01 with the published packages (feature `a4cb9ce9`)
+
+A program of its own, with its own `cabal.project`: nothing in the repository builds it or depends on it. It shows that `acme-not-a-joke-warp` 0.1.0.0 (whose default challenge is HTTP-01), on `acme-not-a-joke-wai` 0.1.0.1 and `acme-not-a-joke` 0.3.0.0, gets and renews a Let's Encrypt certificate behind an nginx that passes on only `/.well-known/acme-challenge/` of one name. What was run, the errors seen and what was not run are in its README.
+
+- **No recipe has this.** The nginx lines were written by hand on the server for the test and removed after it: `Nginx.Edge` sends all of port 80 to https, and `SreBox.PublicSites` uses TLS-ALPN-01, which needs no port 80.
+
+- The library's certificate manager reports every refused proof as "the ACME server could not validate the challenge". The reason is in the authorization, which the program's `explain` mode fetches.
+
+
 ## `experiments/purescript-purust/`: a PureScript port of the core, compiled with purust (feature `5b569ad9`)
 
 **Not a package of anything**: outside `cabal.project`, outside the `rs/` cargo workspace, built by no default build, test run or workflow. It is the experiment behind `specs/purescript-purust-study.md` (read that for the findings and the recommendation, which is **not** to rewrite), kept so the comparison can be repeated. Its `README.md` has the pins and the exact steps.
@@ -323,7 +332,9 @@ Pure and opt-in: `fromConfig :: Systemd.Config -> Either (NonEmpty Refusal) Conv
 
 - **What was run** (2026-12-19, qemu with KVM, the smoke tree's Debian 6.12 kernel, Ubuntu's static busybox, a musl `salmon-init` from this tree): `Test.RoleSupervisorSpec` (19 cases) three times; the role fixture built static by `salmon-guest-fixtures config build --static --target salmon-role-supervisor-fixture` (Alpine, ~55 MB); with `SALMON_TEST_VMS=1`, `-p '/services survive/'` all 20 cases twice, the `RoleBoot` boot ~8 s, so the first real boot of a cabal-built role supervisor under salmon-init as PID 1. The existing serve groups (`Salmon.Actions.Serve*`, `serve --json-log`, http-server flag, OpenAPI, status sink, report JSON, pass phase: 300 cases) pass unchanged; `cabal build all` passes. After the owner's broken-document change (same day, rebased on master): `cabal build all`; `-p '/role supervisor: entry point/'`, 16 cases (13 Layer 0 + 3 Layer 1) pass. The `RoleBoot` VM boot was **not** re-run (it uses a good document, which the change does not touch).
 
-- **What was not run**: `--follow` from inside a guest (only the flag parsing is tested), `--http` in the guest, a supervisor restart by PID 1 while the role's socket is held (the stale socket is replaced by `Socket`'s own rule, untested here), `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl client typed) go to the console.
+- **With `--follow` in `roleServeArgs`** (feature `7692d923`): `SIGHUP` is a `fetch` (it ended the supervisor), and with `--follow-switch` the chosen binary is executed _before_ the fd-3 channel is taken (`launchChosen`), since PID 1 has one channel to hand and the descriptor goes through the exec. `serve-check NONCE` as argv is a fourth personality.
+
+- **What was not run**: (`--follow` in a guest and a supervisor restarted by PID 1 have been run since, by `Test.FollowSwitchVmSpec`), `--http` in the guest, `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl client typed) go to the console.
 
 
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
@@ -363,8 +374,35 @@ The first time salmon-init ran as PID 1. **No root anywhere**: the spec builds i
 
 - **Run (2026-12-18, after the owner's answers, rebased on master `06b1622`)**: `salmon-guest-fixtures config build --static --out DIR | ... run up` (no `--target`; cached Alpine image and volume) built the five stripped static binaries; with `SALMON_GUEST_FIXTURES_DIR=DIR` and no `SALMON_INIT_SUPERVISOR_FIXTURE`, `-p '/services survive/'` passed all 17 cases twice (~25 s), nothing skipped. On the host, the musl fixture with `--help` prints its `usage:` line and exits 1. **Not run to a pass**: `QemuSmokeSpec`'s second case with the new fixture in it: on that day the smoke guest never answered SSH (`withVm: "root@10.99.0.2" never answered SSH`), in the first case too, which copies no fixture, so the guest's `--help` of the new binary was not seen.
 
-- **Not run**: a supervisor that is a real `run serve` binary (the fixture is Upkeep alone: no seeds, no `World`); `status` from the new supervisor (milestone 5's check); a user switch; agetty/PAM login (the stand-in shell replaces them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them); TCG (only KVM was used).
+- **Not run**: a supervisor that is a real `run serve` binary (the fixture is Upkeep alone: no seeds, no `World`); (`status` from a new supervisor has been, since: `Test.FollowSwitchVmSpec`); a user switch; agetty/PAM login (the stand-in shell replaces them); a missing conf (the Rust tests cover it); salmon-init's own `/run` and `/dev` mounts (the initrd made them); TCG (only KVM was used).
 
+
+### `Actions/Follow/Switch.hs`: a document names the binary that applies it (feature `7692d923`, milestone 5 of `specs/salmon-as-init.md`)
+
+`run serve --follow ... --follow-switch DIR`. The document's `binary` member has a `Named` (url, sha256, size) per platform; the envelope's signature covers it (`namedBinary`). Guide: `resources/serve-supervision.md`; rules: `specs/pull-mode.md`, "A document names its binary". The follower asks `Switch.elect` before a document is injected (`Follow.followElect`), and `Leave`/`Refuse` keep it out of the ledger. Load-bearing:
+
+- **The digest is taken from the open descriptor that is executed** (`fexecve`), at the start too, not from a path that could change between. The directory is 0700, the follower's own, no link, and under no directory others can write to without a sticky bit (`prepareDirectory`). A download is a new file (`O_EXCL`), 0500, renamed when it is right.
+
+- **`run serve-check --nonce N`** is asked of the _stored_ file with the loop's own argv, the documents already in its cache (it verifies them again with its own keys); the nonce has to come back, so a program that exits 0 at anything (`true`) does not pass. It parses, configures every seed and stops; it opens no socket and applies nothing. The answer says whose fault it is: the binary's (refused until a newer document names it) or the machine's (tried again).
+
+- **`state.json`** holds the current binary, the one before, the trial, refusals and each label's floor. It is written before the switch and before each start (`startWith` counts), so a crash at any point leaves one that is right. A state that cannot be read is never taken for an empty one, since the floor is in it: the installed binary goes on with its cached documents, refuses every fetched one and says why, until somebody repairs or deletes the file.
+
+- **A binary has its own document cache** (`DIR/<sha256>.cache`): after a rollback the previous one replays _its_ last document, not one it may not be able to read.
+
+- **`Serve.AtRest`** is a line of the loop: it runs its action with the machines stood down and hands it the names of the managed nodes that neither re-attach nor outlive the process. If there are any, there is no switch.
+
+- **Two endings.** An ordinary process: `fexecve` in place. Under salmon-init: `exitImmediately`, PID 1 starts the slot's command (the image's binary) and `launchChosen` execs the chosen one. So the bootstrap always runs first, and a damaged or missing stored file is noticed by a binary that works.
+
+- `Installed` is whatever file the service names, not a digest: replacing it is the installer's affair.
+
+- **A refusal is the document's too**: a document whose binary is not taken is not applied by the old one, which might read it differently.
+
+- **The floor starts with the first document that names a binary.** A host that applied newer documents before that, without one, would still take an older one that names one; `--follow-refuse-older` closes that too.
+
+- **Known gaps**: what the old document declared and the new one does not is left behind (no `World` journal), and so are declarations typed by hand; a slow download (30 minutes at most, one minute without a byte) holds up the other labels; a binary that starts and hangs is on trial for ever; only `linux` on `x86_64` and `aarch64` are recognised in a file's header; an https registry of binaries with a login is not supported (put the permission in the url: its query is never shown).
+
+
+**Tests.** `Test.FollowSwitchSpec`: Layer 0 (properties for the decisions: no loop, a refused binary is never started, at most three starts and then the one before, the floor, the refusals; the directory, the fetch over files and a loopback http server), Layer 1 (real processes of `salmon-ops-serve-fixture`: a stranger's signature, a wrong digest, a missing file, a script, another architecture, a program that is no salmon, seeds it cannot read; then the switch with the same pid and kernel start time; a replayed document; a restart; two labels; a held `Daemon`; a rollback; a damaged file). `Test.FollowServiceSpec` (Layer 2): under the user's systemd, same `MainPID`, `InvocationID` and start time. `Test.FollowSwitchVmSpec` (Layer 3, `SALMON_TEST_VMS=1`): the guest of `InitReattachVmSpec` with the role `SreBox.SwitchRoleFixture`; PID 1 is `salmon-init`. The variants are the same file with a word appended, which it reads back from its own end, so one static build gives a binary that works, one that dies as the supervisor and one that fails its check, each with a digest of its own. **Run (2026-12-26, one laptop, x86_64):** all of the above; the guest under qemu with KVM and the static (musl) build of the fixture, with the first document, six refusals, the rollback after exactly three starts, the switch, a `kill -9` of the new supervisor and the replay in one boot (about a minute), both services keeping pid and start time throughout and each spawned once; the full suites of `salmon-ops-recipes` (VM tier apart) and `salmon-apps`; `salmon-ops` built without its `http-server` flag. **Not run:** arm64 (only its header is recognised, and refused here); a download over `https` or from a real server (loopback http and `file://` only); a system-scope unit (the user's systemd only); the switch of a real role or of `salmon-init-locally` itself; a machine losing power during the switch; the two timeouts of a download. In the same guest, `InitReattachVmSpec`'s `PolicyBoot` failed 4 runs of 5 there: the shell's prompt landed inside the supervisor's stand-down line on the serial console. `powerOff` now keeps the shell busy (5 of 5 pass).
 
 ### `Test.InitReattachVmSpec`: PolicyBoot, supervision by declared policy (feature `94991615`, milestone 4 / Testing 3)
 
@@ -1535,7 +1573,9 @@ Remote calls and what they say while running (`Nodes/Ssh.hs`, `Nodes/Self.hs`). 
 
 - **`before` goes under the state directory, not onto the top node**: the loop applies documents from its first second, so the machine's setup must be over by then.
 
-- **A binary is asked `run serve --help` before it is renamed into place**, so one that cannot run there leaves the service alone. The running process keeps its inode; `KillMode=process`, as for every authored service, leaves the commands of an interrupted pass to finish. Card `7692d923` (a document that replaces its own follower's binary) is not built: a restart made by the loop itself would kill the pass that made it.
+- **A binary is asked `run serve --help` before it is renamed into place**, so one that cannot run there leaves the service alone. The running process keeps its inode; `KillMode=process`, as for every authored service, leaves the commands of an interrupted pass to finish. A restart made by the loop itself would kill the pass that made it, which is why a document that replaces its own follower's binary (`follow_switch`, feature `7692d923`) does it by an exec in place, with the loop at rest (`Follow/Switch.hs`): systemd sees the same process, and `systemdServiceReading` no change.
+
+- **`follow_switch`**: the directory is `binaries` in the state directory; refused without a key; the installed binary is asked whether it knows `--follow-switch` before it is renamed into place. The installed file stays the bootstrap: a newer one installed later does not override the binary a document chose.
 
 - **The loop's `HOME` paths are resolved on the target**: `program` takes the home directory of whoever runs it, so a directive for a user's service names no path under a home. A remote graph is shown with `~`.
 
@@ -1923,6 +1963,15 @@ Roles (`Postgres.user`, `Postgres.userPassFile`, the `pg-user` node). **Its chec
 
 Streaming replication (`primaryReplicationSetup`/`standbyReplicationSetup`, and the switchover recipe sketched in `specs/pg-switchover.md` on top of them). **`standbyReplicationSetup` is the one builtin in the tree whose `up` runs `rm -rf` on somebody's data**, so what guards it is the point: the _system identifier_, read from the primary over a physical replication connection (`IDENTIFY_SYSTEM`, which is `replication=true` — `replication=database` is the logical kind and `pg_hba.conf` matches it against the database name, so the replication role's own line refuses it) and locally from `pg_controldata`. Same identifier means the directory already belongs to that cluster, promoted or not, and is left alone; a different one is cloned over only if that cluster is pristine (nothing in `base/` at or above OID 16384) and otherwise refused. The guard it replaced was `standby.signal`'s presence, which _promotion deletes_ — so a promoted standby read as "never cloned" and the next `run up` deleted the machine that had just become the primary. `defaultReplicationTuning` turns on `wal_log_hints` (without it, or checksums, `pg_rewind` can never rejoin an old primary, and it is restart-only so it has to be set before there is data to lose) and caps `max_slot_wal_keep_size` (an uncapped slot lets a standby that stays down fill the _primary's_ disk). `startCluster`/`stopCluster` check `pg_lsclusters` rather than running commands that exit non-zero when there is nothing to do, and `restartClusterIfPending` — what `primaryReplicationSetup` uses — checks `pg_settings.pending_restart`, the same "the file changed, the running thing is stale" shape as systemd's `NeedDaemonReload`. `restartCluster` and `promoteCluster` stay unconditional: a restart is not a state, and "not in recovery" is a fact about a _pair_ of machines that one of them cannot answer alone.
 
+**`primaryReplicationSetup`/`standbyReplicationSetup` are deprecated, not removed (feature `d356b623`).** The pair's symmetric `member` and `seedMember` replace them. Kept because they are in a released library, render what they did (pinned in `Test.PostgresReplicationSpec.tests`), and are not strictly less capable: they run on the machine itself, with no controller, and one primary may have several standbys. The nodes they are made of are not deprecated. `salmon-postgres-replication-fixture` stays on the two (with `-Wno-deprecations`) and goes with them: `salmon-pgpair` is already the same thing on the pair. No spec copies it into a guest any more; it is still in `GuestFixtures.defaultTargets`, only so that the default directive stays what it was.
+
+- `Test.PostgresReplicationSpec` runs two scenarios at Layer 2 (`sandboxTests`, in `Test.PgPairUnplannedFailoverSpec`'s podman lab) and Layer 3 (`vmTests`): `pairOp` with `pair_seed`, then a second pass, a promoted standby, a stranger's cluster; and a standby made by the old clone script adopted by a pair (same data directory inodes, and it goes on streaming with the _old_ slot, which the pair never drops). `Test.PostgresSwitchoverSpec.buildPair` stands its machines up with `pairOp` too, where it copied the fixture.
+
+- Read in the code, not changed: `pairOp` runs both `member` nodes before the seed, so on a stranger's cluster that is a primary the pair has already set its settings, `pg_hba` lines and two roles by the time the clone refuses it. The stranger's data is not touched.
+
+- **Run (2026-12-24, PostgreSQL 17 on Debian trixie, rootless podman):** Layer 0 and Layer 2 above. The code of the two Layer 3 specs was also run, by a throwaway harness, on two such containers in place of the guests (ssh replaced by `podman exec`): both replication scenarios and seven of the eight switchover cases passed; the eighth, split brain, needs the controller's own ssh cut, which that stand-in cannot do. The full `salmon-ops-recipes` suite passed (4719, the qemu tier skipped). **Not run:** either spec on qemu guests since this change.
+
+
 `Salmon.Builtin.Nodes.PgTurret` (in `salmon-ops-recipes-experimental`, used by no recipe) makes one cluster ship its log lines through the `pg_turret` extension: `pgTurret` is the artifact's files (`pg-turret-file`, compared byte for byte), then `preloadLibrary`, then `restartClusterIfPending`, then `pg-turret-settings`, then `Postgres.extension` for the databases of `turretFunctionsIn` (empty by default: the SQL objects are counters, the hook comes from the preloaded library). It takes a pre-built artifact as three paths and does not build one. Load-bearing:
 
 - **Every setting name is copied from the extension's `src/lib.rs` at commit `5c7407af`** (`upstreamNames` in `Test/PgTurretSpec.hs` is that list, written by hand), with the ranges it registers (`problems`). The extension is single-maintainer and unversioned: re-read that file before trusting any name against a newer build.
@@ -2286,6 +2335,8 @@ microdns's cert was self-signed with openssl's default 30 days, and its unit was
 
 - No contact address is sent to the CA.
 
+- **How far it goes** (`resources/service-scale.md`, measured in a VM with fake services): names led elsewhere cost nothing up to 3000. Containers: a `daemon-reload` each, which takes 15 s once there are 1000, makes an apply slow first; then the kernel's table of neighbours and packet queue (502s between 300 and 1000); then the bridge's 1023 ports. `--only NAME` with `run up` starts one container without looking at the others, and leaves its route to the next full apply.
+
 
 **acme-not-a-joke-wai 0.1.0.0 cannot do TLS-ALPN-01**: its step handler has no case for `Authorizing`, so every order throws "Non-exhaustive patterns" before the proof. kitchen-sink 0.3.0.0 from Hackage never got a certificate; the run below is the same kitchen-sink built on that library plus the missing line. Use a release that has the fix.
 
@@ -2330,6 +2381,247 @@ microdns's cert was self-signed with openssl's default 30 days, and its unit was
 
 **Run (2026-12-23)**, both fronts on the same machine, from outside: the sentence on the sign-in page and on the failure page; `/oauth2/start` leads to the provider with the right client id (compared by hash) and callback; forged identity headers, session cookie and callback get nothing; two more `run up` restart nothing; no address and no secret in the journal, a unit, `podman inspect`, an argv, or the declaration, directive and log of the apply. The first apply was made under umask 077 and both fronts failed to start on a page they could not read: the page's mode is now part of its node. **Not run**: a completed Google sign-in, and a refused account with either real provider.
 
+## `SreBox.Experiments`, `salmon-publish` and one sign-in for many names (card `1a9e115c`)
+
+User guide: `resources/salmon-apps.md`, "salmon-publish". The laptop's half is `SreBox.Experiments` (rootless, user systemd, `salmon-ops-recipes`); the server's is `experiments` in `SreBox.PublicSites`, on `Nginx.Edge`'s `edge_gate` and `SsoFront`'s `ssoShared`.
+
+**Names.** `EXPERIMENT-LAPTOP.DOMAIN`, one label, so the wildcard certificate covers it. A laptop's name has no dash and is not `public`, which is what makes suffixes of two laptops disjoint (`readHost` is the inverse; both are properties in the specs). nginx sends `-LAPTOP.` to that spoke's tunnel address, which WireGuard ties to its key. **A laptop tells the server nothing**: the alternative weighed, signed documents followed by the server (`SreBox.FollowService`), gives each laptop a way to write the server's configuration and needs a collision rule and a wait. The price: the server does not know which names exist, so an unknown name gets its 404 from the laptop, after the sign-in.
+
+**One callback.** The front has one name (`signin.DOMAIN`) and one callback; nginx asks it with `auth_request`. A callback per name was refused: GitHub (documentation read 2026-12-24) accepts several callbacks and a wildcard option, but with the wildcard on a sign-in's one-time code can be sent to any subdomain, an experiment's included.
+
+**The cookie** is for the whole domain, so the browser sends it to every name. `edge_gate` takes it out of **every** request to **every** upstream below the domain, declared projects included, and `validate` refuses a passthrough below the domain (it would carry the cookie past nginx). The maps remove it eight times; if the name is still there, no cookie at all is passed on (fails closed). What a neighbour could do _through_ the browser is refused by `Sec-Fetch-Site`, and by `Origin` where that is missing: only a top-level GET passes from another site. Also: `X-Accel-*` of an answer is ignored, `Set-Cookie` for the domain is narrowed to the host. **Not prevented**: a page's script can set or crowd out cookies of the domain (it signs the visitor out); a link to a neighbour's page opens it, so a GET that changes something is a neighbour's to trigger.
+
+- `@salmon_home` is reached by `try_files`: `return` runs before `auth_request`, so a `return 200` there would answer anybody.
+
+- **Forwarding.** A laptop takes what comes through the tunnel for signed in, and podman turns on `ip_forward` on the server. Without ufw's `DROP`, a container on the server reached a laptop's experiments past the sign-in (seen on the VM with ufw off and the rule flushed). Hence the chain `experiments_IFACE`, hook forward, drop both ways; with `experiments` only.
+
+- Processes on the server itself (host network) can ask a laptop directly. The server is trusted.
+
+
+**On the laptop.** One gateway (nginx, uid 101 under keep-id, no capability, read-only) listens on `127.0.0.1` of its own network namespace, which the tunnel's kit shares: nothing in an experiment's network can connect to it. Each experiment has an `--internal` network of its own with the gateway as the only neighbour. On podman's default network a container reaches the laptop, the other bridges and the internet, so nobody is on it but the gateway.
+
+- `--internet` is a second network, `isolate=strict`, whose private ranges are routed to an address nobody has. A _public_ address of the laptop or router stays reachable.
+
+- `--hosts-file=none`: podman writes the laptop's host name into `/etc/hosts` otherwise.
+
+- **Fixed MAC addresses** (from the IP): a restarted container had a new one and the gateway's neighbour entry was stale for seconds.
+
+- An attachment is a quadlet drop-in of the gateway (for its next start) and `podman network connect` (for now): adding or removing one experiment restarts nobody.
+
+- A local port is a socket unit and `systemd-socket-proxyd`, which gives the gateway a unix socket to that port only.
+
+- `salmon-publish`'s lock is opened close-on-exec: podman's `aardvark-dns` outlives the command and kept it.
+
+- `run down` of an experiment without a unit (its image could not be had) works, and `reset-failed` forgets a program that exits non-zero on SIGTERM. Both are here, not in `Quadlet`.
+
+- `experimentOpWith` is the seam for other recipes: it amends the container and takes nodes that go before it.
+
+- The state directory (key, record of each experiment) stays after `laptop down`.
+
+
+**Run (2026-12-24).** Layer 2, in the default suite when the images are there: `Test.ExperimentsSpec` (real user systemd and podman, prefix of its own; `SALMON_TEST_EXPERIMENTS` sets how many; reachability asked from inside, with a positive control) and `Test.ExperimentsEdgeSpec` (rendered nginx, real oauth2-proxy, a stand-in for GitHub, curl as the browser). By hand, end to end: `salmon-sites run up` in an Ubuntu 26.04 virtual machine (ufw on, a self-made certificate already in the state directory, so no ACME order), two laptops' halves on one laptop, 24 experiments on the first:
+
+- 24 of 24 answered under their own name after one sign-in; `add` 1.5 to 2.0 s, `remove` 1.5 s; page in about 10 ms;
+
+- memory: 2.6 MiB per experiment for its whole service cgroup (a small Go server, 1.6 MiB of it anonymous), about 0.3 MiB of `conmon` within; the gateway went from 7.6 to 9.1 MB, the kit stayed at 0.7 MB. Kernel memory of the networks is not counted;
+
+- the kit restarted: back in 0.1 s; the gateway: 1.1 s, all 24; the path between them cut for 36 s and back with other ports: 10 s; every container of the laptop frozen for about three minutes: a 503 in 3 s meanwhile, back at once;
+
+- the server rebooted: the timer brings hub and rule back within a minute, but **the names came back only 3 min 10 s after the reboot** when the tunnel's session was fresh (44 s when it was old): the kit keeps using a session the hub has forgotten until it is three minutes old, and the hub no longer knows where the spoke is. Restarting the kit's unit on the laptop ends the wait;
+
+- a refused account gets no session. No secret or login in the journal or in a file under the unit, nginx and run directories.
+
+
+**Not run**: a real GitHub account through the shared sign-in; Google; a laptop's real sleep, network change or reboot; the public internet between the two; a browser (the `Sec-Fetch-*` headers were sent by curl); more than 24 experiments; websockets end to end. `run down` on the server leaves the WireGuard interface (without peers) and the empty chain, as it did the interface before.
+
+## `SreBox.Recipes`: what a document alone can declare (card `c96051bd`)
+
+User guide: `resources/salmon-apps.md`, "What a machine runs from a document alone". The nodes and the format are in `salmon-ops-recipes`; `Initializer.Directive` puts them beside the setup (`{"recipes": ...}`), and `documentProblems` is what `run serve --follow` and `check FILE` ask of a document.
+
+**In `salmon-init-locally` itself, not in a second binary it delivers.** Everything used is in `salmon-ops` and `salmon-ops-recipes`, which it links already: 1.9 MB more on 41.5 (stripped, dynamic, 4.5 %). A second binary would need its own delivery and its own upgrade for each machine. The sites of `SreBox.PublicSites` are in the experimental package and cannot be here, so `web` is built from the parts of theirs that are not: `Nginx.Edge`'s `edge_gate` and `SsoFront`'s `ssoShared`. It takes a certificate and never orders one.
+
+**A wrong document changes nothing.** The loop alone does not give that: `DeclareInline` reports a directive it cannot read _after_ the other entries of the batch, and the `down` of the entry it replaced still runs, so a typo in a changed entry took the old one off the machine. `Follow.checkingDocuments` runs as part of the verifier, after the signature: the round fails, the document before stays in force, a cached one is asked the same. Only this binary asks it (`hookDocument`).
+
+**How the format grows.** `strict` refuses a field nobody knows, with its path. An older machine so refuses a newer document whole and keeps running what it had, and its status goes on naming the old document. Ignoring the field was weighed and refused: the field it skips may be the one that restricts something. No version number: a field is its own. The rules for a new field: optional, absent renders nothing, left out by `ToJSON` at its default (the ledger's key is the encoded directive). A changed default (`signInImage`) is a restart on every machine that does not name it.
+
+- **One reading**: every check is in `FromJSON`; `problems` encodes and reads again. `clashes` is what two entries of one document cannot both have and is asked over all of them together. Two _labels_ that declare one file are not seen.
+
+
+- **`claimedFile`** refuses a file that is there without a claim (`/var/lib/salmon-recipes/files/HASH-OF-PATH`, holding the path): `filecontents` would overwrite `/etc/ssh/sshd_config` and, once the entry is taken out, delete it. The claim is written first. A file with the same bytes and mode already is left without a claim, so it stays at `down`; a later change of that entry is then refused.
+
+
+- **`salmon-app-NAME`** for units and containers, so a document cannot replace the machine's `ssh.service`. The follower's are `salmon-follow-NAME`, the sign-in's is `salmon-sign-in`. 20 characters, as an account's name has 31 at most.
+
+
+- **A service's drop-in** (`UNIT.d/salmon.conf`) has what `Systemd.Service` has no field for: `DynamicUser=`, `StateDirectory=`, the environment, `KillMode=control-group` (the builtin's is `process`, which leaves a script's children running), an empty `Group=` for a named account. It is one of the files of `systemdServiceReading`.
+
+
+- **`staysUp`** waits 3 s and asks: a `Type=simple` unit is "started" even when its program is not there. Containers have `stillUp 3`.
+
+
+- **All files first**, even those nothing names: a program may read one the entry does not tie to it. The price: a file that fails holds back the services and containers of _its_ entry. Two entries in one document are independent.
+
+
+- **Ports are on the loopback** unless public, and a public port under a site behind the sign-in is refused: it would go around it.
+
+
+- **`"open": true` is always said**; a site without it and without a `sign_in` is refused.
+
+
+- **`nginxFree`**: `Nginx.Edge` replaces the package's `nginx.service`, so a machine whose nginx serves something else is refused.
+
+
+- **`given`** looks at the owner and mode of each secret, at every pass, and never reads it. The sign-in runs as uid 65532 with nothing mapped (system scope).
+
+
+- **Known gaps**: an entry taken out while the follower is stopped is never taken down (the follower's own gap); TCP ports only; no user scope; no packages, timers or databases; a certificate has to come from somewhere else.
+
+
+- **`forgotten`**: a program that ends with an error when it is stopped (`traefik/whoami` exits 2) left its unit "failed" in systemd's list after the entry was taken out, until a reboot. Found by the Layer 2 run; the node's `down`, after the unit's, is `reset-failed`.
+
+
+
+**Run (2026-12-25, one laptop, rootless podman):** Layer 0, `Test.RecipesSpec` (round trip, unknown field at every place, mistakes and their paths, no contents in public text, the unit, drop-in and quadlet by golden, claimed files), `Test.InitializerSpec`, and the hook in `Test.FollowRegistrySpec`. Layer 2, `Test.RecipesRemoteSpec` with the static musl binary: bootstrap, each kind published, changed, taken out, a wrong document, a file of somebody else's, missing certificate and secrets, an open site and one behind the sign-in, all of it gone at the end. **Not run:** a real machine or a VM, arm64, a git or HTTP registry with this format, a sign-in that succeeds through a document, Google, `auth_file`, a service's `user` and `directory`, a renewed certificate, the installation of podman and nginx. The guide's example is read by a test and was never applied.
+
+## `SreBox.AgentsExe` and `salmon-sites config agents`: agents-exe behind the shared sign-in (card `9b048fe2`)
+
+User guide: `resources/salmon-apps.md`, "salmon-sites config agents". `SreBox.AgentsExe` (`salmon-ops-recipes`) is the service on its own machine; `AgentsHere`/`AgentsAt` in `SreBox.PublicSites` put its name behind the sign-in, here or over ssh (`RemoteBootstrap`, whose `there_before` carries the keys). Nothing existing renders differently.
+
+**The only way in.** agents-exe runs without tokens of its own, so whoever reaches it uses it.
+
+- `serve --socket` is _in addition to_ a TCP port, which cannot be turned off. The unit's `ExecStartPre=+nft -f guard.nft` loads a table of its own that resets every connection to that port, loopback included, before the program starts; no table, no start. `agents-only-there` asks the port on every pass and loads the table again. **Limit**: `nft flush ruleset` (or stopping `nftables.service`) opens the port to local programs until the unit's next start or the next `run up`. Nothing watches it.
+
+- The declared port is below 32768: above, the kernel gives it to outgoing connections, whose answers the rule would reset.
+
+- agents-exe makes its socket `0600`. nginx comes in by `NAME-front.socket` (`root:www-data 0660`) and `systemd-socket-proxyd` as the service's account. So `www-data` (any other program of that account too), root and the account itself get in unasked.
+
+- `--cors-origin URL`: without it agents-exe refuses the page's own requests, its `Origin` not being loopback; with it, other origins still get 403.
+
+- The name is refused (`agentsAddition`) when the sites have no shared sign-in, or it is not one label under their domain.
+
+
+**The sites' file is not edited.** The name goes in `SITES.json.d/NAME.json` (`Addition`), which `readDeclaration` merges, so that `config sites` run again keeps it. No such directory: nothing changes. `agents-online` applies the merged sites as a nested `upTree`, after the service answers; `run down` applies them without the name first.
+
+**Keys.** `KeySource` is the replaceable part: a constructor, plus a case in `sendKey` (the declaring machine's nodes) and in `readKey` (the bytes, on the running machine). `FromFile`: `SecretDelivery` to `/var/lib/salmon-agents/NAME/keys/ID` (root, `0600`), then assembled into `keys.json` (the account, `0400`) at `up` time. `systemdServiceReading` compares times, so no digest exists. An `apiKeyId` that is not in agents-exe's file is a call without authentication, not an error: `agentsProblems` checks the names, and refuses a login or query in an address and a key over plain http. **Limit**: a key dropped from the declaration leaves its uploaded file.
+
+**Templates** depend on the slug and on whether there is a compaction, on nothing else; the values are one parameter per agent, in `--params-file` (visible in `GET /v1/agents` and kept with sessions). They are tried in `/etc/NAME/trial` first, as the account, with `agents-exe check`, **which exits 0 when it cannot load an agent**: its output is read. Found on the real run, where the first version trusted the exit code and a broken template took the service down.
+
+**Hardening** leaves rootless podman working (for sessions in containers, below): no `NoNewPrivileges`, namespace, device, `/proc` or capability restriction. Not `ProtectHome=yes` but `InaccessiblePaths=-/home -/root`: `ProtectHome` takes `/run/user` away, and with `XDG_RUNTIME_DIR` elsewhere Ubuntu's AppArmor profile stops pasta.
+
+**Run (2026-12-24)**, an Ubuntu 26.04 virtual machine (ufw on, `salmon-sites` applied before, a self-made certificate, stand-ins for GitHub and for two LLM services), by the two commands of the guide over ssh:
+
+- signed out: 302, a POST 401; after the sign-in the page, a chat turn on the first endpoint with the first key, an event stream live;
+
+- compaction, asked for and past the size: the second endpoint, key and model, then the first again;
+
+- the port refused to a user, root, the account, a container on the host's network and from outside; both sockets refused to other accounts;
+
+- the same directive twice, and `config sites` applied again: nothing restarted, the name kept. A key changed: one restart of agents-exe alone, the new key in use, the old one in no file, the session going on. The table deleted: put back;
+
+- refused with the service untouched: a broken template, an empty key, a name of another domain;
+
+- a reboot: everything back, sessions too. `run down`, twice: nginx's files byte for byte those of before, no key left, sessions kept, and there after `run up`;
+
+- keys in no argument, environment, unit, journal, session database or report; their SHA-256 in no journal, unit or report;
+
+- `podman run` as the account under the unit's settings, with lingering, subuids and `XDG_RUNTIME_DIR` set by hand. Layer 0: `Test.AgentsExeSpec`, `Test.PublicSitesSpec`, `Test.NginxEdgeSpec`.
+
+
+**Not run**: a real LLM service, a flavor other than `OpenAIv1`, a browser on the page, a real sign-in, `run serve`, a login other than one with passwordless sudo, an arm64 server, `--binaries`, an upgrade between two versions of agents-exe.
+
+**An endpoint without a key renders `"key": ""`** (card `6d595e4b`; it was `"none"`): agents-exe is to warn about a name its key file does not have, and `""` is the agreed "none on purpose". Tried with the agents-exe binary against a stand-in: the agent loads and the request has no `Authorization`. Such a declaration's `params.json` changes, which restarts agents-exe once; one with a key on every endpoint renders what it did.
+
+**`FromOpenBao`** (card `6d595e4b`): `sendKey` makes no node, the running machine asks with the credential file named (root's), at `up` and at every `check` of the key file. While the store is sealed, `run up` of agents-exe fails at that node and says so; the running service has its `keys.json` and goes on, also through its own restart. See `SreBox.OpenBao`.
+
+### `SreBox.AgentsExe.Sessions`: a rootless Podman container per conversation (card `a9ee91fb`)
+
+agents-exe runs on the machine, not in a container, and starts its containers itself; no socket is shared. Without `agents_sessions` the rendering is what it was, pinned by hash in `Test.AgentsExeSpec` (computed on the code before).
+
+**The account** (`accountReady`): packages, a range of subordinate ids (`freeRange`: above all others of both files), lingering, its user manager started. `run down` disables lingering and stops the manager; it keeps the ids, because the files of the kept snapshots belong to them. `sessions.conf`, a second drop-in, has what needs the account's number.
+
+- **agents-exe runs in a scope of the account's user manager** (`amongItsContainers`: `systemd-run --user --scope`). Found on the real run: from a system service's control group `podman run` works and `podman exec` gets `cgroup.procs: Permission denied`, as a process may only be moved from below a group its user owns. The unit still has the process id, the mounts and the restart policy, but **a resource limit put on the unit would not hold for the program**.
+
+- `ExecStartPre=+runuser ... podman unshare true`: the first Podman command of a boot makes the namespace all others join. Made in the unit, it would have the unit's private view of the files.
+
+
+**Images** (`Podman.buildImageFrom`): the Containerfile's text is in the directive and on Podman's stdin, so there is no context to `COPY` from. A label has the text's hash and `check` reads it. A pulled image is `FROM X`, so agents name one kind of image. The unit's files wait for the images, but the unit does not read them: a rebuild restarts nothing. A container keeps the image it was made from.
+
+**What a container reaches** (`guardRules`): pasta connects as the account, so `meta skuid` on the account holds for the containers as well. Refused: every address of the machine, private, shared and link-local networks. Accepted: port 53 anywhere, `reach`, and loopback, **for the account's own processes only**: pasta forwards no loopback. `skuid` is empty on packets the kernel sends without a socket, hence a chain entered on a match and not a rule on "not". pasta gives the container the machine's own main address: a container that connects to it talks to itself, and reaches the machine at `host.containers.internal`. Test there.
+
+- agents-exe is under the same rules. `agents-endpoints` asks as the account and as root, and fails, naming `reach`, when only the account is refused.
+
+- `nft flush ruleset` opens this until the next start or `run up`, as for the port.
+
+
+**The disk limit** (`trimScript`, a job every ten minutes as the account): it measures the store without the layers of images that are no snapshot. It removes, oldest first and each session's newest last, only what has the label `agents-exe.host=NAME` **and** the exact name agents-exe gives; `podman rm` without force refuses the rest. If Podman or `du` fails nothing is removed. agents-exe's own `--session-sandbox-disk-quota-mb` is not used: it counts the base image again in each snapshot, and frees only snapshots of the session that asks. **Limits**: a running container's disk is not bounded; a session whose snapshot went stays failed until `recover` with `discard`.
+
+Each file of `/usr/local/lib/NAME` but the binary has a directory of its own: `run down` removes a file's directory with it. The first version had the script beside the binary, and `run down` failed on a directory that was not empty.
+
+**Taking `sessions` out of `agents.json`** leaves the drop-in, the timer and lingering: `run down` with the old file first.
+
+**Run (2026-12-24)**, an Ubuntu 26.04 virtual machine (Podman 5.7), a stand-in for the LLM, the guide's commands over ssh, two images (one built, one pulled):
+
+- a session runs a script, on both images; memory and CPU limits in its control group;
+
+- from inside: https to the internet works; refused at `host.containers.internal` and the bridge's address: agents-exe's port, a service on all addresses, one on loopback, ssh, nginx; also the network's gateway and the metadata address. With the table deleted the service, ssh and the gateway answer; with it back they do not. `reach` opens the named port and not the next one;
+
+- the state, the key file and another user's file: not there, also by `/proc/1/root`; no `mount`, no device node, the tool's directory read-only;
+
+- a reboot: the session goes on with its files, in the snapshot's image;
+
+- an image built again with a session running: same agents-exe process, the session keeps image and background process, a new one gets the new image;
+
+- the same directive twice: nothing restarted or built;
+
+- idle for five minutes: saved, removed, and back with its files at the next message; one conversation past `running` is refused;
+
+- a limit of 100 MB with 260 used: six snapshots removed; another image and stopped container of the account, the images and the running session's snapshot kept. `discard`, then `resume`: the session starts again from the image;
+
+- the service restarted (containers saved) and killed with `SIGKILL` (the container and its process go on);
+
+- `run down` twice, `run up`: the sessions go on. The key in no argument, environment or report. Layer 0: `Test.AgentsExeSpec`, with the trim script against a stand-in for Podman (QuickCheck).
+
+
+**Not run**: a real LLM service, `run serve`, Debian or Podman 4, an image of a registry with a login, an IPv6 address of the internet, a script that tries to break out of its container.
+
+## `SreBox.OpenBao`, `SreBox.OpenBao.Client`, `salmon-openbao`: a secret store (card `6d595e4b`)
+
+User guide: `resources/salmon-apps.md`, "salmon-openbao". OpenBao 2.7.4 in a quadlet, raft storage on the machine's disk.
+
+**Who holds the shares and the root token.** `sys/init` is asked with the holders' OpenPGP public keys, so its answer has only encrypted shares and an encrypted token: salmon never has one in the clear, and `encryptedPart` keeps nothing that is not an OpenPGP message. No option takes them unencrypted. The files wait in `/etc/NAME/handover` (root's) until the holders take them.
+
+- The root token is given back for one `run up`, in `/run` (memory), and `configured` revokes and removes it. **It does so also when there is nothing to change** (`check` fails while the file is there): found by hand, where a token given for nothing stayed there, valid.
+
+- Any later change of the clients needs another token: `keeper` may begin one (`sys/generate-root-token`; the unauthenticated way is off by default), the holders' shares finish it, and it comes out encrypted too. `root-share` gives a share only to the attempt this machine began (its nonce), so another one begun with a stolen `keeper.json` gets none.
+
+- Not offered: the `static` seal, a key file on the same machine that opens the store by itself. It protects a stolen copy of the storage and nothing else, and it would be salmon keeping the key.
+
+
+**After a start it is sealed**: a reboot, another image, configuration or certificate. `run up` waits at a question (exit 75; `--ask` stays). So an unchanged declaration must never restart the container. The first version did, on every pass: `openssl x509 -checkip -checkend` answers only the second, the certificate was made again, and the unit watches it. One call each now, and the test compares container ids.
+
+**Never twice.** `initialised` refuses when OpenBao says "not initialised" and the machine has the record, the handover or a credential of an earlier one. The answer to `sys/init` is given a single time, so room for it is made on the disk before, and it is synced before the record is written. **Limit**: a crash between the two leaves a store nobody can open, and empty; the record is not there, so it says "initialised" and waits for shares that do not exist: remove `/var/lib/NAME/store`.
+
+**One policy per client**, `salmon-CLIENT`: exactly the declared paths of `kv/` (version 2; reading apart from writing), its own policy and role (so that `check` needs no other right), and giving its token back. Tokens live 120 s. A path's `*` is only allowed as the last word. `secret_id`s do not end: to replace one, remove its file and `run up` with a root token, which retires the others of that client. Roles that are not declared are removed only when their policy has salmon's first line.
+
+**The client** (`SreBox.OpenBao.Client`) is in this process: nothing in an argument. It trusts the server's own certificate alone, follows no redirect and no proxy. **OpenBao's error texts are never quoted** (they can repeat the request): a status and our own words.
+
+**The restore** (`snapshot-force`) wants an initialised store with nothing in it and a root token. It answers seconds before it seals: a share given in between was answered "open already", so `restoreBackup` waits for the seal.
+
+**Swap**: OpenBao no longer locks its memory; the container has `--memory-swap` equal to `--memory`, so none.
+
+**Run (2026-12-25)**
+
+- `Test.OpenBaoSpec`, Layer 2: a real 2.7.4 in a rootless container of the user's systemd, real `gpg` keys of three holders, twice: initialised; a wrong share, two of three; set up, the token refused afterwards; a second run, same container; written, read, refused elsewhere; agents-exe's key file from it, and the real agents-exe sending that key to a stand-in for an LLM service; a restart, sealed, opened; a client added, one removed and shut out, with a token two holders made; a backup; `run down` and `up`; the store moved away: refused; restored in another place, opened with the old shares, read. Then no share, token, value or secret id, nor their base64, hex or SHA-256, in the reports, the units, the journal, the audit log and any file but the credentials. It needs the image on the machine and says so when it skips.
+
+- By hand, the binary as root in system scope, in a privileged rootless container with systemd and a nested Podman: the guide's commands from the first start to the restore on a second such container, `run up --ask` on a terminal, and that container restarted in place of a reboot.
+
+- Layer 0: declarations, public keys, policies (QuickCheck), rendering.
+
+
+**Not run**: a real server or its reboot, ssh, a client on another machine, `run serve`, another image than 2.7.4 (so no upgrade), `salmon-sites config agents` as a whole with a key from the store, arm64, a disk that fills up.
+
+**Limits**: one server. One audit device, not rotated: when it cannot be written OpenBao answers nothing. The certificate is self-made, for ten years, and made again (a restart, sealed) in its last thirty days. In system scope the container's user 100 is the host's user 100; the parent directory is root's `0700`. Holders are those of the initialisation. A snapshot goes through memory, and OpenBao limits a request's size.
+
 ## `SreBox.TunnelledApp`: an app in a container behind the tunnel (card `46704d46`, item 3)
 
 `salmon-sites config app --file app.json | salmon-sites run up`, on the machine without a public address, as the user who owns the containers: no root. The app and `SreBox.TunnelSidecar`'s kit as two user quadlets, plus what the sidecar takes as given: the private key (made here with `openssl rand`, so without wireguard-tools; `0600` in a `0700` directory; kept by `run down`) and `join.json`. The kit prints its public key on its first log line, which goes in the hub's `spokes`.
@@ -2342,6 +2634,48 @@ microdns's cert was self-signed with openssl's default 30 days, and its unit was
 
 
 **Run (2026-12-23)**, a laptop with rootless podman 5.7 behind a home router, to a hub on a rented machine. The first time the kit ran across the internet and through a NAT. The app answers at its public name over HTTPS; stopped, the name gives a 504 in 5 s; started, it is back in about 0.1 s, also after 100 s stopped; the laptop has the same addresses and routes and no new listening port; from the hub only the declared port answers. With the hub's interface deleted and put back, the app was back after 101 s, without touching the laptop: the kit keeps its old session until it ages out (up to about 200 s, see "`rs/salmon-tunnel-kit`"). Layer 0: `Test.TunnelledAppSpec`. **Not run**: a reboot of the laptop, a change of its network, `run down`, sleep and wake. An app whose program exits non-zero on SIGTERM shows as `failed` when stopped.
+
+**`site`: a folder of generated pages (card `2e98cddb`).** `app_site`, optional; without it the JSON, both quadlets and the graph are what they were. User guide: `resources/salmon-apps.md`, "salmon-sites config app". `image` is then nginx, always `hardened`, `UserNS=keep-id` with the operator as the image's uid 101 (as `SreBox.Experiments`' gateway: nginx as root wants `CAP_SETGID`), on a configuration salmon writes to `state_dir/site.conf`.
+
+- **One field changes the site**: `/srv/site` inside is the same whatever the folder, so another value is one changed `Volume=` line and one restart.
+
+- **The bind is of one directory, by inode**: rebuild in place. A folder moved into its place is not seen before a restart.
+
+- **`siteProblems`** (no `index.html`, or `.git`/`kitchen-sink.json` in it) is read by each `up`, before the quadlet.
+
+- nginx listens on the container's loopback only, where the kit is.
+
+- **Headers**, on errors too: `noindex`, `no-referrer`, `private, no-store`, and a content policy of `'self'` (inline scripts allowed, kitchen-sink's pages have some), which is what stops a page from calling another site with its address. `X-Accel-Buffering: no` is for the hub's nginx, which may otherwise put a large answer in a temporary file.
+
+- It is no access control: the hub's `sign_in` is. Its tunnel address must be in no project without one.
+
+
+**Run (2026-12-25)**: a kitchen-sink site of 161 files on the laptop of the entry above, with a kit and a tunnel address of its own, behind the hub's Google front. Layer 0: `Test.TunnelledAppSpec`. Live, from outside: 12 kinds of file, on every declared name, an undeclared one and the server's address with a made-up `Host`, and with forged identity headers, session cookie and callback: no file of the site came back. `up` twice restarts nothing; stopped and taken down, the address does not answer; another `site` is one apply; a rebuild in place needs no restart; the laptop has the same listening ports, addresses and routes. The signed-in path in containers, with this configuration, oauth2-proxy `v7.15.0` and a stand-in for Google: the listed account reads the site, another is a 403, the site stopped is a 502 page. In Firefox, without the sign-in, the policy denied the one image from another site. `X-Accel-Buffering` passes the front and is consumed by the edge; no temporary file was seen at the edge **with or without** it (60 MB to a slow client), so that it is needed is not shown. **Not run**: a real Google session on the site; a sleep and wake; a site whose pages need another one (an embedded video, a font).
+
+**`rebuild`: the site built again when its source has changed (feature `567830ed`, `SreBox.SiteRebuild`).** `app_rebuild`, optional, beside `site`; without it every node and both quadlets are what they were (hashes taken from the code before the field, `Test.TunnelledAppSpec`). User guide: `resources/salmon-apps.md`, "Rebuild the site when its source changes". A user `Systemd.Job` and its timer, `NAME-rebuild`, on a bash script salmon writes in `state_dir`; the build itself is the caller's command, which writes the served folder and must leave it alone when it fails.
+
+- **The timer is a calendar one**, since `Persistent=` applies to no other, so the period divides an hour or a day. The whole decision is in the script: a run by hand (`rebuild --force`) then has the same lock and the same records.
+
+- **"Changed"** is a hash of names, kinds, link targets and contents, and of the declaration's command and paths. Contents are read again only when a name, size, mtime or ctime moved (`rebuild.seen`). The hash recorded after a good build is the one from **before** it, so an edit during a build is one more build and never a lost one.
+
+- **The attempt is recorded before the build starts**: one that is killed or times out (an hour) waits like one that failed. While the source of the failure stands, each tick exits 1 without building, so the unit does not read as healthy between two attempts. The wait is one period, doubled each time, six hours at most (`retryWait`).
+
+- **`update`**, optional: a command run under the lock before the hash, e.g. a `git fetch` into a copy of its own. It runs at every tick, also while a failed source waits, since what it brings may be the fix. Its failure exits 1 before anything is recorded: no failed build, no wait. `git` needs `gc.autoDetach=false` and `maintenance.autoDetach=false` there, or its housekeeping keeps the lock.
+
+- **The lock is inherited by the build** (`flock` on a descriptor left open): it lasts as long as any process of the build. A build that leaves a daemon behind would hold it for ever by hand; under systemd the unit's end kills what is left.
+
+- **The journal gets no line of the build**, whose output may quote a page: `rebuild.log`, `0600`. The unit's lines, `help` and `notes` do not name the source either.
+
+- `env -i`: what a desktop session imported in the user's manager does not reach the build.
+
+- `Job.jobLowPriority` (`Nodes/Systemd/Job.hs`, off and rendering nothing by default): `CPUWeight=idle` is the line that counts, because units have cgroups of their own and `Nice=` only ranks processes inside one.
+
+- `run down` keeps the records and the log, as it keeps the key. `up` prunes nothing: a field taken out leaves its timer.
+
+- Not detected: a build that exits 0 with a page missing. That is the command's to say.
+
+
+**Run (2026-12-26)**, on a laptop (systemd 259), the user's own manager. An invented site with a period of a minute, containers included: a changed, a deleted and an added file were right on the served pages at the next tick; no change, no build; a broken file gave a failed unit, the old pages and none of its text in the journal; mended, built at the next tick; a second `up` restarted nothing; a tick missed while the timer was stopped was made up for when it started; `run down` left the key and the records only. Then on a real kitchen-sink site (257 MB of source): `up` added the timer without restarting the two containers, a build of some minutes ran under it, a second start beside it did nothing and one with `--force` waited its turn. With `update` fetching a sparse, shallow copy of the source, the timer's own next run brought in and served the pages that were missing, in six minutes for 100 s of processor time on a busy machine, the containers still the same ones. Layer 0 and the script itself against a model (random edits, renames, deletions, failures, waits): `Test.SiteRebuildSpec`. **Not run**: a real sleep and wake, a reboot, a login without linger, a fetch that fails or hangs on a real network, a build that reaches the hour, a systemd before 259.
 
 ## `SreBox.DnsFanout` (one name, several A records, for several nginx LBs; feature `61f4c7ea`)
 
