@@ -4,6 +4,8 @@ _Generated from [`specs/purescript-purust-round-two.md`](https://github.com/luca
 
 Status: an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact steps are in `experiments/purescript-purust/`, outside `cabal.project` and every default build. Round one is `specs/purescript-purust-study.md`: it ported the pure core and recommended not to rewrite salmon, which the owner agreed with. This round answers two narrower questions: can the memory be brought down with other data structures, and can real operations be written in it, without STM, up to a working `salmon-migrator`?
 
+**Later:** `specs/purescript-purust-round-three.md` measures purust 1.1.0 and 1.2.0, where `Array.nub` is linear and the short `Ref` costs much less. The figures and defects below are those of 1.0.0.
+
 **Corrected on 2026-12-24.** The first version timed the ports in a container on a busy laptop and Haskell directly on it, one program after the other while the load fell. The fold times and memory below were measured again in one container image, under the same limits, in turns, on an idle machine. The memory figures came out the same. **The times did not: against the new fold they had made Haskell look up to 3.5 times slower than it is.** The conclusions rest on the memory and stand.
 
 Statements are **measured** (run here), **read** (in source or documentation) or **inferred** (a conclusion, not checked).

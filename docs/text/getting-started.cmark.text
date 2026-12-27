@@ -22,12 +22,12 @@ The project is layered strictly bottom-to-top:
 
 - **`salmon-ops-recipes`** — higher-level, opinionated compositions of the builtins, where project conventions get enforced. Has the real test suite.
 
-- **`salmon-ops-recipes-experimental`** — recipes needing heavier or less stable dependencies (kitchen-sink site generation, ACME certificates). Not in the default package set.
+- **`salmon-ops-recipes-experimental`** — recipes needing heavier or less stable dependencies (kitchen-sink site generation, ACME certificates), and the self-hosted tunnel and public sites built on them. Not in the default package set.
 
 - **`salmon-apps`** — the shipped binaries, each a small `Main` over a recipe.
 
 
-Some git dependencies in `cabal.project` point at the author's other repositories, pinned by commit; they are not on Hackage.
+Every dependency comes from Hackage.
 
 ## Test
 
@@ -35,7 +35,7 @@ Some git dependencies in `cabal.project` point at the author's other repositorie
 cabal test salmon-ops-recipes
 ```
 
-Tests are tiered by IO cost and blast radius: cheap in-process assertions on graph shape and traversal, up through tests that dogfood the project's own `Podman` builtins to run real recipes against disposable containers, and a few that build qemu VMs. The container and VM tiers need `podman` or `qemu` on the machine and are skipped loudly otherwise. See [Writing ops, §10](/docs-howto-ops.html ) for the breakdown.
+Tests are tiered by IO cost and blast radius: cheap in-process assertions on graph shape and traversal, up through tests that dogfood the project's own `Podman` builtins to run real recipes against disposable containers, and a few that boot qemu VMs. The container tier needs `podman` and is skipped loudly without it; the VM tier is opt-in, with `SALMON_TEST_VMS=1`. See [Writing ops, §10](/docs-howto-ops.html ) for the breakdown.
 
 ## Using a salmon binary
 

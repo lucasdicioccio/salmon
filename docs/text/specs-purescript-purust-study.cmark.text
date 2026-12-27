@@ -4,6 +4,8 @@ _Generated from [`specs/purescript-purust-study.md`](https://github.com/lucasdic
 
 Status: a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The experiment's source and the exact steps are in `experiments/purescript-purust/`, which is outside `cabal.project` and every default build.
 
+**Later:** `specs/purescript-purust-round-three.md` measures purust 1.1.0 and 1.2.0, where the stack overflow at 1 000 000 nodes and the quadratic list `bind` are gone. The figures and defects below are those of 1.0.0.
+
 **Corrected on 2026-12-24: the comparison with Haskell was not fair, and one conclusion drawn from it was wrong.** The first version timed the purust binary in a container limited to 4 CPUs and the Haskell one directly on a busy laptop, all runs of one and then all of the other. It said that purust folds graphs with shared nodes "about twice as fast". Measured again in one container image, under the same limits, in turns, on an idle machine, the difference there is 1.1 to 1.3 times. What changed is in "Measurements"; the recommendation is the same.
 
 The question, from the owner: rewrite salmon in PureScript and use [purust](https://github.com/0x000000000000000000001/purust ) to get efficient binaries that need no runtime, and graphs that span CPU architectures by cross-compiling, possibly with a "bootstrap node". Start with a preliminary port of `salmon-core`.

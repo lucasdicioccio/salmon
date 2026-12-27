@@ -288,7 +288,9 @@ dynamics = [supervised defaultSupervision{supWatchdog = Just (seconds 30)}]
 dynamics = [supervised defaultSupervision{supStrategy = RestForOne}]
 ```
 
-- Note it goes on the config node, not on the services: the file's author knows their content is load-bearing, while each service reading it would otherwise have to know, separately, that it might change underneath. Only `run serve` acts on it (a one-shot pass has no "already up" to send back from), and it costs nothing at all until a node opts in. The full field list (`supStableAfter`, `supGiveUpAfter`, `supReapply`, ...) is in [`serve-supervision.md`](/docs-serve-supervision.html ) §6.
+- Note it goes on the config node, not on the services: the file's author knows their content is load-bearing, while each service reading it would otherwise have to know, separately, that it might change underneath. Only `run serve` acts on it (a one-shot pass has no "already up" to send back from), and it costs nothing at all until a node opts in.
+
+- It does ask something of the services: one that is not a process salmon holds is sent back, then asked its own `check`, and is applied again only if that does not say the effect is in place. A check that only asks "is it running?" therefore keeps the old configuration; it must also notice that what the service started from is outdated. The details and the full field list (`supStableAfter`, `supGiveUpAfter`, `supReapply`, ...) is in [`serve-supervision.md`](/docs-serve-supervision.html ) §6.
 
 
 

@@ -4,6 +4,8 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Advanced querying: targeting `run` at a subset of nodes**](/specs-advance-querying.html ) — _Status:_ implemented. `query show`/`query plan`/`query extract-directive`,
 
+- [**A small database service**](/specs-database-service.html ) — _Status:_ **design, nothing built.** The owner settled the three [choices](#choices-made ) on 2026-12-27; building waits
+
 - [**Developing on a rented server: remote builds, or a machine per take**](/specs-dev-on-server.html ) — _Status:_ **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner
 
 - [**Future work: what a running world knows, and who gets to see it**](/specs-future-work.html ) — _Status:_ ideas, not a plan. Four notes taken after trying `run serve` with the
@@ -12,17 +14,17 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**A generic salmon server: `serve` behind an API, with clients that show the DAG**](/specs-generic-server.html ) — _Status:_ milestones 1 to 8 below are implemented (`--json` via
 
-- [**Multi-user / privilege separation: running parts of a graph as a lesser identity**](/specs-multi-user-privilege-separation.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
+- [**Multi-user / privilege separation: running parts of a graph as a lesser identity**](/specs-multi-user-privilege-separation.html ) — _Status:_ L1 and L2 are implemented (steps 1 to 6 of the order of work); L3 is
 
-- [**Pinning an application's traffic to a chosen interface via dedicated network namespaces**](/specs-netns-traffic-pinning.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
+- [**Pinning an application's traffic to a chosen interface via dedicated network namespaces**](/specs-netns-traffic-pinning.html ) — _Status:_ phases 1 to 4 of the phased plan are implemented; phase 5 (`VethPair`,
 
 - [**Per-node state machines: a supervised tree over a folded graph**](/specs-per-node-state-machines.html ) — _Status:_ milestones 1 to 9 below are implemented, each marked _landed_ with
 
 - [**What is left of `specs/per-node-state-machines.md`**](/specs-per-node-state-machines-remaining.html ) — _Status:_ living plan, update as work continues. As of this writing every
 
-- [**HA Postgres + bouncer + app-instance + LB control plane**](/specs-pg-ha-control-plane.html ) — _Status:_ draft / not implemented as a whole. Of the phased plan, only the
+- [**HA Postgres + bouncer + app-instance + LB control plane**](/specs-pg-ha-control-plane.html ) — _Status:_ every phase kept in the phased plan has code, in `salmon-control-plane`, which
 
-- [**Postgres with automatic failover: salmon provisions, Patroni decides**](/specs-pg-patroni.html ) — _Status:_ draft / not implemented. A design sketch to react to, not a committed
+- [**Postgres with automatic failover: salmon provisions, Patroni decides**](/specs-pg-patroni.html ) — _Status:_ implemented, all six phases of the phased plan, and turned up end to end
 
 - [**Two-node Postgres with salmon-driven switchover and failover**](/specs-pg-switchover.html ) — _Status:_ implemented — phases 1 to 6 of the phased plan and the disaster
 
@@ -32,6 +34,10 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Pull mode: a `serve` that fetches its own declarations**](/specs-pull-mode.html ) — _Status:_ milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,
 
+- [**Study, round four: purust 1.3.1, and what round three reported**](/specs-purescript-purust-round-four.html ) — _Status:_ an experiment, done on 2026-12-27. Nothing here changes salmon, and no rewrite of salmon in PureScript is planned
+
+- [**Study, round three: purust 1.1.0 and 1.2.0, and the code as first written**](/specs-purescript-purust-round-three.html ) — _Status:_ an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in
+
 - [**Study, round two: purust with less memory, and a port of salmon-migrator**](/specs-purescript-purust-round-two.html ) — _Status:_ an experiment, done on 2026-12-23. Nothing here changes salmon. The code and the exact
 
 - [**Study: rewriting salmon in PureScript, compiled to native binaries with purust**](/specs-purescript-purust-study.html ) — _Status:_ a study with a small experiment, done on 2026-12-22. Nothing here changes salmon. The
@@ -40,17 +46,17 @@ The `specs/` directory holds design sketches: opinionated documents to react to,
 
 - [**Implementation progress: `specs/qemu-test-vms.md`**](/specs-qemu-test-vms-progress.html ) — _Status:_ living doc, update as work continues. Companion to
 
-- [**Salmon as PID 1: an init system whose unit graph is a real DAG**](/specs-salmon-as-init.html ) — _Status:_ milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,
+- [**Salmon as PID 1: an init system whose unit graph is a real DAG**](/specs-salmon-as-init.html ) — _Status:_ milestones 1 to 6 are implemented, and `rs/salmon-init` has run as PID 1
 
-- [**Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit**](/specs-self-hosted-tunnel.html ) — _Status:_ **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**
+- [**Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit**](/specs-self-hosted-tunnel.html ) — _Status:_ **mostly built, in `salmon-ops-recipes-experimental`; `salmon-tunnel` has not run against a
 
 - [**Property-based testing for `run serve`**](/specs-serve-property-testing.html ) — _Status:_ v1 implemented, in `salmon-ops-recipes/test/Test/ServeModelSpec.hs`.
 
-- [**Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail**](/specs-service-sandboxing.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
+- [**Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail**](/specs-service-sandboxing.html ) — _Status:_ Tiers A and B are implemented (phases 1 to 4 of the phased plan); Tier C
 
-- [**Terraform integration: consuming (and optionally driving) existing Terraform-managed infra**](/specs-terraform-integration.html ) — _Status:_ draft / not implemented. This is a design sketch to react to, not a
+- [**Terraform integration: consuming (and optionally driving) existing Terraform-managed infra**](/specs-terraform-integration.html ) — _Status:_ reading outputs (Model A) is implemented, steps 1 to 3 of the phased
 
-- [**WireGuard mesh, UPnP port mapping, NetBird peer**](/specs-wireguard-mesh.html ) — _Status:_ **implemented, Layer 0 only**. This document describes what the code does today
+- [**WireGuard mesh, UPnP port mapping, NetBird peer**](/specs-wireguard-mesh.html ) — _Status:_ **implemented**; the mesh ran once between two qemu guests, the port mapping and the
 
 
 

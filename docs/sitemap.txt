@@ -7,6 +7,7 @@ https://lucasdicioccio.github.io/salmon/specs-gcloud-support.html
 https://lucasdicioccio.github.io/salmon/docs-howto-ops.html
 https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html
 https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html
+https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-three.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-user.html
 https://lucasdicioccio.github.io/salmon/log-tunnel-modes.html
 https://lucasdicioccio.github.io/salmon/builtin-gcp-compute-address.html
@@ -48,6 +49,7 @@ https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-configuration.html
 https://lucasdicioccio.github.io/salmon/reference-binaries.html
 https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html
 https://lucasdicioccio.github.io/salmon/builtin-pgbackrest-stanza.html
+https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-four.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-database.html
 https://lucasdicioccio.github.io/salmon/specs-service-sandboxing.html
 https://lucasdicioccio.github.io/salmon/docs-comparison.html
@@ -94,5 +96,6 @@ https://lucasdicioccio.github.io/salmon/specs.html
 https://lucasdicioccio.github.io/salmon/builtin-postgres-hba-line.html
 https://lucasdicioccio.github.io/salmon/about.html
 https://lucasdicioccio.github.io/salmon/builtin-ssh-key.html
+https://lucasdicioccio.github.io/salmon/specs-database-service.html
 https://lucasdicioccio.github.io/salmon/log-how-we-test.html
 https://lucasdicioccio.github.io/salmon/log.html

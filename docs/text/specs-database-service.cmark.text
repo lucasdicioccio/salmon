@@ -1,0 +1,231 @@
+_Generated from [`specs/database-service.md`](https://github.com/lucasdicioccio/salmon/blob/master/specs/database-service.md ) — the repository is the canonical source, and may be ahead of this page._
+
+# A small database service
+
+Status: **design, nothing built.** The owner settled the three [choices](#choices-made ) on 2026-12-27; building waits for a separate go. Claims about salmon were read in the code of 2026-12-26; nothing was run for this document. What only an earlier test ran, or nothing did, is said where it matters and again under [Limits](#limits ).
+
+## In short
+
+Another program needs a database. It asks this service for "a small Postgres" and gets an address and a login. The operator (whoever runs the machine) wrote beforehand what may be asked for. Salmon does the work.
+
+The service is **two programs**, because one of them talks to strangers and the other has power:
+
+```
+ asking program ──HTTP, private network──▶ the front        no power: checks the key, writes a request
+                                              │ a folder: requests in, short answers out
+                                              ▼
+                                           the worker       a salmon that knows only the catalogue; not root
+                                              │ SQL
+                                              ▼
+ asking program ──Postgres, private network──▶ Postgres      set up once, by hand, by the operator
+```
+
+The main idea: **the front never holds salmon's token**, the password of `run serve` (salmon's long-running mode) over the network. It writes a request in a folder, and the worker decides. `run serve` itself does not change.
+
+## 1. The catalogue
+
+The catalogue is a file the operator writes and neither program can change. It has named entries; the first has one:
+
+```json
+{ "small-postgres": { "size_limit_mb": 1024, "max_connections": 10, "max_databases": 20, "keep_days_after_end": 30,
+                      "data_is_at": "home, machine A", "backups_are_at": "home, machine A only" } }
+```
+
+A request may set three things only: the entry's name, an **id**, and what is wanted (open, closed, login number 2). The id is made by the front at random, short, in lower-case letters and digits. It is never the project's name, since everybody on a shared server can see the names of the databases there. Sizes, paths, addresses and SQL are never in a request.
+
+**One server for all, or one each?** Estimates, nothing was measured. They come from PostgreSQL 17's documentation ([memory](https://www.postgresql.org/docs/17/runtime-config-resource.html ), [empty server](https://www.postgresql.org/docs/17/install-requirements.html ), [change log](https://www.postgresql.org/docs/17/runtime-config-wal.html )):
+
+```html
+<table>
+<tr><th></th><th>One shared server</th><th>One server per project</th></tr>
+<tr><td>Memory</td><td>128 MB of shared memory for everybody, plus some for each open connection</td><td>up to 128 MB <strong>each</strong>: ten projects, about 1.3 GB (can be set lower)</td></tr>
+<tr><td>Disk, empty</td><td>about 40 MB once, then under 15 MB per database (the 40 MB already hold three)</td><td>about 40 MB each</td></tr>
+<tr><td>Disk, change log</td><td>80 MB to about 1 GB, shared</td><td>the same, each</td></tr>
+<tr><td>The wall between projects</td><td>logins and rights inside one Postgres</td><td>separate processes and files</td></tr>
+<tr><td>One project fills the disk or takes the processor</td><td>all of them suffer</td><td>can be limited per container</td></tr>
+<tr><td>Work for each new database</td><td>a few SQL statements: <strong>no root needed</strong></td><td>starting a container and choosing a port</td></tr>
+</table>
+```
+
+Chosen: shared. A server each can be a second entry later, for a project that needs a thicker wall.
+
+_Exists:_ creating a database, a login, a group and its rights over a connection (`Nodes/Postgres/Remote.hs`), run against a real Postgres 16. _Missing:_ the catalogue; taking away the right every login has by default to connect to every database (`Remote.hs` only gives rights, `PGRight` is `CREATE` or `CONNECT`); limits on connections.
+
+## 2. Safety
+
+Salmon usually runs as root, and whoever commands it can do whatever it can do. So: what does somebody reach who breaks into the front, the only part that listens to others?
+
+```html
+<table>
+<tr><th>Protection</th><th>Without it, they reach</th><th>With it, they reach</th></tr>
+<tr><td><strong>1. The front has its own user</strong></td><td>whatever salmon's user can: normally the whole machine</td><td>the front's own files. But if one of those is salmon's token, nothing is gained</td></tr>
+<tr><td><strong>2. A request folder, not the token</strong></td><td>every command of <code>run serve</code>, and all its reports</td><td>they can only file requests the worker checks</td></tr>
+<tr><td><strong>3. A salmon with only the catalogue</strong></td><td>any recipe in that salmon, so root</td><td>catalogue entries, with checked values</td></tr>
+<tr><td><strong>4. A worker that is not root</strong>, nor Postgres's superuser</td><td>one mistake in checking a value is root</td><td>one mistake is all the databases handed out, and nothing else on the machine</td></tr>
+<tr><td><strong>5. A machine or VM that does nothing else</strong></td><td>through a hole in Linux or Postgres: every other service there and its secrets</td><td>this machine only</td></tr>
+</table>
+```
+
+**Number 3 is not enough by itself**, although it looks so. What `up` accepts depends on the salmon program. But the token also opens `clear`, `quit`, `supervise off`, `up-directive FILE` and `load FILE` (`Actions/Serve.hs`, `parseServeCommand`). `up-directive` skips the check of the words after `up`. `load` runs a file the caller names, and the error for a line it does not know repeats that line's first word: a way to see into files only salmon can read (read in the code, not tried). `specs/generic-server.md` says the token is "root on the box"; a small catalogue does not change that.
+
+**Number 2 uses what exists.** Salmon can follow a folder (`--follow`, "pull mode", `Actions/Follow.hs`). A document there is a list of things wanted; it cannot say `load` or `quit`. No token exists, because nothing listens. Signing the documents would add nothing here: the front would hold the signing key. File rights do the job. Three rules:
+
+- **Values are checked where the document is read** (the `Spec`'s decoder), since a document can skip the command-line parser.
+
+- **`--follow-switch` stays off.** With it, a document may name another program to run in the worker's place.
+
+- **An entry that is missing from the document changes nothing.** By default salmon takes down what a document no longer lists, so an empty document would end every database at once.
+
+
+**Number 4 is the strongest, and cheap with a shared server.** The operator runs the setup once, as root: Postgres, its network rules, the backup job, the two users. After that, making a database is SQL. The worker logs in as a role that may create databases and logins but is not a superuser. (A Postgres superuser can run commands on the machine.) Salmon's nodes have been run with such a role on Postgres 16. `SreBox.FollowService` can install the worker as a service under its own user.
+
+**What a break-in still reaches with all five.** The front can always ask for a new login, close databases, and lie to the next program that asks. Three things limit the harm:
+
+- **It should not be able to use the login it made.** Postgres accepts these logins only from the asking programs' addresses on the private network, never from this machine (one rule in `pg_hba.conf`, its list of who may connect from where, written at setup). `Postgres.hbaLine` can only add a line at the end, and the first match wins, so a refusal placed first is new work.
+
+- **It cannot delete data quickly.** Ending a database only closes it. The worker keeps the date and waits (section 5).
+
+- **It cannot reach the backups**, which belong to another user.
+
+
+And the worker: it can read and destroy every live database. That is why it has no network door of its own.
+
+## 3. The login
+
+- .1 The front makes a long random password and works out its **verifier**: a salted fingerprint that lets Postgres check a password without knowing it.
+
+- .1 It writes only the verifier, in a file that it and the worker can read. The worker finds the file by the id; a request never names a path.
+
+- .1 It answers the password **once** and forgets it. If the answer is lost, the program asks for a new one.
+
+- .1 To change it, the program asks again. The old password stops working for new connections; the worker then ends the open ones.
+
+
+So a later break-in finds no password that works. A verifier is still treated as a secret: never in a request, a report or `notes`.
+
+_Exists:_ salmon already sends Postgres a verifier, not the password. _Missing:_ a node that starts from a verifier (today's `userPassFile` and `remoteUserPassFile` read the password itself, and keep needing the file); and noticing a change. A worker that is not superuser cannot read back what Postgres holds, so its check says "unknown". Hence the login _number_ in the request.
+
+Salmon's reports are public by convention and carry no secret. The front never shows them: the worker writes a short answer of its own (ready, refused and why, size, last good backup), and the front shows that.
+
+The worker's own password is a file the operator puts there. Salmon's secret store recipe (`SreBox.OpenBao`) is not used here: it stays locked after each restart until people open it.
+
+## 4. Backups
+
+- **What:** one dump per database, every night, kept 7 days: what `SreBox.PostgresBackup` does by default. Up to a day of work can be lost. `Nodes/PgBackRest.hs` can go back to any minute, but for the whole server: later.
+
+- **Where:** a folder of another user on the same machine, then **a second place**. A bucket copy exists in the recipe (Google's only) and was never tested. Until a second place is set, a dead disk takes the backups too, and the service says so.
+
+- **How a restore is tried:** once a week, and at the end of a database, the last dump is restored into a temporary database and its tables and rows are counted against numbers taken with the dump. "Last good backup" means a dump that passed this. Salmon has such a drill for ClickHouse (`ClickHouseToy.hs`), none for Postgres.
+
+
+Four things must change first; all four come from reading the code:
+
+- **Who can read a dump.** The script sets no file rights, so on a usual machine any user could read it.
+
+- **A failed dump looks recent.** It is written under its final name, and the freshness check looks at names and dates only.
+
+- **Who takes and restores it.** Today `pg_dump` runs as superuser, which has been a way in for whoever owns the data ([CVE-2024-7348](https://www.postgresql.org/support/security/CVE-2024-7348/ ), since fixed). Both should run with that database's rights only.
+
+- **One job for all.** The recipe writes one file in `/etc/cron.d` per database, which needs root each time. One job, installed at setup, should go through all databases carrying the service's label.
+
+
+## 5. The end
+
+Salmon's plain database node never deletes anything: its `down` (undo) does nothing. A clone made from a template can be deleted (`Retention`, `Discard`), but at once. The service needs something in between:
+
+- .1 **Export.** The asking program takes its own copy with its own login (`pg_dump`). The service never sends data to an address it was given.
+
+- .1 **Close.** Login refused, open connections ended, a last dump taken by the backup job and tried. The worker writes the end date in the database's label. If the dump fails, it stops here and says so.
+
+- .1 **Wait**, for the days the operator wrote. It can be reopened; nothing is lost.
+
+- .1 **Remove.** The worker drops the database and its login, and says it did; the dumps expire a week later. It refuses unless the label is its own, the date is old enough by its own clock, and the last dump passed. If anything is unclear it keeps the data and tells the operator.
+
+
+The label is a comment on the database, as salmon does for templates and clones (`refuseUnmarked`): it never deletes what it cannot prove it made. So the database must belong to the worker's role, not to the project's login: an owner could rewrite the label. Salmon does not remove copies in a bucket; the bucket needs its own expiry rule.
+
+## 6. Reaching it from another machine
+
+Never on the public internet, neither the front nor Postgres. Both listen on a **WireGuard** network: an encrypted private network between machines that know each other's keys. `SreBox.WireGuardMesh` sets one up and can allow one port from one group of machines.
+
+```html
+<table>
+<tr><th>Where the asking program is</th><th>How</th></tr>
+<tr><td>the same machine</td><td>avoid it: the rule of section 2 ("never from this machine") is then lost</td></tr>
+<tr><td>another server</td><td>both on the WireGuard network</td></tr>
+<tr><td>a laptop at home</td><td>it dials out, so nothing is opened at home. The database's machine needs one reachable UDP port</td></tr>
+<tr><td>the database is at home, the program elsewhere</td><td>the same the other way round, and the database is gone while the home machine sleeps</td></tr>
+<tr><td>both behind home routers</td><td>not possible today: it needs a public machine in the middle, and salmon's recipes do not forward between two such machines</td></tr>
+</table>
+```
+
+The existing tunnel (`specs/self-hosted-tunnel.md`) publishes websites; a database must not be published. Postgres also uses a certificate (`Postgres.serverTls` exists), so the program can tell it reached the right server.
+
+**A small client beside the front.** Requests can also be fetched instead of received: a small client on the front's own machine collects them from a place outside that the asking programs can reach, and hands them to the front locally. The front then listens on that machine only, and needs no port on the network. Three limits:
+
+- **It covers requests, not the database.** The program still needs private access to Postgres, by the table above.
+
+- **A program on the same machine as Postgres weakens the rule "never from this machine"** (section 2). It needs an exception to that rule, or an address of its own, in a container or a VM.
+
+- **The client carries the password outward, once.** It must not store it or write it in a log. Its key can do whatever any program that asks through it can do.
+
+
+_What was run:_ the mesh recipe between two test VMs, and as the public end of a tunnel for web pages, on a rented machine with a laptop behind a home router dialling in. Never with a database. Its network interface is gone after a reboot until salmon runs again (`WireGuard.iface`).
+
+## 7. What it says, and limits
+
+For each database the service answers: its state, its size, its limit, the last good backup, where the data is, where the backups are, and when it will be removed if closed. **The places are the words the operator wrote.** The service cannot check them and says so. If the backups' place is not written, it answers "unknown", never a guess.
+
+```html
+<table>
+<tr><th>Limit</th><th>When it is reached</th></tr>
+<tr><td>connections per login</td><td>Postgres refuses the next one</td></tr>
+<tr><td>size</td><td>Postgres has <strong>no</strong> limit per database. The worker measures every few minutes. At 80 % the answer carries a warning. At 100 % the database becomes read-only, and says why</td></tr>
+<tr><td>number of databases</td><td>the request is refused. The worker counts, not the front</td></tr>
+<tr><td>free disk space on the machine</td><td>under a floor the operator wrote, new databases are refused</td></tr>
+</table>
+```
+
+The size limit is soft. A fast writer can pass it between two measures, and a login can switch its own read-only setting off. If it keeps growing, the worker closes the login; no data is removed. All these limits are new work.
+
+## 8. Which program, and the first slice
+
+Two new programs in this repository, beside the others in `salmon-apps`: the worker (seed → directive → ops, like every binary here) and the front (a small web server that contains no salmon recipe). The front has five routes: what is offered, ask, state, new login, close or reopen. Each asking program has its own key, made by the operator; the front keeps only its fingerprint.
+
+**First slice: the worker alone.** One entry, one shared server; open, new login, close. No front, backup, removal or network. A test writes the request documents, playing the front.
+
+- **Size (estimate):** about 500 lines and 400 of tests: the catalogue and its checks, four small Postgres nodes (the label, removing the default right to connect, a login from a verifier, closing), the short answer file, one binary.
+
+- **How it is tried:** Postgres in a throwaway container without root, reachable from the test machine only, a temporary folder, and a role that is not superuser. `Test.PostgresRemoteSpec` already works this way. Nothing real is touched, nothing stays.
+
+- **It passes when:** a document gives a login that works; the second database's login cannot open the first; no password or verifier is in any report; a new login replaces the old one; closing refuses the login and keeps the data; an **empty document**, an unknown entry, an id with a quote and an id with a path each change nothing.
+
+
+Then, one at a time: 2. backups, the restore trial and removal; 3. the front; 4. the private network, on a real machine. Real data only after 4.
+
+## Choices made
+
+Settled by the owner on 2026-12-27. They fix the design; they are not a go for building.
+
+**A. One Postgres for all projects: shared.** Light, and no root for each request. Accepted with it: one project can slow the others, and a hole in Postgres opens all of them. Not chosen: one each, a thicker wall with hard limits, at up to about 128 MB each (an estimate) and a worker that may start containers.
+
+**B. Once it holds real data, it runs on a machine or VM of its own.** The worst break-in stops there. Accepted with it: one more machine to look after. Not chosen: a machine shared with other services, where a hole in Linux or Postgres reaches the neighbours.
+
+**C. Both programs live in this repository.** The request format has one definition, and one test covers both sides. Not chosen: the front in a repository of its own, in any language, with the format kept in step by hand.
+
+## Limits
+
+- Nothing here was built or run.
+
+- One machine: if it is down, the databases are down. No replica.
+
+- The operator and the worker can read all the data. The service does not hide it from them.
+
+- Never run, by the repository's own notes: the bucket copy of dumps, the nodes of `Remote.hs` on another Postgres than 16 or on a managed one, a database over the mesh.
+
+- Salmon's VM recipe (`Nodes/Qemu.hs`) is made for tests: the machine of choice B is one the operator provides.
+
+- Reaction time: a followed folder is read every 30 seconds by default, so an answer takes up to about a minute. `--follow-base` shortens it.
+
+
+

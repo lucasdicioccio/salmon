@@ -55,6 +55,12 @@ sections live inside a longer guide; the guide around them explains why.&lt;/p&g
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-serve-supervision.html#12-pull-mode---follow"&gt;Have hosts pull their declaration (&lt;code&gt;--follow&lt;/code&gt;)&lt;/a&gt;, and &lt;a href="/salmon/docs-serve-supervision.html#signed-documents---follow-key"&gt;sign it&lt;/a&gt;
 &lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-serve-supervision.html#a-certificate-it-orders-itself---acme-domain"&gt;Let the server order its own certificate (&lt;code&gt;--acme-domain&lt;/code&gt;)&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-salmon-apps.html#salmon-init-locally"&gt;Set up a machine, here or over ssh, and have it follow a registry&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-salmon-apps.html#salmon-openbao"&gt;Keep secrets in an OpenBao store&lt;/a&gt;
+&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="postgres"&gt;Postgres&lt;/h3&gt;
 &lt;ul&gt;
@@ -64,10 +70,14 @@ sections live inside a longer guide; the guide around them explains why.&lt;/p&g
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-postgres-pair.html#watching-it-happen"&gt;Watch a client keep writing across a switchover, on three qemu guests&lt;/a&gt;
 &lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-patroni.html#turning-up-a-cluster-with-salmon-control-plane"&gt;Turn up a Patroni cluster&lt;/a&gt;
+&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="networks-and-clouds"&gt;Networks and clouds&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-tunnel-first-try.html"&gt;Expose a service behind NAT through a public edge (the tunnel)&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-salmon-apps.html#salmon-publish"&gt;Publish experiments from a laptop behind one sign-in&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-gcp-toy-validation.html"&gt;Exercise the GCP builtins against a throwaway project&lt;/a&gt;
 &lt;/li&gt;
@@ -129,22 +139,22 @@ and pull mode), and the CLI plumbing every salmon binary shares.
 builtins, where project conventions get enforced. Has the real test suite.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;&lt;code&gt;salmon-ops-recipes-experimental&lt;/code&gt;&lt;/strong&gt; — recipes needing heavier or less
-stable dependencies (kitchen-sink site generation, ACME certificates). Not
-in the default package set.
+stable dependencies (kitchen-sink site generation, ACME certificates), and
+the self-hosted tunnel and public sites built on them. Not in the default
+package set.
 &lt;/li&gt;
 &lt;li&gt;&lt;strong&gt;&lt;code&gt;salmon-apps&lt;/code&gt;&lt;/strong&gt; — the shipped binaries, each a small &lt;code&gt;Main&lt;/code&gt; over a recipe.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;p&gt;Some git dependencies in &lt;code&gt;cabal.project&lt;/code&gt; point at the author’s other
-repositories, pinned by commit; they are not on Hackage.&lt;/p&gt;
+&lt;p&gt;Every dependency comes from Hackage.&lt;/p&gt;
 &lt;h3 id="test"&gt;Test&lt;/h3&gt;
 &lt;pre&gt;&lt;code class="language-sh"&gt;cabal test salmon-ops-recipes
 &lt;/code&gt;&lt;/pre&gt;
 &lt;p&gt;Tests are tiered by IO cost and blast radius: cheap in-process assertions on
 graph shape and traversal, up through tests that dogfood the project’s own
 &lt;code&gt;Podman&lt;/code&gt; builtins to run real recipes against disposable containers, and a
-few that build qemu VMs. The container and VM tiers need &lt;code&gt;podman&lt;/code&gt; or &lt;code&gt;qemu&lt;/code&gt;
-on the machine and are skipped loudly otherwise. See
+few that boot qemu VMs. The container tier needs &lt;code&gt;podman&lt;/code&gt; and is skipped
+loudly without it; the VM tier is opt-in, with &lt;code&gt;SALMON_TEST_VMS=1&lt;/code&gt;. See
 &lt;a href="/salmon/docs-howto-ops.html"&gt;Writing ops, §10&lt;/a&gt; for the breakdown.&lt;/p&gt;
 &lt;h3 id="using-a-salmon-binary"&gt;Using a salmon binary&lt;/h3&gt;
 &lt;p&gt;Every salmon binary speaks the same two-step protocol: &lt;code&gt;config&lt;/code&gt; turns

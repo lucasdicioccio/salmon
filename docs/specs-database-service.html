@@ -1,0 +1,259 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - A small database service</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-database-service.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - A small database service"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - A small database service"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-database-service.html"><meta property="og:description" content="Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits"><meta name="article:published_time" content="2026-12-27T20:29:33Z"><meta name="article:modified_time" content="2026-12-27T20:29:33Z"><meta name="ks:article_json" content="/salmon/json/specs-database-service.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-database-service.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-27T20:29:33Z","datePublished":"2026-12-27T20:29:33Z","description":"Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits","headline":"A small database service","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-database-service.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li><li><a href="/salmon/docs-service-scale.html">What a thousand services cost on one machine</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-database-service.html" class="doc-nav-current" aria-current="page">A small database service</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-four.html">Study, round four: purust 1.3.1, and what round three reported</a></li><li><a href="/salmon/specs-purescript-purust-round-three.html">Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#a-small-database-service">A small database service</a></li><li class="doc-toc-level-3"><a href="#in-short">In short</a></li><li class="doc-toc-level-3"><a href="#1-the-catalogue">1. The catalogue</a></li><li class="doc-toc-level-3"><a href="#2-safety">2. Safety</a></li><li class="doc-toc-level-3"><a href="#3-the-login">3. The login</a></li><li class="doc-toc-level-3"><a href="#4-backups">4. Backups</a></li><li class="doc-toc-level-3"><a href="#5-the-end">5. The end</a></li><li class="doc-toc-level-3"><a href="#6-reaching-it-from-another-machine">6. Reaching it from another machine</a></li><li class="doc-toc-level-3"><a href="#7-what-it-says-and-limits">7. What it says, and limits</a></li><li class="doc-toc-level-3"><a href="#8-which-program-and-the-first-slice">8. Which program, and the first slice</a></li><li class="doc-toc-level-3"><a href="#choices-made">Choices made</a></li><li class="doc-toc-level-3"><a href="#limits">Limits</a></li></ul></nav><article><header class="heading"><h1>A small database service</h1><p>On <span>Sun, 27 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2380 words, 2 code snippets, 6 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><span class="topic-nav-boundary">|</span></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">1/29</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/database-service.md"><code>specs/database-service.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="a-small-database-service">A small database service</h2>
+<p>Status: <strong>design, nothing built.</strong> The owner settled the three <a href="#choices-made">choices</a> on 2026-12-27; building waits
+for a separate go. Claims about salmon were read in the code of 2026-12-26; nothing was run for this document. What only
+an earlier test ran, or nothing did, is said where it matters and again under <a href="#limits">Limits</a>.</p>
+<h3 id="in-short">In short</h3>
+<p>Another program needs a database. It asks this service for “a small Postgres” and gets an address and a login. The
+operator (whoever runs the machine) wrote beforehand what may be asked for. Salmon does the work.</p>
+<p>The service is <strong>two programs</strong>, because one of them talks to strangers and the other has power:</p>
+<pre><code> asking program ──HTTP, private network──▶ the front        no power: checks the key, writes a request
+                                              │ a folder: requests in, short answers out
+                                              ▼
+                                           the worker       a salmon that knows only the catalogue; not root
+                                              │ SQL
+                                              ▼
+ asking program ──Postgres, private network──▶ Postgres      set up once, by hand, by the operator
+</code></pre>
+<p>The main idea: <strong>the front never holds salmon’s token</strong>, the password of <code>run serve</code> (salmon’s long-running mode) over
+the network. It writes a request in a folder, and the worker decides. <code>run serve</code> itself does not change.</p>
+<h3 id="1-the-catalogue">1. The catalogue</h3>
+<p>The catalogue is a file the operator writes and neither program can change. It has named entries; the first has one:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;small-postgres&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;size_limit_mb&quot;</span><span class="fu">:</span> <span class="dv">1024</span><span class="fu">,</span> <span class="dt">&quot;max_connections&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">,</span> <span class="dt">&quot;max_databases&quot;</span><span class="fu">:</span> <span class="dv">20</span><span class="fu">,</span> <span class="dt">&quot;keep_days_after_end&quot;</span><span class="fu">:</span> <span class="dv">30</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>                      <span class="dt">&quot;data_is_at&quot;</span><span class="fu">:</span> <span class="st">&quot;home, machine A&quot;</span><span class="fu">,</span> <span class="dt">&quot;backups_are_at&quot;</span><span class="fu">:</span> <span class="st">&quot;home, machine A only&quot;</span> <span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><p>A request may set three things only: the entry’s name, an <strong>id</strong>, and what is wanted (open, closed, login number 2).
+The id is made by the front at random, short, in lower-case letters and digits. It is never the project’s name, since
+everybody on a shared server can see the names of the databases there. Sizes, paths, addresses and SQL are never in a
+request.</p>
+<p><strong>One server for all, or one each?</strong> Estimates, nothing was measured. They come from PostgreSQL 17’s documentation
+(<a href="https://www.postgresql.org/docs/17/runtime-config-resource.html">memory</a>,
+<a href="https://www.postgresql.org/docs/17/install-requirements.html">empty server</a>,
+<a href="https://www.postgresql.org/docs/17/runtime-config-wal.html">change log</a>):</p>
+<table>
+<tr><th></th><th>One shared server</th><th>One server per project</th></tr>
+<tr><td>Memory</td><td>128 MB of shared memory for everybody, plus some for each open connection</td><td>up to 128 MB <strong>each</strong>: ten projects, about 1.3 GB (can be set lower)</td></tr>
+<tr><td>Disk, empty</td><td>about 40 MB once, then under 15 MB per database (the 40 MB already hold three)</td><td>about 40 MB each</td></tr>
+<tr><td>Disk, change log</td><td>80 MB to about 1 GB, shared</td><td>the same, each</td></tr>
+<tr><td>The wall between projects</td><td>logins and rights inside one Postgres</td><td>separate processes and files</td></tr>
+<tr><td>One project fills the disk or takes the processor</td><td>all of them suffer</td><td>can be limited per container</td></tr>
+<tr><td>Work for each new database</td><td>a few SQL statements: <strong>no root needed</strong></td><td>starting a container and choosing a port</td></tr>
+</table>
+<p>Chosen: shared. A server each can be a second entry later, for a project that needs a thicker wall.</p>
+<p><em>Exists:</em> creating a database, a login, a group and its rights over a connection (<code>Nodes/Postgres/Remote.hs</code>), run
+against a real Postgres 16. <em>Missing:</em> the catalogue; taking away the right every login has by default to connect to
+every database (<code>Remote.hs</code> only gives rights, <code>PGRight</code> is <code>CREATE</code> or <code>CONNECT</code>); limits on connections.</p>
+<h3 id="2-safety">2. Safety</h3>
+<p>Salmon usually runs as root, and whoever commands it can do whatever it can do. So: what does somebody reach who
+breaks into the front, the only part that listens to others?</p>
+<table>
+<tr><th>Protection</th><th>Without it, they reach</th><th>With it, they reach</th></tr>
+<tr><td><strong>1. The front has its own user</strong></td><td>whatever salmon's user can: normally the whole machine</td><td>the front's own files. But if one of those is salmon's token, nothing is gained</td></tr>
+<tr><td><strong>2. A request folder, not the token</strong></td><td>every command of <code>run serve</code>, and all its reports</td><td>they can only file requests the worker checks</td></tr>
+<tr><td><strong>3. A salmon with only the catalogue</strong></td><td>any recipe in that salmon, so root</td><td>catalogue entries, with checked values</td></tr>
+<tr><td><strong>4. A worker that is not root</strong>, nor Postgres's superuser</td><td>one mistake in checking a value is root</td><td>one mistake is all the databases handed out, and nothing else on the machine</td></tr>
+<tr><td><strong>5. A machine or VM that does nothing else</strong></td><td>through a hole in Linux or Postgres: every other service there and its secrets</td><td>this machine only</td></tr>
+</table>
+<p><strong>Number 3 is not enough by itself</strong>, although it looks so. What <code>up</code> accepts depends on the salmon program. But the
+token also opens <code>clear</code>, <code>quit</code>, <code>supervise off</code>, <code>up-directive FILE</code> and <code>load FILE</code> (<code>Actions/Serve.hs</code>,
+<code>parseServeCommand</code>). <code>up-directive</code> skips the check of the words after <code>up</code>. <code>load</code> runs a file the caller names, and
+the error for a line it does not know repeats that line’s first word: a way to see into files only salmon can read
+(read in the code, not tried). <code>specs/generic-server.md</code> says the token is “root on the box”; a small catalogue does
+not change that.</p>
+<p><strong>Number 2 uses what exists.</strong> Salmon can follow a folder (<code>--follow</code>, “pull mode”, <code>Actions/Follow.hs</code>). A document
+there is a list of things wanted; it cannot say <code>load</code> or <code>quit</code>. No token exists, because nothing listens. Signing
+the documents would add nothing here: the front would hold the signing key. File rights do the job. Three rules:</p>
+<ul>
+<li><strong>Values are checked where the document is read</strong> (the <code>Spec</code>’s decoder), since a document can skip the command-line
+parser.
+</li>
+<li><strong><code>--follow-switch</code> stays off.</strong> With it, a document may name another program to run in the worker’s place.
+</li>
+<li><strong>An entry that is missing from the document changes nothing.</strong> By default salmon takes down what a document no
+longer lists, so an empty document would end every database at once.
+</li>
+</ul>
+<p><strong>Number 4 is the strongest, and cheap with a shared server.</strong> The operator runs the setup once, as root: Postgres,
+its network rules, the backup job, the two users. After that, making a database is SQL. The worker logs in as a role
+that may create databases and logins but is not a superuser. (A Postgres superuser can run commands on the machine.)
+Salmon’s nodes have been run with such a role on Postgres 16. <code>SreBox.FollowService</code> can install the worker as a
+service under its own user.</p>
+<p><strong>What a break-in still reaches with all five.</strong> The front can always ask for a new login, close databases, and lie to
+the next program that asks. Three things limit the harm:</p>
+<ul>
+<li><strong>It should not be able to use the login it made.</strong> Postgres accepts these logins only from the asking programs’
+addresses on the private network, never from this machine (one rule in <code>pg_hba.conf</code>, its list of who may connect
+from where, written at setup). <code>Postgres.hbaLine</code> can only add a line at the end, and the first match wins, so a
+refusal placed first is new work.
+</li>
+<li><strong>It cannot delete data quickly.</strong> Ending a database only closes it. The worker keeps the date and waits (section
+5).
+</li>
+<li><strong>It cannot reach the backups</strong>, which belong to another user.
+</li>
+</ul>
+<p>And the worker: it can read and destroy every live database. That is why it has no network door of its own.</p>
+<h3 id="3-the-login">3. The login</h3>
+<ol>
+<li>The front makes a long random password and works out its <strong>verifier</strong>: a salted fingerprint that lets Postgres
+check a password without knowing it.
+</li>
+<li>It writes only the verifier, in a file that it and the worker can read. The worker finds the file by the id; a
+request never names a path.
+</li>
+<li>It answers the password <strong>once</strong> and forgets it. If the answer is lost, the program asks for a new one.
+</li>
+<li>To change it, the program asks again. The old password stops working for new connections; the worker then ends the
+open ones.
+</li>
+</ol>
+<p>So a later break-in finds no password that works. A verifier is still treated as a secret: never in a request, a
+report or <code>notes</code>.</p>
+<p><em>Exists:</em> salmon already sends Postgres a verifier, not the password. <em>Missing:</em> a node that starts from a verifier
+(today’s <code>userPassFile</code> and <code>remoteUserPassFile</code> read the password itself, and keep needing the file); and noticing a
+change. A worker that is not superuser cannot read back what Postgres holds, so its check says “unknown”. Hence the
+login <em>number</em> in the request.</p>
+<p>Salmon’s reports are public by convention and carry no secret. The front never shows them: the worker writes a short
+answer of its own (ready, refused and why, size, last good backup), and the front shows that.</p>
+<p>The worker’s own password is a file the operator puts there. Salmon’s secret store recipe (<code>SreBox.OpenBao</code>) is not
+used here: it stays locked after each restart until people open it.</p>
+<h3 id="4-backups">4. Backups</h3>
+<ul>
+<li><strong>What:</strong> one dump per database, every night, kept 7 days: what <code>SreBox.PostgresBackup</code> does by default. Up to a day
+of work can be lost. <code>Nodes/PgBackRest.hs</code> can go back to any minute, but for the whole server: later.
+</li>
+<li><strong>Where:</strong> a folder of another user on the same machine, then <strong>a second place</strong>. A bucket copy exists in the recipe
+(Google’s only) and was never tested. Until a second place is set, a dead disk takes the backups too, and the
+service says so.
+</li>
+<li><strong>How a restore is tried:</strong> once a week, and at the end of a database, the last dump is restored into a temporary
+database and its tables and rows are counted against numbers taken with the dump. “Last good backup” means a dump
+that passed this. Salmon has such a drill for ClickHouse (<code>ClickHouseToy.hs</code>), none for Postgres.
+</li>
+</ul>
+<p>Four things must change first; all four come from reading the code:</p>
+<ul>
+<li><strong>Who can read a dump.</strong> The script sets no file rights, so on a usual machine any user could read it.
+</li>
+<li><strong>A failed dump looks recent.</strong> It is written under its final name, and the freshness check looks at names and dates
+only.
+</li>
+<li><strong>Who takes and restores it.</strong> Today <code>pg_dump</code> runs as superuser, which has been a way in for whoever owns the data
+(<a href="https://www.postgresql.org/support/security/CVE-2024-7348/">CVE-2024-7348</a>, since fixed). Both should run with
+that database’s rights only.
+</li>
+<li><strong>One job for all.</strong> The recipe writes one file in <code>/etc/cron.d</code> per database, which needs root each time. One job,
+installed at setup, should go through all databases carrying the service’s label.
+</li>
+</ul>
+<h3 id="5-the-end">5. The end</h3>
+<p>Salmon’s plain database node never deletes anything: its <code>down</code> (undo) does nothing. A clone made from a template can
+be deleted (<code>Retention</code>, <code>Discard</code>), but at once. The service needs something in between:</p>
+<ol>
+<li><strong>Export.</strong> The asking program takes its own copy with its own login (<code>pg_dump</code>). The service never sends data to
+an address it was given.
+</li>
+<li><strong>Close.</strong> Login refused, open connections ended, a last dump taken by the backup job and tried. The worker writes
+the end date in the database’s label. If the dump fails, it stops here and says so.
+</li>
+<li><strong>Wait</strong>, for the days the operator wrote. It can be reopened; nothing is lost.
+</li>
+<li><strong>Remove.</strong> The worker drops the database and its login, and says it did; the dumps expire a week later. It refuses
+unless the label is its own, the date is old enough by its own clock, and the last dump passed. If anything is
+unclear it keeps the data and tells the operator.
+</li>
+</ol>
+<p>The label is a comment on the database, as salmon does for templates and clones (<code>refuseUnmarked</code>): it never deletes
+what it cannot prove it made. So the database must belong to the worker’s role, not to the project’s login: an owner
+could rewrite the label. Salmon does not remove copies in a bucket; the bucket needs its own expiry rule.</p>
+<h3 id="6-reaching-it-from-another-machine">6. Reaching it from another machine</h3>
+<p>Never on the public internet, neither the front nor Postgres. Both listen on a <strong>WireGuard</strong> network: an encrypted
+private network between machines that know each other’s keys. <code>SreBox.WireGuardMesh</code> sets one up and can allow one
+port from one group of machines.</p>
+<table>
+<tr><th>Where the asking program is</th><th>How</th></tr>
+<tr><td>the same machine</td><td>avoid it: the rule of section 2 ("never from this machine") is then lost</td></tr>
+<tr><td>another server</td><td>both on the WireGuard network</td></tr>
+<tr><td>a laptop at home</td><td>it dials out, so nothing is opened at home. The database's machine needs one reachable UDP port</td></tr>
+<tr><td>the database is at home, the program elsewhere</td><td>the same the other way round, and the database is gone while the home machine sleeps</td></tr>
+<tr><td>both behind home routers</td><td>not possible today: it needs a public machine in the middle, and salmon's recipes do not forward between two such machines</td></tr>
+</table>
+<p>The existing tunnel (<code>specs/self-hosted-tunnel.md</code>) publishes websites; a database must not be published. Postgres
+also uses a certificate (<code>Postgres.serverTls</code> exists), so the program can tell it reached the right server.</p>
+<p><strong>A small client beside the front.</strong> Requests can also be fetched instead of received: a small client on the front’s own
+machine collects them from a place outside that the asking programs can reach, and hands them to the front locally. The
+front then listens on that machine only, and needs no port on the network. Three limits:</p>
+<ul>
+<li><strong>It covers requests, not the database.</strong> The program still needs private access to Postgres, by the table above.
+</li>
+<li><strong>A program on the same machine as Postgres weakens the rule “never from this machine”</strong> (section 2). It needs an
+exception to that rule, or an address of its own, in a container or a VM.
+</li>
+<li><strong>The client carries the password outward, once.</strong> It must not store it or write it in a log. Its key can do whatever
+any program that asks through it can do.
+</li>
+</ul>
+<p><em>What was run:</em> the mesh recipe between two test VMs, and as the public end of a tunnel for web pages, on a rented
+machine with a laptop behind a home router dialling in. Never with a database. Its network interface is gone after a
+reboot until salmon runs again (<code>WireGuard.iface</code>).</p>
+<h3 id="7-what-it-says-and-limits">7. What it says, and limits</h3>
+<p>For each database the service answers: its state, its size, its limit, the last good backup, where the data is, where
+the backups are, and when it will be removed if closed. <strong>The places are the words the operator wrote.</strong> The service
+cannot check them and says so. If the backups’ place is not written, it answers “unknown”, never a guess.</p>
+<table>
+<tr><th>Limit</th><th>When it is reached</th></tr>
+<tr><td>connections per login</td><td>Postgres refuses the next one</td></tr>
+<tr><td>size</td><td>Postgres has <strong>no</strong> limit per database. The worker measures every few minutes. At 80 % the answer carries a warning. At 100 % the database becomes read-only, and says why</td></tr>
+<tr><td>number of databases</td><td>the request is refused. The worker counts, not the front</td></tr>
+<tr><td>free disk space on the machine</td><td>under a floor the operator wrote, new databases are refused</td></tr>
+</table>
+<p>The size limit is soft. A fast writer can pass it between two measures, and a login can switch its own read-only
+setting off. If it keeps growing, the worker closes the login; no data is removed. All these limits are new work.</p>
+<h3 id="8-which-program-and-the-first-slice">8. Which program, and the first slice</h3>
+<p>Two new programs in this repository, beside the others in <code>salmon-apps</code>: the worker (seed → directive → ops, like
+every binary here) and the front (a small web server that contains no salmon recipe). The front has five routes: what
+is offered, ask, state, new login, close or reopen. Each asking program has its own key, made by the operator; the
+front keeps only its fingerprint.</p>
+<p><strong>First slice: the worker alone.</strong> One entry, one shared server; open, new login, close. No front, backup, removal or
+network. A test writes the request documents, playing the front.</p>
+<ul>
+<li><strong>Size (estimate):</strong> about 500 lines and 400 of tests: the catalogue and its checks, four small Postgres nodes (the
+label, removing the default right to connect, a login from a verifier, closing), the short answer file, one binary.
+</li>
+<li><strong>How it is tried:</strong> Postgres in a throwaway container without root, reachable from the test machine only, a
+temporary folder, and a role that is not superuser. <code>Test.PostgresRemoteSpec</code> already works this way. Nothing real
+is touched, nothing stays.
+</li>
+<li><strong>It passes when:</strong> a document gives a login that works; the second database’s login cannot open the first; no
+password or verifier is in any report; a new login replaces the old one; closing refuses the login and keeps the
+data; an <strong>empty document</strong>, an unknown entry, an id with a quote and an id with a path each change nothing.
+</li>
+</ul>
+<p>Then, one at a time: 2. backups, the restore trial and removal; 3. the front; 4. the private network, on a real
+machine. Real data only after 4.</p>
+<h3 id="choices-made">Choices made</h3>
+<p>Settled by the owner on 2026-12-27. They fix the design; they are not a go for building.</p>
+<p><strong>A. One Postgres for all projects: shared.</strong> Light, and no root for each request. Accepted with it: one project can
+slow the others, and a hole in Postgres opens all of them. Not chosen: one each, a thicker wall with hard limits, at up
+to about 128 MB each (an estimate) and a worker that may start containers.</p>
+<p><strong>B. Once it holds real data, it runs on a machine or VM of its own.</strong> The worst break-in stops there. Accepted with
+it: one more machine to look after. Not chosen: a machine shared with other services, where a hole in Linux or Postgres
+reaches the neighbours.</p>
+<p><strong>C. Both programs live in this repository.</strong> The request format has one definition, and one test covers both sides.
+Not chosen: the front in a repository of its own, in any language, with the format kept in step by hand.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>Nothing here was built or run.
+</li>
+<li>One machine: if it is down, the databases are down. No replica.
+</li>
+<li>The operator and the worker can read all the data. The service does not hide it from them.
+</li>
+<li>Never run, by the repository’s own notes: the bucket copy of dumps, the nodes of <code>Remote.hs</code> on another Postgres
+than 16 or on a managed one, a database over the mesh.
+</li>
+<li>Salmon’s VM recipe (<code>Nodes/Qemu.hs</code>) is made for tests: the machine of choice B is one the operator provides.
+</li>
+<li>Reaction time: a followed folder is read every 30 seconds by default, so an answer takes up to about a minute.
+<code>--follow-base</code> shortens it.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
