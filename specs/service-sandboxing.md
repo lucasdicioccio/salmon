@@ -1,7 +1,10 @@
 # Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail
 
-Status: draft / not implemented. This is a design sketch to react to, not a
-committed plan.
+Status: Tiers A and B are implemented (phases 1 to 4 of the phased plan); Tier C
+(firejail) is documented and not built. Tier A is `service_hardening` on
+`Systemd.Service`, Tier B is `Nodes/Bwrap.hs`; both are applied to PgBouncer
+(`PgBouncer.hardening`, `PgBouncer.setupSandboxed`). The Problem section
+describes the tree before that work.
 
 ## Problem
 
@@ -353,6 +356,7 @@ insufficient for some concrete case.
    `bwrapArgs`. Hand-validate the rendered argv against a trivial command
    first (`bwrap --ro-bind / / --unshare-net -- echo hi`-shaped), the same
    "hand-validate before wrapping in a node" discipline as the qemu spec.
+   **Done** (feature `b03d23ed`).
 4. Apply `wrapStart` to one real service, confirm it still works under the
    combination of Tier A *and* Tier B (they're not mutually exclusive —
    systemd's own directives plus a bwrap-wrapped `ExecStart` compose, since

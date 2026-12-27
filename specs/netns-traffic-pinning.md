@@ -1,7 +1,11 @@
 # Pinning an application's traffic to a chosen interface via dedicated network namespaces
 
-Status: draft / not implemented. This is a design sketch to react to, not a
-committed plan.
+Status: phases 1 to 4 of the phased plan are implemented; phase 5 (`VethPair`,
+pinning to a physical uplink) is not built. The code is `Nodes/NetNamespace.hs`,
+the `...At` variants of `Nodes/Routes.hs` and `Nodes/WireGuard.hs`,
+`harden_network_namespace_path` in `Nodes/Systemd.hs` and the recipe
+`SreBox.PinnedEgress`, run in a container (Layer 2); no systemd unit has been
+joined to a namespace by a test.
 
 ## Problem
 
@@ -243,14 +247,15 @@ of abstraction rather than over-fit to one caller.
 1. `Salmon.Builtin.Nodes.NetNamespace`: `netns`, `moveInterface`,
    `inNetNamespace`/`wrapCommand`. Hand-validate against a throwaway
    interface (a dummy/veth, not WireGuard yet) before anything real depends
-   on it.
+   on it. **Done.**
 2. The `Command`-parameterization prerequisite (open question above) for
    `Routes.hs` specifically — smallest slice that makes §4's worked example
-   real instead of pseudocode.
+   real instead of pseudocode. **Done** (feature `7558ee2e`): `Routes.routeAt`, `WireGuard.ifaceAt`.
 3. `Systemd.Service`'s `service_network_namespace` field +
    `NetworkNamespacePath=` rendering, threaded through existing call sites
    with `Nothing` (behavior-preserving), same discipline as
-   `specs/service-sandboxing.md`'s Tier A rollout.
+   `specs/service-sandboxing.md`'s Tier A rollout. **Done** (feature `5a2323f5`), as
+   `Hardening`'s `harden_network_namespace_path`.
 4. End-to-end worked example (§4), against a real WireGuard tunnel, on
    whichever recipe the answer to the last open question points at.
 

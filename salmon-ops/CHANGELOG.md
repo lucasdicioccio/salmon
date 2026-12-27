@@ -51,6 +51,44 @@
   `HttpBind.Bind` gained `BindLiveTls` and `BindChallenges`.
 * Breaking for code that matches or builds these: `UpDown.Report` gained `Waiting`; `Serve.Report` gained `AwaitingAnswers`,
   `Convergence` gained `Waiting` and `NodeState` gained `nodeQuestion` and `nodeWaitsFor`; `CommandLine.RunUp` gained a field.
+* `Nodes.RunAs` (new) and `Binary.Invoker`: the identity a node's commands run as, by `runuser` unless told otherwise.
+  Breaking: the functions of `Cabal`, `Git`, `Npm` and `Spago` take an `Invoker` where they took a `Track' (Binary ...)`
+  (`Binary.asSelf` lifts the old value); `Cabal.Instructions` lost `instructions_binary` and gained `instructions_invoker` and
+  `instructions_installdir_ownership`.
+* **`Postgres`' admin nodes run through `runuser`, not `sudo`**, or as an `Invoker` given to their `...As` variants. Every
+  admin node's `Ref` now carries that identity, so a running `serve` sees them as new once; `help` and `notes` are the same.
+  Breaking: the `psql*_Sudo` functions, `ChmodAdminScript` and `PGChmod` are gone. The copy `adminScript` runs is no longer
+  readable by everybody (`0640`, group `postgres`).
+* `Filesystem`: `Ownership`, `dirWith`, `filecontentsWith`, `fileCopyWith` (new). `fileCopy` refuses to copy a file onto itself.
+* **`Debian.Package.deb` and `debs`: `down` removes nothing** unless the graph opts in with `packagesRemovedOnDown`, a removal
+  that is simulated first and refused if apt would take anything undeclared.
+* **`PgBouncer`: the auth file is always `0600`, owned by `postgres`, and a changed one restarts the service**; a bouncer with
+  `Md5Auth` restarts once at the next `run up`.
+* `CronTask.crontask` refuses a name that Debian's cron ignores, and escapes every `\` and `%` of a command: a `%` escaped by
+  hand is now escaped twice.
+* `Systemd`: an authored service that hit its start limit is started again. `Certificates`: a certificate that is not valid
+  yet is issued again. `Rsync`: a file sent alone keeps its times, so the same bytes are not sent twice.
+* `Netfilter.rule`: the check also compares with nft's own printing of the rule, and `down` matches the whole rule.
+* `Patroni`: `failsafe_mode` is on for clusters that do not exist yet; a changed `patroni.yml` reloads Patroni, a changed `etcd3`
+  section restarts the members one at a time. `Etcd`: a rolling restart that waits for the quorum.
+* `run serve`: a node that gave up, or a `Never` one that stopped, stays so across commands; `force`, `recheck` and
+  `converge --select` try it again. `down`, `clear` and `only` stop held services dependants first.
+* New nodes: `Bwrap`, `NetNamespace`, `Monitoring`, `Arm64Emulation`, `Bootstrap`, `InitImage`,
+  `SalmonInit`, `Debian.Pgdg`, `Debian.RootlessTree`, `Patroni.ClusterConfig`, `PgBouncer.AuthQuery`, `PgBouncer.Exporter`,
+  `PgBouncer.Pgdg`, `Postgres.MultiHost`, `Postgres.Remote`. Also `Salmon.Builtin.RoleSupervisor` (salmon as PID 2).
+* `Salmon.Builtin.Console` and `CommandLine.parseCommandLine` (new): UTF-8 on the console, in file names and in arguments,
+  whatever the locale.
+* The package builds again with the `http-server` flag off.
+* Breaking for code that matches or builds these: `Systemd.Service` gained `service_hardening`, `Systemd.Job.Job`
+  `jobLowPriority`, `SystemCtlCall` `ResetFailed` and `SignalMain`; `PatroniConfig` `pat_failsafe_at_bootstrap` and `pat_tags`, and
+  `Patroni.waitReady` takes `MemberOptions`; `EtcdctlCall` `RestartLock`; `HaproxyConfig` `haproxy_prometheus`,
+  `haproxy_prometheus_crt` and `haproxy_prometheus_userlist`, its `Role` `ReadOnlyWithin`; `BouncerConfig` `bouncer_auth`,
+  `bouncer_ignore_startup_parameters`, `bouncer_server_login_retry` and `bouncer_stats_users`, `UpstreamDb` `UpstreamDbInOrder`,
+  `AuthUser` `AuthUserPasswordFile` (the inline password is deprecated); `Gcp.Compute.Instance` `instanceGpu` and
+  `instanceTermination`; `Nginx.Edge.EdgeConfig` `edge_connect_timeout`, `edge_loopback_ports`, `edge_passthrough` and
+  `edge_unknown_name`; `AptCommand` `AptRemoveSimulated`, and `aptUninstallCommand` and `aptUninstallProcess` take an environment;
+  `UserAddCommand` `AddServiceUser`; `NftCommand` `DeleteRule`; `IpLinkCommand` `SetNoMaster`; `IpCommand` `AddWgInto`;
+  `Serve.Line` `Shutdown` and `ShutdownFullDown`, `Ending` `QuitRefused`. `UpDown.walk` and `UpDown.reportContained` changed type.
 
 ## 0.5.0.0 -- 2026-12-13
 

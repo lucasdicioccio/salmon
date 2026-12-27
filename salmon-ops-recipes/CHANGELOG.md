@@ -46,6 +46,18 @@
 * `SreBox.MicroDNSZone` (new): microdns as the authoritative server of one delegated zone.
 * `SreBox.MicroDNS`: `UnitOptions` gained `unit_dns_bind_address`, `unit_web_bind_address`, `unit_hardening` and
   `unit_fresh` (breaking for code building the record without `defaultUnitOptions`); the defaults render what they did.
+* **`SreBox.PostgresPair`: a member that comes back is not started at boot**, so a former primary cannot return as a second one.
+  `pair_start_at_boot` restores it. A `pair_seed` left declared no longer holds up a failover, and two running primaries are
+  looked for before any client is moved.
+* Breaking for code that matches or builds these: `PostgresPair.Pair` gained `pair_server_settings` and `pair_start_at_boot`,
+  `Bouncer` `bouncer_server_login_retry`, `Observed` `o_standby_signal`, `Report` `LeftToRole` and `SeedLeftToRole`;
+  `MigrateStyle` gained `MigrateWith`.
+* `SreBox.PostgresTemplate`: `remoteTemplate` (over a connection string) and `templateAs` (new).
+* `SreBox.WireGuardMesh.hostOp` and `SreBox.WireGuardVpn.serverVpn` keep the private key on `run down`; it used to fail on the
+  key's directory. The recipes keep their Debian packages on `run down`.
+* New: `SreBox.AppInstance`, `SreBox.DnsFanout`, `SreBox.TerraformState`, `SreBox.PinnedEgress`, `SreBox.SsoFront`,
+  `SreBox.BucketteNotifier`, `SreBox.Arm64Build`, `SreBox.GuestFixtures`, `SreBox.PostgresVmRootfs`, and
+  `SreBox.Gcp.TrainingRun` with `SreBox.Gcp.BucketteGate` (Layer 0 only: never run against GCP).
 
 ## 0.5.0.0 -- 2026-12-13
 

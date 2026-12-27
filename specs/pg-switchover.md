@@ -56,7 +56,7 @@ type -- and where the three steps that used to be a README (debootstrap,
 `ensureVm9pBoot`, handing `/etc/ssh` to the unprivileged user) are a `prereqs`
 seed that declares them.
 
-Not done: nothing in this spec, though `pg-patroni.md` is still a sketch.
+Not done: nothing in this spec.
 
 Companion: `pg-patroni.md` covers the other end of the range, with automatic
 failover and three voters. `pg-ha-control-plane.md` is the wider

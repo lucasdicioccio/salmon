@@ -450,6 +450,17 @@ outbound connection limit) rather than two specific nodes fighting over one
 resource — that case is still an edge (a dependency) or a collection's job,
 not this flag's. Omit it for the old, unbounded behavior (the default).
 
+### Other options at the start
+
+- `--up-directive FILE` (repeatable) declares the directive in `FILE` before
+  any input is read; with `--once` that pass is the only one.
+- `--linger SECONDS`, with `--once`, keeps the sockets answering reads that long
+  after the pass.
+- `--no-supervise` starts with `supervise off`.
+- `--maintenance-window [DAY:]HH:MM-HH:MM[@UTC|@+HH:MM]` (repeatable) holds the
+  nodes marked disruptive outside the window; `--override-window` runs them
+  anyway. `run up` takes both too.
+
 ## 11. Machine-readable reports: `--json`
 
 Everything above prints text: `serve:`-prefixed lines for the loop itself,
@@ -474,6 +485,9 @@ text for the convention). `Salmon.Reporter.Tagged` is the encoding, and
 `Test/ReportJsonSpec.hs` holds a golden object per constructor. Sequence
 numbers exist only on `--http`'s `/events` (§14), where the same objects go
 out with a `seq` added.
+
+`run serve --json-log FILE` keeps the text on the terminal and also appends the
+same JSON objects to `FILE`.
 
 Two things the flag does not cover. A node's *own* subprocess output — the
 `Binary.Report`s a node's builder was handed a `reportPrint` for — is not one

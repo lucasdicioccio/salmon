@@ -16,9 +16,10 @@ salmon-X config <seed args> | salmon-X run down   # tear it down
 salmon-X run serve --http PATH                    # keep converging; seeds arrive as lines
 ```
 
-Three do not, because they converge nothing: `salmon-fleet` and `salmon-tui`
-read what other binaries report, and `salmon-report` has a driver of its own
-that only ever runs `check`s.
+Four do not, because they converge nothing: `salmon-fleet` and `salmon-tui`
+read what other binaries report, `salmon-report` has a driver of its own that
+only ever runs `check`s, and `salmon-buckette-gate` answers one question asked
+by a training run.
 
 ## Getting them
 
@@ -56,19 +57,25 @@ entry says so, and says against what.
 | `salmon-migrator` | Postgres migrations, template databases, clones | yes | `template` in a VM (Layer 3); template/clone nodes in a container (Layer 2) |
 | `salmon-pgpair` | a Postgres primary/standby pair whose primary is declared | yes | switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers |
 | `salmon-pg-backup` | a `pg_dump` now, or the cron job that keeps taking one, here or over ssh | no | `dump --over` and `schedule` in a VM (Layer 3) |
+| `salmon-control-plane` | a Postgres pair or a Patroni cluster, bouncers, application instances, load balancers and DNS from one JSON file | no | the Patroni variant end to end in VMs (Layer 3); the pair variant Layer 0 only |
 | `salmon-pgvector-demo` | index a directory into pgvector, then search it by similarity | no | Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary |
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
 | `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
+| `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins | no | tiers 0 and 1 against a real project; several later options not yet |
-| `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | Layer 0 only |
+| `salmon-cloudrun` | Cloud Run services, secrets and a load balancer from one JSON file | no | once against a real project, without the load balancer (Layer 4) |
+| `salmon-gpu-train`, `salmon-buckette-gate` | a disposable GPU training run on a GCE instance, and the budget gate it can ask | no | Layer 0 only |
 | `salmon-publish` | experiments from a laptop, each under its own name behind one GitHub sign-in | no | in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub |
 | `salmon-sites config agents` | agents-exe behind the sign-in of `salmon-sites`, with its agents, endpoints and keys, and a container per conversation (experimental package) | no | end to end in a virtual machine, with stand-ins for GitHub and the LLM services |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests it makes itself | no | the one-shot demo; the `run serve` session not with guests booted |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill | no | Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
+| `salmon-dev-host` | the packages, capability grants and smoke root filesystem the container and VM tests need | no | Layer 0, and applied on one development machine |
+| `salmon-guest-fixtures` | the binaries the VM tests copy into guests, built in a container so that they load there | no | builds what those tests run |
+| `salmon-arm64-build` | a static arm64 build of one of this repository's binaries, compiled under emulation | no | two binaries built in a VM and run under emulation; no real arm64 machine |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
 ## Postgres
@@ -184,6 +191,34 @@ script is also run against a real Postgres in a container, with a dump that
 fails halfway (`Test/PostgresBackupRunSpec.hs`, Layer 2). The
 `--gcs-bucket` copy and the non-peer credential modes are not in those tests.
 Code: [`PgBackup.hs`](../salmon-apps/src/PgBackup.hs).
+
+### salmon-control-plane
+
+A whole Postgres deployment from one JSON file: the database tier, PgBouncer
+machines, application instances spread over them, nginx load balancers and an
+optional Cloud DNS name over those. The database tier is the pair of
+`salmon-pgpair`, or a Patroni cluster when the declaration has a `cp_patroni`
+key. `config` refuses with every problem it finds. `run up` runs on the
+commanding machine, copies this binary to each machine over ssh and calls it
+there. Secrets are never moved: each is a file already on the machine that
+reads it.
+
+```sh
+salmon-control-plane config --file deployment.json | salmon-control-plane run tree
+salmon-control-plane config --file deployment.json | salmon-control-plane run up
+```
+
+Addresses can come from Terraform's outputs (`cp_terraform` in the file, or
+`--terraform-outputs PATH` for a captured `terraform output -json`). The
+Patroni declaration, its opt-ins and what they need first are in the
+[Patroni guide](patroni.md#turning-up-a-cluster-with-salmon-control-plane).
+
+**Run:** the Patroni variant end to end on three qemu guests, with a client
+writing through a switchover and the loss of the leader's guest
+(`Test.PatroniControlPlaneVmsSpec`, Layer 3). **Not run:** the pair variant on
+any machine (Layer 0, and `config` and `run tree` by hand), a Cloud DNS call,
+a live Terraform root. Code:
+[`ControlPlane.hs`](../salmon-apps/src/ControlPlane.hs).
 
 ### salmon-pgvector-demo
 
@@ -557,6 +592,29 @@ test suite as a user, and by hand with these commands as root inside a container
 with systemd. agents-exe asked a stand-in for an LLM service with a key from the
 store. **Not run**: a real server, ssh, a real reboot, an upgrade of the image.
 
+### salmon-microdns-zone
+
+[microdns](https://github.com/lucasdicioccio/microdns) as the authoritative
+server of one DNS zone delegated to this machine. It binds the public address
+only, so the system's own resolver keeps loopback, and its API stays on
+loopback. The microdns binary is an input, built from its `main`.
+
+```sh
+salmon-microdns-zone config zone --domain apps.example.org --nameserver ns.apps.example.org \
+  --address 203.0.113.7 --microdns-bin ./microdns --ufw | sudo salmon-microdns-zone run up
+```
+
+`--ufw` adds the firewall rules for port 53 (it never enables ufw); `--name`
+(repeatable) gives a name an address record of its own. A restart loses the
+records added through the API. `run down` keeps the state directory with its
+secret.
+
+**Run:** by hand on a rented machine, for a zone really delegated to it: `up`
+twice, `down`, answers over UDP and TCP from outside, two certificates from
+Let's Encrypt's staging service. **Not run:** a reboot, IPv6, `run serve`. The
+details are in the [module notes](module-notes.md). Code:
+[`MicrodnsZone.hs`](../salmon-apps/src/MicrodnsZone.hs).
+
 ### salmon-fleet
 
 The controller's side of pull mode (see the
@@ -695,12 +753,45 @@ salmon-cloudrun config --file turnup.json | salmon-cloudrun run tree
 salmon-cloudrun config --file turnup.json | salmon-cloudrun run up
 ```
 
-**Layer 0 only.** The parser, the refusals, the folded graph and the deploy's
-argument list are tested (`salmon-apps/test/Test/CloudrunSpec.hs`), and
-`config` and `run tree` were run by hand on the documented example. No node's
-`up`, `check` or `down` has been run, and nothing has been run against a real
-project. The example file is in the module header of
+**Run:** once against a real project, without the load balancer
+(`Test.GcpLive`, opt-in, 2026-12-22; the steps are in the
+[playbook](gcp-toy-validation.md)). The parser, the refusals, the folded graph
+and the deploy's argument list are Layer 0
+(`salmon-apps/test/Test/CloudrunSpec.hs`). **Not run:** the load balancer. The
+example file is in the module header of
 [`Cloudrun.hs`](../salmon-apps/src/Cloudrun.hs).
+
+### salmon-gpu-train
+
+One training run on a GCE instance with a GPU, from one JSON file: the dataset
+is copied to a bucket, the instance is made and runs a container, the outputs
+are copied back, then the instance and the run's objects are deleted. Three
+limits hold the cost: a maximum duration (GCP deletes the instance past it), a
+cap on the estimate, and an optional budget gate asked before and during the
+run. Outputs that could not be copied back block the deletion.
+
+```sh
+salmon-gpu-train config --file run.json | salmon-gpu-train run tree
+salmon-gpu-train config --file run.json | salmon-gpu-train run up
+```
+
+**Layer 0 only.** The whole graph runs against fakes
+(`Test.GpuTrainingRunSpec`); no gcloud command of it has been run, and nothing
+was created or billed. Code: [`GpuTrain.hs`](../salmon-apps/src/GpuTrain.hs).
+
+### salmon-buckette-gate
+
+The budget gate of `salmon-gpu-train` against one Buckette bucket. It reads a
+JSON question on standard input and answers with its exit code: 0 yes, 1 no, 2
+undetermined. It holds the estimate when a run is admitted, renews the hold
+while it trains, and commits what was spent at the end.
+
+```sh
+salmon-buckette-gate --base-url https://buckette.example --bucket BUCKET_ID --key-file /path/to/key < question.json
+```
+
+**Layer 0 only**, against a fake transport; never against a running Buckette.
+Code: [`BucketteGateCli.hs`](../salmon-apps/src/BucketteGateCli.hs).
 
 ## Publishing from a laptop
 
@@ -1096,7 +1187,55 @@ SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=$R cabal test salmon-ops-recipes ...
 Patroni harness (`Test/PatroniVms.hs`) boots. Code:
 [`PatroniRootfs.hs`](../salmon-apps/src/PatroniRootfs.hs).
 
+### salmon-dev-host
+
+What a development machine needs for the container and VM tests: the packages
+(podman, qemu, debootstrap and the rest), the two capability grants that let
+qemu tests run without root, and the smoke guest's root filesystem.
+
+```sh
+t=$(cabal list-bin salmon-dev-host)
+$t config prereqs --user "$USER" | sudo $t run up      # --without-rootfs skips the root filesystem
+```
+
+`run down` takes the two grants back and keeps the packages.
+
+**Run:** Layer 0 (`Test.DevHostSpec`), and applied on one Ubuntu machine, whose
+smoke guest then booted. Code: [`DevHost.hs`](../salmon-apps/src/DevHost.hs).
+
+### salmon-guest-fixtures
+
+Builds the binaries the VM tests copy into their guests, in a container whose C
+library is the guests', because one linked on a newer host does not load
+there. Unprivileged, with rootless podman; the first run downloads GHC and
+builds every dependency.
+
+```sh
+t=$(cabal list-bin salmon-guest-fixtures)
+$t config build | $t run up        # from the checkout; --target NAME for some only, --static for musl
+```
+
+**Run:** it built the binaries the Layer 3 specs run on their guests. Code:
+[`GuestFixtures.hs`](../salmon-apps/src/GuestFixtures.hs).
+
 ## Repository tooling
+
+### salmon-arm64-build
+
+A static arm64 build of one of this repository's binaries, compiled in an arm64
+container under qemu's user-mode emulation. `config emulation` declares only
+the emulation; it is a setting of the whole host's kernel and needs root.
+
+```sh
+salmon-arm64-build config emulation | sudo salmon-arm64-build run up
+salmon-arm64-build config build --target salmon-migrator --output ./salmon-migrator-arm64 | salmon-arm64-build run up
+```
+
+**Run:** `salmon-migrator` (3 h 32 min from scratch) and `salmon-docs-sync` in a
+KVM guest, as root with `--emulation`, then both run there under emulation.
+**Not run:** the rootless build above, and any real arm64 machine. Code:
+[`Arm64Build.hs`](../salmon-apps/src/Arm64Build.hs).
+
 
 ### salmon-docs-sync
 

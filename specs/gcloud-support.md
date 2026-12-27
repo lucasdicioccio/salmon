@@ -3,9 +3,11 @@
 Status: phase 1 (gcloud-first) is implemented through all ten steps of §15:
 `Salmon.Builtin.Nodes.Gcp.{Core,Storage,Compute,SshAccess,Iam,ArtifactRegistry,CloudRun,LoadBalancing}`
 (instance-group and serverless-NEG backends), plus modules the plan did not
-list (`ResourceManager`, `Billing`, `ServiceUsage`, `SecretManager`), the
-recipes `SreBox.Gcp.{VmProvision,CloudRunDeploy,PostgrestCloudRun,PreviewEnvironment}`,
-`salmon-gcp-toy` and `Test.GcpSpec`. Not done: phase 2 (direct REST calls),
+list (`ResourceManager`, `Billing`, `ServiceUsage`, `SecretManager`, `CloudDns`,
+`Monitoring`, `Uptime`, `Dashboard`, `Logging`, `ConsentScreen`), the recipes
+`SreBox.Gcp.{VmProvision,CloudRunDeploy,CloudRunAlerts,PostgrestCloudRun,PreviewEnvironment,PlakarGcsBackup,TrainingRun,BucketteGate}`,
+the binaries `salmon-gcp-toy`, `salmon-cloudrun` and `salmon-gpu-train`, and
+`Test.GcpSpec`. Not done: phase 2 (direct REST calls),
 the `SreBox.Gcp.WebStack` recipe of §2, CloudRun job executions, and a
 configurable `gcloud` path (both deferred by §17). Kept as the design record.
 

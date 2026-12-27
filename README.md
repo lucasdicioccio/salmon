@@ -91,9 +91,13 @@ salmon-core  <-  salmon-ops  <-  salmon-ops-recipes  <-  salmon-apps
   test suite (see [Testing](#testing) below).
 - **`salmon-ops-recipes-experimental`** — recipes and builtins needing
   heavier/less-stable dependencies (`kitchen-sink`-based site generation, and
-  ACME certificate issuance through `acme-not-a-joke`); kept out of
+  ACME certificate issuance through `acme-not-a-joke`), with the self-hosted
+  tunnel (`salmon-tunnel`) and the public sites (`salmon-sites`) built on them; kept out of
   `salmon-ops-recipes` so that package stays fast to build. Not part of the
   default `cabal.project` package set.
+- **`salmon-ops-acme`** — the ACME client behind `run serve --acme-domain`,
+  for a binary whose server orders and renews its own certificate. Not part
+  of the default package set either.
 - **`salmon-apps`** — blessed, project-useful binaries built from the above
   (see [Binaries](#binaries)).
 
@@ -145,14 +149,18 @@ The split keeps the possibly-impure "decide what I want" step separate from
 the hermetic "make it so" step, which is meant to run unattended, often on
 another machine. `run up`/`run down`/`run serve` take `--json` for one JSON
 object per report. `query` targets a subset of the graph: `query plan
---exclude PATTERN` writes a plan that `run up --plan FILE` honours.
+--exclude PATTERN` writes a plan that `run up --plan FILE` honours. When a
+graph asks a person something, `run up --ask` puts the questions in the
+terminal; without it they are listed (`run questions`, `run answer`) and the
+exit code is 75 if they are all that is left.
 
 `run serve` is the long-running mode. It reads `up`/`down`/`only`/`clear`/
 `converge`/`status`/... lines, keeps a world of every declared seed, converges
 after each one, and between commands *tends* the nodes, re-applying what goes
 missing under a per-node supervision policy. The same loop can also be driven
 over a unix socket (`--listen`), over HTTP with an event stream and a web UI
-(`--http`, or `--http-tcp` with TLS and a token), from a terminal client
+(`--http`, or `--http-tcp` with TLS and a token; `--acme-domain` orders the
+certificate, in a binary built with `salmon-ops-acme`), from a terminal client
 (`salmon-tui`), or pull its declarations from a registry — a directory, git,
 HTTPS, DNS or a bucket, optionally signed (`--follow`, pull mode) — and report
 back through a status file (`--status-sink`, read by `salmon-fleet status`).
@@ -189,36 +197,48 @@ one module per concern:
 
 | Module | Covers |
 |---|---|
+| `AppArmor`, `Bwrap`, `NetNamespace` | confining a service: AppArmor local overrides, bubblewrap, persistent network namespaces |
 | `Bash` | ad-hoc shell script ops |
 | `Binary` | the shared subprocess-running plumbing (`untrackedExec`, exit-code-checked exec) every other builtin is built on |
+| `Bootstrap`, `RemoteFile`, `SecretDelivery` | putting a verified salmon binary, a plain file or a secret on a remote machine |
 | `Cabal` | building Haskell projects with cabal |
 | `Capabilities` | Linux file capabilities (`setcap`/`getcap`), so a binary can do one privileged thing unprivileged |
 | `Certificates` | TLS certificate generation/signing |
+| `ClickHouse`, `PeerDB` | a ClickHouse server with its databases, users and grants; PeerDB peers and mirrors from Postgres |
 | `Continuation` | chaining/sequencing op continuations |
 | `CronTask` | cron job management |
 | `Daemon` | a process salmon owns and keeps running — the one builtin with a `managed` action, for where there is no systemd (see `resources/serve-supervision.md`) |
 | `Demo` | a toy graph (`collatz`) for trying the drivers on |
-| `Debian.Debootstrap`, `Debian.Package`, `Debian.OS` | Debian package installs and base-system setup |
+| `Debian.Debootstrap`, `Debian.Package`, `Debian.OS`, `Debian.AptRepository`, `Debian.RootlessTree` | Debian package installs, third-party repositories, base-system setup, guest trees built without root |
+| `Deferred`, `Detached`, `Readiness` | a sub-graph built once a value is known, a process that outlives its `run up`, waiting for a service to answer |
 | `Filesystem` | directories, file contents, copy/move/replace-directory (the canonical small example — see `resources/howto-ops.md`) |
-| `Gcp.*` | Google Cloud: projects and billing (`ResourceManager`, `Billing`, `ServiceUsage`), `Iam`, `Storage`, `ArtifactRegistry`, `CloudRun`, `Compute`, `LoadBalancing`, `SecretManager`, `SshAccess`, `Monitoring` (notification channels and Cloud Run alert policies) — driven through `gcloud`; see `resources/gcp-toy-validation.md` |
+| `Gcp.*` | Google Cloud: projects and billing (`ResourceManager`, `Billing`, `ServiceUsage`), `Iam`, `Storage`, `ArtifactRegistry`, `CloudRun`, `Compute`, `LoadBalancing`, `SecretManager`, `SshAccess`, `CloudDns`, `Logging`, `Uptime`, `Dashboard`, `Monitoring` (notification channels and Cloud Run alert policies), `ConsentScreen` — driven through `gcloud`; see `resources/gcp-toy-validation.md` |
 | `Git` | git repository operations |
 | `Keys` | key material management |
 | `LinuxBridge` | Linux bridge and tap devices, a real L2 network for qemu VMs to sit on |
+| `Monitoring` | a metrics agent per machine and the list of scrape targets |
+| `Netbird`, `PortMapping`, `Ufw` | a NetBird peer, a UPnP port mapping on the gateway, one ufw rule |
 | `Netfilter` | `nft` firewall rules (with `check`-based idempotency, since `nft add rule` itself isn't idempotent) |
-| `Nginx` | nginx site/config management |
+| `Nginx`, `Nginx.Edge` | nginx site/config management; an edge proxy for many names |
 | `Npm` | npm package operations |
-| `PgBouncer` | PgBouncer connection-pooler configuration |
-| `Podman` | container image/volume/network/env lifecycle |
+| `Patroni.*`, `Etcd`, `Haproxy`, `PgBackRest` | a Patroni member, its cluster-wide settings, rolling maintenance and preferred leader; etcd, routing to the leader, the archive — see [`resources/patroni.md`](resources/patroni.md) |
+| `PgBouncer.*` | PgBouncer connection-pooler configuration, its `auth_query`, its metrics exporter |
+| `PgVector`, `PgTextSearch`, `LlamaServer`, `ClipCpp` | vector and full-text search extensions for Postgres, and the servers that make embeddings |
+| `Plakar` | encrypted, deduplicated snapshots and their schedule |
+| `Podman`, `Podman.Quadlet` | container image/volume/network/env lifecycle; containers as systemd units |
 | `Postgres` | cluster creation, users/groups/grants, WAL streaming replication, `pg_hba.conf` management |
+| `Postgres.Remote`, `Postgres.MultiHost`, `Postgres.Logical` | the same administration over a connection string, or on whichever host leads; logical decoding |
 | `Qemu` | a qemu VM as a systemd unit, booted from a debootstrap chroot over 9p (`specs/qemu-test-vms.md`) |
 | `Routes` | IP routing table entries |
+| `RunAs` | running a node's commands as another user (`runuser` by default) |
 | `Rsync` | file/secret transport over rsync |
+| `SalmonInit`, `InitImage` | services under `rs/salmon-init`, salmon's own PID 1, and its placement in an image |
 | `Secrets` | secret material placement |
 | `Self` | uploading and re-invoking this binary on a remote machine |
 | `Spago` | PureScript/Spago builds |
 | `Ssh` | SSH remote-machine plumbing |
 | `Sysctl` | kernel parameter tuning |
-| `Systemd` | systemd unit management |
+| `Systemd`, `Systemd.Job` | systemd unit management, service hardening; one-shot jobs and timers |
 | `Tar` | archive creation/extraction |
 | `Upx` | binary compression |
 | `User` | OS user/group accounts |
@@ -232,31 +252,49 @@ above, where this project's own conventions get enforced:
 
 | Module | Covers |
 |---|---|
+| `AgentsExe` | `agents-exe serve` as a hardened service, its conversations in containers |
+| `AppInstance`, `DnsFanout`, `TerraformState` | pieces of `salmon-control-plane`: an application behind one bouncer, one name over several load balancers, addresses read from Terraform outputs |
+| `BucketteNotifier` | a self-hosted buckette notifier |
 | `CabalBuilding` | building and publishing cabal-based binaries |
 | `DNSRegistration` | DNS record registration |
 | `Environment` | environment/machine bootstrapping |
-| `Initialize` | initial setup sequencing |
+| `Experiments` | a laptop's experiments in rootless containers behind one tunnel (`salmon-publish`) |
+| `Initialize`, `RemoteBootstrap`, `FollowService` | a machine's first setup, here or over ssh, then its follower service |
 | `JWTSigning` | JWT signing key management |
-| `MicroDNS` | a minimal DNS server setup |
+| `MicroDNS`, `MicroDNSZone` | a minimal DNS server setup; one delegated public zone |
+| `OpenBao` | an OpenBao secret store and its clients' credentials |
+| `PgVectorDemo` | files embedded and searched in pgvector |
+| `PinnedEgress` | a service whose traffic can only leave through a WireGuard tunnel |
 | `PostgresInit` | database/user/group/grant setup for a Postgres cluster (locally or driven onto a remote machine via `Self`) |
 | `PostgresMigrations` | shipping and running migrations, local or remote-connstring |
 | `PostgresBackup` | periodic `pg_dump` backups: the script, the schedule, and a node that notices when no recent dump exists |
+| `PostgresPairPrereqs` | the packages, clusters and secrets a pair assumes |
 | `PostgresPair` | two machines, one Postgres cluster, and a *declared* primary: switchover, operator-decided failover, `pg_rewind` rejoins, and pgbouncer routing that follows — see [`resources/postgres-pair.md`](resources/postgres-pair.md) |
 | `PostgresTemplate` | template databases: build once, lock, hand out clones (`salmon-migrator config template`/`clone`) |
 | `PostgresTls` | Postgres authenticating clients by certificate, and the material that makes it possible |
 | `Postgrest` | PostgREST service configuration |
+| `Recipes` | files, services, containers and web sites a document alone can declare |
+| `SsoFront` | a single sign-on front (Google, GitHub, OpenID Connect) for a service |
+| `WireGuardMesh` | a WireGuard mesh declared once, unfolded into one directive per host |
 | `WireGuardVpn` | a full static-server/dynamic-client WireGuard VPN, transport-agnostic on key exchange |
 | `Gcp.CloudRunDeploy` | build a podman image, push it to Artifact Registry, deploy it to Cloud Run |
 | `Gcp.CloudRunAlerts` | the standard Cloud Monitoring alerts for a Cloud Run service (5xx ratio, p99 latency, memory, instances at max) to one email |
 | `Gcp.PostgrestCloudRun` | PostgREST on Cloud Run talking to a Postgres elsewhere over a client certificate |
 | `Gcp.PreviewEnvironment` | several Cloud Run deploys composed into one named node: a preview environment |
+| `Gcp.PlakarGcsBackup` | a Plakar backup job whose store is a Cloud Storage bucket |
+| `Gcp.TrainingRun`, `Gcp.BucketteGate` | a disposable GPU training run with a budget gate (Layer 0 only) |
 | `Gcp.VmProvision` | turn up a GCE instance, then run a salmon binary on it over SSH via `Self`; exports the startup script that makes the instance trust the SSH CA |
 
 `salmon-ops-recipes-experimental` (not part of the default package set — see
 [Build](#build)) holds `SreBox.CertSigning` (certificate signing workflows),
 `SreBox.KitchenSinkBlog`, `SreBox.KitchenSinkMultiSites`,
-`SreBox.GeneratedSite`, and the `Salmon.Builtin.Nodes.Acme` builtin
-(ACME/Let's Encrypt certificate issuance).
+`SreBox.GeneratedSite`, `SreBox.SiteRebuild`, `SreBox.PublicSites` and
+`SreBox.TunnelledApp` (`salmon-sites`), the self-hosted tunnel's
+`SreBox.TunnelEdge`, `SreBox.TunnelTurnup`, `SreBox.TunnelHost`,
+`SreBox.TunnelKitJoin` and `SreBox.KitchenSinkEdge` (`salmon-tunnel`),
+`SreBox.NetbirdControlPlane`, and the `Salmon.Builtin.Nodes.Acme`
+(ACME/Let's Encrypt certificate issuance) and `Salmon.Builtin.Nodes.PgTurret`
+builtins.
 
 ## Binaries
 
@@ -272,8 +310,11 @@ command line and what of it has been run:
 | `salmon-pgvector-demo` | index a directory into pgvector with a local or stand-in embedder, then search it by similarity |
 | `salmon-openbao` | an OpenBao secret store on a machine, initialised so that only its holders can open it, with a credential per client — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-openbao) |
 | `salmon-init-locally` | the salmon setup of a machine (sudoers, the salmon user and group), this one or another over ssh; then, with `--follow`, a service that follows a registry, whose documents can declare files, services, containers and web sites — see [`resources/salmon-apps.md`](resources/salmon-apps.md#what-a-machine-runs-from-a-document-alone) |
+| `salmon-control-plane` | a Postgres pair or a Patroni cluster with its bouncers, application instances, load balancers and DNS, from one JSON file — see [`resources/patroni.md`](resources/patroni.md) for the Patroni one |
+| `salmon-microdns-zone` | microdns serving one delegated DNS zone on a machine's public address |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins against a real project — see [`resources/gcp-toy-validation.md`](resources/gcp-toy-validation.md) |
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (run once against a real project, without the load balancer; the rest is Layer 0 only) |
+| `salmon-gpu-train`, `salmon-buckette-gate` | a disposable GPU training run on a GCE instance, and the budget gate it can ask (Layer 0 only: never run against GCP) |
 | `salmon-publish` | publish experiments (containers or local ports) from a laptop behind one GitHub sign-in, one command each — see [`resources/salmon-apps.md`](resources/salmon-apps.md#salmon-publish) |
 | `salmon-toy-qemu-pg-ha` | the `salmon-pgpair` demo on three qemu guests, with a client that keeps writing while the primary moves |
 | `salmon-fleet` | the controller's side of pull mode: `status DIR` folds the hosts' status documents into one line per host; `keygen`/`sign` make signed documents |
@@ -281,7 +322,13 @@ command line and what of it has been run:
 | `salmon-report` | a read-only report of what a network can do: DNS delegation, CAA, ports, STUN/NAT mapping, inbound and hairpin reachability |
 | `salmon-toy-clickhouse` | a ClickHouse cluster under rootless podman: Keeper, replicas, migrations `ON CLUSTER`, scheduled backups and a restore drill |
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness |
+| `salmon-dev-host`, `salmon-guest-fixtures` | the packages and grants the container and VM tests need on a development machine; the binaries they copy into guests, built in a container |
+| `salmon-arm64-build` | a static arm64 build of one of these binaries, compiled under emulation |
 | `salmon-docs-sync` | rebuild, commit and push the website (`docs/`) when its sources change |
+
+The experimental package has two more: `salmon-sites` (small projects and sites
+on one public machine) and `salmon-tunnel` (the self-hosted tunnel, see
+[`resources/tunnel-first-try.md`](resources/tunnel-first-try.md)).
 
 ### Installing a released binary
 

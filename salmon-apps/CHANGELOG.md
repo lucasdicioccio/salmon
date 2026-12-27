@@ -24,9 +24,15 @@
   container (`config build`), and the emulation itself (`config emulation`, root: a setting of the host's kernel).
 * `salmon-microdns-zone` (new): microdns serving one delegated DNS zone on the machine's public address
   (`SreBox.MicroDNSZone`).
-* `salmon-control-plane` (new): a Postgres pair with its prerequisites, application instances spread over its
-  bouncers, nginx load balancers and an optional Cloud DNS fan-out, unfolded from one JSON declaration
-  (`config --file F`; `ControlPlane.*`). Layer 0 only.
+* `salmon-control-plane` (new): a Postgres pair with its prerequisites, or a Patroni cluster (`cp_patroni`), application
+  instances spread over its bouncers, nginx load balancers and an optional Cloud DNS fan-out, unfolded from one JSON
+  declaration (`config --file F`; `ControlPlane.*`), its addresses read from Terraform's outputs if asked. The Patroni
+  variant ran end to end on three qemu guests; the pair is Layer 0 only.
+* `salmon-dev-host`, `salmon-guest-fixtures` (new): what the container and VM tests need on a development machine.
+* `salmon-gpu-train`, `salmon-buckette-gate` (new): a disposable GPU training run and its budget gate. Layer 0 only.
+* `salmon-patroni-rootfs --guest N`, `--owner USER`: one tree at a time, built without root.
+* `salmon-migrator config template|clone --conninfo STR --admin-password-file PATH`: the server is reached through an
+  admin's connection string. Without the options the directive is the one it was.
 * `salmon-pgpair --start-at-boot`: `SreBox.PostgresPair`'s `pair_start_at_boot`. Without the flag the
   directive is the one it was.
 

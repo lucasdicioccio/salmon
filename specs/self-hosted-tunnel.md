@@ -1,6 +1,8 @@
 # Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit
 
-Status: **mostly built, in `salmon-ops-recipes-experimental`; no run against a real machine yet.**
+Status: **mostly built, in `salmon-ops-recipes-experimental`; `salmon-tunnel` has not run against a
+real machine.** The Rust join kit has: it ran across the internet and a NAT to a hub made by
+`salmon-sites` (2026-12-23, `SreBox.TunnelledApp`), which is not this spec's edge.
 Written as a design (2026-12-11), since filled in as the work landed: the edge recipe, the
 `salmon-tunnel` turnup binary, host spokes and both join kits are built and run in Layer 2 tests
 against containers (sections 5 to 7, and 7.5 onwards for what each part ran); the follow-up table
@@ -917,7 +919,7 @@ pebble's root, through the edge's nginx, the tunnel and the kit; port 80 was ref
 through the tunnel; a second `run up` changed no rule; `run down` stopped the page and `run up` brought it back. No
 output held the kit's private key. Details in `resources/module-notes.md` ("`Test.TunnelKitJoinEdgeSpec`").
 
-Not run: the kernel kit under `run serve` against the real edge and a revoke with the kernel kit (both ran since, 7.19);
+Not run: the kernel kit under `run serve` against the real edge and a revoke with the kernel kit (both ran since, 7.20);
 a kit image of its own
 (only the Rust kit is published, `specs/publishing-images.md`). Still open from the card: IPv6 **inside** the tunnel
 (neither kit has it) and `compose.yaml` under a compose tool (none installed here).
@@ -1009,7 +1011,7 @@ Not run: the edge's `run serve` tending the host's peer; the kit image pulled fr
 registries; endpoint_name, git and DNS-index registries with the real edge; re-admission with keepalive only; hashed
 `known_hosts` or `StrictHostKeyChecking=accept-new`; a real forge or a real machine.
 
-### 7.19 The salmon-binary kit under `run serve` against the real edge; a revoke and a re-admission (feature `279795d9`, 2026-12-13)
+### 7.20 The salmon-binary kit under `run serve` against the real edge; a revoke and a re-admission (feature `279795d9`, 2026-12-13)
 
 Part 9 of the join kit follow-ups, test-only: nothing renders differently. `Test.TunnelKitJoinEdgeServeSpec` is
 7.15's set-up (the real edge directive, `kit-issue`, a loopback-only service) with 7.14's kit container (its own

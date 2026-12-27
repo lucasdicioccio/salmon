@@ -79,9 +79,11 @@ selects only unfinished rows), like any other `up`.
 **Problem.** One directive contains nodes that need different identities —
 say a build that must run as an unprivileged `builder` user, and the rest
 (packages, systemd units) that need root — and you do not want the whole
-`run up` under `sudo`. There is no per-node `RunAs` in the tree yet
-(`specs/multi-user-privilege-separation.md` sketches it, L1 to L4); until
-then you can cut the graph yourself with what `query plan` already offers.
+`run up` under `sudo`. If running the graph as root is acceptable, use a
+per-node identity instead: the nodes of `Cabal`, `Git`, `Npm`, `Spago` and
+`Postgres` take an `Invoker`, which runs their commands as another user
+(`Salmon.Builtin.Nodes.RunAs`). When the process itself must not be root for
+the builder's part, cut the graph yourself with what `query plan` offers.
 
 **Recipe.** Compute two `Plan`s from the same directive, one selecting the
 builder's nodes and one excluding them, and run each under its own identity:

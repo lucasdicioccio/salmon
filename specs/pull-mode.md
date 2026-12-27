@@ -4,7 +4,8 @@ Status: milestones 1 to 7 below are implemented (`Salmon.Actions.Follow`,
 `Salmon.Actions.Follow.Scheduler`, `Salmon.Actions.Follow.Registry` and its
 git/HTTP/DNS backends, `run serve --follow`, `--follow-cache`, `mode` in
 `status`, `--status-sink`, `salmon-fleet status`, the verify-before-inject
-hook, and signed documents behind `--follow-key`); the rest is a
+hook, and signed documents behind `--follow-key`), and so is a document that
+names its own binary (`--follow-switch`, "A document names its binary"); the rest is a
 design sketch to react to, not a committed plan. It grew out of a fleet-management assessment; the companion
 idea (a generic salmon server with web/terminal clients that render the live
 `Dag`) is a separate sketch and is only referenced here where the two meet.

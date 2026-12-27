@@ -29,16 +29,19 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-openbao` (an OpenBao store whose holders alone can open it),
   `salmon-publish` (a laptop's experiments behind one shared sign-in),
-  `salmon-control-plane` (a Postgres pair, bouncers, app instances, nginx LBs and DNS from one JSON file),
+  `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
   on this machine's public address), `salmon-dev-host` (run up as root: the packages, capability grants and smoke rootfs the
-  test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation).
+  test layers need on a dev host), `salmon-arm64-build` (a static arm64 binary of this repository, compiled under emulation),
+  `salmon-init-locally` (a machine's first setup, here or over ssh, then its follower service), `salmon-pg-backup`,
+  `salmon-pgvector-demo`, `salmon-gpu-train` and its budget gate `salmon-buckette-gate` (Layer 0 only), and for the
+  tests `salmon-guest-fixtures` and `salmon-patroni-rootfs`.
 - `rs/`: **not a cabal package.** An experimental Rust workspace, outside `cabal.project` and
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
   half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
   self-hosted tunnel's join kit: user-space WireGuard, inbound TCP spliced to loopback), and
-  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`, milestone 1 and the config file/backoff part of 2: never yet run as PID 1).
+  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`; run as PID 1 in qemu guests).
   See "`rs/`", "`rs/salmon-tunnel-kit`" and "`rs/salmon-init`" in the notes.
 - `experiments/purescript-purust/`: **not a package of anything.** The experiment behind
   `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md` and `-round-three.md` (a PureScript port of
@@ -232,8 +235,12 @@ Details for each are in `resources/module-notes.md` under the same names.
 | pg_turret log shipping (experimental package, Layer 0 only) | `Nodes/PgTurret.hs` in `salmon-ops-recipes-experimental` | |
 | kitchen-sink as the tunnel edge proxy, per-route ACME (experimental package, Layer 0 only) | `SreBox.KitchenSinkEdge` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
 | NetBird self-hosted control plane (experimental package, Layer 0 only) | `SreBox.NetbirdControlPlane` in `salmon-ops-recipes-experimental` | |
-| Self-hosted tunnel: the edge (WireGuard hub, prune, microdns, ACME, nginx), the `salmon-tunnel` turnup, host spokes, the salmon-binary join kit (experimental package; Layer 2 against containers, no real machine yet) | `SreBox.{TunnelEdge,TunnelTurnup,TunnelHost,TunnelKitJoin}` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
-| Persistent network namespaces, moving an interface in, running inside one | `Nodes/NetNamespace.hs` | `specs/netns-traffic-pinning.md` |
+| Self-hosted tunnel: the edge (WireGuard hub, prune, microdns, ACME, nginx), the `salmon-tunnel` turnup, host spokes, the salmon-binary join kit (experimental package; Layer 2 against containers; of these only the Rust kit has run on a real machine, with `salmon-sites`' hub) | `SreBox.{TunnelEdge,TunnelTurnup,TunnelHost,TunnelKitJoin}` in `salmon-ops-recipes-experimental` | `specs/self-hosted-tunnel.md` |
+| Persistent network namespaces, moving an interface in, running inside one; a service's egress pinned to a tunnel | `Nodes/NetNamespace.hs`, `SreBox.PinnedEgress` | `specs/netns-traffic-pinning.md` |
+| Commands under another identity (`RunAs`, `Invoker`), file ownership | `Nodes/{RunAs,Binary,Filesystem}.hs` | `specs/multi-user-privilege-separation.md` |
+| Sandboxing a service: systemd hardening, bubblewrap | `Nodes/{Systemd,Bwrap}.hs` | `specs/service-sandboxing.md` |
+| Terraform outputs read into a seed (`cp_terraform`) | `SreBox.TerraformState`, `salmon-apps/src/ControlPlane/Terraform.hs` | `specs/terraform-integration.md` |
+| Metrics agents and scrape targets (`cp_monitoring`) | `Nodes/Monitoring.hs` | `specs/pg-ha-control-plane.md` |
 | Debian packages / apt index | `Nodes/Debian/Package.hs` | |
 | Self-hosted buckette notifier (image from a pinned commit, migration job, quadlet) | `SreBox.BucketteNotifier` | |
 | ClickHouse server (quadlet, drop-ins), databases, users, grants | `Nodes/ClickHouse.hs` | |
@@ -245,7 +252,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | agents-exe as a service behind the shared sign-in, its sessions in containers, `salmon-sites config agents` | `SreBox.AgentsExe`, `SreBox.AgentsExe.Sessions`, `Nginx.Edge` (`edge_sockets`), `SreBox.PublicSites` (`AgentsHere`) | `resources/salmon-apps.md` |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |
-| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly and boot test | `rs/salmon-init/`, `Nodes/InitImage.hs`, `Test.InitBootVmSpec` | `specs/salmon-as-init.md` |
+| PID 1 (Rust): stage 0, reaper, signals, getty, reboot, `/etc/salmon-init.conf`, cmdline overrides, slot backoff; its image assembly; the node over it and the role supervisor (PID 2) | `rs/salmon-init/`, `Nodes/{InitImage,SalmonInit}.hs`, `Builtin/RoleSupervisor.hs`, `Test.{InitReattachVmSpec,FollowSwitchVmSpec}` (run), `Test.InitBootVmSpec` (never run) | `specs/salmon-as-init.md` |
 
 Vocabulary: **builtins** (near-atomic nodes), **recipes/apps** (combinations), **configs**
 (evaluated on the commanding machine), **setup** (evaluated on the target), **prefs** (conventions).

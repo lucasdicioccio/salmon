@@ -430,7 +430,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://hello.tun.example.com/   # 404
 
 The kit keeps running and logs nothing unusual: a revoked kit can't tell a revoke from an outage,
 and doesn't need to. Its files on the laptop stay. Put the peer back and `run up` again, and the
-kit handshakes again within one keepalive with nothing done on its side (the kernel kit's re-admission, 7.19:
+kit handshakes again within one keepalive with nothing done on its side (the kernel kit's re-admission, 7.20:
 1 s). There is no server-side token: revoking means leaving the file.
 
 Rotating a kit's key: `bin/salmon-tunnel config kit-rotate --file tunnel.json --peer laptop | bin/salmon-tunnel run up`,
