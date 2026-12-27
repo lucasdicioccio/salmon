@@ -109,6 +109,9 @@ cabal build salmon-migrator                                          # a single 
 #   packages: salmon-core salmon-ops salmon-ops-recipes salmon-ops-recipes-experimental
 #   semaphore: True
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental
+
+# nor is the ACME client of `run serve --acme-domain`; its project file is in the tree
+cabal build --project-file=cabal.acme.project salmon-ops-acme
 ```
 
 ## Testing

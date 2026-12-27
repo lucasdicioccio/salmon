@@ -16,6 +16,7 @@ module Salmon.Actions.Serve.NoHttp (
     withHttpServerAccess,
     serverObserver,
     serverBinaryStatus,
+    serverCertificates,
     serverProducer,
     serverReporters,
     serverFollowReporter,
@@ -25,6 +26,7 @@ module Salmon.Actions.Serve.NoHttp (
 import Data.Text (Text)
 
 import Salmon.Actions.Serve (BinaryStatus, Producer, Mode)
+import Salmon.Actions.Serve.Certificate (CertificateStatus)
 import qualified Salmon.Actions.Serve.Events as Events
 import Salmon.Actions.Serve.HttpBind
 import Salmon.Reporter (Reporter)
@@ -40,6 +42,9 @@ serverObserver s = case s of {}
 
 serverBinaryStatus :: Server -> IO (Maybe BinaryStatus) -> IO ()
 serverBinaryStatus s = case s of {}
+
+serverCertificates :: Server -> IO [CertificateStatus] -> IO ()
+serverCertificates s = case s of {}
 
 serverProducer :: Server -> Producer
 serverProducer s = case s of {}

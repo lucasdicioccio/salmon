@@ -169,6 +169,7 @@ import qualified Test.ServeModelSpec as ServeModelSpec
 import qualified Test.ServeSocketSpec as ServeSocketSpec
 import qualified Test.ServeSpec as ServeSpec
 import qualified Test.ServeTlsSpec as ServeTlsSpec
+import qualified Test.ServeCertificateSpec as ServeCertificateSpec
 import qualified Test.StatusSinkSpec as StatusSinkSpec
 import qualified Test.QuadletSpec as QuadletSpec
 import qualified Test.QuadletUserSpec as QuadletUserSpec
@@ -522,6 +523,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , ServeSocketSpec.tests
             , ServeSpec.tests
             , ServeTlsSpec.tests
+            , ServeCertificateSpec.tests
             , StatusSinkSpec.tests
             , QuadletSpec.tests
             , TunnelSidecarSpec.tests

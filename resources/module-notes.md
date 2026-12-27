@@ -546,6 +546,38 @@ A program of its own, with its own `cabal.project`: nothing in the repository bu
 - The library's certificate manager reports every refused proof as "the ACME server could not validate the challenge".
   The reason is in the authorization, which the program's `explain` mode fetches.
 
+## `run serve --acme-*` and `salmon-ops-acme`: the server's own certificate (feature `172ab67b`)
+
+`Serve.Certificate` (in `salmon-ops`) has the options, their checks and the interface; `Serve.Acme` (in
+`salmon-ops-acme`) has the ACME client, `acme-not-a-joke-warp`. They meet in `ServeHooks.hookCertificates`.
+
+- **Why a hook and a package, not a cabal flag.** A flag is per build plan: turning it on gives the ACME packages to every
+  binary of the plan, a library on Hackage cannot ask for it, and both settings need a build each to be tested. A hook is
+  per binary. The package stays out of `cabal.project` because it needs `acme-not-a-joke-wai` 0.1.0.2 and `-warp` 0.1.0.1
+  (published 2026-12-26; TLS-ALPN-01 does not work in the ones before), which an older index does not have. Cost:
+  `cabal build all` does not build it, so a change to `ServeHooks`, `Certificates` or `Wanted` needs
+  `cabal test --project-file=cabal.acme.project salmon-ops-acme` as well. Counts at the time: `salmon-migrator` 152 packages
+  before and after; the example is `salmon-ops-serve-fixture`'s 131 and four more.
+- **The options parse everywhere**, and a binary without a provider refuses them, as `--http-tcp` does in a build without
+  `http-server`. With no `--acme-*` flag `validateNetworkOptions` *is* `validateTcpOptions` (a property), and the help of the
+  other options is pinned by hash (`ServeCertificateSpec`).
+- **Keys are made by us, not by the library**, which would write them with the process's umask: `writeSecret` creates the
+  file beside, `O_EXCL` and `0600`, and renames it. The library then finds a key and uses it.
+- One certificate manager per name, each in its thread: a hanging order of one name holds up no other. A manager that throws
+  is started again; nothing in `certificateRun` ends the loop, and `quit` does not wait for it.
+- `authorityFolder` percent-escapes the directory URL into one segment, so staging and production never share an account or a
+  certificate.
+- The library's minimum between two actions on a name is 120 s, whatever the certificate's life; the pebble test signs for
+  300 s so that the renewal comes at 200.
+- `Http.BindLiveTls` takes warp-tls's hooks (the certificate is looked up at each handshake); `Http.BindChallenges` is a
+  listener with `challengeApplication` alone, and does not have the server's `Application` in reach.
+- `/status` and the status document carry `certificates` only when there are some: a server without `--acme-*` answers what it
+  did.
+- **Run**: the provider around an issuer made of `openssl` (failures, a hanging order, a lost key), and `salmon-acme-example`
+  against pebble 2.10.3 in rootless podman for HTTP-01 and TLS-ALPN-01: first certificate, renewal with an `/events` stream
+  kept open, restart without an order, authority gone. **Not run**: Let's Encrypt, staging included; ports 80 and 443; more
+  than one name against an authority; a server up for weeks.
+
 ## `experiments/purescript-purust/`: a PureScript port of the core, compiled with purust (feature `5b569ad9`)
 
 **Not a package of anything**: outside `cabal.project`, outside the `rs/` cargo workspace, built by
@@ -11399,6 +11431,11 @@ my-salmon run serve --http-tcp HOST:PORT --tls-cert FILE --tls-key FILE --token-
                                          # `Authorization: Bearer <token>`; all three files or it refuses;
                                          # a browser signs in at /auth for a session lasting
                                          # --session-lifetime S (12h) / --session-idle S (1h, an open stream is use)
+my-salmon run serve --http-tcp HOST:PORT --token-file FILE --acme-domain NAME --acme-directory URL
+                    --acme-state-dir DIR [--acme-contact EMAIL]
+                    [--acme-challenge http-01|tls-alpn-01] [--acme-http HOST:PORT]
+                                         # the same, ordering and renewing its certificate itself; only in a
+                                         # binary that takes `salmon-ops-acme`
 my-salmon run serve --status-sink PATH|URL [--status-sink-interval S] [--status-sink-host NAME]
                                          # the same, also writing this host's status document to PATH
                                          # (atomically) after every pass and injection, and every S seconds;

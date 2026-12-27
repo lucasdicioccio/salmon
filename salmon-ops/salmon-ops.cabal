@@ -54,6 +54,7 @@ library
                    , Salmon.Actions.Follow.Switch
                    , Salmon.Actions.Help
                    , Salmon.Actions.Serve
+                   , Salmon.Actions.Serve.Certificate
                    , Salmon.Actions.Serve.Events
                    , Salmon.Actions.Serve.HttpBind
                    , Salmon.Actions.Serve.Socket

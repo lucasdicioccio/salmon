@@ -11,6 +11,9 @@ flags mean and refuses them, rather than not knowing them at all.
 module Salmon.Actions.Serve.HttpBind (
     Bind (..),
     TlsBind (..),
+    LiveTlsBind (..),
+    ChallengeBind (..),
+    parseHostPortFor,
     Access (..),
     SessionPolicy (..),
     defaultSessionPolicy,
@@ -19,19 +22,27 @@ module Salmon.Actions.Serve.HttpBind (
 ) where
 
 import Control.Exception (Exception)
+import Control.Monad (when)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as Char8
 import Data.Char (isSpace)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Network.TLS as TLS
 import System.Posix.Files (fileMode, getFileStatus)
 
 {- | Where a server listens. A unix socket needs nothing but its path; TCP
 needs everything in 'TlsBind', and there is deliberately no constructor for
-TCP without it.
+TCP without it. ('BindChallenges' is plain HTTP and is not the server: it
+answers for the proofs of a certificate order and for nothing else.)
 -}
 data Bind
     = BindUnix FilePath
     | BindTls TlsBind
+    | -- | 'BindTls' with certificates that change while it listens
+      BindLiveTls LiveTlsBind
+    | BindChallenges ChallengeBind
     deriving (Show)
 
 {- | A TCP listener: the address to bind, the certificate and key warp-tls
@@ -52,6 +63,52 @@ data TlsBind = TlsBind
     }
     deriving (Show)
 
+{- | 'TlsBind' without files: each handshake asks the hooks for its
+certificate ("Salmon.Actions.Serve.Certificate"), and fails while there is
+none.
+-}
+data LiveTlsBind = LiveTlsBind
+    { liveHost :: String
+    , livePort :: Int
+    , liveHooks :: TLS.ServerHooks -> TLS.ServerHooks
+    , liveToken :: ByteString.ByteString
+    , liveSessions :: SessionPolicy
+    }
+
+instance Show LiveTlsBind where
+    showsPrec d b = showParen (d > 10) (showString "LiveTlsBind " . showsPrec 11 b.liveHost . showChar ' ' . showsPrec 11 b.livePort)
+
+-- | Where HTTP-01 challenges are answered, and the answer for a token.
+data ChallengeBind = ChallengeBind
+    { challengeHost :: String
+    , challengePort :: Int
+    , challengeAnswer :: Text -> IO (Maybe Text)
+    }
+
+instance Show ChallengeBind where
+    showsPrec d b = showParen (d > 10) (showString "ChallengeBind " . showsPrec 11 b.challengeHost . showChar ' ' . showsPrec 11 b.challengePort)
+
+{- | @HOST:PORT@ as the flag's value, with @[v6]:PORT@ for an IPv6 address;
+the port is 0..65535 and the host is never implied.
+-}
+parseHostPortFor :: Text -> String -> Either Text (String, Int)
+parseHostPortFor flag s =
+    case break (== ':') (reverse s) of
+        (portRev, ':' : hostRev) -> do
+            let host = unbracket (reverse hostRev)
+                portText = reverse portRev
+            port <- case reads portText of
+                [(n, "")] | n >= 0 && n <= 65535 -> Right n
+                _ -> Left (flag <> ": not a port: " <> Text.pack (show portText))
+            when (null host) (Left (flag <> ": no host in " <> Text.pack (show s) <> "; spell the address, 0.0.0.0 included"))
+            Right (host, port)
+        _ -> Left (flag <> ": expected HOST:PORT, got " <> Text.pack (show s))
+  where
+    unbracket h
+        | Just inner <- stripBrackets h = inner
+        | otherwise = h
+    stripBrackets ('[' : rest) | not (null rest) && last rest == ']' = Just (init rest)
+    stripBrackets _ = Nothing
 
 {- | What the HTTP surface lets a client do. 'ReadWrite' is every version of
 @--http@ before the choice existed; 'ReadOnly' (@run serve --http-read-only@)

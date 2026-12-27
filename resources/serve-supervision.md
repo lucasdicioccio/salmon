@@ -1199,6 +1199,64 @@ so is a token file others can read, as the server refuses its own. The web
 UI reaches it through `/auth` above. Mutual TLS and a read-only token are
 the spec's own v2.
 
+### A certificate it orders itself: `--acme-domain`
+
+In place of `--tls-cert` and `--tls-key`, a server that has a public name
+can order its certificate from an ACME authority (Let's Encrypt, or one of
+your own) and renew it while it runs:
+
+```sh
+my-salmon run serve \
+    --http-tcp 0.0.0.0:443 --token-file /etc/my-salmon/token \
+    --acme-domain salmon.example.org --acme-contact ops@example.org \
+    --acme-directory letsencrypt-staging --acme-state-dir /var/lib/my-salmon/acme \
+    --acme-challenge http-01 --acme-http 0.0.0.0:80 < /dev/null &
+```
+
+**The binary has to be made for it.** The ACME client is the package
+`salmon-ops-acme`, no dependency of `salmon-ops`; a binary takes it with one
+line, `withAcme` over its `ServeHooks` (`salmon-ops-acme/example/Main.hs`).
+Every binary knows the options; one without the client refuses to start with
+them and says why.
+
+- `--acme-domain` is a name on the certificate request, and may be repeated:
+  each name gets a certificate of its own, and a client asking for another
+  name is shown the first one's. No wildcard, no IP address.
+- `--acme-directory` has **no default**. `letsencrypt` and
+  `letsencrypt-staging` are short for the two real ones; anything else is an
+  `https://` URL. Using it is agreeing to that authority's terms.
+- `--acme-challenge` is `http-01` (the default) or `tls-alpn-01`. With
+  `http-01` the authority connects to port 80 of the name, and `--acme-http`
+  is the address that has to be reached that way. With `tls-alpn-01` it
+  connects to port 443, which has to reach `--http-tcp`, and `--acme-http` is
+  refused. The ports themselves are free, for a forward in front.
+- **The `--acme-http` listener is not the server.** A `GET` for the token of
+  an order under way answers its proof; every other request, `/status` and
+  `/auth` included, gets one same `404`.
+- `--acme-state-dir` keeps, for each authority, the account's key and each
+  name's key and certificate. The directories are `0700` and the keys `0600`
+  from their creation; a key that others can read, or a directory others can
+  write to, stops the start. A restart finds the certificate and orders
+  nothing. **Keep the directory**: authorities limit how many orders a name
+  gets.
+- Until the first certificate is there, TLS handshakes fail; the loop, its
+  machines and the unix sockets are up all along. A renewal is due after two
+  thirds of the certificate's life. The new one is shown to new connections;
+  the open ones, `/events` included, go on.
+- **A failed order stops nothing.** The certificate in use stays, the next
+  attempt is after 2 minutes, then twice as long each time up to 6 hours, and
+  the failure is a line in the log, a `certificate` event, and an entry of
+  `certificates` in `GET /status`, in the status document (`--status-sink`)
+  and after a `status` command. An expired certificate is still shown, for
+  want of a better one.
+- An authority whose own certificate the system does not trust (a test
+  server, a private one) needs `SYSTEM_CERTIFICATE_PATH`.
+- Not with `--once`, nor with `--tls-cert`/`--tls-key`.
+
+It has run against pebble, Let's Encrypt's test server, for both challenges:
+a first certificate, a renewal, a restart. **It has not yet run against
+Let's Encrypt.**
+
 ### The web UI: `GET /`
 
 The same socket serves a page at `/` (its script and stylesheet under

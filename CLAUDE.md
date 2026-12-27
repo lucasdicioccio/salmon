@@ -22,6 +22,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
 - `salmon-ops-recipes`: opinionated recipes built from builtins (`SreBox.*`). No heavy deps.
 - `salmon-ops-recipes-experimental`: recipes needing heavy/unstable deps (`kitchen-sink`,
   `acme-not-a-joke`). **Not** in `cabal.project`; built only via a local `cabal.perso.project` (below).
+- `salmon-ops-acme`: fills `ServeHooks.hookCertificates` so that `run serve` orders and renews its own
+  certificate (`--acme-*`). **Not** in `cabal.project`; built through the tracked `cabal.acme.project`.
 - `salmon-apps`: binaries. `salmon-migrator`, `salmon-pgpair`, `salmon-report` (read-only
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
@@ -52,6 +54,7 @@ cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental   # local file, see below
+cabal test --project-file=cabal.acme.project salmon-ops-acme   # not in `cabal build all`; pebble cases need podman
 (cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
 (cd rs && cargo test -p salmon-gpui)       # the window, headless; needs a recent Rust and GPUI's system libraries
 ```
@@ -188,6 +191,7 @@ my-salmon run up|down|tree|dag      # JSON directive on stdin
 my-salmon run up --ask              # ask a person the open questions; without it they are listed, exit 75
 my-salmon run questions | answer NAME ...
 my-salmon run serve [--listen PATH] [--http PATH] [--http-tcp HOST:PORT --tls-cert F --tls-key F --token-file F]
+                    [--acme-domain NAME --acme-directory URL --acme-state-dir DIR ...]   # instead of --tls-cert/--tls-key
                     [--follow REGISTRY --label L ... [--follow-key K.pub --follow-cache D --follow-switch D]] [--status-sink PATH|URL] [--json]
 ```
 
@@ -203,7 +207,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Area | Code | Spec / guide |
 |---|---|---|
 | Per-node state machines, upkeep, supervision | `Actions/{Concurrent,Upkeep,Serve}.hs`, `Op/{Status,Mailbox,Supervision}.hs` | `specs/per-node-state-machines*.md`, `resources/serve-supervision.md` |
-| serve socket, HTTP, events, web UI, TLS | `Actions/Serve/{Socket,Http,Events,StatusSink}.hs`, `salmon-ops/ui/`, `Client/` | `specs/generic-server.md` |
+| serve socket, HTTP, events, web UI, TLS, its own certificate | `Actions/Serve/{Socket,Http,Events,StatusSink,Certificate}.hs`, `salmon-ops-acme/`, `salmon-ops/ui/`, `Client/` | `specs/generic-server.md` |
 | Pull mode (registries, scheduler, cache, signatures, a document naming its binary) | `Actions/Follow.hs`, `Actions/Follow/` | `specs/pull-mode.md` |
 | Guarded risky operations (preconditions, park, hold siblings) | `Builtin/Guarded.hs`, `Op/Guard.hs` | `specs/pg-patroni.md` |
 | Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |

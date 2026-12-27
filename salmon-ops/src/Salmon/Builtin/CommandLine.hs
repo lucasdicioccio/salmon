@@ -4,7 +4,7 @@
 
 module Salmon.Builtin.CommandLine where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar)
 import Control.Concurrent.STM (atomically, writeTChan)
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -31,7 +31,7 @@ import Options.Applicative
 import qualified Options.Applicative
 import Options.Generic
 import System.Exit (ExitCode (..), exitFailure, exitWith)
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, bracket, try)
 import System.IO (BufferMode (..), Handle, IOMode (AppendMode), hPutStrLn, hSetBuffering, openFile, stderr, stdin, stdout)
 import qualified System.Posix.IO as Posix
 import qualified System.Posix.Signals as Signals
@@ -60,6 +60,8 @@ import qualified Salmon.Actions.Follow.Switch as Switch
 import Salmon.Actions.Help as Help
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Serve as Serve
+import qualified Salmon.Actions.Serve.Certificate as Certificate
+import Salmon.Actions.Serve.Certificate (AcmeOptions (..))
 import qualified Salmon.Actions.Serve.Events as Events
 #ifdef SALMON_HTTP_SERVER
 import qualified Salmon.Actions.Serve.Http as Http
@@ -159,8 +161,9 @@ data RunCommand
       -- Finally @--once@ ('Serve.AfterFirstPass': end after the first
       -- convergence pass and exit with its verdict) and @--linger SECONDS@
       -- (keep the listeners answering reads that long before exiting; only
-      -- with @--once@).
-      RunServe !(Maybe Int) !StartupOptions !Bool !ReportFormat !(Maybe FilePath) ![Text] !FollowOptions !(Maybe FilePath) !(Maybe FilePath) !Int !SinkOptions !TcpOptions !Bool ![Text] !Bool !Bool !(Maybe Int)
+      -- with @--once@). And how @--http-tcp@ gets its certificate by itself
+      -- ('AcmeOptions', 'validateNetworkOptions').
+      RunServe !(Maybe Int) !StartupOptions !Bool !ReportFormat !(Maybe FilePath) ![Text] !FollowOptions !(Maybe FilePath) !(Maybe FilePath) !Int !SinkOptions !TcpOptions !Bool ![Text] !Bool !Bool !(Maybe Int) !AcmeOptions
     | -- | @run serve-check --nonce N@ and the flags of @run serve@: what a
       -- follower runs another binary with before it takes its place
       -- ('Switch.checkCandidate'). Reads, and answers on standard output.
@@ -275,25 +278,51 @@ validateTcpOptions opts =
                 | n > 0 -> Right (Just n)
                 | otherwise -> Left (flag <> ": not a number of seconds: " <> Text.pack (show n) <> " (0 turns it off)")
 
+-- | A network listener that gets its own certificate: 'TcpListen' without the files.
+data AcmeListen = AcmeListen
+    { acmeTcpHost :: !String
+    , acmeTcpPort :: !Int
+    , acmeTokenPath :: !FilePath
+    , acmeSessionPolicy :: !Http.SessionPolicy
+    , acmeWanted :: !Certificate.Wanted
+    }
+    deriving (Eq, Show)
+
+{- | 'validateTcpOptions' and nothing else without an @--acme-*@ flag. With
+one, the certificate is ordered rather than read, so @--tls-cert@ and
+@--tls-key@ are refused beside it, everything still missing is named at
+once, and the listener keeps its token.
+-}
+validateNetworkOptions :: TcpOptions -> AcmeOptions -> Either Text (Maybe (Either TcpListen AcmeListen))
+validateNetworkOptions opts acme
+    | acme == Certificate.noAcme = fmap Left <$> validateTcpOptions opts
+    | not (null files) =
+        Left (Text.intercalate ", " files <> " and " <> given <> " are two ways to have a certificate: give the one or the other")
+    | not (null missing) =
+        Left (given <> ": ordering a certificate also needs " <> Text.intercalate ", " missing)
+    | otherwise = do
+        wanted <- Certificate.validateAcmeOptions acme
+        listen <- validateTcpOptions opts{tcpCert = Just "", tcpKey = Just ""}
+        forM ((,) <$> wanted <*> listen) $ \(w, t) -> do
+            case w.wantedChallenge of
+                Certificate.Http01 host port
+                    | port /= 0 && (host, port) == (t.tcpHost, t.tcpPort) -> Left "--acme-http and --http-tcp are the same address: the challenges are answered over plain HTTP, on a port of their own"
+                _ -> Right ()
+            Right (Right (AcmeListen t.tcpHost t.tcpPort t.tcpTokenPath t.tcpSessionPolicy w))
+  where
+    given = Text.intercalate ", " (Certificate.acmeFlagsGiven acme)
+    files = [flag | (flag, Just _) <- [("--tls-cert", opts.tcpCert), ("--tls-key", opts.tcpKey)]]
+    missing =
+        [flag | (flag, True) <- [("--http-tcp", not (isJust opts.tcpBind)), ("--token-file", not (isJust opts.tcpTokenFile))]]
+            ++ Certificate.acmeFlagsMissing acme
+
+-- | What @run serve@ says to the @--acme-*@ flags in a binary that has nobody to order with.
+acmeUnavailable :: Text
+acmeUnavailable = "this binary cannot order certificates: it was built without a certificate provider (CommandLine.hookCertificates; the salmon-ops-acme package has one). Give --tls-cert and --tls-key instead of the --acme-* options"
+
 -- | @HOST:PORT@, with @[v6]:PORT@ for an IPv6 address; the port is 0..65535.
 parseHostPort :: String -> Either Text (String, Int)
-parseHostPort s =
-    case break (== ':') (reverse s) of
-        (portRev, ':' : hostRev) -> do
-            let host = unbracket (reverse hostRev)
-                portText = reverse portRev
-            port <- case reads portText of
-                [(n, "")] | n >= 0 && n <= 65535 -> Right n
-                _ -> Left ("--http-tcp: not a port: " <> Text.pack (show portText))
-            when (null host) (Left ("--http-tcp: no host in " <> Text.pack (show s) <> "; spell the address, 0.0.0.0 included"))
-            Right (host, port)
-        _ -> Left ("--http-tcp: expected HOST:PORT, got " <> Text.pack (show s))
-  where
-    unbracket h
-        | Just inner <- stripBrackets h = inner
-        | otherwise = h
-    stripBrackets ('[' : rest) | not (null rest) && last rest == ']' = Just (init rest)
-    stripBrackets _ = Nothing
+parseHostPort = Http.parseHostPortFor "--http-tcp"
 
 {- | @--status-sink PATH|URL@, @--status-sink-interval SECONDS@ (default
 'StatusSink.defaultInterval') and @--status-sink-host NAME@: where this
@@ -567,6 +596,7 @@ runCommandParser =
                             "With --once: after the pass, keep --listen, --http and --http-tcp up this long (reads answer from the final state, commands are refused) before exiting, so a client such as salmon-tui can show the end state."
                     )
                 )
+            <*> acmeOptionsP
     startupOptionsP =
         StartupOptions
             <$> ( not
@@ -629,6 +659,51 @@ runCommandParser =
                     ( long "session-idle"
                         <> Options.Applicative.metavar "SECONDS"
                         <> Options.Applicative.help "How long a browser's sign-in on --http-tcp lasts with nothing using it; an open event stream counts as use (default 3600, 1h; 0 for no limit)."
+                    )
+                )
+    acmeOptionsP =
+        AcmeOptions
+            <$> many
+                ( strOption
+                    ( long "acme-domain"
+                        <> Options.Applicative.metavar "NAME"
+                        <> Options.Applicative.help
+                            "Get and renew a certificate for NAME from an ACME authority, in place of --tls-cert and --tls-key (repeatable, one certificate each; the first is also shown to clients that ask for another name). Needs --http-tcp, --token-file, --acme-directory, --acme-state-dir, and --acme-http for http-01. Only in a binary built with a certificate provider."
+                    )
+                )
+            <*> many
+                ( strOption
+                    ( long "acme-contact"
+                        <> Options.Applicative.metavar "EMAIL"
+                        <> Options.Applicative.help "An address the ACME authority may write to about the account (repeatable)."
+                    )
+                )
+            <*> optional
+                ( strOption
+                    ( long "acme-directory"
+                        <> Options.Applicative.metavar "URL"
+                        <> Options.Applicative.help "The ACME authority: letsencrypt, letsencrypt-staging, or the https:// URL of its directory. No default. Ordering accepts its terms of service."
+                    )
+                )
+            <*> optional
+                ( strOption
+                    ( long "acme-state-dir"
+                        <> Options.Applicative.metavar "DIR"
+                        <> Options.Applicative.help "Where the account key, the certificates and their keys are kept (absolute; made for this user only if it is not there)."
+                    )
+                )
+            <*> optional
+                ( strOption
+                    ( long "acme-challenge"
+                        <> Options.Applicative.metavar "TYPE"
+                        <> Options.Applicative.help "How the names are proven: http-01 (the default; the authority asks port 80, see --acme-http) or tls-alpn-01 (it asks port 443, which must lead to --http-tcp)."
+                    )
+                )
+            <*> optional
+                ( strOption
+                    ( long "acme-http"
+                        <> Options.Applicative.metavar "HOST:PORT"
+                        <> Options.Applicative.help "Where http-01 challenges are answered, over plain HTTP; port 80 of every name must lead there. Anything but a challenge of an order under way is a 404."
                     )
                 )
     sinkOptionsP =
@@ -1004,10 +1079,13 @@ data ServeHooks = ServeHooks
     , hookHangupFetches :: !Bool
     -- ^ whether @SIGHUP@ is @fetch@ whenever something is followed; with
     -- @--follow-switch@ it always is
+    , hookCertificates :: !(Maybe Certificate.Provider)
+    -- ^ who orders the certificates of the @--acme-*@ options; 'Nothing'
+    -- refuses them
     }
 
 defaultServeHooks :: ServeHooks
-defaultServeHooks = ServeHooks [] Nothing True [] Nothing Nothing Nothing False
+defaultServeHooks = ServeHooks [] Nothing True [] Nothing Nothing Nothing False Nothing
 
 {- | Where @--follow-switch@ keeps binaries, if these are the flags of a @run
 serve@ that has it; a reason when it is given with flags it cannot go with.
@@ -1016,7 +1094,7 @@ binary would have nothing to go on from.
 -}
 switchDirectory :: RunCommand -> Either Text (Maybe FilePath)
 switchDirectory = \case
-    RunServe _ _ _ _ followDir _ o _ _ _ _ _ _ _ _ once _
+    RunServe _ _ _ _ followDir _ o _ _ _ _ _ _ _ _ once _ _
         | Just dir <- o.followSwitch -> do
             needs (isJust followDir) "a --follow REGISTRY whose documents may name a binary"
             needs (not (null o.followKeys)) "at least one --follow-key: an unsigned document must not choose what program runs"
@@ -1148,7 +1226,9 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             withGraph (\op -> computedTreeDag (injectRemoteSubgraphs 0 op) >>= Dot.printDagCograph)
         (Run (RunServeCheck nonce serving)) -> case (serving, switchDirectory serving) of
             (_, Left why) -> hPutStrLn stderr (Text.unpack why) >> exitFailure
-            (RunServe _ _ _ _ (Just addr) labels followOptions _ _ _ _ _ _ _ _ _ _, Right (Just dir)) -> do
+            (RunServe _ _ _ _ (Just addr) labels followOptions _ _ _ _ _ _ _ _ _ _ acme, Right (Just dir)) -> do
+                when (acme /= Certificate.noAcme && not (isJust hooks.hookCertificates)) $
+                    Text.hPutStrLn stderr acmeUnavailable >> exitFailure
                 lbls <- either (\why -> hPutStrLn stderr (Text.unpack why) >> exitFailure) pure (traverse Follow.mkLabel labels)
                 _ <- either (\why -> hPutStrLn stderr (Text.unpack why) >> exitFailure) pure (Registry.parseAddress (Text.pack addr))
                 keys <- loadFollowKeys followOptions
@@ -1157,7 +1237,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                     Right a -> LBysteString.putStr (encode a <> "\n")
                     Left why -> traverse_ (Text.hPutStrLn stderr) why >> exitFailure
             _ -> hPutStrLn stderr "run serve-check: nothing to check without --follow-switch" >> exitFailure
-        (Run serving@(RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger)) -> do
+        (Run serving@(RunServe maxConcurrency startup noAutoConverge fmt followDir labels followOptions listen http eventsRing sinkOptions tcpOptions httpReadOnly wins overrideWins once linger acmeOptions)) -> do
             reportByLine
             -- first of all: with --follow-switch this may become another
             -- program, which starts from here again
@@ -1200,27 +1280,46 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                 exitFailure
             -- the network listener is refused before anything is bound or
             -- read: the flags as a whole, then the token file itself
-            tcp <- case validateTcpOptions tcpOptions of
+            network <- case validateNetworkOptions tcpOptions acmeOptions of
                 Left err -> do
                     hPutStrLn stderr (Text.unpack err)
                     exitFailure
                 Right t -> pure t
+            when (once && acmeOptions /= Certificate.noAcme) $ do
+                hPutStrLn stderr "--acme-domain needs a loop that goes on, to renew what it orders: not with --once"
+                exitFailure
             -- and so is a socket path no unix address can hold, which
             -- would otherwise surface as network's own crash from bind
             forM_ [(flag, path) | (flag, Just path) <- [("--listen", listen), ("--http", http)]] $ \(flag, path) ->
                 when (length path >= Socket.unixPathMax) $ do
                     hPutStrLn stderr (flag <> " " <> path <> " is " <> show (length path) <> " characters; a unix socket path holds at most " <> show (Socket.unixPathMax - 1) <> " (pick a shorter one, e.g. under /run or /tmp)")
                     exitFailure
-            tlsBinds <- forM (maybe [] pure tcp) $ \t -> do
-                token <- Http.readTokenFile t.tcpTokenPath
-                case token of
-                    Left (Http.TokenFileReadable path) -> do
-                        hPutStrLn stderr ("--token-file " <> path <> " is readable by others; a token anyone on the box can read is not one (chmod 600 it)")
-                        exitFailure
-                    Left (Http.TokenFileEmpty path) -> do
-                        hPutStrLn stderr ("--token-file " <> path <> " is empty")
-                        exitFailure
-                    Right tok -> pure (Http.BindTls (Http.TlsBind t.tcpHost t.tcpPort t.tcpCertFile t.tcpKeyFile tok t.tcpSessionPolicy))
+            let readToken tokenPath = do
+                    token <- Http.readTokenFile tokenPath
+                    case token of
+                        Left (Http.TokenFileReadable path) -> do
+                            hPutStrLn stderr ("--token-file " <> path <> " is readable by others; a token anyone on the box can read is not one (chmod 600 it)")
+                            exitFailure
+                        Left (Http.TokenFileEmpty path) -> do
+                            hPutStrLn stderr ("--token-file " <> path <> " is empty")
+                            exitFailure
+                        Right tok -> pure tok
+            -- who orders the certificates, if this server gets its own: set
+            -- up here, ordering nothing until the listeners are up
+            (certificates, tlsBinds) <- case network of
+                Nothing -> pure (Nothing, [])
+                Just (Left t) -> do
+                    tok <- readToken t.tcpTokenPath
+                    pure (Nothing, [Http.BindTls (Http.TlsBind t.tcpHost t.tcpPort t.tcpCertFile t.tcpKeyFile tok t.tcpSessionPolicy)])
+                Just (Right t) -> do
+                    provider <- maybe (Text.hPutStrLn stderr acmeUnavailable >> exitFailure) pure hooks.hookCertificates
+                    tok <- readToken t.acmeTokenPath
+                    certs <- either (\why -> Text.hPutStrLn stderr why >> exitFailure) pure =<< provider t.acmeWanted
+                    pure
+                        ( Just certs
+                        , Http.BindLiveTls (Http.LiveTlsBind t.acmeTcpHost t.acmeTcpPort certs.certificateHooks tok t.acmeSessionPolicy)
+                            : [Http.BindChallenges (Http.ChallengeBind host port certs.certificateAnswer) | Certificate.Http01 host port <- [t.acmeWanted.wantedChallenge]]
+                        )
             let binds = [Http.BindUnix path | Just path <- [http]] ++ tlsBinds
             -- a flag that would restrict nothing is refused, like the TLS
             -- files without --http-tcp, rather than silently a no-op
@@ -1349,13 +1448,21 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                 withMaybe (nonEmptyList binds) (\bs -> Http.withHttpServerAccess Events.defaultConfig{Events.configRing = eventsRing} access bs (seedHelpText (parseRecord :: Parser seed)) (maybe (pure Serve.Interactive) Serve.followedMode onFetch)) $ \mserver -> do
                     -- exactly one line, once the listener is up, saying what
                     -- is now reachable from the network and on what terms
-                    forM_ tcp $ \t ->
-                        hPutStrLn stderr ("serve: exposing HTTP on " <> t.tcpHost <> ":" <> show t.tcpPort <> " with TLS, token from " <> t.tcpTokenPath)
+                    forM_ network $ \case
+                        Left t -> hPutStrLn stderr ("serve: exposing HTTP on " <> t.tcpHost <> ":" <> show t.tcpPort <> " with TLS, token from " <> t.tcpTokenPath)
+                        Right t -> do
+                            hPutStrLn stderr ("serve: exposing HTTP on " <> t.acmeTcpHost <> ":" <> show t.acmeTcpPort <> " with TLS, certificates from " <> Text.unpack t.acmeWanted.wantedDirectory <> ", token from " <> t.acmeTokenPath)
+                            forM_ [(host, port) | Certificate.Http01 host port <- [t.acmeWanted.wantedChallenge]] $ \(host, port) ->
+                                hPutStrLn stderr ("serve: answering certificate challenges, and nothing else, over HTTP on " <> host <> ":" <> show port)
+                    forM_ certificates $ \c -> do
+                        forM_ mserver (`Http.serverCertificates` c.certificateStatuses)
+                        forM_ msink (`StatusSink.sinkCertificates` c.certificateStatuses)
                     let (serveR0, r0) = reportersOver tagged
                         base = case mlistener of
                             Nothing -> (contramap Serve.attributed serveR0, contramap Serve.attributed r0)
                             Just listener -> Socket.listenerReporters listener tagged
-                        (serveR', r') = maybe base (`Http.serverReporters` base) mserver
+                        (serveR1, r') = maybe base (`Http.serverReporters` base) mserver
+                        serveR' = maybe id sayingCertificates certificates serveR1
                         observe acc = do
                             traverse_ (`Http.serverObserver` acc) mserver
                             traverse_ (`StatusSink.sinkObserver` acc) msink
@@ -1384,7 +1491,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                     forM_ switching $ \sw -> do
                         Switch.switchReporter sw (runReporter followR . Follow.Binary)
                         forM_ mserver (`Http.serverBinaryStatus` (Just <$> Switch.switchStatus sw))
-                    void $
+                    void . maybe id (ordering serveR') certificates $
                         Serve.serveSayingEnding
                             (fromMaybe (if once then Serve.AfterFirstPass else Serve.UntilQuit) hooks.hookEnding)
                             (if overrideWins then Window.noWindows else Window.windowsAt (rights (map Window.parseWindow wins)))
@@ -1452,6 +1559,23 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             LBysteString.putStr $ encode dir
   where
     nat = pure . runIdentity
+
+    -- what `status` answers is followed by the certificates, to whoever asked
+    sayingCertificates :: Certificate.Certificates -> Reporter (Serve.Attributed Serve.Report) -> Reporter (Serve.Attributed Serve.Report)
+    sayingCertificates c r1 = ReporterM $ \rep -> do
+        runReporter r1 rep
+        case Serve.attributed rep of
+            Serve.StatusReport{} -> traverse_ (\st -> runReporter r1 (Serve.CertificateReport st <$ rep)) =<< c.certificateStatuses
+            _ -> pure ()
+
+    -- orders and renews beside the loop. It is told to stop at the end and
+    -- not waited for: a look-up or a request under way must not hold `quit`.
+    ordering :: Reporter (Serve.Attributed Serve.Report) -> Certificate.Certificates -> IO a -> IO a
+    ordering r1 c act =
+        bracket
+            (forkIO (c.certificateRun (runReporter r1 . Serve.Attributed Nothing . Serve.CertificateReport)))
+            (void . forkIO . killThread)
+            (const act)
 
     cannotApply :: Follow.Document -> [Text]
     cannotApply doc = maybe [] ($ doc) hooks.hookDocument <> unreadableSeeds (Proxy @seed) (Proxy @directive) doc
