@@ -6,11 +6,12 @@ module Salmon.Actions.UpDown (
     Verdict (..),
 ) where
 
-import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
-import Control.Monad (forM_, when)
+import Control.Concurrent.STM (atomically, orElse, retry)
+import Control.Exception (SomeAsyncException, SomeException, fromException, onException, throwIO, try)
+import Control.Monad (forM_, unless, when)
 import Data.Maybe (isJust)
 import Data.Dynamic (Dynamic)
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -21,12 +22,14 @@ import System.Directory (doesDirectoryExist, doesFileExist)
 
 import Salmon.FoldBranch
 import Salmon.Op.Actions
+import Salmon.Op.Aside (Standing (..), Stood (..), takeTurn)
 import qualified Salmon.Op.Contained as Contained
 import Salmon.Op.Dag (Dag)
 import Salmon.Op.Mailbox (Instruction)
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.Eval
 import Salmon.Op.OpGraph
+import Salmon.Op.PassHint (standsAside)
 import Salmon.Op.Question (AwaitingAnswer (..), Cause, Verdict (..))
 import qualified Salmon.Op.Question as Question
 import Salmon.Op.Ref
@@ -290,13 +293,18 @@ graphs gets here through 'Dag.fromMagma'.
 Termination is structural in the finite 'Dag.Dag' this walks: one attempt per
 node, no retries, no waiting. That is what keeps @run up@ a command that
 returns rather than a supervisor.
+
+One node at a time, but for the wait at the end of an @up@ that has one
+("Salmon.Op.Aside", and the node says so with 'Salmon.Op.PassHint.StandsAside'):
+the walk goes on with other nodes meanwhile, and takes the node up again when
+its wait is over, before the next node or, with none left to start, then.
 -}
 upDag ::
     forall ext.
     ( HasField "up" ext (IO ())
     , HasField "check" ext (IO CheckResult)
     , HasField "ref" ext Ref
-    , -- read for the 'Contained.Contained' marker only
+    , -- read for the 'Contained.Contained' marker and the hints only
       HasField "dynamics" ext [Dynamic]
     ) =>
     Gate ext ->
@@ -320,11 +328,11 @@ upDagOutcome ::
     Dag ext ->
     IO Outcome
 upDagOutcome gate r dag =
-    walk r dag Dag.dependenciesOf Dag.dependantsOf (Dag.leaves dag) (containedIn dag) apply
+    walk r dag (Dag.dagGatherings dag) Dag.dependenciesOf Dag.dependantsOf (Dag.leaves dag) (containedIn dag) apply
   where
     -- returns why this node did not come up, if it did not, so that its
     -- dependants are not run against an unmet precondition.
-    apply :: Act ext -> IO (Maybe Cause)
+    apply :: Act ext -> IO Step
     apply act = do
         wanted <- gate act
         st <- case wanted of
@@ -333,18 +341,49 @@ upDagOutcome gate r dag =
         case st of
             Skippable -> do
                 runReporter r (Skip act)
-                pure Nothing
+                pure (Settled Nothing)
             Required -> do
                 runReporter r (Eval act)
-                result <- trySync act.extension.up
-                case result of
-                    Left e -> do
-                        let (rep, cause) = notUp act e
-                        runReporter r rep
-                        pure (Just cause)
-                    Right () -> do
-                        runReporter r (Done act)
-                        pure Nothing
+                if standsAside act.extension.dynamics
+                    then takeTurn act.extension.up >>= stood act
+                    else Settled <$> (trySync act.extension.up >>= ended act)
+
+    stood :: Act ext -> Stood -> IO Step
+    stood act (Finished result) = Settled <$> ended act result
+    stood act (StandingAside s) = pure (Later s (stood act))
+
+    ended :: Act ext -> Either SomeException () -> IO (Maybe Cause)
+    ended act result =
+        case result of
+            Left e -> do
+                let (rep, cause) = notUp act e
+                runReporter r rep
+                pure (Just cause)
+            Right () -> do
+                runReporter r (Done act)
+                pure Nothing
+
+-- | How far applying a node has come: 'walk' is told why it is not as
+-- wanted, if it is not, or gets the wait it stands aside for and what to
+-- make of the rest.
+data Step
+    = Settled !(Maybe Cause)
+    | Later !Standing !(Stood -> IO Step)
+
+{- | The gatherings a walk has to wait for, cut to the nodes of the 'Dag': one
+with nothing to wait for, or nobody waiting, is none.
+-}
+standingGatherings :: Dag ext -> [Dag.Gathering] -> [Dag.Gathering]
+standingGatherings dag gathered =
+    [ Dag.Gathering first next
+    | Dag.Gathering f n <- gathered
+    , let first = Set.intersection f known
+    , let next = Set.intersection n known
+    , not (Set.null first)
+    , not (Set.null next)
+    ]
+  where
+    known = Map.keysSet (Dag.dagNodes dag)
 
 {- | How an @up@ that threw is reported, and what it means for the nodes
 standing on it: 'Waiting' for 'AwaitingAnswer', 'Failed' for anything else.
@@ -382,6 +421,14 @@ succeeded. After the walk, every node that did not come up and whose failure
 stopped at one is reported 'Contained', and only the others make the walk
 return 'False'.
 
+A gathering ('Dag.Gathering') is one more thing its later nodes wait for, over
+once all its first ones have settled, however they did: it orders, and blocks
+nobody.
+
+A node may stand aside ('Later'): it has not settled, and the walk goes on
+with those that are ready. Before each of them, and once there is none left,
+the nodes whose wait is over are taken up again, one at a time.
+
 The final sweep is what a walk over a 'Dag.Dag' needs and a walk over a
 'Cofree' did not: an edge set can describe a cycle, and a node on one never
 reaches a count of zero. Reporting those 'Blocked' turns "silently did
@@ -392,45 +439,96 @@ walk ::
     (HasField "ref" ext Ref) =>
     Reporter (Report ext) ->
     Dag ext ->
+    [Dag.Gathering] ->
     (Dag ext -> Ref -> [Ref]) ->
     (Dag ext -> Ref -> [Ref]) ->
     [Ref] ->
     (Ref -> Bool) ->
-    (Act ext -> IO (Maybe Cause)) ->
+    (Act ext -> IO Step) ->
     IO Outcome
-walk r dag ready release start contained apply = do
+walk r dag gathered ready release start contained apply = do
     let order = Dag.dagOrder dag
-    countRef <- newIORef (Map.fromList [(aref, length (ready dag aref)) | aref <- order])
+        gates = zip [0 :: Int ..] (standingGatherings dag gathered)
+        -- how many gatherings a node waits for, and which ones wait for it
+        waitsFor = Map.fromListWith (+) [(aref, 1 :: Int) | (_, g) <- gates, aref <- Set.toList (Dag.gatherThen g)]
+        gatesOf = Map.fromListWith (<>) [(aref, [i]) | (i, g) <- gates, aref <- Set.toList (Dag.gatherFirst g)]
+        behind = Map.fromList [(i, Dag.gatherThen g) | (i, g) <- gates]
+        gatesWaited aref = Map.findWithDefault 0 aref waitsFor
+    countRef <- newIORef (Map.fromList [(aref, length (ready dag aref) + gatesWaited aref) | aref <- order])
+    gateRef <- newIORef (Map.fromList [(i, Set.size (Dag.gatherFirst g)) | (i, g) <- gates])
+    -- the nodes standing aside, the oldest first
+    asideRef <- newIORef ([] :: [(Ref, Standing, Stood -> IO Step)])
     -- why each node that must not run must not
     blockedRef <- newIORef (Map.empty :: Map.Map Ref Cause)
     doneRef <- newIORef (Set.empty :: Set Ref)
     -- the nodes that did not reach what this walk wanted, and why
     notOkRef <- newIORef (Map.empty :: Map.Map Ref Cause)
     let
-        -- why what this node would release must be blocked, if it must
-        processNode :: Act ext -> IO (Maybe Cause)
+        processNode :: Act ext -> IO Step
         processNode act = do
             let aref = act.extension.ref
             blocked <- Map.lookup aref <$> readIORef blockedRef
-            notOk <- case blocked of
+            case blocked of
                 Just cause -> do
                     runReporter r (Blocked act)
-                    pure (Just cause)
+                    pure (Settled (Just cause))
                 Nothing -> apply act
-            forM_ notOk $ \cause -> modifyIORef' notOkRef (Map.insert aref cause)
-            pure (if contained aref then Nothing else notOk)
 
         processReady :: Ref -> IO ()
         processReady aref = do
+            takeUp
             modifyIORef' doneRef (Set.insert aref)
-            stop <- maybe (pure Nothing) processNode (Dag.representativeOf dag aref)
+            maybe (pure (Settled Nothing)) processNode (Dag.representativeOf dag aref) >>= proceed aref
+
+        proceed :: Ref -> Step -> IO ()
+        proceed aref (Later s next) = modifyIORef' asideRef (<> [(aref, s, next)])
+        proceed aref (Settled notOk) = do
+            forM_ notOk $ \cause -> modifyIORef' notOkRef (Map.insert aref cause)
+            -- why what this node would release must be blocked, if it must
+            let stop = if contained aref then Nothing else notOk
             forM_ (release dag aref) $ \d -> do
                 forM_ stop $ \cause -> modifyIORef' blockedRef (Map.insertWith (<>) d cause)
-                n <- atomicModifyIORef' countRef $ \m ->
-                    let k = Map.findWithDefault 0 d m - 1 in (Map.insert d k m, k)
-                when (n == 0) $ processReady d
+                oneLess d
+            forM_ (Map.findWithDefault [] aref gatesOf) $ \i -> do
+                n <- atomicModifyIORef' gateRef $ \m ->
+                    let k = Map.findWithDefault 0 i m - 1 in (Map.insert i k m, k)
+                when (n == 0) $ do
+                    let next = Map.findWithDefault Set.empty i behind
+                    mapM_ oneLess (filter (`Set.member` next) order)
 
-    mapM_ processReady start
+        oneLess :: Ref -> IO ()
+        oneLess d = do
+            n <- atomicModifyIORef' countRef $ \m ->
+                let k = Map.findWithDefault 0 d m - 1 in (Map.insert d k m, k)
+            when (n == 0) $ processReady d
+
+        -- the nodes aside whose wait is over, until there is none
+        takeUp :: IO ()
+        takeUp = do
+            waiting <- readIORef asideRef
+            unless (null waiting) $ do
+                over <- atomically ((Just <$> firstOver waiting) `orElse` pure Nothing)
+                forM_ over $ \aref -> goOnWith aref >> takeUp
+
+        -- every node aside, waiting for them
+        drain :: IO ()
+        drain = do
+            waiting <- readIORef asideRef
+            unless (null waiting) $ atomically (firstOver waiting) >>= goOnWith >> drain
+
+        firstOver waiting = foldr (\(aref, s, _) other -> (aref <$ s.wantsTurn) `orElse` other) retry waiting
+
+        goOnWith :: Ref -> IO ()
+        goOnWith aref = do
+            (mine, others) <- (\w -> ([x | x@(a, _, _) <- w, a == aref], [x | x@(a, _, _) <- w, a /= aref])) <$> readIORef asideRef
+            forM_ mine $ \(_, s, next) -> do
+                stoodNow <- s.goOn
+                writeIORef asideRef others
+                next stoodNow >>= proceed aref
+
+    -- a pass cut short leaves no wait behind it
+    (mapM_ processReady [aref | aref <- start, gatesWaited aref == 0] >> drain)
+        `onException` (readIORef asideRef >>= mapM_ (\(_, s, _) -> s.abandon))
 
     -- anything a cycle kept from ever becoming ready.
     reached <- readIORef doneRef
@@ -628,7 +726,7 @@ downDag gate r dag =
     <$>
     -- nothing is contained going down: a node whose @down@ failed is still
     -- standing, marked or not.
-    walk r dag Dag.dependantsOf Dag.dependenciesOf (Dag.roots dag) (const False) apply
+    walk r dag [] Dag.dependantsOf Dag.dependenciesOf (Dag.roots dag) (const False) (fmap Settled . apply)
   where
     -- returns a cause iff the node is still standing, so its predecessors
     -- must not be pulled out from under it.

@@ -41,6 +41,7 @@ import qualified Salmon.Op.Concurrency as Concurrency
 import Salmon.Op.Configure
 import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.PassPhase (PassPhase (..))
+import qualified Salmon.Op.Gather as Gather
 import qualified Salmon.Op.PassPhase as PassPhase
 import Salmon.Op.Ref (Ref)
 import Salmon.Op.Rewrite (Phase (..), Rewrite, Rewritten)
@@ -1756,9 +1757,10 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
     {- | The registered rewrites, then the two-phase barrier
     ("Salmon.Op.PassPhase"), last so that it reads the tags of the nodes
     the other rewrites left in place. The identity on a graph with no
-    node marked build or deploy. -}
+    node marked build or deploy. Then the order that has like things done
+    together ("Salmon.Op.Gather"), which reads the edges all of them left. -}
     rewrites :: [Rewrite Extension]
-    rewrites = rewrites0 <> [PassPhase.barrier]
+    rewrites = rewrites0 <> [PassPhase.barrier, Gather.gather]
 
     {- | @run down@: nothing is wanted up, which is what makes a
     direction-aware rewrite emit a teardown batch here and an install batch

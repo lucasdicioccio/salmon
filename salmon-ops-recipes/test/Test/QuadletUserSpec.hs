@@ -63,7 +63,7 @@ import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Reporter (ReporterM (..), silent)
-import Test.Harness (runDownCapturing, runUpCapturing, withTempDir)
+import Test.Harness (runDownCapturing, runUpCapturing, runUpGathered, withTempDir)
 
 tests :: TestTree
 tests =
@@ -79,6 +79,9 @@ tests =
         , testCaseSteps "two changed quadlets, one reload: the one not restarted is not skipped" $ \step ->
             withUserQuadlets $ \unitDir ->
                 withFreshContainer unitDir $ \a -> withFreshContainer unitDir $ \b -> sharedReload step a b
+        , testCaseSteps "several containers in one pass: one reload, watched at the same time, and the one that dies fails alone" $ \step ->
+            withUserQuadlets $ \unitDir ->
+                withFreshContainer unitDir $ \a -> withFreshContainer unitDir $ \b -> withFreshContainer unitDir $ \c -> watchedTogether step a b c
         , testCaseSteps "a rotated env file behind a failed predecessor, reloaded by a sibling, is not skipped" $ \step ->
             withUserQuadlets $ \unitDir ->
                 withFreshContainer unitDir $ \a -> withFreshContainer unitDir $ \b -> rotatedEnv step a b
@@ -208,6 +211,64 @@ lifecycle step c = do
     assertEqual "the generated unit outlived its file" "not-found" load
     leftover <- doesFileExist fragment
     assertBool ("the generator's output is still on disk at " <> fragment) (not leftover)
+
+{- | Three containers held to stay up, run as the command line runs them
+('runUpGathered'); the second one exits after a second. "At the same time" is
+read off the reports: all three were begun before any was done.
+-}
+watchedTogether :: (String -> IO ()) -> Quadlet.Container -> Quadlet.Container -> Quadlet.Container -> IO ()
+watchedTogether step a0 b0 c0 = do
+    let holding c = c{Quadlet.containerReady = Just (Quadlet.stillUp 8)}
+        (a, b, c) = (holding a0, holding b0, holding c0)
+        dying = b{Quadlet.containerExec = ["sh", "-c", "sleep 1; exit 3"]}
+        moved = c{Quadlet.containerExec = ["sleep", "1000"]}
+        refs = [mkRef "systemd-unit" (Quadlet.serviceTarget x) | x <- [a, b, c]]
+        pass xs = do
+            ref <- newIORef (0 :: Int)
+            let r = ReporterM $ \rep -> case rep of
+                    Systemd.CallSystemCtl (Systemd.DaemonReload _) call | started call -> modifyIORef' ref (+ 1)
+                    _ -> pure ()
+                started (Binary.CommandStart _) = True
+                started (Binary.Requested _ call) = started call
+                started _ = False
+            reports <- runUpGathered (op "all" (deps [Quadlet.quadletContainer r ignoreTrack ignoreTrack x | x <- xs]) $ \x -> x{ref = mkRef "all" ()})
+            reloads <- readIORef ref
+            step (show reloads <> " reload(s); " <> show [(act.shorthand, e) | UpDown.Failed act e <- reports])
+            pure (reports, reloads)
+        ofContainers reports = [e | rep <- reports, Just e <- [event rep]]
+        event :: UpDown.Report Extension -> Maybe String
+        event rep = case rep of
+            UpDown.Eval act | act.extension.ref `elem` refs -> Just "begun"
+            UpDown.Done act | act.extension.ref `elem` refs -> Just "done"
+            UpDown.Failed act _ | act.extension.ref `elem` refs -> Just "failed"
+            _ -> Nothing
+        invocations = traverse (`showProperty` "InvocationID") [a, b, c]
+    step "three new ones, the second exits after a second"
+    (first, reloads) <- pass [a, dying, c]
+    assertEqual "reloads" 1 reloads
+    assertEqual "" ["begun", "begun", "begun", "failed", "done", "done"] (ofContainers first)
+    assertEqual "the one that failed" [mkRef "systemd-unit" (Quadlet.serviceTarget b)] [act.extension.ref | UpDown.Failed act _ <- first]
+    assertEqual "" ["active", "active"] =<< traverse (`showProperty` "ActiveState") [a, c]
+    i1 <- invocations
+    step "it is mended: one reload, the others are left alone"
+    (second, reloads2) <- pass [a, b, c]
+    assertUp second
+    assertEqual "reloads" 1 reloads2
+    i2 <- invocations
+    assertEqual "restarted" [False, True, False] (zipWith (/=) i1 i2)
+    step "nothing changed"
+    (third, reloads3) <- pass [a, b, c]
+    assertEqual "" ([], 0) (ofContainers third, reloads3)
+    step "one stopped by somebody: started without a reload"
+    void (readProcessWithExitCode "systemctl" ["--user", "stop", Text.unpack (Quadlet.serviceTarget a)] "")
+    (fourth, reloads4) <- pass [a, b, c]
+    assertUp fourth
+    assertEqual "" (["begun", "done"], 0) (ofContainers fourth, reloads4)
+    step "one changed, applied alone: its new command runs"
+    (fifth, reloads5) <- pass [moved]
+    assertUp fifth
+    assertEqual "" (["begun", "done"], 1) (ofContainers fifth, reloads5)
+    assertEqual "" (Just "[sleep 1000]") =<< podmanInspect moved "{{.Config.Cmd}}"
 
 restarts :: (String -> IO ()) -> Quadlet.Container -> IO ()
 restarts step c0 = withTempDir $ \dir -> withLocalTag $ \alias -> do

@@ -454,6 +454,7 @@ dagOf root =
                 (Map.fromList [(r, []) | (r, _, _) <- entriesRev])
         , dagOrderRev = [r | (r, _, _) <- entriesRev]
         , dagConflicts = []
+        , dagGatherings = []
         }
   where
     entriesRev :: [(Ref, Act Extension, [Ref])]

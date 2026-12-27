@@ -214,7 +214,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Pull mode (registries, scheduler, cache, signatures, a document naming its binary) | `Actions/Follow.hs`, `Actions/Follow/` | `specs/pull-mode.md` |
 | Guarded risky operations (preconditions, park, hold siblings) | `Builtin/Guarded.hs`, `Op/Guard.hs` | `specs/pg-patroni.md` |
 | Asking a person (questions, answers, `--ask`); Google's consent screen | `Builtin/Question.hs`, `Actions/Ask.hs`, `Op/Question.hs`, `Nodes/Gcp/ConsentScreen.hs` | `specs/prompting-a-person.md` |
-| Query, selectors, rewrites | `Actions/Query.hs`, `Op/Rewrite.hs` | `specs/advance-querying.md` |
+| Query, selectors, rewrites, one systemd reload a pass | `Actions/Query.hs`, `Op/{Rewrite,Gather}.hs` | `specs/advance-querying.md` |
 | Graph fixture and scaling profiles | `Test.GraphFixture`, `salmon-ops-recipes/bench/GraphProfiles.hs` | `resources/graph-profiles.md` |
 | What 1000 services cost on one machine: apply times, memory, what breaks first | `experiments/service-scale/` | `resources/service-scale.md` |
 | Processes, output routing, node logs, daemons | `Builtin/Nodes/{Binary,Daemon,Detached}.hs`, `Builtin/NodeLog.hs` | `specs/salmon-as-init.md` |

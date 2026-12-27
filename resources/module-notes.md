@@ -7409,6 +7409,39 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   dry run: a `--once` pass with the same gate), showing the phase on `/dag`/`run tree`, and tagging
   builtins: `Podman.imageHasId` (PR 219) is meant to be tagged build and `Podman.pushImageId`
   (PR 223) deploy by the recipe that declares them; no builtin tags itself.
+- **`Op/Gather.hs`, `Op/PassHint.hs`, `Op/Aside.hs`, `Builtin/Together.hs`** (feature 389d3cac): one systemd reload a
+  pass, and containers watched together. Always on: `CommandLine` registers `Gather.gather` after the barrier.
+  - **Order, not edges.** A node says `Prepares name` (unit files) or `Uses name` (services, timers, jobs, quadlets) in
+    `dynamics`, filtered out of the representative like a `PassPhase`. The rewrite adds `Dag.dagGatherings`: all of
+    `gatherFirst` *settle* (come up, fail, are blocked or skipped) before any of `gatherThen` starts. An edge would block
+    every service of the machine behind one unwritable file, and files x services of them is quadratic. No node is
+    introduced either: under `serve` it would have no state and no declaration. `run tree`/`dag`, `/dag` and `query` show
+    what they did. Files that stand on a running service go to a later round (`places`), so gatherings and edges
+    never make a cycle. `run down`, `Upkeep` and a bare `upTree` ignore gatherings.
+  - **Nothing depends on the order for being right.** A service's `up` runs `Systemd.loadingUnit`: ask systemd whether it
+    holds the unit as written, and reload only if not (asked again under a lock per scope). There is no "reload was done"
+    flag, in memory or on disk, so a crash, a failed reload, `--only`, or a nested `upTree` need no care.
+  - **The note of an outdated unit** (`Systemd.writingUnit`, `/run/salmon/outdated-units/UNIT`, or under
+    `$XDG_RUNTIME_DIR/salmon` for a user): with all files written first, the first reload clears `NeedDaemonReload` for
+    services not restarted yet, and `checkService` would skip them with the old definition running. So before new bytes
+    are written the running `InvocationID` is noted, and `checkInstalled` is a `Failure` while that invocation runs. No
+    note, as after an upgrade, is no opinion: nothing restarts. Quadlets do not use it (their label says it).
+  - **Enabling goes through `SYSTEMD_OFFLINE=1`** (`EnableOffline`). `enable` ends with a reload of its own; with
+    `--no-reload` systemd 259 then answers `NeedDaemonReload=yes` for *every* unit until the next reload, so the next
+    pass restarted everything (seen in `SystemdSpec`, whose test now holds this). The manager learns that the target wants
+    the unit at the next reload or boot.
+  - **`aside`** around a wait at the end of an `up` gives the node's turn back: the sequential driver goes on with other
+    nodes, still one *acting* at a time, and `withConcurrencyLimit` frees the slot. Only a node tagged `StandsAside` is
+    run on a thread of its own by the sequential driver. The first use is the quadlet's readiness; `askTogether` then
+    makes one `systemctl show` of all the units being watched.
+  - **`run down` still reloads once per removed file**, and `disable --now` once more; only concurrent removals (`run serve`)
+    share one (`reloadingAfterRemoval`).
+  - **Costs to know.** Nothing starts until every file is written, so until every quadlet's image is pulled and every
+    `Track'` a file stands on has settled: one slow pull holds the other services' starts up.
+  - **Run:** `Test/GatherSpec.hs` (Layer 0, properties over random graphs under both drivers, a model systemd around the real
+    `loadingUnit`); user scope in `SystemdSpec` and `QuadletUserSpec` ("several ..."); system scope in a VM with
+    `salmon-sites`, 100 and 300 containers, upgrade, kill halfway, a dying container (`resources/service-scale.md`).
+    **Not run:** a long `run serve` with tending, timers and jobs beside many services, another systemd than 259.
 - **`Builtin/CommandLine.hs`** wires all of the above into the CLI every salmon binary shares:
   `execCommandOrSeed` implements the two-phase protocol described below.
 - **`Op/Configure.hs`**: `Configure m seed a = Configure { gen :: seed -> m a }` — deliberately
@@ -7967,8 +8000,8 @@ fingerprint are the same with and without it and declaring it restarts nothing (
 node's `notes`; `Nothing`, the default, is the node as it was, pinned in `QuadletSpec`). Not done: the `check` is
 unchanged, so a later pass sampling a crash-looping unit while `active` still skips it; nothing is rolled back (the old
 container is gone by then); `Notify=healthy`/`HealthCmd` (podman 5) is not rendered; refused on a job. `awaitReady`
-runs in tests against a scripted unit and clock only: the real `systemctl` sampling, both probes and the node's `up`
-with readiness have not been run against a container. `Probe`, `describeProbe` and `runProbe` now live in
+runs in tests against a scripted unit and clock; since feature 389d3cac `QuadletUserSpec` also runs `stillUp` on real
+containers, one of which dies (`readyWhen`'s probes are run by `salmon-sites` only, in `resources/service-scale.md`). `Probe`, `describeProbe` and `runProbe` now live in
 `Nodes/Readiness.hs` (re-exported here unchanged; the described text is pinned in `ReadinessSpec`).
 
 `Nodes/Readiness.hs` (`waitUntil`) is the stand-alone wait for a service started by someone else (`podman run -d`, a
@@ -10900,7 +10933,8 @@ decision (one restart per service). Layer 0 only: the keyed file and key are wri
 the owner chose "one per caller": an opt-in variant, callers moved one at a time, each with its own decision about the
 restart). `systemdServiceWatching*` misses a change two ways: (1) `checkService` learns of a changed unit file from
 `NeedDaemonReload`, which the first service node of a pass to `daemon-reload` clears for every unit, so a second unit
-changed in the same pass is skipped and keeps its old configuration; (2) the unit file node and the service's `Track'`
+changed in the same pass is skipped and keeps its old configuration (no longer: see "The note of an outdated unit"
+under `Op/Gather.hs`); (2) the unit file node and the service's `Track'`
 are siblings, so the watch line can be computed before the `Track'` rewrites the watched files, and the change lands one
 pass late. The variant's unit file node stands on `run t cfg` (`unitFileNodeStanding`, an edge, so any driver writes the
 watched files first), and its check (`checkServiceFresh`, judged by the pure `interpretShowFresh`) is `interpretShow`
@@ -11748,8 +11782,8 @@ on the machine that has the public address. The file declares both kinds; **a pr
   `_acme-challenge.proj` makes `proj` exist, and then `*` one level up no longer answers for names below it.
 - No contact address is sent to the CA.
 - **How far it goes** (`resources/service-scale.md`, measured in a VM with fake services): names led elsewhere cost
-  nothing up to 3000. Containers: a `daemon-reload` each, which takes 15 s once there are 1000, makes an apply slow
-  first; then the kernel's table of neighbours and packet queue (502s between 300 and 1000); then the bridge's 1023
+  nothing up to 3000. Containers: 300 take 65 to 159 s to apply since a pass reloads systemd once (`Op/Gather.hs`; a
+  reload each made it 26 minutes); then the kernel's table of neighbours and packet queue (502s between 300 and 1000); then the bridge's 1023
   ports. `--only NAME` with `run up` starts one container without looking at the others, and leaves its route to the
   next full apply.
 

@@ -29,7 +29,11 @@ module Salmon.Op.Concurrency (
 ) where
 
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
-import Control.Exception (bracket_)
+import Control.Exception (finally, mask, mask_)
+import Control.Monad (when)
+import Data.IORef (newIORef, readIORef, writeIORef)
+
+import Salmon.Op.Aside (Turn (..), withTurn)
 
 -- | A cap on how many actions gated by 'withConcurrencyLimit' may run at
 -- once, shared across everyone holding this value — so one limit passed to
@@ -58,8 +62,20 @@ slot until every node it depends on has settled and released its own, so
 two nodes never hold a slot each while waiting on one another through this
 mechanism — the only thing a wait can be for is a free slot, not another
 node's turn.
+
+An action that only waits gives the slot back meanwhile ("Salmon.Op.Aside"),
+and takes one again before it goes on.
 -}
 withConcurrencyLimit :: Maybe ConcurrencyLimit -> IO a -> IO a
 withConcurrencyLimit Nothing act = act
-withConcurrencyLimit (Just (ConcurrencyLimit sem)) act =
-    bracket_ (waitQSem sem) (signalQSem sem) act
+withConcurrencyLimit (Just (ConcurrencyLimit sem)) act = do
+    -- whether a slot is held: an action cancelled while it takes one again
+    -- has none to give
+    holds <- newIORef False
+    let takeSlot = mask_ (waitQSem sem >> writeIORef holds True)
+        giveSlot = mask_ $ do
+            held <- readIORef holds
+            when held (writeIORef holds False >> signalQSem sem)
+    mask $ \restore -> do
+        takeSlot
+        restore (withTurn (Turn giveSlot takeSlot) act) `finally` giveSlot

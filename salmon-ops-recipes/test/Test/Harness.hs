@@ -19,6 +19,7 @@ module Test.Harness (
     -- * capturing UpDown traversal reports
     capture,
     runUpCapturing,
+    runUpGathered,
     runUp,
     runDown,
     runDownCapturing,
@@ -118,6 +119,8 @@ import GHC.IO.Exception (IOException (ioe_errno))
 import System.Timeout (timeout)
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Actions.UpDown (downTree, upTree)
+import qualified Salmon.Op.Gather as Gather
+import qualified Salmon.Op.Rewrite as Rewrite
 import Salmon.Builtin.Extension (Extension (..), Op, Track', ignoreTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Debian.TreeLock as TreeLock
@@ -164,6 +167,16 @@ runUpCapturing :: Op -> IO [UpDown.Report Extension]
 runUpCapturing o = do
     (r, readBack) <- capture
     _ <- upTree r nat o
+    readBack
+
+{- | 'runUpCapturing' as the command line's @run up@ does it: with
+"Salmon.Op.Gather" among the rewrites, so that like nodes go together.
+-}
+runUpGathered :: Op -> IO [UpDown.Report Extension]
+runUpGathered o = do
+    (r, readBack) <- capture
+    dag <- UpDown.expandDag r nat o
+    _ <- UpDown.upDag UpDown.alwaysRequired r (Rewrite.computedDag (Rewrite.rewrite [Gather.gather] (Rewrite.wholeGraph dag) dag))
     readBack
 
 {- | Run 'upTree' when you only care about the side effects, not the trace.

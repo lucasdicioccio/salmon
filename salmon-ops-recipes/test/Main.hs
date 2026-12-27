@@ -162,6 +162,7 @@ import qualified Test.RemoteOutputSpec as RemoteOutputSpec
 import qualified Test.ReportJsonSpec as ReportJsonSpec
 import qualified Test.RewriteSpec as RewriteSpec
 import qualified Test.PassPhaseSpec as PassPhaseSpec
+import qualified Test.GatherSpec as GatherSpec
 import qualified Test.ServeEventsSpec as ServeEventsSpec
 import qualified Test.ServeHttpSpec as ServeHttpSpec
 import qualified Test.ServeJsonLogSpec as ServeJsonLogSpec
@@ -516,6 +517,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , ReportJsonSpec.tests
             , RewriteSpec.tests
             , PassPhaseSpec.tests
+            , GatherSpec.tests
             , ServeEventsSpec.tests
             , ServeHttpSpec.tests
             , ServeJsonLogSpec.tests

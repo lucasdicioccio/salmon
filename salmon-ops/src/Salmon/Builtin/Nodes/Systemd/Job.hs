@@ -156,6 +156,7 @@ import qualified Salmon.Builtin.Nodes.Filesystem as FS
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Op.KeptAtShutdown (keptAtShutdown)
 import Salmon.Op.OpGraph (OpGraph (..), inject)
+import Salmon.Op.PassHint (PassHint (..), withPassHint)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -363,18 +364,21 @@ jobService r systemctl t j =
                     , notes = ["unit: " <> FS.hashBytes (Text.encodeUtf8 rendered)]
                     , ref = mkRef "systemd-unit" target
                     , check = Systemd.checkLoaded j.jobScope target
-                    , up = reloadAndRequireLoaded j.jobScope target reload
+                    , up = reloadAndRequireLoaded j.jobScope target (Systemd.unitHeld j.jobScope target (jobServicePath j)) reload
                     , down = stopIfKnown j.jobScope target stop
+                    , dynamics = withPassHint (Uses (Systemd.unitFilesOf j.jobScope)) actions.dynamics
                     }
   where
     target = jobServiceTarget j
     rendered = renderJobService j
     file = unitFile r j.jobScope (jobServicePath j) (jobProblems j) rendered
 
--- | @reload@, then throw unless systemd now holds the unit as written.
-reloadAndRequireLoaded :: Systemd.Scope -> Systemd.UnitTarget -> IO () -> IO ()
-reloadAndRequireLoaded scope target reload = do
-    reload
+{- | @reload@ unless systemd holds the unit as written already (the question
+given, see 'Systemd.loadingUnit'), then throw unless it now does.
+-}
+reloadAndRequireLoaded :: Systemd.Scope -> Systemd.UnitTarget -> IO Bool -> IO () -> IO ()
+reloadAndRequireLoaded scope target held reload = do
+    Systemd.loadingUnit scope held reload
     loaded <- Systemd.checkLoaded scope target
     case loaded of
         Failure why -> throwIO (UnitNotLoaded target why)
@@ -405,19 +409,24 @@ when there are problems, and reloading systemd after its @down@ removed the
 file (a unit outlives its file until the next reload).
 -}
 unitFile :: Reporter Systemd.Report -> Systemd.Scope -> FilePath -> [Text] -> Text -> Op
-unitFile r scope path problems contents =
+unitFile = unitFileRunning Nothing
+
+-- | 'unitFile' of a unit that its node keeps running ('Systemd.writingUnit').
+unitFileRunning :: Maybe Systemd.UnitTarget -> Reporter Systemd.Report -> Systemd.Scope -> FilePath -> [Text] -> Text -> Op
+unitFileRunning running r scope path problems contents =
     let file = FS.filecontents (FS.FileContents path contents)
      in file{node = fmap own file.node, predecessors = deps [unitDirectory (takeDirectory path)]}
   where
     own :: Extension -> Extension
-    own ext =
-        ext
+    own ext0 =
+        let ext = Systemd.writingUnit scope running ext0
+         in ext
             { up = do
                 unless (null problems) $ throwIO (InvalidUnit path problems)
                 ext.up
             , down = do
                 ext.down
-                Binary.untrackedExec
+                Systemd.reloadingAfterRemoval scope $ Binary.untrackedExec
                     Systemd.callSystemctl
                     (Systemd.DaemonReload scope)
                     ""
@@ -587,7 +596,7 @@ timerUnit ::
     Op
 timerUnit r systemctl t tm =
     withSystemctl r systemctl (Systemd.DaemonReload tm.timerScope) $ \reload ->
-        withSystemctl r systemctl (Systemd.Enable tm.timerScope target) $ \enable ->
+        withSystemctl r systemctl (Systemd.EnableOffline tm.timerScope target) $ \enable ->
             withSystemctl r systemctl (Systemd.Up tm.timerScope target) $ \restart ->
                 withSystemctl r systemctl (Systemd.Disable tm.timerScope target) $ \disable ->
                     op "systemd-timer" (deps [file, run t tm]) $ \actions ->
@@ -595,14 +604,19 @@ timerUnit r systemctl t tm =
                             { help = "schedules " <> tm.timerTriggers <> " with " <> target
                             , notes = ["unit: " <> FS.hashBytes (Text.encodeUtf8 rendered)]
                             , ref = mkRef "systemd-unit" target
-                            , check = Systemd.checkUnit Systemd.interpretShow tm.timerScope target
-                            , up = reload >> enable >> Systemd.pastStartLimit r tm.timerScope target restart
+                            , check = Systemd.checkInstalled tm.timerScope target
+                            , up = do
+                                Systemd.loadingUnit tm.timerScope (Systemd.unitHeld tm.timerScope target (timerPath tm)) reload
+                                Systemd.enablingUnit tm.timerScope target (timerWantsLinkPath tm) (timerPath tm) enable reload
+                                Systemd.pastStartLimit r tm.timerScope target restart
+                                Systemd.forgetOutdated tm.timerScope target
+                            , dynamics = withPassHint (Uses (Systemd.unitFilesOf tm.timerScope)) actions.dynamics
                             , down = timerDown disable stop tm
                             }
   where
     target = timerTarget tm
     rendered = renderTimer tm
-    file = unitFile r tm.timerScope (timerPath tm) (timerProblems tm) rendered
+    file = unitFileRunning (Just target) r tm.timerScope (timerPath tm) (timerProblems tm) rendered
     -- reported like the file's reload: a 'withSystemctl' more would add an
     -- occurrence of the binary's node to the declared graph
     stopCall = Systemd.Stop tm.timerScope target
