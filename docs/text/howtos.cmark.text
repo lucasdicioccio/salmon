@@ -46,6 +46,12 @@ One task per line, each pointing at the section that does it. Most of these sect
 
 - [Have hosts pull their declaration (`--follow`)](/docs-serve-supervision.html#12-pull-mode---follow ), and [sign it](/docs-serve-supervision.html#signed-documents---follow-key )
 
+- [Let the server order its own certificate (`--acme-domain`)](/docs-serve-supervision.html#a-certificate-it-orders-itself---acme-domain )
+
+- [Set up a machine, here or over ssh, and have it follow a registry](/docs-salmon-apps.html#salmon-init-locally )
+
+- [Keep secrets in an OpenBao store](/docs-salmon-apps.html#salmon-openbao )
+
 
 ## Postgres
 
@@ -55,10 +61,14 @@ One task per line, each pointing at the section that does it. Most of these sect
 
 - [Watch a client keep writing across a switchover, on three qemu guests](/docs-postgres-pair.html#watching-it-happen )
 
+- [Turn up a Patroni cluster](/docs-patroni.html#turning-up-a-cluster-with-salmon-control-plane )
+
 
 ## Networks and clouds
 
 - [Expose a service behind NAT through a public edge (the tunnel)](/docs-tunnel-first-try.html )
+
+- [Publish experiments from a laptop behind one sign-in](/docs-salmon-apps.html#salmon-publish )
 
 - [Exercise the GCP builtins against a throwaway project](/docs-gcp-toy-validation.html )
 

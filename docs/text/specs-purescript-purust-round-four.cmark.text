@@ -1,0 +1,347 @@
+_Generated from [`specs/purescript-purust-round-four.md`](https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-round-four.md ) — the repository is the canonical source, and may be ahead of this page._
+
+# Study, round four: purust 1.3.1, and what round three reported
+
+Status: an experiment, done on 2026-12-27. Nothing here changes salmon, and no rewrite of salmon in PureScript is planned (the owner's decision after round one). The code and the steps are in `experiments/purescript-purust/`, outside `cabal.project` and every default build. The raw rows are in its `bench/results/round-four/`.
+
+Round three (`specs/purescript-purust-round-three.md`) reported four things to purust's author: a server that sometimes sends the beginning of a request body twice, a correct program rejected with `TypesDoNotUnify`, a fold on flat arrays that got a little slower, and a missing `TransitiveDctorExportError`. The author released 1.3.0 and then 1.3.1 and asked for another run. This one has 1.2.0 and 1.3.1 beside Haskell. 1.3.0 was not run. The release notes are treated as claims to check.
+
+Everything below was **measured** here unless it says **read** or **inferred**.
+
+## Short answers
+
+```html
+<table>
+<tr><th>round three's report</th><th>in 1.3.1</th><th></th></tr>
+<tr><td>a piped request body comes back with its beginning twice</td><td><strong>fixed</strong></td><td>0 of 951 bodies altered over TCP, TLS and a Unix socket; 1.2.0, same checks: 97 of 951</td></tr>
+<tr><td>a correct program rejected, <code>TypesDoNotUnify</code></td><td><strong>fixed</strong></td><td>all three small programs and round two's <code>DagCompact</code> with its first variable name compile</td></tr>
+<tr><td>the flat-array fold 1 to 6% slower than in 1.1.0</td><td><strong>mostly fixed</strong></td><td>2 to 8% faster than 1.1.0 on seven graphs of ten; still 6% slower on <code>tree2</code> of a million, 2% on <code>fan</code> and <code>dense32</code></td></tr>
+<tr><td><code>TransitiveDctorExportError</code></td><td><strong>fixed</strong></td><td></td></tr>
+</table>
+```
+
+- .1 **Speed otherwise hardly changed.** The code written as in Haskell runs as in 1.2.0, or up to 5% faster with short `Ref`s; the flat-array fold is up to 14% faster than in 1.2.0. Memory is the same.
+
+- .1 **Against Haskell, one core each**, the picture is round three's: the transcription of salmon's fold is 1.0 to 1.9 times as fast as salmon's at up to 100 000 nodes, and 2.3 times at a million.
+
+- .1 **A release build after an edit takes 11% less time** (22.0 s, from 24.6). `--dev` did not change.
+
+- .1 **Two small regressions**: checking the result of the flat-array fold on `tree2` of a million nodes, so that the whole run takes 6% longer (24.8 s, from 23.4), and a program that overflows its stack holds 14% more memory when it dies.
+
+- .1 **One small difference with `purs` left, not new**: a value that leaves its `ST.run` is rejected even when nothing uses it.
+
+
+## How it was measured
+
+As in round three, with the same scripts. One container image holds salmon's Haskell fold and the ports compiled by each purust, each with the library ports its release records (`bench/pins.mjs` moves them, also for the server probe, whose manifest now has 1.3.1's). Every program ran with the same limits (4 CPUs, 8 GB, no swap, no network, nothing mounted), **pinned to one and the same CPU core**. One process ran at a time; the programs took turns on each graph, five rounds, each starting with another program. A rented 8-core server, Intel Xeon E5-1410 v2 at 2.8 GHz, 94 GB, Linux 7.0, otherwise nearly idle (it also serves a few small web pages): the load average before a run was 1.0 to 1.23, which is the measurement itself. No run was dropped, none failed in the tables, none was throttled, and all programs gave equal results on every graph (digests).
+
+Haskell: GHC 9.10.3, `-O1`. salmon's fold is the same source as in round three. purust: its release profile, rustc 1.100.1. The three purust binaries (1.1.0 is here for two questions only) were checked against the published SHA-256 sums, and `gh attestation verify` confirmed for each that its repository's workflow built it from its tag (1.3.1: commit `05164f3`), before any of them was started.
+
+The `tree` step failed at first, on a mistake in our script, and was run again after the others, on the same image. `dedup` was noisy and was repeated with 15 runs; both sets of rows are kept.
+
+## 1. The request body sent twice
+
+`probes/serve/` answers a `POST` with `Stream.pipe (request) (response)`. The number of bodies that did not come back as sent:
+
+```html
+<table>
+<tr><th></th><th>1.2.0, TCP</th><th>1.2.0, TLS</th><th>1.2.0, Unix</th><th><strong>1.3.1, all three</strong></th></tr>
+<tr><td>1, 60 and 200 kB, 50 posts each</td><td>0</td><td>0</td><td>0</td><td><strong>0</strong></td></tr>
+<tr><td>1 MB, 50 posts</td><td>0</td><td>0</td><td>3</td><td><strong>0</strong></td></tr>
+<tr><td>5 MB, 50 posts</td><td>2</td><td>29</td><td>1</td><td><strong>0</strong></td></tr>
+<tr><td>20 MB with <code>Content-Length</code>, 12 posts</td><td>5</td><td>12</td><td>4</td><td><strong>0</strong></td></tr>
+<tr><td>20 MB, chunked, 12 posts</td><td>9</td><td>12</td><td>10</td><td><strong>0</strong></td></tr>
+<tr><td>2 MB at 1 MB/s, 3 posts</td><td>3</td><td>3</td><td>3</td><td><strong>0</strong></td></tr>
+<tr><td>2 MB, 40 posts, 8 at a time</td><td>0</td><td>1</td><td>0</td><td><strong>0</strong></td></tr>
+</table>
+```
+
+- **Fixed**: 0 of 951, where 1.2.0 altered 97 of the same 951. The bug is a race, so this is strong evidence and not a proof.
+
+- The two last rows are new. **A slow sender is the reliable way to see the bug in 1.2.0**, nine times out of nine (`curl --limit-rate 1M`). Round three saw 2 and 5 of 50 at 1 and 5 MB over TCP; the exact numbers move from run to run.
+
+- **1.1.0, never checked before, does not have this bug but a plainer one**: over TCP every body above one read of the socket came back cut, 65 382 bytes of 20 MB, and over TLS 16 230. It decodes no chunked request, closes the connection after each answer, refuses TLS 1.3, and says "listening" on a Unix socket that it does not open. It needs the system's OpenSSL. All of that was gone in 1.2.0, so the doubling came with the server that reads whole bodies.
+
+- Everything else the probe checks still works in 1.3.1: one static binary of 2.8 MB, chunked answers, five requests on one connection, 100 requests, 20 at a time, TLS 1.2 and 1.3, signals.
+
+
+## 2 and 4. What the type checker accepts
+
+The programs of `probes/typecheck/`, six more than in round three, and altered copies of round two's fold: 30 cases. In 21, `purs` 0.15.17, 1.2.0 and 1.3.1 say the same. The others:
+
+```html
+<table>
+<tr><th>case</th><th><code>purs</code></th><th>1.1.0</th><th>1.2.0</th><th><strong>1.3.1</strong></th></tr>
+<tr><td><code>dagcompact-as-in-round-two</code></td><td>accepted</td><td>accepted</td><td>TypesDoNotUnify</td><td>accepted</td></tr>
+<tr><td><code>export-dctor</code></td><td>TransitiveDctorExportError</td><td>accepted</td><td>accepted</td><td>TransitiveDctorExportError</td></tr>
+<tr><td><code>skolem-let</code></td><td>TypesDoNotUnify</td><td>accepted</td><td>EscapedSkolem</td><td>EscapedSkolem</td></tr>
+<tr><td><code>skolem-same-name</code></td><td>TypesDoNotUnify</td><td>accepted</td><td>TypesDoNotUnify</td><td>EscapedSkolem</td></tr>
+<tr><td><code>skolem-strun</code></td><td>EscapedSkolem MissingTypeDeclaration</td><td>accepted</td><td>EscapedSkolem</td><td>EscapedSkolem</td></tr>
+<tr><td><code>valid-region-unused</code></td><td>accepted</td><td>accepted</td><td>EscapedSkolem</td><td>EscapedSkolem</td></tr>
+<tr><td><code>valid-same-name</code></td><td>accepted</td><td>accepted</td><td>TypesDoNotUnify</td><td>accepted</td></tr>
+<tr><td><code>valid-same-name-let</code></td><td>accepted</td><td>TypesDoNotUnify</td><td>TypesDoNotUnify</td><td>accepted</td></tr>
+<tr><td><code>valid-same-name-small</code></td><td>accepted</td><td>TypesDoNotUnify</td><td>TypesDoNotUnify</td><td>accepted</td></tr>
+</table>
+```
+
+- **The correct programs compile again**, with 1.3.1, and `dagcompact-as-in-round-two` is our own fold with its row variable called `r`, as it was first written. The two smaller ones never compiled with 1.1.0 or 1.2.0. The port keeps the other name, so that 1.2.0 can still compile it.
+
+- **`TransitiveDctorExportError` is there.** Exporting all the constructors, or none, is still accepted.
+
+- **The fix did not go too far**, as far as we tried: with the outer variable also called `r`, a region that escapes is still rejected (`skolem-same-name`), and so is the outer `r` where the inner one is wanted (`mixed-same-name`). An annotation with its own `forall r` is accepted (`valid-annotated-forall`).
+
+- **Where 1.3.1 and `purs` still differ**: `valid-region-unused`, where `ST.run (STRef.new n)` is given a name that nothing uses. `purs` complains only at a use, purust at the definition. 1.2.0 did the same. No sensible program needs this. In `skolem-let`, `skolem-same-name` and `skolem-strun` both reject, with other error codes.
+
+
+## 3. The fold on flat arrays
+
+A series of its own with 1.1.0 in it, since "slower" was against that. Seconds, the median of five:
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.1.0</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>1.2.0 / 1.1.0</th><th>1.3.1 / 1.1.0</th><th>1.2.0 / 1.3.1</th></tr>
+<tr><td>chain</td><td>100 000</td><td>0.55</td><td>0.57</td><td><strong>0.50</strong></td><td>1.04</td><td>0.92</td><td>1.12</td></tr>
+<tr><td>fan</td><td>100 000</td><td>0.43</td><td>0.45</td><td><strong>0.44</strong></td><td>1.03</td><td>1.02</td><td>1.01</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>0.55</td><td>0.57</td><td><strong>0.53</strong></td><td>1.05</td><td>0.97</td><td>1.09</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>5.43</td><td>5.75</td><td><strong>5.77</strong></td><td>1.06</td><td>1.06</td><td>1.00</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>0.85</td><td>0.89</td><td><strong>0.81</strong></td><td>1.04</td><td>0.95</td><td>1.10</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>1.68</td><td>1.75</td><td><strong>1.63</strong></td><td>1.04</td><td>0.97</td><td>1.07</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>3.69</td><td>3.74</td><td><strong>3.56</strong></td><td>1.01</td><td>0.97</td><td>1.05</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>2.38</td><td>2.45</td><td><strong>2.33</strong></td><td>1.03</td><td>0.98</td><td>1.05</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>7.21</td><td>7.38</td><td><strong>7.32</strong></td><td>1.02</td><td>1.02</td><td>1.01</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>5.37</td><td>5.67</td><td><strong>5.00</strong></td><td>1.05</td><td>0.93</td><td>1.13</td></tr>
+</table>
+```
+
+- **The slowdown is undone on seven graphs of ten, and more**: 2 to 8% faster than 1.1.0. The largest gains are on chains.
+
+- **Not on `tree2` of a million nodes**, which is as slow as with 1.2.0: 5.73 to 5.82 s, where 1.1.0 takes 5.39 to 5.47. The same program at 100 000 nodes is faster. In the `fold` series it takes 5.46 s (5.39 to 5.53) in place of 5.76, so this graph may depend on how the memory happens to be laid out (inferred).
+
+- `fan` and `dense32` are 2% slower than with 1.1.0. For `fan` that is about the spread of the runs.
+
+- With the `Lazy` monad, 1.3.1 is 1 to 4% faster than 1.1.0 on eight of ten, and 2 to 3% slower on `fan` and `dense32`.
+
+
+## The main table: one core, fold time in seconds
+
+The median of five. The full ranges are in the raw rows; 157 of the 185 cells stay within 3% of the median, and 15 of the others are runs under a second (the widest: 0.60 s, once 1.02). "Haskell / 1.3.1" is above 1 where purust is faster.
+
+**Round one's fold**, a transcription of salmon's:
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th><th>1.2.0 / 1.3.1</th><th>Haskell / 1.3.1</th></tr>
+<tr><td>chain</td><td>100 000</td><td>1.39</td><td><strong>1.38</strong></td><td>2.11</td><td>1.01</td><td>1.53</td></tr>
+<tr><td>fan</td><td>100 000</td><td>1.36</td><td><strong>1.36</strong></td><td>2.53</td><td>1.00</td><td>1.86</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>1.39</td><td><strong>1.40</strong></td><td>2.22</td><td>1.00</td><td>1.58</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>15.1</td><td><strong>15.2</strong></td><td>34.9</td><td>0.99</td><td>2.29</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>1.89</td><td><strong>1.89</strong></td><td>3.07</td><td>1.00</td><td>1.62</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>2.94</td><td><strong>2.92</strong></td><td>4.05</td><td>1.01</td><td>1.39</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>5.76</td><td><strong>5.71</strong></td><td>6.75</td><td>1.01</td><td>1.18</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>3.45</td><td><strong>3.33</strong></td><td>3.59</td><td>1.04</td><td>1.08</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>10.5</td><td><strong>10.6</strong></td><td>10.8</td><td>0.99</td><td>1.02</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>14.6</td><td><strong>14.4</strong></td><td>33.8</td><td>1.01</td><td>2.34</td></tr>
+</table>
+```
+
+**Round one's fold with short `Ref`s** (11 characters in place of the whole key):
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th><th>1.2.0 / 1.3.1</th><th>Haskell / 1.3.1</th></tr>
+<tr><td>chain</td><td>100 000</td><td>1.63</td><td><strong>1.59</strong></td><td>2.11</td><td>1.02</td><td>1.33</td></tr>
+<tr><td>fan</td><td>100 000</td><td>1.68</td><td><strong>1.64</strong></td><td>2.53</td><td>1.02</td><td>1.54</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>1.54</td><td><strong>1.51</strong></td><td>2.22</td><td>1.02</td><td>1.47</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>18.3</td><td><strong>17.8</strong></td><td>34.9</td><td>1.03</td><td>1.95</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>2.20</td><td><strong>2.14</strong></td><td>3.07</td><td>1.03</td><td>1.44</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>3.24</td><td><strong>3.12</strong></td><td>4.05</td><td>1.04</td><td>1.30</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>6.27</td><td><strong>6.00</strong></td><td>6.75</td><td>1.05</td><td>1.13</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>3.55</td><td><strong>3.43</strong></td><td>3.59</td><td>1.04</td><td>1.05</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>10.6</td><td><strong>10.6</strong></td><td>10.8</td><td>1.00</td><td>1.02</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>19.1</td><td><strong>18.6</strong></td><td>33.8</td><td>1.03</td><td>1.82</td></tr>
+</table>
+```
+
+It is still slower than the same fold with the long `Ref`s, by 0 to 29%.
+
+**Round two's fold** (numbered nodes in flat arrays, `Later`). The Haskell column is still salmon's ordinary fold: this compares two designs, not two compilers.
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th><th>1.2.0 / 1.3.1</th><th>Haskell / 1.3.1</th></tr>
+<tr><td>chain</td><td>100 000</td><td>0.56</td><td><strong>0.51</strong></td><td>2.11</td><td>1.12</td><td>4.17</td></tr>
+<tr><td>fan</td><td>100 000</td><td>0.45</td><td><strong>0.44</strong></td><td>2.53</td><td>1.01</td><td>5.69</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>0.57</td><td><strong>0.52</strong></td><td>2.22</td><td>1.10</td><td>4.24</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>5.74</td><td><strong>5.69</strong></td><td>34.9</td><td>1.01</td><td>6.13</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>0.90</td><td><strong>0.82</strong></td><td>3.07</td><td>1.10</td><td>3.75</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>1.74</td><td><strong>1.64</strong></td><td>4.05</td><td>1.06</td><td>2.48</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>3.76</td><td><strong>3.54</strong></td><td>6.75</td><td>1.06</td><td>1.91</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>2.45</td><td><strong>2.34</strong></td><td>3.59</td><td>1.05</td><td>1.54</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>7.37</td><td><strong>7.34</strong></td><td>10.8</td><td>1.00</td><td>1.47</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>5.72</td><td><strong>5.01</strong></td><td>33.8</td><td>1.14</td><td>6.75</td></tr>
+</table>
+```
+
+Haskell's other settings: a 64 MB nursery (`-A64m`) takes 13 to 20% off the time on `chain`, `fan`, `tree2` and `diamonds2` (28.8 s for the chain of 1 000 000, 29.8 s for `tree2`) and adds 1 to 19% on the others; the compacting collector takes 1.3 to 1.6 times as long.
+
+### Small graphs, and the whole program
+
+The `fold` command also checks its result. The sizes the tables above leave out, round one's fold:
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th><th>1.2.0 / 1.3.1</th><th>Haskell / 1.3.1</th></tr>
+<tr><td>chain</td><td>1 000</td><td>0.010</td><td><strong>0.010</strong></td><td>0.009</td><td>1.03</td><td>0.93</td></tr>
+<tr><td>chain</td><td>10 000</td><td>0.12</td><td><strong>0.12</strong></td><td>0.12</td><td>1.02</td><td>0.98</td></tr>
+<tr><td>dense32</td><td>161</td><td>0.26</td><td><strong>0.26</strong></td><td>0.33</td><td>0.99</td><td>1.26</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>4 001</td><td>0.36</td><td><strong>0.34</strong></td><td>0.38</td><td>1.05</td><td>1.09</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>8 001</td><td>0.82</td><td><strong>0.79</strong></td><td>0.79</td><td>1.04</td><td>1.00</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>16 001</td><td>1.72</td><td><strong>1.64</strong></td><td>1.59</td><td>1.04</td><td>0.97</td></tr>
+</table>
+```
+
+Round two's:
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th><th>1.2.0 / 1.3.1</th><th>Haskell / 1.3.1</th></tr>
+<tr><td>chain</td><td>1 000</td><td>0.006</td><td><strong>0.005</strong></td><td>0.009</td><td>1.14</td><td>1.89</td></tr>
+<tr><td>chain</td><td>10 000</td><td>0.053</td><td><strong>0.046</strong></td><td>0.12</td><td>1.15</td><td>2.59</td></tr>
+<tr><td>dense32</td><td>161</td><td>0.17</td><td><strong>0.17</strong></td><td>0.33</td><td>1.00</td><td>1.89</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>4 001</td><td>0.26</td><td><strong>0.24</strong></td><td>0.38</td><td>1.07</td><td>1.56</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>8 001</td><td>0.60</td><td><strong>0.57</strong></td><td>0.79</td><td>1.05</td><td>1.39</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>16 001</td><td>1.24</td><td><strong>1.18</strong></td><td>1.59</td><td>1.05</td><td>1.35</td></tr>
+</table>
+```
+
+**The whole run, with the checks, got slower in one place**: on `tree2` of a million nodes round two's program takes 24.8 s (24.7 to 24.9) in place of 23.4 (23.3 to 23.6), though its fold is a little faster. So the checks, which are ordinary code over maps and lists, take about 10% longer there. Elsewhere the whole run is between 3% slower (`fan`, round one) and 6% faster. Not looked into.
+
+### Memory
+
+Peak resident set of a process that folds and does nothing else, in MB:
+
+```html
+<table>
+<tr><th>shape</th><th>nodes</th><th>Haskell</th><th>round one, 1.2.0</th><th>round one, 1.3.1</th><th>new <code>Ref</code>, 1.2.0</th><th>new <code>Ref</code>, 1.3.1</th><th>round two, <code>Lazy</code>, 1.2.0</th><th>round two, <code>Lazy</code>, 1.3.1</th><th>round two, 1.2.0</th><th>round two, 1.3.1</th></tr>
+<tr><td>chain</td><td>100 000</td><td>208</td><td>370</td><td>361</td><td>360</td><td>355</td><td>91</td><td>94</td><td>42</td><td>42</td></tr>
+<tr><td>fan</td><td>100 000</td><td>233</td><td>263</td><td>265</td><td>258</td><td>259</td><td>92</td><td>92</td><td>84</td><td>82</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>225</td><td>268</td><td>268</td><td>257</td><td>256</td><td>68</td><td>68</td><td>40</td><td>40</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>2127</td><td>2609</td><td>2610</td><td>2487</td><td>2489</td><td>548</td><td>548</td><td>266</td><td>266</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>301</td><td>416</td><td>409</td><td>396</td><td>392</td><td>132</td><td>134</td><td>52</td><td>52</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>417</td><td>525</td><td>526</td><td>494</td><td>494</td><td>213</td><td>213</td><td>44</td><td>44</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>925</td><td>891</td><td>890</td><td>826</td><td>824</td><td>429</td><td>429</td><td>52</td><td>52</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>595</td><td>469</td><td>469</td><td>425</td><td>425</td><td>161</td><td>161</td><td>38</td><td>38</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>2158</td><td>2152</td><td>2150</td><td>1989</td><td>1977</td><td>1441</td><td>1440</td><td>16</td><td>16</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>2128</td><td>3626</td><td>3539</td><td>3536</td><td>3464</td><td>786</td><td>817</td><td>266</td><td>266</td></tr>
+</table>
+```
+
+1.3.1 is within 3% of 1.2.0, but for 4% more on the chain of a million with `Lazy`.
+
+### Start and size
+
+Starting takes 4.8 ms (4.3 to 5.1) with 1.3.1, 4.7 (3.5 to 5.2) with 1.2.0, 5.5 (5.2 to 6.3) with Haskell, and `/bin/true` in the same loop 2.7.
+
+```html
+<table>
+<tr><th></th><th>1.1.0</th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>machine code alone, 1.2.0</th><th><strong>1.3.1</strong></th><th></th></tr>
+<tr><td>round one's port</td><td>3.44 MB</td><td>2.80</td><td><strong>2.66</strong></td><td>2.20</td><td><strong>2.05</strong></td><td>-7%</td></tr>
+<tr><td>round two's</td><td>5.19</td><td>3.97</td><td><strong>3.54</strong></td><td>3.19</td><td><strong>2.75</strong></td><td>-14%</td></tr>
+<tr><td>the migrator</td><td>9.55</td><td>8.68</td><td><strong>8.13</strong></td><td>6.60</td><td><strong>6.06</strong></td><td>-8%</td></tr>
+<tr><td>purust itself</td><td>517</td><td>369</td><td><strong>256</strong></td><td></td><td></td><td></td></tr>
+</table>
+```
+
+Haskell's binary is 18.7 MB and contains all of `salmon-ops`.
+
+## The code as first written
+
+Both workarounds stay unnecessary. Fold time on graphs with 10% of the nodes declared twice, `List`'s `bind`:
+
+```html
+<table>
+<tr><th>nodes</th><th>Haskell</th><th>workaround, 1.2.0</th><th>as first written, 1.2.0</th><th>workaround, 1.3.1</th><th><strong>as first written, 1.3.1</strong></th></tr>
+<tr><td>4 001</td><td>0.38 s</td><td>0.36 s</td><td>0.36 s</td><td>0.34 s</td><td>0.35 s</td></tr>
+<tr><td>8 001</td><td>0.79 s</td><td>0.83 s</td><td>0.83 s</td><td>0.79 s</td><td>0.80 s</td></tr>
+<tr><td>16 001</td><td>1.60 s</td><td>1.71 s</td><td>1.73 s</td><td>1.65 s</td><td>1.67 s</td></tr>
+<tr><td>30 001</td><td>3.58 s</td><td>3.37 s</td><td>3.40 s</td><td>3.23 s</td><td>3.27 s</td></tr>
+</table>
+```
+
+`Array.nub` on records, 16 000 of them: 5.5 ms (3.7 to 9.0) with 1.3.1, 5.1 (3.5 to 8.9) with 1.2.0, 14.9 (8.1 to 20.5) for Haskell's `nubOrd`, 15 runs each. The runs vary by a factor of two, more than in round three, so read no difference between the two purusts. The migrator's `run tree` on 4 000 files takes 0.27 s with 1.3.1 and 0.29 with 1.2.0; 0.28 and 0.30 as first written.
+
+## Deep chains
+
+Three runs of each, where round three had one. All three agreed every time.
+
+```html
+<table>
+<tr><th></th><th>1.2.0</th><th><strong>1.3.1</strong></th><th>Haskell</th></tr>
+<tr><td>deepest chain that round one's fold finished, default settings</td><td>1 000 000 (2 000 000 overflows)</td><td>1 000 000 (2 000 000 overflows)</td><td>2 000 000 (5 000 000: out of memory at 8 GB)</td></tr>
+<tr><td>the same on an 8 MB stack</td><td>8 000 (12 000 overflows)</td><td>8 000 (12 000 overflows)</td><td></td></tr>
+<tr><td>memory held when 2 000 000 overflows</td><td>4 677 MB</td><td><strong>5 312 MB</strong></td><td></td></tr>
+<tr><td>round two's fold, 5 000 000 nodes</td><td>32.9 s (32.8 to 33.1), 1 445 MB</td><td><strong>29.3 s</strong> (29.2 to 29.4), 1 444 MB</td><td></td></tr>
+</table>
+```
+
+The limit did not move. Sizes between the ones named were not tried.
+
+## Compiling after an edit
+
+Round two's port, seconds from one changed line to a binary, the median of five and the range, the modes in turns, 4 CPUs. "Main" changes a string in the last module, "Dag" rewrites one function in a module that others use, and "cold" starts without any output but with the crates downloaded.
+
+```html
+<table>
+<tr><th></th><th>cold</th><th>Main</th><th>Dag</th><th>nothing changed</th></tr>
+<tr><td>1.2.0, release</td><td>65.2 (64.8 to 65.8)</td><td>24.6 (24.3 to 24.9)</td><td>27.0 (26.7 to 27.6)</td><td>0.46</td></tr>
+<tr><td><strong>1.3.1, release</strong></td><td>64.9 (64.0 to 66.0)</td><td><strong>22.0</strong> (21.8 to 22.8)</td><td><strong>24.2</strong> (23.8 to 24.5)</td><td>0.39</td></tr>
+<tr><td>1.2.0, <code>--dev</code></td><td>27.2 (26.5 to 27.5)</td><td>3.3 (2.9 to 3.6)</td><td>2.2 (1.8 to 2.3)</td><td>0.41</td></tr>
+<tr><td><strong>1.3.1, <code>--dev</code></strong></td><td>26.6 (26.4 to 26.9)</td><td>3.2 (2.9 to 4.1)</td><td>2.1 (1.9 to 2.2)</td><td>0.52</td></tr>
+<tr><td>1.2.0, <code>--dev --daemon</code></td><td>27.8</td><td>3.5</td><td>2.1</td><td>0.02</td></tr>
+<tr><td>1.3.1, <code>--dev --daemon</code></td><td>27.2</td><td>3.2</td><td>2.0</td><td>0.02</td></tr>
+<tr><td>1.2.0, release, <code>--daemon</code></td><td>65.7</td><td>24.6</td><td>27.7</td><td>0.02</td></tr>
+<tr><td>1.3.1, release, <code>--daemon</code></td><td>65.2</td><td>21.9</td><td>24.7</td><td>0.02</td></tr>
+<tr><td>Haskell, <code>-O1</code></td><td></td><td>4.2 (4.0 to 4.5)</td><td></td><td>0.39</td></tr>
+<tr><td>Haskell, <code>-O0</code></td><td></td><td>3.1 (2.9 to 3.5)</td><td></td><td>0.31</td></tr>
+</table>
+```
+
+The Haskell rows rebuild the reference program's one module and link it, so compare them with "Main" only, and loosely. The daemon still helps only when nothing changed. `--locked` does what it did in 1.2.0.
+
+## The releases' claims
+
+```html
+<table>
+<tr><th>claim</th><th>here</th></tr>
+<tr><td>1.3.1: no doubled beginning in <code>Stream.pipe</code>, the end never ahead of the bytes</td><td><strong>holds</strong> (point 1)</td></tr>
+<tr><td>1.3.1: no false <code>TypesDoNotUnify</code> when an outer <code>r</code> meets <code>ST.run</code>'s</td><td><strong>holds</strong></td></tr>
+<tr><td>1.3.1: <code>TransitiveDctorExportError</code> as in <code>purs</code></td><td><strong>holds</strong> for the one case tried</td></tr>
+<tr><td>1.3.0: machine code 30 to 39% smaller "with zero runtime regression"</td><td><strong>not on our programs</strong>: 3 to 14% smaller. purust's own binary is 31% smaller. Two small slowdowns, above</td></tr>
+<tr><td>1.3.0: <code>ST</code> arrays without the cost of <code>make_mut</code> on each write</td><td><strong>plausible</strong>: the fold that lives on them is up to 14% faster than in 1.2.0. That this is why is inferred</td></tr>
+<tr><td>1.3.0: closures of 16 bytes, no global lock, 1.6 to 2.1 times less CPU on large programs with many threads</td><td><strong>not tested</strong>: ours run on one thread, and are at most 5% faster where they are full of closures</td></tr>
+<tr><td>1.3.0: monomorphic private types inside <code>Maybe</code> and <code>Either</code></td><td><strong>not told apart</strong> from the rest</td></tr>
+</table>
+```
+
+As before, a graph with reference cycles leaks (21 to 309 MB over 100 folds), and one without does not.
+
+## What was not tested
+
+- 1.3.0 itself, its library output (`--lib`), the phase arena, the `Aff` fix and Windows.
+
+- `run up` and `run down` of the migrator against PostgreSQL with 1.2.0 or 1.3.1: only `run tree`, whose output was the same with both.
+
+- Several cores: the programs had two threads, the first one and the one that works, so nothing ran in parallel.
+
+- arm64 and macOS binaries, and building purust from its source.
+
+- The speed of the server, a client that reads slowly, hostile input, or more than a few minutes of it.
+
+- Why `tree2` of a million stayed slow, and what made its checks slower.
+
+
+## What this changes
+
+Nothing for salmon. The four reports are answered, three of them wholly. What is left for purust's author is small: the flat-array fold on `tree2` of a million, the checks after it, and the unused region.
+
+

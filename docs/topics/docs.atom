@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-26T21:26:49Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html</id><title type="text">`run serve`: convergence and supervision</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/serve-supervision.md"&gt;&lt;code&gt;resources/serve-supervision.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">salmon</title><id>https://lucasdicioccio.github.io/salmon/atom.xml</id><updated>2026-12-27T20:29:33Z</updated><entry><id>https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html</id><title type="text">`run serve`: convergence and supervision</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/serve-supervision.md"&gt;&lt;code&gt;resources/serve-supervision.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="run-serve-convergence-and-supervision"&gt;&lt;code&gt;run serve&lt;/code&gt;: convergence and supervision&lt;/h2&gt;
 &lt;p&gt;This is a companion to &lt;a href="/salmon/docs-howto-ops.html"&gt;&lt;code&gt;howto-ops.md&lt;/code&gt;&lt;/a&gt;: where that doc covers
 how to write one &lt;code&gt;Op&lt;/code&gt;, this one covers what happens to a whole graph of them
@@ -269,6 +269,21 @@ migration) has no way today to resist a &lt;code&gt;RestForOne&lt;/code&gt; demo
 upstream — don’t put &lt;code&gt;RestForOne&lt;/code&gt; on a node whose dependants might not
 be able to afford being asked to re-verify on every change.
 &lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;What the dependant’s &lt;code&gt;check&lt;/code&gt; must notice&lt;/strong&gt;: outdated content, not only a
+missing effect. A one-shot dependant (one whose &lt;code&gt;up&lt;/code&gt; returns, a systemd
+unit for example) is sent back, waits for the dependency to be up again,
+and is then asked its own &lt;code&gt;check&lt;/code&gt;. If that says the effect is in place
+(&lt;code&gt;Success&lt;/code&gt;, &lt;code&gt;Completed&lt;/code&gt;), the node is &lt;strong&gt;not&lt;/strong&gt; applied again; on &lt;code&gt;Failure&lt;/code&gt;,
+&lt;code&gt;Unknown&lt;/code&gt;, or with no &lt;code&gt;check&lt;/code&gt; at all, it is. So a check that only asks “is
+it running?” leaves the service on the old config, and nothing fails: the
+node is reported sent back, then skipped. Have the check compare what the
+service started from with what is there now.
+&lt;code&gt;Systemd.systemdServiceReading&lt;/code&gt; does that for the files you name (changed
+after the unit started?), and &lt;code&gt;Systemd.restartServiceWatching&lt;/code&gt; for a unit
+salmon did not write; plain &lt;code&gt;systemdService&lt;/code&gt; only notices a changed
+&lt;em&gt;unit&lt;/em&gt; file. A process salmon itself is holding (§7) is the exception: it
+is stopped and started again whatever its &lt;code&gt;check&lt;/code&gt; says.
+&lt;/li&gt;
 &lt;li&gt;&lt;code&gt;supDemoteEvery&lt;/code&gt; is the rate limit: a node is demoted by a dependency at
 most once per this interval, so a flapping dependency can’t rebuild the
 whole cone behind it on every flap. An isolated departure is always
@@ -403,6 +418,21 @@ machine where unbounded &lt;em&gt;width&lt;/em&gt; itself is the problem (CPU/IO
 outbound connection limit) rather than two specific nodes fighting over one
 resource — that case is still an edge (a dependency) or a collection’s job,
 not this flag’s. Omit it for the old, unbounded behavior (the default).&lt;/p&gt;
+&lt;h4 id="other-options-at-the-start"&gt;Other options at the start&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;--up-directive FILE&lt;/code&gt; (repeatable) declares the directive in &lt;code&gt;FILE&lt;/code&gt; before
+any input is read; with &lt;code&gt;--once&lt;/code&gt; that pass is the only one.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--linger SECONDS&lt;/code&gt;, with &lt;code&gt;--once&lt;/code&gt;, keeps the sockets answering reads that long
+after the pass.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--no-supervise&lt;/code&gt; starts with &lt;code&gt;supervise off&lt;/code&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--maintenance-window [DAY:]HH:MM-HH:MM[@UTC|@+HH:MM]&lt;/code&gt; (repeatable) holds the
+nodes marked disruptive outside the window; &lt;code&gt;--override-window&lt;/code&gt; runs them
+anyway. &lt;code&gt;run up&lt;/code&gt; takes both too.
+&lt;/li&gt;
+&lt;/ul&gt;
 &lt;h3 id="11-machine-readable-reports---json"&gt;11. Machine-readable reports: &lt;code&gt;--json&lt;/code&gt;&lt;/h3&gt;
 &lt;p&gt;Everything above prints text: &lt;code&gt;serve:&lt;/code&gt;-prefixed lines for the loop itself,
 &lt;code&gt;Show&lt;/code&gt;n &lt;code&gt;UpDown.Report&lt;/code&gt;s for what each node did. &lt;code&gt;run serve --json&lt;/code&gt; (and
@@ -425,6 +455,8 @@ text for the convention). &lt;code&gt;Salmon.Reporter.Tagged&lt;/code&gt; is the
 &lt;code&gt;Test/ReportJsonSpec.hs&lt;/code&gt; holds a golden object per constructor. Sequence
 numbers exist only on &lt;code&gt;--http&lt;/code&gt;’s &lt;code&gt;/events&lt;/code&gt; (§14), where the same objects go
 out with a &lt;code&gt;seq&lt;/code&gt; added.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;run serve --json-log FILE&lt;/code&gt; keeps the text on the terminal and also appends the
+same JSON objects to &lt;code&gt;FILE&lt;/code&gt;.&lt;/p&gt;
 &lt;p&gt;Two things the flag does not cover. A node’s &lt;em&gt;own&lt;/em&gt; subprocess output — the
 &lt;code&gt;Binary.Report&lt;/code&gt;s a node’s builder was handed a &lt;code&gt;reportPrint&lt;/code&gt; for — is not one
 of the four streams and still prints as text, so a binary whose nodes were
@@ -1084,6 +1116,70 @@ that turns verification off. An &lt;code&gt;http://&lt;/code&gt; address is refu
 so is a token file others can read, as the server refuses its own. The web
 UI reaches it through &lt;code&gt;/auth&lt;/code&gt; above. Mutual TLS and a read-only token are
 the spec’s own v2.&lt;/p&gt;
+&lt;h4 id="a-certificate-it-orders-itself---acme-domain"&gt;A certificate it orders itself: &lt;code&gt;--acme-domain&lt;/code&gt;&lt;/h4&gt;
+&lt;p&gt;In place of &lt;code&gt;--tls-cert&lt;/code&gt; and &lt;code&gt;--tls-key&lt;/code&gt;, a server that has a public name
+can order its certificate from an ACME authority (Let’s Encrypt, or one of
+your own) and renew it while it runs:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;my-salmon run serve \
+    --http-tcp 0.0.0.0:443 --token-file /etc/my-salmon/token \
+    --acme-domain salmon.example.org --acme-contact ops@example.org \
+    --acme-directory letsencrypt-staging --acme-state-dir /var/lib/my-salmon/acme \
+    --acme-challenge http-01 --acme-http 0.0.0.0:80 &amp;lt; /dev/null &amp;amp;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;The binary has to be made for it.&lt;/strong&gt; The ACME client is the package
+&lt;code&gt;salmon-ops-acme&lt;/code&gt;, no dependency of &lt;code&gt;salmon-ops&lt;/code&gt;; a binary takes it with one
+line, &lt;code&gt;withAcme&lt;/code&gt; over its &lt;code&gt;ServeHooks&lt;/code&gt; (&lt;code&gt;salmon-ops-acme/example/Main.hs&lt;/code&gt;).
+Every binary knows the options; one without the client refuses to start with
+them and says why.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;--acme-domain&lt;/code&gt; is a name on the certificate request, and may be repeated:
+each name gets a certificate of its own, and a client asking for another
+name is shown the first one’s. No wildcard, no IP address.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--acme-directory&lt;/code&gt; has &lt;strong&gt;no default&lt;/strong&gt;. &lt;code&gt;letsencrypt&lt;/code&gt; and
+&lt;code&gt;letsencrypt-staging&lt;/code&gt; are short for the two real ones; anything else is an
+&lt;code&gt;https://&lt;/code&gt; URL. Using it is agreeing to that authority’s terms.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--acme-challenge&lt;/code&gt; is &lt;code&gt;http-01&lt;/code&gt; (the default) or &lt;code&gt;tls-alpn-01&lt;/code&gt;. With
+&lt;code&gt;http-01&lt;/code&gt; the authority connects to port 80 of the name, and &lt;code&gt;--acme-http&lt;/code&gt;
+is the address that has to be reached that way. With &lt;code&gt;tls-alpn-01&lt;/code&gt; it
+connects to port 443, which has to reach &lt;code&gt;--http-tcp&lt;/code&gt;, and &lt;code&gt;--acme-http&lt;/code&gt; is
+refused. The ports themselves are free, for a forward in front.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The &lt;code&gt;--acme-http&lt;/code&gt; listener is not the server.&lt;/strong&gt; A &lt;code&gt;GET&lt;/code&gt; for the token of
+an order under way answers its proof; every other request, &lt;code&gt;/status&lt;/code&gt; and
+&lt;code&gt;/auth&lt;/code&gt; included, gets one same &lt;code&gt;404&lt;/code&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--acme-state-dir&lt;/code&gt; keeps, for each authority, the account’s key and each
+name’s key and certificate. The directories are &lt;code&gt;0700&lt;/code&gt; and the keys &lt;code&gt;0600&lt;/code&gt;
+from their creation; a key that others can read, or a directory others can
+write to, stops the start. A restart finds the certificate and orders
+nothing. &lt;strong&gt;Keep the directory&lt;/strong&gt;: authorities limit how many orders a name
+gets.
+&lt;/li&gt;
+&lt;li&gt;Until the first certificate is there, TLS handshakes fail; the loop, its
+machines and the unix sockets are up all along. A renewal is due after two
+thirds of the certificate’s life. The new one is shown to new connections;
+the open ones, &lt;code&gt;/events&lt;/code&gt; included, go on.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A failed order stops nothing.&lt;/strong&gt; The certificate in use stays, the next
+attempt is after 2 minutes, then twice as long each time up to 6 hours, and
+the failure is a line in the log, a &lt;code&gt;certificate&lt;/code&gt; event, and an entry of
+&lt;code&gt;certificates&lt;/code&gt; in &lt;code&gt;GET /status&lt;/code&gt;, in the status document (&lt;code&gt;--status-sink&lt;/code&gt;)
+and after a &lt;code&gt;status&lt;/code&gt; command. An expired certificate is still shown, for
+want of a better one.
+&lt;/li&gt;
+&lt;li&gt;An authority whose own certificate the system does not trust (a test
+server, a private one) needs &lt;code&gt;SYSTEM_CERTIFICATE_PATH&lt;/code&gt;.
+&lt;/li&gt;
+&lt;li&gt;Not with &lt;code&gt;--once&lt;/code&gt;, nor with &lt;code&gt;--tls-cert&lt;/code&gt;/&lt;code&gt;--tls-key&lt;/code&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;It has run against pebble, Let’s Encrypt’s test server, for both challenges:
+a first certificate, a renewal, a restart. It has run against Let’s Encrypt
+itself once, by HTTP-01, behind an nginx on a public server: a first order
+and a renewal on staging, then one trusted certificate. &lt;strong&gt;TLS-ALPN-01 has not
+yet run against Let’s Encrypt.&lt;/strong&gt;&lt;/p&gt;
 &lt;h4 id="the-web-ui-get-"&gt;The web UI: &lt;code&gt;GET /&lt;/code&gt;&lt;/h4&gt;
 &lt;p&gt;The same socket serves a page at &lt;code&gt;/&lt;/code&gt; (its script and stylesheet under
 &lt;code&gt;/ui/&lt;/code&gt;, compiled into the binary, so there is nothing to install beside it)
@@ -1234,7 +1330,7 @@ flags that demonstrate &lt;code&gt;RestForOne&lt;/code&gt; and what a health che
 allowed to say about a process salmon just tore down.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html" rel="alternate"/><summary type="text">This is a companion to [`howto-ops.md`](/docs-howto-ops.html): where that doc covers how to write one `Op`, this one covers what happens to a whole graph of them once you run them through `run serve` instead of a one-shot `run up`. Read `howto-ops.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-ops-patterns.html</id><title type="text">Salmon ops patterns</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-ops-patterns.md"&gt;&lt;code&gt;resources/salmon-ops-patterns.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-serve-supervision.html" rel="alternate"/><summary type="text">This is a companion to [`howto-ops.md`](/docs-howto-ops.html): where that doc covers how to write one `Op`, this one covers what happens to a whole graph of them once you run them through `run serve` instead of a one-shot `run up`. Read `howto-ops.</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-ops-patterns.html</id><title type="text">Salmon ops patterns</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-ops-patterns.md"&gt;&lt;code&gt;resources/salmon-ops-patterns.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="salmon-ops-patterns"&gt;Salmon ops patterns&lt;/h2&gt;
 &lt;p&gt;This is a companion to &lt;a href="/salmon/docs-howto-ops.html"&gt;&lt;code&gt;howto-ops.md&lt;/code&gt;&lt;/a&gt;: where that doc is a
 per-primitive cookbook (how to write one node, one &lt;code&gt;Op&lt;/code&gt;, one CLI binary),
@@ -1310,9 +1406,11 @@ selects only unfinished rows), like any other &lt;code&gt;up&lt;/code&gt;.&lt;/p
 &lt;p&gt;&lt;strong&gt;Problem.&lt;/strong&gt; One directive contains nodes that need different identities —
 say a build that must run as an unprivileged &lt;code&gt;builder&lt;/code&gt; user, and the rest
 (packages, systemd units) that need root — and you do not want the whole
-&lt;code&gt;run up&lt;/code&gt; under &lt;code&gt;sudo&lt;/code&gt;. There is no per-node &lt;code&gt;RunAs&lt;/code&gt; in the tree yet
-(&lt;code&gt;specs/multi-user-privilege-separation.md&lt;/code&gt; sketches it, L1 to L4); until
-then you can cut the graph yourself with what &lt;code&gt;query plan&lt;/code&gt; already offers.&lt;/p&gt;
+&lt;code&gt;run up&lt;/code&gt; under &lt;code&gt;sudo&lt;/code&gt;. If running the graph as root is acceptable, use a
+per-node identity instead: the nodes of &lt;code&gt;Cabal&lt;/code&gt;, &lt;code&gt;Git&lt;/code&gt;, &lt;code&gt;Npm&lt;/code&gt;, &lt;code&gt;Spago&lt;/code&gt; and
+&lt;code&gt;Postgres&lt;/code&gt; take an &lt;code&gt;Invoker&lt;/code&gt;, which runs their commands as another user
+(&lt;code&gt;Salmon.Builtin.Nodes.RunAs&lt;/code&gt;). When the process itself must not be root for
+the builder’s part, cut the graph yourself with what &lt;code&gt;query plan&lt;/code&gt; offers.&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Recipe.&lt;/strong&gt; Compute two &lt;code&gt;Plan&lt;/code&gt;s from the same directive, one selecting the
 builder’s nodes and one excluding them, and run each under its own identity:&lt;/p&gt;
 &lt;pre&gt;&lt;code class="language-sh"&gt;my-salmon config ... &amp;gt; directive.json
@@ -1451,7 +1549,7 @@ supplies the password; the quadlet only needs the auth file’s path.
 (&lt;code&gt;Systemd.User&lt;/code&gt;, &lt;code&gt;~/.config/containers/systemd&lt;/code&gt;) needs no root.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-ops-patterns.html" rel="alternate"/><summary type="text">This is a companion to [`howto-ops.md`](/docs-howto-ops.html): where that doc is a per-primitive cookbook (how to write one node, one `Op`, one CLI binary), this one collects recurring *shapes* worth reusing across recipes — patterns that combine s</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-postgres-pair.html</id><title type="text">A Postgres pair whose primary is declared, not discovered</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/postgres-pair.md"&gt;&lt;code&gt;resources/postgres-pair.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-ops-patterns.html" rel="alternate"/><summary type="text">This is a companion to [`howto-ops.md`](/docs-howto-ops.html): where that doc is a per-primitive cookbook (how to write one node, one `Op`, one CLI binary), this one collects recurring *shapes* worth reusing across recipes — patterns that combine s</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-postgres-pair.html</id><title type="text">A Postgres pair whose primary is declared, not discovered</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/postgres-pair.md"&gt;&lt;code&gt;resources/postgres-pair.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="a-postgres-pair-whose-primary-is-declared-not-discovered"&gt;A Postgres pair whose primary is declared, not discovered&lt;/h2&gt;
 &lt;p&gt;Two machines, one Postgres cluster, and a sentence that says which machine is
 the primary today. Changing that sentence moves the primary; nothing else
@@ -2071,7 +2169,7 @@ stranger’s cluster is refused, and a standby made by the deprecated
 happy path: S1 and S8 found nothing, and every other defect needed a machine
 that stopped, or was cut off, without being asked to. That is the argument for
 writing the list as &lt;em&gt;causes&lt;/em&gt; rather than as features.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-postgres-pair.html" rel="alternate"/><summary type="text">Two machines, one Postgres cluster, and a sentence that says which machine is the primary today. Changing that sentence moves the primary; nothing else does. This is `SreBox.PostgresPair`, the `salmon-pgpair` binary, and `salmon-toy-qemu-pg</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-comparison.html</id><title type="text">Salmon next to Ansible, Terraform, Patroni and repmgr</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/comparison.md"&gt;&lt;code&gt;resources/comparison.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-postgres-pair.html" rel="alternate"/><summary type="text">Two machines, one Postgres cluster, and a sentence that says which machine is the primary today. Changing that sentence moves the primary; nothing else does. This is `SreBox.PostgresPair`, the `salmon-pgpair` binary, and `salmon-toy-qemu-pg</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-comparison.html</id><title type="text">Salmon next to Ansible, Terraform, Patroni and repmgr</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/comparison.md"&gt;&lt;code&gt;resources/comparison.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="salmon-next-to-ansible-terraform-patroni-and-repmgr"&gt;Salmon next to Ansible, Terraform, Patroni and repmgr&lt;/h2&gt;
 &lt;p&gt;What salmon does that the tools you already know do not, what they do that
 salmon does not, and when to choose one of them over it. Two kinds of tool
@@ -2137,9 +2235,10 @@ support.
 writing Haskell. Operating one does not (&lt;code&gt;config | run up&lt;/code&gt; takes plain
 arguments and JSON), but someone has to write it.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Terraform already owns your infrastructure.&lt;/strong&gt; Salmon does not read
-Terraform state today; &lt;a href="/salmon/specs-terraform-integration.html"&gt;&lt;code&gt;specs/terraform-integration.md&lt;/code&gt;&lt;/a&gt;
-is a design sketch, not an implementation. The natural split is Terraform for
+&lt;li&gt;&lt;strong&gt;Terraform already owns your infrastructure.&lt;/strong&gt; Salmon does not run
+Terraform. It can read a root’s outputs (&lt;code&gt;terraform output -json&lt;/code&gt;, captured
+or live) for the addresses in a &lt;code&gt;salmon-control-plane&lt;/code&gt; declaration; see
+&lt;a href="/salmon/specs-terraform-integration.html"&gt;&lt;code&gt;specs/terraform-integration.md&lt;/code&gt;&lt;/a&gt;. The natural split is Terraform for
 machines and salmon for what runs on them.
 &lt;/li&gt;
 &lt;/ul&gt;
@@ -2181,9 +2280,10 @@ This is Patroni’s job.
 &lt;li&gt;You can also &lt;strong&gt;use both&lt;/strong&gt;: salmon has a &lt;code&gt;Patroni&lt;/code&gt; builtin (&lt;code&gt;patroniMember&lt;/code&gt;,
 run against a real Patroni and etcd in containers) plus &lt;code&gt;Etcd&lt;/code&gt;, &lt;code&gt;PgBackRest&lt;/code&gt;
 and &lt;code&gt;Haproxy&lt;/code&gt; builtins. In that layout salmon provisions and supervises and
-Patroni decides. Those nodes exist; the recipe that combines them into a
-cluster is still a design sketch (&lt;a href="/salmon/specs-pg-patroni.html"&gt;&lt;code&gt;specs/pg-patroni.md&lt;/code&gt;&lt;/a&gt;),
-and the HAProxy node is tested at Layer 0 only.
+Patroni decides. &lt;code&gt;salmon-control-plane&lt;/code&gt; combines them into a cluster from one
+JSON file, and that ran end to end on three qemu guests, with a switchover and
+the loss of the leader’s machine; see &lt;a href="/salmon/docs-patroni.html"&gt;the Patroni guide&lt;/a&gt; for what
+has not been run.
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="see-it-rather-than-read-it"&gt;See it rather than read it&lt;/h3&gt;
@@ -2196,7 +2296,7 @@ On the machine where the guide was written, one declared switchover ended with:&
 &lt;/code&gt;&lt;/pre&gt;
 &lt;p&gt;The commands, the root-only &lt;code&gt;prereqs&lt;/code&gt; step, and what has and has not been run
 are in &lt;a href="/salmon/docs-postgres-pair.html#watching-it-happen"&gt;the Postgres pair guide&lt;/a&gt;.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-comparison.html" rel="alternate"/><summary type="text">What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html</id><title type="text">Setting up a disposable GCP project for salmon's real-GCP tests</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/gcp-real-tests.md"&gt;&lt;code&gt;resources/gcp-real-tests.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-comparison.html" rel="alternate"/><summary type="text">What salmon does that the tools you already know do not, what they do that salmon does not, and when to choose one of them over it. Two kinds of tool are compared: general provisioners (Ansible, Terraform) and tools built only for Postgres</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html</id><title type="text">Setting up a disposable GCP project for salmon's real-GCP tests</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/gcp-real-tests.md"&gt;&lt;code&gt;resources/gcp-real-tests.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="setting-up-a-disposable-gcp-project-for-salmons-real-gcp-tests"&gt;Setting up a disposable GCP project for salmon’s real-GCP tests&lt;/h2&gt;
 &lt;p&gt;salmon’s GCP builtins are tested at Layer 0 only: the rendered &lt;code&gt;gcloud&lt;/code&gt;
 command lines and the code that reads gcloud’s output. Nothing in the
@@ -2498,7 +2598,7 @@ the service account and every key it had.&lt;/p&gt;
 steps passed) and what did not in &lt;code&gt;resources/gcp-toy-validation.md&lt;/code&gt; and in
 the module notes’ &lt;code&gt;salmon-cloudrun&lt;/code&gt; and &lt;code&gt;Test.GcpLive&lt;/code&gt; entries. The
 website’s GCP article is written from those records.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html" rel="alternate"/><summary type="text">salmon's GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud's output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\"Layer 4\") is a test group in `salmon-ap</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-service-scale.html</id><title type="text">What a thousand services cost on one machine</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/service-scale.md"&gt;&lt;code&gt;resources/service-scale.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-gcp-real-tests.html" rel="alternate"/><summary type="text">salmon's GCP builtins are tested at Layer 0 only: the rendered `gcloud` command lines and the code that reads gcloud's output. Nothing in the default `cabal test` calls Google. The **real-GCP tier** (\"Layer 4\") is a test group in `salmon-ap</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-service-scale.html</id><title type="text">What a thousand services cost on one machine</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/service-scale.md"&gt;&lt;code&gt;resources/service-scale.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="what-a-thousand-services-cost-on-one-machine"&gt;What a thousand services cost on one machine&lt;/h2&gt;
 &lt;p&gt;&lt;code&gt;salmon-sites&lt;/code&gt; with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply
 takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on
@@ -2757,7 +2857,7 @@ a plain stop of hundreds of containers take minutes. The part without a machine 
 &lt;p&gt;&lt;strong&gt;Not covered:&lt;/strong&gt; services with traffic of their own, images that differ, disks under load, a real
 sign-in, a machine that starts with 1000 containers, a hosted apply under &lt;code&gt;serve&lt;/code&gt;’s continuous
 tending, IPv6.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-service-scale.html" rel="alternate"/><summary type="text">`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html</id><title type="text">How the graph operations scale</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/graph-profiles.md"&gt;&lt;code&gt;resources/graph-profiles.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-service-scale.html" rel="alternate"/><summary type="text">`salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on 2026-12-26 with the scripts of `experiments/service-</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html</id><title type="text">How the graph operations scale</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/graph-profiles.md"&gt;&lt;code&gt;resources/graph-profiles.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="how-the-graph-operations-scale"&gt;How the graph operations scale&lt;/h2&gt;
 &lt;p&gt;What each graph operation costs as the graph grows, per shape: measured, with the growth fitted,
 by the &lt;code&gt;graph-profiles&lt;/code&gt; benchmark in &lt;code&gt;salmon-ops-recipes&lt;/code&gt; over the synthetic graphs of
@@ -3398,7 +3498,7 @@ spawned, no file is written).
 &lt;tr&gt;&lt;th&gt;operation&lt;/th&gt;&lt;th&gt;sized by&lt;/th&gt;&lt;th&gt;chain&lt;/th&gt;&lt;th&gt;tree2&lt;/th&gt;&lt;th&gt;layered8x2&lt;/th&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;query plan (expand, fold, resolve, encode)&lt;/td&gt;&lt;td&gt;occurrences&lt;/td&gt;&lt;td&gt;n^1.2, 1.0M: 63.3 s, 18.1 GB (budget)&lt;/td&gt;&lt;td&gt;n^1.2, 1.0M: 50.0 s, 16.9 GB (budget)&lt;/td&gt;&lt;td&gt;n^1.0, 8.4M (161 nodes): 40.9 s, 55.5 GB (budget)&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html" rel="alternate"/><summary type="text">What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-module-notes.html</id><title type="text">CLAUDE.md</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/module-notes.md"&gt;&lt;code&gt;resources/module-notes.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-graph-profiles.html" rel="alternate"/><summary type="text">What each graph operation costs as the graph grows, per shape: measured, with the growth fitted, by the `graph-profiles` benchmark in `salmon-ops-recipes` over the synthetic graphs of `Test.GraphFixture`. The numbers are **indicative**: one</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-module-notes.html</id><title type="text">CLAUDE.md</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/module-notes.md"&gt;&lt;code&gt;resources/module-notes.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="claudemd"&gt;CLAUDE.md&lt;/h2&gt;
 &lt;p&gt;This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.&lt;/p&gt;
 &lt;h3 id="what-this-is"&gt;What this is&lt;/h3&gt;
@@ -3676,7 +3776,8 @@ its &lt;code&gt;run down&lt;/code&gt; likely fails the same way). No key bytes o
 (the key node renders as &lt;code&gt;WG.privateKey&lt;/code&gt;’s, waits for &lt;code&gt;shared-directory&lt;/code&gt;, no &lt;code&gt;directory&lt;/code&gt; node for that path, the
 server still waits for the key, no conflict; on a real temp directory the key node’s and the directory node’s
 &lt;code&gt;down&lt;/code&gt; both succeed and the key stays). &lt;strong&gt;Not run&lt;/strong&gt;: &lt;code&gt;serverVpn&lt;/code&gt; against a host (never was).&lt;/p&gt;
-&lt;p&gt;&lt;strong&gt;The Layer 3 mesh test (&lt;code&gt;Test.WireGuardMeshVmsSpec&lt;/code&gt;) is written and has never run.&lt;/strong&gt; Two qemu guests
+&lt;p&gt;&lt;strong&gt;The Layer 3 mesh test (&lt;code&gt;Test.WireGuardMeshVmsSpec&lt;/code&gt;)&lt;/strong&gt; ran once, on 2026-12-19: every step passed but the final
+&lt;code&gt;down&lt;/code&gt;, fixed since (feature &lt;code&gt;4c2a80a0&lt;/code&gt;) and not run again. How it was written, before that run: two qemu guests
 (&lt;code&gt;testVmAddr5&lt;/code&gt;/&lt;code&gt;testVmAddr6&lt;/code&gt;, new, so it shares no address with the Postgres specs) run
 &lt;code&gt;salmon-wireguard-mesh-fixture&lt;/code&gt; (&lt;code&gt;salmon-ops-recipes/fixtures/&lt;/code&gt;, on the suite’s PATH via &lt;code&gt;build-tool-depends&lt;/code&gt;) copied over
 ssh: &lt;code&gt;pubkey&lt;/code&gt; makes the private key on the guest (&lt;code&gt;WG.privateKey&lt;/code&gt;/&lt;code&gt;WG.publicKey&lt;/code&gt;; only the public half comes back,
@@ -3688,7 +3789,7 @@ guest’s tap taken off the bridge with &lt;code&gt;ip link set TAP nomaster&lt;
 &lt;code&gt;Harness.detachFromBridge&lt;/code&gt;/&lt;code&gt;reattachToBridge&lt;/code&gt;; &lt;code&gt;VmAccess&lt;/code&gt; now carries &lt;code&gt;vmTap&lt;/code&gt;) held 190 s, past Reject-After-Time, after
 which traffic must come back through a handshake at least 180 s newer than the last one before it, and &lt;code&gt;down&lt;/code&gt; emptying
 the peers. Its Layer 0 half (&lt;code&gt;tests&lt;/code&gt;: the seed, the key reader, the &lt;code&gt;nomaster&lt;/code&gt;/&lt;code&gt;master&lt;/code&gt; argv, QuickCheck over random key
-and address pairs and the &lt;code&gt;HostSpec&lt;/code&gt; JSON trip) ran. &lt;strong&gt;Not run (2026-12-16):&lt;/strong&gt; the VM half; the machine it was written on
+and address pairs and the &lt;code&gt;HostSpec&lt;/code&gt; JSON trip) ran. &lt;strong&gt;Not run at that time (2026-12-16):&lt;/strong&gt; the VM half; the machine it was written on
 has no &lt;code&gt;qemu-system-x86_64&lt;/code&gt; (and no sudo to install it, nor to build the rootfses), so it skipped. Unverified with it:
 that &lt;code&gt;hostOp&lt;/code&gt;’s commands and nft text work on a host at all, that &lt;code&gt;ip link set nomaster&lt;/code&gt; through &lt;code&gt;capsh&lt;/code&gt; works
 unprivileged, and the timings. &lt;strong&gt;A known blocker for the whole guest-fixture approach on a newer host:&lt;/strong&gt; a binary linked
@@ -3913,6 +4014,50 @@ suites (no edge image here).&lt;/p&gt;
 The reason is in the authorization, which the program’s &lt;code&gt;explain&lt;/code&gt; mode fetches.
 &lt;/li&gt;
 &lt;/ul&gt;
+&lt;h3 id="run-serve---acme--and-salmon-ops-acme-the-servers-own-certificate-feature-172ab67b"&gt;&lt;code&gt;run serve --acme-*&lt;/code&gt; and &lt;code&gt;salmon-ops-acme&lt;/code&gt;: the server’s own certificate (feature &lt;code&gt;172ab67b&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;Serve.Certificate&lt;/code&gt; (in &lt;code&gt;salmon-ops&lt;/code&gt;) has the options, their checks and the interface; &lt;code&gt;Serve.Acme&lt;/code&gt; (in
+&lt;code&gt;salmon-ops-acme&lt;/code&gt;) has the ACME client, &lt;code&gt;acme-not-a-joke-warp&lt;/code&gt;. They meet in &lt;code&gt;ServeHooks.hookCertificates&lt;/code&gt;.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Why a hook and a package, not a cabal flag.&lt;/strong&gt; A flag is per build plan: turning it on gives the ACME packages to every
+binary of the plan, a library on Hackage cannot ask for it, and both settings need a build each to be tested. A hook is
+per binary. The package stays out of &lt;code&gt;cabal.project&lt;/code&gt; because it needs &lt;code&gt;acme-not-a-joke-wai&lt;/code&gt; 0.1.0.2 and &lt;code&gt;-warp&lt;/code&gt; 0.1.0.1
+(published 2026-12-26; TLS-ALPN-01 does not work in the ones before), which an older index does not have. Cost:
+&lt;code&gt;cabal build all&lt;/code&gt; does not build it, so a change to &lt;code&gt;ServeHooks&lt;/code&gt;, &lt;code&gt;Certificates&lt;/code&gt; or &lt;code&gt;Wanted&lt;/code&gt; needs
+&lt;code&gt;cabal test --project-file=cabal.acme.project salmon-ops-acme&lt;/code&gt; as well. Counts at the time: &lt;code&gt;salmon-migrator&lt;/code&gt; 152 packages
+before and after; the example is &lt;code&gt;salmon-ops-serve-fixture&lt;/code&gt;’s 131 and four more.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The options parse everywhere&lt;/strong&gt;, and a binary without a provider refuses them, as &lt;code&gt;--http-tcp&lt;/code&gt; does in a build without
+&lt;code&gt;http-server&lt;/code&gt;. With no &lt;code&gt;--acme-*&lt;/code&gt; flag &lt;code&gt;validateNetworkOptions&lt;/code&gt; &lt;em&gt;is&lt;/em&gt; &lt;code&gt;validateTcpOptions&lt;/code&gt; (a property), and the help of the
+other options is pinned by hash (&lt;code&gt;ServeCertificateSpec&lt;/code&gt;).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Keys are made by us, not by the library&lt;/strong&gt;, which would write them with the process’s umask: &lt;code&gt;writeSecret&lt;/code&gt; creates the
+file beside, &lt;code&gt;O_EXCL&lt;/code&gt; and &lt;code&gt;0600&lt;/code&gt;, and renames it. The library then finds a key and uses it.
+&lt;/li&gt;
+&lt;li&gt;One certificate manager per name, each in its thread: a hanging order of one name holds up no other. A manager that throws
+is started again; nothing in &lt;code&gt;certificateRun&lt;/code&gt; ends the loop, and &lt;code&gt;quit&lt;/code&gt; does not wait for it.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;authorityFolder&lt;/code&gt; percent-escapes the directory URL into one segment, so staging and production never share an account or a
+certificate.
+&lt;/li&gt;
+&lt;li&gt;The library’s minimum between two actions on a name is 120 s, whatever the certificate’s life; the pebble test signs for
+300 s so that the renewal comes at 200.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;Http.BindLiveTls&lt;/code&gt; takes warp-tls’s hooks (the certificate is looked up at each handshake); &lt;code&gt;Http.BindChallenges&lt;/code&gt; is a
+listener with &lt;code&gt;challengeApplication&lt;/code&gt; alone, and does not have the server’s &lt;code&gt;Application&lt;/code&gt; in reach.
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;/status&lt;/code&gt; and the status document carry &lt;code&gt;certificates&lt;/code&gt; only when there are some: a server without &lt;code&gt;--acme-*&lt;/code&gt; answers what it
+did.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Run&lt;/strong&gt;: the provider around an issuer made of &lt;code&gt;openssl&lt;/code&gt; (failures, a hanging order, a lost key), and &lt;code&gt;salmon-acme-example&lt;/code&gt;
+against pebble 2.10.3 in rootless podman for HTTP-01 and TLS-ALPN-01: first certificate, renewal with an &lt;code&gt;/events&lt;/code&gt; stream
+kept open, restart without an order, authority gone. &lt;strong&gt;Against Let’s Encrypt once&lt;/strong&gt; (2026-12-27, HTTP-01, GHC 9.10.3), on a
+public server behind an nginx that passes on the challenge path of port 80 and, undecrypted, the name’s port 443: on
+staging a first order (15 s after the start) and a renewal with a new proof while serving (13 s; forced with a stored
+certificate that fell due after two minutes, and a new account); in production one order (13 s), trusted by curl.
+&lt;strong&gt;Not run&lt;/strong&gt;: Let’s Encrypt by TLS-ALPN-01; ports 80 and 443 bound by salmon itself; more than one name against an
+authority; a server up for weeks.
+&lt;/li&gt;
+&lt;/ul&gt;
 &lt;h3 id="experimentspurescript-purust-a-purescript-port-of-the-core-compiled-with-purust-feature-5b569ad9"&gt;&lt;code&gt;experiments/purescript-purust/&lt;/code&gt;: a PureScript port of the core, compiled with purust (feature &lt;code&gt;5b569ad9&lt;/code&gt;)&lt;/h3&gt;
 &lt;p&gt;&lt;strong&gt;Not a package of anything&lt;/strong&gt;: outside &lt;code&gt;cabal.project&lt;/code&gt;, outside the &lt;code&gt;rs/&lt;/code&gt; cargo workspace, built by
 no default build, test run or workflow. It is the experiment behind &lt;code&gt;specs/purescript-purust-study.md&lt;/code&gt;
@@ -3979,6 +4124,16 @@ digest equal. &lt;strong&gt;Not run again:&lt;/strong&gt; Node, compile times, &
 dependency of &lt;code&gt;salmon-core&lt;/code&gt; or &lt;code&gt;salmon-ops&lt;/code&gt; still resolves without being in it; a raised lower bound can clash with it.
 &lt;/li&gt;
 &lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Round three (2026-12-27, feature &lt;code&gt;012472f6&lt;/code&gt;), &lt;code&gt;specs/purescript-purust-round-three.md&lt;/code&gt;.&lt;/strong&gt; purust 1.1.0 and 1.2.0 side by
+side, all programs pinned to one core; raw rows in &lt;code&gt;bench/results/round-three/&lt;/code&gt;. The workarounds for &lt;code&gt;bind&lt;/code&gt; on lists and for
+&lt;code&gt;Array.nubBy&lt;/code&gt; are no longer needed with 1.2.0 and are kept, as they cost nothing. &lt;strong&gt;Do not rename &lt;code&gt;DagCompact&lt;/code&gt;’s row variable
+back to &lt;code&gt;r&lt;/code&gt;&lt;/strong&gt; while 1.2.0 matters: it then rejects the program, wrongly (1.3.1 does not). &lt;strong&gt;Not run:&lt;/strong&gt; the migrator’s &lt;code&gt;up&lt;/code&gt;/&lt;code&gt;down&lt;/code&gt; against PostgreSQL with these
+releases, several cores, arm64, macOS, purust built from source.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Round four (2026-12-27, feature &lt;code&gt;8aa81960&lt;/code&gt;), &lt;code&gt;specs/purescript-purust-round-four.md&lt;/code&gt;.&lt;/strong&gt; purust 1.2.0 and 1.3.1 side by side; rows in
+&lt;code&gt;bench/results/round-four/&lt;/code&gt;. 1.3.1 fixes the doubled request body, the wrongly rejected program and &lt;code&gt;TransitiveDctorExportError&lt;/code&gt;, and most of the
+flat-array slowdown (not on &lt;code&gt;tree2&lt;/code&gt; of a million). &lt;strong&gt;Not run:&lt;/strong&gt; what round three lists, and 1.3.0 itself.
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="rs-experimental-rust-clients-of-run-serve---http"&gt;&lt;code&gt;rs/&lt;/code&gt;: experimental Rust clients of &lt;code&gt;run serve --http&lt;/code&gt;&lt;/h3&gt;
@@ -4322,7 +4477,8 @@ each ending in its “would reboot(2)”, a console ignoring &lt;code&gt;SIGTERM
 and a missing console restarted with backoff). &lt;code&gt;cargo clippy&lt;/code&gt; clean on the gnu and musl targets;
 the musl release build links static.
 &lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;What was not run.&lt;/strong&gt; It has &lt;strong&gt;never run as PID 1&lt;/strong&gt;: not in qemu (none on the machine it was
+&lt;li&gt;&lt;strong&gt;What was not run, when it was written&lt;/strong&gt; (since: &lt;code&gt;Test.InitReattachVmSpec&lt;/code&gt;, below, runs it as PID 1 in qemu). It had
+&lt;strong&gt;not run as PID 1&lt;/strong&gt;: not in qemu (none on the machine it was
 written on), not in an unprivileged PID namespace (refused there: &lt;code&gt;unshare --user&lt;/code&gt; is blocked by
 AppArmor’s &lt;code&gt;apparmor_restrict_unprivileged_userns&lt;/code&gt;). So the real mounts, &lt;code&gt;RB_DISABLE_CAD&lt;/code&gt;,
 &lt;code&gt;/dev/console&lt;/code&gt;, &lt;code&gt;lo&lt;/code&gt; up, &lt;code&gt;kill(-1)&lt;/code&gt;, &lt;code&gt;reboot(2)&lt;/code&gt; and agetty on &lt;code&gt;ttyS0&lt;/code&gt; are untested; the tests
@@ -6979,7 +7135,7 @@ directory.
 &lt;li&gt;&lt;strong&gt;Not run:&lt;/strong&gt; the edge’s &lt;code&gt;run serve&lt;/code&gt; tending the kit’s peer (the edge ran &lt;code&gt;run up&lt;/code&gt; each time); a &lt;code&gt;kit-rotate&lt;/code&gt; with
 the kernel kit; the name moving with the real edge (7.14 moved it between hand-made edges); a kit image of its own;
 Docker; a real machine; IPv6 inside the tunnel and &lt;code&gt;compose.yaml&lt;/code&gt; under a compose tool (both left for the owner,
-spec 7.19).
+spec 7.20).
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="testtunnellayer2spec-the-tunnel-end-to-end-under-rootless-podman-f12"&gt;&lt;code&gt;Test.TunnelLayer2Spec&lt;/code&gt;: the tunnel end to end under rootless podman (F12)&lt;/h3&gt;
@@ -9248,9 +9404,8 @@ after each action and treats a &lt;code&gt;Hold&lt;/code&gt; or the same step as
 (&lt;code&gt;MaintenanceStuck&lt;/code&gt; after); a &lt;code&gt;Hold&lt;/code&gt; before any action throws &lt;code&gt;MaintenanceHeld&lt;/code&gt;. A Patroni
 package upgrade is not seen (restarting Postgres does not restart Patroni). Run: Layer 0 (step,
 parsers, properties incl. a simulated run and a run killed after every step) and &lt;code&gt;check&lt;/code&gt;/&lt;code&gt;up&lt;/code&gt;
-against three in-process warp fakes (&lt;code&gt;Test/PatroniRollingMaintenanceSpec.hs&lt;/code&gt;). &lt;strong&gt;Never run
-against a real Patroni or the three-VM harness&lt;/strong&gt;: &lt;code&gt;/patroni&lt;/code&gt;’s &lt;code&gt;server_version&lt;/code&gt;/&lt;code&gt;patroni.name&lt;/code&gt;
-and &lt;code&gt;/restart&lt;/code&gt;’s &lt;code&gt;role&lt;/code&gt; condition are from Patroni’s docs, not observed.
+against three in-process warp fakes (&lt;code&gt;Test/PatroniRollingMaintenanceSpec.hs&lt;/code&gt;). Its restarts and switchover ran
+against a real Patroni since, through T4 (Layer 2, below); &lt;strong&gt;not run on the three-VM harness&lt;/strong&gt;.
 &lt;code&gt;rollingMaintenanceAfter&lt;/code&gt;/&lt;code&gt;rollingReplicasAfter&lt;/code&gt; put the replicas node after given nodes; with &lt;code&gt;[]&lt;/code&gt;
 they are the old functions node for node (pinned in &lt;code&gt;Test/PatroniClusterConfigSpec.hs&lt;/code&gt;).
 &lt;code&gt;stepWith&lt;/code&gt; (feature &lt;code&gt;3ab5b375&lt;/code&gt;, PR 453) is &lt;code&gt;step&lt;/code&gt; with what makes a member stale given (by its name and its
@@ -9337,8 +9492,8 @@ each &lt;code&gt;patroni.yml&lt;/code&gt; on disk is byte for byte &lt;code&gt;r
 one before the pass (no restart, no config write, no role change, &lt;code&gt;/config&lt;/code&gt; unchanged).
 &lt;strong&gt;What “run up on every member” is not&lt;/strong&gt;: no binary declares &lt;code&gt;patroniMember&lt;/code&gt;, so the member graph’s
 &lt;code&gt;up&lt;/code&gt; is not run anywhere (not in the container, which has no systemd, nor on a guest); what is
-asserted is what it would find (its file node’s content in place, its top check &lt;code&gt;Success&lt;/code&gt;). &lt;strong&gt;Layer 3,
-written, never run&lt;/strong&gt;: same scenario on the three-VM harness, etcd alone on guest 2 (so the kill never
+asserted is what it would find (its file node’s content in place, its top check &lt;code&gt;Success&lt;/code&gt;). (A binary
+declares it since: &lt;code&gt;salmon-control-plane&lt;/code&gt;, “&lt;code&gt;cp_patroni&lt;/code&gt;”.) &lt;strong&gt;Layer 3&lt;/strong&gt; (run once, below): same scenario on the three-VM harness, etcd alone on guest 2 (so the kill never
 takes the DCS), members on guests 1 and 3 as an enabled &lt;code&gt;patroni.service&lt;/code&gt; rendered from &lt;code&gt;unitConfig&lt;/code&gt;
 (without the secrets-watch line &lt;code&gt;systemdServiceWatching&lt;/code&gt; adds) with Debian’s cluster unit masked; the
 kill is &lt;code&gt;sysrq b&lt;/code&gt; two seconds out with the guest’s tap taken off the bridge before it lands (a rebooted
@@ -9838,6 +9993,10 @@ ran earlier — and believing it would settle the node into &lt;code&gt;Up&lt;/c
 discriminator is &lt;em&gt;holding it right now&lt;/em&gt;, not “has a &lt;code&gt;managed&lt;/code&gt; action”: a node whose action
 forked and exited is watched from &lt;code&gt;resting&lt;/code&gt; as an unowned effect, and re-applying that one
 would start a second copy of something already running.
+Consulting is the owner’s decision for a one-shot node (2026-12-26, (I1) in
+&lt;code&gt;specs/per-node-state-machines-remaining.md&lt;/code&gt;), not something left over: a dependant’s check
+has to notice outdated content, or the node is skipped and keeps the old one. An option to
+always re-apply was not decided and is not built. &lt;code&gt;Test/UpkeepSpec.hs&lt;/code&gt; pins both halves.
 Failure accounting lives in a per-machine &lt;code&gt;Tally&lt;/code&gt; (consecutive failures, plus when the node
 last reached &lt;code&gt;Up&lt;/code&gt;), which is what makes &lt;code&gt;supGiveUpAfter&lt;/code&gt; usable: without &lt;code&gt;supStableAfter&lt;/code&gt;
 resetting it, a service that falls over once a day reaches any finite limit eventually. A node
@@ -9855,7 +10014,7 @@ remembers which &lt;code&gt;TVar&lt;/code&gt; that epoch came from&lt;/strong&gt
 machine on every command, and comparing across the two would read as a departure every time
 anyone typed anything. And &lt;strong&gt;a dependency that has not been seen settled up yet cannot demote
 anybody&lt;/strong&gt;, which is what stops this undoing &lt;code&gt;Standing&lt;/code&gt;. A second demotion inside the node’s own
-&lt;code&gt;supStableAfter&lt;/code&gt; is dropped (that is a flap, not a change); an isolated one is always honoured,
+&lt;code&gt;supDemoteEvery&lt;/code&gt; is dropped (that is a flap, not a change); an isolated one is always honoured,
 whenever it comes. The cascade needed no code: a demoted node is itself no longer up, which is
 all a dependant of &lt;em&gt;it&lt;/em&gt; that opted in has to see. See milestone 9.
 One structure exists only for adopted machines. &lt;code&gt;Upkeep.Under&lt;/code&gt; is everything that belongs to a
@@ -14887,6 +15046,11 @@ my-salmon run serve --http-tcp HOST:PORT --tls-cert FILE --tls-key FILE --token-
                                          # `Authorization: Bearer &amp;lt;token&amp;gt;`; all three files or it refuses;
                                          # a browser signs in at /auth for a session lasting
                                          # --session-lifetime S (12h) / --session-idle S (1h, an open stream is use)
+my-salmon run serve --http-tcp HOST:PORT --token-file FILE --acme-domain NAME --acme-directory URL
+                    --acme-state-dir DIR [--acme-contact EMAIL]
+                    [--acme-challenge http-01|tls-alpn-01] [--acme-http HOST:PORT]
+                                         # the same, ordering and renewing its certificate itself; only in a
+                                         # binary that takes `salmon-ops-acme`
 my-salmon run serve --status-sink PATH|URL [--status-sink-interval S] [--status-sink-host NAME]
                                          # the same, also writing this host's status document to PATH
                                          # (atomically) after every pass and injection, and every S seconds;
@@ -15043,6 +15207,61 @@ infra — not part of the &lt;code&gt;salmon&lt;/code&gt; project itself. &lt;co
 actually part of this repository (the cabal packages above, the Rust workspace under &lt;code&gt;rs/&lt;/code&gt;,
 and root-level &lt;code&gt;README.md&lt;/code&gt;/&lt;code&gt;cabal.project*&lt;/code&gt;). Don’t read from or write into those directories
 unless a task explicitly concerns them.&lt;/p&gt;
+&lt;h3 id="sreboxpostgresbackup-whole-dumps-only-for-their-owner-alone-card-f599a56c"&gt;&lt;code&gt;SreBox.PostgresBackup&lt;/code&gt;: whole dumps only, for their owner alone (card &lt;code&gt;f599a56c&lt;/code&gt;)&lt;/h3&gt;
+&lt;p&gt;Two defects, both reproduced by &lt;code&gt;Test/PostgresBackupRunSpec.hs&lt;/code&gt; on the old script first. The script wrote straight to
+the dump’s name, so a &lt;code&gt;pg_dump&lt;/code&gt; that failed halfway made the run fail (&lt;code&gt;pipefail&lt;/code&gt;) and still left
+&lt;code&gt;DB_STAMP.sql.gz&lt;/code&gt;, which &lt;code&gt;checkBackupFreshness&lt;/code&gt;, &lt;code&gt;namedBackup&lt;/code&gt;’s check, the retention &lt;code&gt;find&lt;/code&gt; and a fetch all go by. And
+nothing set a mode: dumps were &lt;code&gt;0644&lt;/code&gt; in a &lt;code&gt;0755&lt;/code&gt; folder.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The rendered script changes for every existing declaration, on purpose.&lt;/strong&gt; It is a file node: the next &lt;code&gt;run up&lt;/code&gt;
+rewrites it, no unit restarts, the cron entry is the same. No hash was pinned for it; the whole default script is now
+spelled out in &lt;code&gt;Test/PostgresBackupSpec.hs&lt;/code&gt;. &lt;code&gt;help&lt;/code&gt;, &lt;code&gt;ref&lt;/code&gt; and &lt;code&gt;notes&lt;/code&gt; of the older nodes are unchanged except the
+folder’s, which gained a note.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;A file named like a dump is a whole dump.&lt;/strong&gt; The script writes to &lt;code&gt;.salmon-partial-PREFIX_RANDOM&lt;/code&gt;
+(&lt;code&gt;partialDumpPrefix&lt;/code&gt;), syncs it, then renames. That name matches no pattern of the policy whatever its prefix and
+suffix (a prefix starting with a dot gets &lt;code&gt;~&lt;/code&gt; instead). The upload and the prune come after the rename.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Leftovers.&lt;/strong&gt; A failed or stopped run removes its partial file (&lt;code&gt;trap EXIT&lt;/code&gt;). A killed one leaves it; a later run of
+the same prefix removes those older than a minute whose &lt;code&gt;flock&lt;/code&gt; it can take. The writer holds that lock on the
+descriptor &lt;code&gt;gzip&lt;/code&gt; writes to, so a run in progress is never cleaned, however long. The minute covers the moment between
+creating the file and locking it. Without a &lt;code&gt;flock&lt;/code&gt; command nothing is cleaned, and backups still work.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The partial file is opened with &lt;code&gt;noclobber&lt;/code&gt;&lt;/strong&gt; (&lt;code&gt;O_EXCL&lt;/code&gt;): the folder may belong to another account than the one
+running the script, which must not be able to put a link there.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Modes.&lt;/strong&gt; &lt;code&gt;umask 077&lt;/code&gt; in the script. &lt;code&gt;backupDirectory&lt;/code&gt; is &lt;code&gt;FS.dir&lt;/code&gt;’s node (same &lt;code&gt;ref&lt;/code&gt;) creating a missing folder
+&lt;code&gt;0700&lt;/code&gt;, for &lt;code&gt;pgb_osUser&lt;/code&gt; when salmon is root. It never touches one that exists. When the script is declared in the
+same folder it stays plain &lt;code&gt;FS.dir&lt;/code&gt;, since the script’s own file node declares that one too.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;What was there before&lt;/strong&gt;: &lt;code&gt;privateDumps&lt;/code&gt;, a node with a check. It closes this policy’s dumps (regular files, one
+hard link, salmon’s to change), and the folder only when &lt;code&gt;folderToClose&lt;/code&gt; agrees: nothing in it but dumps, not sticky,
+and the job does not write in it through its group or as anybody. So &lt;code&gt;--dir /var/backups&lt;/code&gt; or &lt;code&gt;/tmp&lt;/code&gt; stays usable by
+others. Owners never change. A mode that cannot be set does not stop the backup.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Half dumps from before cannot be told from good ones&lt;/strong&gt; (both are valid gzip); they count until &lt;code&gt;pgb_maxAge&lt;/code&gt; and
+stay until the retention. Not checked: reading a whole dump for its last line on every check costs too much.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Readers.&lt;/strong&gt; In the tree there is one, &lt;code&gt;salmon-pg-backup --over USER@HOST --fetch-into&lt;/code&gt;: the dump is made under &lt;code&gt;sudo&lt;/code&gt;
+and was fetched as &lt;code&gt;USER&lt;/code&gt;, which worked because it was &lt;code&gt;0644&lt;/code&gt;. A login other than root now fetches with
+&lt;code&gt;Rsync.receiveFileAsRootWith&lt;/code&gt; (&lt;code&gt;--rsync-path &amp;quot;sudo rsync&amp;quot;&lt;/code&gt;, same &lt;code&gt;ref&lt;/code&gt;). The pair, template and migrator recipes do not
+read dumps. A reader outside the tree under another account (an off-site pull) has to use &lt;code&gt;sudo&lt;/code&gt; or that account.
+&lt;/li&gt;
+&lt;li&gt;An upload that fails still leaves a whole local dump, which counts as recent: as before.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Run (2026-12-27).&lt;/strong&gt; Layer 0 (&lt;code&gt;PostgresBackupSpec&lt;/code&gt;, &lt;code&gt;PostgresBackupRunSpec&lt;/code&gt;, &lt;code&gt;RsyncSpec&lt;/code&gt;, and &lt;code&gt;Test.PgBackupSpec&lt;/code&gt; in
+&lt;code&gt;salmon-apps&lt;/code&gt;): the script under a real &lt;code&gt;bash&lt;/code&gt; with a stand-in &lt;code&gt;pg_dump&lt;/code&gt; (fails halfway, killed with &lt;code&gt;kill -9&lt;/code&gt;, stopped,
+two runs at once, odd prefixes and suffixes by QuickCheck), the folder rule by QuickCheck. Layer 2: Debian trixie, a real
+Postgres whose last table has a garbage page, so &lt;code&gt;pg_dump&lt;/code&gt; fails after writing the first; then a good dump, restored into
+another database, refused to another account. By hand, &lt;code&gt;salmon-pg-backup&lt;/code&gt; between two Ubuntu containers: &lt;code&gt;--over&lt;/code&gt; with a
+login that is not root and &lt;code&gt;--fetch-into&lt;/code&gt;, an old &lt;code&gt;0755&lt;/code&gt; folder and &lt;code&gt;0644&lt;/code&gt; dump closed, a schedule for &lt;code&gt;postgres&lt;/code&gt; in a
+new folder and its script run as &lt;code&gt;postgres&lt;/code&gt;. &lt;strong&gt;Not run&lt;/strong&gt;: the Layer 3 case (&lt;code&gt;Test/PgBackupSpec.hs&lt;/code&gt; in this package), an
+upload to a real bucket, a real cron firing, a folder on NFS or with ACLs.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Seen on the way, not changed: &lt;code&gt;defaultBackupConfig&lt;/code&gt; runs the job as &lt;code&gt;postgres&lt;/code&gt; and the script calls &lt;code&gt;sudo -u postgres&lt;/code&gt;,
+which Debian’s and Ubuntu’s sudoers refuse to &lt;code&gt;postgres&lt;/code&gt; itself. &lt;code&gt;salmon-pg-backup&lt;/code&gt;’s own default (&lt;code&gt;root&lt;/code&gt;) works.
+&lt;/li&gt;
+&lt;/ul&gt;
 &lt;h3 id="sreboxmicrodns-self-signed-cert-lifetime-and-restarts"&gt;&lt;code&gt;SreBox.MicroDNS&lt;/code&gt; (self-signed cert lifetime and restarts)&lt;/h3&gt;
 &lt;p&gt;microdns’s cert was self-signed with openssl’s default 30 days, and its unit was a plain &lt;code&gt;systemdService&lt;/code&gt;: a
 renewed cert was copied to &lt;code&gt;/opt/rundir/microdns/&lt;/code&gt; but the running service (it reads cert, key and HMAC secret once,
@@ -17102,8 +17321,9 @@ that &lt;code&gt;debian-archive-keyring&lt;/code&gt; is already installed. Paths
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;p&gt;&lt;strong&gt;Run / not run (2026-12-17):&lt;/strong&gt; Layer 0 (&lt;code&gt;Test.DevHostSpec&lt;/code&gt;: the package set, one node each, grants after their
-packages, the smoke rootfs’s refs, a reason per package, no collisions, the directive’s JSON) and &lt;code&gt;config&lt;/code&gt;/&lt;code&gt;run tree&lt;/code&gt;/&lt;code&gt;run dag&lt;/code&gt; unprivileged. &lt;strong&gt;&lt;code&gt;run up&lt;/code&gt; has not been run&lt;/strong&gt;: no root on the machine it was written on. Not
-verified: that debootstrap of Debian &lt;code&gt;stable&lt;/code&gt; from Ubuntu 26.04 with that keyring succeeds, that the grants then
+packages, the smoke rootfs’s refs, a reason per package, no collisions, the directive’s JSON) and &lt;code&gt;config&lt;/code&gt;/&lt;code&gt;run tree&lt;/code&gt;/&lt;code&gt;run dag&lt;/code&gt; unprivileged. &lt;strong&gt;&lt;code&gt;run up&lt;/code&gt; had not been run then&lt;/strong&gt;: no root on the machine it was written on (it has
+since, and the smoke guest booted from its tree: “once &lt;code&gt;salmon-dev-host&lt;/code&gt; had run”, below). Not
+verified then: that debootstrap of Debian &lt;code&gt;stable&lt;/code&gt; from Ubuntu 26.04 with that keyring succeeds, that the grants then
 satisfy &lt;code&gt;hasVmPrivileges&lt;/code&gt;, and that the Layer 3 specs pass afterwards.&lt;/p&gt;
 &lt;h5 id="cp_terraform-for-a-patroni-declaration-controlplaneterraforms-patronishape-feature-64583417"&gt;&lt;code&gt;cp_terraform&lt;/code&gt; for a Patroni declaration (&lt;code&gt;ControlPlane.Terraform&lt;/code&gt;’s &lt;code&gt;PatroniShape&lt;/code&gt;, feature &lt;code&gt;64583417&lt;/code&gt;)&lt;/h5&gt;
 &lt;p&gt;Follow-up of the Patroni variant (below; it used to refuse &lt;code&gt;cp_terraform&lt;/code&gt;). A Patroni declaration takes the same
@@ -18550,7 +18770,7 @@ process list was read once, with the service at rest: the &lt;code&gt;psql&lt;/c
 argument (&lt;code&gt;DATABASE_URL&lt;/code&gt;) was. &lt;strong&gt;Not run&lt;/strong&gt;: system scope, &lt;code&gt;Prebuilt&lt;/code&gt;, &lt;code&gt;host.containers.internal&lt;/code&gt; to a cluster on the
 machine, &lt;code&gt;localDatabase&lt;/code&gt; through the default &lt;code&gt;postgres&lt;/code&gt; account, &lt;code&gt;run serve&lt;/code&gt;, an arm64 build, a delivery to a channel,
 any forwarder (Slack, Discord, PagerDuty), an upgrade from one commit to another (upstream has one).&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-module-notes.html" rel="alternate"/><summary type="text">This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\"xyz-dependencies\") as D</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-patroni.html</id><title type="text">A Patroni cluster: salmon provisions, Patroni decides</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/patroni.md"&gt;&lt;code&gt;resources/patroni.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-module-notes.html" rel="alternate"/><summary type="text">This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. ## What this is Salmon is a Haskell library/toolkit for expressing infrastructure/provisioning/CI-CD operations (\"xyz-dependencies\") as D</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-patroni.html</id><title type="text">A Patroni cluster: salmon provisions, Patroni decides</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/patroni.md"&gt;&lt;code&gt;resources/patroni.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="a-patroni-cluster-salmon-provisions-patroni-decides"&gt;A Patroni cluster: salmon provisions, Patroni decides&lt;/h2&gt;
 &lt;p&gt;Three or more machines, one Postgres cluster, and nobody who has to be awake
 for a failover. Patroni holds the leader key in etcd and decides who leads;
@@ -19218,7 +19438,7 @@ never through the ssh self-calls.
 pure decisions, QuickCheck properties). The per-scenario details, timings and
 findings are under “&lt;code&gt;Nodes/Patroni.hs&lt;/code&gt;” and the &lt;code&gt;cp_patroni&lt;/code&gt; sections of
 &lt;a href="/salmon/docs-module-notes.html"&gt;&lt;code&gt;module-notes.md&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-patroni.html" rel="alternate"/><summary type="text">Three or more machines, one Postgres cluster, and nobody who has to be awake for a failover. Patroni holds the leader key in etcd and decides who leads; salmon installs and configures etcd, Patroni, HAProxy and the archive, makes databases</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-core.html</id><title type="text">The salmon model</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-core.md"&gt;&lt;code&gt;resources/salmon-core.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-patroni.html" rel="alternate"/><summary type="text">Three or more machines, one Postgres cluster, and nobody who has to be awake for a failover. Patroni holds the leader key in etcd and decides who leads; salmon installs and configures etcd, Patroni, HAProxy and the archive, makes databases</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-core.html</id><title type="text">The salmon model</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-core.md"&gt;&lt;code&gt;resources/salmon-core.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="the-salmon-model"&gt;The salmon model&lt;/h2&gt;
 &lt;p&gt;This document describes the general, domain-independent model that lives in
 &lt;code&gt;salmon-core&lt;/code&gt; — the algebraic graph, the &lt;code&gt;OpGraph&lt;/code&gt;/&lt;code&gt;Track&lt;/code&gt; abstractions, and
@@ -19455,7 +19675,7 @@ and continuously-supervising versions &lt;code&gt;run serve&lt;/code&gt; uses �
 &lt;a href="/salmon/docs-serve-supervision.html"&gt;&lt;code&gt;serve-supervision.md&lt;/code&gt;&lt;/a&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-core.html" rel="alternate"/><summary type="text">This document describes the general, domain-independent model that lives in `salmon-core` — the algebraic graph, the `OpGraph`/`Track` abstractions, and the traversal semantics. Everything infra-specific (files, systemd, postgres, podman, .</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-gcp-toy-validation.html</id><title type="text">Validating the GCP builtins against a real project</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/gcp-toy-validation.md"&gt;&lt;code&gt;resources/gcp-toy-validation.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-core.html" rel="alternate"/><summary type="text">This document describes the general, domain-independent model that lives in `salmon-core` — the algebraic graph, the `OpGraph`/`Track` abstractions, and the traversal semantics. Everything infra-specific (files, systemd, postgres, podman, .</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-gcp-toy-validation.html</id><title type="text">Validating the GCP builtins against a real project</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/gcp-toy-validation.md"&gt;&lt;code&gt;resources/gcp-toy-validation.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="validating-the-gcp-builtins-against-a-real-project"&gt;Validating the GCP builtins against a real project&lt;/h2&gt;
 &lt;p&gt;This is the playbook for running salmon’s &lt;code&gt;Salmon.Builtin.Nodes.Gcp.*&lt;/code&gt; builtins
 against real GCP, in a sandbox you are willing to destroy. It exists because the
@@ -20261,7 +20481,7 @@ Those two names are from Cloud Run’s documented service YAML, not from a
 declaring either knob redeploys on every pass.&lt;/p&gt;
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-gcp-toy-validation.html" rel="alternate"/><summary type="text">This is the playbook for running salmon's `Salmon.Builtin.Nodes.Gcp.*` builtins against real GCP, in a sandbox you are willing to destroy. It exists because the GCP nodes' automated tests are all Layer 0: they check the *pure* verdict funct</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html</id><title type="text">The self-hosted tunnel: first real try (one VPS edge, one kit)</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/tunnel-first-try.md"&gt;&lt;code&gt;resources/tunnel-first-try.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-gcp-toy-validation.html" rel="alternate"/><summary type="text">This is the playbook for running salmon's `Salmon.Builtin.Nodes.Gcp.*` builtins against real GCP, in a sandbox you are willing to destroy. It exists because the GCP nodes' automated tests are all Layer 0: they check the *pure* verdict funct</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html</id><title type="text">The self-hosted tunnel: first real try (one VPS edge, one kit)</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/tunnel-first-try.md"&gt;&lt;code&gt;resources/tunnel-first-try.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="the-self-hosted-tunnel-first-real-try-one-vps-edge-one-kit"&gt;The self-hosted tunnel: first real try (one VPS edge, one kit)&lt;/h2&gt;
 &lt;p&gt;A runbook for the owner to run by hand: one VPS as the tunnel’s edge, reached over ssh, and one
 join kit on a laptop serving a local web page at &lt;code&gt;https://hello.tun.example.com/&lt;/code&gt;. It uses only
@@ -20643,7 +20863,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://hello.tun.example.com/   # 404
 &lt;/code&gt;&lt;/pre&gt;
 &lt;p&gt;The kit keeps running and logs nothing unusual: a revoked kit can’t tell a revoke from an outage,
 and doesn’t need to. Its files on the laptop stay. Put the peer back and &lt;code&gt;run up&lt;/code&gt; again, and the
-kit handshakes again within one keepalive with nothing done on its side (the kernel kit’s re-admission, 7.19:
+kit handshakes again within one keepalive with nothing done on its side (the kernel kit’s re-admission, 7.20:
 1 s). There is no server-side token: revoking means leaving the file.&lt;/p&gt;
 &lt;p&gt;Rotating a kit’s key: &lt;code&gt;bin/salmon-tunnel config kit-rotate --file tunnel.json --peer laptop | bin/salmon-tunnel run up&lt;/code&gt;,
 then the turnup’s &lt;code&gt;run up&lt;/code&gt; (the edge swaps the peer), then restart the kit. It is cut off in
@@ -20720,7 +20940,7 @@ dynamic TXT per name). &lt;code&gt;https://tun.example.com/&lt;/code&gt; is not 
 the pass’s duration, how long the first certificate took, and the kit’s return after step 7.
 Do this the way the module notes record a Layer 2 run (“&lt;code&gt;SreBox.TunnelTurnup&lt;/code&gt; and
 &lt;code&gt;salmon-tunnel&lt;/code&gt;”), with placeholders instead of the real domain and address.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html" rel="alternate"/><summary type="text">A runbook for the owner to run by hand: one VPS as the tunnel's edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html</id><title type="text">The salmon-apps binaries</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-apps.md"&gt;&lt;code&gt;resources/salmon-apps.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-tunnel-first-try.html" rel="alternate"/><summary type="text">A runbook for the owner to run by hand: one VPS as the tunnel's edge, reached over ssh, and one join kit on a laptop serving a local web page at `https://hello.tun.example.com/`. It uses only what is on `master` and what the container tests</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html</id><title type="text">The salmon-apps binaries</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/salmon-apps.md"&gt;&lt;code&gt;resources/salmon-apps.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="the-salmon-apps-binaries"&gt;The salmon-apps binaries&lt;/h2&gt;
 &lt;p&gt;&lt;code&gt;salmon-apps&lt;/code&gt; is the package of shipped binaries: each one is a small &lt;code&gt;Main&lt;/code&gt;
 over a recipe or a reader, and this page has one entry per binary, saying what
@@ -20734,9 +20954,10 @@ salmon-X config &amp;lt;seed args&amp;gt; | salmon-X run up     # converge it
 salmon-X config &amp;lt;seed args&amp;gt; | salmon-X run down   # tear it down
 salmon-X run serve --http PATH                    # keep converging; seeds arrive as lines
 &lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;Three do not, because they converge nothing: &lt;code&gt;salmon-fleet&lt;/code&gt; and &lt;code&gt;salmon-tui&lt;/code&gt;
-read what other binaries report, and &lt;code&gt;salmon-report&lt;/code&gt; has a driver of its own
-that only ever runs &lt;code&gt;check&lt;/code&gt;s.&lt;/p&gt;
+&lt;p&gt;Four do not, because they converge nothing: &lt;code&gt;salmon-fleet&lt;/code&gt; and &lt;code&gt;salmon-tui&lt;/code&gt;
+read what other binaries report, &lt;code&gt;salmon-report&lt;/code&gt; has a driver of its own that
+only ever runs &lt;code&gt;check&lt;/code&gt;s, and &lt;code&gt;salmon-buckette-gate&lt;/code&gt; answers one question asked
+by a training run.&lt;/p&gt;
 &lt;h3 id="getting-them"&gt;Getting them&lt;/h3&gt;
 &lt;p&gt;&lt;code&gt;salmon-migrator&lt;/code&gt;, &lt;code&gt;salmon-pgpair&lt;/code&gt;, &lt;code&gt;salmon-fleet&lt;/code&gt; and &lt;code&gt;salmon-tui&lt;/code&gt; are
 published as prebuilt, stripped binaries on
@@ -20763,19 +20984,25 @@ entry says so, and says against what.&lt;/p&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-migrator&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Postgres migrations, template databases, clones&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;td&gt;&lt;code&gt;template&lt;/code&gt; in a VM (Layer 3); template/clone nodes in a container (Layer 2)&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-pgpair&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a Postgres primary/standby pair whose primary is declared&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;td&gt;switchovers under a writing client in VMs (Layer 3); TLS modes by hand in containers&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-pg-backup&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a &lt;code&gt;pg_dump&lt;/code&gt; now, or the cron job that keeps taking one, here or over ssh&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;&lt;code&gt;dump --over&lt;/code&gt; and &lt;code&gt;schedule&lt;/code&gt; in a VM (Layer 3)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-control-plane&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a Postgres pair or a Patroni cluster, bouncers, application instances, load balancers and DNS from one JSON file&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;the Patroni variant end to end in VMs (Layer 3); the pair variant Layer 0 only&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-pgvector-demo&lt;/code&gt;&lt;/td&gt;&lt;td&gt;index a directory into pgvector, then search it by similarity&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;Layer 0; the recipe's nodes once in a container (Layer 2), not through the binary&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-init-locally&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2)&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-openbao&lt;/code&gt;&lt;/td&gt;&lt;td&gt;an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;a real server in a rootless container (Layer 2), and the binary by hand as root in a container&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-microdns-zone&lt;/code&gt;&lt;/td&gt;&lt;td&gt;one delegated DNS zone served on this machine's public address&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;by hand on a rented machine, for a zone really delegated to it&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-fleet&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the controller's side of pull mode: fold status documents, make and use signing keys&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;td&gt;Layer 0&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-tui&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a terminal client of &lt;code&gt;run serve --http&lt;/code&gt; / &lt;code&gt;--http-tcp&lt;/code&gt;&lt;/td&gt;&lt;td&gt;yes&lt;/td&gt;&lt;td&gt;its client library against a real in-process server; the screen has no test&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-report&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability)&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;end to end on loopback; no real NAT or gateway&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-gcp-toy&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a tiered, throwaway exercise of the GCP builtins&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;tiers 0 and 1 against a real project; several later options not yet&lt;/td&gt;&lt;/tr&gt;
-&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Cloud Run services, secrets and a load balancer from one JSON file&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;Layer 0 only&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-cloudrun&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Cloud Run services, secrets and a load balancer from one JSON file&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;once against a real project, without the load balancer (Layer 4)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-gpu-train&lt;/code&gt;, &lt;code&gt;salmon-buckette-gate&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a disposable GPU training run on a GCE instance, and the budget gate it can ask&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;Layer 0 only&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-publish&lt;/code&gt;&lt;/td&gt;&lt;td&gt;experiments from a laptop, each under its own name behind one GitHub sign-in&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;in containers (Layer 2); 24 at once against a virtual machine as the server, with a stand-in for GitHub&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-sites config agents&lt;/code&gt;&lt;/td&gt;&lt;td&gt;agents-exe behind the sign-in of &lt;code&gt;salmon-sites&lt;/code&gt;, with its agents, endpoints and keys, and a container per conversation (experimental package)&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;end to end in a virtual machine, with stand-ins for GitHub and the LLM services&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-toy-qemu-pg-ha&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the &lt;code&gt;salmon-pgpair&lt;/code&gt; demo on three qemu guests it makes itself&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;the one-shot demo; the &lt;code&gt;run serve&lt;/code&gt; session not with guests booted&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-toy-clickhouse&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a ClickHouse cluster under rootless podman: Keeper, replicas, migrations, backups, a restore drill&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;Layer 0; the same graphs against podman (Layer 2, opt-in) and by hand through the binary&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-patroni-rootfs&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the root filesystems of the three-VM Patroni test harness&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;builds what that harness boots; no test of its own&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-dev-host&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the packages, capability grants and smoke root filesystem the container and VM tests need&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;Layer 0, and applied on one development machine&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-guest-fixtures&lt;/code&gt;&lt;/td&gt;&lt;td&gt;the binaries the VM tests copy into guests, built in a container so that they load there&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;builds what those tests run&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-arm64-build&lt;/code&gt;&lt;/td&gt;&lt;td&gt;a static arm64 build of one of this repository's binaries, compiled under emulation&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;two binaries built in a VM and run under emulation; no real arm64 machine&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;&lt;code&gt;salmon-docs-sync&lt;/code&gt;&lt;/td&gt;&lt;td&gt;rebuild, commit and push this website when its sources change&lt;/td&gt;&lt;td&gt;no&lt;/td&gt;&lt;td&gt;runs on this repository&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
 &lt;h3 id="postgres"&gt;Postgres&lt;/h3&gt;
@@ -20854,6 +21081,11 @@ runs there with the same directive, and with &lt;code&gt;--fetch-into DIR&lt;/co
 back; the target needs nothing beyond &lt;code&gt;rsync&lt;/code&gt;, &lt;code&gt;bash&lt;/code&gt; and a Postgres client.
 The dump’s timestamp is frozen in the directive on the controlling machine, so
 both ends name the same file and re-running the same directive is a no-op.&lt;/p&gt;
+&lt;p&gt;A dump gets its name only once it is whole, so a failed run leaves nothing
+that counts as a backup. It is readable by its owner alone (&lt;code&gt;0600&lt;/code&gt;, in a folder
+created &lt;code&gt;0700&lt;/code&gt;); dumps already there are closed too, at the next &lt;code&gt;run up&lt;/code&gt;. A
+login other than root in &lt;code&gt;--over&lt;/code&gt; therefore needs &lt;code&gt;sudo&lt;/code&gt; without a password on
+that machine, for the uploaded binary and for &lt;code&gt;rsync&lt;/code&gt;.&lt;/p&gt;
 &lt;p&gt;Credentials never go on a command line: &lt;code&gt;--pgpass&lt;/code&gt;, &lt;code&gt;--pg-service-file&lt;/code&gt; with
 &lt;code&gt;--pg-service&lt;/code&gt;, or &lt;code&gt;--client-cert&lt;/code&gt;/&lt;code&gt;--client-key&lt;/code&gt;/&lt;code&gt;--client-ca&lt;/code&gt; become libpq
 environment variables, and the default is peer authentication over the local
@@ -20865,9 +21097,33 @@ salmon-pg-backup config --database app --over root@db1 --fetch-into ./dumps | sa
 &lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; &lt;code&gt;--action dump --over&lt;/code&gt; (upload, dump, fetch, the row found in the
 fetched file) and &lt;code&gt;--action schedule&lt;/code&gt; (the &lt;code&gt;cron.d&lt;/code&gt; entry) against a real
 Postgres in a qemu VM (&lt;code&gt;Test/PgBackupSpec.hs&lt;/code&gt;, Layer 3); the generated script
-and the freshness verdict are Layer 0 (&lt;code&gt;Test/PostgresBackupSpec.hs&lt;/code&gt;). The
+and the freshness verdict are Layer 0 (&lt;code&gt;Test/PostgresBackupSpec.hs&lt;/code&gt;), and the
+script is also run against a real Postgres in a container, with a dump that
+fails halfway (&lt;code&gt;Test/PostgresBackupRunSpec.hs&lt;/code&gt;, Layer 2). The
 &lt;code&gt;--gcs-bucket&lt;/code&gt; copy and the non-peer credential modes are not in those tests.
 Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PgBackup.hs"&gt;&lt;code&gt;PgBackup.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="salmon-control-plane"&gt;salmon-control-plane&lt;/h4&gt;
+&lt;p&gt;A whole Postgres deployment from one JSON file: the database tier, PgBouncer
+machines, application instances spread over them, nginx load balancers and an
+optional Cloud DNS name over those. The database tier is the pair of
+&lt;code&gt;salmon-pgpair&lt;/code&gt;, or a Patroni cluster when the declaration has a &lt;code&gt;cp_patroni&lt;/code&gt;
+key. &lt;code&gt;config&lt;/code&gt; refuses with every problem it finds. &lt;code&gt;run up&lt;/code&gt; runs on the
+commanding machine, copies this binary to each machine over ssh and calls it
+there. Secrets are never moved: each is a file already on the machine that
+reads it.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-control-plane config --file deployment.json | salmon-control-plane run tree
+salmon-control-plane config --file deployment.json | salmon-control-plane run up
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Addresses can come from Terraform’s outputs (&lt;code&gt;cp_terraform&lt;/code&gt; in the file, or
+&lt;code&gt;--terraform-outputs PATH&lt;/code&gt; for a captured &lt;code&gt;terraform output -json&lt;/code&gt;). The
+Patroni declaration, its opt-ins and what they need first are in the
+&lt;a href="/salmon/docs-patroni.html#turning-up-a-cluster-with-salmon-control-plane"&gt;Patroni guide&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; the Patroni variant end to end on three qemu guests, with a client
+writing through a switchover and the loss of the leader’s guest
+(&lt;code&gt;Test.PatroniControlPlaneVmsSpec&lt;/code&gt;, Layer 3). &lt;strong&gt;Not run:&lt;/strong&gt; the pair variant on
+any machine (Layer 0, and &lt;code&gt;config&lt;/code&gt; and &lt;code&gt;run tree&lt;/code&gt; by hand), a Cloud DNS call,
+a live Terraform root. Code:
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/ControlPlane.hs"&gt;&lt;code&gt;ControlPlane.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
 &lt;h4 id="salmon-pgvector-demo"&gt;salmon-pgvector-demo&lt;/h4&gt;
 &lt;p&gt;&lt;code&gt;SreBox.PgVectorDemo&lt;/code&gt; as a binary: walk a directory, embed each file, upsert
 the vectors into a pgvector table of a local cluster, and search them by cosine
@@ -21219,6 +21475,23 @@ clear), the certificate and the credentials stay.
 test suite as a user, and by hand with these commands as root inside a container
 with systemd. agents-exe asked a stand-in for an LLM service with a key from the
 store. &lt;strong&gt;Not run&lt;/strong&gt;: a real server, ssh, a real reboot, an upgrade of the image.&lt;/p&gt;
+&lt;h4 id="salmon-microdns-zone"&gt;salmon-microdns-zone&lt;/h4&gt;
+&lt;p&gt;&lt;a href="https://github.com/lucasdicioccio/microdns"&gt;microdns&lt;/a&gt; as the authoritative
+server of one DNS zone delegated to this machine. It binds the public address
+only, so the system’s own resolver keeps loopback, and its API stays on
+loopback. The microdns binary is an input, built from its &lt;code&gt;main&lt;/code&gt;.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-microdns-zone config zone --domain apps.example.org --nameserver ns.apps.example.org \
+  --address 203.0.113.7 --microdns-bin ./microdns --ufw | sudo salmon-microdns-zone run up
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;--ufw&lt;/code&gt; adds the firewall rules for port 53 (it never enables ufw); &lt;code&gt;--name&lt;/code&gt;
+(repeatable) gives a name an address record of its own. A restart loses the
+records added through the API. &lt;code&gt;run down&lt;/code&gt; keeps the state directory with its
+secret.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; by hand on a rented machine, for a zone really delegated to it: &lt;code&gt;up&lt;/code&gt;
+twice, &lt;code&gt;down&lt;/code&gt;, answers over UDP and TCP from outside, two certificates from
+Let’s Encrypt’s staging service. &lt;strong&gt;Not run:&lt;/strong&gt; a reboot, IPv6, &lt;code&gt;run serve&lt;/code&gt;. The
+details are in the &lt;a href="/salmon/docs-module-notes.html"&gt;module notes&lt;/a&gt;. Code:
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/MicrodnsZone.hs"&gt;&lt;code&gt;MicrodnsZone.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
 &lt;h4 id="salmon-fleet"&gt;salmon-fleet&lt;/h4&gt;
 &lt;p&gt;The controller’s side of pull mode (see the
 &lt;a href="/salmon/docs-serve-supervision.html"&gt;&lt;code&gt;run serve&lt;/code&gt; guide&lt;/a&gt;). It writes nothing a host reads.&lt;/p&gt;
@@ -21343,12 +21616,35 @@ APIs are kept, and their nodes say so.&lt;/p&gt;
 &lt;pre&gt;&lt;code class="language-sh"&gt;salmon-cloudrun config --file turnup.json | salmon-cloudrun run tree
 salmon-cloudrun config --file turnup.json | salmon-cloudrun run up
 &lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;&lt;strong&gt;Layer 0 only.&lt;/strong&gt; The parser, the refusals, the folded graph and the deploy’s
-argument list are tested (&lt;code&gt;salmon-apps/test/Test/CloudrunSpec.hs&lt;/code&gt;), and
-&lt;code&gt;config&lt;/code&gt; and &lt;code&gt;run tree&lt;/code&gt; were run by hand on the documented example. No node’s
-&lt;code&gt;up&lt;/code&gt;, &lt;code&gt;check&lt;/code&gt; or &lt;code&gt;down&lt;/code&gt; has been run, and nothing has been run against a real
-project. The example file is in the module header of
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; once against a real project, without the load balancer
+(&lt;code&gt;Test.GcpLive&lt;/code&gt;, opt-in, 2026-12-22; the steps are in the
+&lt;a href="/salmon/docs-gcp-toy-validation.html"&gt;playbook&lt;/a&gt;). The parser, the refusals, the folded graph
+and the deploy’s argument list are Layer 0
+(&lt;code&gt;salmon-apps/test/Test/CloudrunSpec.hs&lt;/code&gt;). &lt;strong&gt;Not run:&lt;/strong&gt; the load balancer. The
+example file is in the module header of
 &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Cloudrun.hs"&gt;&lt;code&gt;Cloudrun.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="salmon-gpu-train"&gt;salmon-gpu-train&lt;/h4&gt;
+&lt;p&gt;One training run on a GCE instance with a GPU, from one JSON file: the dataset
+is copied to a bucket, the instance is made and runs a container, the outputs
+are copied back, then the instance and the run’s objects are deleted. Three
+limits hold the cost: a maximum duration (GCP deletes the instance past it), a
+cap on the estimate, and an optional budget gate asked before and during the
+run. Outputs that could not be copied back block the deletion.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-gpu-train config --file run.json | salmon-gpu-train run tree
+salmon-gpu-train config --file run.json | salmon-gpu-train run up
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Layer 0 only.&lt;/strong&gt; The whole graph runs against fakes
+(&lt;code&gt;Test.GpuTrainingRunSpec&lt;/code&gt;); no gcloud command of it has been run, and nothing
+was created or billed. Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/GpuTrain.hs"&gt;&lt;code&gt;GpuTrain.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="salmon-buckette-gate"&gt;salmon-buckette-gate&lt;/h4&gt;
+&lt;p&gt;The budget gate of &lt;code&gt;salmon-gpu-train&lt;/code&gt; against one Buckette bucket. It reads a
+JSON question on standard input and answers with its exit code: 0 yes, 1 no, 2
+undetermined. It holds the estimate when a run is admitted, renews the hold
+while it trains, and commits what was spent at the end.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-buckette-gate --base-url https://buckette.example --bucket BUCKET_ID --key-file /path/to/key &amp;lt; question.json
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Layer 0 only&lt;/strong&gt;, against a fake transport; never against a running Buckette.
+Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/BucketteGateCli.hs"&gt;&lt;code&gt;BucketteGateCli.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
 &lt;h3 id="publishing-from-a-laptop"&gt;Publishing from a laptop&lt;/h3&gt;
 &lt;h4 id="salmon-publish"&gt;salmon-publish&lt;/h4&gt;
 &lt;p&gt;Publishes experiments from a laptop, each under its own name, behind &lt;strong&gt;one&lt;/strong&gt;
@@ -21702,7 +21998,38 @@ SALMON_TEST_VMS=1 SALMON_TEST_VMS_ROOT=$R cabal test salmon-ops-recipes ...
 &lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; it has no test of its own; what it builds is what the Layer 3
 Patroni harness (&lt;code&gt;Test/PatroniVms.hs&lt;/code&gt;) boots. Code:
 &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/PatroniRootfs.hs"&gt;&lt;code&gt;PatroniRootfs.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="salmon-dev-host"&gt;salmon-dev-host&lt;/h4&gt;
+&lt;p&gt;What a development machine needs for the container and VM tests: the packages
+(podman, qemu, debootstrap and the rest), the two capability grants that let
+qemu tests run without root, and the smoke guest’s root filesystem.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;t=$(cabal list-bin salmon-dev-host)
+$t config prereqs --user &amp;quot;$USER&amp;quot; | sudo $t run up      # --without-rootfs skips the root filesystem
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;code&gt;run down&lt;/code&gt; takes the two grants back and keeps the packages.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; Layer 0 (&lt;code&gt;Test.DevHostSpec&lt;/code&gt;), and applied on one Ubuntu machine, whose
+smoke guest then booted. Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/DevHost.hs"&gt;&lt;code&gt;DevHost.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
+&lt;h4 id="salmon-guest-fixtures"&gt;salmon-guest-fixtures&lt;/h4&gt;
+&lt;p&gt;Builds the binaries the VM tests copy into their guests, in a container whose C
+library is the guests’, because one linked on a newer host does not load
+there. Unprivileged, with rootless podman; the first run downloads GHC and
+builds every dependency.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;t=$(cabal list-bin salmon-guest-fixtures)
+$t config build | $t run up        # from the checkout; --target NAME for some only, --static for musl
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; it built the binaries the Layer 3 specs run on their guests. Code:
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/GuestFixtures.hs"&gt;&lt;code&gt;GuestFixtures.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
 &lt;h3 id="repository-tooling"&gt;Repository tooling&lt;/h3&gt;
+&lt;h4 id="salmon-arm64-build"&gt;salmon-arm64-build&lt;/h4&gt;
+&lt;p&gt;A static arm64 build of one of this repository’s binaries, compiled in an arm64
+container under qemu’s user-mode emulation. &lt;code&gt;config emulation&lt;/code&gt; declares only
+the emulation; it is a setting of the whole host’s kernel and needs root.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-sh"&gt;salmon-arm64-build config emulation | sudo salmon-arm64-build run up
+salmon-arm64-build config build --target salmon-migrator --output ./salmon-migrator-arm64 | salmon-arm64-build run up
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; &lt;code&gt;salmon-migrator&lt;/code&gt; (3 h 32 min from scratch) and &lt;code&gt;salmon-docs-sync&lt;/code&gt; in a
+KVM guest, as root with &lt;code&gt;--emulation&lt;/code&gt;, then both run there under emulation.
+&lt;strong&gt;Not run:&lt;/strong&gt; the rootless build above, and any real arm64 machine. Code:
+&lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/Arm64Build.hs"&gt;&lt;code&gt;Arm64Build.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
 &lt;h4 id="salmon-docs-sync"&gt;salmon-docs-sync&lt;/h4&gt;
 &lt;p&gt;Salmon on its own repository: keeps this website (&lt;code&gt;docs/&lt;/code&gt;, what GitHub Pages
 serves) in step with what it is generated from. Its &lt;code&gt;check&lt;/code&gt; fingerprints every
@@ -21718,7 +22045,7 @@ asking.&lt;/p&gt;
 &lt;/code&gt;&lt;/pre&gt;
 &lt;p&gt;&lt;strong&gt;Run:&lt;/strong&gt; on this repository; its commits are in the history of &lt;code&gt;docs/&lt;/code&gt;. It
 has no test in the suite. Code: &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/salmon-apps/src/DocsSync.hs"&gt;&lt;code&gt;DocsSync.hs&lt;/code&gt;&lt;/a&gt;.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html" rel="alternate"/><summary type="text">`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-howto-ops.html</id><title type="text">How to write and test salmon ops</title><updated>2026-12-26T21:26:49Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/howto-ops.md"&gt;&lt;code&gt;resources/howto-ops.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/salmon/docs-salmon-apps.html" rel="alternate"/><summary type="text">`salmon-apps` is the package of shipped binaries: each one is a small `Main` over a recipe or a reader, and this page has one entry per binary, saying what it is for, what its seed looks like, the shortest command line that does something,</summary></entry><entry><id>https://lucasdicioccio.github.io/salmon/docs-howto-ops.html</id><title type="text">How to write and test salmon ops</title><updated>2026-12-27T20:29:33Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/salmon/blob/master/resources/howto-ops.md"&gt;&lt;code&gt;resources/howto-ops.md&lt;/code&gt;&lt;/a&gt; — the repository is the canonical source, and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="how-to-write-and-test-salmon-ops"&gt;How to write and test salmon ops&lt;/h2&gt;
 &lt;p&gt;This is a cookbook. It is written to be unambiguous rather than elegant: copy the
 patterns below, adapt the names/fields, and you will produce a valid &lt;code&gt;Op&lt;/code&gt;. If you
@@ -22113,7 +22440,12 @@ edges. A configuration file is the case for it:&lt;/p&gt;
 knows their content is load-bearing, while each service reading it would
 otherwise have to know, separately, that it might change underneath. Only
 &lt;code&gt;run serve&lt;/code&gt; acts on it (a one-shot pass has no “already up” to send back
-from), and it costs nothing at all until a node opts in. The full
+from), and it costs nothing at all until a node opts in.&lt;/p&gt;
+&lt;p&gt;It does ask something of the services: one that is not a process salmon holds
+is sent back, then asked its own &lt;code&gt;check&lt;/code&gt;, and is applied again only if that
+does not say the effect is in place. A check that only asks “is it running?”
+therefore keeps the old configuration; it must also notice that what the
+service started from is outdated. The details and the full
 field list (&lt;code&gt;supStableAfter&lt;/code&gt;, &lt;code&gt;supGiveUpAfter&lt;/code&gt;, &lt;code&gt;supReapply&lt;/code&gt;, …) is in
 &lt;a href="/salmon/docs-serve-supervision.html"&gt;&lt;code&gt;serve-supervision.md&lt;/code&gt;&lt;/a&gt; §6.&lt;/p&gt;
 &lt;/li&gt;
@@ -22427,6 +22759,9 @@ Long, and written for people changing the code.
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/docs-graph-profiles.html"&gt;&lt;strong&gt;Graph profiles&lt;/strong&gt;&lt;/a&gt;: how the graph machinery
 scales, measured.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/salmon/docs-service-scale.html"&gt;&lt;strong&gt;What a thousand services cost on one machine&lt;/strong&gt;&lt;/a&gt;:
+apply times, memory, and what breaks first.
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/salmon/specs.html"&gt;&lt;strong&gt;Design specs&lt;/strong&gt;&lt;/a&gt;: design sketches, each headed by what of it
 has shipped.

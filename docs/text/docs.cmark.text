@@ -64,6 +64,8 @@ Dated articles on how things are built and how far they have been taken, each en
 
 - [**Graph profiles**](/docs-graph-profiles.html ): how the graph machinery scales, measured.
 
+- [**What a thousand services cost on one machine**](/docs-service-scale.html ): apply times, memory, and what breaks first.
+
 - [**Design specs**](/specs.html ): design sketches, each headed by what of it has shipped.
 
 - [`CLAUDE.md`](https://github.com/lucasdicioccio/salmon/blob/master/CLAUDE.md ): the architecture and the conventions for node authors, in one page.

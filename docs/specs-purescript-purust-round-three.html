@@ -1,0 +1,338 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>salmon - Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</title><link rel="icon" type="image/x-icon" href="/salmon/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-three.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/salmon/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="salmon - Study, round three: purust 1.1.0 and 1.2.0, and the code as first written"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="salmon - Study, round three: purust 1.1.0 and 1.2.0, and the code as first written"><meta property="og:site_name" content="salmon"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-three.html"><meta property="og:description" content="Status: an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in"><meta name="article:published_time" content="2026-12-27T20:29:33Z"><meta name="article:modified_time" content="2026-12-27T20:29:33Z"><meta name="ks:article_json" content="/salmon/json/specs-purescript-purust-round-three.cmark.json"><meta name="ks:article_text" content="/salmon/text/specs-purescript-purust-round-three.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-27T20:29:33Z","datePublished":"2026-12-27T20:29:33Z","description":"Status: an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in","headline":"Study, round three: purust 1.1.0 and 1.2.0, and the code as first written","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/salmon/specs-purescript-purust-round-three.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"salmon"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/salmon/css/dev.css";@import "/salmon/css/colors.css";@import "/salmon/css/article.css";@import "/salmon/css/navigation.css";@import "/salmon/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/salmon/" class="home-link">Home</a><div id="doc-search" data-index="/salmon/json/doc-search.json"><script type="text/javascript" src="/salmon/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/salmon/docs.html">Documentation</a></li><li><a href="/salmon/getting-started.html">Getting started with salmon</a></li><li><a href="/salmon/about.html">About</a></li><li><a href="/salmon/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/salmon/docs-salmon-core.html">The salmon model</a></li><li><a href="/salmon/docs-serve-supervision.html">`run serve`: convergence and supervision</a></li><li><a href="/salmon/docs-postgres-pair.html">A Postgres pair whose primary is declared, not discovered</a></li><li><a href="/salmon/docs-patroni.html">A Patroni cluster: salmon provisions, Patroni decides</a></li><li><a href="/salmon/docs-comparison.html">Salmon next to Ansible, Terraform, Patroni and repmgr</a></li><li><a href="/salmon/docs-salmon-ops-patterns.html">Salmon ops patterns</a></li><li><a href="/salmon/docs-service-scale.html">What a thousand services cost on one machine</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/salmon/howtos.html">How-tos</a></li><li><a href="/salmon/docs-howto-ops.html">How to write and test salmon ops</a></li><li><a href="/salmon/docs-tunnel-first-try.html">The self-hosted tunnel: first real try (one VPS edge, one kit)</a></li><li><a href="/salmon/docs-gcp-toy-validation.html">Validating the GCP builtins against a real project</a></li><li><a href="/salmon/docs-gcp-real-tests.html">Setting up a disposable GCP project for salmon&#39;s real-GCP tests</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/salmon/reference-builtins.html">Builtin nodes</a></li><li><a href="/salmon/reference-recipes.html">Recipes</a></li><li><a href="/salmon/reference-binaries.html">Binaries</a></li><li><a href="/salmon/maturity.html">Maturity matrix</a></li><li><a href="/salmon/builtins.html">Reference</a></li><li><a href="/salmon/docs-salmon-apps.html">The salmon-apps binaries</a></li></ul><p class="doc-nav-group">Builtin node cards</p><ul><li><a href="/salmon/builtin-index.html">Builtin node pages</a></li><li><a href="/salmon/builtin-tls-certificate-authority.html">Certificate authority</a></li><li><a href="/salmon/builtin-tls-ca-signed.html">Certificate signed by a CA</a></li><li><a href="/salmon/builtin-tls-signing-request.html">Certificate signing request</a></li><li><a href="/salmon/builtin-filesystem-directory.html">Directory</a></li><li><a href="/salmon/builtin-filesystem-file-contents.html">File contents</a></li><li><a href="/salmon/builtin-gcp-dns-managed-zone.html">GCP Cloud DNS managed zone</a></li><li><a href="/salmon/builtin-gcp-dns-record-set.html">GCP Cloud DNS record set</a></li><li><a href="/salmon/builtin-gcp-storage-bucket.html">GCP Cloud Storage bucket</a></li><li><a href="/salmon/builtin-gcp-compute-instance.html">GCP Compute Engine instance</a></li><li><a href="/salmon/builtin-gcp-secret.html">GCP Secret Manager secret</a></li><li><a href="/salmon/builtin-gcp-application-load-balancer.html">GCP application load balancer</a></li><li><a href="/salmon/builtin-gcp-compute-firewall-rule.html">GCP firewall rule</a></li><li><a href="/salmon/builtin-gcp-compute-address.html">GCP reserved IP address</a></li><li><a href="/salmon/builtin-gcp-secret-file.html">GCP secret delivered to a file</a></li><li><a href="/salmon/builtin-gcp-compute-subnet.html">GCP subnetwork</a></li><li><a href="/salmon/builtin-haproxy-service.html">HAProxy router</a></li><li><a href="/salmon/builtin-jwk-key.html">JWK key</a></li><li><a href="/salmon/builtin-patroni-member.html">Patroni member</a></li><li><a href="/salmon/builtin-patroni-preferred-leader.html">Patroni preferred leader</a></li><li><a href="/salmon/builtin-postgres-alter-system.html">Postgres ALTER SYSTEM setting</a></li><li><a href="/salmon/builtin-postgres-database.html">Postgres database</a></li><li><a href="/salmon/builtin-postgres-user.html">Postgres login role</a></li><li><a href="/salmon/builtin-postgres-user-passfile.html">Postgres login role, password from a file</a></li><li><a href="/salmon/builtin-postgres-hba-line.html">Postgres pg_hba.conf line</a></li><li><a href="/salmon/builtin-postgres-replication-user.html">Postgres replication role</a></li><li><a href="/salmon/builtin-postgres-replication-slot.html">Postgres replication slot</a></li><li><a href="/salmon/builtin-postgres-server-tls.html">Postgres server TLS</a></li><li><a href="/salmon/builtin-gcp-metadata-ssh-ca.html">SSH CA key in project metadata</a></li><li><a href="/salmon/builtin-ssh-ca-sign.html">SSH certificate from a CA</a></li><li><a href="/salmon/builtin-ssh-key.html">SSH key pair</a></li><li><a href="/salmon/builtin-gcp-ssh-available.html">SSH reachable</a></li><li><a href="/salmon/builtin-tls-self-signed.html">Self-signed certificate</a></li><li><a href="/salmon/builtin-tls-key.html">TLS private key</a></li><li><a href="/salmon/builtin-wireguard-private-key.html">WireGuard private key</a></li><li><a href="/salmon/builtin-wireguard-public-key.html">WireGuard public key</a></li><li><a href="/salmon/builtin-pgbackrest-configuration.html">pgBackRest configuration</a></li><li><a href="/salmon/builtin-pgbackrest-first-backup.html">pgBackRest first backup</a></li><li><a href="/salmon/builtin-pgbackrest-restore.html">pgBackRest restore</a></li><li><a href="/salmon/builtin-pgbackrest-stanza.html">pgBackRest stanza</a></li><li><a href="/salmon/builtin-systemd-service.html">systemd service</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/salmon/log.html">Log</a></li><li><a href="/salmon/log-how-we-test.html">How we test recipes</a></li><li><a href="/salmon/log-gcp-coverage.html">Google Cloud in salmon: in production at Buckette, and what the tests cover</a></li><li><a href="/salmon/log-fleet-mode.html">Fleet mode: many hosts in pull mode</a></li><li><a href="/salmon/log-tunnel-modes.html">The self-hosted tunnel and its four ways to join</a></li><li><a href="/salmon/log-live-lab.html">Four ways to put an app online, on one server</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/salmon/docs-module-notes.html">CLAUDE.md</a></li><li><a href="/salmon/docs-graph-profiles.html">How the graph operations scale</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/salmon/specs.html">Specs</a></li><li><a href="/salmon/specs-generic-server.html">A generic salmon server: `serve` behind an API, with clients that show the DAG</a></li><li><a href="/salmon/specs-database-service.html">A small database service</a></li><li><a href="/salmon/specs-advance-querying.html">Advanced querying: targeting `run` at a subset of nodes</a></li><li><a href="/salmon/specs-dev-on-server.html">Developing on a rented server: remote builds, or a machine per take</a></li><li><a href="/salmon/specs-future-work.html">Future work: what a running world knows, and who gets to see it</a></li><li><a href="/salmon/specs-gcloud-support.html">GCP Support Plan for Salmon</a></li><li><a href="/salmon/specs-pg-ha-control-plane.html">HA Postgres + bouncer + app-instance + LB control plane</a></li><li><a href="/salmon/specs-qemu-test-vms-progress.html">Implementation progress: `specs/qemu-test-vms.md`</a></li><li><a href="/salmon/specs-service-sandboxing.html">Lighter-weight process isolation for services: systemd hardening, bubblewrap, firejail</a></li><li><a href="/salmon/specs-qemu-test-vms.html">Local qemu VMs + tap/bridge networking for recipe testing</a></li><li><a href="/salmon/specs-multi-user-privilege-separation.html">Multi-user / privilege separation: running parts of a graph as a lesser identity</a></li><li><a href="/salmon/specs-per-node-state-machines.html">Per-node state machines: a supervised tree over a folded graph</a></li><li><a href="/salmon/specs-netns-traffic-pinning.html">Pinning an application&#39;s traffic to a chosen interface via dedicated network namespaces</a></li><li><a href="/salmon/specs-pg-patroni.html">Postgres with automatic failover: salmon provisions, Patroni decides</a></li><li><a href="/salmon/specs-prompting-a-person.html">Prompting a person: steps salmon cannot do itself</a></li><li><a href="/salmon/specs-serve-property-testing.html">Property-based testing for `run serve`</a></li><li><a href="/salmon/specs-publishing-images.html">Publishing container images: which ones, and how</a></li><li><a href="/salmon/specs-pull-mode.html">Pull mode: a `serve` that fetches its own declarations</a></li><li><a href="/salmon/specs-salmon-as-init.html">Salmon as PID 1: an init system whose unit graph is a real DAG</a></li><li><a href="/salmon/specs-self-hosted-tunnel.html">Self-hosted tunnel: WireGuard edge, wildcard HTTPS, a turnup binary, a container join kit</a></li><li><a href="/salmon/specs-purescript-purust-round-four.html">Study, round four: purust 1.3.1, and what round three reported</a></li><li><a href="/salmon/specs-purescript-purust-round-three.html" class="doc-nav-current" aria-current="page">Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</a></li><li><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></li><li><a href="/salmon/specs-purescript-purust-study.html">Study: rewriting salmon in PureScript, compiled to native binaries with purust</a></li><li><a href="/salmon/specs-terraform-integration.html">Terraform integration: consuming (and optionally driving) existing Terraform-managed infra</a></li><li><a href="/salmon/specs-pg-switchover.html">Two-node Postgres with salmon-driven switchover and failover</a></li><li><a href="/salmon/specs-per-node-state-machines-remaining.html">What is left of `specs/per-node-state-machines.md`</a></li><li><a href="/salmon/specs-wireguard-mesh.html">WireGuard mesh, UPnP port mapping, NetBird peer</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#study-round-three-purust-110-and-120-and-the-code-as-first-written">Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</a></li><li class="doc-toc-level-3"><a href="#short-answers">Short answers</a></li><li class="doc-toc-level-3"><a href="#how-it-was-measured">How it was measured</a></li><li class="doc-toc-level-3"><a href="#the-main-table-one-core-fold-time-in-seconds">The main table: one core, fold time in seconds</a></li><li class="doc-toc-level-3"><a href="#the-code-as-first-written">The code as first written</a></li><li class="doc-toc-level-3"><a href="#deep-chains">Deep chains</a></li><li class="doc-toc-level-3"><a href="#what-the-type-checker-accepts">What the type checker accepts</a></li><li class="doc-toc-level-3"><a href="#compiling-after-an-edit">Compiling after an edit</a></li><li class="doc-toc-level-3"><a href="#a-server-in-one-static-binary">A server in one static binary</a></li><li class="doc-toc-level-3"><a href="#the-releases-claims">The release’s claims</a></li><li class="doc-toc-level-3"><a href="#what-was-not-tested">What was not tested</a></li><li class="doc-toc-level-3"><a href="#what-this-changes">What this changes</a></li></ul></nav><article><header class="heading"><h1>Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</h1><p>On <span>Sun, 27 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2138 words, 1 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/salmon/specs-pull-mode.html">‹</a></span><a class="topic-link" href="/salmon/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">27/29</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/salmon/specs-gcloud-support.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/salmon/blob/master/specs/purescript-purust-round-three.md"><code>specs/purescript-purust-round-three.md</code></a> — the repository is the canonical source, and may be ahead of this page.</em></p>
+<h2 id="study-round-three-purust-110-and-120-and-the-code-as-first-written">Study, round three: purust 1.1.0 and 1.2.0, and the code as first written</h2>
+<p>Status: an experiment, done on 2026-12-26 and 27. Nothing here changes salmon, and no rewrite of salmon in
+PureScript is planned (the owner’s decision after round one). The code and the steps are in
+<code>experiments/purescript-purust/</code>, outside <code>cabal.project</code> and every default build. The raw rows are in its
+<code>bench/results/round-three/</code>.</p>
+<p>Rounds one and two (<code>specs/purescript-purust-study.md</code>, <code>specs/purescript-purust-round-two.md</code>) measured purust 1.0.0
+and reported some defects: two library functions that became quadratic, a string <code>Ref</code> that made the fold slower, a
+stack that overflowed on long chains, a type checker that accepted what <code>purs</code> rejects. purust’s author released
+1.1.0 and 1.2.0 since, and suggested this re-run. The release notes of 1.2.0 are treated as claims to check.</p>
+<p>Everything below was <strong>measured</strong> here unless it says <strong>read</strong> or <strong>inferred</strong>.</p>
+<h3 id="short-answers">Short answers</h3>
+<ol>
+<li><strong>The two quadratic functions are linear in 1.2.0, and our two workarounds are no longer needed.</strong> The code as first
+written now takes the same time as the code with the workarounds. In 1.1.0 it was still quadratic.
+</li>
+<li><strong>1.2.0 is faster than 1.1.0 on the code written as in Haskell</strong> (round one’s fold: up to 1.17 times, or level; with
+short <code>Ref</code>s: 1.02 to 1.60 times), <strong>and slightly slower on the code written for purust</strong> (round two’s fold: 1 to 6%
+slower, 2 to 10% with <code>Lazy</code>). Memory is within 5%, mostly the same.
+</li>
+<li><strong>Against Haskell, one core each</strong>: the transcription of salmon’s fold is 1.0 to 1.9 times as fast as salmon’s at
+up to 100 000 nodes, on graphs where that takes over a second, and 2.3 times at a million. On short chains, and with 10% declared twice, the two are
+within 11% of each other either way.
+</li>
+<li><strong>A chain of 1 000 000 nodes now folds on the default stack</strong>, in 1.1.0 already.
+</li>
+<li><strong>The type checker now finds the errors it missed, but 1.2.0 also rejects a correct program</strong>: ours. Round two’s
+fold did not compile until a type variable was renamed. This is a regression, with a ten-line example below.
+</li>
+<li><strong>Compiling after an edit is quicker</strong>: 24.6 s for a release build (30.3 in 1.1.0), 3.1 s with <code>--dev</code> (5.5). The new
+daemon makes a build with nothing to do instant and changes little else.
+</li>
+<li><strong>A server in one static binary now works</strong>: HTTP/1.1 on a Unix socket, over TCP and over TLS without OpenSSL, and
+signals, in 2.8 MB. <strong>But piping a large request body to the response sometimes sends its beginning twice</strong>, a silent
+corruption.
+</li>
+</ol>
+<h3 id="how-it-was-measured">How it was measured</h3>
+<p>One container image holds salmon’s Haskell fold and the ports compiled by purust 1.1.0 and by 1.2.0, each with the library
+ports its release records. 1.1.0 had never been measured properly, so it was run in the same series and not copied from
+somewhere. Every program ran with the same limits (4 CPUs, 8 GB, no swap, no network, nothing
+mounted) and, new in this round, <strong>pinned to one and the same CPU core</strong>. One process ran at a time; the programs took turns on
+each graph, five rounds, each starting with another program. Intel Xeon E5-1410 v2 at 2.8 GHz, 94 GB, Linux 7.0, otherwise
+nearly idle (it also serves a few small web pages): the load average before a run was 0.95 to 1.3, which is the measurement itself. No
+run was dropped, none failed in the tables, none was throttled, and all programs gave equal results on every graph (digests).</p>
+<p>Haskell: GHC 9.10.3, <code>-O1</code>, as in the earlier rounds and from the same source. purust: its release profile, rustc 1.100.1.
+The purust binaries were checked against the published SHA-256 sums, and <code>gh attestation verify</code> confirmed that 1.2.0 was built
+by its repository’s workflow from commit <code>8a84f0e</code> (1.1.0: <code>086b0d4</code>).</p>
+<p><strong>On several cores there is nothing to compare.</strong> 1.1.0 brought automatic parallel loops, but none started here: the programs
+had two threads, the initial one and the one that does the work, also when they were not pinned. So there is no second table.</p>
+<p><strong>1.0.0 figures come from the series of 2026-12-24</strong>, on the same machine and with the same limits, but not pinned. Haskell’s own times in
+that series are up to 14% above today’s, and 48% at one size, so read differences of that size between 1.0.0 and 1.1.0 as nothing.</p>
+<h3 id="the-main-table-one-core-fold-time-in-seconds">The main table: one core, fold time in seconds</h3>
+<p>The median of five; the full ranges are in the raw rows and are within 3% of the median but for 13 of the 185 cells, mostly the shortest runs. “Haskell / 1.2.0” is above 1
+where purust is faster.</p>
+<p><strong>Round one’s fold</strong>, a transcription of salmon’s:</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.0.0 (24 December)</th><th>1.1.0</th><th><strong>1.2.0</strong></th><th>Haskell</th><th>1.1.0 / 1.2.0</th><th>Haskell / 1.2.0</th></tr>
+<tr><td>chain</td><td>100 000</td><td>1.86</td><td>1.59</td><td><strong>1.39</strong></td><td>2.11</td><td>1.14</td><td>1.51</td></tr>
+<tr><td>fan</td><td>100 000</td><td>1.58</td><td>1.49</td><td><strong>1.36</strong></td><td>2.52</td><td>1.10</td><td>1.86</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>2.02</td><td>1.61</td><td><strong>1.40</strong></td><td>2.22</td><td>1.15</td><td>1.59</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>19.1</td><td>17.8</td><td><strong>15.3</strong></td><td>34.9</td><td>1.17</td><td>2.29</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>2.73</td><td>2.14</td><td><strong>1.91</strong></td><td>3.06</td><td>1.12</td><td>1.61</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>3.93</td><td>3.19</td><td><strong>2.95</strong></td><td>4.06</td><td>1.08</td><td>1.38</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>7.08</td><td>5.94</td><td><strong>5.78</strong></td><td>6.75</td><td>1.03</td><td>1.17</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>3.76</td><td>3.43</td><td><strong>3.46</strong></td><td>3.58</td><td>0.99</td><td>1.03</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>11.1</td><td>10.5</td><td><strong>10.5</strong></td><td>10.8</td><td>1.00</td><td>1.03</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>overflows its stack</td><td>17.0</td><td><strong>14.7</strong></td><td>33.8</td><td>1.16</td><td>2.31</td></tr>
+</table>
+<p><strong>Round one’s fold with short <code>Ref</code>s</strong> (11 characters in place of the whole key). In 1.0.0 this was up to 1.9 times slower than the
+row above it, for no reason we had found:</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.0.0 (24 December)</th><th>1.1.0</th><th><strong>1.2.0</strong></th><th>Haskell</th><th>1.1.0 / 1.2.0</th><th>Haskell / 1.2.0</th></tr>
+<tr><td>chain</td><td>100 000</td><td>3.09</td><td>2.29</td><td><strong>1.62</strong></td><td>2.11</td><td>1.42</td><td>1.30</td></tr>
+<tr><td>fan</td><td>100 000</td><td>2.18</td><td>2.04</td><td><strong>1.68</strong></td><td>2.52</td><td>1.22</td><td>1.51</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>2.82</td><td>2.17</td><td><strong>1.53</strong></td><td>2.22</td><td>1.42</td><td>1.45</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>36.5</td><td>29.2</td><td><strong>18.2</strong></td><td>34.9</td><td>1.60</td><td>1.92</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>3.65</td><td>3.02</td><td><strong>2.19</strong></td><td>3.06</td><td>1.38</td><td>1.40</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>5.24</td><td>4.23</td><td><strong>3.23</strong></td><td>4.06</td><td>1.31</td><td>1.25</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>9.23</td><td>7.61</td><td><strong>6.20</strong></td><td>6.75</td><td>1.23</td><td>1.09</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>4.24</td><td>3.79</td><td><strong>3.56</strong></td><td>3.58</td><td>1.07</td><td>1.01</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>11.3</td><td>10.7</td><td><strong>10.6</strong></td><td>10.8</td><td>1.02</td><td>1.03</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>overflows its stack</td><td>30.4</td><td><strong>19.1</strong></td><td>33.8</td><td>1.59</td><td>1.78</td></tr>
+</table>
+<p>It is faster in every row than in 1.1.0, by up to 1.6 times; the release says “up to 2.1x faster on real DAG folds with
+compact <code>Ref</code>”, which we did not reach, though the author may have measured another program. It is
+still slower than the same fold with the long <code>Ref</code>s, by 1 to 30%. Why was not looked into.</p>
+<p><strong>Round two’s fold</strong> (numbered nodes in flat arrays, <code>Later</code>). The Haskell column is still salmon’s ordinary fold: this compares
+two designs, not two compilers.</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.0.0 (24 December)</th><th>1.1.0</th><th><strong>1.2.0</strong></th><th>Haskell</th><th>1.1.0 / 1.2.0</th><th>Haskell / 1.2.0</th></tr>
+<tr><td>chain</td><td>100 000</td><td>0.75</td><td>0.54</td><td><strong>0.56</strong></td><td>2.11</td><td>0.96</td><td>3.73</td></tr>
+<tr><td>fan</td><td>100 000</td><td>0.57</td><td>0.43</td><td><strong>0.45</strong></td><td>2.52</td><td>0.96</td><td>5.66</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>0.99</td><td>0.54</td><td><strong>0.57</strong></td><td>2.22</td><td>0.95</td><td>3.89</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>6.81</td><td>5.46</td><td><strong>5.68</strong></td><td>34.9</td><td>0.96</td><td>6.15</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>1.08</td><td>0.86</td><td><strong>0.89</strong></td><td>3.06</td><td>0.96</td><td>3.43</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>2.30</td><td>1.68</td><td><strong>1.73</strong></td><td>4.06</td><td>0.97</td><td>2.34</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>4.23</td><td>3.67</td><td><strong>3.72</strong></td><td>6.75</td><td>0.99</td><td>1.82</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>3.01</td><td>2.38</td><td><strong>2.43</strong></td><td>3.58</td><td>0.98</td><td>1.47</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>8.31</td><td>7.22</td><td><strong>7.35</strong></td><td>10.8</td><td>0.98</td><td>1.47</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>6.81</td><td>5.37</td><td><strong>5.67</strong></td><td>33.8</td><td>0.95</td><td>5.96</td></tr>
+</table>
+<p><strong>This one got slower from 1.1.0 to 1.2.0</strong>: by 1 to 6%, in both the <code>mem</code> and the <code>fold</code> series, in every row. With the <code>Lazy</code> evaluation monad
+it is 2 to 10% slower. The differences are small, but larger than the spread of the runs.</p>
+<p>Haskell’s other settings, as in round two: a 64 MB nursery (<code>-A64m</code>) takes 13 to 19% off the time on the four with little sharing (28.8 s for the chain
+of 1 000 000, 29.9 s for <code>tree2</code>) and adds 1 to 19% on the three with most sharing; the compacting collector takes 1.3 to 1.65 times as long.</p>
+<h4 id="small-graphs-and-the-whole-program">Small graphs, and the whole program</h4>
+<p>The <code>fold</code> command also checks its result. Its fold times agree with the above; the sizes the tables above leave out:</p>
+<p>Round one’s fold:</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.0.0 (24 December)</th><th>1.1.0</th><th><strong>1.2.0</strong></th><th>Haskell</th><th>1.1.0 / 1.2.0</th><th>Haskell / 1.2.0</th></tr>
+<tr><td>chain</td><td>1 000</td><td>0.017</td><td>0.011</td><td><strong>0.010</strong></td><td>0.009</td><td>1.11</td><td>0.89</td></tr>
+<tr><td>chain</td><td>10 000</td><td>0.17</td><td>0.14</td><td><strong>0.12</strong></td><td>0.12</td><td>1.14</td><td>0.95</td></tr>
+<tr><td>dense32</td><td>161</td><td>0.29</td><td>0.26</td><td><strong>0.26</strong></td><td>0.32</td><td>1.00</td><td>1.27</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>4 001</td><td>0.40</td><td>0.36</td><td><strong>0.36</strong></td><td>0.37</td><td>0.99</td><td>1.04</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>8 001</td><td>0.89</td><td>0.82</td><td><strong>0.82</strong></td><td>0.79</td><td>1.00</td><td>0.95</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>16 001</td><td>2.12</td><td>1.70</td><td><strong>1.72</strong></td><td>1.59</td><td>0.99</td><td>0.93</td></tr>
+</table>
+<p>Round two’s:</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>1.0.0 (24 December)</th><th>1.1.0</th><th><strong>1.2.0</strong></th><th>Haskell</th><th>1.1.0 / 1.2.0</th><th>Haskell / 1.2.0</th></tr>
+<tr><td>chain</td><td>1 000</td><td>0.008</td><td>0.005</td><td><strong>0.006</strong></td><td>0.009</td><td>0.94</td><td>1.65</td></tr>
+<tr><td>chain</td><td>10 000</td><td>0.070</td><td>0.051</td><td><strong>0.053</strong></td><td>0.12</td><td>0.95</td><td>2.20</td></tr>
+<tr><td>dense32</td><td>161</td><td>0.20</td><td>0.17</td><td><strong>0.17</strong></td><td>0.32</td><td>0.98</td><td>1.90</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>4 001</td><td>0.29</td><td>0.25</td><td><strong>0.25</strong></td><td>0.37</td><td>0.97</td><td>1.48</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>8 001</td><td>0.70</td><td>0.57</td><td><strong>0.59</strong></td><td>0.79</td><td>0.98</td><td>1.34</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>16 001</td><td>1.36</td><td>1.20</td><td><strong>1.23</strong></td><td>1.59</td><td>0.98</td><td>1.30</td></tr>
+</table>
+<h4 id="memory">Memory</h4>
+<p>Peak resident set of a process that folds and does nothing else, in MB:</p>
+<table>
+<tr><th>shape</th><th>nodes</th><th>Haskell</th><th>round one, 1.1.0</th><th>round one, 1.2.0</th><th>new <code>Ref</code>, 1.1.0</th><th>new <code>Ref</code>, 1.2.0</th><th>round two, <code>Lazy</code>, 1.1.0</th><th>round two, <code>Lazy</code>, 1.2.0</th><th>round two, 1.1.0</th><th>round two, 1.2.0</th></tr>
+<tr><td>chain</td><td>100 000</td><td>208</td><td>368</td><td>370</td><td>360</td><td>360</td><td>92</td><td>91</td><td>43</td><td>42</td></tr>
+<tr><td>fan</td><td>100 000</td><td>233</td><td>264</td><td>263</td><td>258</td><td>258</td><td>93</td><td>93</td><td>85</td><td>84</td></tr>
+<tr><td>tree2</td><td>100 000</td><td>225</td><td>263</td><td>268</td><td>251</td><td>257</td><td>69</td><td>68</td><td>41</td><td>40</td></tr>
+<tr><td>tree2</td><td>1 000 000</td><td>2127</td><td>2551</td><td>2609</td><td>2429</td><td>2487</td><td>549</td><td>548</td><td>267</td><td>266</td></tr>
+<tr><td>diamonds2</td><td>100 000</td><td>301</td><td>409</td><td>416</td><td>392</td><td>397</td><td>132</td><td>132</td><td>53</td><td>52</td></tr>
+<tr><td>layered8x2</td><td>100 000</td><td>417</td><td>513</td><td>525</td><td>481</td><td>494</td><td>213</td><td>213</td><td>45</td><td>44</td></tr>
+<tr><td>random8x3</td><td>100 000</td><td>925</td><td>885</td><td>891</td><td>820</td><td>826</td><td>429</td><td>429</td><td>55</td><td>52</td></tr>
+<tr><td>random8x3, 10% declared twice</td><td>30 001</td><td>595</td><td>469</td><td>469</td><td>424</td><td>425</td><td>164</td><td>161</td><td>39</td><td>39</td></tr>
+<tr><td>dense32</td><td>3 201</td><td>2158</td><td>2151</td><td>2153</td><td>1977</td><td>1989</td><td>1441</td><td>1441</td><td>17</td><td>16</td></tr>
+<tr><td>chain</td><td>1 000 000</td><td>2128</td><td>3600</td><td>3626</td><td>3511</td><td>3536</td><td>787</td><td>786</td><td>267</td><td>266</td></tr>
+</table>
+<p>1.1.0 brought round one’s fold down by 0 to 19% from 1.0.0; 1.2.0 is the same or up to 3% above it.</p>
+<h4 id="start-and-size">Start and size</h4>
+<p>Starting takes 4.7 ms with either purust and 5.1 ms with Haskell, <code>/bin/true</code> in the same loop 2.6 ms (<code>taskset</code>, which pins them, is in all of these).
+Stripped binaries shrank: round one’s port 3.44 to 2.80 MB from 1.1.0 to 1.2.0, round two’s 5.19 to 3.97, the migrator
+9.55 to 8.68. In 1.0.0 the first two were 3.60 and 5.58. Haskell’s is 18.7 MB and contains all of <code>salmon-ops</code>.</p>
+<h3 id="the-code-as-first-written">The code as first written</h3>
+<p>Two workarounds are in the port. Both were taken out by patches (<code>bench/*as-first-written.patch</code>), and both forms were measured in the
+same series, kept apart.</p>
+<p><strong><code>List</code>’s <code>bind</code>.</strong> The conflict list was first a <code>do</code> block in <code>List</code>, as the Haskell comprehension is, and became a fold because it
+was quadratic. That first version was never committed: this is a reconstruction from the Haskell. Fold time on graphs with 10% of the nodes declared twice:</p>
+<table>
+<tr><th>nodes</th><th>Haskell</th><th>workaround, 1.1.0</th><th><strong>as first written, 1.1.0</strong></th><th>workaround, 1.2.0</th><th><strong>as first written, 1.2.0</strong></th></tr>
+<tr><td>4 001</td><td>0.38 s</td><td>0.36 s</td><td>0.63 s</td><td>0.36 s</td><td>0.36 s</td></tr>
+<tr><td>8 001</td><td>0.79 s</td><td>0.82 s</td><td>1.89 s</td><td>0.82 s</td><td>0.82 s</td></tr>
+<tr><td>16 001</td><td>1.61 s</td><td>1.71 s</td><td>6.12 s</td><td>1.72 s</td><td>1.71 s</td></tr>
+<tr><td>30 001</td><td>3.58 s</td><td>3.35 s</td><td>21.7 s</td><td>3.38 s</td><td>3.37 s</td></tr>
+</table>
+<p><strong><code>Array.nub</code> on records</strong> (<code>nubBy</code> underneath). On its own, milliseconds to drop the duplicates of N two-field records, all different. Haskell’s
+counterpart is <code>nubOrd</code> on a list:</p>
+<table>
+<tr><th>N</th><th>Haskell <code>nubOrd</code></th><th>Haskell <code>Set</code></th><th><code>Array.nub</code>, 1.1.0</th><th><strong><code>Array.nub</code>, 1.2.0</strong></th><th><code>Set</code>, 1.1.0</th><th><code>Set</code>, 1.2.0</th></tr>
+<tr><td>1 000</td><td>0.65</td><td>0.22</td><td>7.04</td><td>0.25</td><td>0.19</td><td>0.18</td></tr>
+<tr><td>2 000</td><td>1.36</td><td>0.50</td><td>37.69</td><td>0.66</td><td>0.62</td><td>0.61</td></tr>
+<tr><td>4 000</td><td>2.25</td><td>1.33</td><td>195</td><td>0.88</td><td>0.72</td><td>0.70</td></tr>
+<tr><td>8 000</td><td>3.51</td><td>1.16</td><td>440</td><td>1.71</td><td>1.39</td><td>1.36</td></tr>
+<tr><td>16 000</td><td>8.05</td><td>2.19</td><td>1773</td><td>3.45</td><td>2.67</td><td>2.62</td></tr>
+</table>
+<p>And in the program where it was found, the migrator’s <code>run tree</code> on a chain of N files, whole process (purust against itself: the Haskell
+migrator was not built for this):</p>
+<table>
+<tr><th>files</th><th>workaround, 1.1.0</th><th><strong>as first written, 1.1.0</strong></th><th>workaround, 1.2.0</th><th><strong>as first written, 1.2.0</strong></th></tr>
+<tr><td>1 000</td><td>0.075 s</td><td>0.42 s</td><td>0.077 s</td><td>0.077 s</td></tr>
+<tr><td>2 000</td><td>0.14 s</td><td>1.63 s</td><td>0.14 s</td><td>0.15 s</td></tr>
+<tr><td>4 000</td><td>0.28 s</td><td>5.88 s</td><td>0.29 s</td><td>0.29 s</td></tr>
+</table>
+<p>So <strong>both workarounds can go with 1.2.0</strong>. They also cost nothing, so the sources keep them, which keeps the port usable with an older purust.
+The release claims 330 times for 8 000 records on the author’s machine; it is 257 times here (440 to 1.7 ms).</p>
+<p><strong>What still has to be written for purust</strong>: the lazy tail in place of the library’s <code>Cofree</code>, 64-bit arithmetic
+as foreign functions, and round two’s flat arrays and own stack for memory. None of these is a defect that a release was to fix.</p>
+<h3 id="deep-chains">Deep chains</h3>
+<table>
+<tr><th></th><th>1.0.0 (24 December)</th><th>1.1.0</th><th>1.2.0</th><th>Haskell</th></tr>
+<tr><td>deepest chain that round one's fold finished, default settings</td><td>700 000 (850 000 overflows)</td><td>1 000 000 (2 000 000 overflows)</td><td>1 000 000 (2 000 000 overflows)</td><td>2 000 000 (5 000 000: out of memory at 8 GB)</td></tr>
+<tr><td>time and peak of the fold alone at 1 000 000</td><td></td><td>17.0 s, 3 600 MB</td><td>14.7 s, 3 626 MB</td><td>33.8 s, 2 128 MB</td></tr>
+<tr><td>the same on an 8 MB stack, what an ordinary thread gets</td><td>4 000 (6 000 overflows)</td><td>8 000 (12 000 overflows)</td><td>8 000 (12 000 overflows)</td><td></td></tr>
+<tr><td>round two's fold, 5 000 000 nodes</td><td>38.5 s, 1 323 MB</td><td>31.4 s, 1 445 MB</td><td>32.4 s, 1 445 MB</td><td></td></tr>
+</table>
+<p>The rows at 1 000 000 are five runs, the others one run of each size. The gain is a smaller stack frame, from 1.1.0 on; the stack is still 1 GiB and still does not
+grow, so recursion as deep as the data remains a limit, only further away. The documentation now says so, and how to change it (read).</p>
+<h3 id="what-the-type-checker-accepts">What the type checker accepts</h3>
+<p>Sixteen small programs (<code>probes/typecheck/</code>) and altered copies of round two’s fold, through <code>purs</code> 0.15.17, which is the reference, and both purusts:</p>
+<table>
+<tr><th>case</th><th><code>purs</code></th><th>1.1.0</th><th>1.2.0</th></tr>
+<tr><td><code>dagcompact-Adjacency-not-exported</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>dagcompact-Conflict-not-exported</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>dagcompact-among-inferred</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>dagcompact-as-in-round-two</code></td><td>accepted</td><td>accepted</td><td>TypesDoNotUnify</td></tr>
+<tr><td><code>dagcompact-eachEdge-inferred</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>dagcompact-growTo-inferred</code></td><td>EscapedSkolem</td><td>accepted</td><td>EscapedSkolem</td></tr>
+<tr><td><code>dagcompact-pack-inferred</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>dagcompact-unchanged</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>export-class</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>export-constructor</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>export-dctor</code></td><td>TransitiveDctorExportError</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>export-superclass</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>export-synonym</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>export-value</code></td><td>TransitiveExportError</td><td>accepted</td><td>TransitiveExportError</td></tr>
+<tr><td><code>skolem-let</code></td><td>TypesDoNotUnify</td><td>accepted</td><td>EscapedSkolem</td></tr>
+<tr><td><code>skolem-local</code></td><td>EscapedSkolem</td><td>accepted</td><td>EscapedSkolem</td></tr>
+<tr><td><code>skolem-strun</code></td><td>EscapedSkolem MissingTypeDeclaration</td><td>accepted</td><td>EscapedSkolem</td></tr>
+<tr><td><code>valid-opaque</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>valid-other-name</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>valid-rank2</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>valid-rankn</code></td><td>accepted</td><td>accepted</td><td>accepted</td></tr>
+<tr><td><code>valid-same-name</code></td><td>accepted</td><td>accepted</td><td>TypesDoNotUnify</td></tr>
+<tr><td><code>valid-same-name-let</code></td><td>accepted</td><td>TypesDoNotUnify</td><td>TypesDoNotUnify</td></tr>
+<tr><td><code>valid-same-name-small</code></td><td>accepted</td><td>TypesDoNotUnify</td><td>TypesDoNotUnify</td></tr>
+</table>
+<ul>
+<li>
+<p><strong>The two missing checks are there.</strong> 1.1.0 accepted every wrong program in the table; 1.2.0 rejects those with an escaped type
+variable and those that export something of a hidden type.</p>
+</li>
+<li>
+<p><strong>Still missing: <code>TransitiveDctorExportError</code></strong>, exporting only some constructors of a type. The release does not claim it.</p>
+</li>
+<li>
+<p><strong>New: 1.2.0 rejects correct code.</strong> When a function’s signature names a type variable <code>r</code>, and its body uses that <code>r</code> in an annotation inside
+<code>ST.run</code>, whose own type also calls its variable <code>r</code>, purust takes the two for one:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">Main</span> (main, pick) <span class="kw">where</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Prelude</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Control.Monad.ST</span> <span class="kw">as</span> <span class="dt">ST</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Control.Monad.ST.Ref</span> <span class="kw">as</span> <span class="dt">STRef</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Data.Array</span> <span class="kw">as</span> <span class="dt">Array</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Effect</span> (<span class="dt">Effect</span>)</span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="ot">pick ::</span> <span class="kw">forall</span> r<span class="op">.</span> <span class="dt">Array</span> r <span class="ot">-&gt;</span> <span class="dt">Int</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>pick xs <span class="ot">=</span> ST.run <span class="kw">do</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  cell <span class="ot">&lt;-</span> STRef.new (<span class="ot">xs ::</span> <span class="dt">Array</span> r)</span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  Array.length <span class="op">&lt;$&gt;</span> STRef.read cell</span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a><span class="ot">main ::</span> <span class="dt">Effect</span> <span class="dt">Unit</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>main <span class="ot">=</span> <span class="fu">pure</span> unit</span></code></pre></div></div><p><code>purs</code> and purust 1.1.0 accept it; 1.2.0 says <code>TypesDoNotUnify</code>. With <code>a</code> in place of <code>r</code> in <code>pick</code>, all three accept it. <code>r</code> is the
+usual name for a row, and <code>ST</code> code is common, so this is easy to meet: it stopped <code>DagCompact.purs</code>, which 1.0.0 and 1.1.0 compiled. The row there is now called
+<code>e</code>. The same confusion without <code>ST</code> (<code>valid-same-name-small</code>) already existed in 1.1.0.</p>
+</li>
+</ul>
+<h3 id="compiling-after-an-edit">Compiling after an edit</h3>
+<p>Round two’s port, seconds from one changed line to a binary, the median of five, the modes in turns, 4 CPUs. “Main” changes a string in the
+last module, “Dag” rewrites one function in a module that others use, and “cold” starts without any output but with the crates downloaded.</p>
+<table>
+<tr><th></th><th>cold</th><th>Main</th><th>Dag</th><th>nothing changed</th></tr>
+<tr><td>1.1.0, release</td><td>73.2</td><td>30.3</td><td>32.0</td><td>1.6</td></tr>
+<tr><td><strong>1.2.0, release</strong></td><td>65.0</td><td>24.6</td><td>27.1</td><td>0.45</td></tr>
+<tr><td>1.1.0, <code>--dev</code></td><td>30.4</td><td>5.5</td><td>2.9</td><td>1.2</td></tr>
+<tr><td><strong>1.2.0, <code>--dev</code></strong></td><td>27.2</td><td>3.1</td><td>1.9</td><td>0.50</td></tr>
+<tr><td>1.2.0, <code>--dev --daemon</code></td><td>27.8</td><td>3.2</td><td>2.3</td><td>0.02</td></tr>
+<tr><td>1.2.0, release, <code>--daemon</code></td><td>66.0</td><td>24.8</td><td>27.7</td><td>0.02</td></tr>
+<tr><td>Haskell, <code>-O1</code></td><td></td><td>4.3</td><td></td><td>0.41</td></tr>
+<tr><td>Haskell, <code>-O0</code></td><td></td><td>3.0</td><td></td><td>0.28</td></tr>
+</table>
+<ul>
+<li><code>--dev</code> is what an edit loop needs, and there it is now about where GHC is. The Haskell rows rebuild the reference program’s one
+module and link it, its libraries being built, so compare them with “Main” only, and loosely.
+</li>
+<li><strong>The daemon helps only when nothing changed</strong>: after an edit cargo and rustc take the time, and they run as before. It may
+do more on a project with many modules; this one is small.
+</li>
+<li><code>--dev</code> binaries were not timed. They are 11.6 MB against 4.9 (neither stripped) and gave the same result on one fold.
+</li>
+</ul>
+<p><strong><code>--locked</code> works</strong>: without a <code>Cargo.lock</code>, or with one that does not fit, 1.2.0 stops and says why; with the right one it builds and leaves
+it alone. 1.1.0 ignored the flag without a word.</p>
+<h3 id="a-server-in-one-static-binary">A server in one static binary</h3>
+<p>Round one found that <code>salmon run serve</code> could not be ported: HTTP without framing, no Unix sockets, no signals, TLS through the system’s
+OpenSSL. <code>probes/serve/</code> is a small HTTP server in PureScript, linked statically with musl and run with no network. Functional checks only,
+nothing was timed (<code>serve.txt</code>):</p>
+<ul>
+<li>One static binary, 2.8 MB, with <code>rustls</code> and <code>ring</code> and no OpenSSL.
+</li>
+<li><code>curl</code> is served over a Unix socket, TCP, and TLS 1.2 and 1.3; it refuses the certificate when it does not know the authority.
+</li>
+<li>An answer without a length goes out chunked; five requests use one connection; 100 requests, 20 at a time, all succeed.
+</li>
+<li>SIGHUP reaches the program and it goes on; SIGTERM closes it with exit code 0, and the socket file is gone.
+</li>
+<li><strong>Piping the request into the response sometimes sends the beginning of the body twice.</strong> The handler is
+<code>Stream.pipe (IM.toReadable req) (OM.toWriteable (ServerResponse.toOutgoingMessage res))</code>, the usual echo. Over TCP, 0 of 50
+bodies came back altered at 1, 60 and 200 kB each, 2 of 50 at 1 MB and 5 of 50 at 5 MB; at 20 MB, 10 of the 12 single posts without
+<code>Expect: 100-continue</code> in two runs of the checks (the raw output is of the second) came back longer than they were sent, over all three transports. In the
+two that were taken apart, the first 16.0 and 10.1 million bytes came first, and then the whole body.
+Reading <code>purust-node-streams</code> suggests why (inferred): <code>push</code> both stores the bytes and hands them to the listeners, and <code>pipe</code> later
+replays what is stored. Bytes that arrive between the two go out twice. Not checked with 1.1.0.
+</li>
+</ul>
+<h3 id="the-releases-claims">The release’s claims</h3>
+<table>
+<tr><th>claim of 1.2.0</th><th>here</th></tr>
+<tr><td>recursive list <code>bind</code> is linear</td><td><strong>holds</strong></td></tr>
+<tr><td><code>Array.nubBy</code> is linear, 330 times faster on 8 000 records</td><td><strong>holds</strong>; 257 times here</td></tr>
+<tr><td>up to 2.1 times faster on DAG folds with a compact <code>Ref</code></td><td><strong>partly</strong>: 1.02 to 1.60 times on ours; the fold that uses little memory is 1 to 6% slower</td></tr>
+<tr><td><code>EscapedSkolem</code> as in <code>purs</code></td><td><strong>partly</strong>: found where <code>purs</code> rejects, but correct programs are now rejected too</td></tr>
+<tr><td><code>TransitiveExportError</code> as in <code>purs</code></td><td><strong>holds</strong></td></tr>
+<tr><td><code>--locked</code></td><td><strong>holds</strong></td></tr>
+<tr><td>a build daemon</td><td><strong>works</strong>; no gain here after an edit</td></tr>
+<tr><td><code>rustls</code>, static musl builds</td><td><strong>holds</strong></td></tr>
+<tr><td>HTTP/1.1 framing and keep-alive</td><td><strong>holds</strong> as far as tried, but for the piped body above</td></tr>
+<tr><td>Unix sockets, signals</td><td><strong>holds</strong> for what the probe does</td></tr>
+<tr><td>documentation of cycles and stacks</td><td><strong>there</strong>, and it is what we see: a graph with reference cycles still leaks (21 to 308 MB over 100 folds), one without does not</td></tr>
+</table>
+<p>The compiler itself went from 517 to 369 MB.</p>
+<h3 id="what-was-not-tested">What was not tested</h3>
+<ul>
+<li><code>run up</code> and <code>run down</code> of the migrator against PostgreSQL with 1.1.0 or 1.2.0: only <code>run tree</code>, whose output was the same with both.
+</li>
+<li>The Haskell migrator beside <code>run tree</code>.
+</li>
+<li>Several cores: nothing ran in parallel (above). <code>Aff</code> fibers were not tried again.
+</li>
+<li>arm64 and macOS binaries, and building purust from its source.
+</li>
+<li>The speed of the server, its behaviour under hostile input, or for longer than a few seconds.
+</li>
+<li>Whether another allocator or other build settings would change the figures.
+</li>
+<li>Which change made round two’s fold slower, and why the short <code>Ref</code> still costs more than the long one.
+</li>
+</ul>
+<h3 id="what-this-changes">What this changes</h3>
+<p>Nothing for salmon. Of the reasons in round one against a rewrite, the stack at a million nodes, the missing server parts and the slow list
+functions are gone or nearly so. The others were about the work and the libraries, and stay. The findings for purust’s author are the
+wrongly rejected programs, the doubled bytes and the small slowdown of the flat-array fold.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/salmon/specs-purescript-purust-round-four.html">Study, round four: purust 1.3.1, and what round three reported</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/salmon/specs-purescript-purust-round-two.html">Study, round two: purust with less memory, and a port of salmon-migrator</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
