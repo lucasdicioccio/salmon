@@ -47,6 +47,7 @@ guide_place() {
     gcp-real-tests) echo "How-tos 245" ;;
     salmon-apps) echo "Reference 335" ;;
     graph-profiles) echo "Developer_notes 720" ;;
+    remote-build) echo "Developer_notes 730" ;;
     module-notes) echo "Developer_notes 710" ;;
     *) echo "Articles 199" ;;
   esac

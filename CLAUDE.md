@@ -56,6 +56,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
 cabal build all
 cabal build salmon-migrator
 cabal test salmon-ops-recipes
+scripts/remote-build.sh                    # the same two on another machine, some tests left out: resources/remote-build.md
 cabal build --project-file=cabal.perso.project salmon-ops-recipes-experimental   # local file, see below
 cabal test --project-file=cabal.acme.project salmon-ops-acme   # not in `cabal build all`; pebble cases need podman
 (cd rs && cargo test)                      # the protocol crate and the join kit; no windowing libraries needed
