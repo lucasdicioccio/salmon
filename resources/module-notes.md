@@ -6159,6 +6159,10 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   discriminator is *holding it right now*, not "has a `managed` action": a node whose action
   forked and exited is watched from `resting` as an unowned effect, and re-applying that one
   would start a second copy of something already running.
+  Consulting is the owner's decision for a one-shot node (2026-12-26, (I1) in
+  `specs/per-node-state-machines-remaining.md`), not something left over: a dependant's check
+  has to notice outdated content, or the node is skipped and keeps the old one. An option to
+  always re-apply was not decided and is not built. `Test/UpkeepSpec.hs` pins both halves.
   Failure accounting lives in a per-machine `Tally` (consecutive failures, plus when the node
   last reached `Up`), which is what makes `supGiveUpAfter` usable: without `supStableAfter`
   resetting it, a service that falls over once a day reaches any finite limit eventually. A node
@@ -6176,7 +6180,7 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   machine on every command, and comparing across the two would read as a departure every time
   anyone typed anything. And **a dependency that has not been seen settled up yet cannot demote
   anybody**, which is what stops this undoing `Standing`. A second demotion inside the node's own
-  `supStableAfter` is dropped (that is a flap, not a change); an isolated one is always honoured,
+  `supDemoteEvery` is dropped (that is a flap, not a change); an isolated one is always honoured,
   whenever it comes. The cascade needed no code: a demoted node is itself no longer up, which is
   all a dependant of *it* that opted in has to see. See milestone 9.
   One structure exists only for adopted machines. `Upkeep.Under` is everything that belongs to a

@@ -201,11 +201,23 @@ node whose action forked and exited, which `afterExit` then watches from
 of something already running, which is the case milestone 8 went out of its
 way to avoid.
 
-So the genuinely contestable half — whether a *one-shot* node's demotion
-means re-apply or re-evaluate — is untouched and still open, decided on its
-own merits rather than under the pressure of a bug. `Test/UpkeepSpec.hs`
-pins both halves, and the first of the pair fails by timing out if the
-`Regardless` is reverted.
+**The other half is decided too (the owner, 2026-12-26): a one-shot node's
+demotion means *re-evaluate*.** Once the dependency is back, the node's own
+`check` says whether it is applied again: an answer that the effect is in
+place leaves it alone, anything else (`Failure`, `Unknown`, no `check` at
+all) applies it. This is what the code already did, so nothing changed.
+
+The price is the case against, above, and it lands on whoever writes the
+check: a node standing on a `RestForOne` dependency needs one that also
+notices outdated content. One that only asks "is it running?" is skipped and
+keeps the old configuration (`resources/serve-supervision.md` §6 says how to
+write the other kind). An option on the dependant to always be applied again
+was not decided and is not built; it can be added if a real service needs it.
+
+`Test/UpkeepSpec.hs` pins both halves: the managed one fails by timing out if
+the `Regardless` is reverted, and the one-shot one (satisfied: not applied
+again; not satisfied: applied again; and a property over every answer) fails
+if its `Consult` becomes `Regardless`.
 
 Milestone 8's own ordering rule is the precedent and points the same way: it
 consults the check before the policy because "a process that exits 0 because

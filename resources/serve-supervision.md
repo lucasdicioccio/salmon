@@ -288,6 +288,20 @@ What each buys you, beyond the default:
     migration) has no way today to resist a `RestForOne` demotion sent from
     upstream — don't put `RestForOne` on a node whose dependants might not
     be able to afford being asked to re-verify on every change.
+  - **What the dependant's `check` must notice**: outdated content, not only a
+    missing effect. A one-shot dependant (one whose `up` returns, a systemd
+    unit for example) is sent back, waits for the dependency to be up again,
+    and is then asked its own `check`. If that says the effect is in place
+    (`Success`, `Completed`), the node is **not** applied again; on `Failure`,
+    `Unknown`, or with no `check` at all, it is. So a check that only asks "is
+    it running?" leaves the service on the old config, and nothing fails: the
+    node is reported sent back, then skipped. Have the check compare what the
+    service started from with what is there now.
+    `Systemd.systemdServiceReading` does that for the files you name (changed
+    after the unit started?), and `Systemd.restartServiceWatching` for a unit
+    salmon did not write; plain `systemdService` only notices a changed
+    *unit* file. A process salmon itself is holding (§7) is the exception: it
+    is stopped and started again whatever its `check` says.
   - `supDemoteEvery` is the rate limit: a node is demoted by a dependency at
     most once per this interval, so a flapping dependency can't rebuild the
     whole cone behind it on every flap. An isolated departure is always

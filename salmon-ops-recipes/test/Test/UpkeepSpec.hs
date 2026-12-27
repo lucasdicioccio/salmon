@@ -33,10 +33,13 @@ import Data.List (findIndex)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import System.Timeout (timeout)
 import System.Exit (ExitCode (..))
+import Test.QuickCheck (Property, choose, conjoin, counterexample, elements, forAll, ioProperty, vectorOf, withMaxSuccess, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
@@ -110,6 +113,8 @@ tests =
             , testCase "a dependant that owns a process is torn down and respawned" managedDependantIsRestarted
             , testCase "a torn-down process is put back whatever its own check says" managedDemotionOutranksItsOwnCheck
             , testCase "a node that lost nothing still asks its check" oneShotDemotionAsksItsCheck
+            , testCase "...and is applied again when its check notices the new content" oneShotDemotionReappliesWhenOutdated
+            , testProperty "each one-shot dependant is applied again exactly when its own check is not satisfied" propOneShotDemotionFollowsTheCheck
             ]
         , testGroup
             "a node that reapplies instead of asking (supReapply)"
@@ -1225,7 +1230,9 @@ narrow fix rather than "a demotion always re-applies".
 A node whose effect persists on its own has not lost anything by being
 demoted — nothing was torn down — so its check is still the authority on
 whether the demotion means any work at all. This one says yes, it is fine,
-and is believed.
+and is believed. That is the decision recorded in (I1) of
+@specs\/per-node-state-machines-remaining.md@, not an accident; its cost is
+that a check asking only "is it running?" keeps the old content.
 -}
 oneShotDemotionAsksItsCheck :: IO ()
 oneShotDemotionAsksItsCheck = within 20 $ do
@@ -1240,6 +1247,96 @@ oneShotDemotionAsksItsCheck = within 20 $ do
         assertEqual "its check said there was nothing to do, and was right" 0 =<< readIORef ran
         rs <- seen trace
         assertBool "so it reported a skip rather than acting" (not (null (skips rs)))
+
+{- | The check a node standing on a 'RestForOne' dependency needs: it answers
+for the content the effect was made from, not only for the effect being
+there. Sent back by a rewritten config, it says 'Failure' and is applied
+again.
+
+The node is 'Never' restarted on its own, so that only the demotion can apply
+it: a poll landing in the middle would otherwise get there first.
+-}
+oneShotDemotionReappliesWhenOutdated :: IO ()
+oneShotDemotionReappliesWhenOutdated = within 20 $ do
+    -- how often the config was written stands for its version
+    (cfg, cfgVersion, there) <- breakable "cfg" [] restForOne
+    (ran, bump) <- counter
+    startedOn <- newIORef 0
+    let svc = nodeOn "svc" [cfg] $ \x ->
+            x
+                { dynamics = [supervised defaultSupervision{supRestart = Never}]
+                , check = do
+                    current <- readIORef cfgVersion
+                    mine <- readIORef startedOn
+                    pure (if mine == current then Success else Failure "started on an older config")
+                , up = bump >> readIORef cfgVersion >>= writeIORef startedOn
+                }
+    supervising (dagOf svc) allUp $ \sup trace -> do
+        -- its first wait, not its first 'Up': it only hears its dependency
+        -- from then on
+        await trace (\rs -> looksAt "svc" rs >= 1)
+        assertEqual "up once so far" 1 =<< readIORef ran
+        breakIt sup there "cfg"
+        await trace (\rs -> reachedBy "svc" Up rs >= 2)
+        rs <- seen trace
+        assertEqual "it was sent back by its config" [("svc", refOf "cfg")] (demotions rs)
+        assertEqual "and applied again" 2 =<< readIORef ran
+        assertEqual "on the new config" 2 =<< readIORef startedOn
+        assertEqual "with nothing skipped" [] (skips rs)
+
+{- | The whole rule, over any number of dependants sent back by one
+dependency, each check giving any answer: an answer that says the effect is
+in place leaves the node alone, every other one ('Unknown' and 'Immaterial'
+included) applies it again, once, whatever its siblings answer.
+
+The answers change inside the dependency's own second @up@, and the
+dependants are 'Never' restarted on their own, so only the demotion can apply
+them.
+-}
+propOneShotDemotionFollowsTheCheck :: Property
+propOneShotDemotionFollowsTheCheck =
+    withMaxSuccess 30 $ forAll genAnswers $ \answers -> ioProperty $ within 20 $ do
+        there <- newIORef False
+        (cfgRan, cfgBump) <- counter
+        svcs <- traverse (\(n, answer) -> (,,) ("svc-" <> Text.pack (show n)) answer <$> ((,) <$> counter <*> newIORef (Failure "not yet"))) (zip [1 :: Int ..] answers)
+        let cfg =
+                node "cfg" $ \x ->
+                    restForOne
+                        x
+                            { check = do
+                                ok <- readIORef there
+                                pure (if ok then Success else Failure "gone")
+                            , up = do
+                                n <- readIORef cfgRan
+                                cfgBump
+                                unless (n == 0) $
+                                    mapM_ (\(_, answer, (_, says)) -> writeIORef says answer) svcs
+                                writeIORef there True
+                            }
+            svcOf (name, _, ((_, bump), says)) =
+                nodeOn name [cfg] $ \x ->
+                    x
+                        { dynamics = [supervised defaultSupervision{supRestart = Never}]
+                        , check = readIORef says
+                        , up = bump >> writeIORef says Success
+                        }
+            names = [name | (name, _, _) <- svcs]
+        supervising (dagOf (nodeOn "all" (map svcOf svcs) id)) allUp $ \sup trace -> do
+            await trace (\rs -> all (\name -> looksAt name rs >= 1) names)
+            breakIt sup there "cfg"
+            await trace (\rs -> all (\name -> reachedBy name Up rs >= 2) names)
+            rs <- seen trace
+            ran <- traverse (\(_, _, ((v, _), _)) -> readIORef v) svcs
+            pure $
+                conjoin
+                    [ counterexample "each sent back once" $
+                        Set.fromList (demotions rs) === Set.fromList [(name, refOf "cfg") | name <- names]
+                    , counterexample "ups, the first bring-up included" $
+                        ran === [if inPlace answer then 1 else 2 | answer <- answers]
+                    ]
+  where
+    genAnswers = choose (1, 6) >>= \n -> vectorOf n (elements [Success, Skipped, Completed, Failure "outdated", Unknown, Immaterial])
+    inPlace answer = answer `elem` [Success, Skipped, Completed]
 
 --------------------------------------------------------------------------------
 -- a node that reapplies instead of asking (supReapply)
