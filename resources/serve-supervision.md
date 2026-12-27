@@ -1254,8 +1254,10 @@ them and says why.
 - Not with `--once`, nor with `--tls-cert`/`--tls-key`.
 
 It has run against pebble, Let's Encrypt's test server, for both challenges:
-a first certificate, a renewal, a restart. **It has not yet run against
-Let's Encrypt.**
+a first certificate, a renewal, a restart. It has run against Let's Encrypt
+itself once, by HTTP-01, behind an nginx on a public server: a first order
+and a renewal on staging, then one trusted certificate. **TLS-ALPN-01 has not
+yet run against Let's Encrypt.**
 
 ### The web UI: `GET /`
 
