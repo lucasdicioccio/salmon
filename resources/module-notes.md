@@ -638,8 +638,11 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
 - **Round three (2026-12-27, feature `012472f6`), `specs/purescript-purust-round-three.md`.** purust 1.1.0 and 1.2.0 side by
   side, all programs pinned to one core; raw rows in `bench/results/round-three/`. The workarounds for `bind` on lists and for
   `Array.nubBy` are no longer needed with 1.2.0 and are kept, as they cost nothing. **Do not rename `DagCompact`'s row variable
-  back to `r`**: 1.2.0 then rejects the program, wrongly. **Not run:** the migrator's `up`/`down` against PostgreSQL with these
+  back to `r`** while 1.2.0 matters: it then rejects the program, wrongly (1.3.1 does not). **Not run:** the migrator's `up`/`down` against PostgreSQL with these
   releases, several cores, arm64, macOS, purust built from source.
+- **Round four (2026-12-27, feature `8aa81960`), `specs/purescript-purust-round-four.md`.** purust 1.2.0 and 1.3.1 side by side; rows in
+  `bench/results/round-four/`. 1.3.1 fixes the doubled request body, the wrongly rejected program and `TransitiveDctorExportError`, and most of the
+  flat-array slowdown (not on `tree2` of a million). **Not run:** what round three lists, and 1.3.0 itself.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 

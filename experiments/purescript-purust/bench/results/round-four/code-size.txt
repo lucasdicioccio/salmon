@@ -1,0 +1,18 @@
+1.1.0/first .text 6301266 file 8309776
+1.1.0/mig .text 7290258 file 9548112
+1.1.0/mig-first .text 7329554 file 9595856
+1.1.0/round1 .text 2725730 file 3441024
+1.1.0/round2 .text 4176226 file 5188544
+1.2.0/first .text 5738322 file 7616720
+1.2.0/mig .text 6597010 file 8684048
+1.2.0/mig-first .text 6616018 file 8705104
+1.2.0/round1 .text 2203746 file 2802624
+1.2.0/round2 .text 3188450 file 3969024
+1.3.1/first .text 5577554 file 7470736
+1.3.1/mig .text 6063570 file 8128976
+1.3.1/mig-first .text 6069778 file 8134544
+1.3.1/round1 .text 2048866 file 2662976
+1.3.1/round2 .text 2752802 file 3541440
+/purust/1.1.0/bin/purust-native 517058072
+/purust/1.2.0/bin/purust-native 369449048
+/purust/1.3.1/bin/purust-native 256105176

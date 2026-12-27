@@ -4,12 +4,15 @@
 #
 # usage: bench/compare.sh OUTPUT_DIR
 #
-#   PURUSTS="1.1.0=SHA256 1.2.0=SHA256"      the releases to use, side by side
-#                        (the default: round three's), or a commit of purust,
+#   PURUSTS="1.2.0=SHA256 1.3.1=SHA256"      the releases to use, side by side
+#                        (the default: round four's), or a commit of purust,
 #                        without "=", through its own JavaScript build
 #   RUNS=5  CPUS=4  MEMORY=8g                the published settings
 #   CORE=3               every program is pinned to this one CPU; empty: not pinned
 #   STEPS="build facts start fold mem conflicts dedup tree limits summary"   or some
+#   VERSIONS="1.2.0 1.3.1"   only these of the image's purusts
+#   PROGRAMS="compact"   only these programs, by the names of the tables
+#   LIMIT_RUNS=1         how often each graph of `limits` is run
 #   FOLD=... MEM=... CONFLICTS=... DEDUP=... TREE=...   other graphs and sizes
 #
 # Needs podman, git and python3 (for the summary), about 30 GB of disk and an
@@ -22,7 +25,7 @@ here=$(cd "$(dirname "$0")" && pwd); exp=$(dirname "$here"); repo=$(git -C "$her
 mkdir -p "$1"; O=$(cd "$1" && pwd)
 
 ROUND_ONE=0c05a1e4   # the commit of specs/purescript-purust-study.md
-PURUSTS=${PURUSTS:-"1.1.0=ddc170c29fbd50de3460c08b8777b103b6ee6ce532e0b512e4ac6fb7a5ba644c 1.2.0=53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c"}
+PURUSTS=${PURUSTS:-"1.2.0=53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c 1.3.1=5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5"}
 tag=$(for p in $PURUSTS; do printf %s_ "${p%%=*}"; done); tag=${tag%_}
 IMAGE=${IMAGE:-localhost/salmon-purs-compare:$tag}
 RUNS=${RUNS:-5} CPUS=${CPUS:-4} MEMORY=${MEMORY:-8g} CORE=${CORE-3}
@@ -55,6 +58,7 @@ measure() { # STEP [RUNS]: one container, the same limits for every program in i
   podman run --rm --network=none --cpus="$CPUS" --memory="$MEMORY" --memory-swap="$MEMORY" \
     --cap-drop=ALL --security-opt=no-new-privileges -e CORE="$CORE" ${FOLD:+-e FOLD="$FOLD"} ${MEM:+-e MEM="$MEM"} \
     ${CONFLICTS:+-e CONFLICTS="$CONFLICTS"} ${DEDUP:+-e DEDUP="$DEDUP"} ${TREE:+-e TREE="$TREE"} \
+    ${VERSIONS:+-e VERSIONS="$VERSIONS"} ${PROGRAMS:+-e PROGRAMS="$PROGRAMS"} \
     "$IMAGE" "$@" | tee "$O/$1.tsv"
 }
 
@@ -68,7 +72,8 @@ for step in $STEPS; do
   echo "== $step: $(date -u +%FT%TZ), load $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$O/log" >&2
   case $step in
     build) build ;;
-    facts | limits) measure "$step" ;;
+    facts) measure "$step" ;;
+    limits) measure "$step" "${LIMIT_RUNS:-1}" ;;
     start | fold | mem | conflicts | dedup | tree) measure "$step" "$RUNS" ;;
     summary) python3 -I "$here/summary.py" "$O" | tee "$O/summary.md" ;;
     *) echo "no such step: $step" >&2; exit 2 ;;

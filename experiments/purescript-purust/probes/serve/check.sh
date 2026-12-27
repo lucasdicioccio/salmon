@@ -17,7 +17,17 @@ again() { # NAME URL CURL-OPTIONS... : is it rare, and from which size on
     for i in $(seq 50); do curl -sS -m 60 "$@" --data-binary @part -H 'Expect:' -o back "$u/"; cmp -s part back || bad=$((bad + 1)); done
     say "$n: POST $size bytes, 50 times" "$bad came back altered"
   done
-  for i in 1 2 3; do curl -sS -m 60 "$@" --data-binary @big -H 'Expect:' -o back "$u/"; cmp -s big back || say "$n: 20 MB, what came back" "$(runs big back)"; done
+  for how in 'Content-Length: 20000000' 'Transfer-Encoding: chunked'; do
+    bad=0; rm -f why
+    for i in $(seq 12); do curl -sS -m 60 "$@" --data-binary @big -H 'Expect:' -H "$how" -o back "$u/"; cmp -s big back || { bad=$((bad + 1)); [ -s why ] || runs big back > why; }; done
+    say "$n: POST 20 MB, ${how%%:*}, 12 times" "$bad came back altered$([ -s why ] && echo "; the first of them, $(cat why)")"
+  done
+  # the order and the end of the body, when one side is slow or there are many
+  head -c 2000000 big > part; bad=0
+  for i in 1 2 3; do curl -sS -m 60 "$@" --limit-rate 1M --data-binary @part -H 'Expect:' -o back "$u/"; cmp -s part back || bad=$((bad + 1)); done
+  say "$n: POST 2 MB at 1 MB/s, 3 times" "$bad came back altered"
+  bad=$(seq 40 | xargs -P8 -I{} sh -c 'curl -sS -m 60 "$@" --data-binary @part -H Expect: -o back.{} "$0/"; cmp -s part back.{} || echo bad; rm -f back.{}' "$u" "$@" | grep -c bad)
+  say "$n: POST 2 MB, 40 times, 8 at once" "$bad came back altered"
 }
 up() { "$S" "$@" > log 2>&1 & pid=$!; for _ in $(seq 100); do grep -q listening log && return; sleep 0.05; done; say "start $1" "NO: $(cat log)"; }
 down() { kill -TERM $pid; for _ in $(seq 100); do kill -0 $pid 2>/dev/null || break; sleep 0.05; done
@@ -43,7 +53,7 @@ http() { # NAME URL CURL-OPTIONS...
 
 up unix /tmp/s.sock
 say "unix: the socket" "$(stat -c '%F %a' /tmp/s.sock 2>&1)"
-http unix http://localhost --unix-socket /tmp/s.sock
+http unix http://localhost --unix-socket /tmp/s.sock; again unix http://localhost --unix-socket /tmp/s.sock
 kill -HUP $pid; sleep 0.3; kill -HUP $pid; sleep 0.3
 say "unix: alive after two SIGHUP" "$(curl -sS -m 5 --unix-socket /tmp/s.sock http://localhost/ 2>&1); $(grep -c SIGHUP log) logged"
 down unix
@@ -54,6 +64,7 @@ up http 8080; http http http://127.0.0.1:8080; again http http://127.0.0.1:8080;
 openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost 2>/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out other.pem -days 2 -subj /CN=other 2>/dev/null
 up tls 8443 key.pem cert.pem; http tls https://localhost:8443 --cacert cert.pem --resolve localhost:8443:127.0.0.1
+again tls https://localhost:8443 --cacert cert.pem --resolve localhost:8443:127.0.0.1
 for v in 1.2 1.3; do say "tls: version $v" "$(curl -sS -m 10 --cacert cert.pem --resolve localhost:8443:127.0.0.1 --tlsv$v --tls-max $v -o /dev/null -w '%{http_code}' https://localhost:8443/ 2>&1)"; done
 say "tls: version 1.1" "$(curl -sS -m 10 --cacert cert.pem --resolve localhost:8443:127.0.0.1 --tlsv1.1 --tls-max 1.1 -o /dev/null -w '%{http_code}' https://localhost:8443/ 2>&1 | xargs)"
 say "tls: a client that does not know the CA" "$(curl -sS -m 10 --cacert other.pem --resolve localhost:8443:127.0.0.1 https://localhost:8443/ 2>&1 | head -1)"

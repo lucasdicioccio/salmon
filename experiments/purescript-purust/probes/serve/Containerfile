@@ -1,18 +1,22 @@
 # The probe as a static musl binary, and what check.sh wants to talk to it.
 # COMPILERS is the `compilers` image of ../../bench/compare.sh.
-ARG COMPILERS=localhost/salmon-purs-round3-compilers:1
+# purust 1.1.0 needs RUST_TARGET=x86_64-unknown-linux-gnu: its TLS is the system's OpenSSL.
+# PURUST is one of the versions in it; the ports move to the commits it records.
+ARG COMPILERS=localhost/purs-compilers
 FROM ${COMPILERS} AS purescript
+ARG PURUST=1.3.1
 COPY spago.yaml /serve/
 COPY src /serve/src
-RUN cd /serve && spago fetch
-RUN --network=none cd /serve && HOME=/tmp /purust/1.2.0/bin/purust --main Main
+RUN cd /serve && node /pins.mjs /purust/$PURUST/bootstrap-sources.json spago.yaml && spago fetch
+RUN --network=none cd /serve && HOME=/tmp /purust/$PURUST/bin/purust --main Main
 
 FROM docker.io/library/rust:1-trixie@sha256:8bece81029a52ffc1e021b36a8488a00df85aed23332054ac1040d83d6f23e16 AS rust
-RUN apt-get update && apt-get install -y --no-install-recommends musl-tools && rm -rf /var/lib/apt/lists/* && rustup target add x86_64-unknown-linux-musl
+ARG RUST_TARGET=x86_64-unknown-linux-musl
+RUN apt-get update && apt-get install -y --no-install-recommends musl-tools && rm -rf /var/lib/apt/lists/* && rustup target add $RUST_TARGET
 COPY --from=purescript /serve/output/purust_output /serve
 RUN cargo fetch --manifest-path /serve/Cargo.toml
-RUN --network=none cargo build --release --offline --manifest-path /serve/Cargo.toml --target x86_64-unknown-linux-musl \
-  && install -s -D /serve/target/x86_64-unknown-linux-musl/release/purust_output /out/serve \
+RUN --network=none cargo build --release --offline --manifest-path /serve/Cargo.toml --target $RUST_TARGET \
+  && install -s -D /serve/target/$RUST_TARGET/release/purust_output /out/serve \
   && grep -A1 -E '^name = "(rustls|ring|openssl.*|native-tls|tokio|libc)"' /serve/Cargo.lock | grep -v -- -- | paste - - > /out/crates && rm -rf /serve/target
 
 FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
