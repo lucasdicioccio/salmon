@@ -59,16 +59,21 @@ sections live inside a longer guide; the guide around them explains why.
 - [Expose the HTTP API and web UI on a socket](/docs-serve-supervision.html#14-http-on-a-socket---http)
 - [Reach it over the network with TLS and a token](/docs-serve-supervision.html#reaching-it-over-the-network---http-tcp)
 - [Have hosts pull their declaration (`--follow`)](/docs-serve-supervision.html#12-pull-mode---follow), and [sign it](/docs-serve-supervision.html#signed-documents---follow-key)
+- [Let the server order its own certificate (`--acme-domain`)](/docs-serve-supervision.html#a-certificate-it-orders-itself---acme-domain)
+- [Set up a machine, here or over ssh, and have it follow a registry](/docs-salmon-apps.html#salmon-init-locally)
+- [Keep secrets in an OpenBao store](/docs-salmon-apps.html#salmon-openbao)
 
 ## Postgres
 
 - [Turn up a Postgres pair with a declared primary](/docs-postgres-pair.html#using-it)
 - [Move the primary (switchover)](/docs-postgres-pair.html#what-a-switchover-actually-does)
 - [Watch a client keep writing across a switchover, on three qemu guests](/docs-postgres-pair.html#watching-it-happen)
+- [Turn up a Patroni cluster](/docs-patroni.html#turning-up-a-cluster-with-salmon-control-plane)
 
 ## Networks and clouds
 
 - [Expose a service behind NAT through a public edge (the tunnel)](/docs-tunnel-first-try.html)
+- [Publish experiments from a laptop behind one sign-in](/docs-salmon-apps.html#salmon-publish)
 - [Exercise the GCP builtins against a throwaway project](/docs-gcp-toy-validation.html)
 - [Do a dry run first, with no GCP call](/docs-gcp-toy-validation.html#step-1--dry-run-no-gcp-calls)
 - [Provide a project for the opt-in real-GCP tests](/docs-gcp-real-tests.html)

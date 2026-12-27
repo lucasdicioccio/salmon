@@ -1,7 +1,12 @@
 # Multi-user / privilege separation: running parts of a graph as a lesser identity
 
-Status: draft / not implemented. This is a design sketch to react to, not a
-committed plan.
+Status: L1 and L2 are implemented (steps 1 to 6 of the order of work); L3 is
+deferred by the owner and L4 is not built. L1 is `RunAs`, `Mechanism` and
+`Invoker` (`Nodes/RunAs.hs`, `Nodes/Binary.hs`); L2 is `Ownership` and the
+`...With` nodes of `Nodes/Filesystem.hs`. The text below is the design as it was
+written, so its "today" is the tree before that work: `Postgres`' admin nodes no
+longer call `sudo` themselves (`psqlAdminRun_Sudo` and `ChmodAdminScript` are
+gone). Module by module: "`Nodes/RunAs.hs`" in `resources/module-notes.md`.
 
 ## Problem
 
@@ -508,6 +513,7 @@ boundary) belong in the cheap in-process test layer.
 - Should `Invoker` also carry the `cwd`/`env` policy (i.e. "this identity
   always runs with this env"), or is that overloading it?
   **Decided (owner, 2026-09-26):** no `cwd`/`env` policy on the `Invoker` in v1.
+  Both were added since, as opt-ins: `withEnvPolicy` and `withCwdPolicy`.
 - Is `Mechanism` per-`Invoker`, or a single deployment-wide default with
   per-node override? A box configures sudoers once; carrying the choice on
   every invoker may be more knob than anyone wants.
@@ -519,6 +525,8 @@ boundary) belong in the cheap in-process test layer.
   mechanisms, at the cost of indirection in the common single-identity case.
 
 ## Suggested order of work
+
+Steps 1 to 6 are done.
 
 1. `RunAs`/`Mechanism`/`applyRunAs` + pure tests on the rendering. No call site
    changes.

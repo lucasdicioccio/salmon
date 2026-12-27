@@ -279,7 +279,8 @@ its `run down` likely fails the same way). No key bytes or digests anywhere: the
 server still waits for the key, no conflict; on a real temp directory the key node's and the directory node's
 `down` both succeed and the key stays). **Not run**: `serverVpn` against a host (never was).
 
-**The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`) is written and has never run.** Two qemu guests
+**The Layer 3 mesh test (`Test.WireGuardMeshVmsSpec`)** ran once, on 2026-12-19: every step passed but the final
+`down`, fixed since (feature `4c2a80a0`) and not run again. How it was written, before that run: two qemu guests
 (`testVmAddr5`/`testVmAddr6`, new, so it shares no address with the Postgres specs) run
 `salmon-wireguard-mesh-fixture` (`salmon-ops-recipes/fixtures/`, on the suite's PATH via `build-tool-depends`) copied over
 ssh: `pubkey` makes the private key on the guest (`WG.privateKey`/`WG.publicKey`; only the public half comes back,
@@ -291,7 +292,7 @@ guest's tap taken off the bridge with `ip link set TAP nomaster`, the new `Linux
 `Harness.detachFromBridge`/`reattachToBridge`; `VmAccess` now carries `vmTap`) held 190 s, past Reject-After-Time, after
 which traffic must come back through a handshake at least 180 s newer than the last one before it, and `down` emptying
 the peers. Its Layer 0 half (`tests`: the seed, the key reader, the `nomaster`/`master` argv, QuickCheck over random key
-and address pairs and the `HostSpec` JSON trip) ran. **Not run (2026-12-16):** the VM half; the machine it was written on
+and address pairs and the `HostSpec` JSON trip) ran. **Not run at that time (2026-12-16):** the VM half; the machine it was written on
 has no `qemu-system-x86_64` (and no sudo to install it, nor to build the rootfses), so it skipped. Unverified with it:
 that `hostOp`'s commands and nft text work on a host at all, that `ip link set nomaster` through `capsh` works
 unprivileged, and the timings. **A known blocker for the whole guest-fixture approach on a newer host:** a binary linked
@@ -946,7 +947,8 @@ gives a `static-pie` ELF of about 600 KB. `Nodes/InitImage.hs` (its own section 
   each ending in its "would reboot(2)", a console ignoring `SIGTERM` killed after 5 s, a crashing
   and a missing console restarted with backoff). `cargo clippy` clean on the gnu and musl targets;
   the musl release build links static.
-- **What was not run.** It has **never run as PID 1**: not in qemu (none on the machine it was
+- **What was not run, when it was written** (since: `Test.InitReattachVmSpec`, below, runs it as PID 1 in qemu). It had
+  **not run as PID 1**: not in qemu (none on the machine it was
   written on), not in an unprivileged PID namespace (refused there: `unshare --user` is blocked by
   AppArmor's `apparmor_restrict_unprivileged_userns`). So the real mounts, `RB_DISABLE_CAD`,
   `/dev/console`, `lo` up, `kill(-1)`, `reboot(2)` and agetty on `ttyS0` are untested; the tests
@@ -3420,7 +3422,7 @@ spec's own case passes `"kje"` and no alias, so it runs as before).
 - **Not run:** the edge's `run serve` tending the kit's peer (the edge ran `run up` each time); a `kit-rotate` with
   the kernel kit; the name moving with the real edge (7.14 moved it between hand-made edges); a kit image of its own;
   Docker; a real machine; IPv6 inside the tunnel and `compose.yaml` under a compose tool (both left for the owner,
-  spec 7.19).
+  spec 7.20).
 
 ## `Test.TunnelLayer2Spec`: the tunnel end to end under rootless podman (F12)
 
@@ -5613,9 +5615,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   (`MaintenanceStuck` after); a `Hold` before any action throws `MaintenanceHeld`. A Patroni
   package upgrade is not seen (restarting Postgres does not restart Patroni). Run: Layer 0 (step,
   parsers, properties incl. a simulated run and a run killed after every step) and `check`/`up`
-  against three in-process warp fakes (`Test/PatroniRollingMaintenanceSpec.hs`). **Never run
-  against a real Patroni or the three-VM harness**: `/patroni`'s `server_version`/`patroni.name`
-  and `/restart`'s `role` condition are from Patroni's docs, not observed.
+  against three in-process warp fakes (`Test/PatroniRollingMaintenanceSpec.hs`). Its restarts and switchover ran
+  against a real Patroni since, through T4 (Layer 2, below); **not run on the three-VM harness**.
   `rollingMaintenanceAfter`/`rollingReplicasAfter` put the replicas node after given nodes; with `[]`
   they are the old functions node for node (pinned in `Test/PatroniClusterConfigSpec.hs`).
   `stepWith` (feature `3ab5b375`, PR 453) is `step` with what makes a member stale given (by its name and its
@@ -5702,8 +5703,8 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   one before the pass (no restart, no config write, no role change, `/config` unchanged).
   **What "run up on every member" is not**: no binary declares `patroniMember`, so the member graph's
   `up` is not run anywhere (not in the container, which has no systemd, nor on a guest); what is
-  asserted is what it would find (its file node's content in place, its top check `Success`). **Layer 3,
-  written, never run**: same scenario on the three-VM harness, etcd alone on guest 2 (so the kill never
+  asserted is what it would find (its file node's content in place, its top check `Success`). (A binary
+  declares it since: `salmon-control-plane`, "`cp_patroni`".) **Layer 3** (run once, below): same scenario on the three-VM harness, etcd alone on guest 2 (so the kill never
   takes the DCS), members on guests 1 and 3 as an enabled `patroni.service` rendered from `unitConfig`
   (without the secrets-watch line `systemdServiceWatching` adds) with Debian's cluster unit masked; the
   kill is `sysrq b` two seconds out with the guest's tap taken off the bridge before it lands (a rebooted
@@ -13622,8 +13623,9 @@ sudo $t run up < dev-host.json
 
 **Run / not run (2026-12-17):** Layer 0 (`Test.DevHostSpec`: the package set, one node each, grants after their
 packages, the smoke rootfs's refs, a reason per package, no collisions, the directive's JSON) and `config`/`run
-tree`/`run dag` unprivileged. **`run up` has not been run**: no root on the machine it was written on. Not
-verified: that debootstrap of Debian `stable` from Ubuntu 26.04 with that keyring succeeds, that the grants then
+tree`/`run dag` unprivileged. **`run up` had not been run then**: no root on the machine it was written on (it has
+since, and the smoke guest booted from its tree: "once `salmon-dev-host` had run", below). Not
+verified then: that debootstrap of Debian `stable` from Ubuntu 26.04 with that keyring succeeds, that the grants then
 satisfy `hasVmPrivileges`, and that the Layer 3 specs pass afterwards.
 
 #### `cp_terraform` for a Patroni declaration (`ControlPlane.Terraform`'s `PatroniShape`, feature `64583417`)

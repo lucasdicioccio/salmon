@@ -1,7 +1,10 @@
 # Terraform integration: consuming (and optionally driving) existing Terraform-managed infra
 
-Status: draft / not implemented. This is a design sketch to react to, not a
-committed plan.
+Status: reading outputs (Model A) is implemented, steps 1 to 3 of the phased
+plan; a node that runs `terraform apply` (Model B, steps 0 and 4) is not built.
+The code is `SreBox.TerraformState` and `salmon-control-plane`'s `cp_terraform`.
+The owner's later decision to start from Model B (below) stands as a decision;
+no code follows it yet.
 
 ## Problem
 
@@ -231,7 +234,7 @@ handling machinery needed.
    `tf-outputs.json` file only — no live `terraform output` shell-out yet,
    no `Op` involved at all, just JSON parsing into typed values. Cheapest
    possible slice, immediately unblocks the pg-ha control-plane spec's
-   "where do machine addresses come from" question.
+   "where do machine addresses come from" question. (Done: feature `58d0431b`.)
 2. Wire a `TerraformSource` into `ControlPlaneSeed` (from the pg-ha spec)
    as an alternative to hand-typed machine addresses. (Done: `cp_terraform`,
    `ControlPlane.Terraform`; see its entry in `resources/module-notes.md`.)

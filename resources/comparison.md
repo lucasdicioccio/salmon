@@ -63,9 +63,10 @@ When to choose one of them instead:
 - **Your team works in YAML or HCL, not Haskell.** Writing a salmon graph means
   writing Haskell. Operating one does not (`config | run up` takes plain
   arguments and JSON), but someone has to write it.
-- **Terraform already owns your infrastructure.** Salmon does not read
-  Terraform state today; [`specs/terraform-integration.md`](../specs/terraform-integration.md)
-  is a design sketch, not an implementation. The natural split is Terraform for
+- **Terraform already owns your infrastructure.** Salmon does not run
+  Terraform. It can read a root's outputs (`terraform output -json`, captured
+  or live) for the addresses in a `salmon-control-plane` declaration; see
+  [`specs/terraform-integration.md`](../specs/terraform-integration.md). The natural split is Terraform for
   machines and salmon for what runs on them.
 
 ## Against a Postgres HA tool (Patroni, repmgr)
@@ -105,9 +106,10 @@ When to choose Patroni (or repmgr) instead:
 - You can also **use both**: salmon has a `Patroni` builtin (`patroniMember`,
   run against a real Patroni and etcd in containers) plus `Etcd`, `PgBackRest`
   and `Haproxy` builtins. In that layout salmon provisions and supervises and
-  Patroni decides. Those nodes exist; the recipe that combines them into a
-  cluster is still a design sketch ([`specs/pg-patroni.md`](../specs/pg-patroni.md)),
-  and the HAProxy node is tested at Layer 0 only.
+  Patroni decides. `salmon-control-plane` combines them into a cluster from one
+  JSON file, and that ran end to end on three qemu guests, with a switchover and
+  the loss of the leader's machine; see [the Patroni guide](patroni.md) for what
+  has not been run.
 
 ## See it rather than read it
 

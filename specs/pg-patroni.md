@@ -1,7 +1,10 @@
 # Postgres with automatic failover: salmon provisions, Patroni decides
 
-Status: draft / not implemented. A design sketch to react to, not a committed
-plan.
+Status: implemented, all six phases of the phased plan, and turned up end to end
+on three qemu guests by `salmon-control-plane` (`cp_patroni`). The scenarios that
+have not run on virtual machines are T2, T4, T5, T6 and T7's join; they run in
+containers. The guide is `resources/patroni.md`, whose last section says what ran
+at which layer. Kept as the design record.
 
 Companion: `pg-switchover.md` is the two-node, operator-driven design for
 test harnesses and low SLAs. This one is for when nobody should have to be
@@ -187,8 +190,10 @@ router. `on-marked-down shutdown-sessions` closes a demoted leader's sessions
 so its clients reconnect to the new one. A member's traffic port is its own
 field, so the upstream can be Postgres or a PgBouncer on the member. Changing
 the member *set* rewrites the file and restarts HAProxy, dropping connections;
-a graceful reload (`-sf`) is not done. Not done either: a recipe placing it
-beside `patroniMember`, TLS, and T1/T2/T6 through it (Layer 3).
+a graceful reload (`-sf`) is not done. `salmon-control-plane`'s `cp_patroni`
+places it in front of the members, and a switchover and the loss of the leader's
+guest ran through it on three qemu guests (`Test.PatroniControlPlaneVmsSpec`).
+Not done: TLS on the traffic it routes, and T2/T6 through it on guests.
 
 ## Reaching the leader
 
@@ -306,8 +311,8 @@ re-observes and continues.
 then the leader, `disruptive`, so the switchover waits for a maintenance
 window), driven over the REST API (`POST /restart {"role":"replica"}`,
 `POST /switchover`), with "old version" read as the running `server_version`
-in each member's `/patroni`. Layer 0 and in-process fakes only; not run on the
-three VMs. See `resources/module-notes.md`.*
+in each member's `/patroni`. Its restarts and its switchover ran against a real
+Patroni in T4 (Layer 2); not run on the three VMs. See `resources/module-notes.md`.*
 
 ## Gating risky operations
 
@@ -355,9 +360,10 @@ one of them, or on a fourth VM.
 | T7 | Add a fourth member | etcd's join phase runs, not a bootstrap; Patroni builds the replica from the archive if one is configured |
 
 *T1 and T3 run at Layer 2 (two members and an etcd in one podman container,
-the leader's processes killed) and are written, not run, for the three VMs
-(`Test/PatroniFailoverSpec.hs`); the members' own graph is not run, only what
-its `up` would find is checked. HAProxy is not in it. See
+the leader's processes killed) and ran once on the three VMs (2026-12-19: a new
+leader 34.3 s after the machine was cut off; `Test/PatroniFailoverSpec.hs`); the
+members' own graph is not run there, only what its `up` would find is checked.
+HAProxy is not in it; `Test.PatroniControlPlaneVmsSpec` has both. See
 `resources/module-notes.md`.*
 
 *T2 and T6 run at Layer 2 too (`Test/PatroniPartitionSpec.hs`): etcd and two

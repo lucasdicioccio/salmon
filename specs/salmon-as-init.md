@@ -1,20 +1,12 @@
 # Salmon as PID 1: an init system whose unit graph is a real DAG
 
-Status: milestone 1's PID 1 exists as code — `rs/salmon-init` (stage 0,
-the reaper, signals, a getty on `ttyS0`, reboot/poweroff), tested in-process
-and under `--pretend` but **never yet run as PID 1**: booting it in a qemu VM
-and packaging it into the `Debootstrap` image are still to do (see
-"`rs/salmon-init`" in `resources/module-notes.md`). Of milestone 2, the
-config file, the `salmon_init.*` cmdline overrides, `SIGHUP` re-reading,
-per-slot deferral (`Deferred { until }`) and a supervisor slot that is
-capped and never gives up exist as code (feature `5db85b5d`; same notes
-section for what differs from the sketch below), and so does the spawn
-protocol (feature `cbd05b12`: `spawn`/`attach`/`signal`/`query`/
-`reboot`/`poweroff`/`halt` and `exited` events over `SOCK_SEQPACKET`, on
-`/run/salmon-init/control` and on the supervisor's fd 3, with the Haskell
-types in `Salmon.Builtin.Nodes.SalmonInit.Protocol`; tested under
-`--pretend` only). A `SalmonInit.service` node and ordered shutdown
-(milestones 3 to 6) have no code. All four prerequisites it consumes have
+Status: milestones 1 to 6 are implemented, and `rs/salmon-init` has run as PID 1
+in qemu guests (`Test.InitReattachVmSpec`, `Test.FollowSwitchVmSpec`). Never run:
+`Test.InitBootVmSpec`, the boot of a full Debian tree to an agetty login. The
+pieces are the Rust PID 1, the spawn protocol and the node over it
+(`Nodes/SalmonInit.hs`), the role supervisor (`Salmon.Builtin.RoleSupervisor`),
+`--follow-switch` under PID 1, and ordered shutdown; see "`rs/salmon-init`" and the
+sections after it in `resources/module-notes.md`. All four prerequisites it consumes have
 shipped: 0a supervision (`Nodes/Daemon.hs`, `Op/Supervision.hs`,
 `Actions/Upkeep.hs`, `Actions/Serve.hs`'s tending loop), 0b history
 retention, 0c the serve-language socket (`run serve --listen`,
@@ -22,8 +14,7 @@ retention, 0c the serve-language socket (`run serve --listen`,
 cached last document (`run serve --follow ... --follow-cache`,
 `Salmon.Actions.Follow`). Sections below were
 re-checked against the tree as of 2026-09-23; where the original text had
-been overtaken it was rewritten rather than annotated. A design sketch to
-react to, not a committed plan.
+been overtaken it was rewritten rather than annotated.
 
 ## What has shipped since this was first written
 
@@ -44,10 +35,10 @@ this spec now *consumes* them:
 | a control socket speaking the `serve` language | shipped: `run serve --listen PATH` (`Actions/Serve/Socket.hs`, `specs/generic-server.md` milestone 2) |
 | reconfiguration by re-reading a file | shipped as pull mode: `run serve --follow` and `--follow-cache` (`specs/pull-mode.md`) |
 
-What is still genuinely missing is **PID 1 itself** — reaping, signals,
-stage-0 mounts, `reboot(2)` — and the process-topology decision that follows
-from it (next section). Everything else in this document is now a question
-of *wiring*, not of building.
+What was still missing when this table was written was **PID 1 itself** —
+reaping, signals, stage-0 mounts, `reboot(2)` — and the process-topology
+decision that follows from it (next section). Both exist since: see the
+milestones at the end.
 
 ## Problem / goal
 
@@ -754,13 +745,14 @@ for something whose failure mode is "the VM does not boot".
    *Partly done:* the crate is `rs/salmon-init` (static musl, libc only,
    outside every cabal build). Signal conventions are busybox's: `SIGTERM`
    and `SIGINT` (ctrl-alt-del) reboot, `SIGUSR1` halts, `SIGUSR2` powers off;
-   `SIGHUP` is logged and ignored until there is a conf to re-read. The getty
+   `SIGHUP` re-reads `/etc/salmon-init.conf` (since milestone 2). The getty
    respawns on this section's backoff defaults, compiled in. Image packaging:
    `Salmon.Builtin.Nodes.InitImage.assemble` places the built binary at
    `/sbin/salmon-init` in a `RootTree` (an `Op`, Layer 0/1 tested),
    `salmon-qemu-init-rootfs-fixture` builds the test tree, and
    `Test.InitBootVmSpec` boots it to a shell over serial and powers it off.
-   *Not done:* that boot test has **never run** (written without qemu).
+   *Not done:* that boot test has **never run** (written without qemu); PID 1
+   itself has, in milestone 2's test.
 2. **The spawn protocol, `/etc/salmon-init.conf`, and PID-1 backoff**, with a
    hardcoded service list and the supervisor slot. Proves the process topology
    — "kill the supervisor, services survive, supervisor comes back and

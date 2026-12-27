@@ -1,15 +1,13 @@
 # HA Postgres + bouncer + app-instance + LB control plane
 
-Status: draft / not implemented as a whole. Of the phased plan, only the
-first half of phase 1 exists: the operator-driven pair of
-`specs/pg-switchover.md` (`SreBox.PostgresPair`, `salmon-pgpair`); the
-Patroni half is still a sketch. Phase 3 has its recipe (`SreBox.AppInstance`:
-one instance against one bouncer of a pair), phase 4 its pure fan-out
-(`SreBox.DnsFanout`), and phase 5 a first slice, `salmon-control-plane`
-(`ControlPlane.*`, on the pair only; see "`salmon-control-plane`" in
-`resources/module-notes.md`), all Layer 0 only. Phases 6–7 (hardware
-profiles, monitoring) have no code.
-This is a design sketch to react to, not a committed plan.
+Status: every phase kept in the phased plan has code, in `salmon-control-plane`, which
+unfolds one JSON file on either database tier: the operator-driven pair of
+`specs/pg-switchover.md`, or a Patroni cluster (`cp_patroni`). The Patroni variant
+ran end to end on three qemu guests (`Test.PatroniControlPlaneVmsSpec`); the pair
+variant is Layer 0 only. Phase 3 is `SreBox.AppInstance`, phase 4
+`SreBox.DnsFanout`, phase 6 `cp_profile` and phase 7 `cp_monitoring` (no collector
+and no dashboards). Open: the questions below. See "`salmon-control-plane`" in
+`resources/module-notes.md`.
 
 The database tier (§1–2) has moved to `pg-switchover.md` (operator-driven,
 two nodes) and `pg-patroni.md` (automatic failover). This spec keeps the
