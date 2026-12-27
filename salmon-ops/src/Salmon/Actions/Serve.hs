@@ -222,6 +222,7 @@ import System.Timeout (timeout)
 
 import qualified Salmon.Actions.Query as Query
 import qualified Salmon.Actions.Concurrent as Concurrent
+import Salmon.Actions.Serve.Certificate (CertificateStatus, renderCertificate)
 import qualified Salmon.Actions.UpDown as UpDown
 import Salmon.Actions.UpDown (Requirement (..))
 -- imported with their field selectors: OverloadedRecordDot only solves
@@ -768,6 +769,10 @@ data Report
     | -- | said after a 'StatusReport' by a loop that may replace its own
       -- binary (@--follow-switch@), and by no other
       BinaryReport !BinaryStatus
+    | -- | where the certificate of one name stands, from a server that gets
+      -- its own ("Salmon.Actions.Serve.Certificate"), and from no other: at
+      -- each change, and after a 'StatusReport'
+      CertificateReport !CertificateStatus
     deriving (Show)
 
 -- | Prints 'Report's in a human-readable, one-event-per-block form.
@@ -849,6 +854,9 @@ renderReport rep =
                 Nothing -> commandReference
         SinkFailed path err -> ("serve: status sink " <> Text.pack path <> " could not be written:") : Text.lines err
         BinaryReport b -> case renderBinary b of
+            (l : ls) -> ("serve: " <> l) : ls
+            [] -> []
+        CertificateReport c -> case renderCertificate c of
             (l : ls) -> ("serve: " <> l) : ls
             [] -> []
   where

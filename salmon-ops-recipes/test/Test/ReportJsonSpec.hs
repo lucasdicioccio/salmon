@@ -36,6 +36,7 @@ import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, test
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Serve as Serve
+import qualified Salmon.Actions.Serve.Certificate as Certificate
 import qualified Salmon.Actions.Serve.StatusSink as StatusSink
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Builtin.NodeLog as NodeLog
@@ -322,6 +323,11 @@ serveGoldens =
         , "{\"kind\":\"binary\",\"state\":\"running\",\"running\":\"aa\",\"named\":true,\"wanted\":null,\"label\":null,\"document\":null,\"why\":null}"
         )
     ,
+        ( "Serve.CertificateReport"
+        , Tagged.FromServe (Serve.CertificateReport (Certificate.CertificateStatus "salmon.example.org" Certificate.CertificateFailed (Just (read "2027-01-31 10:00:00 UTC")) (Just (read "2027-01-01 10:02:00 UTC")) (Just "refused")))
+        , "{\"kind\":\"certificate\",\"name\":\"salmon.example.org\",\"state\":\"failed\",\"valid_until\":\"2027-01-31T10:00:00Z\",\"next_attempt\":\"2027-01-01T10:02:00Z\",\"why\":\"refused\"}"
+        )
+    ,
         ( "Serve.QueryReport"
         , Tagged.FromServe (Serve.QueryReport [(fixtureRef, tendedState), (otherRef, untendedState)] (Set.singleton fixtureRef) (Set.singleton otherRef) paths)
         , "{\"kind\":\"query\",\"nodes\":["
@@ -553,6 +559,7 @@ sinkDocumentGolden = do
                 , StatusSink.docLastConverge = Just (toJSON (Tagged.FromServe (Serve.ConvergeStop True 0)))
                 , StatusSink.docLastFollow = Just (toJSON (Tagged.FromFollow (Follow.Backoff 2 60000000)))
                 , StatusSink.docBinary = Nothing
+                , StatusSink.docCertificates = []
                 }
         expectedText = sinkDocumentText
     expected <- case eitherDecode (LText.encodeUtf8 (LText.fromStrict expectedText)) of
@@ -647,6 +654,7 @@ _serveCovered rep = case rep of
     Serve.HelpText{} -> ()
     Serve.SinkFailed{} -> ()
     Serve.BinaryReport{} -> ()
+    Serve.CertificateReport{} -> ()
 
 _followCovered :: Follow.Report -> ()
 _followCovered rep = case rep of

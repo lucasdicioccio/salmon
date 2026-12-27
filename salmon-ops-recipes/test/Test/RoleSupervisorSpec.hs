@@ -161,7 +161,7 @@ propBootLines = forAll (listOf genEntry) $ \es ->
 serveFlags :: Assertion
 serveFlags = do
     case serveCommand role0 of
-        Right (CLI.RunServe _ startup noAuto fmt follow labels _ listen http _ _ _ ro _ _ once linger) -> do
+        Right (CLI.RunServe _ startup noAuto fmt follow labels _ listen http _ _ _ ro _ _ once linger _) -> do
             assertEqual "listen" (Just "/run/web/serve.sock") listen
             assertEqual "no http" Nothing http
             assertEqual "no follow" (Nothing, []) (follow, labels)
@@ -175,7 +175,7 @@ serveFlags = do
             assertEqual "same as the CLI" (Just cmd) viaCli
         Left e -> assertFailure e
     case serveCommand role0{roleServeArgs = ["--follow", "/srv/docs", "--label", "web", "--follow-cache", "/var/cache/web", "--http", "/run/web/http.sock"]} of
-        Right (CLI.RunServe _ _ _ _ follow labels opts _ http _ _ _ _ _ _ _ _) -> do
+        Right (CLI.RunServe _ _ _ _ follow labels opts _ http _ _ _ _ _ _ _ _ _) -> do
             assertEqual "follow" (Just "/srv/docs", ["web"]) (follow, labels)
             assertEqual "cache" (Just "/var/cache/web") opts.followCacheDir
             assertEqual "http" (Just "/run/web/http.sock") http

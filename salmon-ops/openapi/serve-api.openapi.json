@@ -3265,6 +3265,60 @@
         ],
         "description": "Only with `--follow-switch`."
       },
+      "Serve_certificate": {
+        "type": "object",
+        "properties": {
+          "stream": {
+            "const": "serve"
+          },
+          "kind": {
+            "const": "certificate"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name the certificate is for."
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "ordering",
+              "serving",
+              "failed"
+            ],
+            "description": "`waiting`: nothing was tried yet. `ordering`: one is being ordered. `serving`: there is one and it is not due. `failed`: the last order failed. While `ordering` or `failed`, a certificate with a `valid_until` stays in use."
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the certificate in use ends; null while there is none."
+          },
+          "next_attempt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the next one is ordered."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last order failed."
+          }
+        },
+        "required": [
+          "stream",
+          "kind",
+          "name",
+          "state",
+          "valid_until",
+          "next_attempt",
+          "why"
+        ]
+      },
       "Follow_following": {
         "type": "object",
         "properties": {
@@ -4005,6 +4059,9 @@
           },
           {
             "$ref": "#/components/schemas/Serve_binary"
+          },
+          {
+            "$ref": "#/components/schemas/Serve_certificate"
           }
         ],
         "description": ""
@@ -4196,6 +4253,13 @@
           },
           "binary": {
             "$ref": "#/components/schemas/Binary"
+          },
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Certificate"
+            },
+            "description": "One per name, only from a server that gets its own certificates."
           }
         },
         "required": [
@@ -4266,6 +4330,53 @@
           "why"
         ],
         "description": "Which binary a loop with `--follow-switch` runs, and which one a document wants."
+      },
+      "Certificate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the certificate is for."
+          },
+          "state": {
+            "enum": [
+              "waiting",
+              "ordering",
+              "serving",
+              "failed"
+            ],
+            "description": "`waiting`: nothing was tried yet. `ordering`: one is being ordered. `serving`: there is one and it is not due. `failed`: the last order failed. While `ordering` or `failed`, a certificate with a `valid_until` stays in use."
+          },
+          "valid_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the certificate in use ends; null while there is none."
+          },
+          "next_attempt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the next one is ordered."
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last order failed."
+          }
+        },
+        "required": [
+          "name",
+          "state",
+          "valid_until",
+          "next_attempt",
+          "why"
+        ],
+        "description": "Where the certificate of one name stands, on a server that gets its own (`--acme-domain`)."
       },
       "HistoryResponse": {
         "type": "object",
@@ -4567,6 +4678,13 @@
           },
           "binary": {
             "$ref": "#/components/schemas/Binary"
+          },
+          "certificates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Certificate"
+            },
+            "description": "One per name, only from a server that gets its own certificates."
           }
         },
         "required": [

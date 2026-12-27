@@ -59,6 +59,7 @@ module Salmon.Reporter.Tagged (
     representativeValue,
     nodeStateValue,
     binaryValue,
+    certificateValue,
     epochValue,
     originValue,
 ) where
@@ -80,6 +81,7 @@ import System.IO (Handle, hFlush)
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Follow.Scheduler as Scheduler
 import qualified Salmon.Actions.Serve as Serve
+import qualified Salmon.Actions.Serve.Certificate as Certificate
 import qualified Salmon.Actions.UpDown as UpDown
 import qualified Salmon.Actions.Upkeep as Upkeep
 import Salmon.Builtin.Extension (Extension (..))
@@ -470,6 +472,7 @@ instance ToJSON Serve.Report where
             Serve.HelpText mtopic -> [kind "help", "topic" .= mtopic, "lines" .= Serve.renderReport rep]
             Serve.SinkFailed path err -> [kind "sink-failed", "path" .= path, "error" .= err]
             Serve.BinaryReport b -> kind "binary" : binaryPairs b
+            Serve.CertificateReport c -> kind "certificate" : certificatePairs c
 
 -------------------------------------------------------------------------------
 
@@ -519,6 +522,23 @@ binaryPairs b =
 -- the status sink's document.
 binaryValue :: Serve.BinaryStatus -> Value
 binaryValue = object . binaryPairs
+
+{- | Where a certificate stands. Every key is there each time, @null@ for what
+there is nothing to say of.
+-}
+certificatePairs :: Certificate.CertificateStatus -> [(Key, Value)]
+certificatePairs c =
+    [ "name" .= c.certificateName
+    , "state" .= Certificate.renderCertificateState c.certificateState
+    , "valid_until" .= c.certificateUntil
+    , "next_attempt" .= c.certificateNext
+    , "why" .= c.certificateWhy
+    ]
+
+-- | 'certificatePairs' as an object of its own: an element of @certificates@
+-- in @GET \/status@ and in the status sink's document.
+certificateValue :: Certificate.CertificateStatus -> Value
+certificateValue = object . certificatePairs
 
 scheduleValue :: Scheduler.Config -> Value
 scheduleValue cfg =

@@ -42,6 +42,13 @@
   `--ask` nothing is asked: open questions are listed, and `run up` and `run serve --once` exit 75 if they are all that is left.
 * `Salmon.Builtin.Nodes.Gcp.ConsentScreen` (new): Google's consent screen and web client, asked of a person, because no public
   API for them was found.
+* `run serve --acme-domain NAME` (with `--acme-directory`, `--acme-state-dir`, `--acme-contact`, `--acme-challenge` and
+  `--acme-http`): the server orders and renews the certificate of its `--http-tcp` listener, in a binary whose
+  `ServeHooks.hookCertificates` (new) is filled, by the new package `salmon-ops-acme`. Other binaries refuse the options.
+  `Salmon.Actions.Serve.Certificate` (new). Nothing changes without them.
+* Breaking for code that matches or builds these: `CommandLine.RunServe` gained a field, `ServeHooks` gained
+  `hookCertificates`, `Serve.Report` gained `CertificateReport`, `StatusSink.Document` gained `docCertificates`,
+  `HttpBind.Bind` gained `BindLiveTls` and `BindChallenges`.
 * Breaking for code that matches or builds these: `UpDown.Report` gained `Waiting`; `Serve.Report` gained `AwaitingAnswers`,
   `Convergence` gained `Waiting` and `NodeState` gained `nodeQuestion` and `nodeWaitsFor`; `CommandLine.RunUp` gained a field.
 

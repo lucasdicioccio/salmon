@@ -433,6 +433,7 @@ test-suite salmon-ops-recipes-test
                     , Test.ServeSocketSpec
                     , Test.ServeSpec
                     , Test.ServeTlsSpec
+                    , Test.ServeCertificateSpec
                     , Test.StatusSinkSpec
                     , Test.QuadletSpec
                     , Test.QuadletUserSpec

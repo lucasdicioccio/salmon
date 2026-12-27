@@ -75,6 +75,7 @@ module Salmon.Actions.Serve.StatusSink (
     Sink,
     withSink,
     sinkReporter,
+    sinkCertificates,
     sinkObserver,
     writeNow,
 
@@ -90,8 +91,8 @@ import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, registerDelay, retry, writeTVar)
 import Control.Concurrent.STM.TVar (TVar)
 import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
-import Control.Monad (forever, unless, when)
-import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), encode, object, withObject, (.:), (.:?), (.=))
+import Control.Monad (forever, join, unless, when)
+import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (isPrefixOf)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
@@ -110,8 +111,9 @@ import System.Posix.Unistd (getSystemID, nodeName)
 import qualified Salmon.Actions.Follow as Follow
 import qualified Salmon.Actions.Serve as Serve
 import Salmon.Actions.Serve (AppliedDocument (..), Followed (..), World (..))
+import Salmon.Actions.Serve.Certificate (CertificateStatus)
 import Salmon.Reporter
-import Salmon.Reporter.Tagged (Tagged (..), binaryValue)
+import Salmon.Reporter.Tagged (Tagged (..), binaryValue, certificateValue)
 
 -------------------------------------------------------------------------------
 
@@ -156,6 +158,9 @@ data Document = Document
     , docBinary :: !(Maybe Value)
     -- ^ 'binaryValue', from a loop that may replace its own binary; the
     -- member is left out otherwise
+    , docCertificates :: [Value]
+    -- ^ 'certificateValue' of each, from a server that gets its own
+    -- certificates; the member is left out otherwise
     }
     deriving (Show, Eq)
 
@@ -171,6 +176,7 @@ instance ToJSON Document where
             , "last" .= object ["converge" .= d.docLastConverge, "follow" .= d.docLastFollow]
             ]
                 <> ["binary" .= b | Just b <- [d.docBinary]]
+                <> ["certificates" .= d.docCertificates | not (null d.docCertificates)]
 
 instance FromJSON Document where
     parseJSON = withObject "salmon status document" $ \o -> do
@@ -190,6 +196,7 @@ instance FromJSON Document where
             <*> pure lc
             <*> pure lf
             <*> o .:? "binary"
+            <*> o .:? "certificates" .!= []
 
 -------------------------------------------------------------------------------
 
@@ -204,6 +211,8 @@ data Sink = Sink
     -- ^ installed by 'sinkObserver'; nothing is written before it is
     , sinkLast :: IORef (Maybe Value, Maybe Value)
     -- ^ last converge-stop, last follow report
+    , sinkCertificateStatuses :: IORef (IO [CertificateStatus])
+    -- ^ 'sinkCertificates' sets it
     , sinkWake :: TVar Bool
     -- ^ a trigger happened: write as soon as possible
     , sinkComplained :: IORef Bool
@@ -229,6 +238,7 @@ withSink cfg followed own body = do
         Sink cfg followed own
             <$> newIORef Nothing
             <*> newIORef (Nothing, Nothing)
+            <*> newIORef (pure [])
             <*> newTVarIO False
             <*> newIORef False
             <*> pure manager
@@ -255,6 +265,10 @@ sinkObserver sink readWorld =
             mode <- maybe (pure Serve.Interactive) followedMode sink.sinkFollowed
             pure (toJSON (Serve.StatusReport mode (Map.toList w.worldNodes) (Serve.worldPaths w)))
 
+-- | Where the document reads its @certificates@ from; without this call it has none.
+sinkCertificates :: Sink -> IO [CertificateStatus] -> IO ()
+sinkCertificates sink = writeIORef sink.sinkCertificateStatuses
+
 {- | The reporter to compose beside the loop's own. It keeps the last
 converge-stop and the last follow report, and wakes the writer on a pass
 ending or a document being injected; everything else passes through
@@ -270,6 +284,7 @@ sinkReporter sink = ReporterM $ \tagged ->
         FromFollow rep -> do
             modifyIORef' sink.sinkLast (\(c, _) -> (c, Just (toJSON tagged)))
             when (injected rep) wake
+        FromServe Serve.CertificateReport{} -> wake
         _ -> pure ()
   where
     wake = atomically (writeTVar sink.sinkWake True)
@@ -292,6 +307,7 @@ writeNow sink = do
                 mode <- maybe (pure Serve.Interactive) followedMode sink.sinkFollowed
                 labels <- maybe (pure []) followedApplied sink.sinkFollowed
                 binary <- maybe (pure Nothing) followedBinary sink.sinkFollowed
+                certificates <- join (readIORef sink.sinkCertificateStatuses)
                 (lastConverge, lastFollow) <- readIORef sink.sinkLast
                 let doc =
                         Document
@@ -303,6 +319,7 @@ writeNow sink = do
                             , docLastConverge = lastConverge
                             , docLastFollow = lastFollow
                             , docBinary = binaryValue <$> binary
+                            , docCertificates = certificateValue <$> certificates
                             }
                 case sink.sinkManager of
                     Just manager -> postDocument manager sink.sinkConfig.configPath (encode doc)

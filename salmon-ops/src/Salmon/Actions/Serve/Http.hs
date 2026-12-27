@@ -157,8 +157,12 @@ module Salmon.Actions.Serve.Http (
     -- * Over the network
     Bind (..),
     TlsBind (..),
+    LiveTlsBind (..),
+    ChallengeBind (..),
+    parseHostPortFor,
     withHttpServerOn,
     BadCredentials (..),
+    challengeApplication,
     requireToken,
     SessionPolicy (..),
     defaultSessionPolicy,
@@ -180,6 +184,7 @@ module Salmon.Actions.Serve.Http (
     -- * Plugging into the loop
     serverObserver,
     serverBinaryStatus,
+    serverCertificates,
     serverProducer,
     awaitLoop,
     serverReporters,
@@ -238,7 +243,8 @@ import Network.Wai (Application, Request, Response)
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WarpTLS as WarpTLS
-import Salmon.Actions.Serve.HttpBind (Access (..), Bind (..), SessionPolicy (..), TlsBind (..), TokenError (..), defaultSessionPolicy, readTokenFile)
+import Salmon.Actions.Serve.Certificate (CertificateStatus, challengeToken)
+import Salmon.Actions.Serve.HttpBind (Access (..), Bind (..), ChallengeBind (..), LiveTlsBind (..), SessionPolicy (..), TlsBind (..), TokenError (..), defaultSessionPolicy, parseHostPortFor, readTokenFile)
 
 import qualified Salmon.Actions.Serve as Serve
 import Salmon.Actions.Serve (Attributed (..), Declaration, EpochId, Line (..), NodeState (..), Origin (..), Producer (..), World (..))
@@ -256,7 +262,7 @@ import Salmon.Op.Ref (Ref)
 import Salmon.Op.Status (Direction (..))
 import qualified Salmon.Actions.Follow as Follow
 import Salmon.Reporter
-import Salmon.Reporter.Tagged (Tagged (..), binaryValue, nodeStatePairs, refValue, representativeValue)
+import Salmon.Reporter.Tagged (Tagged (..), binaryValue, certificateValue, nodeStatePairs, refValue, representativeValue)
 
 -------------------------------------------------------------------------------
 
@@ -284,6 +290,8 @@ data Server = Server
     -- ^ 'serverBinaryStatus' sets it
     -- ^ what @status@ says first: interactive, following, or replaying a
     -- cached document ("Salmon.Actions.Follow"); the loop's own accessor
+    , serverCertificateStatuses :: TVar (IO [CertificateStatus])
+    -- ^ 'serverCertificates' sets it
     , serverStopped :: TVar Bool
     -- ^ set on the way out, so a request waiting on a loop that has ended
     -- answers with what it has rather than never
@@ -349,13 +357,14 @@ withHttpServerAccess cfg access binds seedHelp mode act = do
             <*> Events.newEvents cfg
             <*> pure mode
             <*> newTVarIO (pure Nothing)
+            <*> newTVarIO (pure [])
             <*> newTVarIO False
             <*> pure access
     listenOn server binds
   where
     name :: String
     name =
-        case [p | BindUnix p <- binds] ++ [t.tlsHost <> ":" <> show t.tlsPort | BindTls t <- binds] of
+        case [p | BindUnix p <- binds] ++ [t.tlsHost <> ":" <> show t.tlsPort | BindTls t <- binds] ++ [t.liveHost <> ":" <> show t.livePort | BindLiveTls t <- binds] of
             (n : _) -> n
             [] -> "http"
 
@@ -372,10 +381,26 @@ withHttpServerAccess cfg access binds seedHelp mode act = do
         -- warp-tls loads these on its own thread, where a bad file is an
         -- error nobody waits on; load them here first so it is ours.
         _ <- either (throwIO . BadCredentials tls.tlsCertFile tls.tlsKeyFile) pure =<< TLS.credentialLoadX509 tls.tlsCertFile tls.tlsKeyFile
-        withTcpListener tls.tlsHost tls.tlsPort $ \sock addr -> do
+        overTls server (WarpTLS.tlsSettings tls.tlsCertFile tls.tlsKeyFile) tls.tlsHost tls.tlsPort tls.tlsToken tls.tlsSessions (listenOn server more)
+    listenOn server (BindLiveTls tls : more) = do
+        -- no credential of its own: the hooks answer for every handshake,
+        -- and one that gets none from them fails
+        let sni = WarpTLS.tlsSettingsSni (const (pure mempty))
+        overTls server sni{WarpTLS.tlsServerHooks = tls.liveHooks (WarpTLS.tlsServerHooks sni)} tls.liveHost tls.livePort tls.liveToken tls.liveSessions (listenOn server more)
+    listenOn server (BindChallenges c : more) =
+        withTcpListener c.challengeHost c.challengePort $ \sock addr -> do
             atomically (modifyTVar' (serverBoundTcp server) (++ [addr]))
-            let tlsSettings = WarpTLS.tlsSettings tls.tlsCertFile tls.tlsKeyFile
-                -- warp prints what its hook is handed, and two families of
+            -- open to anyone: no name of the program, no line per bad
+            -- request, and nobody holds a connection for long
+            let open = Warp.setServerName "" (Warp.setTimeout 10 (Warp.setOnException (\_ _ -> pure ()) Warp.defaultSettings))
+            withAsync (Warp.runSettingsSocket open sock (challengeApplication c.challengeAnswer)) $ \_ ->
+                listenOn server more
+
+    overTls :: Server -> WarpTLS.TLSSettings -> String -> Int -> ByteString.ByteString -> SessionPolicy -> IO a -> IO a
+    overTls server tlsSettings host port token policy inner =
+        withTcpListener host port $ \sock addr -> do
+            atomically (modifyTVar' (serverBoundTcp server) (++ [addr]))
+            let -- warp prints what its hook is handed, and two families of
                 -- exception on a TLS listener are the listener working as
                 -- intended rather than anything to trace: a plain-HTTP
                 -- client answered 426 and refused (warp-tls throws after),
@@ -389,9 +414,21 @@ withHttpServerAccess cfg access binds seedHelp mode act = do
                         (Just WarpTLS.InsecureConnectionDenied, _) -> pure ()
                         (_, Just (_ :: TLS.TLSException)) -> pure ()
                         _ -> Warp.defaultOnException mreq e
-            sessions <- newSessions tls.tlsSessions
-            withAsync (WarpTLS.runTLSSocket tlsSettings (quietly settings) sock (requireToken tls.tlsToken sessions (application server))) $ \_ ->
-                listenOn server more
+            sessions <- newSessions policy
+            withAsync (WarpTLS.runTLSSocket tlsSettings (quietly settings) sock (requireToken token sessions (application server))) $ \_ ->
+                inner
+
+{- | The whole of the plain HTTP listener beside a server that gets its own
+certificate: a @GET@ for the token of an order under way answers the proof,
+and everything else is the same @404@, a token nobody asked for included.
+None of 'application' is behind it.
+-}
+challengeApplication :: (Text -> IO (Maybe Text)) -> Application
+challengeApplication answer req respond = do
+    proof <- maybe (pure Nothing) answer (challengeToken (Wai.requestMethod req) (Wai.pathInfo req))
+    respond $ case proof of
+        Just p -> Wai.responseLBS HTTP.status200 [(HTTP.hContentType, "application/octet-stream")] (LByteString.fromStrict (Text.encodeUtf8 p))
+        Nothing -> Wai.responseLBS HTTP.status404 [(HTTP.hContentType, "text/plain")] "not found\n"
 
 -- | The certificate or key given for a TCP listener did not load.
 data BadCredentials = BadCredentials FilePath FilePath String
@@ -735,6 +772,11 @@ serverObserver server readWorld =
 serverBinaryStatus :: Server -> IO (Maybe Serve.BinaryStatus) -> IO ()
 serverBinaryStatus server = atomically . writeTVar (serverBinary server)
 
+-- | Where @GET \/status@ reads its @certificates@ from; without this call,
+-- or on an empty list, the answer has none.
+serverCertificates :: Server -> IO [CertificateStatus] -> IO ()
+serverCertificates server = atomically . writeTVar (serverCertificateStatuses server)
+
 {- | The producer to run beside the loop's others. It types nothing of its
 own: it publishes the inbox for requests to push into and then waits to be
 killed with the loop, at which point the inbox is withdrawn and a command
@@ -974,7 +1016,8 @@ application server req respond =
         ("GET", ["status"]) -> withView $ \seqNo v -> do
             mode <- serverMode server
             binary <- join (readTVarIO (serverBinary server))
-            respond (json HTTP.status200 (withSeq seqNo (withBinary binary (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v)))))))
+            certificates <- join (readTVarIO (serverCertificateStatuses server))
+            respond (json HTTP.status200 (withSeq seqNo (withCertificates certificates (withBinary binary (toJSON (FromServe (Serve.StatusReport mode (Map.toList (viewNodes v)) (viewPaths v))))))))
         ("GET", ["history"]) -> withView $ \_ v ->
             respond (json HTTP.status200 (withElided (viewElided v) (toJSON (FromServe (Serve.HistoryReport (viewHistory v))))))
         ("GET", ["help", "seed"]) ->
@@ -1040,6 +1083,10 @@ application server req respond =
     withBinary :: Maybe Serve.BinaryStatus -> Value -> Value
     withBinary (Just b) (Object o) = Object (KeyMap.insert "binary" (binaryValue b) o)
     withBinary _ v = v
+
+    withCertificates :: [CertificateStatus] -> Value -> Value
+    withCertificates cs@(_ : _) (Object o) = Object (KeyMap.insert "certificates" (toJSON (map certificateValue cs)) o)
+    withCertificates _ v = v
 
     withElided :: Int -> Value -> Value
     withElided n (Object o) = Object (KeyMap.insert "elided" (toJSON n) o)

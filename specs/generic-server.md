@@ -408,7 +408,9 @@ cheap one and lands first.
    file, not a JWT: `SreBox.JWTSigning` signs for *other* services and a
    verifier here would need a key store, an audience and a clock for what
    a `chmod 600` file already gives; and no client certificate, which is
-   the v2 the text names. The token file must not be readable by others
+   the v2 the text names. (Since then the certificate can also be one the
+   server orders and renews itself, `--acme-domain`, in a binary that takes
+   `salmon-ops-acme`; see `resources/serve-supervision.md` §14.) The token file must not be readable by others
    and must not be empty — two refusals the text did not ask for. Commands
    typed over TCP are attributed to the client's `ADDR:PORT#n`, not to the
    listener, so `history` says who. And the `Certificates` nodes *can*

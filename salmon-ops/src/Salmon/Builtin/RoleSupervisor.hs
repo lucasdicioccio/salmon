@@ -351,6 +351,7 @@ superviseRoleWith producers role serveR r rewrites configure program = do
               CLI.hookStartOver = Just (exitImmediately ExitSuccess)
             , CLI.hookCheckArgs = Just (\nonce -> ["serve-check", nonce])
             , CLI.hookHangupFetches = True
+            , CLI.hookCertificates = Nothing
             }
         serveR
         r
@@ -360,7 +361,7 @@ superviseRoleWith producers role serveR r rewrites configure program = do
         (CLI.Run cmd)
   where
     following = \case
-        CLI.RunServe _ _ _ _ (Just _) _ _ _ _ _ _ _ _ _ _ _ _ -> True
+        CLI.RunServe _ _ _ _ (Just _) _ _ _ _ _ _ _ _ _ _ _ _ _ -> True
         _ -> False
 
 {- | The origin a stand-down is handled under (what @history@ and a
@@ -487,7 +488,7 @@ supervisor after one pass.
 serveCommand :: Role -> Either String CLI.RunCommand
 serveCommand role =
     case execParserPure defaultPrefs (info CLI.runCommandParser mempty) argv of
-        Success cmd@(CLI.RunServe _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ once _)
+        Success cmd@(CLI.RunServe _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ once _ _)
             | once -> Left "--once in the role's serve flags: a supervisor does not end after one pass"
             | otherwise -> Right cmd
         Success _ -> Left "the role's serve flags did not parse as `run serve`"

@@ -1,0 +1,8 @@
+-- The default project and salmon-ops-acme, which it leaves out: the ACME
+-- packages stay out of every other plan.
+--
+--   cabal build --project-file=cabal.acme.project salmon-ops-acme
+--   cabal test --project-file=cabal.acme.project salmon-ops-acme
+import: cabal.project
+
+packages: salmon-ops-acme

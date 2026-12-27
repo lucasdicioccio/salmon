@@ -874,6 +874,8 @@ renderBenches =
                     , StatusSink.docStatus = toJSON (Serve.StatusReport Serve.Interactive (Map.toList nodes) e.envPaths)
                     , StatusSink.docLastConverge = Nothing
                     , StatusSink.docLastFollow = Nothing
+                    , StatusSink.docBinary = Nothing
+                    , StatusSink.docCertificates = []
                     }
     ]
 
