@@ -33,30 +33,40 @@ def megabytes(kb):  # 10^6 bytes would be 2% more; the studies divide kB by 1024
     return f"{float(kb) / 1024:.0f}"
 
 
+def base(name):  # round1@1.2.0 is the program round1, through purust 1.2.0
+    return name.split("@")[0]
+
+
 def table(title, by, names, field, show, ratio=None):
+    """One column for each program, then the ratio of the medians of ratio[0]
+    and ratio[1], one for each purust if there are several."""
+    pairs = []
+    if ratio:
+        tops, bottoms = ([n for n in names if base(n) == r] for r in ratio)
+        pairs = [(a, b) for a in tops for b in bottoms if len(tops) == 1 or len(bottoms) == 1]
     print(f"\n### {title}\n")
-    print("| shape | nodes | " + " | ".join(names) + (f" | {ratio[0]}/{ratio[1]} |" if ratio else " |"))
-    print("|" + "---|" * (2 + len(names) + bool(ratio)))
+    print("| shape | size | " + " | ".join(names + [f"{a}/{b}" for a, b in pairs]) + " |")
+    print("|" + "---|" * (2 + len(names) + len(pairs)))
     for (shape, size, coll), cells in by.items():
         line = [shape + (f", {int(coll) // 10}% declared twice" if coll != "0" else ""), f"{int(size):,}".replace(",", " ")]
+        good = {n: [float(r[field]) for r in cells.get(n, []) if r["status"] == "0"] for n in names}
         for name in names:
-            values = [float(r[field]) for r in cells.get(name, []) if r["status"] == "0"]
-            line.append(spread(values, show) if values else "")
-        if ratio:
-            a, b = ([float(r[field]) for r in cells.get(n, []) if r["status"] == "0"] for n in ratio)
-            line.append(f"{statistics.median(a) / statistics.median(b):.2f}" if a and b else "")
+            failed = [r["status"] for r in cells.get(name, []) if r["status"] != "0"]
+            line.append((spread(good[name], show) if good[name] else "") + (f" ({len(failed)} failed: {', '.join(sorted(set(failed)))})" if failed else ""))
+        for a, b in pairs:
+            line.append(f"{statistics.median(good[a]) / statistics.median(good[b]):.2f}" if good[a] and good[b] else "")
         print("| " + " | ".join(line) + " |")
 
 
 def main(directory):
     wrong = 0
-    for step in ("facts", "start", "fold", "mem", "limits"):
+    for step in ("facts", "start", "fold", "mem", "conflicts", "dedup", "tree", "limits"):
         path = os.path.join(directory, step + ".tsv")
         if os.path.exists(path):
             with open(path) as lines:
                 print("".join(l[2:] for l in lines if l.startswith("#")), end="")
     every = {}
-    for step in ("fold", "mem"):
+    for step in ("fold", "mem", "conflicts", "dedup", "tree"):
         by = every[step] = collections.OrderedDict()
         for r in rows(directory, step):
             by.setdefault((r["shape"], r["size"], r["coll"]), collections.OrderedDict()).setdefault(r["name"], []).append(r)
@@ -82,7 +92,7 @@ def main(directory):
             print(f"| {name} | {spread([float(r['fold_us']) / 1000 for r in runs], lambda v: f'{v:.2f}')} | {spread([float(r['maxrss_kb']) / 1024 for r in runs], lambda v: f'{v:.1f}')} |")
 
     names = lambda by: list(dict.fromkeys(n for cells in by.values() for n in cells))
-    order = lambda by, wanted: [n for n in wanted if n in names(by)]
+    order = lambda by, wanted: sorted((n for n in names(by) if base(n) in wanted), key=lambda n: (wanted.index(base(n)), n))
     if every["fold"]:
         by = every["fold"]
         cols = order(by, ["haskell", "round1", "compact"])
@@ -94,6 +104,16 @@ def main(directory):
         cols = order(by, ["haskell", "haskell-c", "haskell-A64m", "round1", "round1-refs", "compact-lazy", "compact"])
         table("`mem`: peak resident set when the fold is done, MB", by, cols, "peak_kb", megabytes, ("haskell", "compact"))
         table("`mem`: fold time", by, cols, "fold_us", seconds, ("haskell", "compact"))
+    if every["conflicts"]:
+        by = every["conflicts"]
+        cols = order(by, ["haskell", "round1", "first"])
+        table("`conflicts`: fold time, with the workaround for `List`'s bind (round1) and as first written (first)", by, cols, "fold_us", seconds, ("haskell", "first"))
+    if every["dedup"]:
+        by = every["dedup"]
+        table("`dedup`: ms to drop the duplicates of so many records, once", by, order(by, ["haskell-nub", "haskell-set", "nub", "set"]), "fold_us", lambda us: f"{us / 1000:.2f}")
+    if every["tree"]:
+        by = every["tree"]
+        table("`tree`: the migrator's `run tree`, the whole process, with the workaround for `Array.nub` (mig) and as first written (mig-first)", by, order(by, ["mig", "mig-first"]), "fold_us", seconds)
     limits = list(rows(directory, "limits"))
     if limits:
         print("\n### Limits: one run each\n\n| program | graph | exit | fold | whole run | peak MB |\n|---|---|---|---|---|---|")

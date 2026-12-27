@@ -1,0 +1,25 @@
+case	purs	purust 1.1.0	purust 1.2.0
+dagcompact-Adjacency-not-exported	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+dagcompact-Conflict-not-exported	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+dagcompact-among-inferred	accepted	accepted	accepted
+dagcompact-as-in-round-two	accepted	accepted	rejected: TypesDoNotUnifyx1
+dagcompact-eachEdge-inferred	accepted	accepted	accepted
+dagcompact-growTo-inferred	rejected: EscapedSkolemx1	accepted	rejected: EscapedSkolemx1
+dagcompact-pack-inferred	accepted	accepted	accepted
+dagcompact-unchanged	accepted	accepted	accepted
+export-class	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+export-constructor	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+export-dctor	rejected: TransitiveDctorExportErrorx1	accepted	accepted
+export-superclass	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+export-synonym	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+export-value	rejected: TransitiveExportErrorx1	accepted	rejected: TransitiveExportErrorx1
+skolem-let	rejected: TypesDoNotUnifyx1	accepted	rejected: EscapedSkolemx1
+skolem-local	rejected: EscapedSkolemx1	accepted	rejected: EscapedSkolemx1
+skolem-strun	rejected: EscapedSkolemx1 MissingTypeDeclarationx1	accepted	rejected: EscapedSkolemx1
+valid-opaque	accepted	accepted	accepted
+valid-other-name	accepted	accepted	accepted
+valid-rank2	accepted	accepted	accepted
+valid-rankn	accepted	accepted	accepted
+valid-same-name	accepted	accepted	rejected: TypesDoNotUnifyx1
+valid-same-name-let	accepted	rejected: TypesDoNotUnifyx1	rejected: TypesDoNotUnifyx1
+valid-same-name-small	accepted	rejected: TypesDoNotUnifyx1	rejected: TypesDoNotUnifyx1

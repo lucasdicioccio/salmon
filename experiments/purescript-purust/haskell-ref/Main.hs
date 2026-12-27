@@ -10,6 +10,7 @@ import Control.Comonad.Cofree (Cofree (..))
 import Control.Exception (evaluate)
 import Control.Monad (replicateM_)
 import Control.Monad.Identity (Identity (..))
+import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (foldl', for_)
 import Data.Functor.Contravariant (contramap)
 import Data.Functor.Contravariant.Divisible (conquer)
@@ -60,8 +61,9 @@ main = do
         ["ffi", "read", n, path] -> timedLoop "read" (read n) $ do
             contents <- Text.IO.readFile path
             if Text.null contents then fail "empty" else pure ()
+        ["dedup", how, size, rounds] -> dedup how (read size) (read rounds)
         ["int"] -> ints (length argv)
-        _ -> putStrLn "usage: demo | fold SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | mem SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | ffi spawn N | ffi read N PATH | int"
+        _ -> putStrLn "usage: demo | fold SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | expand-strict SHAPE SIZE | mem SHAPE SIZE SEED COLLISIONS_PER_MILLE vertices|connect|overlay | ffi spawn N | ffi read N PATH | dedup nub|set N ROUNDS | int"
 
 -- | The counterpart of the port's @Migrator.Bench@.
 timedLoop :: String -> Int -> IO () -> IO ()
@@ -71,6 +73,31 @@ timedLoop name n action = do
     b <- getMonotonicTimeNSec
     peak <- statusKb "VmHWM:"
     putStrLn (name <> "\tn=" <> show n <> "\tper_us=" <> show (fromIntegral (b - a) / 1000 / fromIntegral n :: Double) <> "\tpeak_kb=" <> show peak)
+
+data Pair = Pair {pairA :: !Int, pairB :: !Int}
+    deriving (Eq, Ord)
+
+{- | Drop the duplicates of @n@ two-field records, @rounds@ times: with 'nubOrd'
+(what the port's @Array.nub@ is) or through a 'Set.Set'.
+-}
+dedup :: String -> Int -> Int -> IO ()
+dedup how n rounds = do
+    t0 <- getMonotonicTimeNSec
+    total <- go 0 0
+    putStrLn ("kept=" <> show total)
+    hFlush stdout
+    t1 <- getMonotonicTimeNSec
+    putStrLn ("mem: dedup-" <> how <> " " <> show n <> " fold=" <> show (fromIntegral (t1 - t0) `div` 1000 `div` rounds) <> "us peak=0")
+  where
+    go :: Int -> Int -> IO Int
+    go i total
+        | i == rounds = pure total
+        | otherwise = do
+            k <- evaluate (kept [Pair (i + j) j | j <- [1 .. n]])
+            go (i + 1) (total + k)
+    kept xs = case how of
+        "set" -> length (Set.toList (Set.fromList xs))
+        _ -> length (nubOrd xs)
 
 parseShape :: String -> Maybe Shape
 parseShape s = case s of

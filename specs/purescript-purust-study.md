@@ -4,6 +4,10 @@ Status: a study with a small experiment, done on 2026-12-22. Nothing here change
 experiment's source and the exact steps are in `experiments/purescript-purust/`, which is outside
 `cabal.project` and every default build.
 
+**Later:** `specs/purescript-purust-round-three.md` measures purust 1.1.0 and 1.2.0, where the stack
+overflow at 1 000 000 nodes and the quadratic list `bind` are gone. The
+figures and defects below are those of 1.0.0.
+
 **Corrected on 2026-12-24: the comparison with Haskell was not fair, and one conclusion drawn from it was wrong.** The
 first version timed the purust binary in a container limited to 4 CPUs and the Haskell one directly
 on a busy laptop, all runs of one and then all of the other. It said that purust folds graphs with
