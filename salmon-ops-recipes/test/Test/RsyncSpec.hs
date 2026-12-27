@@ -261,6 +261,14 @@ unchangedTests =
             assertEqual "" (Just "copies /srv/dump.sql from salmon@1.2.3.4 over rsync") (rootHelp n)
             verdict <- rootCheck n
             assertEqual "" Immaterial verdict
+        , testCase "receiveFileAsRootWith: the same ref, sudo at the other end, and it says so" $ do
+            let n = receiveFileAsRootWith opts silent ignoreTrack mkdirTrack remote "/srv/dump.sql" "/var/in/dump.sql"
+            assertEqual "" (rootRef (receiveFile silent ignoreTrack mkdirTrack remote "/srv/dump.sql" "/var/in/dump.sql")) (rootRef n)
+            assertEqual "" (Just "copies /srv/dump.sql from salmon@1.2.3.4 over rsync, read as root") (rootHelp n)
+            assertEqual
+                ""
+                ["--copy-links", "--rsync-path", "sudo rsync", "--rsh", rshValue, "salmon@1.2.3.4:/srv/dump.sql", "/var/in/dump.sql"]
+                (argv (ReceiveFileAsRoot remote "/srv/dump.sql" "/var/in/dump.sql" opts))
         , testCase "send-dir argv" $
             assertEqual
                 ""
@@ -387,8 +395,8 @@ prop_rshOnlyWithOptions = forAll genCoordinates $ \(rem, src, dst, o) ->
 prop_neverDeletes :: Property
 prop_neverDeletes = forAll genCoordinates $ \(rem, src, dst, o) ->
     let flagsOf c = filter ("--" `isPrefixOf`) (takeWhile (/= "--rsh") (argv c))
-        all5 = [SendFile src rem dst o, ReceiveFile rem src dst o, SendDir src rem dst o, ReceiveDir rem src dst o, ProbeReceiveDir rem src dst o]
-     in counterexample (show (map flagsOf all5)) (all (not . any ("--del" `isPrefixOf`) . flagsOf) all5)
+        all6 = [SendFile src rem dst o, ReceiveFile rem src dst o, ReceiveFileAsRoot rem src dst o, SendDir src rem dst o, ReceiveDir rem src dst o, ProbeReceiveDir rem src dst o]
+     in counterexample (show (map flagsOf all6)) (all (not . any ("--del" `isPrefixOf`) . flagsOf) all6)
 
 {- | The three commands that predate 'ReceiveDir', against their rendering
 spelled out again here. 'SendFile' gained @--times@ (feature 27f85646, so a

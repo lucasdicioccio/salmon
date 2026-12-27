@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `Rsync.receiveFileAsRootWith` (new): `receiveFileWith`, read under `sudo` at the other end. Breaking for code that matches
+  `RsyncCommand`, which gained `ReceiveFileAsRoot`.
 * `run serve --follow-switch DIR` (new, off by default): a signed document may name the binary that applies it, and the
   follower replaces itself with it (`Salmon.Actions.Follow.Switch`, `run serve-check`). Without the flag nothing changes.
 * `RoleSupervisor`: `SIGHUP` to a supervisor that follows a registry is a `fetch`; it ended the supervisor.

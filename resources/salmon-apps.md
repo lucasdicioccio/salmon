@@ -159,6 +159,12 @@ back; the target needs nothing beyond `rsync`, `bash` and a Postgres client.
 The dump's timestamp is frozen in the directive on the controlling machine, so
 both ends name the same file and re-running the same directive is a no-op.
 
+A dump gets its name only once it is whole, so a failed run leaves nothing
+that counts as a backup. It is readable by its owner alone (`0600`, in a folder
+created `0700`); dumps already there are closed too, at the next `run up`. A
+login other than root in `--over` therefore needs `sudo` without a password on
+that machine, for the uploaded binary and for `rsync`.
+
 Credentials never go on a command line: `--pgpass`, `--pg-service-file` with
 `--pg-service`, or `--client-cert`/`--client-key`/`--client-ca` become libpq
 environment variables, and the default is peer authentication over the local
@@ -173,7 +179,9 @@ salmon-pg-backup config --database app --over root@db1 --fetch-into ./dumps | sa
 **Run:** `--action dump --over` (upload, dump, fetch, the row found in the
 fetched file) and `--action schedule` (the `cron.d` entry) against a real
 Postgres in a qemu VM (`Test/PgBackupSpec.hs`, Layer 3); the generated script
-and the freshness verdict are Layer 0 (`Test/PostgresBackupSpec.hs`). The
+and the freshness verdict are Layer 0 (`Test/PostgresBackupSpec.hs`), and the
+script is also run against a real Postgres in a container, with a dump that
+fails halfway (`Test/PostgresBackupRunSpec.hs`, Layer 2). The
 `--gcs-bucket` copy and the non-peer credential modes are not in those tests.
 Code: [`PgBackup.hs`](../salmon-apps/src/PgBackup.hs).
 

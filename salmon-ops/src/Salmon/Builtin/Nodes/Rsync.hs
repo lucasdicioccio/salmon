@@ -105,6 +105,24 @@ receiveFileWith opts r rsync mkdir remote remotepath localpath =
     cmd = ReceiveFile remote remotepath localpath opts
     r' = contramap (RunRsyncCommand cmd) r
 
+{- | 'receiveFileWith' for a file the login may not read: the rsync at the
+other end is run through @sudo@, which has to need no password for it there
+(there is no terminal to ask on). Same 'Ref' as 'receiveFileWith'.
+-}
+receiveFileAsRootWith :: Ssh.ClientOpts -> Reporter Report -> Track' (Binary "rsync") -> Track' Directory -> Remote -> FilePath -> FilePath -> Op
+receiveFileAsRootWith opts r rsync mkdir remote remotepath localpath =
+    withBinary rsync rsyncRun cmd $ \up ->
+        amendNode
+            ( \actions ->
+                actions
+                    { help = "copies " <> Text.pack remotepath <> " from " <> loginAtHost remote <> " over rsync, read as root"
+                    , up = up (contramap (RunRsyncCommand cmd) r)
+                    }
+            )
+            (receiveFileWith opts r rsync mkdir remote remotepath localpath)
+  where
+    cmd = ReceiveFileAsRoot remote remotepath localpath opts
+
 -- | Copies a directory to a remote, authenticating however ssh would by default.
 sendDir :: Reporter Report -> Track' (Binary "rsync") -> Track' Directory -> Directory -> Remote -> FilePath -> Op
 sendDir = sendDirWith Ssh.noClientOpts
@@ -289,6 +307,8 @@ itemizedWidth = 11
 data RsyncCommand
     = SendFile FilePath Remote FilePath Ssh.ClientOpts
     | ReceiveFile Remote FilePath FilePath Ssh.ClientOpts
+    | -- | 'ReceiveFile', read under @sudo@ at the other end
+      ReceiveFileAsRoot Remote FilePath FilePath Ssh.ClientOpts
     | SendDir FilePath Remote FilePath Ssh.ClientOpts
     | -- | remote, directory there, local directory to copy it under
       ReceiveDir Remote FilePath FilePath Ssh.ClientOpts
@@ -326,6 +346,11 @@ rsyncRun = Command $ \run ->
         (ReceiveFile rem src dst opts) ->
             proc "rsync" $
                 ["--copy-links"]
+                    <> (case Ssh.clientArgs opts of [] -> []; args -> ["--rsh", unwords ("ssh" : args)])
+                    <> [Text.unpack (loginAtHost rem) <> ":" <> src, dst]
+        (ReceiveFileAsRoot rem src dst opts) ->
+            proc "rsync" $
+                ["--copy-links", "--rsync-path", "sudo rsync"]
                     <> (case Ssh.clientArgs opts of [] -> []; args -> ["--rsh", unwords ("ssh" : args)])
                     <> [Text.unpack (loginAtHost rem) <> ":" <> src, dst]
         (SendDir src rem dst opts) ->

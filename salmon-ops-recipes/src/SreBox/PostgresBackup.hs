@@ -25,6 +25,23 @@ because @gzip@ compressed whatever it was given and exited @0@. The generated
 script sets @pipefail@, which is what makes the failure of any stage of the
 pipeline the failure of the whole thing.
 
+That alone still leaves the half-written file, and everything that looks for a
+dump goes by its name and date. So the script writes under a name no reader
+matches ('partialDumpPrefix') and renames it to the dump's name once
+@pg_dump@ and @gzip@ have both succeeded: __a file named like a dump is a
+whole dump__. A failed run removes its partial file; one that was killed
+leaves it, and a later run removes it, unless a run still going holds its
+lock. Half dumps an older script left under a dump's name cannot be told from
+good ones, and age out by date.
+
+= Who can read a dump
+
+A dump is the whole database, so only the account that takes it may read it:
+the script creates files @0600@, the folder is created @0700@ for
+'pgb_osUser', and 'privateDumps' closes the dumps, and mostly the folder,
+that were there before. A reader under another account has to become that
+account or root; @salmon-pg-backup@'s fetch does, with @sudo@.
+
 = Retention is local only
 
 'pgb_retentionDays' prunes the /local/ directory. When 'pgb_gcs' is set the
@@ -42,6 +59,7 @@ module SreBox.PostgresBackup (
     defaultNamingPolicy,
     dumpNameGlob,
     dumpNameFor,
+    partialDumpPrefix,
     PgBackupConfig (..),
     defaultBackupConfig,
 
@@ -50,6 +68,8 @@ module SreBox.PostgresBackup (
     scheduledBackup,
     scheduledBackupTask,
     backupScript,
+    backupDirectory,
+    privateDumps,
     recentBackup,
     namedBackup,
 
@@ -62,17 +82,29 @@ module SreBox.PostgresBackup (
     -- * Freshness
     checkBackupFreshness,
     interpretBackupAge,
+
+    -- * Permissions
+    FolderFacts (..),
+    folderToClose,
+    tooOpen,
+    closeToOthers,
 ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception (IOException, SomeException, bracket, try)
+import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON, ToJSON)
+import Data.Bits ((.&.))
 import GHC.Generics (Generic)
 import Data.List (isPrefixOf, isSuffixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
 import System.Directory (doesDirectoryExist, getModificationTime, listDirectory)
-import System.FilePath ((</>))
+import System.FilePath (normalise, takeDirectory, (</>))
+import qualified System.Posix.Files as Posix
+import qualified System.Posix.IO as PosixIO
+import qualified System.Posix.Types as Posix
+import qualified System.Posix.User as PosixUser
 
 import Salmon.Actions.UpDown (CheckResult (..), skipIfFileExists)
 import Salmon.Builtin.Extension
@@ -204,6 +236,23 @@ dumpNameFor :: NamingPolicy -> Text -> FilePath
 dumpNameFor policy stamp =
     Text.unpack (policy.np_prefix <> "_" <> stamp <> policy.np_suffix)
 
+{- | What the name of a dump still being written starts with; random
+characters follow. No name that starts so is one of the policy's dumps
+('dumpNameGlob', 'backupFilePattern'), whatever its prefix and suffix: the
+first characters differ.
+-}
+partialDumpPrefix :: NamingPolicy -> Text
+partialDumpPrefix policy = marker <> policy.np_prefix <> "_"
+  where
+    marker = case partialMarkers of
+        (dot, tilde)
+            | "." `Text.isPrefixOf` policy.np_prefix -> tilde
+            | otherwise -> dot
+
+-- | The two ways 'partialDumpPrefix' starts.
+partialMarkers :: (Text, Text)
+partialMarkers = (".salmon-partial-", "~salmon-partial-")
+
 data PgBackupConfig = PgBackupConfig
     { pgb_database :: Postgres.DatabaseName
     , pgb_role :: Maybe Postgres.RoleName
@@ -314,11 +363,80 @@ scheduledBackupTask cfg =
         , Cron.commandArgs = [Text.pack cfg.pgb_scriptPath]
         }
 
--- | The generated script, and the directory it writes into.
+-- | The generated script, and the directory it writes into, closed to others.
 backupScript :: PgBackupConfig -> Op
 backupScript cfg =
     FS.filecontents (FS.FileContents cfg.pgb_scriptPath (renderBackupScript cfg))
-        `inject` FS.dir (FS.Directory cfg.pgb_dir)
+        `inject` privateDumps cfg
+
+{- | The folder of the dumps: 'FS.dir', except that a missing one is created
+@0700@ and, when salmon runs as root, owned by 'pgb_osUser' (if there is such
+an account), so that the scheduled job can write in it. One that exists is
+left as it is here; closing it is 'privateDumps''s business.
+
+When the script is declared in the same folder this is 'FS.dir' itself, the
+node the script file already stands on.
+-}
+backupDirectory :: PgBackupConfig -> Op
+backupDirectory cfg
+    | normalise (takeDirectory cfg.pgb_scriptPath) == normalise cfg.pgb_dir = plain
+    | otherwise =
+        amendNode
+            ( \ext ->
+                ext
+                    { notes = ext.notes <> ["created for " <> cfg.pgb_osUser <> " alone (0700); an existing one is left as it is"]
+                    , up = createBackupDirectory cfg
+                    }
+            )
+            plain
+  where
+    plain = FS.dir (FS.Directory cfg.pgb_dir)
+
+createBackupDirectory :: PgBackupConfig -> IO ()
+createBackupDirectory cfg = do
+    present <- doesDirectoryExist cfg.pgb_dir
+    unless present $ do
+        euid <- PosixUser.getEffectiveUserID
+        job <- jobAccount cfg
+        let owner
+                | euid == 0, Just uid <- job, uid /= 0 = Just cfg.pgb_osUser
+                | otherwise = Nothing
+        FS.createDirWith (FS.Ownership owner Nothing (Just 0o700)) cfg.pgb_dir
+
+-- | The uid of 'pgb_osUser', when there is such an account here.
+jobAccount :: PgBackupConfig -> IO (Maybe Posix.UserID)
+jobAccount cfg =
+    either (const Nothing) (Just . PosixUser.userID)
+        <$> tryIO (PosixUser.getUserEntryForName (Text.unpack cfg.pgb_osUser))
+
+{- | Nobody but their owner reads the dumps that are there: the ones a script
+from before this rule wrote with the process's umask, usually @0644@. The
+folder is closed too, when 'folderToClose' says that costs nobody else
+anything.
+
+Only what salmon may change is looked at (as root, everything; otherwise its
+own files), and owners are never changed. A mode that cannot be set (a
+filesystem that refuses) does not stop the backup that stands on this node;
+@check@ goes on reporting it.
+-}
+privateDumps :: PgBackupConfig -> Op
+privateDumps cfg =
+    op "pg-backup-private" (deps [backupDirectory cfg]) $ \actions ->
+        actions
+            { help = Text.unwords ["keeps the dumps in", Text.pack cfg.pgb_dir, "to the account that takes them"]
+            , notes =
+                [ "removes the access of group and others from dumps already there"
+                , "and from their folder, when it holds nothing but dumps"
+                ]
+            , ref = mkRef "pg-backup-private" (backupFilePattern cfg, cfg.pgb_dir)
+            , check = do
+                open <- tooOpen cfg
+                pure $ case open of
+                    [] -> Success
+                    (path : _) -> Failure ("others can open " <> Text.pack path)
+            , up = closeToOthers cfg
+            , down = pure ()
+            }
 
 {- | "There is a dump newer than 'pgb_maxAge'", with @up@ being "take one".
 
@@ -406,6 +524,100 @@ newestBackup cfg = do
 
     maximumOn f = foldr1 (\a b -> if f a >= f b then a else b)
 
+-------------------------------------------------------------------------------
+
+-- | What 'folderToClose' decides on.
+data FolderFacts = FolderFacts
+    { folderMode :: Posix.FileMode
+    -- ^ permission bits, set-id and sticky included
+    , folderOwner :: Posix.UserID
+    , folderJob :: Maybe Posix.UserID
+    -- ^ the account the scheduled job runs as, if it exists
+    , folderNames :: [FilePath]
+    }
+    deriving (Eq, Show)
+
+{- | Whether a folder that exists loses the access of group and others. It
+does unless that could take something away from someone else:
+
+* it holds something other than dumps (named with this policy's suffix,
+  whichever database they are of) and partial files: @\/var\/backups@, a home
+  directory. A filesystem's @lost+found@ does not count;
+* it is sticky, so shared by design (@\/tmp@);
+* the scheduled job may be writing in it through its group or as anybody: it
+  is neither root nor the owner, and they can write.
+
+The dumps in a folder left open are closed all the same; what stays visible
+is their names.
+-}
+folderToClose :: NamingPolicy -> FolderFacts -> Bool
+folderToClose policy facts =
+    facts.folderMode .&. 0o077 /= 0
+        && facts.folderMode .&. 0o1000 == 0
+        && all expected facts.folderNames
+        && (facts.folderJob `elem` [Just 0, Just facts.folderOwner] || facts.folderMode .&. 0o022 == 0)
+  where
+    expected name = name == "lost+found" || isPartial name || isDump name
+    isPartial name = any ((`isPrefixOf` name) . Text.unpack) [fst partialMarkers, snd partialMarkers]
+    isDump name = '_' `elem` name && Text.unpack policy.np_suffix `isSuffixOf` name
+
+{- | The dumps in 'pgb_dir' (then the folder itself) others have access to and
+salmon may close. A dump with more than one hard link is left out: its other
+names may be anybody's.
+-}
+tooOpen :: PgBackupConfig -> IO [FilePath]
+tooOpen cfg = do
+    euid <- PosixUser.getEffectiveUserID
+    names <- either (const []) id <$> tryIO (listDirectory cfg.pgb_dir)
+    job <- jobAccount cfg
+    let (prefix, suffix) = backupFilePattern cfg
+        mayChange st = euid == 0 || Posix.fileOwner st == euid
+        looseDump st =
+            Posix.isRegularFile st
+                && Posix.linkCount st == 1
+                && mayChange st
+                && Posix.fileMode st .&. 0o077 /= 0
+        looseFolder st =
+            mayChange st
+                && folderToClose
+                    cfg.pgb_naming
+                    FolderFacts
+                        { folderMode = Posix.fileMode st .&. 0o7777
+                        , folderOwner = Posix.fileOwner st
+                        , folderJob = job
+                        , folderNames = names
+                        }
+        holds predicate path = either (const False) predicate <$> tryIO (Posix.getSymbolicLinkStatus path)
+    dumps <- forM [cfg.pgb_dir </> n | n <- names, prefix `isPrefixOf` n, suffix `isSuffixOf` n] $ \path -> do
+        loose <- holds looseDump path
+        pure [path | loose]
+    folder <- either (const False) looseFolder <$> tryIO (Posix.getFileStatus cfg.pgb_dir)
+    pure (concat dumps <> [cfg.pgb_dir | folder])
+
+{- | Removes the access of group and others from what 'tooOpen' lists. Each
+file is opened without following a link and changed through its descriptor,
+after its kind and link count are read again, since a folder may belong to an
+account that is not salmon's.
+-}
+closeToOthers :: PgBackupConfig -> IO ()
+closeToOthers cfg = tooOpen cfg >>= mapM_ close
+  where
+    close path = do
+        _ <- try (closeOne path) :: IO (Either IOException ())
+        pure ()
+    closeOne path
+        | path == cfg.pgb_dir =
+            withFd path flags{PosixIO.directory = True} $ \fd st ->
+                Posix.setFdMode fd (Posix.fileMode st .&. 0o700)
+        | otherwise =
+            withFd path flags{PosixIO.nofollow = True, PosixIO.nonBlock = True} $ \fd st ->
+                unless (not (Posix.isRegularFile st) || Posix.linkCount st /= 1) $
+                    Posix.setFdMode fd (Posix.fileMode st .&. 0o700)
+    flags = PosixIO.defaultFileFlags{PosixIO.cloexec = True}
+    withFd path how act =
+        bracket (PosixIO.openFd path PosixIO.ReadOnly how) PosixIO.closeFd $ \fd ->
+            Posix.getFdStatus fd >>= act fd
+
 tryIO :: IO a -> IO (Either SomeException a)
 tryIO = try
 
@@ -431,11 +643,33 @@ renderBackupScript cfg =
         , timestampLine
         , "BACKUP_FILE=\"${BACKUP_DIR}/" <> shellExpand (cfg.pgb_naming.np_prefix <> "_") <> "${TIMESTAMP}" <> shellExpand cfg.pgb_naming.np_suffix <> "\""
         , ""
-        , "mkdir -p \"$BACKUP_DIR\""
+        , "[ -d \"$BACKUP_DIR\" ] || mkdir -p -m 0700 \"$BACKUP_DIR\""
+        , "umask 077"
         ]
             <> credentialLines
             <> [ ""
+               , "# Partial dumps of runs that were killed; one whose run is going is locked."
+               , "find \"$BACKUP_DIR/\" -maxdepth 1 -type f -name " <> shellQuote (globEscape partial <> "*") <> " -mmin +1 -print0 2>/dev/null |"
+               , "    while IFS= read -r -d '' old; do"
+               , "        (flock -n 8 && rm -f -- \"$old\") 2>/dev/null 8<\"$old\" || true"
+               , "    done || true"
+               , ""
+               , "# Not named like a dump until it is a whole one."
+               , "PARTIAL=\"$(mktemp -u \"${BACKUP_DIR}/" <> shellExpand partial <> "XXXXXXXXXX\")\""
+               , -- noclobber opens with O_EXCL, so never through a link put
+                 -- there by whoever owns the folder
+                 "set -o noclobber"
+               , "exec 9>\"$PARTIAL\""
+               , "set +o noclobber"
+               , "trap 'rm -f -- \"$PARTIAL\"' EXIT"
+               , "flock -n 9 2>/dev/null || true"
                , dumpLine
+               , -- on disk before it has the name, or a power cut could leave
+                 -- an empty file that is named like a dump
+                 "sync \"$PARTIAL\""
+               , "mv -fT -- \"$PARTIAL\" \"$BACKUP_FILE\""
+               , "trap - EXIT"
+               , "exec 9>&-"
                , "echo \"backup completed: $BACKUP_FILE\""
                ]
             <> uploadLines
@@ -460,6 +694,8 @@ renderBackupScript cfg =
 
     credentialLines = credentialEnvironment cfg.pgb_credentials
 
+    partial = partialDumpPrefix cfg.pgb_naming
+
     -- `sudo -u postgres` and no -h is what peer authentication looks like;
     -- naming a host turns the same call into a TCP connection that pg_hba
     -- will want a password for.
@@ -469,7 +705,7 @@ renderBackupScript cfg =
             , "pg_dump"
             , maybe "" (\srv -> " -h " <> shellQuote srv.serverHost <> " -p " <> Text.pack (show srv.serverPort)) cfg.pgb_server
             , maybe "" (\u -> " -U " <> shellQuote u) cfg.pgb_role
-            , " -d \"$DATABASE\" | gzip > \"$BACKUP_FILE\""
+            , " -d \"$DATABASE\" | gzip >&9"
             ]
 
     uploadLines = case cfg.pgb_gcs of
@@ -493,6 +729,10 @@ come from a caller and end up inside a @bash -c@ context.
 -}
 shellQuote :: Text -> Text
 shellQuote t = "'" <> Text.replace "'" "'\\''" t <> "'"
+
+-- | Escapes what @find -name@ would read as a pattern.
+globEscape :: Text -> Text
+globEscape = Text.concatMap (\c -> if c `elem` ("\\*?[]" :: String) then Text.pack ['\\', c] else Text.singleton c)
 
 {- | Escapes a literal for use /inside/ a double-quoted string, where
 'shellQuote' cannot be used because the surrounding quotes have to stay open

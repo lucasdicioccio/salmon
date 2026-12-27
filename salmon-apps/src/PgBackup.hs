@@ -16,7 +16,9 @@ Two axes, chosen independently, which is the whole shape of the binary:
 
 That is four useful combinations out of two flags, and the remote ones need
 nothing installed on the target beyond @rsync@, @bash@ and a Postgres client:
-the salmon binary that does the work is the one you are already running.
+the salmon binary that does the work is the one you are already running. A
+login that is not root needs @sudo@ without a password there, for that binary
+and, with @--fetch-into@, for @rsync@: a dump is readable by its owner alone.
 
 = Why the timestamp is frozen in the directive
 
@@ -362,13 +364,19 @@ driven spec rs =
                 CLI.Up
                 spec{role = OnTarget, remote = Nothing}
 
+    -- The remote run is under sudo and a dump is its owner's alone (0600),
+    -- so a login that is not root has to read it under sudo as well.
+    receive
+        | rs.rs_user == "root" = Rsync.receiveFileWith
+        | otherwise = Rsync.receiveFileAsRootWith
+
     fetch :: Maybe Op
     fetch = do
         into <- spec.fetchInto
         st <- spec.stamp
         let local = into </> Backup.dumpNameFor spec.backup.pgb_naming st
         pure $
-            Rsync.receiveFileWith
+            receive
                 opts
                 reportPrint
                 OS.rsync

@@ -21,6 +21,7 @@ import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpLiveSpec as GcpLiveSpec
 import qualified Test.GcpToySpec as GcpToySpec
 import qualified Test.MigratorSpec as MigratorSpec
+import qualified Test.PgBackupSpec as PgBackupSpec
 import qualified Test.QemuPgHaToySpec as QemuPgHaToySpec
 import qualified Test.ReportHairpinSpec as ReportHairpinSpec
 import qualified Test.ReportInboundSpec as ReportInboundSpec
@@ -50,6 +51,7 @@ main =
             , GcpLiveSpec.tests
             , GcpToySpec.tests
             , MigratorSpec.tests
+            , PgBackupSpec.tests
             , QemuPgHaToySpec.tests
             , ReportHairpinSpec.tests
             , ReportInboundSpec.tests
