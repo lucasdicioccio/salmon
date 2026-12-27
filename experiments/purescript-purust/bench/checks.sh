@@ -15,13 +15,13 @@
 set -u
 export CARGO_NET_OFFLINE=true
 [ "${1:-}" = edit-haskell ] || export HOME=/tmp   # cabal finds its package index in its own home
-versions=$(ls /purust 2>/dev/null)
+versions=$(tr " " "\n" <<< "${VERSIONS:-$(ls /purust 2>/dev/null)}")   # VERSIONS="1.2.0 1.3.1": only these
 
 typecheck() { # every case through purs and through each purust
-  local c v dag=src/Salmon/Op/DagCompact.purs
+  local c v dag=src/Salmon/Op/DagCompact.purs last; last=$(echo "$versions" | tail -1)   # purs gets the libraries of the last
   mkdir /tmp/cases && cd /tmp/cases && echo "$CASES" | base64 -d | tar xzo && cd typecheck || exit 1
   # the whole of round two's port, with one thing taken out of DagCompact
-  mutant() { mkdir "$1" && cp -r /b/1.2.0/round2/src "$1/" && sed -i "$2" "$1/$dag" && ! cmp -s "$1/$dag" "/b/1.2.0/round2/$dag" || echo "no such line: $1" >&2; }
+  mutant() { mkdir "$1" && cp -r "/b/$last/round2/src" "$1/" && sed -i "$2" "$1/$dag" && ! cmp -s "$1/$dag" "/b/$last/round2/$dag" || echo "no such line: $1" >&2; }
   mutant dagcompact-unchanged '1i-- the port as it is'
   mutant dagcompact-as-in-round-two '/^foldDag$/,/^newVisits/{s/forall m e$/forall m r/;s/ref :: Ref | e }/ref :: Ref | r }/g}'
   mutant dagcompact-Adjacency-not-exported '/^  , Adjacency$/d'
@@ -34,7 +34,7 @@ typecheck() { # every case through purs and through each purust
   for v in $versions; do cp -r "/b/$v/round2" "/tmp/p-$v"; done   # for its libraries
   for c in *; do
     printf '%s' "$c"
-    rm -rf /tmp/o; (cd /tmp/p-1.2.0 && purs compile -o /tmp/o --json-errors "/tmp/cases/typecheck/$c/**/*.purs" ".spago/p/*/src/**/*.purs" \
+    rm -rf /tmp/o; (cd "/tmp/p-$last" && purs compile -o /tmp/o --json-errors "/tmp/cases/typecheck/$c/**/*.purs" ".spago/p/*/src/**/*.purs" \
       ".spago/p/*/*/src/**/*.purs") > /tmp/log 2>&1
     verdict $?
     for v in $versions; do

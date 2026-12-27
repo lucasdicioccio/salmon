@@ -7,7 +7,8 @@ compiler), and a Haskell program that prints the same lines from salmon's own co
 experiment behind `specs/purescript-purust-study.md` (round one: the core) and
 `specs/purescript-purust-round-two.md` (round two: memory, and the migrator), which have the
 findings and the recommendations, and `specs/purescript-purust-round-three.md` (purust 1.1.0 and 1.2.0
-measured with the same programs, and the code as it was first written). Read those first. To run the comparison of the two again, with
+measured with the same programs, and the code as it was first written) and
+`specs/purescript-purust-round-four.md` (1.2.0 and 1.3.1, and the four defects round three reported). Read those first. To run the comparison of the two again, with
 this purust or another, go straight to "The comparison".
 
 **This is not a salmon package.** It is outside `cabal.project`, outside the `rs/` cargo workspace
@@ -31,8 +32,8 @@ fetched by the steps below, at the pins recorded here.
 | `migrator/` | the port of `salmon-migrator`: a package of its own over `src/Salmon/`, its Rust (`src/Salmon/Host.rs`), and the scripts that compare it with the Haskell binary (`test/`) |
 | `haskell-ref/` | the same commands over salmon's own `Salmon.Op.*` and `Test.GraphFixture`; a cabal project of its own |
 | `probes/aff/` | two CPU-bound `Aff` fibers and an `AVar`, to see whether fibers run in parallel |
-| `probes/typecheck/` | small programs `purs` accepts or rejects, to compare purust's frontend with it (round three) |
-| `probes/serve/` | an HTTP server on a Unix socket, TCP or TLS that handles signals, as a static musl binary (round three) |
+| `probes/typecheck/` | small programs `purs` accepts or rejects, to compare purust's frontend with it (rounds three and four) |
+| `probes/serve/` | an HTTP server on a Unix socket, TCP or TLS that handles signals, as a static musl binary (rounds three and four) |
 | `spago.yaml` | the manifest purust reads, with the purust library ports pinned by commit |
 | `registry/spago.yaml` | the same package against the plain PureScript registry, for `purs` and Node |
 | `Containerfile` | Rust, the cross targets, qemu-user and GNU time, pinned by image digest |
@@ -53,15 +54,16 @@ fetched by the steps below, at the pins recorded here.
 
 The purust binary is a prebuilt release (440 MB). It was not rebuilt from source.
 
-Those are the pins of rounds one and two and of the steps below. Round three used two later releases, with the
-library ports each records:
+Those are the pins of rounds one and two and of the steps below. Rounds three (1.1.0, 1.2.0) and four (1.2.0, 1.3.1) used later
+releases, with the library ports each records:
 
 | what | pin |
 |---|---|
 | purust 1.1.0 | commit `086b0d44e201e67e6f4e0f5d76b1c0a8e98b02ac`, `purust-1.1.0-linux-amd64`, sha256 `ddc170c29fbd50de3460c08b8777b103b6ee6ce532e0b512e4ac6fb7a5ba644c` |
 | purust 1.2.0 | commit `8a84f0e9d7bc2c3fd0e07fc58d5270ec7b33077e`, `purust-1.2.0-linux-amd64`, sha256 `53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c` |
+| purust 1.3.1 | commit `05164f30e387138ed128898c632989ffdac5ff41`, `purust-1.3.1-linux-amd64`, sha256 `5fba2ca13571fe0bfd9db3726c654869b4486d9d037a6b5f2771224a405596e5` |
 
-`gh attestation verify purust-1.2.0-linux-amd64 -R 0x000000000000000000001/purust` checks that a release was built by
+`gh attestation verify purust-1.3.1-linux-amd64 -R 0x000000000000000000001/purust --source-ref refs/tags/v1.3.1` checks that a release was built by
 that repository's workflow from its tag.
 
 ## Reproducing
@@ -169,15 +171,17 @@ three quarters of an hour and the measurements about two and a half. It fails wh
 With other purusts, side by side:
 
 ```sh
-PURUSTS="1.2.0=<sha256 of purust-1.2.0-linux-amd64> 1.3.0=<...>" bench/compare.sh OUT
+PURUSTS="1.3.1=<sha256 of purust-1.3.1-linux-amd64> 1.4.0=<...>" bench/compare.sh OUT
 PURUSTS=<commit> bench/compare.sh OUT      # through the JavaScript build in its repository
 STEPS="mem summary" RUNS=7 bench/compare.sh OUT   # some steps, on the image already built
 CORE= bench/compare.sh OUT                 # not pinned
+VERSIONS=1.3.1 PROGRAMS=compact STEPS=mem bench/compare.sh OUT   # one program of one purust in the image
+LIMIT_RUNS=3 STEPS=limits bench/compare.sh OUT                    # the deep chains three times
 ```
 
 Before round three nothing was pinned, and round one's port was not run on the chain of 1 000 000, where 1.0.0 overflows
 its stack: with that release the script now reports those runs as failed. `bench/results/purust-1.0.0/` holds the rows
-behind the first two studies and `bench/results/round-three/` those of the third: `python3 bench/summary.py DIR` prints
+behind the first two studies and `bench/results/round-three/` and `round-four/` those of the later ones: `python3 bench/summary.py DIR` prints
 their tables.
 
 The library ports move to the commits that each purust records in its `bootstrap-sources.json`; `facts.tsv` lists what
@@ -271,13 +275,16 @@ run none  $I sh -c 'cd /w/aff/output/purust_output && cargo build --release --of
 ### The server probe
 
 ```sh
-podman build -t localhost/purs-serve --build-arg COMPILERS=localhost/purs-compilers probes/serve
+podman build -t localhost/purs-serve --build-arg COMPILERS=localhost/purs-compilers --build-arg PURUST=1.3.1 probes/serve
 podman run --rm --network=none --cap-drop=ALL --cpus=4 --memory=4g localhost/purs-serve
 ```
 
+`PURUST` is any version in the `compilers` image; the library ports move to its commits. purust 1.1.0 also needs
+`--build-arg RUST_TARGET=x86_64-unknown-linux-gnu`. The checks post about a thousand bodies and take 4 to 10 minutes.
+
 ### Cleaning up
 
-`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1 localhost/salmon-purs-compare:1.1.0_1.2.0` and
+`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1 localhost/salmon-purs-compare:1.2.0_1.3.1` and
 remove `$W`. The comparison's build also leaves untagged layers of about 20 GB, which make the next build
 short: `podman image prune` drops them. `haskell-ref/dist-newstyle/` is
 ignored by git.

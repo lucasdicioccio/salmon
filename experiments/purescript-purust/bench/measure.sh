@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: measure.sh facts | limits | start RUNS | fold RUNS | mem RUNS | conflicts RUNS | dedup RUNS | tree RUNS
+# usage: measure.sh facts | limits [RUNS] | start RUNS | fold RUNS | mem RUNS | conflicts RUNS | dedup RUNS | tree RUNS
 # Runs in the image that Containerfile builds; compare.sh starts it. Prints
 # tab-separated rows on standard output, and lines starting with # for facts.
 #
@@ -17,7 +17,7 @@
 #   tree  the migrator's `run tree` on a history of N files, with its workaround
 #         for `Array.nub` (mig) and as first written (mig-first); purust only
 #   start 300 runs of the `int` command, timed together
-#   limits single runs of what is expected to fail, or nearly
+#   limits runs, one unless RUNS says more, of what is expected to fail, or nearly
 #
 # fold_us is the program's own clock around the expansion and the fold (in
 # `tree`, the whole process). peak_kb is VmHWM read by the program when the fold
@@ -35,7 +35,7 @@ DEDUP=${DEDUP:-"records:1000:0 records:2000:0 records:4000:0 records:8000:0 reco
 TREE=${TREE:-"files:1000:0 files:2000:0 files:4000:0"}
 out=$(mktemp); tim=$(mktemp)
 pin=(); [ -n "$CORE" ] && pin=(taskset -c "$CORE")
-VERSIONS=$(ls purust)
+VERSIONS=$(tr " " "\n" <<< "${VERSIONS:-$(ls purust)}")
 
 # the commands, by the name they have in the tables: PROGRAM or PROGRAM@PURUST
 program() { # KIND NAME
@@ -59,7 +59,7 @@ program() { # KIND NAME
     tree:*) echo "$v/${2%@*} run tree" ;;
   esac
 }
-each() { local n v; for n in "$@"; do case $n in haskell*) echo "$n" ;; *) for v in $VERSIONS; do echo "$n@$v"; done ;; esac; done | paste -s -d' '; }
+each() { local n v; [ -n "${PROGRAMS:-}" ] && read -ra n <<< "$PROGRAMS" && set -- "${n[@]}"; for n in "$@"; do case $n in haskell*) echo "$n" ;; *) for v in $VERSIONS; do echo "$n@$v"; done ;; esac; done | paste -s -d' '; }
 
 one() { # KIND ROUND NAME SHAPE:SIZE:COLLISIONS COMMAND...
   local kind=$1 round=$2 name=$3 shape size coll status load fold peak digest args input=/dev/null a b
@@ -133,18 +133,18 @@ start() { # RUNS
   done
 }
 
-limits() {
-  local v n
-  one limits 1 haskell chain:1000000:0 ./haskell fold
-  one limits 1 haskell chain:2000000:0 ./haskell mem
-  one limits 1 haskell chain:5000000:0 ./haskell mem
+limits() { # ROUND
+  local v n round=$1
+  one limits "$round" haskell chain:1000000:0 ./haskell fold
+  one limits "$round" haskell chain:2000000:0 ./haskell mem
+  one limits "$round" haskell chain:5000000:0 ./haskell mem
   for v in $VERSIONS; do
-    for n in 700000 850000 1000000; do one limits 1 "round1@$v" chain:$n:0 "purust/$v/round1" fold; done
-    for n in 2000000 3000000; do one limits 1 "round1-mem@$v" chain:$n:0 "purust/$v/round1" mem; done
+    for n in 700000 850000 1000000; do one limits "$round" "round1@$v" chain:$n:0 "purust/$v/round1" fold; done
+    for n in 2000000 3000000; do one limits "$round" "round1-mem@$v" chain:$n:0 "purust/$v/round1" mem; done
     for n in 4000 6000 8000 12000 16000 24000; do
-      one limits 1 "round1-stack8M@$v" chain:$n:0 env PURUST_STACK_SIZE=8388608 "purust/$v/round1" fold; done
-    one limits 1 "compact-stack8M@$v" chain:1000000:0 env PURUST_STACK_SIZE=8388608 "purust/$v/round2" mem compact
-    one limits 1 "compact@$v" chain:5000000:0 "purust/$v/round2" mem compact
+      one limits "$round" "round1-stack8M@$v" chain:$n:0 env PURUST_STACK_SIZE=8388608 "purust/$v/round1" fold; done
+    one limits "$round" "compact-stack8M@$v" chain:1000000:0 env PURUST_STACK_SIZE=8388608 "purust/$v/round2" mem compact
+    one limits "$round" "compact@$v" chain:5000000:0 "purust/$v/round2" mem compact
   done
 }
 
@@ -166,8 +166,8 @@ case ${1:-} in
   conflicts) turns conflicts "$2" "$CONFLICTS" "$(each haskell round1 first)" ;;
   dedup) turns dedup "$2" "$DEDUP" "$(each haskell-nub haskell-set nub set)" ;;
   tree) tree "$2" ;;
-  limits) limits ;;
-  *) echo "usage: measure.sh facts | limits | start|fold|mem|conflicts|dedup|tree RUNS" >&2; exit 2 ;;
+  limits) for ((r = 1; r <= ${2:-1}; r++)); do limits "$r"; done ;;
+  *) echo "usage: measure.sh facts | limits [RUNS] | start|fold|mem|conflicts|dedup|tree RUNS" >&2; exit 2 ;;
 esac
 status=$?
 [ "$1" = facts ] || echo "# $1: $(grep -E '^(nr_periods|nr_throttled)' /sys/fs/cgroup/cpu.stat | paste -s -d' '), swap peak $(cat /sys/fs/cgroup/memory.swap.peak 2>/dev/null)"

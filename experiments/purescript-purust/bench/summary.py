@@ -116,9 +116,14 @@ def main(directory):
         table("`tree`: the migrator's `run tree`, the whole process, with the workaround for `Array.nub` (mig) and as first written (mig-first)", by, order(by, ["mig", "mig-first"]), "fold_us", seconds)
     limits = list(rows(directory, "limits"))
     if limits:
-        print("\n### Limits: one run each\n\n| program | graph | exit | fold | whole run | peak MB |\n|---|---|---|---|---|---|")
+        print("\n### Limits\n\n| program | graph | runs: exit | fold | whole run | peak MB |\n|---|---|---|---|---|---|")
+        groups = collections.OrderedDict()
         for r in limits:
-            print(f"| {r['name']} | {r['shape']} {r['size']} | {r['status']} | {seconds(r['fold_us']) if r['fold_us'] != '-' else ''} | {r['wall_s']} s | {megabytes(r['maxrss_kb'])} |")
+            groups.setdefault((r["name"], r["shape"], r["size"]), []).append(r)
+        for (name, shape, size), runs in groups.items():
+            exits = ", ".join(f"{n}: {s}" for s, n in collections.Counter(r["status"] for r in runs).items())
+            folds = [float(r["fold_us"]) for r in runs if r["fold_us"] != "-"]
+            print(f"| {name} | {shape} {size} | {exits} | {spread(folds, seconds) if folds else ''} | {spread([float(r['wall_s']) for r in runs], lambda v: f'{v:.1f} s')} | {spread([float(r['maxrss_kb']) for r in runs], megabytes)} |")
     return 1 if wrong else 0
 
 
