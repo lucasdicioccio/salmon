@@ -317,6 +317,7 @@ test-suite salmon-apps-test
                     , Test.GcpLiveSpec
                     , Test.GcpToySpec
                     , Test.MigratorSpec
+                    , Test.PgBackupSpec
                     , Test.QemuPgHaToySpec
                     , Test.ReportHairpinSpec
                     , Test.ReportInboundSpec

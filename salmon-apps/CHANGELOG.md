@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-pg-backup`: a dump is readable by its owner alone, and a failed one no longer counts (`SreBox.PostgresBackup`).
+  `--over USER@HOST --fetch-into` with a login that is not root now runs `rsync` there under `sudo`, without a password.
 * `salmon-fleet sign --binary FILE --binary-url TEMPLATE` (new): the document names the binary that applies it.
 * `salmon-init-locally --follow-switch` (new): the machine that follows replaces its own binary with the one a signed
   document names.

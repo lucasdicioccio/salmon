@@ -11559,6 +11559,54 @@ actually part of this repository (the cabal packages above, the Rust workspace u
 and root-level `README.md`/`cabal.project*`). Don't read from or write into those directories
 unless a task explicitly concerns them.
 
+## `SreBox.PostgresBackup`: whole dumps only, for their owner alone (card `f599a56c`)
+
+Two defects, both reproduced by `Test/PostgresBackupRunSpec.hs` on the old script first. The script wrote straight to
+the dump's name, so a `pg_dump` that failed halfway made the run fail (`pipefail`) and still left
+`DB_STAMP.sql.gz`, which `checkBackupFreshness`, `namedBackup`'s check, the retention `find` and a fetch all go by. And
+nothing set a mode: dumps were `0644` in a `0755` folder.
+
+**The rendered script changes for every existing declaration, on purpose.** It is a file node: the next `run up`
+rewrites it, no unit restarts, the cron entry is the same. No hash was pinned for it; the whole default script is now
+spelled out in `Test/PostgresBackupSpec.hs`. `help`, `ref` and `notes` of the older nodes are unchanged except the
+folder's, which gained a note.
+
+- **A file named like a dump is a whole dump.** The script writes to `.salmon-partial-PREFIX_RANDOM`
+  (`partialDumpPrefix`), syncs it, then renames. That name matches no pattern of the policy whatever its prefix and
+  suffix (a prefix starting with a dot gets `~` instead). The upload and the prune come after the rename.
+- **Leftovers.** A failed or stopped run removes its partial file (`trap EXIT`). A killed one leaves it; a later run of
+  the same prefix removes those older than a minute whose `flock` it can take. The writer holds that lock on the
+  descriptor `gzip` writes to, so a run in progress is never cleaned, however long. The minute covers the moment between
+  creating the file and locking it. Without a `flock` command nothing is cleaned, and backups still work.
+- **The partial file is opened with `noclobber`** (`O_EXCL`): the folder may belong to another account than the one
+  running the script, which must not be able to put a link there.
+- **Modes.** `umask 077` in the script. `backupDirectory` is `FS.dir`'s node (same `ref`) creating a missing folder
+  `0700`, for `pgb_osUser` when salmon is root. It never touches one that exists. When the script is declared in the
+  same folder it stays plain `FS.dir`, since the script's own file node declares that one too.
+- **What was there before**: `privateDumps`, a node with a check. It closes this policy's dumps (regular files, one
+  hard link, salmon's to change), and the folder only when `folderToClose` agrees: nothing in it but dumps, not sticky,
+  and the job does not write in it through its group or as anybody. So `--dir /var/backups` or `/tmp` stays usable by
+  others. Owners never change. A mode that cannot be set does not stop the backup.
+- **Half dumps from before cannot be told from good ones** (both are valid gzip); they count until `pgb_maxAge` and
+  stay until the retention. Not checked: reading a whole dump for its last line on every check costs too much.
+- **Readers.** In the tree there is one, `salmon-pg-backup --over USER@HOST --fetch-into`: the dump is made under `sudo`
+  and was fetched as `USER`, which worked because it was `0644`. A login other than root now fetches with
+  `Rsync.receiveFileAsRootWith` (`--rsync-path "sudo rsync"`, same `ref`). The pair, template and migrator recipes do not
+  read dumps. A reader outside the tree under another account (an off-site pull) has to use `sudo` or that account.
+- An upload that fails still leaves a whole local dump, which counts as recent: as before.
+
+**Run (2026-12-27).** Layer 0 (`PostgresBackupSpec`, `PostgresBackupRunSpec`, `RsyncSpec`, and `Test.PgBackupSpec` in
+`salmon-apps`): the script under a real `bash` with a stand-in `pg_dump` (fails halfway, killed with `kill -9`, stopped,
+two runs at once, odd prefixes and suffixes by QuickCheck), the folder rule by QuickCheck. Layer 2: Debian trixie, a real
+Postgres whose last table has a garbage page, so `pg_dump` fails after writing the first; then a good dump, restored into
+another database, refused to another account. By hand, `salmon-pg-backup` between two Ubuntu containers: `--over` with a
+login that is not root and `--fetch-into`, an old `0755` folder and `0644` dump closed, a schedule for `postgres` in a
+new folder and its script run as `postgres`. **Not run**: the Layer 3 case (`Test/PgBackupSpec.hs` in this package), an
+upload to a real bucket, a real cron firing, a folder on NFS or with ACLs.
+
+- Seen on the way, not changed: `defaultBackupConfig` runs the job as `postgres` and the script calls `sudo -u postgres`,
+  which Debian's and Ubuntu's sudoers refuse to `postgres` itself. `salmon-pg-backup`'s own default (`root`) works.
+
 ## `SreBox.MicroDNS` (self-signed cert lifetime and restarts)
 
 microdns's cert was self-signed with openssl's default 30 days, and its unit was a plain `systemdService`: a

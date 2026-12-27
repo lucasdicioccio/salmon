@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* `SreBox.PostgresBackup`: a dump that failed halfway kept a dump's name and counted as a recent backup. The script now
+  writes under another name and renames the file once it is whole. **Dumps are for their owner alone** (`0600`, in a folder
+  created `0700`), those already there included: a reader under another account needs `sudo`. The script of existing
+  declarations changes at the next `run up`; it now needs `flock`, `mktemp`, `sync` and `mv -T` (Debian's base system).
 * `SreBox.FollowService.Follower` gained `follow_switch`: the service may replace its own binary with the one a signed
   document names. `False` renders what it did.
 * `SreBox.OpenBao`, `SreBox.OpenBao.Client` (new): an OpenBao server in a container, initialised with its holders' OpenPGP keys

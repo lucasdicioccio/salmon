@@ -88,6 +88,7 @@ import qualified Test.MigratorTemplateSpec as MigratorTemplateSpec
 import qualified Test.PgBackRestSpec as PgBackRestSpec
 import qualified Test.PgBackupSpec as PgBackupSpec
 import qualified Test.PodmanSpec as PodmanSpec
+import qualified Test.PostgresBackupRunSpec as PostgresBackupRunSpec
 import qualified Test.PostgresBackupSpec as PostgresBackupSpec
 import qualified Test.PostgresInitSpec as PostgresInitSpec
 import qualified Test.PostgresReplicationSpec as PostgresReplicationSpec
@@ -294,6 +295,8 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                     PgBouncerSandboxSpec.tests
                   , -- a container of its own, no PATH shim: exporters over TLS, Prometheus scraping them
                     MonitoringTlsSpec.tests
+                  , -- a container of its own, no PATH shim: pg_dump failing halfway, under a minute
+                    PostgresBackupRunSpec.sandboxTests
                   , -- a container of its own, systemd as PID 1, no PATH shim: under a minute once the image is cached
                     MonitoringSystemdSpec.tests
                   , -- a container of its own, restarted, and a second beside it; no PATH shim: a few seconds
@@ -441,6 +444,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , PodmanCommandSpec.tests
             , PodmanSpec.tests
             , PostgresBackupSpec.tests
+            , PostgresBackupRunSpec.tests
             , PostgresClusterSpec.tests
             , ClickHouseSpec.tests
             , ClickHouseClusterSpec.tests

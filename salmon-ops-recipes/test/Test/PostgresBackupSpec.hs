@@ -13,13 +13,15 @@ as a success. The second is 'interpretBackupAge', which is the whole of the
 -}
 module Test.PostgresBackupSpec (tests) where
 
-import Data.List (isInfixOf)
+import Data.Bits ((.&.))
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf)
 import qualified Data.Text as Text
 import Data.Time (UTCTime (..), addUTCTime, fromGregorian, secondsToDiffTime)
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.QuickCheck (Gen, Property, arbitrary, counterexample, elements, forAll, frequency, ioProperty, listOf, sublistOf, testProperty, withNumTests, (.&&.), (===), (==>))
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Builtin.Nodes.CronTask as Cron
@@ -33,6 +35,8 @@ tests =
         [ testGroup "the generated script" scriptTests
         , testGroup "interpretBackupAge" freshnessTests
         , testGroup "schedules" scheduleTests
+        , testGroup "partial dumps" partialTests
+        , testGroup "folderToClose" folderTests
         ]
 
 script :: Backup.PgBackupConfig -> String
@@ -46,7 +50,9 @@ shipped = plain{Backup.pgb_gcs = Just (Backup.GcsDestination "acme-backups" "new
 
 scriptTests :: [TestTree]
 scriptTests =
-    [ testCase "sets pipefail, so a failed pg_dump is not stored as a valid archive" $
+    [ testCase "the whole script, for the default configuration" $
+        assertEqual "" goldenScript (lines (script plain))
+    , testCase "sets pipefail, so a failed pg_dump is not stored as a valid archive" $
         -- The regression this whole module exists around: `pg_dump | gzip`
         -- followed by a check of $? tests gzip, not pg_dump.
         assertBool (script plain) ("set -euo pipefail" `isInfixOf` script plain)
@@ -163,3 +169,112 @@ scheduleTests =
   where
     fields :: Cron.Schedule -> (Text.Text, Text.Text, Text.Text, Text.Text, Text.Text)
     fields s = (s.minute, s.hour, s.dayOfMonth, s.month, s.dayOfWeek)
+
+goldenScript :: [String]
+goldenScript =
+    [ "#!/bin/bash"
+    , "set -euo pipefail"
+    , ""
+    , "BACKUP_DIR='/data/backups/postgresql'"
+    , "DATABASE='newco_api'"
+    , "TIMESTAMP=$(date +'%Y%m%d_%H%M%S')"
+    , "BACKUP_FILE=\"${BACKUP_DIR}/newco_api_${TIMESTAMP}.sql.gz\""
+    , ""
+    , "[ -d \"$BACKUP_DIR\" ] || mkdir -p -m 0700 \"$BACKUP_DIR\""
+    , "umask 077"
+    , ""
+    , "# Partial dumps of runs that were killed; one whose run is going is locked."
+    , "find \"$BACKUP_DIR/\" -maxdepth 1 -type f -name '.salmon-partial-newco_api_*' -mmin +1 -print0 2>/dev/null |"
+    , "    while IFS= read -r -d '' old; do"
+    , "        (flock -n 8 && rm -f -- \"$old\") 2>/dev/null 8<\"$old\" || true"
+    , "    done || true"
+    , ""
+    , "# Not named like a dump until it is a whole one."
+    , "PARTIAL=\"$(mktemp -u \"${BACKUP_DIR}/.salmon-partial-newco_api_XXXXXXXXXX\")\""
+    , "set -o noclobber"
+    , "exec 9>\"$PARTIAL\""
+    , "set +o noclobber"
+    , "trap 'rm -f -- \"$PARTIAL\"' EXIT"
+    , "flock -n 9 2>/dev/null || true"
+    , "sudo -u 'postgres' pg_dump -U 'newco_api_owner' -d \"$DATABASE\" | gzip >&9"
+    , "sync \"$PARTIAL\""
+    , "mv -fT -- \"$PARTIAL\" \"$BACKUP_FILE\""
+    , "trap - EXIT"
+    , "exec 9>&-"
+    , "echo \"backup completed: $BACKUP_FILE\""
+    , ""
+    , "find \"$BACKUP_DIR\" -name 'newco_api_*.sql.gz' -mtime +7 -delete"
+    ]
+
+-------------------------------------------------------------------------------
+
+partialTests :: [TestTree]
+partialTests =
+    [ testProperty "a partial dump is never taken for a dump, whatever the policy" $
+        forAll ((,,) <$> genText <*> genText <*> genText) $ \(prefix, suffix, random) ->
+            let policy = Backup.NamingPolicy (Text.pack prefix) "%Y" (Text.pack suffix)
+                (start, end) = Backup.backupFilePattern plain{Backup.pgb_naming = policy}
+                name = Text.unpack (Backup.partialDumpPrefix policy) <> random
+             in counterexample name (not (start `isPrefixOf` name && end `isSuffixOf` name))
+    , testProperty "a dump always is" $
+        forAll ((,,) <$> genText <*> genText <*> genText) $ \(prefix, suffix, stamp) ->
+            let policy = Backup.NamingPolicy (Text.pack prefix) "%Y" (Text.pack suffix)
+                (start, end) = Backup.backupFilePattern plain{Backup.pgb_naming = policy}
+                name = Backup.dumpNameFor policy (Text.pack stamp)
+             in counterexample name (start `isPrefixOf` name && end `isSuffixOf` name)
+    , testProperty "scripts parse as bash and create nothing before the umask but the folder, whatever the names" $
+        withNumTests 60 $
+            forAll ((,,) <$> genText <*> genText <*> genText) $ \(prefix, suffix, db) -> ioProperty $ do
+                let policy = Backup.NamingPolicy (Text.pack prefix) "%Y" (Text.pack suffix)
+                    s = script plain{Backup.pgb_naming = policy, Backup.pgb_database = Text.pack db}
+                (code, _, err) <- readProcessWithExitCode "bash" ["-n", "-c", s] ""
+                pure $
+                    counterexample (s <> err) $
+                        code === ExitSuccess
+                            .&&. (substringIndex "\numask 077\n" s < substringIndex "\nexec 9>" s) === True
+    ]
+
+genText :: Gen String
+genText = listOf (elements "abX.~_- '\"`$*?[]\\!#%&;(){}|<>é")
+
+folderTests :: [TestTree]
+folderTests =
+    [ testCase "the usual one: root's, 0755, dumps of two databases, a partial one" $
+        assertEqual "" True (closes usual)
+    , testCase "/var/backups holds other things" $
+        assertEqual "" False (closes usual{Backup.folderNames = ["app_1.sql.gz", "dpkg.status.0"]})
+    , testCase "an empty /tmp is sticky" $
+        assertEqual "" False (closes usual{Backup.folderMode = 0o1777, Backup.folderNames = []})
+    , testCase "the job writes in it through its group" $
+        assertEqual "" False (closes usual{Backup.folderMode = 0o775, Backup.folderJob = Just 105})
+    , testCase "a job that is neither root nor the owner, and cannot write there anyway" $
+        assertEqual "" True (closes usual{Backup.folderJob = Just 105})
+    , testProperty "a closed folder is left alone, and closing one is enough" $
+        forAll genFacts $ \facts -> not (closes facts{Backup.folderMode = facts.folderMode .&. 0o700})
+    , testProperty "one that holds anything else, or is sticky, is never closed" $
+        forAll genFacts $ \facts ->
+            not (closes facts{Backup.folderNames = "notes.txt" : facts.folderNames})
+                && not (closes facts{Backup.folderMode = 0o1000 + facts.folderMode .&. 0o777})
+    , testProperty "closing never takes the folder from a job that could write in it" prop_jobKeepsTheFolder
+    ]
+  where
+    closes = Backup.folderToClose (Backup.defaultNamingPolicy "app")
+    usual = Backup.FolderFacts{Backup.folderMode = 0o755, Backup.folderOwner = 0, Backup.folderJob = Just 0, Backup.folderNames = ["app_1.sql.gz", "other_2.sql.gz", ".salmon-partial-app_x", "lost+found"]}
+
+    prop_jobKeepsTheFolder :: Property
+    prop_jobKeepsTheFolder = forAll genFacts $ \facts ->
+        closes facts
+            ==> counterexample (show facts)
+            $ case facts.folderJob of
+                Just uid | uid /= 0 && uid /= facts.folderOwner -> facts.folderMode .&. 0o022 == 0
+                Nothing -> facts.folderMode .&. 0o022 == 0
+                _ -> True
+
+    genFacts :: Gen Backup.FolderFacts
+    genFacts = do
+        mode <- elements [0o700, 0o750, 0o755, 0o770, 0o775, 0o777, 0o2750, 0o2775, 0o1777]
+        owner <- elements [0, 105, 1000]
+        job <- frequency [(1, pure Nothing), (4, Just <$> elements [0, 105, 1000])]
+        names <- sublistOf ["app_1.sql.gz", "other_2.sql.gz", ".salmon-partial-app_x", "~salmon-partial-.app_x", "lost+found"]
+        extra <- arbitrary
+        pure Backup.FolderFacts{Backup.folderMode = mode, Backup.folderOwner = owner, Backup.folderJob = job, Backup.folderNames = names <> ["README" | extra]}

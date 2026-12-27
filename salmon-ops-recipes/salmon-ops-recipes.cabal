@@ -348,6 +348,7 @@ test-suite salmon-ops-recipes-test
                     , Test.PgBackupSpec
                     , Test.PgBackRestSpec
                     , Test.PodmanSpec
+                    , Test.PostgresBackupRunSpec
                     , Test.PostgresBackupSpec
                     , Test.PostgresInitSpec
                     , Test.PostgresReplicationSpec
