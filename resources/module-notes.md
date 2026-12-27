@@ -599,6 +599,11 @@ comparison can be repeated. Its `README.md` has the pins and the exact steps.
   digest equal. **Not run again:** Node, compile times, `leak`, the migrator (both its binaries had run in the same container).
   - `bench/haskell.freeze` pins the libraries of the published reference and is used only there. A new
     dependency of `salmon-core` or `salmon-ops` still resolves without being in it; a raised lower bound can clash with it.
+- **Round three (2026-12-27, feature `012472f6`), `specs/purescript-purust-round-three.md`.** purust 1.1.0 and 1.2.0 side by
+  side, all programs pinned to one core; raw rows in `bench/results/round-three/`. The workarounds for `bind` on lists and for
+  `Array.nubBy` are no longer needed with 1.2.0 and are kept, as they cost nothing. **Do not rename `DagCompact`'s row variable
+  back to `r`**: 1.2.0 then rejects the program, wrongly. **Not run:** the migrator's `up`/`down` against PostgreSQL with these
+  releases, several cores, arm64, macOS, purust built from source.
 
 ## `rs/`: experimental Rust clients of `run serve --http`
 
