@@ -575,8 +575,12 @@ A program of its own, with its own `cabal.project`: nothing in the repository bu
   did.
 - **Run**: the provider around an issuer made of `openssl` (failures, a hanging order, a lost key), and `salmon-acme-example`
   against pebble 2.10.3 in rootless podman for HTTP-01 and TLS-ALPN-01: first certificate, renewal with an `/events` stream
-  kept open, restart without an order, authority gone. **Not run**: Let's Encrypt, staging included; ports 80 and 443; more
-  than one name against an authority; a server up for weeks.
+  kept open, restart without an order, authority gone. **Against Let's Encrypt once** (2026-12-27, HTTP-01, GHC 9.10.3), on a
+  public server behind an nginx that passes on the challenge path of port 80 and, undecrypted, the name's port 443: on
+  staging a first order (15 s after the start) and a renewal with a new proof while serving (13 s; forced with a stored
+  certificate that fell due after two minutes, and a new account); in production one order (13 s), trusted by curl.
+  **Not run**: Let's Encrypt by TLS-ALPN-01; ports 80 and 443 bound by salmon itself; more than one name against an
+  authority; a server up for weeks.
 
 ## `experiments/purescript-purust/`: a PureScript port of the core, compiled with purust (feature `5b569ad9`)
 
