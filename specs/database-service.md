@@ -1,8 +1,8 @@
 # A small database service
 
-Status: **design, nothing built.** Three [choices](#choices-for-the-owner) wait for the owner's answer. Claims about
-salmon were read in the code of 2026-12-26; nothing was run for this document. What only an earlier test ran, or
-nothing did, is said where it matters and again under [Limits](#limits).
+Status: **design, nothing built.** The owner settled the three [choices](#choices-made) on 2026-12-27; building waits
+for a separate go. Claims about salmon were read in the code of 2026-12-26; nothing was run for this document. What only
+an earlier test ran, or nothing did, is said where it matters and again under [Limits](#limits).
 
 ## In short
 
@@ -52,7 +52,7 @@ request.
 | One project fills the disk or takes the processor | all of them suffer | can be limited per container |
 | Work for each new database | a few SQL statements: **no root needed** | starting a container and choosing a port |
 
-Recommendation: shared. A server each can be a second entry later, for a project that needs a thicker wall.
+Chosen: shared. A server each can be a second entry later, for a project that needs a thicker wall.
 
 *Exists:* creating a database, a login, a group and its rights over a connection (`Nodes/Postgres/Remote.hs`), run
 against a real Postgres 16. *Missing:* the catalogue; taking away the right every login has by default to connect to
@@ -188,6 +188,16 @@ port from one group of machines.
 The existing tunnel (`specs/self-hosted-tunnel.md`) publishes websites; a database must not be published. Postgres
 also uses a certificate (`Postgres.serverTls` exists), so the program can tell it reached the right server.
 
+**A small client beside the front.** Requests can also be fetched instead of received: a small client on the front's own
+machine collects them from a place outside that the asking programs can reach, and hands them to the front locally. The
+front then listens on that machine only, and needs no port on the network. Three limits:
+
+- **It covers requests, not the database.** The program still needs private access to Postgres, by the table above.
+- **A program on the same machine as Postgres weakens the rule "never from this machine"** (section 2). It needs an
+  exception to that rule, or an address of its own, in a container or a VM.
+- **The client carries the password outward, once.** It must not store it or write it in a log. Its key can do whatever
+  any program that asks through it can do.
+
 *What was run:* the mesh recipe between two test VMs, and as the public end of a tunnel for web pages, on a rented
 machine with a laptop behind a home router dialling in. Never with a database. Its network interface is gone after a
 reboot until salmon runs again (`WireGuard.iface`).
@@ -230,23 +240,20 @@ network. A test writes the request documents, playing the front.
 Then, one at a time: 2. backups, the restore trial and removal; 3. the front; 4. the private network, on a real
 machine. Real data only after 4.
 
-## Choices for the owner
+## Choices made
 
-**A. One Postgres for all projects, or one each?**
-1. *Shared* (recommended): light, and no root for each request. One project can slow the others, and a hole in
-   Postgres opens all of them.
-2. *One each:* a thicker wall and hard limits. About 128 MB each, and the worker needs the right to start containers.
+Settled by the owner on 2026-12-27. They fix the design; they are not a go for building.
 
-**B. Where does it run once it holds real data?**
-1. *A machine or VM that does nothing else* (recommended): the worst break-in stops there. One more machine to keep.
-2. *A machine shared with other services*, with protections 1 to 4: nothing to add. A hole in Linux or Postgres then
-   reaches the neighbours.
+**A. One Postgres for all projects: shared.** Light, and no root for each request. Accepted with it: one project can
+slow the others, and a hole in Postgres opens all of them. Not chosen: one each, a thicker wall with hard limits, at up
+to about 128 MB each (an estimate) and a worker that may start containers.
 
-**C. Where does the code live?**
-1. *Both programs in this repository* (recommended): the request format has one definition, and one test covers both
-   sides.
-2. *The front in a repository of its own:* it can be written in anything and released alone. The format must then be
-   kept in step by hand.
+**B. Once it holds real data, it runs on a machine or VM of its own.** The worst break-in stops there. Accepted with
+it: one more machine to look after. Not chosen: a machine shared with other services, where a hole in Linux or Postgres
+reaches the neighbours.
+
+**C. Both programs live in this repository.** The request format has one definition, and one test covers both sides.
+Not chosen: the front in a repository of its own, in any language, with the format kept in step by hand.
 
 ## Limits
 
