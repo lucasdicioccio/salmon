@@ -1,6 +1,11 @@
 # Developing on a rented server: remote builds, or a machine per take
 
-Status: **a study with a recommendation; nothing built.** projectz feature `48a97508`, 2026-12-23. The owner
+Status: **a study with a recommendation; a smaller first step is built** (2026-12-27, feature `fa22c8b9`): one script
+that sends a commit to a rootless container there, builds it and runs a suite, `scripts/remote-build.sh`, guide in
+`resources/remote-build.md`. It has the sync, the exit code and a kept store of sections 3.1 and 3.3; it has no guest, no bucket
+and no slots beyond one run per store, and Layers 2 and 3 do not run there. The guests of section 6 are the next step (feature `f43033cd`).
+
+The study: projectz feature `48a97508`, 2026-12-23. The owner
 asked how the robots that implement features could use a rented 8-core server: for compilation only, or by
 living there; with a virtual machine per implementer as one idea; and whether a buckette bucket should
 manage how full the machine is. The owner's decisions are listed at the end (section 8).

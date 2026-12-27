@@ -1,0 +1,94 @@
+# Building and testing a commit on another machine
+
+`scripts/remote-build.sh` builds a commit of salmon and runs a test suite on another machine, over ssh, in a
+rootless podman container. It is for the times when the laptop is busy. It is **not** a replacement for the full suite:
+the container has no podman, no systemd and no KVM, and the tests that need them are left out and listed by name.
+
+## Set it up once
+
+The other machine needs rootless podman (5.x) and about 15 GB of disk. Nothing is installed on it. Which machine it is
+stays out of the repository: write it in `~/.config/salmon/remote-build.conf` (or set the same variables in the
+environment, or name another file with `SALMON_REMOTE_BUILD_CONF`):
+
+```sh
+SALMON_REMOTE_BUILD_HOST=user@host
+SALMON_REMOTE_BUILD_SSH_OPTS="-i /path/to/key -o IdentitiesOnly=yes -o UserKnownHostsFile=/path/to/known_hosts"
+```
+
+The host key must already be known: the script never accepts a new one. It forwards no agent.
+
+## Use it
+
+```sh
+scripts/remote-build.sh                       # HEAD: build all, then test salmon-ops-recipes
+scripts/remote-build.sh --suite salmon-apps   # another suite; repeat --suite for several
+scripts/remote-build.sh -p '/Harness/'        # only some tests, by tasty pattern
+scripts/remote-build.sh --no-tests BRANCH     # build another commit
+scripts/remote-build.sh size                  # how big the kept store is
+scripts/remote-build.sh clear                 # delete it
+```
+
+- **What is sent** is the committed tree, so nothing has to be pushed. With uncommitted or untracked files the script
+  refuses; naming the commit (`HEAD`) builds it anyway and says what was not sent.
+- **What comes back** is the exit code, a summary, and the whole log, under `dist-newstyle/remote-build/`.
+  0 means that every test that ran there passed. The other codes are in `--help`. A run cut short is never a result.
+- **The summary** gives the counts, each failure with the start of its message, and the tests left out, by reason. Run those
+  on a machine that has the tools, for instance `cabal test salmon-ops-recipes --test-option=-p --test-option='/Layer 2/'`.
+  A test that only lacks a tool counts as passed for tasty; here it is subtracted.
+- **Two runs at once**: the second is refused (exit 75), because one store serves one run. `--store NAME` gives it another
+  store, empty at first.
+- **Ctrl-C** ends the container and checks that it is gone. If the connection is lost, the container ends itself
+  within two minutes. A laptop that sleeps for longer therefore loses its run.
+
+## What is kept, and what the container can do
+
+A named volume, `salmon-build-main`, holds the package index, the compiled dependencies and salmon's own build tree. GHC compares
+sources by hash, so a kept build tree is reused from one commit to another; `--fresh-tree` rebuilds salmon itself from
+nothing. If a result looks wrong, use that, then `clear`. The store grows with every dependency change: look at `size` now and then.
+
+The container gets the source, that volume, 4 CPUs at most, 16 GB of memory, and low CPU and disk priority. It runs as an
+unprivileged user with no capability and no way to gain one. It gets no other file of the machine, no key and no agent.
+It does have the network, because cabal downloads packages, and the tests run with it too. All
+runs that share a store trust each other: a commit's code can write into it.
+
+## Measured
+
+2026-12-27 and 28, on a machine with 4 cores (8 threads) and spinning disks, 4 CPUs allowed, `cabal build all` then the
+`salmon-ops-recipes` suite; one run each, nothing else heavy running there.
+
+| Stage | Empty store | Kept store, a string changed in `salmon-ops`, and two test modules | Kept store, a helper changed that most specs import |
+|---|---|---|---|
+| Index and downloads | 2 min 2 s | 12 s | 1 s |
+| Dependencies | 7 min 38 s | 0 s | 0 s |
+| `build all` | 4 min 55 s | 56 s | 1 s |
+| The suite's build | 3 min 11 s | 23 s | 2 min 11 s |
+| The suite | 6 min 50 s | 7 min 5 s | 6 min 45 s |
+| **In all** | **24 min 37 s** | **8 min 40 s** | **9 min 3 s** |
+
+A fourth run, with the kept store, after a rebase that brought changes deep in `salmon-ops`, with both suites: 15 min 30 s, 8 min 5 s of it building.
+
+The store takes 4.3 GB after the first run (1.6 GB of cabal, 2.8 GB of build tree), 4.5 GB after a few more, and the image 6.4 GB.
+
+**Against the laptop** (existing logs, not a paired measurement: other work beside it, other commits, `-j2` or 8 jobs):
+
+- Building salmon alone, dependencies ready: `build all` took 5 min 49 s on the laptop (8 jobs, 23 December, a smaller tree), 4 min 55 s
+  here. `salmon-ops`, `salmon-ops-recipes` and the suite, without `salmon-apps`: 9 min 5 s on the laptop at `-j2`; with `salmon-apps`, 8 min 6 s here.
+- The suite took 58 to 66 min on the laptop in five full runs. **That is not comparable with 7 min here**: the laptop ran the tests
+  that start containers and drive systemd, and the group of them that runs one after another is 28 to 30 min by itself. Here they are left out.
+
+**What is left out there**: of 4829 tests, 4660 ran and passed and 169 were left out, wholly or in part. 47 of
+these are left out of any ordinary run, because a variable asks for them (40 are the qemu tests of `SALMON_TEST_VMS`). The
+other 122 are for the lack of:
+
+- podman (77, with its quadlet generator): the container specs, the user-scope quadlets, OpenBao, the notifier;
+- a `systemd --user` manager or its tools (23): the services, jobs and timers in user scope, `systemd-analyze`;
+- `bwrap` (8), `node` (3), a supplementary group (3), and one or two each: `ssh`, `rsync`, `psql`, `plakar`, `zip`, qemu,
+  root, an OpenSSL that can date a certificate in the future.
+
+This list is of that day; the summary of each run is the one to read. `salmon-apps`: 729 passed and 8 were left out, of 737.
+
+## Changing the script
+
+`scripts/remote-build-test.sh` tests it in ten seconds without the other machine, with stand-in `ssh`, `podman` and
+`cabal`. `scripts/remote-build-inside.sh` is the half that runs in the container. The names in the summary come from
+`Test.NamedRuns`, in both test suites; a new test that lacks a tool must say `SKIPPED: why` on stderr to be listed by name.

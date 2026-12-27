@@ -535,6 +535,35 @@ with no `allow-newer` (acme-not-a-joke-0.3.0.0, the -wai/-warp revisions and the
 0.2.0.0 revision that admit it). Run: see the PR of feature 88b76e24. **Not run:** the tunnel Layer 2
 suites (no edge image here).
 
+## `scripts/remote-build.sh`: build and test a commit on another machine (feature `fa22c8b9`)
+
+Guide: `resources/remote-build.md`. Three files: the caller's side, `remote-build-inside.sh` (the container's first
+process, sent as an argument, so the machine keeps no copy) and `remote-build-test.sh` (the self-test, stand-in `ssh`,
+`podman` and `cabal`). What is load-bearing:
+
+- **The container's name is the lock on the store.** podman gives a name once and it goes with the container, so there is no
+  lock file to go stale; a container of that name that is not running is removed first.
+- **The container ends by itself.** After the source, the caller sends a newline every 10 s on the same stdin; at end of
+  file, or 120 s without one, the first process exits and takes the rest with it. Killing `ssh` alone was not relied on.
+- **The tests run one at a time, with `SALMON_TEST_NAMED_RUNS=1`** (`Test.NamedRuns`, a copy in each of the two suites). A test that
+  lacks a tool says `SKIPPED` and passes, and in an ordinary parallel log that line sits beside another test's name. Their stderr
+  is read apart from stdout and marked line by line (`@@err`): in the first real run, with both on one pipe, the two mixed
+  within a line and only 1827 of 4829 names could be read. The summary compares the names with tasty's own totals and says
+  when they differ. Twelve specs said `SKIPPED` on stdout; they now use stderr like the others.
+- **A missing tool must read as missing.** `PATH` loses the image's `/root` entries: the user is not root, and spawning an absent program
+  through a closed directory says "permission denied", not "not found". And 31 user-scope tests failed there rather than skipping, because the
+  probe itself ran `systemctl`: they now ask through `Test.Harness.askUserManager`.
+- **Downloads come first, three tries**: a mirror answered 403 once and cost a 15-minute run.
+- The login shell there may be a plain `sh`: words are quoted for POSIX, not with `printf %q`.
+
+**Run (2026-12-28)**, against one server: `build all` and `salmon-ops-recipes` from an empty store (24 min 37 s) and with the
+store kept (8 min 40 s and 9 min 3 s): 4829 tests, 4660 passed, 169 left out, all by name; `salmon-apps`: 737, 8 left out. A second run and a `clear`
+refused while one ran. SIGINT to the script: no container left. The script and its `ssh` killed: the container gone at the next
+look, a second later. The same stopped, as on a laptop asleep: gone after 118 s. The first runs also found a race in
+`Test.InterruptedUpVmSpec`'s `killWhileAlive` case (it read the exit code file before the shell had written it), fixed.
+**Not run**: two runs at once on two stores, a login shell other than `sh`, a real network cut, `--fresh-tree`, `--memory`, the
+time limit of four hours, a machine without the image already there, macOS on the caller's side.
+
 ## `experiments/acme-http01/`: a certificate by HTTP-01 with the published packages (feature `a4cb9ce9`)
 
 A program of its own, with its own `cabal.project`: nothing in the repository builds it or depends on it. It shows that
