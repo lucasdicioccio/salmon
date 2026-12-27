@@ -11,6 +11,7 @@ import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import System.Process (proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
@@ -35,7 +36,7 @@ refused :: [String] -> C8.ByteString -> IO ()
 refused verb input = do
     found <- findExecutable fixture
     case found of
-        Nothing -> putStrLn ("SKIPPED: `" <> fixture <> "` not on PATH (cabal test puts it there)")
+        Nothing -> hPutStrLn stderr ("SKIPPED: `" <> fixture <> "` not on PATH (cabal test puts it there)")
         Just bin -> do
             (code, out, err) <- readCreateProcessWithExitCode (proc bin verb) input
             assertEqual "exit code" (ExitFailure 1) code

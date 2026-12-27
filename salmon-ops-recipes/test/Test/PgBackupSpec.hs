@@ -65,6 +65,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import qualified Data.Text as Text
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode, readProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
 
@@ -294,7 +295,7 @@ anyExists :: [FilePath] -> IO Bool
 anyExists paths = or <$> traverse doesFileExist paths
 
 skip :: String -> IO ()
-skip why = putStrLn ("SKIPPED: " <> why)
+skip why = hPutStrLn stderr ("SKIPPED: " <> why)
 
 {- | The container build ('guestBinary'), else @cabal list-bin@, taking the
 last non-blank line: under sudo, cabal prints notices before the path.

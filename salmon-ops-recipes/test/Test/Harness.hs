@@ -34,6 +34,7 @@ module Test.Harness (
 
     -- * skipping tests when a precondition isn't met
     requireExecutable,
+    askUserManager,
 
     -- * podman-backed sandboxes (Layer 2)
     podmanTrack,
@@ -319,6 +320,16 @@ requireExecutable name act = do
         Nothing ->
             hPutStrLn stderr $
                 "SKIPPED: `" <> name <> "` not found on PATH; this Layer 2 test needs it installed to run for real"
+
+{- | What the user's systemd manager says of itself: exit code, output, error.
+A machine with no @systemctl@ at all answers a failure like one with no
+manager running, so that a spec asking this skips there and does not fail.
+-}
+askUserManager :: IO (ExitCode, String, String)
+askUserManager =
+    findExecutable "systemctl" >>= \found -> case found of
+        Just _ -> readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+        Nothing -> pure (ExitFailure 127, "", "no systemctl on PATH")
 
 -------------------------------------------------------------------------------
 -- Podman-backed sandboxes.

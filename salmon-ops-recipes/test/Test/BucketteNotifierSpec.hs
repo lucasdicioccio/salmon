@@ -66,7 +66,7 @@ import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 import SreBox.BucketteNotifier (ImageSource (..), Notifier (..), NotifierRefused (..), Provided (..), SourcePin (..))
 import qualified SreBox.BucketteNotifier as Notifier
-import Test.Harness (capture, runDownCapturing, runUpCapturing, withTempDir)
+import Test.Harness (askUserManager, capture, runDownCapturing, runUpCapturing, withTempDir)
 
 tests :: TestTree
 tests =
@@ -578,7 +578,7 @@ withMachine act = do
     uid <- getRealUserID
     tools <- mapM findExecutable ["podman", "psql"]
     generator <- doesFileExist "/usr/lib/systemd/user-generators/podman-user-generator"
-    (code, out, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (code, out, _) <- askUserManager
     let manager = code == ExitSuccess || Text.strip (Text.pack out) `elem` ["degraded", "starting"]
         notifierImage = Notifier.imageReference (BuildFrom Notifier.pinnedSource)
     mayBuild <- lookupEnv "SALMON_TEST_BUCKETTE_NOTIFIER_BUILD"

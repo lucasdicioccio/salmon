@@ -42,7 +42,7 @@ import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
-import System.IO (Handle, hClose)
+import System.IO (Handle, hClose, hPutStrLn, stderr)
 import System.Posix.IO (FdOption (CloseOnExec), createPipe, fdToHandle, setFdOption)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
@@ -404,7 +404,7 @@ sharedFixture = do
     let path = "../rs/fixtures/client-model.json"
     there <- doesFileExist path
     if not there
-        then putStrLn "SKIPPED: rs/fixtures/client-model.json is not next to the test suite; the comparison needs the source tree"
+        then hPutStrLn stderr "SKIPPED: rs/fixtures/client-model.json is not next to the test suite; the comparison needs the source tree"
         else do
             fixture <- either (assertFailure . ("the fixture is not JSON: " <>)) pure =<< eitherDecodeFileStrict path
             let field :: [Key.Key] -> Value -> Maybe Value

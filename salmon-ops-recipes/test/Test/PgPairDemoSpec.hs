@@ -38,6 +38,7 @@ import Data.List (isInfixOf)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.Harness
 import Test.PgPairUnplannedFailoverSpec (Lab (..), Machine (..), unplannedFailover)
 import Test.PostgresVms
@@ -255,7 +256,7 @@ requireBouncerRootfs act = do
                     )
             | otherwise -> act
   where
-    skip msg = putStrLn ("SKIPPED: " <> msg)
+    skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
     fileExists path = do
         (code, _, _) <- readProcessWithExitCode "test" ["-e", path] ""
         pure (code == ExitSuccess)

@@ -298,6 +298,7 @@ test-suite salmon-apps-test
     main-is:          Main.hs
     hs-source-dirs:   test
     other-modules:    Test.ClickHouseToySpec
+                    , Test.NamedRuns
                     , Test.ControlPlaneSpec
                     , Test.ControlPlanePatroniSpec
                     , Test.ControlPlanePatroniMonitoringSpec

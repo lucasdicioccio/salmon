@@ -31,7 +31,7 @@ import qualified GHC.Foreign as Foreign
 import System.Directory (createDirectory, doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
-import System.IO (Handle, IOMode (..), TextEncoding, hGetLine, hPutStr, hSetEncoding, mkTextEncoding, utf8, withFile)
+import System.IO (Handle, IOMode (..), TextEncoding, hGetLine, hPutStr, hSetEncoding, mkTextEncoding, utf8, withFile, hPutStrLn, stderr)
 import System.Process (proc)
 import qualified System.Process as Process
 import qualified System.Process.ByteString as ProcessBytes
@@ -183,7 +183,7 @@ withFixture :: (([(String, String)] -> FilePath -> String -> ByteString.ByteStri
 withFixture k = do
     found <- findExecutable fixtureName
     case found of
-        Nothing -> putStrLn ("SKIPPED: `" <> fixtureName <> "` not on PATH (cabal test puts it there)")
+        Nothing -> hPutStrLn stderr ("SKIPPED: `" <> fixtureName <> "` not on PATH (cabal test puts it there)")
         Just bin -> k $ \vars cwd args input ->
             ProcessBytes.readCreateProcessWithExitCode
                 (proc "/bin/sh" ["-c", "exec \"$0\" " <> args, bin]){Process.env = Just (("LC_ALL", "C") : vars), Process.cwd = Just cwd}

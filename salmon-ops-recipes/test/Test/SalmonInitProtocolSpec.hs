@@ -17,6 +17,7 @@ import Data.Either (isLeft)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Directory (doesFileExist)
+import System.IO (hPutStrLn, stderr)
 import Test.QuickCheck (Arbitrary (..), Gen, Property, chooseInt, counterexample, elements, forAll, listOf, listOf1, oneof, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -111,7 +112,7 @@ sharedFixture = do
     let path = "../rs/fixtures/init-protocol.json"
     there <- doesFileExist path
     if not there
-        then putStrLn "SKIPPED: rs/fixtures/init-protocol.json is not next to the test suite; the comparison needs the source tree"
+        then hPutStrLn stderr "SKIPPED: rs/fixtures/init-protocol.json is not next to the test suite; the comparison needs the source tree"
         else do
             fixture <- either (assertFailure . ("the fixture is not JSON: " <>)) pure =<< eitherDecodeFileStrict path
             let entries k = case fixture of

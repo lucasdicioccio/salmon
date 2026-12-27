@@ -21,6 +21,7 @@ import qualified Test.FleetSpec as FleetSpec
 import qualified Test.GcpLiveSpec as GcpLiveSpec
 import qualified Test.GcpToySpec as GcpToySpec
 import qualified Test.MigratorSpec as MigratorSpec
+import Test.NamedRuns (withNamedRuns)
 import qualified Test.PgBackupSpec as PgBackupSpec
 import qualified Test.QemuPgHaToySpec as QemuPgHaToySpec
 import qualified Test.ReportHairpinSpec as ReportHairpinSpec
@@ -29,7 +30,7 @@ import qualified Test.ReportSpec as ReportSpec
 
 main :: IO ()
 main =
-    defaultMain $
+    (defaultMain =<<) . withNamedRuns $
         testGroup
             "salmon-apps"
             [ ClickHouseToySpec.tests

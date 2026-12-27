@@ -37,6 +37,7 @@ import System.Posix.Files (fileID, getFileStatus, setFileMode)
 import System.Posix.Process (getProcessID)
 import System.Posix.User (getRealUserID)
 import System.Process
+import Test.Harness (askUserManager)
 import Test.QuickCheck (Gen, counterexample, elements, forAll, ioProperty, listOf1, oneof, sublistOf, (.&&.), (===))
 import qualified Test.QuickCheck as QC
 import Test.Tasty
@@ -298,7 +299,7 @@ data Rig = Rig
 withRig :: (Rig -> IO ()) -> IO ()
 withRig act = do
     uid <- getRealUserID
-    (code, out, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (code, out, _) <- askUserManager
     unitDir <- getXdgDirectory XdgConfig ("systemd" </> "user")
     present <- doesDirectoryExist unitDir
     fixture <- findExecutable "salmon-ops-serve-fixture"
