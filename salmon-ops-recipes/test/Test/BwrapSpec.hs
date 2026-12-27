@@ -54,7 +54,7 @@ import Salmon.Op.Ref (Ref, mkRef)
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (silent)
 
-import Test.Harness (requireExecutable, runDown, runUp, withTempDir)
+import Test.Harness (askUserManager, requireExecutable, runDown, runUp, withTempDir)
 
 tests :: TestTree
 tests =
@@ -330,7 +330,7 @@ showProperty target property = do
 withUserUnits :: (FilePath -> IO ()) -> IO ()
 withUserUnits act = do
     uid <- getRealUserID
-    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (managerCode, managerOut, _) <- askUserManager
     let manager = managerCode == ExitSuccess || Text.strip (Text.pack managerOut) `elem` ["degraded", "starting"]
     dir <- getXdgDirectory XdgConfig ("systemd" </> "user")
     present <- doesDirectoryExist dir

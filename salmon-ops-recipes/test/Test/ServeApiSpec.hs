@@ -33,6 +33,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Lazy as LText
 import qualified Data.Text.Lazy.Encoding as LText
 import System.Directory (doesFileExist)
+import System.IO (hPutStrLn, stderr)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
@@ -132,7 +133,7 @@ routesAgree = do
     let path = "../salmon-ops/src/Salmon/Actions/Serve/Http.hs"
     there <- doesFileExist path
     if not there
-        then putStrLn "SKIPPED: Http.hs is not next to the test suite; the route table comparison needs the source tree"
+        then hPutStrLn stderr "SKIPPED: Http.hs is not next to the test suite; the route table comparison needs the source tree"
         else do
             src <- readFile path
             let coded = nub (sort (concatMap routesOf (lines src)))

@@ -25,6 +25,7 @@ import qualified Network.Wai.Handler.Warp as Warp
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import System.Process (proc, readCreateProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.QuickCheck (Gen, elements, forAll, listOf, listOf1, (===))
 import qualified Test.QuickCheck as QC
 import Test.Tasty (TestTree, testGroup)
@@ -198,7 +199,7 @@ runCases =
     echoTask = CronTask "probe" "nobody" (Schedule "*" "*" "*" "*" "*") "/bin/echo" ["ran"]
     withCurl act = do
         c <- findExecutable "curl"
-        maybe (putStrLn "SKIPPED: curl not installed" >> pure ()) (const act) c
+        maybe (hPutStrLn stderr "SKIPPED: curl not installed" >> pure ()) (const act) c
 
 {- | Two fake members on one port each: a leader and a replica declared
 @'dedicatedMember' "backup"@. Each answers @\/primary@ and @\/replica@ the way

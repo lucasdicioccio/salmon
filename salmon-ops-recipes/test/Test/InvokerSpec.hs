@@ -36,6 +36,7 @@ import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import System.Posix.User (getRealUserID)
 import System.Process (CmdSpec (..), CreateProcess (..), StdStream (..), proc)
+import System.IO (hPutStrLn, stderr)
 import Test.QuickCheck (Gen, Property, counterexample, elements, forAll, listOf, oneof, (.&&.), (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -350,8 +351,8 @@ realRefusal prog r = do
     uid <- getRealUserID
     found <- findExecutable prog
     case (uid, found) of
-        (0, _) -> putStrLn ("SKIPPED: running as root, " <> prog <> " would not refuse")
-        (_, Nothing) -> putStrLn ("SKIPPED: " <> prog <> " is not on PATH")
+        (0, _) -> hPutStrLn stderr ("SKIPPED: running as root, " <> prog <> " would not refuse")
+        (_, Nothing) -> hPutStrLn stderr ("SKIPPED: " <> prog <> " is not on PATH")
         _ -> do
             res <- try (upOf (probe (Invoker binary r identity) ["-c", "echo SECRET-ON-STDERR >&2; exit 1"] "" silent))
             case res of

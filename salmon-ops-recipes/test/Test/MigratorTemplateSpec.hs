@@ -45,6 +45,7 @@ import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (readProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
 
@@ -237,7 +238,7 @@ requirePrereqs act = do
             | otherwise -> resolveBinary >>= act
 
 skip :: String -> IO ()
-skip why = putStrLn ("SKIPPED: " <> why)
+skip why = hPutStrLn stderr ("SKIPPED: " <> why)
 
 -- | The container build ('guestBinary'), else @cabal list-bin@, last non-blank line: under sudo, cabal prints notices first.
 resolveBinary :: IO FilePath

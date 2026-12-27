@@ -63,7 +63,7 @@ import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Reporter (ReporterM (..), silent)
-import Test.Harness (runDownCapturing, runUpCapturing, runUpGathered, withTempDir)
+import Test.Harness (askUserManager, runDownCapturing, runUpCapturing, runUpGathered, withTempDir)
 
 tests :: TestTree
 tests =
@@ -897,7 +897,7 @@ withUserQuadlets act = do
     uid <- getRealUserID
     podman <- findExecutable "podman"
     generator <- doesFileExist userGenerator
-    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (managerCode, managerOut, _) <- askUserManager
     let manager = managerCode == ExitSuccess || Text.strip (Text.pack managerOut) `elem` ["degraded", "starting"]
     (imageCode, _, _) <-
         if podman == Nothing

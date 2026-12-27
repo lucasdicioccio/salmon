@@ -301,6 +301,9 @@ killLoopStops = withTempDir $ \w -> do
     let victim = "sleep 5 > /dev/null 2>&1 < /dev/null & echo $!"
     (code, _, err) <- localSh (killWhileAlive 1 victim (w </> "p.pid") (w </> "kills"))
     assertEqual ("the loop: " <> err) ExitSuccess code
+    -- the loop ends with the pass; the shell around the pass writes this just after
+    okRc <- waitFor localSh 10 ("test -s " <> q (w </> "p.rc"))
+    assertBool "no rc file" okRc
     rc <- trim <$> readFile (w </> "p.rc")
     rc @?= "0"
     kills <- lines <$> readFile (w </> "kills")

@@ -47,7 +47,7 @@ import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, ioPropert
 import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (testProperty)
-import Test.Harness (runDown, runDownCapturing, runUp, runUpCapturing, runUpGathered, withTempDir)
+import Test.Harness (askUserManager, runDown, runDownCapturing, runUp, runUpCapturing, runUpGathered, withTempDir)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
@@ -1317,7 +1317,7 @@ showProperty target property = do
 withUserUnits :: (FilePath -> IO ()) -> IO ()
 withUserUnits act = do
     uid <- getRealUserID
-    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (managerCode, managerOut, _) <- askUserManager
     let manager = managerCode == ExitSuccess || Text.strip (Text.pack managerOut) `elem` ["degraded", "starting"]
     dir <- getXdgDirectory XdgConfig ("systemd" </> "user")
     present <- doesDirectoryExist dir

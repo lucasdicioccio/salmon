@@ -76,7 +76,7 @@ import qualified Salmon.Op.Dag as Dag
 import Salmon.Op.OpGraph (inject)
 import Salmon.Op.Ref (mkRef)
 import Salmon.Reporter (silent)
-import Test.Harness (runDownCapturing, runUpCapturing, withPrependedPath, withTempDir, writeExecutable)
+import Test.Harness (askUserManager, runDownCapturing, runUpCapturing, withPrependedPath, withTempDir, writeExecutable)
 
 tests :: TestTree
 tests =
@@ -1528,7 +1528,7 @@ somebody's machine is more than a test should do.
 withUserUnits :: (FilePath -> IO ()) -> IO ()
 withUserUnits act = do
     uid <- getRealUserID
-    (managerCode, managerOut, _) <- readProcessWithExitCode "systemctl" ["--user", "is-system-running"] ""
+    (managerCode, managerOut, _) <- askUserManager
     let manager = managerCode == ExitSuccess || Text.strip (Text.pack managerOut) `elem` ["degraded", "starting"]
     dir <- getXdgDirectory XdgConfig ("systemd" </> "user")
     present <- doesDirectoryExist dir

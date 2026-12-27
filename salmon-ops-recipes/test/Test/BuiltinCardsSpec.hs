@@ -41,6 +41,7 @@ import System.Directory (doesFileExist)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.Process (proc, readCreateProcessWithExitCode)
+import System.IO (hPutStrLn, stderr)
 import Test.QuickCheck (Gen, arbitrary, elements, forAll, frequency, generate, listOf, vectorOf, (===))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
@@ -321,7 +322,7 @@ docsPages = do
             assertEqual (Text.unpack c.caseName <> ": the docs link comes last") (Just (Cards.docsLink slug)) (lastMaybe (Cards.allLinks c.caseCard))
             assertBool (Text.unpack c.caseName <> ": the docs link is drawn") (Cards.tramajString (Cards.docsLink slug).linkUrl `Text.isInfixOf` Cards.renderCard c.caseCard)
             if not there
-                then putStrLn "SKIPPED: resources/builtins is not next to the test suite; the page-source check needs the source tree"
+                then hPutStrLn stderr "SKIPPED: resources/builtins is not next to the test suite; the page-source check needs the source tree"
                 else do
                     page <- doesFileExist (dir </> Text.unpack slug <> ".md")
                     assertBool (Text.unpack c.caseName <> ": no page source " <> dir </> Text.unpack slug <> ".md") page
@@ -340,7 +341,7 @@ docsSite = do
     let cfg = "../website/src/kitchen-sink.json"
     there <- doesFileExist cfg
     if not there
-        then putStrLn "SKIPPED: website/src/kitchen-sink.json is not next to the test suite; the site check needs the source tree"
+        then hPutStrLn stderr "SKIPPED: website/src/kitchen-sink.json is not next to the test suite; the site check needs the source tree"
         else do
             bytes <- LByteString.readFile cfg
             case Aeson.decode bytes of
@@ -400,7 +401,7 @@ runNode = do
     let script = "../salmon-ops/ui-test/builtin-cards.test.mjs"
     there <- doesFileExist script
     if not there
-        then putStrLn "SKIPPED: salmon-ops/ui-test is not next to the test suite; the builtin card checks need the source tree"
+        then hPutStrLn stderr "SKIPPED: salmon-ops/ui-test is not next to the test suite; the builtin card checks need the source tree"
         else requireExecutable "node" $ withTempDir $ \dir -> do
             texts <- generate (vectorOf 300 genText)
             let input = dir </> "cards.json"

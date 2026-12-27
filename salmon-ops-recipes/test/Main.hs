@@ -202,6 +202,7 @@ import qualified Test.PinnedEgressSpec as PinnedEgressSpec
 
 import Test.HeavyLease (LeaseConfig, leaseConfigFromEnv, withHeavyLease)
 import qualified Test.HeavyLeaseSpec as HeavyLeaseSpec
+import Test.NamedRuns (withNamedRuns)
 import Test.Tasty (DependencyType (..), TestTree, Timeout (..), adjustOption, defaultMain, inOrderTestGroup, mkTimeout, sequentialTestGroup, testGroup)
 
 {- | The cheap tiers run concurrently, as tasty does by default; the tiers
@@ -266,7 +267,7 @@ bounded = adjustOption $ \t -> case t of
 main :: IO ()
 main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChild . FilesystemSpec.unlessScratchChild $ do
     lease <- leaseConfigFromEnv
-    defaultMain $
+    (defaultMain =<<) . withNamedRuns $
         testGroup
             "salmon-ops-recipes"
             $ [ heavy
