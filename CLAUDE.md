@@ -39,7 +39,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   `salmon-init` (the PID 1 of `specs/salmon-as-init.md`, milestone 1 and the config file/backoff part of 2: never yet run as PID 1).
   See "`rs/`", "`rs/salmon-tunnel-kit`" and "`rs/salmon-init`" in the notes.
 - `experiments/purescript-purust/`: **not a package of anything.** The experiment behind
-  `specs/purescript-purust-study.md` and `specs/purescript-purust-round-two.md` (a PureScript port of
+  `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md` and `-round-three.md` (a PureScript port of
   `salmon-core`, `foldDag` and `salmon-migrator`, compiled with purust), kept to repeat their
   measurements. Outside every build; see its README.
 - `experiments/acme-http01/`: one small program that gets a Let's Encrypt certificate by HTTP-01 with the
