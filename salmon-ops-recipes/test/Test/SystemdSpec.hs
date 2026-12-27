@@ -47,7 +47,7 @@ import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, ioPropert
 import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, testCase, testCaseSteps)
 import Test.Tasty.QuickCheck (testProperty)
-import Test.Harness (runDown, runDownCapturing, runUp, withTempDir)
+import Test.Harness (runDown, runDownCapturing, runUp, runUpCapturing, runUpGathered, withTempDir)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import qualified Salmon.Actions.UpDown as UpDown
@@ -661,6 +661,8 @@ userTests =
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (startLimitPass step unitDir tmp) (take 1 names)
         , testCaseSteps "the common path runs no reset-failed: a first up, a unit that failed below its start limit, and a restart refused by an assert" $ \step ->
             withUserUnits $ \unitDir -> withTempDir $ \tmp -> withFreshServices unitDir $ \names -> mapM_ (noResetPass step unitDir tmp) (take 1 names)
+        , testCaseSteps "several changed units: one daemon-reload, before the first restart; none when nothing changed; a reload by somebody else in between hides nothing" $ \step ->
+            withUserUnits $ \unitDir -> withFreshServicesNamed ["a", "b", "c"] unitDir $ \names -> oneReload step unitDir names
         ]
 
 {- | Layer 0 for projectz feature 1bec4981: the restart paths that now go
@@ -1072,6 +1074,76 @@ disablingPass step unitDir name = do
     void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
     assertBool "the unit still runs after the dangling case" . (/= "active") =<< showProperty name "ActiveState"
 
+{- | Plain 'Systemd.systemdService's in one graph, run as the command line
+runs them ('runUpGathered'), their calls counted. The last two steps are what
+'Systemd.writingUnit' is for: the files are written, somebody else reloads
+(the manager then says that nothing needs a reload), and only then is the
+service asked about, by a pass of either kind.
+-}
+oneReload :: (String -> IO ()) -> FilePath -> [Text] -> IO ()
+oneReload step unitDir names = do
+    let cfgOf (seconds, n) =
+            (service unitDir n)
+                { Systemd.config_scope = Systemd.User
+                , Systemd.config_service = Systemd.Service Systemd.Simple "" "" "0022" (Systemd.Start "/bin/sleep" [seconds]) Systemd.OnFailure Systemd.Process "/" Systemd.noHardening
+                , Systemd.config_install = Systemd.Install "default.target"
+                }
+        graph r vs = op "all" (deps [Systemd.systemdService r ignoreTrack ignoreTrack (cfgOf x) | x <- zip vs names]) $ \x -> x{ref = mkRef "all" ()}
+        files vs = op "files" (deps [Systemd.unitFileNode [] (cfgOf x) | x <- zip vs names]) $ \x -> x{ref = mkRef "files" ()}
+        starts = traverse (\n -> showProperty n "InvocationID") names
+        runsWith vs = forM_ (zip vs names) $ \(v, n) -> do
+            pid <- showProperty n "MainPID"
+            command <- readFile ("/proc/" <> Text.unpack pid <> "/cmdline")
+            assertEqual (Text.unpack n <> " runs") ("/bin/sleep\0" <> Text.unpack v <> "\0") command
+        pass run vs = do
+            (r, recorded) <- recordingCalls
+            reports <- run (graph r vs)
+            assertBool "the pass failed" (null [() | UpDown.Failed _ _ <- reports])
+            calls <- recorded
+            step ("calls: " <> show calls)
+            pure [case c of Systemd.DaemonReload _ -> "reload"; Systemd.Up _ _ -> "restart"; _ -> "other" :: String | c <- calls]
+        restarted before = zipWith (/=) before <$> starts
+        reloadsOf = length . filter (== "reload")
+    step "three new units"
+    first <- pass runUpGathered ["1001", "1002", "1003"]
+    assertBool "more than one reload" (reloadsOf first <= 1)
+    assertEqual "" 3 (length (filter (== "restart") first))
+    runsWith ["1001", "1002", "1003"]
+    forM_ names $ \n -> assertEqual "" "enabled" =<< showProperty n "UnitFileState"
+    -- else the next pass, of whatever graph, restarts what it finds running
+    forM_ names $ \n -> assertEqual "enabling left a reload to do" "no" =<< showProperty n "NeedDaemonReload"
+    s1 <- starts
+    step "nothing changed"
+    assertEqual "" [] =<< pass runUpGathered ["1001", "1002", "1003"]
+    assertEqual "" [False, False, False] =<< restarted s1
+    step "two of them changed"
+    second <- pass runUpGathered ["2001", "2002", "1003"]
+    assertEqual "" ["reload", "restart", "restart"] second
+    assertEqual "" [True, True, False] =<< restarted s1
+    runsWith ["2001", "2002", "1003"]
+    forM_ [("one pass over all", runUpGathered, "3"), ("one after the other", runUpCapturing, "4")] $ \(how, run, v) -> do
+        step ("the files alone, then somebody's reload, then " <> how)
+        s2 <- starts
+        let vs = [v <> "001", v <> "002", "1003"]
+        assertBool "the files were not written" . null . (\rs -> [() | UpDown.Failed _ _ <- rs]) =<< runUpCapturing (files vs)
+        void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+        forM_ names $ \n -> assertEqual "" "no" =<< showProperty n "NeedDaemonReload"
+        assertEqual "" ["restart", "restart"] =<< pass run vs
+        assertEqual "" [True, True, False] =<< restarted s2
+        runsWith vs
+        assertEqual "it is said once" [] =<< pass run vs
+    step "a file written by a pass that went no further, its service restarted by hand"
+    void (runUpCapturing (files ["5001", "3002", "1003"]))
+    void (readProcessWithExitCode "systemctl" ["--user", "daemon-reload"] "")
+    void (readProcessWithExitCode "systemctl" ["--user", "restart", Text.unpack (head names)] "")
+    s3 <- starts
+    _ <- pass runUpGathered ["5001", "4002", "1003"]
+    assertEqual "" False . head =<< restarted s3
+    runsWith ["5001", "4002", "1003"]
+    step "down"
+    assertBool "down failed" =<< runDown (graph silent ["5001", "4002", "1003"])
+    assertEqual "notes left" [Nothing, Nothing, Nothing] =<< traverse (Systemd.outdatedInvocation Systemd.User) names
+
 samePass :: (String -> IO ()) -> FilePath -> FilePath -> [Text] -> IO ()
 samePass step unitDir tmp names = do
     let confOf n = tmp </> Text.unpack n <> ".conf"
@@ -1262,13 +1334,16 @@ withUserUnits act = do
 that does not trust the nodes' own @down@.
 -}
 withFreshServices :: FilePath -> ([Text] -> IO a) -> IO a
-withFreshServices unitDir = bracket fresh cleanup
+withFreshServices = withFreshServicesNamed ["a", "b"]
+
+withFreshServicesNamed :: [String] -> FilePath -> ([Text] -> IO a) -> IO a
+withFreshServicesNamed endings unitDir = bracket fresh cleanup
   where
     fresh = do
         now <- getPOSIXTime
         pid <- getProcessID
         let stem = "salmon-watch-fresh-test-" <> showHex (floor (now * 1000000) :: Integer) "" <> "-" <> show pid
-        pure [Text.pack (stem <> "-" <> x <> ".service") | x <- ["a", "b"]]
+        pure [Text.pack (stem <> "-" <> x <> ".service") | x <- endings]
     cleanup names = do
         let quiet cmd args = void (readProcessWithExitCode cmd args "")
         forM_ names $ \n -> do

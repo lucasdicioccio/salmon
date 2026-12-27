@@ -55,6 +55,7 @@ recordAppending same aref act predRefs dag =
         , dagDependants = foldl' addDependant dependants0 predRefs
         , dagOrderRev = order'
         , dagConflicts = conflicts'
+        , dagGatherings = []
         }
   where
     previous = Map.lookup aref (dagNodes dag)

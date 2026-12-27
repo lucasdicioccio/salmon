@@ -1,8 +1,9 @@
 module Salmon.Builtin.Nodes.Systemd where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar)
 import Control.Exception (Exception, IOException, finally, throwIO, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (forM_, unless, void, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Crypto.Random (getRandomBytes)
 import Data.Bits ((.&.))
@@ -15,15 +16,18 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as TextError
 import Data.Time (defaultTimeLocale, parseTimeM)
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime, utcTimeToPOSIXSeconds)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getSymbolicLinkTarget, removeFile)
-import System.Environment (getEnvironment)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getSymbolicLinkTarget, removeFile, renameFile)
+import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hClose)
 import System.IO.Error (isAlreadyExistsError)
+import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (FileStatus, createLink, fileMode, fileSize, getFileStatus, setFileMode, statusChangeTimeHiRes)
 import System.Posix.IO (createFile, fdToHandle)
 import System.Posix.Types (FileMode)
+import System.Posix.User (getEffectiveUserID)
 import System.Process (CmdSpec (..), CreateProcess (cmdspec, env))
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
@@ -33,6 +37,7 @@ import Salmon.Builtin.Nodes.Binary (Binary, Command (..), withBinary)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import Salmon.Builtin.Nodes.Filesystem
 import Salmon.Op.OpGraph (OpGraph (..))
+import Salmon.Op.PassHint (PassHint (..), withPassHint)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -239,7 +244,7 @@ authoredService ::
     Op
 authoredService unitFile checking r systemctl t cfg =
     withCommand (DaemonReload cfg.config_scope) $ \reload ->
-        withCommand (Enable cfg.config_scope cfg.config_target) $ \enable ->
+        withCommand (EnableOffline cfg.config_scope cfg.config_target) $ \enable ->
             withCommand (ResetFailed cfg.config_scope cfg.config_target) $ \resetFailed ->
                 withCommand (Up cfg.config_scope cfg.config_target) $ \up ->
                     withCommand (Stop cfg.config_scope cfg.config_target) $ \stop ->
@@ -253,8 +258,13 @@ authoredService unitFile checking r systemctl t cfg =
                                     , -- restart; reset-failed and a second restart only when
                                       -- systemd refused the first for the unit's start limit
                                       -- (projectz feature 39d86f48, see 'restartPastStartLimit')
-                                      up = reload >> enable >> restartPastStartLimit cfg.config_scope cfg.config_target resetFailed up
+                                      up = do
+                                        loadingUnit cfg.config_scope (unitHeld cfg.config_scope cfg.config_target (unitFilePath cfg)) reload
+                                        enablingUnit cfg.config_scope cfg.config_target (wantsLinkPath cfg) (unitFilePath cfg) enable reload
+                                        restartPastStartLimit cfg.config_scope cfg.config_target resetFailed up
+                                        forgetOutdated cfg.config_scope cfg.config_target
                                     , down = downDisablingUsing disable stop cfg
+                                    , dynamics = withPassHint (Uses (unitFilesOf cfg.config_scope)) actions.dynamics
                                     }
   where
     r' cmd = contramap (CallSystemCtl cmd) r
@@ -322,6 +332,220 @@ pastStartLimit r scope target action =
   where
     call = ResetFailed scope target
     resetFailed = Binary.untrackedExec callSystemctl call "" (contramap (CallSystemCtl call) r)
+
+-------------------------------------------------------------------------------
+-- one reload for all
+
+{- | The name under which a scope's unit files are prepared and used
+("Salmon.Op.Gather"): a pass writes all of them before it starts a service.
+-}
+unitFilesOf :: Scope -> Text
+unitFilesOf System = "systemd units"
+unitFilesOf User = "systemd user units"
+
+{- | Has systemd read this unit as it is written, before it is started? Asks
+first (the action given), and runs the reload only when the answer is no.
+
+A @daemon-reload@ reads every unit of the machine, so the first service of a
+pass to need one does it for the others, whose files the pass wrote before
+("Salmon.Op.Gather"). Nothing is remembered between the two: each unit is
+asked about on its own, so a file written since, a reload that failed, a pass
+that was cut short or a node applied alone get the reload they need.
+
+One reload at a time in this process, and the question is asked again once it
+is this node's turn: systemd does them one after the other anyway, and drops
+callers when there are hundreds.
+-}
+loadingUnit :: Scope -> IO Bool -> IO () -> IO ()
+loadingUnit scope held reload = do
+    already <- held
+    unless already $
+        modifyMVar_ (reloading scope) $ \lastGood -> do
+            now <- held
+            if now then pure lastGood else numbered scope reload
+
+{- | The reload after a unit file was removed: there is no unit left to ask
+about, so it is skipped only when another one began after this was called and
+went well. The callers are concurrent ones (@run serve@); @run down@ removes
+one file after the other, and reloads for each.
+-}
+reloadingAfterRemoval :: Scope -> IO () -> IO ()
+reloadingAfterRemoval scope reload = do
+    begun <- readIORef (reloadsBegun scope)
+    modifyMVar_ (reloading scope) $ \lastGood ->
+        if lastGood > begun
+            then pure lastGood
+            else numbered scope reload
+
+-- | A reload, and its number.
+numbered :: Scope -> IO () -> IO Int
+numbered scope reload = do
+    mine <- atomicModifyIORef' (reloadsBegun scope) (\n -> (n + 1, n + 1))
+    reload
+    pure mine
+
+{- | Held around a reload. Its content is the number of the last one that
+went well, of those 'reloadsBegun' counts.
+-}
+reloading :: Scope -> MVar Int
+reloading System = reloadingSystem
+reloading User = reloadingUser
+
+reloadsBegun :: Scope -> IORef Int
+reloadsBegun System = reloadsBegunSystem
+reloadsBegun User = reloadsBegunUser
+
+reloadingSystem, reloadingUser :: MVar Int
+reloadingSystem = unsafePerformIO (newMVar 0)
+{-# NOINLINE reloadingSystem #-}
+reloadingUser = unsafePerformIO (newMVar 0)
+{-# NOINLINE reloadingUser #-}
+
+reloadsBegunSystem, reloadsBegunUser :: IORef Int
+reloadsBegunSystem = unsafePerformIO (newIORef 0)
+{-# NOINLINE reloadsBegunSystem #-}
+reloadsBegunUser = unsafePerformIO (newIORef 0)
+{-# NOINLINE reloadsBegunUser #-}
+
+{- | Does systemd hold the unit of this file, as the file now is? 'False' for
+a unit it took from another place (a package's, under the same name), and
+whenever it cannot say.
+-}
+unitHeld :: Scope -> UnitTarget -> FilePath -> IO Bool
+unitHeld scope target path = maybe False (interpretHeld path) <$> showUnit scope target ["LoadState", "NeedDaemonReload", "FragmentPath"]
+
+interpretHeld :: FilePath -> [Text] -> Bool
+interpretHeld path ls = interpretLoaded ls == Success && shownProperty ls "FragmentPath" == Just (Text.pack path)
+
+{- | Enables a unit without a reload: nothing when the link of its @WantedBy=@
+is there and leads to the unit file.
+
+@systemctl enable@ ends with a @daemon-reload@ of its own, one a unit, and
+with @--no-reload@ the manager answers @NeedDaemonReload=yes@ for /every/ unit
+until the next one (seen on 259), so every service would be restarted by the
+next pass. Offline, @systemctl@ makes the link itself and the manager is not
+told. What it would learn from a reload is only that the target now wants the unit, which
+matters when the target is next started (a boot, which reads everything). A
+systemd that goes on saying the unit is not enabled (before 250 it remembers
+what it said) is reloaded all the same, or the next pass would find the node
+not in place.
+-}
+enablingUnit :: Scope -> UnitTarget -> FilePath -> FilePath -> IO () -> IO () -> IO ()
+enablingUnit scope target linkPath path enable reload = do
+    link <- try (getSymbolicLinkTarget linkPath) :: IO (Either IOException FilePath)
+    unless (link == Right path) $ do
+        enable
+        loadingUnit scope saysEnabled reload
+  where
+    saysEnabled = maybe False ((`elem` map Just installedStates) . (`shownProperty` "UnitFileState")) <$> showUnit scope target ["UnitFileState"]
+
+-- | @systemctl show@ for these properties, or 'Nothing' when it failed.
+showUnit :: Scope -> UnitTarget -> [String] -> IO (Maybe [Text])
+showUnit scope target properties = do
+    (code, out, _err) <-
+        readCreateProcessWithExitCode
+            (proc "systemctl" (scopeArgs scope <> ["show", Text.unpack target] <> ["--property=" <> p | p <- properties]))
+            ""
+    pure $ case code of
+        ExitSuccess -> Just (Text.lines (Text.decodeUtf8With TextError.lenientDecode out))
+        ExitFailure _ -> Nothing
+
+shownProperty :: [Text] -> Text -> Maybe Text
+shownProperty ls name =
+    case [Text.strip (Text.drop 1 v) | l <- ls, let (k, v) = Text.breakOn "=" l, k == name] of
+        (x : _) | not (Text.null x) -> Just x
+        _ -> Nothing
+
+{- | A unit file's node: prepared before the services of its scope start, and
+(for a unit a 'checkInstalled' node keeps running, named) noting, before new
+bytes are written, that what runs now was started from the old ones.
+
+systemd's own @NeedDaemonReload@ says so only until anybody reloads it: a
+sibling's start, a package's installation, @systemctl enable@. With all the
+files written before the first start that is the ordinary case, not the odd
+one, and the service would be skipped with its old definition running.
+-}
+writingUnit :: Scope -> Maybe UnitTarget -> Extension -> Extension
+writingUnit scope running ext =
+    ext
+        { up = do
+            forM_ running $ \target -> do
+                same <- ext.check
+                unless (same == Success) (noteOutdated scope target)
+            ext.up
+        , down = ext.down >> forM_ running (forgetOutdated scope)
+        , dynamics = withPassHint (Prepares (unitFilesOf scope)) ext.dynamics
+        }
+
+{- | Where the notes are: one small file a unit, holding the invocation that
+runs an older definition than the unit file. In a directory a boot empties
+(after one, every unit was started from the files as they are), and true only
+of that invocation: started by anybody since, the unit is up to date and the
+note says nothing.
+-}
+outdatedDir :: Scope -> IO FilePath
+outdatedDir scope = do
+    uid <- getEffectiveUserID
+    home <- maybe ("/run/user/" <> show uid) id <$> lookupEnv "XDG_RUNTIME_DIR"
+    pure $ case scope of
+        System
+            | uid == 0 -> "/run/salmon/outdated-units"
+            | otherwise -> home </> "salmon" </> "outdated-system-units"
+        User -> home </> "salmon" </> "outdated-units"
+
+-- | Note that the unit's current invocation, if it has one, is outdated.
+noteOutdated :: Scope -> UnitTarget -> IO ()
+noteOutdated scope target = do
+    asked <- try (showUnit scope target ["ActiveState", "InvocationID"]) :: IO (Either IOException (Maybe [Text]))
+    case asked of
+        Right (Just ls)
+            | Just invocation <- runningInvocation ls -> do
+                dir <- outdatedDir scope
+                createDirectoryIfMissing True dir
+                let path = dir </> Text.unpack target
+                ByteString.writeFile (path <> ".new") (Text.encodeUtf8 invocation)
+                renameFile (path <> ".new") path
+        -- no systemctl, or no systemd behind it: nothing runs
+        _ -> pure ()
+
+-- | The invocation of a unit that is not at rest.
+runningInvocation :: [Text] -> Maybe Text
+runningInvocation ls = case shownProperty ls "ActiveState" of
+    Just st | st `notElem` ["inactive", "failed"] -> shownProperty ls "InvocationID"
+    _ -> Nothing
+
+-- | The invocation noted as outdated, if there is a note.
+outdatedInvocation :: Scope -> UnitTarget -> IO (Maybe Text)
+outdatedInvocation scope target = do
+    dir <- outdatedDir scope
+    noted <- try (ByteString.readFile (dir </> Text.unpack target)) :: IO (Either IOException ByteString.ByteString)
+    pure (either (const Nothing) (Just . Text.strip . Text.decodeUtf8With TextError.lenientDecode) noted)
+
+-- | Once the unit was started from the file as it is.
+forgetOutdated :: Scope -> UnitTarget -> IO ()
+forgetOutdated scope target = do
+    dir <- outdatedDir scope
+    void (try (removeFile (dir </> Text.unpack target)) :: IO (Either IOException ()))
+
+{- | 'checkUnit' for a unit whose file salmon writes ('writingUnit'): also a
+'Failure' when the unit has not been started since its file changed.
+-}
+checkInstalled :: Scope -> UnitTarget -> IO CheckResult
+checkInstalled scope target = do
+    noted <- outdatedInvocation scope target
+    shown <- showUnit scope target ["ActiveState", "UnitFileState", "NeedDaemonReload", "InvocationID"]
+    pure (maybe Unknown (interpretShowNoted noted) shown)
+
+-- | 'interpretShow', given the invocation noted as outdated.
+interpretShowNoted :: Maybe Text -> [Text] -> CheckResult
+interpretShowNoted noted ls = case interpretShow ls of
+    Success
+        | Just invocation <- noted
+        , shownProperty ls "InvocationID" == Just invocation ->
+            Failure "the unit file has changed since the unit was started"
+    other -> other
+
+-------------------------------------------------------------------------------
 
 {- | What 'refusedAtStartLimit' compares: @systemctl show@'s
 @AssertResult@, @AssertTimestampMonotonic@ and
@@ -400,7 +624,7 @@ computed.
 -}
 unitFileNodeStanding :: WatchDigest -> [FilePath] -> [Op] -> Config -> Op
 unitFileNodeStanding digest watched extra cfg =
-    file{predecessors = deps (unitDirectory unitDir : keyNode <> extra)}
+    file{node = fmap (writingUnit cfg.config_scope (Just cfg.config_target)) file.node, predecessors = deps (unitDirectory unitDir : keyNode <> extra)}
   where
     file :: Op
     file
@@ -616,7 +840,7 @@ that no longer happens. Change the file (any change) and @NeedDaemonReload@
 makes it happen again.
 -}
 checkService :: Config -> IO CheckResult
-checkService cfg = checkUnit interpretShow cfg.config_scope cfg.config_target
+checkService cfg = checkInstalled cfg.config_scope cfg.config_target
 
 {- | 'checkService', and also: is the unit file newer than the start of the
 unit's current activation? The check of 'systemdServiceWatchingFresh'.
@@ -982,6 +1206,8 @@ scopeArgs User = ["--user"]
 data SystemCtlCall
     = DaemonReload Scope
     | Enable Scope UnitTarget
+    | -- | 'Enable' by @systemctl@ alone, the manager not told (see 'enablingUnit')
+      EnableOffline Scope UnitTarget
     | Up Scope UnitTarget
     | Stop Scope UnitTarget
     | -- | @start@: for a @Type=oneshot@ unit, returns when the command has
@@ -1020,6 +1246,8 @@ callSystemctl = Command go
   where
     go (DaemonReload sc) = proc "systemctl" (scopeArgs sc <> ["daemon-reload"])
     go (Enable sc u) = proc "systemctl" (scopeArgs sc <> ["enable", Text.unpack u])
+    -- through env: a variable set for sudo would not reach systemctl
+    go (EnableOffline sc u) = proc "env" (["SYSTEMD_OFFLINE=1", "systemctl"] <> scopeArgs sc <> ["enable", Text.unpack u])
     go (Up sc u) = proc "systemctl" (scopeArgs sc <> ["restart", Text.unpack u])
     go (Stop sc u) = proc "systemctl" (scopeArgs sc <> ["stop", Text.unpack u])
     go (StartUnit sc u) = proc "systemctl" (scopeArgs sc <> ["start", Text.unpack u])

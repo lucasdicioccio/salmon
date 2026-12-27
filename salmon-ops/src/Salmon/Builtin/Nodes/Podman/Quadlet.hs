@@ -180,6 +180,8 @@ module Salmon.Builtin.Nodes.Podman.Quadlet (
     UnitSample (..),
     parseSample,
     sampleArgs,
+    samplesArgs,
+    splitShown,
     interpretStanding,
     Waiting (..),
     awaitReady,
@@ -239,6 +241,7 @@ import qualified Network.Socket as Net
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, removeDirectory, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath (isAbsolute, (</>))
+import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Files (setFileMode)
 import System.Posix.Types (FileMode)
 import System.Process (proc)
@@ -256,7 +259,10 @@ import qualified Salmon.Builtin.Nodes.Podman as Podman
 import Salmon.Builtin.Nodes.Readiness (Probe (..), describeProbe, runProbe)
 import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import qualified Salmon.Builtin.Nodes.Systemd.Job as Job
+import Salmon.Builtin.Together (Together, askTogether, newTogether)
+import Salmon.Op.Aside (aside)
 import Salmon.Op.OpGraph (OpGraph (..), inject)
+import Salmon.Op.PassHint (PassHint (..), withPassHint)
 import Salmon.Op.Ref
 import Salmon.Op.Track
 import Salmon.Reporter
@@ -991,7 +997,9 @@ That holds for the 'Track'' only. 'Salmon.Op.OpGraph.inject' on the 'Op'
 returned here adds a predecessor of /this/ node, beside the file and in no
 order with it; a precondition of the new declaration belongs in the track.
 
-@up@ is @daemon-reload@ then @restart@, which returns once the container is
+@up@ is @daemon-reload@, unless systemd holds the unit as declared already
+('Systemd.loadingUnit': a pass writes all the quadlets first, so one reload
+does for all), then @restart@, which returns once the container is
 running (the generated service is @Type=notify@). The one case with no
 restart is a container started before the watched files' digest was keyed
 and otherwise current ('interpretAdoptable'): the reload is all it needs. The restart stops the old
@@ -1003,7 +1011,8 @@ node's failed @up@, the file and this node are @Blocked@, and whatever was runni
 "Running" there means the container exists, not that it works. With
 'containerReady' declared, @up@ goes on to 'awaitReady' and throws 'NotReady'
 when the container dies, is restarted by systemd, or does not answer its
-probe in time. The failing unit is left as it is (systemd keeps restarting or
+probe in time. The pass starts other nodes meanwhile ("Salmon.Op.Aside"), so
+containers are watched at the same time, and each fails as its own node. The failing unit is left as it is (systemd keeps restarting or
 has given up; either is what the operator needs to see), and nothing is
 rolled back: the old container was stopped by the restart. The node's
 @check@ is unchanged by it, so a later pass that happens to sample a
@@ -1038,7 +1047,9 @@ quadletContainer r systemctl t c =
                         , ref = mkRef "systemd-unit" target
                         , check = checkContainer c
                         , up = do
-                            reload
+                            -- the reload another container's start did does
+                            -- for this one when its unit is in it
+                            Systemd.loadingUnit c.containerScope ((== Success) <$> checkJobInstalled c) reload
                             -- a container started from this declaration and
                             -- these files, before the digest was keyed: the
                             -- file changed and what should run did not
@@ -1050,9 +1061,13 @@ quadletContainer r systemctl t c =
                                 case c.containerReady of
                                     Nothing -> pure ()
                                     Just rd -> do
-                                        verdict <- awaitReady (systemWaiting c) rd
+                                        -- others start while this one is watched
+                                        verdict <- aside (awaitReady (systemWaiting c) rd)
                                         either (throwIO . NotReady target) pure verdict
                         , down = stop
+                        , dynamics =
+                            withPassHint (Uses (Systemd.unitFilesOf c.containerScope)) $
+                                maybe id (const (withPassHint StandsAside)) c.containerReady actions.dynamics
                         }
   where
     target = serviceTarget c
@@ -1090,8 +1105,9 @@ quadletJob r systemctl t c =
                         ]
                     , ref = mkRef "systemd-unit" target
                     , check = checkJobInstalled c
-                    , up = Job.reloadAndRequireLoaded c.containerScope target reload
+                    , up = Job.reloadAndRequireLoaded c.containerScope target ((== Success) <$> checkJobInstalled c) reload
                     , down = Job.stopIfKnown c.containerScope target stop
+                    , dynamics = withPassHint (Uses (Systemd.unitFilesOf c.containerScope)) actions.dynamics
                     }
   where
     target = serviceTarget c
@@ -1236,11 +1252,12 @@ quadletFile r before c =
                 let problems = containerProblems c
                 unless (null problems) $ throwIO (InvalidContainer path problems)
                 ext.up
+            , dynamics = withPassHint (Prepares (Systemd.unitFilesOf c.containerScope)) ext.dynamics
             , -- the generated unit outlives its source file until the next
               -- reload, and nothing else in this graph would run one.
               down = do
                 ext.down
-                Binary.untrackedExec
+                Systemd.reloadingAfterRemoval c.containerScope $ Binary.untrackedExec
                     Systemd.callSystemctl
                     (Systemd.DaemonReload c.containerScope)
                     ""
@@ -1532,9 +1549,27 @@ data UnitSample
 
 -- | @systemctl [--user] show UNIT@ for the four properties of a 'UnitSample'.
 sampleArgs :: Container -> [String]
-sampleArgs c =
-    Systemd.scopeArgs c.containerScope
-        <> ["show", Text.unpack (serviceTarget c), "--property=ActiveState,SubState,NRestarts,Result"]
+sampleArgs c = samplesArgs c.containerScope [serviceTarget c]
+
+-- | 'sampleArgs' for several units.
+samplesArgs :: Systemd.Scope -> [Systemd.UnitTarget] -> [String]
+samplesArgs scope targets =
+    Systemd.scopeArgs scope
+        <> ["show"]
+        <> map Text.unpack targets
+        <> ["--property=ActiveState,SubState,NRestarts,Result"]
+
+{- | What @systemctl show@ printed about each of so many units: a paragraph
+each, in the order they were named. 'Nothing' when there are not that many.
+-}
+splitShown :: Int -> [Text] -> Maybe [[Text]]
+splitShown n ls
+    | length found == n = Just found
+    | otherwise = Nothing
+  where
+    found = go (dropWhile Text.null ls)
+    go [] = []
+    go rest = let (one, more) = break Text.null rest in one : go (dropWhile Text.null more)
 
 -- | The @KEY=VALUE@ lines of 'sampleArgs', in any order; a missing key is empty.
 parseSample :: [Text] -> UnitSample
@@ -1549,11 +1584,33 @@ parseSample ls =
     value key = maybe "" (Text.strip . Text.drop (Text.length key + 1)) (find ((key <> "=") `Text.isPrefixOf`) ls)
 
 sampleUnit :: Container -> IO (Maybe UnitSample)
-sampleUnit c = do
-    (code, out, _err) <- readCreateProcessWithExitCode (proc "systemctl" (sampleArgs c)) ""
-    pure $ case code of
-        ExitSuccess -> Just (parseSample (Text.lines (Text.decodeUtf8Lenient out)))
-        ExitFailure _ -> Nothing
+sampleUnit c = askTogether (samplers c.containerScope) (sampleUnits c.containerScope) (serviceTarget c)
+
+{- | One @systemctl show@ for all of these (a few hundred at most: a command
+line has an end), and one each only when what it printed cannot be told apart.
+-}
+sampleUnits :: Systemd.Scope -> [Systemd.UnitTarget] -> IO [Maybe UnitSample]
+sampleUnits scope targets
+    | length targets > most = (<>) <$> sampleUnits scope (take most targets) <*> sampleUnits scope (drop most targets)
+    | otherwise = do
+        (code, out, _err) <- readCreateProcessWithExitCode (proc "systemctl" (samplesArgs scope targets)) ""
+        case (code, splitShown (length targets) (Text.lines (Text.decodeUtf8Lenient out)), targets) of
+            (ExitSuccess, Just found, _) -> pure (map (Just . parseSample) found)
+            (_, _, _ : _ : _) -> concat <$> mapM (sampleUnits scope . pure) targets
+            _ -> pure (map (const Nothing) targets)
+  where
+    most = 300
+
+-- | The containers watched at the same time are asked about together.
+samplers :: Systemd.Scope -> Together Systemd.UnitTarget (Maybe UnitSample)
+samplers Systemd.System = systemSampler
+samplers Systemd.User = userSampler
+
+systemSampler, userSampler :: Together Systemd.UnitTarget (Maybe UnitSample)
+systemSampler = unsafePerformIO newTogether
+{-# NOINLINE systemSampler #-}
+userSampler = unsafePerformIO newTogether
+{-# NOINLINE userSampler #-}
 
 {- | Is a unit that @systemctl restart@ just reported started still the
 process that was started? Given the @NRestarts@ values that mean "systemd has

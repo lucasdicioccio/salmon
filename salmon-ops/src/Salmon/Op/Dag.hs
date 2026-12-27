@@ -53,6 +53,7 @@ is not combining two.
 module Salmon.Op.Dag (
     -- * The structure
     Dag (..),
+    Gathering (..),
     emptyDag,
     dagOrder,
     dependenciesOf,
@@ -101,6 +102,7 @@ import Salmon.Op.CardTemplate (isCardTemplate)
 import Salmon.Op.Contained (isContainedDynamic)
 import Salmon.Op.KeptAtShutdown (isKeptAtShutdownDynamic)
 import Salmon.Op.KeptOnDown (isKeptOnDownDynamic, isRemovalOnDownDynamic)
+import Salmon.Op.PassHint (isPassHint)
 import Salmon.Op.PassPhase.Tag (isPassPhase)
 import Salmon.Op.Graph
 import Salmon.Op.Guard (Guard)
@@ -140,7 +142,25 @@ data Dag ext = Dag
     -- 'foldDag' records one per declaration that lost, each against the
     -- final representative; 'record' (and so 'mergeDag') one per
     -- replacement.
+    , dagGatherings :: ![Gathering]
+    -- ^ Orders that are not edges, for a pass that brings the nodes up; no
+    -- declaration has any ("Salmon.Op.Gather" adds them just before a pass).
+    -- Folding, merging and rebuilding leave them alone or have none; a
+    -- teardown and "Salmon.Actions.Upkeep" do not read them.
     }
+
+{- | Every node of 'gatherFirst' settles before any of 'gatherThen' starts.
+
+Not an edge: how a node of the first set settled (done, skipped, failed,
+blocked) says nothing to those of the second, which are blocked by what they
+stand on and by nothing else. Together with the edges it must not make a
+cycle: a pass would wait for ever, or report the nodes 'Blocked'.
+-}
+data Gathering = Gathering
+    { gatherFirst :: !(Set Ref)
+    , gatherThen :: !(Set Ref)
+    }
+    deriving (Show, Eq)
 
 -- | A representative that lost to last-writer-wins, and the one that beat it.
 data Conflict ext = Conflict
@@ -154,7 +174,7 @@ data Conflict ext = Conflict
     }
 
 emptyDag :: Dag ext
-emptyDag = Dag Map.empty Map.empty Map.empty [] []
+emptyDag = Dag Map.empty Map.empty Map.empty [] [] []
 
 {- | Nodes in the order they were first seen — root-first, for a fold of a
 single rooted graph. Only ever a tie-break: it is what makes a traversal that
@@ -723,6 +743,7 @@ collapseInto into act members dag
             , dagDependants = transposeOf renamedDeps
             , dagOrderRev = reverse order'
             , dagConflicts = dagConflicts dag
+            , dagGatherings = [Gathering (Set.map rename f) (Set.map rename t) | Gathering f t <- dagGatherings dag]
             }
   where
     present = Set.intersection members (Map.keysSet (dagNodes dag))
@@ -850,8 +871,9 @@ representative act =
           -- "Salmon.Op.PassPhase" and "Salmon.Op.Contained"; so is being
           -- kept on the way down and the removal it would run if asked
           -- (teardown policy, "Salmon.Op.KeptOnDown"), and so is being
-          -- kept at shutdown ("Salmon.Op.KeptAtShutdown")
-          repDynamics = fmap showDynamic (filter (\d -> not (isCardTemplate d || isPassPhase d || isContainedDynamic d || isKeptOnDownDynamic d || isRemovalOnDownDynamic d || isKeptAtShutdownDynamic d)) (getField @"dynamics" act.extension))
+          -- kept at shutdown ("Salmon.Op.KeptAtShutdown"), and so are the
+          -- hints on how a pass best runs it ("Salmon.Op.PassHint")
+          repDynamics = fmap showDynamic (filter (\d -> not (isCardTemplate d || isPassPhase d || isPassHint d || isContainedDynamic d || isKeptOnDownDynamic d || isRemovalOnDownDynamic d || isKeptAtShutdownDynamic d)) (getField @"dynamics" act.extension))
         }
 
 -- | The default conflict test for 'foldDag': equality on 'Representative'.

@@ -3,6 +3,9 @@
 `salmon-sites` with 10, 100, 300 and 1000 fake services behind one nginx: how long an apply
 takes, what each service holds in memory, what breaks first, and a sizing for 3000. Measured on
 2026-12-26 with the scripts of `experiments/service-scale/`; nothing in salmon was changed.
+**Since 2026-12-27 a pass reloads systemd once and watches its containers together**: 100 hosted services are applied
+in 52 s and not 441, 300 in under 3 minutes and not 26. See "One reload a pass" below; the rest of this page is the
+study as it was made, before that.
 
 **In short.** Names led to somebody else's machine cost nearly nothing: 3000 apply in 3 s and hold
 0.05 MB each. Small containers run well up to about 300 on the settings a distribution ships;
@@ -88,6 +91,33 @@ then systemd reads them once and starts the units 16 at a time, without the 3 se
 **A way to add one container today:** `config sites --file F --only NAME`, then `run up`: 20 s with
 1000 services (19.9 to 20.5) instead of 331, 7 s with 300 instead of 82. It starts the container
 alone; its name is led to it by the next full apply.
+
+### One reload a pass
+
+The first two changes of "What would help", made on 2026-12-27 and measured with the same scripts, in a VM
+made the same way, the old and the new version one after the other in it. Seconds; the first apply was run once, the others
+three times (median).
+
+| | first, before | first, after | no change, before | after | add one, before | after |
+|---|---|---|---|---|---|---|
+| hosted, 100 | 441 | **52** | 20 | 17 | 31 | 23 |
+| hosted, 100, 16 at once | 128 | **21** | 3.4 | 3.5 | 11 | 8.3 |
+| hosted, 300 | 1580 | **159** | 63 | 60 | 80 | 68 |
+| hosted, 300, 16 at once | 614 | **65** | 12 | 13 | 28 | 17 |
+
+- systemd's reloads, counted in its journal over a whole step (a first apply, three with no change, three that add one,
+  three with `--only`): 128 before and 11 after with 100 services, 328 and 11 with 300. Four of those are the script's own.
+- With 16 at once it is now faster than the target measured with `--bulk` (23 and 81 s), probably because the files are
+  written 16 at a time too.
+- With no change nothing is gained: salmon still asks about each container (0.2 s each).
+- `--only NAME` takes what it did, 5 s with 100 and 7 to 8 with 300: one container, one reload, the 3 seconds.
+- **`run down` is as slow as it was**: 151 s for 100. It removes a file, reloads, and goes on to the next.
+- Also tried there, with 20 services: the new version over what the old one had applied restarted nothing and reloaded nothing;
+  ten changed at once took one reload, and those ten alone were restarted; a `run up` killed just after the files were written,
+  and then a `daemon-reload` by somebody else, left 20 services with their old definition, and the next `run up` restarted
+  all 20; of six added, one whose program exits failed under its own name and the five others came up.
+
+Not measured again: 1000 services.
 
 Taking all services away has the same cost per container: `run down` took 13 s for 10 hosted
 services and 141 to 143 s for 100. Larger steps were cleared without salmon.
@@ -231,8 +261,9 @@ the same for 18 MB.
 
 ## What would help, in order
 
-1. One `daemon-reload` for a pass rather than one per container, going up and down.
-2. The 3 second hold for all containers together, or `--max-concurrency` for `run up`: today only
+1. One `daemon-reload` for a pass rather than one per container, going up and down. *Done going up; `run down` still
+   does one per container.*
+2. The 3 second hold for all containers together (*done*), or `--max-concurrency` for `run up`: today only
    `run serve --once` starts more than one at a time.
 3. A sysctl node with the three kernel settings, for a machine that declares more than 100
    containers (`Nodes/Sysctl.hs` exists), and more than one network past 1000.

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+* **`run up` and `run serve` write every unit file of a pass before they start a service, and reload systemd once for all of them**
+  (`Salmon.Op.Gather`), not once or twice a service; not at all when systemd holds the unit as written. Nothing renders
+  differently and no running service is restarted by the upgrade. What to expect: nothing starts until every quadlet's image
+  is pulled; a file that can't be written still blocks its own service only.
+* Quadlet: containers with a `containerReady` are watched at the same time (`Salmon.Op.Aside`), also in the sequential
+  `run up`, so another node's `Eval` can be reported between a container's `Eval` and its `Done`.
+* `Systemd.systemdService` and `Job.timerUnit`: a unit whose file changed is restarted by the next pass even when something else
+  has reloaded systemd in between; it was skipped. salmon keeps a small note per such unit under `/run/salmon/outdated-units`.
+* Units are enabled without having systemd reload (`Systemd.enablingUnit`), and not again when their link is there.
+* `Salmon.Op.PassHint`, `Salmon.Builtin.Together` (new). Breaking for code that builds or matches these: `Dag` gained
+  `dagGatherings`, `SystemCtlCall` gained `EnableOffline`, and `Job.reloadAndRequireLoaded` takes the question to ask first.
 * `Rsync.receiveFileAsRootWith` (new): `receiveFileWith`, read under `sudo` at the other end. Breaking for code that matches
   `RsyncCommand`, which gained `ReceiveFileAsRoot`.
 * `run serve --follow-switch DIR` (new, off by default): a signed document may name the binary that applies it, and the

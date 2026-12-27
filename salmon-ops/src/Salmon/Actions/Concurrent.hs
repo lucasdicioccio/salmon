@@ -72,8 +72,8 @@ module Salmon.Actions.Concurrent (
 
 import Control.Concurrent.Async (forConcurrently_)
 import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
-import Control.Monad (forM_, unless)
+import Control.Concurrent.STM (TVar, atomically, check, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Dynamic (Dynamic)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -82,7 +82,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as Text
 import GHC.Records (HasField)
 
-import Salmon.Actions.UpDown (CheckResult (..), Gate, Outcome (..), Report (..), Requirement (..), containedIn, notUp, reportContained, requirement, runCheck, trySync)
+import Salmon.Actions.UpDown (CheckResult (..), Gate, Outcome (..), Report (..), Requirement (..), containedIn, notUp, reportContained, requirement, runCheck, standingGatherings, trySync)
 import Salmon.Op.Actions (Act (..))
 import Salmon.Op.Concurrency (ConcurrencyLimit, withConcurrencyLimit)
 import Salmon.Op.Dag (Dag)
@@ -138,7 +138,7 @@ upDagConcurrentOutcome ::
     Dag ext ->
     IO Outcome
 upDagConcurrentOutcome gate r boxes limit dag =
-    walkConcurrent TurnUp r boxes limit dag Dag.dependenciesOf Dag.dependantsOf (containedIn dag) apply
+    walkConcurrent TurnUp r boxes limit dag (Dag.dagGatherings dag) Dag.dependenciesOf Dag.dependantsOf (containedIn dag) apply
   where
     apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled
     apply say status act instructions = do
@@ -196,7 +196,7 @@ downDagConcurrent ::
     IO Bool
 downDagConcurrent gate r boxes limit dag =
     -- nothing is contained going down, as in 'UpDown.downDag'
-    (== PassConverged) . outcomeVerdict <$> walkConcurrent TurnDown r boxes limit dag Dag.dependantsOf Dag.dependenciesOf (const False) apply
+    (== PassConverged) . outcomeVerdict <$> walkConcurrent TurnDown r boxes limit dag [] Dag.dependantsOf Dag.dependenciesOf (const False) apply
   where
     apply :: Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled
     apply say status act instructions = do
@@ -257,6 +257,11 @@ asked it to try ('Skipped'), 'NotReached' that it is not, and why.
 is not recorded where its neighbours look, so they proceed; the pass's verdict
 and the 'Contained' reports come from 'UpDown.reportContained' over every node
 that did not settle as wanted, after the walk.
+
+The gatherings are 'UpDown.walk''s too: waited for beside the neighbours, and
+never a reason to be blocked. Each has a count of the nodes still to settle
+and a flag for when there is none, so that those waiting wake once and not
+at every node.
 -}
 walkConcurrent ::
     forall ext.
@@ -266,14 +271,26 @@ walkConcurrent ::
     Map Ref Mailbox ->
     Maybe ConcurrencyLimit ->
     Dag ext ->
+    [Dag.Gathering] ->
     (Dag ext -> Ref -> [Ref]) ->
     (Dag ext -> Ref -> [Ref]) ->
     (Ref -> Bool) ->
     (Say ext -> TVar Status -> Act ext -> [Instruction] -> IO Settled) ->
     IO Outcome
-walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
+walkConcurrent dir r boxes limit dag gathered waitsOn releases contained apply = do
     let order = Dag.dagOrder dag
     let stuckRefs = Dag.stuck waitsOn dag
+
+    gates <- forM (standingGatherings dag gathered) $ \(Dag.Gathering first next) -> do
+        left <- newTVarIO (Set.size first)
+        open <- newTVarIO False
+        pure (first, next, left, open)
+    let gatesBefore = Map.fromListWith (<>) [(aref, [open]) | (_, next, _, open) <- gates, aref <- Set.toList next]
+        gatesOf = Map.fromListWith (<>) [(aref, [(left, open)]) | (first, _, left, open) <- gates, aref <- Set.toList first]
+        passed aref = forM_ (Map.findWithDefault [] aref gatesOf) $ \(left, open) -> do
+            n <- subtract 1 <$> readTVar left
+            writeTVar left n
+            when (n == 0) (writeTVar open True)
 
     statuses <- Map.fromList <$> traverse (\aref -> (,) aref <$> newStatus dir) order
     -- nodes that did not reach what this pass wanted, and why. Read by a node's
@@ -296,12 +313,14 @@ walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
         atomically $ do
             modifyTVar' failedVar (Map.insert aref Question.failure)
             modifyTVar' notOkVar (Map.insert aref Question.failure)
+            passed aref
 
     forConcurrently_ [aref | aref <- order, Set.notMember aref stuckRefs] $ \aref ->
         forM_ (Dag.representativeOf dag aref) $ \act -> do
             let status = statuses Map.! aref
             let neighbours = waitsOn dag aref
             atomically (waitStability dir Stable [statuses Map.! n | n <- neighbours])
+            forM_ (Map.findWithDefault [] aref gatesBefore) $ \open -> atomically (readTVar open >>= check)
             blocked <- failedAmong failedVar neighbours
             outcome <-
                 case blocked of
@@ -341,6 +360,7 @@ walkConcurrent dir r boxes limit dag waitsOn releases contained apply = do
                         pure cr
                 modifyTVar' status $ \st ->
                     st{statusStability = Stable, statusCheck = verdict}
+                passed aref
 
     notOk <- readTVarIO notOkVar
     reportContained (ReporterM say) dag contained (releases dag) notOk

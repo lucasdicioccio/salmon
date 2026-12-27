@@ -193,6 +193,10 @@ library
                    , Salmon.Op.CardTemplate
                    , Salmon.Op.PassPhase
                    , Salmon.Op.PassPhase.Tag
+                   , Salmon.Op.PassHint
+                   , Salmon.Op.Gather
+                   , Salmon.Op.Aside
+                   , Salmon.Builtin.Together
                    , Salmon.Op.Concurrency
                    , Salmon.Op.Dag
                    , Salmon.Op.Guard
