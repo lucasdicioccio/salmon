@@ -1,0 +1,9 @@
+--- ma/src/Salmon/Builtin/Nodes/Debian/Package.purs
++++ mb/src/Salmon/Builtin/Nodes/Debian/Package.purs
+@@ -157,5 +157,4 @@
+     STArray.unsafeFreeze out
+   new i = fromMaybe joint (Array.index renumbered i)
+   old = edgeList dag
+-  -- through a Set: `Array.nub` is quadratic under purust (see the report)
+-  edges = Array.fromFoldable (Set.fromFoldable (Array.filter (\e -> e.a /= e.b) (Array.zipWith (\a b -> { a: new a, b: new b }) old.dependency old.dependant)))
++  edges = Array.nub (Array.filter (\e -> e.a /= e.b) (Array.zipWith (\a b -> { a: new a, b: new b }) old.dependency old.dependant))

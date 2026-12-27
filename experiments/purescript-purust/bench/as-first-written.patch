@@ -1,0 +1,65 @@
+--- a/src/Main.purs
++++ b/src/Main.purs
+@@ -50,6 +50,10 @@
+       case parseShape shape, Int.fromString size of
+         Just sh, Just n -> expandStrict shape sh n
+         _, _ -> usage
++    [ "dedup", how, size, rounds ] ->
++      case Int.fromString size, Int.fromString rounds of
++        Just n, Just k -> dedup how n k
++        _, _ -> usage
+     [ "int" ] -> ints
+     _ -> usage
+ 
+@@ -205,6 +209,26 @@
+   t1 <- nowMs
+   log ("time: expand-strict=" <> ms (t1 - t0))
+ 
++-- | Drop the duplicates of `n` two-field records, `rounds` times: through
++-- | `Array.nub` (`nubBy` on the records' own order) or through a `Set`.
++dedup :: String -> Int -> Int -> Effect Unit
++dedup how n rounds = do
++  t0 <- nowMs
++  total <- go 0 0
++  log ("kept=" <> show total)
++  t1 <- nowMs
++  log ("mem: dedup-" <> how <> " " <> show n <> " fold=" <> ms ((t1 - t0) / Int.toNumber rounds) <> " peak=0")
++  where
++  -- each round starts from another number, after an effect: nothing to share
++  go i total
++    | i == rounds = pure total
++    | otherwise = nowMs >>= \_ -> go (i + 1) (total + kept (map (pair i) (Array.range 1 n)))
++  pair i j = { a: i + j, b: j }
++  kept :: Array { a :: Int, b :: Int } -> Int
++  kept xs = case how of
++    "set" -> Array.length (Array.fromFoldable (Set.fromFoldable xs))
++    _ -> Array.length (Array.nub xs)
++
+ -- | What `Int` is: PureScript specifies 32-bit wrapping arithmetic.
+ ints :: Effect Unit
+ ints = do
+--- a/src/Salmon/Op/Dag.purs
++++ b/src/Salmon/Op/Dag.purs
+@@ -161,16 +161,12 @@
+     folded
+       { nodes = foldlWithIndex (\r nodes v -> Map.insert r (fst v) nodes) folded.nodes verdicts
+       , conflicts =
+-          -- Newest first, as Haskell's reversed comprehension gives. Written
+-          -- as a fold: the same thing in the List monad (a do block over
+-          -- dagOrder) was quadratic once compiled by purust (see the study).
+-          foldl
+-            ( \acc r -> case Map.lookup r verdicts of
+-                Nothing -> acc
+-                Just (Tuple winner losers) -> foldl (\acc' loser -> { ref: r, kept: winner, replaced: loser } : acc') acc losers
+-            )
+-            Nil
+-            (dagOrder folded)
++          -- Newest first: the Haskell comprehension, reversed, as it is there.
++          List.reverse do
++            r <- dagOrder folded
++            Tuple winner losers <- List.fromFoldable (Map.lookup r verdicts)
++            loser <- losers
++            pure { ref: r, kept: winner, replaced: loser }
+       }
+   where
+   walked :: Walk { ref :: Ref | r }

@@ -6,7 +6,8 @@ compiler), and a Haskell program that prints the same lines from salmon's own co
 `migrator/`, a port of `salmon-migrator` on top of it, with the operations it needs. It is the
 experiment behind `specs/purescript-purust-study.md` (round one: the core) and
 `specs/purescript-purust-round-two.md` (round two: memory, and the migrator), which have the
-findings and the recommendations. Read those first. To run the comparison of the two again, with
+findings and the recommendations, and `specs/purescript-purust-round-three.md` (purust 1.1.0 and 1.2.0
+measured with the same programs, and the code as it was first written). Read those first. To run the comparison of the two again, with
 this purust or another, go straight to "The comparison".
 
 **This is not a salmon package.** It is outside `cabal.project`, outside the `rs/` cargo workspace
@@ -30,10 +31,12 @@ fetched by the steps below, at the pins recorded here.
 | `migrator/` | the port of `salmon-migrator`: a package of its own over `src/Salmon/`, its Rust (`src/Salmon/Host.rs`), and the scripts that compare it with the Haskell binary (`test/`) |
 | `haskell-ref/` | the same commands over salmon's own `Salmon.Op.*` and `Test.GraphFixture`; a cabal project of its own |
 | `probes/aff/` | two CPU-bound `Aff` fibers and an `AVar`, to see whether fibers run in parallel |
+| `probes/typecheck/` | small programs `purs` accepts or rejects, to compare purust's frontend with it (round three) |
+| `probes/serve/` | an HTTP server on a Unix socket, TCP or TLS that handles signals, as a static musl binary (round three) |
 | `spago.yaml` | the manifest purust reads, with the purust library ports pinned by commit |
 | `registry/spago.yaml` | the same package against the plain PureScript registry, for `purs` and Node |
 | `Containerfile` | Rust, the cross targets, qemu-user and GNU time, pinned by image digest |
-| `bench/` | the comparison with Haskell: `compare.sh` runs all of it, `Containerfile` builds the one image it runs in, `measure.sh` is what runs there, `summary.py` makes the tables |
+| `bench/` | the comparison with Haskell: `compare.sh` runs all of it, `Containerfile` builds the one image it runs in, `measure.sh` is what runs there, `summary.py` makes the tables; `checks.sh` is the type checks, the edit loop and `--locked`; the `*as-first-written.patch` files take two workarounds out |
 
 ## Pins
 
@@ -49,6 +52,17 @@ fetched by the steps below, at the pins recorded here.
 | crates | `mimalloc 0.1.52` and its build dependencies; the Aff probe adds `tokio 1.55.0`; the migrator the four in `migrator/Cargo.toml`, and `ryu-js 1.0.4` through the JSON port |
 
 The purust binary is a prebuilt release (440 MB). It was not rebuilt from source.
+
+Those are the pins of rounds one and two and of the steps below. Round three used two later releases, with the
+library ports each records:
+
+| what | pin |
+|---|---|
+| purust 1.1.0 | commit `086b0d44e201e67e6f4e0f5d76b1c0a8e98b02ac`, `purust-1.1.0-linux-amd64`, sha256 `ddc170c29fbd50de3460c08b8777b103b6ee6ce532e0b512e4ac6fb7a5ba644c` |
+| purust 1.2.0 | commit `8a84f0e9d7bc2c3fd0e07fc58d5270ec7b33077e`, `purust-1.2.0-linux-amd64`, sha256 `53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c` |
+
+`gh attestation verify purust-1.2.0-linux-amd64 -R 0x000000000000000000001/purust` checks that a release was built by
+that repository's workflow from its tag.
 
 ## Reproducing
 
@@ -143,38 +157,52 @@ run pasta docker.io/library/node:22-bookworm sh -c \
 bench/compare.sh "$HOME/purust-results"
 ```
 
-That builds one image with round one's port (from its own commit, with a `mem` command added), round
-two's port and the Haskell reference, runs them in it under one set of limits (4 CPUs, 8 GB, no swap,
-no network, nothing mounted), and writes the rows (`*.tsv`) and the tables (`summary.md`). The
-programs run one at a time and take turns on each graph, five rounds, each round starting with
-another program. It needs podman, git with this repository's history, python3, about 20 GB of disk
-and **an otherwise idle machine**: the load before every run is in the rows. On an 8-thread 2.8 GHz
-Xeon the build takes about 25 minutes and the measurements about 1 h 45. It fails when a run fails
-or when two programs disagree on a result.
+That builds one image with, for each purust, round one's port (from its own commit, with a `mem` command added), the
+same without its workaround for `List`'s bind (`first`), round two's port, and the migrator with and without its
+workaround for `Array.nub`; and the Haskell reference. It runs them under one set of limits (4 CPUs, 8 GB, no swap,
+no network, nothing mounted), **every program pinned to one CPU core**, and writes the rows (`*.tsv`) and the tables
+(`summary.md`). The programs run one at a time and take turns on each graph, five rounds, each round starting with
+another program. It needs podman, git with this repository's history, python3, about 30 GB of disk and **an otherwise
+idle machine**: the load before every run is in the rows. On an 8-thread 2.8 GHz Xeon, with two purusts, the build takes about
+three quarters of an hour and the measurements about two and a half. It fails when a run fails or when two programs disagree on a result.
 
-With another purust:
+With other purusts, side by side:
 
 ```sh
-PURUST_VERSION=1.1.0 PURUST_SHA256=<of purust-1.1.0-linux-amd64> bench/compare.sh OUT
-PURUST_COMMIT=<sha> bench/compare.sh OUT      # through the JavaScript build in its repository
+PURUSTS="1.2.0=<sha256 of purust-1.2.0-linux-amd64> 1.3.0=<...>" bench/compare.sh OUT
+PURUSTS=<commit> bench/compare.sh OUT      # through the JavaScript build in its repository
 STEPS="mem summary" RUNS=7 bench/compare.sh OUT   # some steps, on the image already built
+CORE= bench/compare.sh OUT                 # not pinned
 ```
 
-`bench/results/purust-1.0.0/` holds the rows behind both studies, to compare a later purust with:
-`python3 bench/summary.py bench/results/purust-1.0.0` prints their tables.
+Before round three nothing was pinned, and round one's port was not run on the chain of 1 000 000, where 1.0.0 overflows
+its stack: with that release the script now reports those runs as failed. `bench/results/purust-1.0.0/` holds the rows
+behind the first two studies and `bench/results/round-three/` those of the third: `python3 bench/summary.py DIR` prints
+their tables.
 
-The library ports move to the commits that purust records in its `bootstrap-sources.json`; the build
-prints each one that changed, and `facts.tsv` lists what was used. The commit form needs no release: it runs the compiler's
-own JavaScript build, `bin/purust.js`, as committed there, which can be older than the sources beside it.
-Tried with `086b0d4` (2026-12-23): eight ports moved, everything built and gave equal results.
-A purust that wants another package set needs `registry:` changed in `spago.yaml` by hand.
+The library ports move to the commits that each purust records in its `bootstrap-sources.json`; `facts.tsv` lists what
+was used. The commit form needs no release: it runs the compiler's own JavaScript build, `bin/purust.js`, as committed
+there, which can be older than the sources beside it. A purust that wants another package set needs `registry:` changed
+in `spago.yaml` by hand.
 
 What the columns are: `fold` runs `fold SHAPE SIZE ...` of either program, which folds and then checks
 the result, keeping everything alive; `mem` runs the fold alone and reads the process's own peak
 (`VmHWM`) when it is done. The time is each program's own clock around the expansion and the fold.
 `haskell-c` is GHC's compacting collector and `haskell-A64m` a 64 MB nursery in place of 4 MB;
 `round1-refs` is round one's fold with round two's `Ref`, `compact-lazy` and `compact` are
-`DagCompact.purs` on a graph in `Lazy` and in `Later`.
+`DagCompact.purs` on a graph in `Lazy` and in `Later`. `NAME@1.2.0` is that program through purust 1.2.0. The head of
+`bench/measure.sh` says what `conflicts`, `dedup` and `tree` are.
+
+The type checks, the edit loop and `--locked` run in other targets of the same `Containerfile`:
+
+```sh
+cd bench
+for t in compilers edit haskell; do STEPS=build TARGET=$t IMAGE=localhost/purs-$t ./compare.sh OUT; done
+in_() { img=$1; shift; podman run --rm --network=none --cpus=4 --memory=8g --memory-swap=8g --cap-drop=ALL \
+  --security-opt=no-new-privileges -e CASES="$(tar cz -C ../probes typecheck | base64 -w0)" \
+  --entrypoint bash localhost/purs-$img -c "$(cat checks.sh)" checks.sh "$@"; }
+in_ compilers typecheck; in_ edit edit 5; in_ haskell edit-haskell 5; in_ edit locked
+```
 
 What stays resident after folding and forgetting, 100 times:
 
@@ -240,9 +268,16 @@ run none  $I sh -c 'cd /w/aff/output/purust_output && cargo build --release --of
   && ./target/release/purust_output'
 ```
 
+### The server probe
+
+```sh
+podman build -t localhost/purs-serve --build-arg COMPILERS=localhost/purs-compilers probes/serve
+podman run --rm --network=none --cap-drop=ALL --cpus=4 --memory=4g localhost/purs-serve
+```
+
 ### Cleaning up
 
-`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1 localhost/salmon-purs-compare:v1.0.0` and
-remove `$W`. The comparison's build also leaves untagged layers of about 9 GB, which make the next build
+`podman rmi localhost/salmon-purs-study:1 localhost/salmon-purs-pg:1 localhost/salmon-purs-compare:1.1.0_1.2.0` and
+remove `$W`. The comparison's build also leaves untagged layers of about 20 GB, which make the next build
 short: `podman image prune` drops them. `haskell-ref/dist-newstyle/` is
 ignored by git.

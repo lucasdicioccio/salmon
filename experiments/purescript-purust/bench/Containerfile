@@ -1,43 +1,59 @@
-# One image with every program the comparison runs: round one's port, round
-# two's port and the Haskell reference. compare.sh makes the build context and
-# passes the arguments. Everything is compiled in here, with no network and no
-# mount; only the steps that fetch have a network.
+# One image with every program the comparison runs: the Haskell reference and,
+# for each purust asked for, round one's port, round one's port as first
+# written, round two's port, and the migrator's graph with and without its
+# workaround. compare.sh makes the build context and passes the arguments.
+# Everything is compiled in here, with no network and no mount; only the steps
+# that fetch have a network.
+#
+# Other targets: `compilers` has them and the PureScript sources, `edit` has
+# the crates as well. checks.sh runs in both.
 
 # --- PureScript to Rust ------------------------------------------------------
-FROM docker.io/library/node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS purescript
+FROM docker.io/library/node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS compilers
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl && rm -rf /var/lib/apt/lists/*
 RUN mkdir /npm && cd /npm && npm install --no-audit --no-fund spago@1.0.6 purescript@0.15.17
 ENV PATH=/npm/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# A release (PURUST_VERSION and the SHA-256 of its linux-amd64 binary), or a
-# commit (PURUST_COMMIT), run through the JavaScript build of itself that
-# purust keeps in its repository.
-ARG PURUST_VERSION PURUST_SHA256 PURUST_COMMIT=
+# Each is VERSION=SHA256, a release and the SHA-256 of its linux-amd64 binary,
+# or a commit, run through the JavaScript build of itself that purust keeps in
+# its repository.
+ARG PURUSTS
 RUN set -eu; repo=https://github.com/0x000000000000000000001/purust; \
-  git clone --quiet --filter=blob:none "$repo.git" /purust; \
-  git -C /purust checkout --quiet --detach "${PURUST_COMMIT:-v$PURUST_VERSION}"; \
-  if [ -z "$PURUST_COMMIT" ]; then \
-    curl -fsSL -o /purust/bin/purust-native "$repo/releases/download/v$PURUST_VERSION/purust-$PURUST_VERSION-linux-amd64"; \
-    echo "$PURUST_SHA256  /purust/bin/purust-native" | sha256sum -c; chmod +x /purust/bin/purust-native; \
-  fi
+  for p in $PURUSTS; do v=${p%%=*}; at=v$v; [ "$v" = "$p" ] && at=$v; \
+    git clone --quiet --filter=blob:none "$repo.git" /purust/$v; \
+    git -C /purust/$v checkout --quiet --detach "$at"; \
+    if [ "$v" != "$p" ]; then \
+      curl -fsSL -o /purust/$v/bin/purust-native "$repo/releases/download/v$v/purust-$v-linux-amd64"; \
+      echo "${p#*=}  /purust/$v/bin/purust-native" | sha256sum -c; chmod +x /purust/$v/bin/purust-native; \
+    fi; done
 COPY pins.mjs /pins.mjs
-COPY round1 /round1
-COPY round2 /round2
-RUN set -eu; for r in /round1 /round2; do cd $r; node /pins.mjs /purust/bootstrap-sources.json spago.yaml; spago fetch; done
-RUN --network=none set -eu; export HOME=/tmp; \
-  for r in /round1 /round2; do cd $r; /purust/bin/purust --main Main; done; \
-  { echo "purust: $(/purust/bin/purust --version 2>/dev/null | head -1), source $(git -C /purust rev-parse HEAD)${PURUST_COMMIT:+ (its JavaScript build)}"; \
-    grep -h -A1 'git: ' /round2/spago.yaml | paste - - - | awk '{print "port: " $2 " " $4}'; } > /versions
+COPY src /src
+RUN set -eu; for v in $(ls /purust); do mkdir -p /b/$v; cp -r /src/. /b/$v/; \
+  for r in /b/$v/*; do cd $r; node /pins.mjs /purust/$v/bootstrap-sources.json spago.yaml; spago fetch; done; done
+
+FROM compilers AS purescript
+RUN --network=none set -eu; export HOME=/tmp; mkdir -p /versions; \
+  for v in $(ls /purust); do \
+    { echo "purust $v: $(/purust/$v/bin/purust --version 2>/dev/null | head -1), source $(git -C /purust/$v rev-parse HEAD)$([ -x /purust/$v/bin/purust-native ] || echo ' (its JavaScript build)')"; \
+      grep -h -A1 'git: ' /b/$v/round2/spago.yaml | paste - - - | awk -v v=$v '{print "port " v ": " $2 " " $4}'; } > /versions/purust-$v; \
+    for r in round1 first round2; do cd /b/$v/$r; /purust/$v/bin/purust --main Main; done; \
+    for r in mig mig-first; do cd /b/$v/$r; /purust/$v/bin/purust --main Migrator.Main --single-threaded; done; \
+  done
 
 # --- Rust to binaries --------------------------------------------------------
 FROM docker.io/library/rust:1-trixie@sha256:8bece81029a52ffc1e021b36a8488a00df85aed23332054ac1040d83d6f23e16 AS rust
-COPY --from=purescript /round1/output/purust_output /round1
-COPY --from=purescript /round2/output/purust_output /round2
-RUN cargo fetch --manifest-path /round1/Cargo.toml && cargo fetch --manifest-path /round2/Cargo.toml
-RUN --network=none set -eu; \
-  for r in round1 round2; do cargo build --release --offline --manifest-path /$r/Cargo.toml; \
-    install -s -D /$r/target/release/purust_output /out/$r; \
-    { rustc --version; sed -n '/^\[profile.release\]/,/^$/p' /$r/Cargo.toml | paste -s -d' '; \
-      grep -A1 'name = ".*mimalloc' /$r/Cargo.lock | grep -v -- -- | paste - -; } | sed "s/^/$r: /" >> /out/versions; done
+COPY --from=purescript /b /b
+RUN set -eu; for d in /b/*/*/output/purust_output; do cargo fetch --manifest-path $d/Cargo.toml; done
+RUN --network=none set -eu; mkdir -p /out; \
+  for d in /b/*/*/output/purust_output; do r=${d%/output/*}; r=${r#/b/}; \
+    cargo build --release --offline --manifest-path $d/Cargo.toml; \
+    install -s -D $d/target/release/purust_output /out/purust/$r; \
+    { rustc --version; sed -n '/^\[profile.release\]/,/^$/p' $d/Cargo.toml | paste -s -d' '; \
+      grep -A1 'name = ".*mimalloc' $d/Cargo.lock | grep -v -- -- | paste - -; } | sed "s|^|$r: |" >> /out/versions; \
+    rm -rf $d/target; done
+
+# --- for checks.sh -----------------------------------------------------------
+FROM rust AS edit
+COPY --from=purescript /purust /purust
 
 # --- the Haskell reference ---------------------------------------------------
 FROM docker.io/library/haskell:9.10.3-slim-bookworm@sha256:61f92129747dfe41ce9d701e7b1ed04cdd82248466abc8757067fe5fab748633 AS haskell
@@ -50,12 +66,12 @@ RUN --network=none set -eu; cabal build --offline salmon-purs-ref; \
   { ghc --version; grep ghc-options: *.cabal; echo "optimisation: cabal's default, -O1"; } | sed 's/^ */haskell: /' > /out/versions
 
 # --- what runs ---------------------------------------------------------------
-FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS bench
 RUN apt-get update && apt-get install -y --no-install-recommends time libgmp10 zlib1g libgcc-s1 && rm -rf /var/lib/apt/lists/*
-COPY --from=purescript /versions /versions/purust
+COPY --from=purescript /versions /versions/
 COPY --from=rust /out/versions /versions/rust
 COPY --from=haskell /out/versions /versions/haskell
-COPY --from=rust /out/round1 /out/round2 /bench/
+COPY --from=rust /out/purust /bench/purust
 COPY --from=haskell /out/haskell /bench/
-COPY measure.sh /bench/
+COPY measure.sh chain.sh /bench/
 ENTRYPOINT ["/bench/measure.sh"]

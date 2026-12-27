@@ -7,6 +7,10 @@ rewrite salmon, which the owner agreed with. This round answers two narrower que
 memory be brought down with other data structures, and can real operations be written in it, without
 STM, up to a working `salmon-migrator`?
 
+**Later:** `specs/purescript-purust-round-three.md` measures purust 1.1.0 and 1.2.0, where `Array.nub` is
+linear and the short `Ref` costs much less. The
+figures and defects below are those of 1.0.0.
+
 **Corrected on 2026-12-24.** The first version timed the ports in a container on a busy laptop and
 Haskell directly on it, one program after the other while the load fell. The fold times and memory
 below were measured again in one container image, under the same limits, in turns, on an idle machine. The

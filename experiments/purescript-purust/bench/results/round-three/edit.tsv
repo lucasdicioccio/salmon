@@ -1,0 +1,143 @@
+# what, round, exit, seconds, load before the next
+1.1.0:release cold	1	0	73.25	3.07
+1.1.0:release nothing-changed	1	0	1.75	2.99
+1.1.0:release Main-changed	1	0	30.68	3.21
+1.1.0:release Dag-changed	1	0	31.95	3.36
+# 1.1.0:release, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.1.0:release: binary of 6086952 bytes
+1.1.0:dev cold	1	0	30.43	3.12
+1.1.0:dev nothing-changed	1	0	1.23	2.95
+1.1.0:dev Main-changed	1	0	6.24	2.79
+1.1.0:dev Dag-changed	1	0	2.92	2.79
+# 1.1.0:dev, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.1.0:dev: binary of 15421200 bytes
+1.2.0:release cold	1	0	64.81	3.45
+1.2.0:release nothing-changed	1	0	0.56	3.45
+1.2.0:release Main-changed	1	0	24.12	3.28
+1.2.0:release Dag-changed	1	0	27.10	3.35
+# 1.2.0:release, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.2.0:release: binary of 4926960 bytes
+1.2.0:dev cold	1	0	27.22	3.33
+1.2.0:dev nothing-changed	1	0	0.50	3.33
+1.2.0:dev Main-changed	1	0	3.50	3.15
+1.2.0:dev Dag-changed	1	0	1.84	3.15
+# 1.2.0:dev, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.2.0:dev: binary of 11637976 bytes
+1.2.0:dev-daemon cold	1	0	27.77	3.14
+1.2.0:dev-daemon nothing-changed	1	0	0.02	3.14
+1.2.0:dev-daemon Main-changed	1	0	3.16	3.05
+1.2.0:dev-daemon Dag-changed	1	0	2.11	3.05
+# 1.2.0:dev-daemon, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.2.0:dev-daemon: binary of 11637976 bytes
+# purust daemon running (pid=12916, uptime=35781ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.2.0:release-daemon cold	1	0	65.71	3.44
+1.2.0:release-daemon nothing-changed	1	0	0.02	3.44
+1.2.0:release-daemon Main-changed	1	0	24.79	3.27
+1.2.0:release-daemon Dag-changed	1	0	27.74	3.35
+# 1.2.0:release-daemon, result of a fold: fd023f59f6efdb3befa6b8d4c7ed70f1  -
+# 1.2.0:release-daemon: binary of 4926960 bytes
+# purust daemon running (pid=16177, uptime=118387ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.1.0:dev cold	2	0	30.54	3.25
+1.1.0:dev nothing-changed	2	0	1.07	3.25
+1.1.0:dev Main-changed	2	0	5.19	3.07
+1.1.0:dev Dag-changed	2	0	3.11	3.07
+1.2.0:release cold	2	0	65.26	3.54
+1.2.0:release nothing-changed	2	0	0.41	3.33
+1.2.0:release Main-changed	2	0	24.95	3.64
+1.2.0:release Dag-changed	2	0	27.06	3.71
+1.2.0:dev cold	2	0	27.17	3.42
+1.2.0:dev nothing-changed	2	0	0.40	3.22
+1.2.0:dev Main-changed	2	0	2.94	3.22
+1.2.0:dev Dag-changed	2	0	1.86	3.22
+1.2.0:dev-daemon cold	2	0	28.05	3.13
+1.2.0:dev-daemon nothing-changed	2	0	0.02	3.13
+1.2.0:dev-daemon Main-changed	2	0	2.78	2.96
+1.2.0:dev-daemon Dag-changed	2	0	2.26	2.96
+# purust daemon running (pid=29179, uptime=33118ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.2.0:release-daemon cold	2	0	66.13	3.59
+1.2.0:release-daemon nothing-changed	2	0	0.01	3.59
+1.2.0:release-daemon Main-changed	2	0	24.82	3.56
+1.2.0:release-daemon Dag-changed	2	0	27.73	3.39
+# purust daemon running (pid=32434, uptime=118702ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.1.0:release cold	2	0	72.80	3.49
+1.1.0:release nothing-changed	2	0	1.56	3.49
+1.1.0:release Main-changed	2	0	30.49	3.36
+1.1.0:release Dag-changed	2	0	32.58	3.52
+1.2.0:release cold	3	0	64.46	3.81
+1.2.0:release nothing-changed	3	0	0.45	3.81
+1.2.0:release Main-changed	3	0	24.11	3.52
+1.2.0:release Dag-changed	3	0	27.25	3.33
+1.2.0:dev cold	3	0	27.51	3.40
+1.2.0:dev nothing-changed	3	0	0.55	3.40
+1.2.0:dev Main-changed	3	0	3.00	3.21
+1.2.0:dev Dag-changed	3	0	2.14	3.21
+1.2.0:dev-daemon cold	3	0	27.74	3.43
+1.2.0:dev-daemon nothing-changed	3	0	0.02	3.43
+1.2.0:dev-daemon Main-changed	3	0	2.96	3.23
+1.2.0:dev-daemon Dag-changed	3	0	2.54	3.23
+# purust daemon running (pid=45371, uptime=33260ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.2.0:release-daemon cold	3	0	66.08	3.59
+1.2.0:release-daemon nothing-changed	3	0	0.02	3.59
+1.2.0:release-daemon Main-changed	3	0	24.89	3.37
+1.2.0:release-daemon Dag-changed	3	0	27.59	3.35
+# purust daemon running (pid=48626, uptime=118593ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.1.0:release cold	3	0	73.09	3.73
+1.1.0:release nothing-changed	3	0	1.58	3.59
+1.1.0:release Main-changed	3	0	30.17	3.48
+1.1.0:release Dag-changed	3	0	31.57	3.53
+1.1.0:dev cold	3	0	30.34	3.70
+1.1.0:dev nothing-changed	3	0	1.19	3.49
+1.1.0:dev Main-changed	3	0	5.68	3.29
+1.1.0:dev Dag-changed	3	0	3.00	3.29
+1.2.0:dev cold	4	0	27.31	3.44
+1.2.0:dev nothing-changed	4	0	0.60	3.44
+1.2.0:dev Main-changed	4	0	3.21	3.24
+1.2.0:dev Dag-changed	4	0	2.12	3.24
+1.2.0:dev-daemon cold	4	0	27.69	3.37
+1.2.0:dev-daemon nothing-changed	4	0	0.02	3.37
+1.2.0:dev-daemon Main-changed	4	0	3.40	3.37
+1.2.0:dev-daemon Dag-changed	4	0	2.11	3.18
+# purust daemon running (pid=61476, uptime=33243ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.2.0:release-daemon cold	4	0	65.60	3.54
+1.2.0:release-daemon nothing-changed	4	0	0.02	3.54
+1.2.0:release-daemon Main-changed	4	0	24.53	3.48
+1.2.0:release-daemon Dag-changed	4	0	28.63	3.49
+# purust daemon running (pid=64731, uptime=118785ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.1.0:release cold	4	0	73.18	3.63
+1.1.0:release nothing-changed	4	0	1.56	3.63
+1.1.0:release Main-changed	4	0	30.33	3.68
+1.1.0:release Dag-changed	4	0	31.59	3.45
+1.1.0:dev cold	4	0	30.47	3.16
+1.1.0:dev nothing-changed	4	0	1.23	3.16
+1.1.0:dev Main-changed	4	0	5.49	2.99
+1.1.0:dev Dag-changed	4	0	2.61	2.83
+1.2.0:release cold	4	0	65.42	3.65
+1.2.0:release nothing-changed	4	0	0.40	3.65
+1.2.0:release Main-changed	4	0	24.56	3.41
+1.2.0:release Dag-changed	4	0	27.23	3.52
+1.2.0:dev-daemon cold	5	0	27.91	3.55
+1.2.0:dev-daemon nothing-changed	5	0	0.02	3.55
+1.2.0:dev-daemon Main-changed	5	0	3.57	3.34
+1.2.0:dev-daemon Dag-changed	5	0	2.27	3.34
+# purust daemon running (pid=77614, uptime=33773ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.2.0:release-daemon cold	5	0	65.95	3.76
+1.2.0:release-daemon nothing-changed	5	0	0.02	3.76
+1.2.0:release-daemon Main-changed	5	0	25.24	3.67
+1.2.0:release-daemon Dag-changed	5	0	27.64	3.45
+# purust daemon running (pid=80869, uptime=118856ms, requests=4, workspaces=1, socket=/tmp/purust-daemon-0-41e320bc55dc.sock)
+1.1.0:release cold	5	0	73.38	3.54
+1.1.0:release nothing-changed	5	0	1.59	3.54
+1.1.0:release Main-changed	5	0	30.26	3.50
+1.1.0:release Dag-changed	5	0	32.07	3.54
+1.1.0:dev cold	5	0	29.79	3.92
+1.1.0:dev nothing-changed	5	0	1.36	3.92
+1.1.0:dev Main-changed	5	0	5.26	3.69
+1.1.0:dev Dag-changed	5	0	2.64	3.69
+1.2.0:release cold	5	0	65.03	3.76
+1.2.0:release nothing-changed	5	0	0.49	3.76
+1.2.0:release Main-changed	5	0	24.83	3.55
+1.2.0:release Dag-changed	5	0	26.87	3.40
+1.2.0:dev cold	5	0	27.14	3.42
+1.2.0:dev nothing-changed	5	0	0.41	3.42
+1.2.0:dev Main-changed	5	0	3.06	3.22
+1.2.0:dev Dag-changed	5	0	1.93	3.22

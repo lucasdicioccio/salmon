@@ -189,20 +189,21 @@ type Visits r =
 
 -- | Collapse a graph to one representative per `Ref`, visiting each node once
 -- | (once per distinct declaration of it). The rules, and which declaration
--- | wins, are those of the Haskell `foldDag`.
+-- | wins, are those of the Haskell `foldDag`. The row is `e` and not `r`:
+-- | purust 1.2.0 confuses an `r` here with the region of `ST.run`.
 foldDag
-  :: forall m r
+  :: forall m e
    . Deferred m
-  => (Act { ref :: Ref | r } -> Act { ref :: Ref | r } -> Boolean)
-  -> OpGraph m (Actions { ref :: Ref | r })
-  -> Dag { ref :: Ref | r }
+  => (Act { ref :: Ref | e } -> Act { ref :: Ref | e } -> Boolean)
+  -> OpGraph m (Actions { ref :: Ref | e })
+  -> Dag { ref :: Ref | e }
 foldDag same root = ST.run do
   table <- newTable
   acts <- STArray.new
   order <- STArray.new
   v <- newVisits
   -- the other declarations of a node declared in more than one way
-  others <- STRef.new (Map.empty :: Map Int (Array (Act { ref :: Ref | r })))
+  others <- STRef.new (Map.empty :: Map Int (Array (Act { ref :: Ref | e })))
   pending <- STArray.new
   _ <- STArray.push root pending
   -- depth first, predecessors in order, as the recursive walk goes
@@ -278,7 +279,7 @@ foldDag same root = ST.run do
   -- `acts` and `first` cover every number given out. A node named as a
   -- predecessor and not walked yet holds its successor's act until it is
   -- (every predecessor is walked: it was pushed).
-  growTo :: forall h. STArray h Int -> STArray h (Act { ref :: Ref | r }) -> Act { ref :: Ref | r } -> Table h -> ST h Unit
+  growTo :: forall h. STArray h Int -> STArray h (Act { ref :: Ref | e }) -> Act { ref :: Ref | e } -> Table h -> ST h Unit
   growTo first acts act table = do
     n <- STArray.length table.refs
     have <- STArray.length first

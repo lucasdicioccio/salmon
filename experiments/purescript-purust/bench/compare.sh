@@ -4,13 +4,15 @@
 #
 # usage: bench/compare.sh OUTPUT_DIR
 #
-#   PURUST_VERSION=1.0.0 PURUST_SHA256=...  the release to use (default: the studies')
-#   PURUST_COMMIT=...    a commit of purust instead, through its own JavaScript build
+#   PURUSTS="1.1.0=SHA256 1.2.0=SHA256"      the releases to use, side by side
+#                        (the default: round three's), or a commit of purust,
+#                        without "=", through its own JavaScript build
 #   RUNS=5  CPUS=4  MEMORY=8g                the published settings
-#   STEPS="build facts start fold mem limits summary"   or some of them
-#   FOLD=... MEM=...     other graphs, as SHAPE:SIZE:COLLISIONS_PER_MILLE
+#   CORE=3               every program is pinned to this one CPU; empty: not pinned
+#   STEPS="build facts start fold mem conflicts dedup tree limits summary"   or some
+#   FOLD=... MEM=... CONFLICTS=... DEDUP=... TREE=...   other graphs and sizes
 #
-# Needs podman, git and python3 (for the summary), about 20 GB of disk and an
+# Needs podman, git and python3 (for the summary), about 30 GB of disk and an
 # otherwise idle machine. A clone must have the history: round one's port is
 # taken from its own commit. Nothing is mounted in any container, and the
 # measurements run with no network.
@@ -20,36 +22,39 @@ here=$(cd "$(dirname "$0")" && pwd); exp=$(dirname "$here"); repo=$(git -C "$her
 mkdir -p "$1"; O=$(cd "$1" && pwd)
 
 ROUND_ONE=0c05a1e4   # the commit of specs/purescript-purust-study.md
-PURUST_COMMIT=${PURUST_COMMIT:-}
-if [ -z "${PURUST_VERSION:-}" ]; then
-  PURUST_VERSION=1.0.0 PURUST_SHA256=9e8f0e24502d1f0e6c4410dd5fd8e1c64ec45e992e344070842574a3867b4488
-fi
-if [ -z "$PURUST_COMMIT" ]; then : "${PURUST_SHA256:?the SHA-256 of purust-$PURUST_VERSION-linux-amd64}"; tag=v$PURUST_VERSION
-else tag=${PURUST_COMMIT:0:12}; PURUST_SHA256=; fi
+PURUSTS=${PURUSTS:-"1.1.0=ddc170c29fbd50de3460c08b8777b103b6ee6ce532e0b512e4ac6fb7a5ba644c 1.2.0=53607277894cfb6afd25b62d7ba8c1b40b2807e46b531a32a45e7512b9f27d9c"}
+tag=$(for p in $PURUSTS; do printf %s_ "${p%%=*}"; done); tag=${tag%_}
 IMAGE=${IMAGE:-localhost/salmon-purs-compare:$tag}
-RUNS=${RUNS:-5} CPUS=${CPUS:-4} MEMORY=${MEMORY:-8g}
-STEPS=${STEPS:-"build facts start fold mem limits summary"}
+RUNS=${RUNS:-5} CPUS=${CPUS:-4} MEMORY=${MEMORY:-8g} CORE=${CORE-3}
+STEPS=${STEPS:-"build facts start fold mem conflicts dedup tree limits summary"}
+TARGET=${TARGET:-bench}   # or `compilers`, `edit`, `haskell`: the images checks.sh wants
 
 build() {
   local ctx; ctx=$(mktemp -d); trap 'rm -rf "$ctx"' RETURN
-  cp "$here"/{Containerfile,pins.mjs,measure.sh} "$ctx/"
+  cp "$here"/{Containerfile,pins.mjs,measure.sh} "$exp/migrator/test/chain.sh" "$ctx/"
   # the Haskell reference and what it is built from, as they are in the work tree
   mkdir -p "$ctx/repo"
   (cd "$repo" && git ls-files -z salmon-core salmon-ops salmon-ops-recipes/test/Test/GraphFixture.hs \
       experiments/purescript-purust/haskell-ref | xargs -0 cp --parents -t "$ctx/repo")
   cp "$here/haskell.freeze" "$ctx/repo/experiments/purescript-purust/haskell-ref/cabal.project.freeze"
-  mkdir "$ctx/round2" && cp -r "$exp"/{src,spago.yaml} "$ctx/round2/"
+  mkdir -p "$ctx/src/round2" && cp -r "$exp"/{src,spago.yaml} "$ctx/src/round2/"
   # round one at its own commit, with a `mem` command added
-  mkdir "$ctx/round1" && git -C "$repo" archive "$ROUND_ONE:experiments/purescript-purust" src spago.yaml | tar x -C "$ctx/round1"
-  cp "$exp"/src/Fixture/Host.* "$ctx/round1/src/Fixture/"
-  (cd "$ctx/round1" && patch -p1 < "$here/round-one-mem.patch")
-  podman build -t "$IMAGE" --build-arg PURUST_VERSION="$PURUST_VERSION" --build-arg PURUST_SHA256="${PURUST_SHA256:-}" \
-    --build-arg PURUST_COMMIT="$PURUST_COMMIT" "$ctx"
+  mkdir "$ctx/src/round1" && git -C "$repo" archive "$ROUND_ONE:experiments/purescript-purust" src spago.yaml | tar x -C "$ctx/src/round1"
+  cp "$exp"/src/Fixture/Host.* "$ctx/src/round1/src/Fixture/"
+  (cd "$ctx/src/round1" && patch -p1 < "$here/round-one-mem.patch")
+  # the same without its workaround for `List`'s bind, and with a `dedup` command
+  cp -r "$ctx/src/round1" "$ctx/src/first" && (cd "$ctx/src/first" && patch -p1 < "$here/as-first-written.patch")
+  # the migrator, with and without its workaround for `Array.nub`
+  mkdir -p "$ctx/src/mig/src" && cp -r "$exp"/src/Salmon "$exp"/migrator/src/. "$ctx/src/mig/src/"
+  cp "$exp"/migrator/{spago.yaml,Cargo.toml} "$ctx/src/mig/"
+  cp -r "$ctx/src/mig" "$ctx/src/mig-first" && (cd "$ctx/src/mig-first" && patch -p1 < "$here/migrator-as-first-written.patch")
+  podman build -t "$IMAGE" --target "$TARGET" --build-arg PURUSTS="$PURUSTS" "$ctx"
 }
 
 measure() { # STEP [RUNS]: one container, the same limits for every program in it
   podman run --rm --network=none --cpus="$CPUS" --memory="$MEMORY" --memory-swap="$MEMORY" \
-    --cap-drop=ALL --security-opt=no-new-privileges ${FOLD:+-e FOLD="$FOLD"} ${MEM:+-e MEM="$MEM"} \
+    --cap-drop=ALL --security-opt=no-new-privileges -e CORE="$CORE" ${FOLD:+-e FOLD="$FOLD"} ${MEM:+-e MEM="$MEM"} \
+    ${CONFLICTS:+-e CONFLICTS="$CONFLICTS"} ${DEDUP:+-e DEDUP="$DEDUP"} ${TREE:+-e TREE="$TREE"} \
     "$IMAGE" "$@" | tee "$O/$1.tsv"
 }
 
@@ -59,12 +64,12 @@ settle() { # the load of a build, or of the last step, must not fall on the firs
 }
 
 for step in $STEPS; do
-  case $step in start | fold | mem | limits) settle ;; esac
+  case $step in build | facts | summary) ;; *) settle ;; esac
   echo "== $step: $(date -u +%FT%TZ), load $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$O/log" >&2
   case $step in
     build) build ;;
     facts | limits) measure "$step" ;;
-    start | fold | mem) measure "$step" "$RUNS" ;;
+    start | fold | mem | conflicts | dedup | tree) measure "$step" "$RUNS" ;;
     summary) python3 -I "$here/summary.py" "$O" | tee "$O/summary.md" ;;
     *) echo "no such step: $step" >&2; exit 2 ;;
   esac
