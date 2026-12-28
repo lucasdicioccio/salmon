@@ -42,6 +42,30 @@ the script creates files @0600@, the folder is created @0700@ for
 that were there before. A reader under another account has to become that
 account or root; @salmon-pg-backup@'s fetch does, with @sudo@.
 
+= The job's account
+
+The script runs under two accounts: 'pgb_osUser' when the schedule fires, and
+salmon's own, usually root, when @up@ takes a dump. With the defaults the job
+is @postgres@ and 'pgb_sudoUser' is @postgres@ too: @sudo -u postgres@ is for
+root, and @postgres@ may not use sudo at all. So when both name one account
+the script asks who it is and uses sudo only as somebody else. @postgres@ is
+given no sudo rights.
+
+The folder of the dumps has to take the job's files. One that salmon made is
+the job's; one that root made before (an older salmon did) and that holds
+nothing but dumps is handed over by 'jobFolder' ('folderToHandOver').
+
+= A run that fails
+
+cron throws a job's exit status away, and on a machine without a mail system
+its output too. So a run that does not finish leaves an empty file in the
+folder ('failedRunMark') and a line in the system log
+(@salmon-pg-backup@); the next run that finishes removes the file.
+'checkBackupFreshness' reports a mark newer than the newest dump as a
+failure, however recent that dump is. A run killed outright (@kill -9@, power
+cut) or one that cannot write in the folder leaves no mark, and shows when
+the newest dump grows too old.
+
 = Retention is local only
 
 'pgb_retentionDays' prunes the /local/ directory. When 'pgb_gcs' is set the
@@ -60,6 +84,7 @@ module SreBox.PostgresBackup (
     dumpNameGlob,
     dumpNameFor,
     partialDumpPrefix,
+    failedRunMark,
     PgBackupConfig (..),
     defaultBackupConfig,
 
@@ -69,6 +94,7 @@ module SreBox.PostgresBackup (
     scheduledBackupTask,
     backupScript,
     backupDirectory,
+    jobFolder,
     privateDumps,
     recentBackup,
     namedBackup,
@@ -82,10 +108,12 @@ module SreBox.PostgresBackup (
     -- * Freshness
     checkBackupFreshness,
     interpretBackupAge,
+    interpretFailedRun,
 
     -- * Permissions
     FolderFacts (..),
     folderToClose,
+    folderToHandOver,
     tooOpen,
     closeToOthers,
 ) where
@@ -93,9 +121,10 @@ module SreBox.PostgresBackup (
 import Control.Exception (IOException, SomeException, bracket, try)
 import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON, ToJSON)
-import Data.Bits ((.&.))
+import Data.Bits ((.&.), (.|.))
 import GHC.Generics (Generic)
 import Data.List (isPrefixOf, isSuffixOf)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
@@ -242,16 +271,27 @@ characters follow. No name that starts so is one of the policy's dumps
 first characters differ.
 -}
 partialDumpPrefix :: NamingPolicy -> Text
-partialDumpPrefix policy = marker <> policy.np_prefix <> "_"
-  where
-    marker = case partialMarkers of
-        (dot, tilde)
-            | "." `Text.isPrefixOf` policy.np_prefix -> tilde
-            | otherwise -> dot
+partialDumpPrefix policy = notADump policy partialMarkers <> policy.np_prefix <> "_"
+
+{- | The name of the file a run that did not finish leaves in the folder. Like
+'partialDumpPrefix', no name of one of the policy's dumps.
+-}
+failedRunMark :: NamingPolicy -> FilePath
+failedRunMark policy = Text.unpack (notADump policy failedMarkers <> policy.np_prefix <> "_")
+
+-- | The one of the two whose first character the policy's dumps cannot have.
+notADump :: NamingPolicy -> (Text, Text) -> Text
+notADump policy (dot, tilde)
+    | "." `Text.isPrefixOf` policy.np_prefix = tilde
+    | otherwise = dot
 
 -- | The two ways 'partialDumpPrefix' starts.
 partialMarkers :: (Text, Text)
 partialMarkers = (".salmon-partial-", "~salmon-partial-")
+
+-- | The two ways 'failedRunMark' starts.
+failedMarkers :: (Text, Text)
+failedMarkers = (".salmon-failed-", "~salmon-failed-")
 
 data PgBackupConfig = PgBackupConfig
     { pgb_database :: Postgres.DatabaseName
@@ -266,7 +306,8 @@ data PgBackupConfig = PgBackupConfig
     , pgb_sudoUser :: Maybe Text
     -- ^ run @pg_dump@ as this OS user (@sudo -u@). With 'PeerAuth' this /is/
     -- the authentication; the cluster believes whoever the kernel says is on
-    -- the other end of the socket.
+    -- the other end of the socket. A run that already is this account, which
+    -- is 'pgb_osUser''s case when both name it, uses no sudo.
     , pgb_dir :: FilePath
     -- ^ where dumps are written
     , pgb_scriptPath :: FilePath
@@ -421,7 +462,7 @@ filesystem that refuses) does not stop the backup that stands on this node;
 -}
 privateDumps :: PgBackupConfig -> Op
 privateDumps cfg =
-    op "pg-backup-private" (deps [backupDirectory cfg]) $ \actions ->
+    op "pg-backup-private" (deps [folder]) $ \actions ->
         actions
             { help = Text.unwords ["keeps the dumps in", Text.pack cfg.pgb_dir, "to the account that takes them"]
             , notes =
@@ -437,6 +478,64 @@ privateDumps cfg =
             , up = closeToOthers cfg
             , down = pure ()
             }
+  where
+    -- a job run by root writes anywhere
+    folder
+        | cfg.pgb_osUser == "root" = backupDirectory cfg
+        | otherwise = jobFolder cfg
+
+{- | A folder of dumps that root made, given to the account of the job, which
+could otherwise write no dump in it: 'folderToHandOver' says which. Only root
+can, so salmon run by anybody else leaves it alone, and a symbolic link is
+never followed. The dumps in it keep their owner; a folder's owner can prune
+them.
+-}
+jobFolder :: PgBackupConfig -> Op
+jobFolder cfg =
+    op "pg-backup-job-folder" (deps [backupDirectory cfg]) $ \actions ->
+        actions
+            { help = Text.unwords ["lets", cfg.pgb_osUser, "write the dumps in", Text.pack cfg.pgb_dir]
+            , notes = ["a folder of root's that holds nothing but dumps is given to " <> cfg.pgb_osUser]
+            , ref = mkRef "pg-backup-job-folder" (cfg.pgb_dir, cfg.pgb_osUser)
+            , check = do
+                found <- withHandOver cfg (\_ _ _ -> pure ())
+                pure $ case found of
+                    Nothing -> Success
+                    Just () -> Failure (cfg.pgb_osUser <> " cannot write in " <> Text.pack cfg.pgb_dir)
+            , up = () <$ withHandOver cfg handOver
+            , down = pure ()
+            }
+  where
+    handOver fd uid gid = do
+        Posix.setFdOwnerAndGroup fd uid gid
+        st <- Posix.getFdStatus fd
+        Posix.setFdMode fd ((Posix.fileMode st .&. 0o7777) .|. 0o700)
+
+{- | Runs the action on the open folder when salmon is root and the folder is
+one to hand over; 'Nothing' otherwise.
+-}
+withHandOver :: PgBackupConfig -> (Posix.Fd -> Posix.UserID -> Posix.GroupID -> IO a) -> IO (Maybe a)
+withHandOver cfg act = do
+    euid <- PosixUser.getEffectiveUserID
+    job <- tryIO (PosixUser.getUserEntryForName (Text.unpack cfg.pgb_osUser))
+    isFolder <- either (const False) Posix.isDirectory <$> tryIO (Posix.getSymbolicLinkStatus cfg.pgb_dir)
+    case job of
+        Right entry | euid == 0, isFolder -> do
+            let flags = PosixIO.defaultFileFlags{PosixIO.directory = True, PosixIO.nofollow = True, PosixIO.cloexec = True}
+            bracket (PosixIO.openFd cfg.pgb_dir PosixIO.ReadOnly flags) PosixIO.closeFd $ \fd -> do
+                st <- Posix.getFdStatus fd
+                names <- listDirectory cfg.pgb_dir
+                let facts =
+                        FolderFacts
+                            { folderMode = Posix.fileMode st .&. 0o7777
+                            , folderOwner = Posix.fileOwner st
+                            , folderJob = Just (PosixUser.userID entry)
+                            , folderNames = names
+                            }
+                if folderToHandOver cfg.pgb_naming facts
+                    then Just <$> act fd (PosixUser.userID entry) (PosixUser.userGroupID entry)
+                    else pure Nothing
+        _ -> pure Nothing
 
 {- | "There is a dump newer than 'pgb_maxAge'", with @up@ being "take one".
 
@@ -473,12 +572,22 @@ backupFilePattern :: PgBackupConfig -> (String, String)
 backupFilePattern cfg =
     (Text.unpack (cfg.pgb_naming.np_prefix <> "_"), Text.unpack cfg.pgb_naming.np_suffix)
 
--- | Ages the newest dump in 'pgb_dir'.
+-- | Ages the newest dump in 'pgb_dir', and looks for a run that failed since.
 checkBackupFreshness :: PgBackupConfig -> IO CheckResult
 checkBackupFreshness cfg = do
     now <- getCurrentTime
     newest <- newestBackup cfg
-    pure (interpretBackupAge cfg.pgb_maxAge now newest)
+    failed <- either (const Nothing) Just <$> tryIO (getModificationTime (cfg.pgb_dir </> failedRunMark cfg.pgb_naming))
+    pure $ interpretFailedRun cfg.pgb_scriptPath failed newest (interpretBackupAge cfg.pgb_maxAge now newest)
+
+{- | What a mark of a failed run makes of the age's verdict: a failure unless
+a dump was written after the mark.
+-}
+interpretFailedRun :: FilePath -> Maybe UTCTime -> Maybe (FilePath, UTCTime) -> CheckResult -> CheckResult
+interpretFailedRun script (Just failed) newest _
+    | maybe True ((<= failed) . snd) newest =
+        Failure $ "the last run of " <> Text.pack script <> " failed; running it says why"
+interpretFailedRun _ _ _ age = age
 
 {- | The verdict, split out from the filesystem so it is testable.
 
@@ -554,12 +663,30 @@ folderToClose :: NamingPolicy -> FolderFacts -> Bool
 folderToClose policy facts =
     facts.folderMode .&. 0o077 /= 0
         && facts.folderMode .&. 0o1000 == 0
-        && all expected facts.folderNames
+        && all (ofBackups policy) facts.folderNames
         && (facts.folderJob `elem` [Just 0, Just facts.folderOwner] || facts.folderMode .&. 0o022 == 0)
+
+{- | Whether a folder is given to the account of the job: root's, the job is
+another account, nothing in it but what 'folderToClose' counts as dumps and
+their companions (an empty one too), not sticky, and writable by its owner
+alone, so that nobody was let in on purpose.
+-}
+folderToHandOver :: NamingPolicy -> FolderFacts -> Bool
+folderToHandOver policy facts =
+    facts.folderOwner == 0
+        && maybe False (/= 0) facts.folderJob
+        && facts.folderMode .&. 0o1022 == 0
+        && all (ofBackups policy) facts.folderNames
+
+-- | A name this recipe (or a filesystem) puts in a folder of dumps.
+ofBackups :: NamingPolicy -> FilePath -> Bool
+ofBackups policy name = name == "lost+found" || isCompanion || isDump
   where
-    expected name = name == "lost+found" || isPartial name || isDump name
-    isPartial name = any ((`isPrefixOf` name) . Text.unpack) [fst partialMarkers, snd partialMarkers]
-    isDump name = '_' `elem` name && Text.unpack policy.np_suffix `isSuffixOf` name
+    isCompanion =
+        any
+            ((`isPrefixOf` name) . Text.unpack)
+            [fst partialMarkers, snd partialMarkers, fst failedMarkers, snd failedMarkers]
+    isDump = '_' `elem` name && Text.unpack policy.np_suffix `isSuffixOf` name
 
 {- | The dumps in 'pgb_dir' (then the folder itself) others have access to and
 salmon may close. A dump with more than one hard link is left out: its other
@@ -647,6 +774,7 @@ renderBackupScript cfg =
         , "umask 077"
         ]
             <> credentialLines
+            <> markLines
             <> [ ""
                , "# Partial dumps of runs that were killed; one whose run is going is locked."
                , "find \"$BACKUP_DIR/\" -maxdepth 1 -type f -name " <> shellQuote (globEscape partial <> "*") <> " -mmin +1 -print0 2>/dev/null |"
@@ -661,14 +789,15 @@ renderBackupScript cfg =
                  "set -o noclobber"
                , "exec 9>\"$PARTIAL\""
                , "set +o noclobber"
-               , "trap 'rm -f -- \"$PARTIAL\"' EXIT"
+               , "trap " <> (if scheduled then "'rm -f -- \"$PARTIAL\"; failed'" else "'rm -f -- \"$PARTIAL\"'") <> " EXIT"
                , "flock -n 9 2>/dev/null || true"
-               , dumpLine
-               , -- on disk before it has the name, or a power cut could leave
+               ]
+            <> dumpLines
+            <> [ -- on disk before it has the name, or a power cut could leave
                  -- an empty file that is named like a dump
                  "sync \"$PARTIAL\""
                , "mv -fT -- \"$PARTIAL\" \"$BACKUP_FILE\""
-               , "trap - EXIT"
+               , if scheduled then "trap failed EXIT" else "trap - EXIT"
                , "exec 9>&-"
                , "echo \"backup completed: $BACKUP_FILE\""
                ]
@@ -684,6 +813,7 @@ renderBackupScript cfg =
                     <> Text.pack (show cfg.pgb_retentionDays)
                     <> " -delete"
                ]
+            <> doneLines
   where
     -- A driven backup freezes the timestamp in the directive so the machine
     -- that will fetch the dump knows its name; a scheduled one must not, or
@@ -694,14 +824,47 @@ renderBackupScript cfg =
 
     credentialLines = credentialEnvironment cfg.pgb_credentials
 
+    -- A driven backup's caller sees its exit status; nobody sees cron's.
+    scheduled = isNothing cfg.pgb_fixedTimestamp
+
+    markLines
+        | not scheduled = []
+        | otherwise =
+            [ ""
+            , "# A run that does not finish leaves a mark, which the freshness check reads."
+            , "FAILED=\"${BACKUP_DIR}/" <> shellExpand (Text.pack (failedRunMark cfg.pgb_naming)) <> "\""
+            , "failed() {"
+            , "    rm -f -- \"$FAILED\" 2>/dev/null || true"
+            , "    (set -o noclobber; : >\"$FAILED\") 2>/dev/null || true"
+            , "    logger -p user.err -t salmon-pg-backup -- \"backup of $DATABASE failed\" 2>/dev/null || true"
+            , "}"
+            , "trap failed EXIT"
+            ]
+
+    doneLines
+        | not scheduled = []
+        | otherwise = ["trap - EXIT", "rm -f -- \"$FAILED\""]
+
     partial = partialDumpPrefix cfg.pgb_naming
 
     -- `sudo -u postgres` and no -h is what peer authentication looks like;
     -- naming a host turns the same call into a TCP connection that pg_hba
-    -- will want a password for.
-    dumpLine =
+    -- will want a password for. A job that is that account already must not
+    -- go through sudo, which it may not use.
+    dumpLines = case cfg.pgb_sudoUser of
+        Nothing -> [dumpLine ""]
+        Just u
+            | u == cfg.pgb_osUser ->
+                [ "# sudo is for root's runs: the job is this account and may not use sudo."
+                , "AS_DUMP_USER=(sudo -u " <> shellQuote u <> ")"
+                , "[ \"$(id -un)\" != " <> shellQuote u <> " ] || AS_DUMP_USER=()"
+                , dumpLine "\"${AS_DUMP_USER[@]}\" "
+                ]
+            | otherwise -> [dumpLine ("sudo -u " <> shellQuote u <> " ")]
+
+    dumpLine as =
         Text.concat
-            [ maybe "" (\u -> "sudo -u " <> shellQuote u <> " ") cfg.pgb_sudoUser
+            [ as
             , "pg_dump"
             , maybe "" (\srv -> " -h " <> shellQuote srv.serverHost <> " -p " <> Text.pack (show srv.serverPort)) cfg.pgb_server
             , maybe "" (\u -> " -U " <> shellQuote u) cfg.pgb_role

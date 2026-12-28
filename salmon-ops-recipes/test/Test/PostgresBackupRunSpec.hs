@@ -1,3 +1,5 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | What the script of "SreBox.PostgresBackup" leaves on disk when it is run,
@@ -12,9 +14,10 @@ container, against a real Postgres whose last table cannot be read.
 module Test.PostgresBackupRunSpec (tests, sandboxTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket)
-import Control.Monad (unless, void)
+import Control.Exception (IOException, bracket, try)
+import Control.Monad (unless, void, when)
 import Data.Bits ((.&.))
+import Data.Char (isDigit)
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort)
 import Data.Maybe (isJust)
 import qualified Data.Text as Text
@@ -22,8 +25,9 @@ import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExis
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeFileName, (</>))
+import System.IO (hPutStrLn, stderr)
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
-import System.Posix.Signals (Signal, sigKILL, sigTERM, signalProcess, signalProcessGroup)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcess, signalProcessGroup)
 import System.Posix.Types (FileMode)
 import System.Process (CreateProcess (..), ProcessHandle, createProcess, getPid, getProcessExitCode, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess)
 import Test.Tasty (TestTree, testGroup)
@@ -46,6 +50,9 @@ tests =
         , testCase "a dump still being written is not a recent backup, and has no dump's name" unfinishedDump
         , testCase "a killed run's partial dump is removed by a later run, a running one's is not" leftovers
         , testCase "a run that is asked to stop removes its partial dump" terminated
+        , testCase "a failed run shows as failed beside a recent dump, until a run finishes" failureShows
+        , testCase "a failed upload shows as failed, the dump being whole" failedUploadShows
+        , testCase "a job that is the account to dump as runs no sudo; another one does" sudoOnlyAsSomebodyElse
         , testCase "the upload is given a whole dump, under its name" uploadSeesTheDump
         , testCase "a failed dump is not uploaded" failedIsNotUploaded
         , testCase "run up closes the dumps and the folder that were there before" closesOldDumps
@@ -70,6 +77,10 @@ withWorld act = withTempDir $ \tmp -> do
     createDirectory w.scratch
     act w
 
+-- | What a scheduled run of 'config' that failed leaves.
+mark :: FilePath
+mark = ".salmon-failed-app_"
+
 -- | What 'goodPgDump' writes.
 goodSql :: String
 goodSql = "-- PostgreSQL database dump\nCOPY t FROM stdin;\ncanary\n\\.\n-- PostgreSQL database dump complete\n"
@@ -84,6 +95,8 @@ waitingPgDump w =
             <> (w.scratch </> "halfway")
             <> "'\nwhile [ ! -e '"
             <> (w.scratch </> "go on")
+            <> "' ] && [ -d '"
+            <> w.scratch
             <> "' ]; do sleep 0.05; done\necho 'rest'\n"
 
 pgDump :: World -> String -> IO ()
@@ -127,24 +140,37 @@ mustFail w cfg = do
 
 -- | A run in the background, in a process group of its own, killed on exit.
 withRunning :: World -> Backup.PgBackupConfig -> (ProcessHandle -> IO a) -> IO a
-withRunning w cfg = bracket start (stopGroup sigKILL)
+withRunning w cfg act = bracket start stopGroup (act . fst)
   where
     start = do
         p <- scriptProcess " </dev/null >/dev/null 2>&1" w cfg
         (_, _, _, h) <- createProcess p{create_group = True}
-        pure h
+        group <- getPid h
+        pure (h, group)
 
-stopGroup :: Signal -> ProcessHandle -> IO ()
-stopGroup signal h = do
-    pid <- getPid h
-    mapM_ (signalProcessGroup signal) pid
-    void (waitForProcess h)
+    -- the group is kept from the start: once the script is reaped its handle
+    -- has no pid, and what it started may still run
+    stopGroup (h, group) = do
+        mapM_ (\g -> void (tryIO (signalProcessGroup sigKILL g))) group
+        void (waitForProcess h)
+    tryIO :: IO () -> IO (Either IOException ())
+    tryIO = try
 
 entries :: FilePath -> IO [FilePath]
 entries dir = sort <$> listDirectory dir
 
 permissions :: FilePath -> IO FileMode
 permissions path = (.&. 0o7777) . fileMode <$> getFileStatus path
+
+-- | Whether any process has this among its arguments.
+running :: FilePath -> IO Bool
+running argument = do
+    pids <- filter (all isDigit) <$> listDirectory "/proc"
+    or <$> mapM holds pids
+  where
+    holds pid = do
+        line <- try (readFile ("/proc" </> pid </> "cmdline") >>= \s -> length s `seq` pure s)
+        pure (either (\(_ :: IOException) -> False) (elem argument . words . map (\c -> if c == '\0' then ' ' else c)) line)
 
 backdate :: FilePath -> IO ()
 backdate path = do
@@ -179,7 +205,7 @@ failedDump :: IO ()
 failedDump = withWorld $ \w -> do
     failingPgDump w
     mustFail w (config w)
-    entries w.dumps >>= assertEqual "what is left" []
+    entries w.dumps >>= assertEqual "what is left" [mark]
     assertNoBackup (config w)
 
 failedOverGood :: IO ()
@@ -246,11 +272,13 @@ leftovers = withWorld $ \w -> do
 terminated :: IO ()
 terminated = withWorld $ \w -> do
     waitingPgDump w
-    withRunning w (config w) $ \h -> do
+    -- nothing of the run stays, not even the pg_dump the stopped script leaves
+    let gone = eventually "no stand-in is left running" (not <$> running (w.shims </> "pg_dump"))
+    flip (>>) gone $ withRunning w (config w) $ \h -> do
         eventually "the dump is halfway" (doesFileExist (w.scratch </> "halfway"))
         getPid h >>= mapM_ (signalProcess sigTERM)
         eventually "the run stops" (isJust <$> getProcessExitCode h)
-        entries w.dumps >>= assertEqual "" []
+        entries w.dumps >>= assertEqual "" [mark]
 
 withUpload :: World -> Backup.PgBackupConfig
 withUpload w = (stamped "20261226_031700" (config w)){Backup.pgb_gcs = Just (Backup.GcsDestination "bucket" "")}
@@ -276,6 +304,48 @@ failedIsNotUploaded = withWorld $ \w -> do
     gcloudShim w
     mustFail w (withUpload w)
     doesFileExist (w.scratch </> "argv") >>= assertEqual "gcloud was run" False
+
+failureShows :: IO ()
+failureShows = withWorld $ \w -> do
+    let cfg = config w
+    goodPgDump w
+    mustSucceed w cfg
+    assertRecentBackup cfg
+    mapM_ (backdate . (w.dumps </>)) =<< entries w.dumps
+    failingPgDump w
+    mustFail w cfg
+    assertNoBackup cfg
+    permissions (w.dumps </> mark) >>= assertEqual "the mark's mode" 0o600
+    readFile (w.dumps </> mark) >>= assertEqual "the mark holds nothing" ""
+    mustFail w cfg
+    goodPgDump w
+    mustSucceed w cfg
+    assertRecentBackup cfg
+    filter (== mark) <$> entries w.dumps >>= assertEqual "" []
+
+failedUploadShows :: IO ()
+failedUploadShows = withWorld $ \w -> do
+    let cfg = (config w){Backup.pgb_gcs = Just (Backup.GcsDestination "bucket" "")}
+    goodPgDump w
+    writeExecutable (w.shims </> "gcloud") "#!/bin/bash\nexit 1\n"
+    mustFail w cfg
+    length . filter (".sql.gz" `isSuffixOf`) <$> entries w.dumps >>= assertEqual "the dump is there" 1
+    assertNoBackup cfg
+
+-- | @id@ and @sudo@ stand-ins: who the script thinks it is, and whether it asked.
+sudoOnlyAsSomebodyElse :: IO ()
+sudoOnlyAsSomebodyElse = withWorld $ \w -> do
+    let cfg = (config w){Backup.pgb_sudoUser = Just "postgres", Backup.pgb_osUser = "postgres"}
+        asked = w.scratch </> "asked"
+        iAm who = writeExecutable (w.shims </> "id") ("#!/bin/bash\necho " <> who <> "\n")
+    goodPgDump w
+    writeExecutable (w.shims </> "sudo") ("#!/bin/bash\necho \"$@\" >'" <> asked <> "'\nshift 2\nexec \"$@\"\n")
+    iAm "postgres"
+    mustSucceed w cfg
+    doesFileExist asked >>= assertEqual "sudo was run" False
+    iAm "root"
+    mustSucceed w cfg
+    readFile asked >>= assertEqual "" "-u postgres pg_dump -d app\n"
 
 -- | A folder and a dump as the script used to leave them.
 oldDump :: World -> IO FilePath
@@ -331,7 +401,10 @@ sandboxTests :: TestTree
 sandboxTests =
     testGroup
         "SreBox.PostgresBackup (Layer 2, a real Postgres in a podman sandbox)"
-        [testCase "a dump that fails halfway is no backup; the next good one restores, and is its owner's alone" realDumps]
+        [ testCase "a dump that fails halfway is no backup; the next good one restores, and is its owner's alone" realDumps
+        , testCase "cron runs the default job as postgres, which has no sudo rights" (scheduledAsPostgres FreshFolder)
+        , testCase "over an older salmon's folder of root's too, and a failing run shows as failed" (scheduledAsPostgres FolderOfRoots)
+        ]
 
 realDumps :: IO ()
 realDumps = requireExecutable "podman" $
@@ -372,7 +445,7 @@ realDumps = requireExecutable "podman" $
         assertBool "a failed dump fails the run" (failedCode /= ExitSuccess)
         assertBool ("pg_dump failed on the last table: " <> failedErr) ("z_bad" `isInfixOf` failedErr)
         failed <- copied "failed"
-        entries failed.pgb_dir >>= assertEqual "what the failed run left" []
+        entries failed.pgb_dir >>= assertEqual "what the failed run left" [mark]
         assertNoBackup failed
 
         psql "app" "DROP TABLE z_bad"
@@ -403,3 +476,95 @@ realDumps = requireExecutable "podman" $
       where
         go 0 = assertFailure ("never happened: " <> what)
         go n = cond >>= \ok -> unless ok (threadDelay 500000 >> go (n - 1))
+
+-- | What is where the dumps go before salmon gets there.
+data Before
+    = -- | nothing
+      FreshFolder
+    | -- | a folder and a dump that root made
+      FolderOfRoots
+    deriving (Eq)
+
+{- | The whole thing as installed: @salmon-pg-backup run up@ inside the
+container, over what 'Before' says, then the
+container's own cron daemon firing the job as @postgres@. The binary is the
+one @cabal build salmon-pg-backup@ made (@cabal list-bin@), copied in with the
+libraries it loads that are not glibc's.
+-}
+scheduledAsPostgres :: Before -> IO ()
+scheduledAsPostgres before = requireExecutable "podman" $ requireExecutable "cabal" $ do
+    (listed, out, _) <- readProcessWithExitCode "cabal" ["list-bin", "salmon-pg-backup"] ""
+    case (listed, reverse (filter (not . null) (lines out))) of
+        (ExitSuccess, path : _) -> do
+            built <- doesFileExist path
+            if built then run path else skipped
+        _ -> skipped
+  where
+    skipped = hPutStrLn stderr "SKIPPED: salmon-pg-backup is not built (cabal build salmon-pg-backup); this Layer 2 test runs it in a container"
+    dir = "/data/backups/postgresql"
+    script = "/opt/salmon/postgres/backup-app.sh"
+    run binary = withContainerPorts (Podman.Image "debian:trixie") [] $ \cid -> withTempDir $ \tmp -> do
+        let sh_ command = podmanExec_ cid ["bash", "-c", command]
+            sh command = podmanExecCapture cid ["bash", "-c", command]
+            says command = sh command >>= \(_, o, e) -> pure (o <> e)
+            succeeds command = do
+                (code, o, e) <- sh command
+                assertEqual (command <> ": " <> o <> e) ExitSuccess code
+            copyIn from to = do
+                (code, _, err) <- readProcessWithExitCode "podman" ["cp", from, cid <> ":" <> to] ""
+                assertEqual err ExitSuccess code
+            -- the check reads this machine's disk: a copy, times and modes kept
+            verdict name = do
+                let dest = tmp </> name
+                (code, _, err) <- readProcessWithExitCode "podman" ["cp", cid <> ":" <> dir, dest] ""
+                assertEqual err ExitSuccess code
+                Backup.checkBackupFreshness (Backup.defaultBackupConfig "app" Nothing){Backup.pgb_dir = dest}
+            waitFor what seconds command = go (seconds `div` 2 :: Int)
+              where
+                go 0 = do
+                    said <- says ("ls -lan " <> dir <> "; echo '--- the job, run by hand as postgres:'; runuser -u postgres -- /bin/bash " <> script)
+                    assertFailure ("never happened: " <> what <> "\n" <> said)
+                go n =
+                    sh command >>= \case
+                        (ExitSuccess, _, _) -> pure ()
+                        _ -> threadDelay 2000000 >> go (n - 1)
+            byPostgres = "find " <> dir <> " -name 'app_*.sql.gz' -user postgres | grep -q ."
+            mark = dir <> "/.salmon-failed-app_"
+
+        sh_ "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql sudo cron >/dev/null"
+        (_, ldd, _) <- readProcessWithExitCode "ldd" [binary] ""
+        let glibc name = any (`isPrefixOf` name) ["libc.so", "libm.so", "ld-linux", "libpthread.so", "librt.so", "libdl.so"]
+            libraries = [path | name : "=>" : path@('/' : _) : _ <- map words (lines ldd), not (glibc name)]
+        sh_ "mkdir -p /opt/sx/lib"
+        copyIn binary "/opt/sx/salmon-pg-backup"
+        mapM_ (\path -> copyIn path ("/opt/sx/lib/" <> takeFileName path)) libraries
+
+        sh_ "service postgresql start >/dev/null"
+        waitFor "Postgres answers" 60 "sudo -u postgres psql -tAc 'SELECT 1'"
+        sh_ "sudo -u postgres createdb app && sudo -u postgres psql -q -d app -c \"CREATE TABLE t AS SELECT 'canary-42' AS v\""
+        when (before == FolderOfRoots) $
+            sh_ ("mkdir -p " <> dir <> " && echo old | gzip > " <> dir <> "/app_20200101_000000.sql.gz && touch -d 2020-01-01 " <> dir <> "/*")
+        says "sudo -l -U postgres" >>= \said -> assertBool said ("not allowed to run sudo" `isInfixOf` said)
+
+        succeeds
+            ( "set -o pipefail; export LD_LIBRARY_PATH=/opt/sx/lib; cd /opt/sx"
+                <> " && ./salmon-pg-backup config --database app --action schedule --cron-user postgres --dir "
+                <> dir
+                <> " --hour '*' --minute '*' | ./salmon-pg-backup run up"
+            )
+        sh_ "service cron start >/dev/null"
+        waitFor "cron's run, as postgres, leaves a dump" 180 byPostgres
+        verdict "good" >>= assertEqual "the freshness check" Success
+        succeeds ("zcat \"$(find " <> dir <> " -name 'app_*.sql.gz' -user postgres | head -n 1)\" | grep -q canary-42")
+
+        when (before == FolderOfRoots) $ do
+            sh_ "sudo -u postgres psql -q -c 'ALTER DATABASE app ALLOW_CONNECTIONS false'"
+            waitFor "the failing run leaves its mark" 180 ("test -e " <> mark)
+            verdict "failed" >>= \case
+                Failure why -> assertBool (Text.unpack why) ("failed" `Text.isInfixOf` why)
+                other -> assertFailure ("a failed run, and the freshness check says " <> show other)
+
+            sh_ "sudo -u postgres psql -q -c 'ALTER DATABASE app ALLOW_CONNECTIONS true'"
+            waitFor "the next good run removes the mark" 180 ("test ! -e " <> mark)
+            verdict "recovered" >>= assertEqual "the freshness check" Success
+            says "sudo -l -U postgres" >>= \said -> assertBool said ("not allowed to run sudo" `isInfixOf` said)
