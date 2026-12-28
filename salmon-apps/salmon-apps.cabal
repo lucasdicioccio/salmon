@@ -53,6 +53,7 @@ library
                     OpenBao
                     Publish
                     GuestFixtures
+                    MinimalImage
                     Initializer
                     GcpToy
                     ClickHouseToy
@@ -169,6 +170,14 @@ executable salmon-publish
 
 executable salmon-guest-fixtures
     main-is:          GuestFixturesApp.hs
+    build-depends:    base >=4.16.3.0 && <4.22
+                    , salmon-apps
+    hs-source-dirs:   app
+    ghc-options:      -threaded
+    default-language: Haskell2010
+
+executable salmon-minimal-image
+    main-is:          MinimalImageApp.hs
     build-depends:    base >=4.16.3.0 && <4.22
                     , salmon-apps
     hs-source-dirs:   app
@@ -320,6 +329,7 @@ test-suite salmon-apps-test
                     , Test.ThrowawayVmsAppSpec
                     , Test.Arm64BuildSpec
                     , Test.GuestFixturesSpec
+                    , Test.MinimalImageAppSpec
                     , Test.InitializerSpec
                     , Test.FollowRemoteSpec
                     , Test.RecipesRemoteSpec

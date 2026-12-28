@@ -76,6 +76,7 @@ entry says so, and says against what.
 | `salmon-patroni-rootfs` | the root filesystems of the three-VM Patroni test harness | no | builds what that harness boots; no test of its own |
 | `salmon-dev-host` | the packages, capability grants and smoke root filesystem the container and VM tests need | no | Layer 0, and applied on one development machine |
 | `salmon-guest-fixtures` | the binaries the VM tests copy into guests, built in a container so that they load there | no | builds what those tests run |
+| `salmon-minimal-image` | a virtual machine's disk with a kernel, `salmon-init`, a supervisor and one stateless job, and the small disk with a machine's address and secrets | no | images built and booted in qemu, with a stand-in job (Layer 3, opt-in) |
 | `salmon-arm64-build` | a static arm64 build of one of this repository's binaries, compiled under emulation | no | two binaries built in a VM and run under emulation; no real arm64 machine |
 | `salmon-docs-sync` | rebuild, commit and push this website when its sources change | no | runs on this repository |
 
@@ -1237,6 +1238,20 @@ $t config build | $t run up        # from the checkout; --target NAME for some o
 
 **Run:** it built the binaries the Layer 3 specs run on their guests. Code:
 [`GuestFixtures.hs`](../salmon-apps/src/GuestFixtures.hs).
+
+### salmon-minimal-image
+
+Builds the disk of a virtual machine that runs one static program and nothing
+else: no distribution, no shell, no login. Unprivileged, with rootless podman.
+
+```sh
+t=$(cabal list-bin salmon-minimal-image)
+$t config image --out DIR | $t run up        # the stand-in job; --declaration FILE for another
+$t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
+```
+
+The guide is [`minimal-image.md`](minimal-image.md). Code:
+[`MinimalImage.hs`](../salmon-apps/src/MinimalImage.hs).
 
 ## Repository tooling
 

@@ -1,0 +1,33 @@
+[package]
+name = "salmon-minimal"
+description = "The programs of a minimal image for one stateless job (specs/minimal-image.md): the supervisor under salmon-init, a stand-in job, and a probe job for the tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# For the tests only, never in an image that serves anything: a supervisor that
+# leaves out the protections the machine disk names, so that each test can be
+# seen to fail without them.
+weaken = []
+
+# As small as salmon-init's: it runs as root in the guest.
+[dependencies]
+libc = "0.2"
+salmon-init = { path = "../salmon-init" }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "salmon-minimal-supervisor"
+path = "src/bin/supervisor.rs"
+
+[[bin]]
+name = "salmon-standin-job"
+path = "src/bin/standin.rs"
+
+[[bin]]
+name = "salmon-probe-job"
+path = "src/bin/probe.rs"

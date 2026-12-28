@@ -15,6 +15,7 @@ import qualified Test.DevHostSpec as DevHostSpec
 import qualified Test.ThrowawayVmsAppSpec as ThrowawayVmsAppSpec
 import qualified Test.Arm64BuildSpec as Arm64BuildSpec
 import qualified Test.GuestFixturesSpec as GuestFixturesSpec
+import qualified Test.MinimalImageAppSpec as MinimalImageAppSpec
 import qualified Test.InitializerSpec as InitializerSpec
 import qualified Test.FollowRemoteSpec as FollowRemoteSpec
 import qualified Test.RecipesRemoteSpec as RecipesRemoteSpec
@@ -47,6 +48,7 @@ main =
             , ThrowawayVmsAppSpec.tests
             , Arm64BuildSpec.tests
             , GuestFixturesSpec.tests
+            , MinimalImageAppSpec.tests
             , InitializerSpec.tests
             , FollowRemoteSpec.tests
             , RecipesRemoteSpec.tests

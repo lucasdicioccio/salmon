@@ -1,0 +1,513 @@
+//! The supervisor of the minimal image. See the library's documentation.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use salmon_init::backoff::{Policy, Slot};
+use salmon_init::sys::ExitStatus;
+use salmon_minimal::launch::{self, CGROUP};
+use salmon_minimal::machine::{self, Machine, Secret};
+use salmon_minimal::os::{self, Step};
+use salmon_minimal::report::{self, HealthState, JobState, Lines, Numbers, Quota, Seen};
+use salmon_minimal::spec::{self, Health, Job, Sink, Spec, SECRETS_DIR};
+use salmon_minimal::{http, rules, weak};
+
+const TICK: Duration = Duration::from_millis(50);
+const SAMPLE: Duration = Duration::from_millis(500);
+/// From `SIGTERM` to the end of the job's cgroup, at a shutdown.
+const GRACE: Duration = Duration::from_secs(3);
+const ASK: Duration = Duration::from_secs(2);
+
+/// One line on the console, in one write, so that two threads do not mix.
+fn say(line: &str) {
+    let _ = std::io::stderr().write_all(format!("salmon-minimal: {line}\n").as_bytes());
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_term(_: libc::c_int) {
+    STOP.store(true, SeqCst);
+}
+
+fn main() {
+    let handler = on_term as extern "C" fn(libc::c_int);
+    // SAFETY: the handler only stores into an atomic.
+    unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) };
+    match boot() {
+        Ok(up) => run(up),
+        Err(why) => {
+            say(&format!("!!! not started: {why}"));
+            std::process::exit(1);
+        }
+    }
+}
+
+struct Up {
+    spec: Spec,
+    machine: Machine,
+}
+
+/// Everything before the job. In an order that matters: no address before the
+/// rules, no job before either.
+fn boot() -> Step<Up> {
+    let bytes = std::fs::read(spec::PATH).map_err(|e| format!("{}: {e}", spec::PATH))?;
+    let spec = spec::parse(&bytes).map_err(|e| format!("{}: {e}", spec::PATH))?;
+    let machine = machine::parse(&os::machine_document()?)?;
+    if cfg!(feature = "weaken") {
+        say("!!! built for tests: it can be told to leave protections out");
+    }
+    close_mounts(&machine)?;
+    harden(&machine)?;
+    cgroup(&spec.job, &machine)?;
+    secrets(&spec.job, &machine)?;
+
+    let all = rules::rules(&spec);
+    if machine.weak.has(weak::RULES) {
+        say("!!! no packet rules");
+    } else {
+        os::load_rules(&all)?;
+        say(&format!("packet rules in place: {}", all.len()));
+    }
+    let (card, index) = os::card()?;
+    os::configure_card(index, &machine)?;
+    say(&format!(
+        "network up: {card} {}/{}",
+        machine.address, machine.prefix
+    ));
+    Ok(Up { spec, machine })
+}
+
+/// `/run` and `/dev` as PID 1 mounts them have no limit; then a look at all of
+/// them, which stops the boot if one is not as it must be.
+fn close_mounts(machine: &Machine) -> Step<()> {
+    let quiet = libc::MS_REMOUNT | libc::MS_NOSUID | libc::MS_NOEXEC;
+    if !machine.weak.has(weak::MOUNTS) {
+        let run = quiet | libc::MS_NODEV;
+        os::mount("tmpfs", "/run", "tmpfs", run, "size=1m,mode=0755")?;
+        os::mount("devtmpfs", "/dev", "devtmpfs", quiet, "size=1m,mode=0755")?;
+    }
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
+    let problems = report::mount_problems(&mounts);
+    if problems.is_empty() {
+        say("mounts: / is read-only; what can be written is in memory, limited, and runs nothing");
+        return Ok(());
+    }
+    let all = problems.join("; ");
+    if machine.weak.has(weak::MOUNTS) {
+        say(&format!("!!! mounts: {all}"));
+        Ok(())
+    } else {
+        Err(format!("mounts: {all}"))
+    }
+}
+
+fn harden(machine: &Machine) -> Step<()> {
+    for (path, value) in [
+        ("kernel/dmesg_restrict", "1"),
+        ("kernel/kptr_restrict", "2"),
+        ("net/ipv4/ip_forward", "0"),
+        ("net/ipv4/conf/all/accept_redirects", "0"),
+        ("net/ipv4/conf/all/send_redirects", "0"),
+        ("net/ipv4/conf/all/accept_source_route", "0"),
+        ("net/ipv4/conf/all/rp_filter", "1"),
+    ] {
+        os::write(&format!("/proc/sys/{path}"), value)?;
+    }
+    if !machine.weak.has(weak::MOUNTS) {
+        // no program in a file that exists in memory only
+        os::write("/proc/sys/vm/memfd_noexec", "2")?;
+    }
+    Ok(())
+}
+
+fn cgroup(job: &Job, machine: &Machine) -> Step<()> {
+    let root = "/sys/fs/cgroup";
+    if !os::is_mounted(root) {
+        let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+        os::mount("cgroup2", root, "cgroup2", quiet, "")?;
+    }
+    // what a supervisor before this one may have left
+    if Path::new(CGROUP).exists() {
+        kill_job();
+    }
+    os::write(
+        &format!("{root}/cgroup.subtree_control"),
+        "+memory +pids +cpu",
+    )?;
+    if !Path::new(CGROUP).exists() {
+        std::fs::create_dir(CGROUP).map_err(|e| format!("{CGROUP}: {e}"))?;
+    }
+    let mut limits = vec![("memory.oom.group", "1".to_string())];
+    if !machine.weak.has(weak::LIMITS) {
+        limits.push(("memory.max", job.memory_bytes.to_string()));
+        limits.push(("pids.max", job.processes.to_string()));
+    }
+    if let Some(percent) = job.cpu_percent {
+        limits.push(("cpu.max", format!("{} 100000", percent * 1000)));
+    }
+    for (file, value) in limits {
+        os::write(&format!("{CGROUP}/{file}"), &value)?;
+    }
+    Ok(())
+}
+
+/// The secrets as files of the job's user, in memory, then read-only.
+fn secrets(job: &Job, machine: &Machine) -> Step<()> {
+    let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    let open = machine.weak.has(weak::SECRETS);
+    let (dir_mode, mode) = if open { (0o755, 0o444) } else { (0o500, 0o400) };
+    let options = format!("size=2m,mode={dir_mode:o},uid={},gid={}", job.uid, job.gid);
+    if os::is_mounted(SECRETS_DIR) {
+        // a supervisor before this one: the same disk, the same secrets
+        return Ok(());
+    }
+    os::mount("tmpfs", SECRETS_DIR, "tmpfs", quiet, &options)?;
+    for s in &machine.secrets {
+        use std::os::unix::fs::{chown, PermissionsExt};
+        let path = format!("{SECRETS_DIR}/{}", s.name);
+        // the name is in the machine disk: said, as it helps, and no secret
+        let err = |e: std::io::Error| format!("secret {}: {e}", s.name);
+        std::fs::write(&path, &s.bytes).map_err(err)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).map_err(err)?;
+        chown(&path, Some(job.uid), Some(job.gid)).map_err(err)?;
+    }
+    let read_only = quiet | libc::MS_REMOUNT | libc::MS_RDONLY;
+    os::mount("tmpfs", SECRETS_DIR, "tmpfs", read_only, &options)?;
+    say(&format!("secrets in place: {}", machine.secrets.len()));
+    Ok(())
+}
+
+/// Every process of the job, whatever it did to get away.
+fn kill_job() {
+    let _ = os::write(&format!("{CGROUP}/cgroup.kill"), "1");
+}
+
+// ---- the job's lines ------------------------------------------------------
+
+struct Console {
+    quota: Mutex<Quota>,
+    secrets: Vec<Secret>,
+    raw: bool,
+}
+
+impl Console {
+    fn line(&self, line: &[u8]) {
+        let (pass, dropped) = match self.quota.lock() {
+            Ok(mut q) => (q.take(os::now()), q.dropped),
+            Err(_) => return,
+        };
+        if !pass {
+            if dropped.is_power_of_two() {
+                say(&format!("the job says too much: {dropped} line(s) dropped"));
+            }
+            return;
+        }
+        let text = if self.raw {
+            String::from_utf8_lossy(line).into_owned()
+        } else {
+            report::clean(&report::redact(line, &self.secrets))
+        };
+        let _ = std::io::stderr().write_all(format!("job: {text}\n").as_bytes());
+    }
+
+    fn follow(&self, mut from: std::fs::File) {
+        let mut lines = Lines::default();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            for l in lines.push(&buf[..n]) {
+                self.line(&l);
+            }
+        }
+        if let Some(l) = lines.finish() {
+            self.line(&l);
+        }
+    }
+}
+
+// ---- health ---------------------------------------------------------------
+
+/// Shared with the thread that asks. `start` is the job the counts are about.
+#[derive(Default)]
+struct Asked {
+    /// 0: nothing to ask.
+    start: AtomicU64,
+    good: AtomicBool,
+    bad_in_a_row: AtomicI64,
+}
+
+fn ask_health(asked: &Asked, port: u16, h: &Health) {
+    let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        h.path
+    );
+    loop {
+        std::thread::sleep(Duration::from_millis(h.every_ms as u64));
+        let start = asked.start.load(SeqCst);
+        if start == 0 {
+            continue;
+        }
+        let good = http::ask(to, request.as_bytes(), ASK) == Ok(200);
+        if asked.start.load(SeqCst) != start {
+            continue; // the answer was another process's
+        }
+        asked.good.store(good, SeqCst);
+        if good {
+            asked.bad_in_a_row.store(0, SeqCst);
+        } else {
+            asked.bad_in_a_row.fetch_add(1, SeqCst);
+        }
+    }
+}
+
+// ---- the status sink ------------------------------------------------------
+
+/// The newest status not sent yet; an older one is not worth sending.
+type Newest = Arc<(Mutex<Option<String>>, Condvar)>;
+
+fn post(newest: &Newest, sink: &Sink) {
+    let mut failing = false;
+    loop {
+        let Ok(mut slot) = newest.0.lock() else {
+            return;
+        };
+        let body = loop {
+            match slot.take() {
+                Some(b) => break b,
+                None => match newest.1.wait(slot) {
+                    Ok(s) => slot = s,
+                    Err(_) => return,
+                },
+            }
+        };
+        let request = format!(
+            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            sink.path, sink.address, sink.port, body.len()
+        );
+        let r = http::ask(
+            SocketAddr::from((sink.address, sink.port)),
+            request.as_bytes(),
+            ASK,
+        );
+        let ok = matches!(r, Ok(200..=299));
+        if !ok && !failing {
+            say(&format!(
+                "the status sink does not take it: {}",
+                r.map_or_else(|e| e, |code| format!("status {code}"))
+            ));
+        }
+        if !ok {
+            // again, unless there is a newer one by then
+            std::thread::sleep(Duration::from_secs(1));
+            if let Ok(mut slot) = newest.0.lock() {
+                slot.get_or_insert(body);
+            }
+        }
+        failing = !ok;
+    }
+}
+
+// ---- the loop -------------------------------------------------------------
+
+fn run(up: Up) -> ! {
+    let Up { spec, machine } = up;
+    let job = &spec.job;
+    let weak = machine.weak;
+    let console = Arc::new(Console {
+        quota: Mutex::new(Quota::new(os::now())),
+        secrets: machine.secrets,
+        raw: weak.has(weak::LOGS),
+    });
+    let asked = Arc::new(Asked::default());
+    if let (Some(h), Some(port)) = (job.health.clone(), job.port) {
+        let asked = asked.clone();
+        std::thread::spawn(move || ask_health(&asked, port, &h));
+    }
+    let newest: Newest = Arc::default();
+    if let Some(sink) = spec.status.sink.clone() {
+        let newest = newest.clone();
+        std::thread::spawn(move || post(&newest, &sink));
+    }
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let events = format!("{CGROUP}/memory.events");
+    let oom_kills = || report::oom_kills(&std::fs::read_to_string(&events).unwrap_or_default());
+
+    let mut slot = Slot::new(Policy {
+        max_delay: Duration::from_secs(10),
+        ..Policy::default()
+    });
+    let mut seen = Seen {
+        job: JobState::Waiting,
+        starts: 0,
+        last_end: None,
+        health: if job.health.is_some() {
+            HealthState::Unknown
+        } else {
+            HealthState::None
+        },
+        oom_kills: 0,
+        scratch_full: false,
+    };
+    let mut numbers = Numbers::default();
+    let mut told: Option<(Seen, Duration)> = None;
+    let mut sampled = Duration::ZERO;
+    let mut why_killed: Option<&str> = None;
+    // not the last sample's: that one may have seen the kill before the end
+    let mut kills_at_start = 0;
+    let every = Duration::from_millis(spec.status.every_ms as u64);
+    let begun = os::now();
+
+    loop {
+        let now = os::now();
+        if STOP.load(SeqCst) {
+            stand_down(slot.pid);
+        }
+        if weak.has(weak::DIES) && now - begun > Duration::from_secs(10) {
+            // once: the next supervisor finds the mark
+            if std::fs::create_dir("/run/died").is_ok() {
+                std::process::abort();
+            }
+        }
+        while let Some((pid, status)) = reap() {
+            if slot.pid != Some(pid) {
+                continue;
+            }
+            asked.start.store(0, SeqCst);
+            let killed_for_memory = oom_kills() > kills_at_start;
+            kill_job();
+            let mut end = status.to_string();
+            if let Some(why) = why_killed.take() {
+                end = format!("{end} ({why})");
+            } else if killed_for_memory {
+                end.push_str(" (out of memory)");
+            }
+            let next = slot.exited(now);
+            say(&format!(
+                "{}the job (pid {pid}) {end}; again in {} ms",
+                if next.loud { "!!! " } else { "" },
+                next.at.saturating_sub(now).as_millis()
+            ));
+            seen.job = JobState::Waiting;
+            seen.last_end = Some(end);
+            if job.health.is_some() {
+                seen.health = HealthState::Unknown;
+            }
+            seen.scratch_full = false;
+        }
+        if slot.due(now) {
+            kills_at_start = oom_kills();
+            match launch::start(job, weak) {
+                Ok(started) => {
+                    slot.started(started.pid, now);
+                    seen.starts += 1;
+                    seen.job = JobState::Running;
+                    say(&format!(
+                        "the job is started (pid {}, start {})",
+                        started.pid, seen.starts
+                    ));
+                    if job.health.is_some() {
+                        seen.health = HealthState::Unknown;
+                        asked.good.store(false, SeqCst);
+                        asked.bad_in_a_row.store(0, SeqCst);
+                        asked.start.store(seen.starts, SeqCst);
+                    }
+                    let console = console.clone();
+                    std::thread::spawn(move || console.follow(started.output));
+                }
+                Err(why) => {
+                    let next = slot.failed_to_start(now);
+                    let end = format!("could not be started: {why}");
+                    say(&format!(
+                        "!!! the job {end}; again in {} ms",
+                        next.at.saturating_sub(now).as_millis()
+                    ));
+                    seen.last_end = Some(end);
+                }
+            }
+        }
+        if let (Some(h), Some(_), None) = (&job.health, slot.pid, why_killed) {
+            let bad = asked.bad_in_a_row.load(SeqCst);
+            if asked.good.load(SeqCst) {
+                seen.health = HealthState::Good;
+            } else if bad > 0 {
+                seen.health = HealthState::Failing;
+            }
+            if bad >= h.failures {
+                say(&format!("!!! the job fails its health check, {bad} times"));
+                why_killed = Some("health check");
+                kill_job();
+            }
+        }
+        if now.saturating_sub(sampled) >= SAMPLE {
+            sampled = now;
+            seen.oom_kills = oom_kills();
+            numbers = Numbers {
+                uptime_s: now.as_secs(),
+                memory_used: os::read_number(&format!("{CGROUP}/memory.current")),
+                memory_limit: job.memory_bytes,
+                scratch_used: 0,
+                scratch_limit: job.scratch_bytes,
+                lines_dropped: console.quota.lock().map_or(0, |q| q.dropped),
+            };
+            // the job's own /tmp, seen from here
+            let scratch = slot
+                .pid
+                .and_then(|p| os::usage(&format!("/proc/{p}/root{}", spec::SCRATCH_DIR)));
+            if let Some((used, limit)) = scratch {
+                numbers.scratch_used = used;
+                let full = report::is_full(used, limit);
+                if full && !seen.scratch_full {
+                    say(&format!(
+                        "!!! the job's scratch space is full: {used} of {limit}"
+                    ));
+                }
+                seen.scratch_full = full;
+            }
+        }
+        let news = match &told {
+            None => true,
+            Some((before, at)) => *before != seen || now.saturating_sub(*at) >= every,
+        };
+        if news {
+            let s = report::status(&spec.name, boot_id.trim(), &seen, &numbers);
+            say(&format!("status {s}"));
+            if let Ok(mut slot) = newest.0.lock() {
+                *slot = Some(s);
+                newest.1.notify_one();
+            }
+            told = Some((seen.clone(), now));
+        }
+        std::thread::sleep(TICK);
+    }
+}
+
+/// The next child that ended.
+fn reap() -> Option<(i32, ExitStatus)> {
+    let mut status = 0;
+    // SAFETY: a valid out-pointer.
+    let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+    (pid > 0).then(|| (pid, ExitStatus::from_raw(status)))
+}
+
+/// PID 1 is shutting down.
+fn stand_down(pid: Option<i32>) -> ! {
+    if let Some(pid) = pid {
+        say("standing down: the job is asked to end");
+        // SAFETY: a child of ours that has not been collected.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        let until = os::now() + GRACE;
+        while os::now() < until && reap().is_none() {
+            std::thread::sleep(TICK);
+        }
+        kill_job();
+    }
+    std::process::exit(0)
+}

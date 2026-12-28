@@ -71,6 +71,7 @@ library
                    , SreBox.CertClock
                    , SreBox.PostgresVmRootfs
                    , SreBox.InitSupervisorFixture
+                   , SreBox.MinimalImage
                    , SreBox.RoleSupervisorFixture
                    , SreBox.SupervisionRoleFixture
                    , SreBox.SwitchRoleFixture
@@ -403,6 +404,8 @@ test-suite salmon-ops-recipes-test
                     , Test.PostgrestCloudRunSpec
                     , Test.InitBootVmSpec
                     , Test.InitReattachVmSpec
+                    , Test.MinimalImageSpec
+                    , Test.MinimalImageVmSpec
                     , Test.FollowSwitchSpec
                     , Test.FollowSwitchVmSpec
                     , Test.RoleSupervisorSpec

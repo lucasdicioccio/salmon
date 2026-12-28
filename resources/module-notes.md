@@ -1405,6 +1405,54 @@ from argv alone (`personality`, pure). `roleMain role reporter configure (\clien
   `Test.FollowSwitchVmSpec`), `--http` in the guest, `reboot`/`halt` (only `poweroff`), a build with `salmon-ops -http-server`, and any real role (the
   only role is the fixture). Note under salmon-init the loop's own text reports (`serve: ...`, including what a ctl
   client typed) go to the console.
+## `SreBox.MinimalImage`, `rs/salmon-minimal`, `salmon-minimal-image`: a machine image for one stateless job (feature `37754bf1`)
+
+Design, threats and what a program must fulfil: `specs/minimal-image.md`. Guide: `resources/minimal-image.md`.
+
+**Load-bearing**
+
+- **Two readers of one contract.** The declaration and the machine disk are written by Haskell and read by
+  `rs/salmon-minimal`; `rs/fixtures/minimal-image.json` is read by both suites. Both sides are strict (every field, no
+  other). A new field goes into the fixture, `spec.rs` and `MinimalImage.hs` together.
+- **The order in the supervisor's `boot()`**: mounts, limits, secrets, rules, address, job. `Test.MinimalImageVmSpec` reads
+  it off the console.
+- **The rules are of family `ip`**: `NF_TABLES_INET` depends on IPv6, which this kernel has not.
+- **`launch.rs` between `clone` and `execve`** makes system calls only, with strings made before. `setgroups` is the raw
+  call: musl's own signals the other threads. `PDEATHSIG` is set after the change of user, which clears it.
+- **`weaken`** (a cargo feature) is how each protection's check is seen to fail. A serving supervisor has no such
+  code path (`Weak::has` is constant) and refuses a machine disk with that field.
+- **`madeBy`** keeps the hash of a build's inputs in `.made-from`, written last. Changed sources, scripts or pins
+  build again; the tools' image has its text's hash in its tag.
+- **The kernel**: every line of `kernelOptions` is looked up in the finished `.config`; `olddefconfig` drops what does
+  not fit without a word. Adding an option may need its parents in the list.
+- **`salmon-init` gained `[slot.console] command = none`** and `salmon_init.console=off`; without them it does what it did
+  (`tests/config.rs`, `tests/init_loop.rs`).
+- **Out of memory is told by the kill count at the job's start**, not by the last sample's: the sample can see the kill
+  before the end of the job is collected (found by the test; the end then read "killed by signal 9" only).
+
+**Run (2026-12-28, in the containers and throwaway virtual machines of `scripts/remote-build.sh`, qemu 10.0 with nested KVM):**
+
+- Layer 0: `Test.MinimalImageSpec` (19 cases, 5 of them QuickCheck), `Test.MinimalImageAppSpec` (3), `cargo test` of `salmon-init`
+  and `salmon-minimal`, the latter with and without `weaken`, on musl (as the first case of the machine tests).
+- Layer 3, `Test.MinimalImageVmSpec` (20 cases, `--vm --qemu-tests`, about 20 minutes): images built, built again in another
+  directory with the same bytes, and booted. Every protection's check was empty on the serving image and not empty on
+  the machine that left it out: `mounts`, `extra`, `rights`, `processes`, `rules`, `secrets`, `logs`, `limits`.
+
+**Not run, or shown by less:**
+
+- `salmon-minimal-image` itself has not built an image: the tests run the same nodes. The guide's qemu command is compared
+  with `startArgs`, which the tests use with other paths and ports.
+- No hypervisor but qemu, no real hardware, no secure boot, no arm64.
+- Two builds were on one machine, minutes apart, from one downloaded tarball. Another machine or processor was not compared.
+- A disk with something undeclared is refused by `compareEntries` in the pure tests only; no such disk was made. The order of
+  rules, network and job is read off the console, and has no machine that does it wrong. The console was typed at; nothing
+  shows what a console with a shell would answer.
+- The system call filter was not tried call by call: `/regain` tries twenty ways, and most are refused by the missing
+  capabilities before the filter is asked.
+- `cpu_percent` was never set on a running machine. The clock, a sink that fails for long and an outage of the network were
+  not tried. No outside person has looked at any of it.
+- No real program runs in it yet.
+
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,
