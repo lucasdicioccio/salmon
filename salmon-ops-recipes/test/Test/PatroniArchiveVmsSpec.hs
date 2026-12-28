@@ -112,6 +112,7 @@ memberFor version name addr etcdAddr =
             [ "local all all peer"
             , "host all all " <> bridgeNet <> " scram-sha-256"
             , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+            , "host replication replicator 127.0.0.1/32 scram-sha-256"
             ]
         , Patroni.pat_bootstrap_parameters = Patroni.defaultBootstrapParameters
         , Patroni.pat_config_dir = "/etc/patroni"
@@ -247,6 +248,7 @@ tests =
         , testCase "pg_hba admits the bridge, replication included" $ do
             let m = memberFor "17" "n3" (patroniAddrs !! 2) (patroniAddrs !! 1)
             assertBool (show m.pat_pg_hba) ("host replication replicator 10.99.0.0/24 scram-sha-256" `elem` Patroni.pat_pg_hba m)
+            assertBool "Patroni's own replication connection" (Patroni.localReplicationAdmitted m /= Just False)
         , testCase "etcd advertises the guest it runs on, and is reached there" $ do
             let etcd = patroniAddrs !! 1
                 m = memberFor "17" "n1" (patroniAddrs !! 0) etcd

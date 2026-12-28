@@ -241,7 +241,9 @@ tests :: TestTree
 tests =
     testGroup
         "Patroni T1/T3: observations and verdicts"
-        [ testGroup
+        [ testCase "the guests' pg_hba lets Patroni ask its own Postgres for its timeline: a cut-off leader rejoins only then" $
+            assertBool "refused" (Patroni.localReplicationAdmitted (vmMember "17" "n1" "10.99.0.11" "10.99.0.12") /= Just False)
+        , testGroup
             "T3: what changed"
             [ testProperty "an observation compared with itself shows no change" $
                 forAll genObservation $ \o -> t3Changes o o === []
@@ -661,6 +663,8 @@ vmMember version name addr etcdAddr =
             [ "local all all peer"
             , "host all all " <> bridgeNet <> " scram-sha-256"
             , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+            , -- Patroni's own, for the member's timeline: without it a cut-off leader never rejoins (T2)
+              "host replication replicator 127.0.0.1/32 scram-sha-256"
             ]
         , Patroni.pat_config_dir = "/etc/patroni"
         , Patroni.pat_secrets_file = "/etc/patroni/secrets.yml"

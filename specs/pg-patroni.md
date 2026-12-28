@@ -366,6 +366,11 @@ members' own graph is not run there, only what its `up` would find is checked.
 HAProxy is not in it; `Test.PatroniControlPlaneVmsSpec` has both. See
 `resources/module-notes.md`.*
 
+*T2 and T6 on the three guests failed until 2026-12-28 (the cut leader did not
+rejoin): the test's `pg_hba` admitted the bridge's network but not `127.0.0.1`,
+from which Patroni asks its own Postgres for its timeline. Without that answer it
+never runs `pg_rewind`. `patroniMember` now says so when a declaration lacks it.*
+
 *T2 and T6 run at Layer 2 too (`Test/PatroniPartitionSpec.hs`): etcd and two
 members in three rootless podman containers on their own network. The
 partition is `nft` inside the leader's container, so the host can still reach

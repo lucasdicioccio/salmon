@@ -5,6 +5,12 @@
 * `Salmon.Builtin.Nodes.NetInterface` (new): an interface up, its IPv4 addresses, the default route and `resolv.conf`, set by asking
   the kernel over netlink (`Salmon.Builtin.Netlink`, new) and not with `ip`. An interface, a route or a file that somebody else
   set up is refused unless the declaration says to take it over; `down` removes only what the nodes added.
+* `Patroni.patroniMember` says in its report when `pat_pg_hba` surely refuses Patroni's own replication connection (from
+  `127.0.0.1`): with such a declaration a leader that was cut off **does not rejoin the cluster**, because Patroni cannot see
+  that it must run `pg_rewind`. Declare `host replication all 127.0.0.1/32 scram-sha-256` to have it rejoin; `pg_rewind` drops
+  the writes that only the cut-off member had. salmon adds nothing by itself: every existing declaration renders the same files
+  and restarts nothing. Adding the line rewrites `patroni.yml` and has Patroni reload Postgres, without a restart.
+  `Patroni.localReplicationAdmitted` and `localReplicationWarning` (new) give the verdict without a machine.
 * `RoleSupervisor`: a role supervisor's console messages are written a line at a time (`consoleByLine`), not a character at a
   time, so `salmon-init`'s own lines no longer land in the middle of them.
 * **`run up` and `run serve` write every unit file of a pass before they start a service, and reload systemd once for all of them**

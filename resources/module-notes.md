@@ -607,8 +607,8 @@ qemu, and a caller frozen without a word (113 s). A fifth machine refused; a gue
 host, private ranges and other ports refused, while https and DNS worked; on the host, `passt` held only connected sockets.
 
 **The qemu tests in a machine** (nested KVM works): of 41, 33 ran and 30 passed; the other 8 need a static `salmon-init` (since: `--init-tests` makes it) or an arm64 tree the image does not
-have. Three failed, causes not looked for further: `Patroni T2/T6` on three guests, twice (n1, cut off while ahead, does not rejoin; its log lacks a
-`pg_hba` line for the replication connection from 127.0.0.1); `salmon-pgpair`, "a client writing through pgbouncer" (the client in the bouncer's guest never got an
+have. Three failed: `Patroni T2/T6` on three guests, twice (n1, cut off while ahead, does not rejoin: its test's `pg_hba` lacked
+a line for Patroni's own connection, since fixed, see the Patroni builtin); causes not looked for further: `salmon-pgpair`, "a client writing through pgbouncer" (the client in the bouncer's guest never got an
 answer); `Patroni control plane end to end`, step (c): the second `run up` wrote `haproxy.service` again and restarted HAProxy on two members.
 
 **Not run**: a second host or distribution; IPv6 (the host's rules refuse it, and `passt` offers none); the four hours themselves (the limit was tried
@@ -5553,6 +5553,18 @@ monoidal no-op used so dependency-free ops still typecheck uniformly.
   it a `pg_hba.conf`), and `pgConfSeed` lays an empty `postgresql.conf` in the config directory
   once (Patroni renames it to `postgresql.base.conf` and dies on the rename, after `initdb`, if it
   is absent). Debian's `patroni` also needs `python3-etcd` to speak to etcd at all.
+  **`pat_pg_hba` must admit Patroni itself, or a cut-off leader never rejoins** (feature `e25eef14`). A leader that is
+  cut off has written what nobody else received, so afterwards it needs `pg_rewind`. Patroni 4.0.7 finds that out from
+  the member's own running Postgres, over a replication connection to `localhost` (`rewind.py`, `_get_local_timeline_lsn`;
+  the listen address when Postgres listens on one address only). Refused, it logs `Local timeline=None` and `no action. I am
+  (n1), a secondary, and following a leader (n3)` at every cycle, for ever; `GET /health` is 200 all along, so `checkMember` is satisfied.
+  The network's lines don't cover it: it comes from `127.0.0.1`. Shown on three guests with that one line as the only
+  difference (`PatroniPartitionSpec`): without it n1 stayed at 80 of 156 rows, with it `pg_rewind` ran and it caught up. It is the
+  declaration's to have, as the owner decided for the control plane (PR 453): the builtin renders what it did and adds nothing, and
+  `localReplicationAdmitted` (pure; first matching line decides, `Nothing` when the lines alone do not say, e.g. a named role,
+  since the replication role is in the secrets fragment) feeds a line said by `patroni-member`'s and `patroni-config-reload`'s
+  `up`. So a member that is up and unchanged is told nothing. The rewind drops the writes only that member had: `use_pg_rewind` is
+  in the DCS since the cluster was made. Layer 2 never showed the defect because its declaration admits `0.0.0.0/0`.
   **A changed `patroni.yml` is reloaded into the running Patroni** (feature `bb2a56c9`, the owner's decision on the
   merge of PR 449; `Patroni.configReload`). Patroni does not re-read its configuration by itself, and the unit
   watches only the secrets file, so before this an hba line or a local parameter written to `patroni.yml` stayed on

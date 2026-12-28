@@ -196,7 +196,9 @@ tests :: TestTree
 tests =
     testGroup
         "Patroni T5: etcd quorum lost, failsafe_mode"
-        [ testGroup
+        [ testCase "the guests' pg_hba lets Patroni ask its own Postgres for its timeline: a cut-off leader rejoins only then" $
+            assertBool "refused" (Patroni.localReplicationAdmitted (vmMember "17" "n1" "10.99.0.11") /= Just False)
+        , testGroup
             "failsafe off: no member takes writes once Patroni has had time to notice"
             [ testProperty "holds exactly when something was tried after the bound and nothing then was accepted" $
                 forAll genSamples $ \ss ->
@@ -690,6 +692,7 @@ vmMember version name addr =
             [ "local all all peer"
             , "host all all " <> bridgeNet <> " scram-sha-256"
             , "host replication replicator " <> bridgeNet <> " scram-sha-256"
+            , "host replication replicator 127.0.0.1/32 scram-sha-256"
             ]
         , Patroni.pat_config_dir = "/etc/patroni"
         , Patroni.pat_secrets_file = "/etc/patroni/secrets.yml"
