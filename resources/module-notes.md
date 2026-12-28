@@ -564,6 +564,37 @@ look, a second later. The same stopped, as on a laptop asleep: gone after 118 s.
 **Not run**: two runs at once on two stores, a login shell other than `sh`, a real network cut, `--fresh-tree`, `--memory`, the
 time limit of four hours, a machine without the image already there, macOS on the caller's side.
 
+## `SreBox.ThrowawayVms`, `salmon-throwaway-vms`, `scripts/remote-build.sh --vm` (feature `f43033cd`)
+
+Guide: `resources/remote-build.md`. The Haskell half sets the machine up (units, firewall table, limits); three small scripts under
+`scripts/throwaway-vm/` do the run: `run-machine.sh` (there, one process tree per connection), `guest-agent.sh` (in the guest),
+`entry-run.sh` / `provision.sh` (sent with each request). The caller is `remote-build.sh`, and the build and its log are the container's
+(`remote-build-inside.sh`), so the summary reads the same. What is load-bearing:
+
+- **A connection is a unit.** `Accept=yes` on a unix socket: systemd starts `salmon-vm@…` per connection and everything of a machine is in its
+  cgroup. The guest's disk is on a `TemporaryFileSystem=` of the unit, so a `kill -9` of anything leaves no file. No transient unit, no
+  `sudo` for the caller: it may only open the socket.
+- **The slots are `flock`s** held by `run-machine.sh`, and go with it. An image being made takes as many as cover its memory
+  (`imageSlots`), so the units together cannot pass the slice's `MemoryMax` (a property). `MaxConnections` is higher on purpose: the caller
+  beyond the last slot gets a sentence, not a closed connection.
+- **The caller is watched from before the guest boots.** The first version read the caller's signs of life only once the guest was ready,
+  so one interrupted during the boot kept its machine: found by interrupting a guest that did not boot.
+- **The firewall's hooked chain has one rule, a positive match** (`meta skuid X goto guests`). `meta skuid != X accept` followed by refusals would
+  refuse the host's own socketless packets (a RST, an ICMP answer), since the match fails without a socket. Loaded by `ExecStartPre=+`, so a
+  machine cannot start without the rules, and nobody else's packets meet them. `IPAddressDeny=` says the same again per unit. `SocketBindDeny=tcp`,
+  not `any`: `passt` binds the socket of each DNS question before it connects it, and with `any` a guest resolves nothing.
+- **No forwarding, bridge or tap.** `passt` turns the guest's packets into connections of the machines' account. Its socket is in
+  `/tmp` (the unit's own): Ubuntu's AppArmor profile for `passt` refuses other places.
+- **`-vga std`**: without a display device Debian's boot loader resets the machine right after "Booting". `bootindex=0`: else the BIOS may
+  take the cloud-init seed for the boot disk and spin.
+- **The guest has no ssh, no key and no login.** The request comes over a virtio port; the agent runs its `entry.sh` and powers off.
+- **The guest is Debian 13**, as are the guests of the qemu tests, so a fixture built in it loads in them (`Test.Harness.guestBinary`'s host
+  build is enough; no `salmon-guest-fixtures`).
+- The run is a unit of the test user's own systemd manager, with the real home: quadlets and rootless podman want both.
+- `needrestart` is told to leave `salmon-vm*` alone: it once restarted guests in the middle of an update (`specs/dev-on-server.md`, 4.3).
+
+@@RUN@@
+
 ## `experiments/acme-http01/`: a certificate by HTTP-01 with the published packages (feature `a4cb9ce9`)
 
 A program of its own, with its own `cabal.project`: nothing in the repository builds it or depends on it. It shows that

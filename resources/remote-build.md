@@ -3,6 +3,7 @@
 `scripts/remote-build.sh` builds a commit of salmon and runs a test suite on another machine, over ssh, in a
 rootless podman container. It is for the times when the laptop is busy. It is **not** a replacement for the full suite:
 the container has no podman, no systemd and no KVM, and the tests that need them are left out and listed by name.
+With `--vm` the same command runs in [a throwaway virtual machine](#a-throwaway-virtual-machine), which has all three.
 
 ## Set it up once
 
@@ -87,8 +88,63 @@ other 122 are for the lack of:
 
 This list is of that day; the summary of each run is the one to read. `salmon-apps`: 729 passed and 8 were left out, of 737.
 
+## A throwaway virtual machine
+
+```sh
+scripts/remote-build.sh --vm                  # HEAD in a fresh machine: build all, then salmon-ops-recipes
+scripts/remote-build.sh --vm -p '/Layer 2/'   # --suite, -p, --no-tests, --logs, -v: as without --vm
+scripts/remote-build.sh vm-status             # the image the machines start from, and those running
+scripts/remote-build.sh vm-image              # make that image again, from origin/master
+```
+
+The exit code, the summary, the log and the list of what is left out are the same. What differs:
+
+- **A machine per run**, and up to four at once. Each starts from an image in which a commit of `master` is already built with both test
+  suites, so only what the commit changes is compiled. Nothing it writes outlives it. When all four are in use the script exits with 75 and
+  says so; it does not wait.
+- **The tests that need podman, systemd (system and user) and KVM run**, those of the qemu tier included (`SALMON_TEST_VMS=1`).
+- **Its size is set there**, not by the caller: @@SIZE@@ `--cpus`, `--memory` and `--store` are refused with `--vm`.
+- **Its end is the caller's end.** Ctrl-C, a killed script, a killed `ssh`: the machine is gone within seconds. A caller that goes silent (a lost
+  network, a laptop asleep) loses it after two minutes.
+
+### What a machine can reach
+
+DNS at two public resolvers, and public addresses on ports 80 and 443. Not: any address of the host that runs it (its public one
+included), the other machines, private networks, IPv6, any other port. No port of the host leads to a machine. No key, token or file
+of the caller or the host goes in; the request (the committed source and the scripts) comes over a channel of the hypervisor, so there is no ssh and
+no key at all.
+
+### Setting up the host
+
+Needed there: KVM, `qemu-system-x86`, `qemu-utils`, `passt`, `nftables`, `nc` and `curl`. `salmon-throwaway-vms` installs none of them; it declares the
+rest (two sockets, their units, a slice, a firewall table of its own, a system account):
+
+```sh
+t=$(cabal list-bin salmon-throwaway-vms)
+$t config host --caller builder > vms.json    # in the checkout; --machines, --memory, --disk...: see --help
+sudo $t run up < vms.json                     # on the host; `run down` takes it all away but the account
+scripts/remote-build.sh vm-image              # then, from the laptop: the first image
+```
+
+The defaults want a host of 96 GB: a machine's disk is kept **in memory** (it is thrown away, and the host's disk is spared), so a machine takes up
+to @@UNIT@@ of it. Smaller hosts: fewer machines, or smaller ones; a declaration that does not fit is refused at the first run.
+
+### The image, and when to make it again
+
+`vm-image` builds it from nothing: Debian's cloud image (by its SHA-512), Debian's packages as of a date (snapshot.debian.org), GHC and cabal (by their
+SHA-256), all in `scripts/throwaway-vm/pins.sh`; then `salmon-dev-host`, the root file systems of the qemu tests, and the containers of
+`scripts/throwaway-vm/images`. Not pinned: those last root file systems (Debian stable of the day) and the containers' tags. The Haskell
+dependencies are the index state's.
+
+It takes only a commit of `origin/master`, because every later run trusts what it leaves. Nothing makes it again by itself: an image that lags
+behind `master` still works, each run then compiles the difference. Make it again when the machines' `build` stage gets long, and after a
+change of dependencies or of `pins.sh`. It holds @@SLOTS@@ of the four slots while it is made; the machines running keep the image they started
+from, the next ones take the new one, and one older image is kept.
+
+@@MEASURED@@
+
 ## Changing the script
 
-`scripts/remote-build-test.sh` tests it in ten seconds without the other machine, with stand-in `ssh`, `podman` and
-`cabal`. `scripts/remote-build-inside.sh` is the half that runs in the container. The names in the summary come from
+`scripts/remote-build-test.sh` tests it in about a minute without the other machine, with stand-in `ssh`, `podman`,
+`cabal` and `qemu`. `scripts/remote-build-inside.sh` is the half that runs in the container. The names in the summary come from
 `Test.NamedRuns`, in both test suites; a new test that lacks a tool must say `SKIPPED: why` on stderr to be listed by name.
