@@ -593,7 +593,27 @@ Guide: `resources/remote-build.md`. The Haskell half sets the machine up (units,
 - The run is a unit of the test user's own systemd manager, with the real home: quadlets and rootless podman want both.
 - `needrestart` is told to leave `salmon-vm*` alone: it once restarted guests in the middle of an update (`specs/dev-on-server.md`, 4.3).
 
-@@RUN@@
+- **An address of the documentation's ranges is dropped, not refused**, unlike every other private one: `QemuSmokeSpec` asks 192.0.2.1 for silence.
+- **The agent is a unit of its own**, also in the image's making: started from cloud-init, a package that starts a service waited for the end
+  of the boot for ever (`salmon-dev-host` installing qemu). `OOMPolicy=continue`: else systemd stops the agent when the kernel kills a command
+  for memory, and the machine sits there without a word. `werror=report`: a full disk is the guest's I/O error; the default freezes the guest.
+- **`run-machine.sh` is one function called on its last line**: `run up` writes files in place, and bash reads a script as it goes.
+- The programs a run built are linked where `SreBox.GuestFixtures` looks (`debian-trixie`), so the qemu tests send their guests the commit's own.
+
+**Run** (2026-12-28, on one server, Ubuntu; numbers in the guide): `run up` from nothing and again; `vm-image` to the end twice; the whole
+`salmon-ops-recipes` suite in a machine five times, two of them side by side (the last: 4816 passed, 61 left out, and `salmon-apps` 733 passed, 6 left out; `FollowServiceSpec` had failed in two
+of the first four, a race with the start of the service, since fixed). Ends, each with nothing left there: Ctrl-C, `kill -9` of the script (6 s), of its `ssh`, of the guest's
+qemu, and a caller frozen without a word (113 s). A fifth machine refused; a guest out of memory; a full disk. From inside a guest, 41 ways to the
+host, private ranges and other ports refused, while https and DNS worked; on the host, `passt` held only connected sockets.
+
+**The qemu tests in a machine** (nested KVM works): of 41, 33 ran and 30 passed; the other 8 need a static `salmon-init` or an arm64 tree the image does not
+have. Three failed, causes not looked for further: `Patroni T2/T6` on three guests, twice (n1, cut off while ahead, does not rejoin; its log lacks a
+`pg_hba` line for the replication connection from 127.0.0.1); `salmon-pgpair`, "a client writing through pgbouncer" (the client in the bouncer's guest never got an
+answer); `Patroni control plane end to end`, step (c): the second `run up` wrote `haproxy.service` again and restarted HAProxy on two members.
+
+**Not run**: a second host or distribution; IPv6 (the host's rules refuse it, and `passt` offers none); the four hours themselves (the limit was tried
+set to 25 s); an update of the host with machines running. `run down` with no machine running left the account, three empty directories and two dead
+sockets in `/run`; `run up` after it worked.
 
 ## `experiments/acme-http01/`: a certificate by HTTP-01 with the published packages (feature `a4cb9ce9`)
 

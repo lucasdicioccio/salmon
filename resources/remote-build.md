@@ -93,6 +93,7 @@ This list is of that day; the summary of each run is the one to read. `salmon-ap
 ```sh
 scripts/remote-build.sh --vm                  # HEAD in a fresh machine: build all, then salmon-ops-recipes
 scripts/remote-build.sh --vm -p '/Layer 2/'   # --suite, -p, --no-tests, --logs, -v: as without --vm
+scripts/remote-build.sh --vm --qemu-tests -p '/HardReset/'   # also tests that start virtual machines of their own
 scripts/remote-build.sh vm-status             # the image the machines start from, and those running
 scripts/remote-build.sh vm-image              # make that image again, from origin/master
 ```
@@ -102,8 +103,9 @@ The exit code, the summary, the log and the list of what is left out are the sam
 - **A machine per run**, and up to four at once. Each starts from an image in which a commit of `master` is already built with both test
   suites, so only what the commit changes is compiled. Nothing it writes outlives it. When all four are in use the script exits with 75 and
   says so; it does not wait.
-- **The tests that need podman, systemd (system and user) and KVM run**, those of the qemu tier included (`SALMON_TEST_VMS=1`).
-- **Its size is set there**, not by the caller: @@SIZE@@ `--cpus`, `--memory` and `--store` are refused with `--vm`.
+- **The tests that need podman or systemd run**, against the machine's own. With `--qemu-tests` so do those that start virtual machines
+  (`SALMON_TEST_VMS=1`; nested KVM). All of them take two and a half hours more: name the ones wanted with `-p`.
+- **Its size is set there**, not by the caller: 4 processors, 10 GB of memory, 9 GB of disk for what the run writes, four hours. `--cpus`, `--memory` and `--store` are refused with `--vm`.
 - **Its end is the caller's end.** Ctrl-C, a killed script, a killed `ssh`: the machine is gone within seconds. A caller that goes silent (a lost
   network, a laptop asleep) loses it after two minutes.
 
@@ -122,12 +124,12 @@ rest (two sockets, their units, a slice, a firewall table of its own, a system a
 ```sh
 t=$(cabal list-bin salmon-throwaway-vms)
 $t config host --caller builder > vms.json    # in the checkout; --machines, --memory, --disk...: see --help
-sudo $t run up < vms.json                     # on the host; `run down` takes it all away but the account
+sudo $t run up < vms.json                     # on the host; `run down` takes it away again, the images too; the account stays
 scripts/remote-build.sh vm-image              # then, from the laptop: the first image
 ```
 
 The defaults want a host of 96 GB: a machine's disk is kept **in memory** (it is thrown away, and the host's disk is spared), so a machine takes up
-to @@UNIT@@ of it. Smaller hosts: fewer machines, or smaller ones; a declaration that does not fit is refused at the first run.
+to 20 GB of it. Smaller hosts: fewer machines, or smaller ones; a declaration that does not fit is refused at the first run.
 
 ### The image, and when to make it again
 
@@ -138,10 +140,42 @@ dependencies are the index state's.
 
 It takes only a commit of `origin/master`, because every later run trusts what it leaves. Nothing makes it again by itself: an image that lags
 behind `master` still works, each run then compiles the difference. Make it again when the machines' `build` stage gets long, and after a
-change of dependencies or of `pins.sh`. It holds @@SLOTS@@ of the four slots while it is made; the machines running keep the image they started
+change of dependencies or of `pins.sh`. It holds two of the four slots while it is made; the machines running keep the image they started
 from, the next ones take the new one, and one older image is kept.
 
-@@MEASURED@@
+### Measured
+
+2026-12-28, one run each unless said, on a server of 4 cores and 8 threads with 94 GB of memory that also serves other things.
+The commit adds a module to `salmon-ops-recipes`, so everything above it is linked again.
+
+| | container, warm store | machine | two machines side by side |
+|---|---|---|---|
+| Ready to build | 1 s | 10 s | 10 s, 11 s |
+| `build all` | 1 s (built before) | 1 min 42 s | 2 min 34 s, 2 min 33 s |
+| The suite's build | 24 s | 2 min 50 s | 4 min 36 s, 4 min 40 s |
+| `salmon-ops-recipes`, 4877 tests | 7 min 18 s | 54 min | 53 min 33 s, 54 min 19 s |
+| of these left out | 171 | 61 | 61 |
+| The whole command | about 8 min | 59 min | 61 min, 62 min |
+
+Another machine was at work during each of the machines' columns, and the container's build had less left to compile, so only the tests' rows compare
+like with like. The time is the tests that the container leaves out: 37 minutes of containers (Patroni, failovers), 5 of user units; the
+rest takes 11. For one of them use `-p`: a machine is ready in ten seconds.
+
+The image: 59 min to make (dependencies 11, `build all` and suites 13, root file systems 11, toolchain and system 3, containers 1, saving 1; two other
+machines were at work), 7.1 GB, and as much again for the one before.
+
+### Still left out in a machine
+
+As in any ordinary run, for want of a variable: the 41 tests that start virtual machines (`--qemu-tests`), PeerDB, Patroni behind HAProxy, the notifier's
+build, `pg_textsearch`'s download, the build without the `http-server` flag, the big graph, rsync over a shim, `salmon-init` under `--pretend`. For want of something the
+image does not have:
+
+- with `--qemu-tests`, 8 of its 41: the seven of `salmon-init` (a static build of it, and its root file system) and the arm64 one (its root file system);
+- `Debootstrap`: root (it is done by the image's making instead);
+- `Cabal, Git, Npm, Spago take an Invoker`, `RunAs.Env`, `RunAs.Cwd`: the image `localhost/salmon-guest-builder`;
+- `SelfUploadSpec` and `Bootstrap` over ssh: the image `localhost/salmon-self-upload-l2-ssh`;
+- `SreBox.Experiments`: the image `localhost/salmon-tunnel-kit`;
+- `Plakar`: `plakar`; `InitImage`: a built `salmon-init`; `Ownership ... as root`: `podman unshare`; a part of `OpenBao`: `agents-exe`.
 
 ## Changing the script
 
