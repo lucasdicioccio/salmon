@@ -65,6 +65,7 @@ library
                    , SreBox.Gcp.TrainingRun
                    , SreBox.Gcp.BucketteGate
                    , SreBox.TerraformState
+                   , SreBox.ThrowawayVms
                    , SreBox.Arm64Build
                    , SreBox.GuestFixtures
                    , SreBox.CertClock
@@ -293,6 +294,7 @@ test-suite salmon-ops-recipes-test
                     , Test.WireGuardMeshSpec
                     , Test.DnsFanoutSpec
                     , Test.MicroDNSZoneSpec
+                    , Test.ThrowawayVmsSpec
                     , Test.WireGuardMeshVmsSpec
                     , Test.NetfilterVmsSpec
                     , Test.NetbirdSpec

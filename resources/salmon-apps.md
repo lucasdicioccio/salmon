@@ -62,6 +62,7 @@ entry says so, and says against what.
 | `salmon-init-locally` | the salmon user, its sudoers entry, an authorized key, on this machine or on another over ssh; then a service that follows a registry, whose documents can declare files, services, containers and web sites | no | the remote runs, and each kind of a document, against throwaway Ubuntu containers (Layer 2) |
 | `salmon-openbao` | an OpenBao secret store whose keys only its holders have, with one credential per client; agents-exe's keys can come from it | no | a real server in a rootless container (Layer 2), and the binary by hand as root in a container |
 | `salmon-microdns-zone` | one delegated DNS zone served on this machine's public address | no | by hand on a rented machine, for a zone really delegated to it |
+| `salmon-throwaway-vms` | throwaway virtual machines for builds and tests, given out by this machine | no | by hand on a rented machine, with real builds and test runs |
 | `salmon-fleet` | the controller's side of pull mode: fold status documents, make and use signing keys | yes | Layer 0 |
 | `salmon-tui` | a terminal client of `run serve --http` / `--http-tcp` | yes | its client library against a real in-process server; the screen has no test |
 | `salmon-report` | a read-only report of what a network can do (DNS, CAA, ports, NAT, reachability) | no | end to end on loopback; no real NAT or gateway |
@@ -614,6 +615,25 @@ twice, `down`, answers over UDP and TCP from outside, two certificates from
 Let's Encrypt's staging service. **Not run:** a reboot, IPv6, `run serve`. The
 details are in the [module notes](module-notes.md). Code:
 [`MicrodnsZone.hs`](../salmon-apps/src/MicrodnsZone.hs).
+
+### salmon-throwaway-vms
+
+A machine that gives out throwaway virtual machines, for builds and tests:
+`scripts/remote-build.sh --vm` asks for them. Each lives as long as its caller's
+connection and leaves nothing behind; how many there are at once, their size and what
+their network reaches are declared here, on the machine that runs them. It needs KVM, and
+installs nothing: qemu, `passt` and nftables must be there.
+
+```sh
+t=$(cabal list-bin salmon-throwaway-vms)
+$t config host --caller "$USER" > vms.json   # from the checkout, whose scripts/throwaway-vm it reads
+sudo $t run up < vms.json
+```
+
+`run down` stops the machines and removes the units, the firewall table, the files and the images; the
+system account it made stays. The guide is
+[`remote-build.md`](remote-build.md#a-throwaway-virtual-machine). Code:
+[`ThrowawayVms.hs`](../salmon-apps/src/ThrowawayVms.hs).
 
 ### salmon-fleet
 
