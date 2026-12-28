@@ -14,7 +14,7 @@ binary, and what @run down@ leaves. Skipped loudly without a user manager.
 module Test.FollowServiceSpec (tests, userTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket, finally)
+import Control.Exception (IOException, bracket, finally, handle)
 import Control.Monad (forM_, unless, void)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -495,6 +495,8 @@ switchesBinary step = withRig $ \rig -> do
         running = do
             pid <- property rig "MainPID"
             digestBytes <$> LByteString.readFile ("/proc/" <> pid <> "/exe")
+        -- while systemd starts it the process may be unreadable, or not there yet
+        runs program = handle (\e -> const (pure False) (e :: IOException)) ((== program) <$> running)
 
     step "installed, with the switch"
     publish rig True "web@1" ["a"]
@@ -515,7 +517,7 @@ switchesBinary step = withRig $ \rig -> do
 
     step "the right one: it applies the document, in the same process"
     naming "2026-01-02T00:00:00Z" "web@3" ["b"] new
-    eventually "the new program" ((== new) <$> running)
+    eventually "the new program" (runs new)
     eventually "b is there" (elem "b" <$> applied rig)
     assertEqual "systemd saw nothing" before =<< standing
     void (expect True (applying True rig f))
@@ -523,7 +525,7 @@ switchesBinary step = withRig $ \rig -> do
 
     step "the service restarted: the installed binary starts, and becomes the one chosen"
     void (systemctl ["restart", rig.rig_unit])
-    eventually "the new program" ((== new) <$> running)
+    eventually "the new program" (runs new)
     void (expect True (applying False rig f))
     assertBool "the state is left" . not =<< doesPathExist paths.path_state
   where
