@@ -411,6 +411,10 @@ give_up         = never
 `give_up = never` being expressible — and being the supervisor's default —
 is the config-level statement of the previous section's rule.
 
+`[slot.console] command = none` (or `salmon_init.console=off` on the kernel command line) leaves the console
+without a process: for images that nobody logs in to (`specs/minimal-image.md`). No other command can be
+given there, and without the line PID 1 keeps its console process as before.
+
 ### Clock
 
 Backoff must use `CLOCK_MONOTONIC`. At early boot the wall clock is whatever

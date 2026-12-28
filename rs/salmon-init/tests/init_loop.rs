@@ -612,6 +612,30 @@ fn sighup_keeps_the_previous_values_when_the_file_cannot_be_read() {
 }
 
 #[test]
+fn a_console_switched_off_is_never_started_and_the_supervisor_is() {
+    let conf = format!("[slot.console]\ncommand = none\n[slot.supervisor]\ncommand = {SUP}\n");
+    let mut f = Fake::new().file(CONF, &conf);
+    let mut i = configured();
+    i.boot(&mut f);
+    tick_until(&mut i, &mut f, S(120));
+    assert!(f.spawns_of(GETTY).is_empty(), "{:?}", f.spawned);
+    assert_eq!(f.spawns_of(SUP).len(), 1);
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l == "config: console: no process on it"));
+    // without the line it is started at the next reload
+    set_file(
+        &mut f,
+        CONF,
+        &format!("[slot.supervisor]\ncommand = {SUP}\n"),
+    );
+    i.on_signal(&mut f, libc::SIGHUP);
+    let _ = i.tick(&mut f);
+    assert_eq!(f.spawns_of(GETTY).len(), 1);
+}
+
+#[test]
 fn sighup_adds_a_supervisor_and_removing_it_stops_its_restarts() {
     let mut f = Fake::new();
     f.files.push((CONF.into(), FileRead::Missing));
@@ -713,12 +737,22 @@ fn the_supervisor_is_asked_alone_first_and_everyone_else_waits_for_it() {
     // nobody else hears of the shutdown until it has stood down
     assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(14)));
     assert!(first_at(&f, Call::Sync).unwrap() >= S(14));
-    assert_eq!(f.spawns_of(SUP).len(), 1, "not restarted while standing down");
+    assert_eq!(
+        f.spawns_of(SUP).len(),
+        1,
+        "not restarted while standing down"
+    );
     assert!(f.logs.iter().any(|l| l
         == &format!("SIGUSR2: power off: asking the supervisor (pid {sup}) to stand its services down; at most 30s")));
-    assert!(f.logs.iter().any(|l| l == &format!("the supervisor (pid {sup}) stood down")));
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l == &format!("the supervisor (pid {sup}) stood down")));
     assert!(!f.logs.iter().any(|l| l.contains("shutdown deadline")));
-    assert!(matches!(i.phase, Phase::Terminating { .. } | Phase::Killing { .. }));
+    assert!(matches!(
+        i.phase,
+        Phase::Terminating { .. } | Phase::Killing { .. }
+    ));
 }
 
 #[test]
@@ -735,7 +769,10 @@ fn a_supervisor_that_does_not_stand_down_is_cut_off_at_the_deadline() {
         first_at(&f, Call::KillEveryone(libc::SIGKILL)),
         Some(S(13) + TERM_GRACE)
     );
-    assert!(f.logs.iter().any(|l| l.starts_with("!!! shutdown deadline: the supervisor")));
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l.starts_with("!!! shutdown deadline: the supervisor")));
 }
 
 #[test]
@@ -885,7 +922,10 @@ fn a_second_signal_while_standing_down_changes_nothing() {
     assert_eq!(done, Some(RebootCmd::Halt));
     assert_eq!(f.pid_signals.len(), 1, "asked once");
     assert_eq!(first_at(&f, Call::KillEveryone(libc::SIGTERM)), Some(S(14)));
-    assert!(f.logs.iter().any(|l| l == "SIGUSR2: already shutting down to halt"));
+    assert!(f
+        .logs
+        .iter()
+        .any(|l| l == "SIGUSR2: already shutting down to halt"));
 }
 
 proptest! {

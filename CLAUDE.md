@@ -28,7 +28,7 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   capability/DNS probes), `salmon-fleet` (status fold, `keygen`, `sign`), `salmon-tui` (brick
   client of `serve --http`), `salmon-docs-sync`, `salmon-gcp-toy`, `salmon-cloudrun` (a Cloud Run turnup from one JSON file),
   `salmon-openbao` (an OpenBao store whose holders alone can open it),
-  `salmon-publish` (a laptop's experiments behind one shared sign-in),
+  `salmon-minimal-image` (a machine image for one stateless job), `salmon-publish` (a laptop's experiments behind one shared sign-in),
   `salmon-control-plane` (a Postgres pair or a Patroni cluster, bouncers, app instances, nginx LBs and DNS from one JSON file),
   `salmon-toy-qemu-pg-ha`, `salmon-toy-clickhouse` (Keeper, a replicated cluster, migrations, backups and a
   restore drill, under rootless podman), `salmon-microdns-zone` (one delegated DNS zone
@@ -41,7 +41,8 @@ Dependency direction is strictly `salmon-core` ← `salmon-ops` ← `salmon-ops-
   every default build: `salmon-serve-client` (a read-only port of `Client.Model` and the read
   half of `Client.Http`), `salmon-gpui` (a gpui-kit window on it), and `salmon-tunnel-kit` (the
   self-hosted tunnel's join kit: user-space WireGuard, inbound TCP spliced to loopback), and
-  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`; run as PID 1 in qemu guests).
+  `salmon-init` (the PID 1 of `specs/salmon-as-init.md`; run as PID 1 in qemu guests), and `salmon-minimal` (the
+  supervisor and stand-in job of the minimal image).
   See "`rs/`", "`rs/salmon-tunnel-kit`" and "`rs/salmon-init`" in the notes.
 - `experiments/purescript-purust/`: **not a package of anything.** The experiment behind
   `specs/purescript-purust-study.md`, `specs/purescript-purust-round-two.md`, `-round-three.md` and `-round-four.md` (a PureScript port of
@@ -252,6 +253,7 @@ Details for each are in `resources/module-notes.md` under the same names.
 | Throwaway virtual machines for builds and tests | `SreBox.ThrowawayVms`, `scripts/throwaway-vm/` | `resources/remote-build.md`, `specs/dev-on-server.md` |
 | WireGuard mesh, UPnP port mapping, NetBird peer | `SreBox.WireGuardMesh`, `Nodes/{PortMapping,Netbird}.hs` | `specs/wireguard-mesh.md` |
 | qemu harness and live demo, guest trees built without root | `salmon-apps/src/QemuPgHaToy.hs`, `Test.PostgresVms`, `Nodes/Debian/RootlessTree.hs` | `specs/qemu-test-vms.md` |
+| Minimal machine image for one stateless job | `SreBox.MinimalImage`, `rs/salmon-minimal/`, `Test.MinimalImage{,Vm}Spec` | `specs/minimal-image.md`, `resources/minimal-image.md` |
 | Rust clients of `serve --http` (experimental) | `rs/salmon-serve-client/`, `rs/salmon-gpui/`, `rs/fixtures/` | |
 | agents-exe as a service behind the shared sign-in, its sessions in containers, `salmon-sites config agents` | `SreBox.AgentsExe`, `SreBox.AgentsExe.Sessions`, `Nginx.Edge` (`edge_sockets`), `SreBox.PublicSites` (`AgentsHere`) | `resources/salmon-apps.md` |
 | Tunnel join kit (Rust, user-space WireGuard) | `rs/salmon-tunnel-kit/`, `rs/fixtures/join.json` | `specs/self-hosted-tunnel.md` |

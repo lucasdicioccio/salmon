@@ -6136,6 +6136,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "salmon-minimal"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "salmon-init",
+]
+
+[[package]]
 name = "salmon-serve-client"
 version = "0.0.0"
 dependencies = [

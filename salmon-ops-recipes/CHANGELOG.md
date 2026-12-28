@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.MinimalImage` (new): machine images for one stateless job without a distribution, a shell or a login, from pinned
+  inputs, with the list of every file read back from the finished disk.
 * `SreBox.ThrowawayVms` (new): a machine that gives out virtual machines over a unix socket, each gone with its caller's
   connection, a fixed number at once, with limits and a network that reaches public addresses only.
 * `SreBox.PostgresBackup`: a dump that failed halfway kept a dump's name and counted as a recent backup. The script now

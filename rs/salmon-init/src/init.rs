@@ -194,7 +194,8 @@ impl Init {
         crate::stage0::run(sys);
         self.read_config(sys, true);
         let now = sys.now();
-        if !self.procs.is_empty() {
+        // not due when the config says that there is no console process
+        if self.procs.first().is_some_and(|p| p.slot.due(now)) {
             let _ = self.start(sys, 0, now, false);
         }
         self.open_control(sys);
@@ -435,6 +436,14 @@ impl Init {
                 }
             }
             (None, None) => {}
+        }
+        if let Some(p) = self.procs.iter_mut().find(|p| p.name == config::CONSOLE) {
+            if self.config.console() {
+                p.slot.keep_running();
+            } else {
+                sys.log("config: console: no process on it");
+                p.slot.retire();
+            }
         }
         for p in self.procs.iter_mut() {
             let policy = self.config.policy(&p.name);

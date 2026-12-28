@@ -18,6 +18,9 @@
 //! max_delay = 5s
 //! give_up   = never
 //! shutdown_deadline = 30s # on shutdown, wait this long for it to stand down
+//!
+//! [slot.console]
+//! command = none          # no console process: an image without a getty
 //! ```
 //!
 //! **Nothing here can stop a boot.** A missing file is the compiled-in
@@ -91,6 +94,9 @@ pub struct Layer {
     pub supervisor: Option<Vec<String>>,
     /// `[slot.supervisor] shutdown_deadline = ...`.
     pub shutdown_deadline: Option<Duration>,
+    /// `[slot.console] command = none`: PID 1 starts nothing on the console
+    /// (it still writes its own lines there). File only.
+    pub console_none: bool,
 }
 
 impl Layer {
@@ -137,6 +143,8 @@ pub struct Cmdline {
     pub conf_off: bool,
     /// `salmon_init.supervisor=off`: no supervisor slot, whatever the file says.
     pub supervisor_off: bool,
+    /// `salmon_init.console=off`: no console process, whatever the file says.
+    pub console_off: bool,
 }
 
 /// Everything PID 1 has read. Cheap to rebuild; [`Config::policy`] and
@@ -187,6 +195,11 @@ impl Config {
             .shutdown_deadline
             .or(self.file.shutdown_deadline)
             .unwrap_or(SHUTDOWN_DEADLINE)
+    }
+
+    /// Whether PID 1 keeps a process on the console (it does unless told not to).
+    pub fn console(&self) -> bool {
+        !(self.cmdline.console_off || self.file.console_none)
     }
 
     /// The supervisor's argv, if one is configured and not switched off.
@@ -314,7 +327,11 @@ pub fn parse_file(text: &str) -> (Layer, Vec<Problem>) {
             }
             Section::Slot(name) => {
                 if key == "command" {
-                    if name != SUPERVISOR {
+                    if name == CONSOLE && value == NO_COMMAND {
+                        layer.console_none = true;
+                    } else if name == CONSOLE {
+                        problem(format!("command: [slot.{CONSOLE}] takes only `{NO_COMMAND}`"));
+                    } else if name != SUPERVISOR {
                         problem(format!("command: only [slot.{SUPERVISOR}] takes one"));
                     } else {
                         match parse_command(value) {
@@ -338,6 +355,9 @@ pub fn parse_file(text: &str) -> (Layer, Vec<Problem>) {
     }
     (layer, problems)
 }
+
+/// `[slot.console] command = none`.
+pub const NO_COMMAND: &str = "none";
 
 /// The supervisor-only key naming the shutdown's deadline.
 pub const SHUTDOWN_KEY: &str = "shutdown_deadline";
@@ -474,10 +494,11 @@ pub fn parse_cmdline(text: &str) -> (Cmdline, Vec<Problem>) {
             _ => None,
         };
         match key {
-            "backoff" | "conf" | "supervisor" => match switch(value) {
+            "backoff" | "conf" | "supervisor" | "console" => match switch(value) {
                 Some(off) => match key {
                     "backoff" => c.backoff_off = off,
                     "conf" => c.conf_off = off,
+                    "console" => c.console_off = off,
                     _ => c.supervisor_off = off,
                 },
                 None => problem(format!("{}: on or off", echo(word))),

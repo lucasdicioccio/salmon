@@ -91,6 +91,40 @@ stable_after = 1m
 }
 
 #[test]
+fn a_console_can_be_switched_off_and_nothing_else_there_can() {
+    let on = Config::default();
+    assert!(on.console());
+    let (file, problems) = parse_file("[slot.console]\ncommand = none\n");
+    assert_eq!(problems, vec![]);
+    assert!(!Config {
+        file,
+        ..Config::default()
+    }
+    .console());
+    for bad in ["command = /bin/sh", "command = None", "command ="] {
+        let (file, problems) = parse_file(&format!("[slot.console]\n{bad}\n"));
+        assert_eq!(problems.len(), 1, "{bad}");
+        assert!(
+            Config {
+                file,
+                ..Config::default()
+            }
+            .console(),
+            "{bad}"
+        );
+    }
+    let (file, problems) = parse_file("[slot.supervisor]\ncommand = none\n");
+    assert_eq!((problems.len(), file.supervisor), (1, None));
+    let (cmdline, problems) = parse_cmdline("console=ttyS0 salmon_init.console=off");
+    assert_eq!(problems, vec![]);
+    assert!(!Config {
+        cmdline,
+        ..Config::default()
+    }
+    .console());
+}
+
+#[test]
 fn whole_file_failures() {
     assert_eq!(load(&FileRead::Missing), Loaded::Missing);
     assert!(matches!(load(&FileRead::Bytes(vec![0xc3])), Loaded::Bad(_)));
@@ -157,23 +191,35 @@ fn the_cmdline() {
 
 #[test]
 fn the_shutdown_deadline_is_the_supervisors_alone() {
-    let (l, problems) = parse_file("[slot.supervisor]\ncommand = /sbin/sup\nshutdown_deadline = 45s\n");
+    let (l, problems) =
+        parse_file("[slot.supervisor]\ncommand = /sbin/sup\nshutdown_deadline = 45s\n");
     assert_eq!(problems, vec![]);
     assert_eq!(l.shutdown_deadline, Some(s(45)));
-    let c = Config { file: l, cmdline: Default::default() };
+    let c = Config {
+        file: l,
+        cmdline: Default::default(),
+    };
     assert_eq!(c.shutdown_deadline(), s(45));
-    assert_eq!(Config::default().shutdown_deadline(), config::SHUTDOWN_DEADLINE);
+    assert_eq!(
+        Config::default().shutdown_deadline(),
+        config::SHUTDOWN_DEADLINE
+    );
 
     let (l, problems) = parse_file(
         "shutdown_deadline = 1s\n[slot.console]\nshutdown_deadline = 1s\n[slot.supervisor]\nshutdown_deadline = soon\n",
     );
-    assert_eq!(problems.iter().map(|p| p.line).collect::<Vec<_>>(), vec![1, 3, 5], "{problems:?}");
+    assert_eq!(
+        problems.iter().map(|p| p.line).collect::<Vec<_>>(),
+        vec![1, 3, 5],
+        "{problems:?}"
+    );
     assert_eq!(l.shutdown_deadline, None);
 
     let (c, problems) = parse_cmdline("salmon_init.slot.supervisor.shutdown_deadline=0s");
     assert_eq!(problems, vec![]);
     assert_eq!(c.layer.shutdown_deadline, Some(s(0)));
-    let (_, problems) = parse_cmdline("salmon_init.slot.x.shutdown_deadline=1s salmon_init.shutdown_deadline=1s");
+    let (_, problems) =
+        parse_cmdline("salmon_init.slot.x.shutdown_deadline=1s salmon_init.shutdown_deadline=1s");
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
@@ -244,6 +290,7 @@ fn layer() -> impl Strategy<Value = Layer> {
                 slots: seen,
                 supervisor,
                 shutdown_deadline,
+                console_none: false,
             }
         })
 }

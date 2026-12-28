@@ -139,6 +139,8 @@ import qualified Test.PostgresTlsSpec as PostgresTlsSpec
 import qualified Test.PostgrestCloudRunSpec as PostgrestCloudRunSpec
 import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
+import qualified Test.MinimalImageSpec as MinimalImageSpec
+import qualified Test.MinimalImageVmSpec as MinimalImageVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
 import qualified Test.OrderedShutdownSpec as OrderedShutdownSpec
 import qualified Test.ServeLatchSpec as ServeLatchSpec
@@ -359,6 +361,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , PatroniControlPlaneVmsSpec.vmTests
                         , WireGuardMeshVmsSpec.vmTests
                         , NetfilterVmsSpec.vmTests
+                        , MinimalImageVmSpec.tests
                         ]
                 ]
               ]
@@ -504,6 +507,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
               InitBootVmSpec.tests
             , -- the same, with a tree it builds itself (no root, no bridge)
               InitReattachVmSpec.tests
+            , MinimalImageSpec.tests
             , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
