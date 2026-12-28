@@ -141,6 +141,8 @@ import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.MinimalImageSpec as MinimalImageSpec
 import qualified Test.MinimalImageVmSpec as MinimalImageVmSpec
+import qualified Test.SmallMachineSpec as SmallMachineSpec
+import qualified Test.SmallMachineVmSpec as SmallMachineVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
 import qualified Test.OrderedShutdownSpec as OrderedShutdownSpec
 import qualified Test.ServeLatchSpec as ServeLatchSpec
@@ -198,6 +200,7 @@ import qualified Test.WrapperOrderingSpec as WrapperOrderingSpec
 import qualified Test.AppArmorSpec as AppArmorSpec
 import qualified Test.BwrapSpec as BwrapSpec
 import qualified Test.SysctlSpec as SysctlSpec
+import qualified Test.NetInterfaceSpec as NetInterfaceSpec
 import qualified Test.NetNamespaceSpec as NetNamespaceSpec
 import qualified Test.RoutesSpec as RoutesSpec
 import qualified Test.NetSiteSpec as NetSiteSpec
@@ -362,6 +365,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , WireGuardMeshVmsSpec.vmTests
                         , NetfilterVmsSpec.vmTests
                         , MinimalImageVmSpec.tests
+                        , SmallMachineVmSpec.tests
                         ]
                 ]
               ]
@@ -508,6 +512,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , -- the same, with a tree it builds itself (no root, no bridge)
               InitReattachVmSpec.tests
             , MinimalImageSpec.tests
+            , SmallMachineSpec.tests
             , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests
@@ -555,6 +560,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
             , AppArmorSpec.tests
             , SysctlSpec.tests
             , BwrapSpec.tests
+            , NetInterfaceSpec.tests
             , NetNamespaceSpec.tests
             , RoutesSpec.tests
             , NetSiteSpec.tests

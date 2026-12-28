@@ -24,6 +24,8 @@ pub struct Machine {
     pub prefix: u8,
     pub gateway: Option<Ipv4Addr>,
     pub secrets: Vec<Secret>,
+    /// Whom to ask for names. Only a machine that salmon runs has a use for it.
+    pub nameservers: Vec<Ipv4Addr>,
     pub weak: Weak,
 }
 
@@ -72,6 +74,7 @@ pub fn parse(document: &[u8]) -> Result<Machine, String> {
     let (j, weak) = take_weak(j)?;
     #[cfg(not(feature = "weaken"))]
     let weak = Weak::default();
+    let (j, nameservers) = take_nameservers(j)?;
     let [address, gateway, secrets] =
         fields(&j, "the machine disk", ["address", "gateway", "secrets"])
             .map_err(|_| "the machine disk: its fields are not address, gateway and secrets")?;
@@ -112,8 +115,26 @@ pub fn parse(document: &[u8]) -> Result<Machine, String> {
         prefix,
         gateway,
         secrets,
+        nameservers,
         weak,
     })
+}
+
+/// The one field that need not be there.
+fn take_nameservers(j: Json) -> Result<(Json, Vec<Ipv4Addr>), String> {
+    let Json::Obj(kvs) = j else {
+        return Ok((j, Vec::new()));
+    };
+    let (named, rest): (Vec<_>, Vec<_>) = kvs.into_iter().partition(|(k, _)| k == "nameservers");
+    let servers = match named.first() {
+        None => Vec::new(),
+        Some((_, v)) => v
+            .as_arr()
+            .filter(|a| (1..=3).contains(&a.len()))
+            .and_then(|a| a.iter().map(|s| s.as_str()?.parse().ok()).collect())
+            .ok_or("the machine disk: nameservers is not one to three addresses")?,
+    };
+    Ok((Json::Obj(rest), servers))
 }
 
 #[cfg(feature = "weaken")]

@@ -30,7 +30,8 @@ With --vm they run: a virtual machine has all three, and starts with a recent ma
 
   --init-tests WHAT   with --qemu-tests: first make there what the tests that boot salmon-init need.
                       boot: for Test.InitBootVmSpec; all: for Test.InitReattachVmSpec and
-                      Test.FollowSwitchVmSpec too (long)
+                      Test.FollowSwitchVmSpec too (long); machine: only for
+                      Test.SmallMachineVmSpec
 
   --suite PACKAGE     test this package (repeatable; default: salmon-ops-recipes)
   --no-tests          build only
@@ -356,7 +357,7 @@ if [ "${WORDS[0]:-}" = vm-image ]; then
   VM=image VM_SOCKET=/run/salmon-vm-image.sock SUITES=(salmon-ops-recipes salmon-apps)
 fi
 [ $QEMU_TESTS = 0 ] || { [ "$VM" = run ] && [ $TESTS = 1 ]; } || die 64 "--qemu-tests is for --vm, and for tests"
-case "$INIT_TESTS" in "" | boot | all) ;; *) die 64 "--init-tests is boot or all" ;; esac
+case "$INIT_TESTS" in "" | boot | all | machine) ;; *) die 64 "--init-tests is boot, all or machine" ;; esac
 [ -z "$INIT_TESTS" ] || [ $QEMU_TESTS = 1 ] || die 64 "--init-tests is for --qemu-tests"
 [ -z "$VM" ] || [ -z "$SIZED" ] || die 64 "$SIZED is for the container: a virtual machine has its own store and size"
 if [ $TESTS = 0 ]; then

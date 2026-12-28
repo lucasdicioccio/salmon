@@ -9,6 +9,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::path::Path;
 use std::ptr::null;
 
 use crate::os::{cstr, last, Step};
@@ -17,6 +18,10 @@ use crate::spec::{Job, SCRATCH_DIR};
 use crate::weak::{self, Weak};
 
 pub const CGROUP: &str = "/sys/fs/cgroup/job";
+
+/// The name servers salmon wrote, if this is a machine of its, and where the
+/// job looks for them: an empty file of the image, which cannot be written.
+const NAMES: (&str, &str) = ("/run/resolv.conf", "/etc/resolv.conf");
 
 /// The device files the job gets: name, minor number (all of major 1).
 const DEVICES: [(&str, u32); 5] = [
@@ -33,6 +38,7 @@ enum At {
     Session,
     Cgroup,
     Mounts,
+    Names,
     Scratch,
     Proc,
     Hide,
@@ -48,10 +54,11 @@ enum At {
     Program,
 }
 
-const AT: [(At, &str); 16] = [
+const AT: [(At, &str); 17] = [
     (At::Session, "session"),
     (At::Cgroup, "cgroup"),
     (At::Mounts, "private mounts"),
+    (At::Names, "/etc/resolv.conf"),
     (At::Scratch, "scratch space"),
     (At::Proc, "/proc"),
     (At::Hide, "hiding /sys and /run"),
@@ -93,6 +100,7 @@ struct Prepared {
     extra: CString,
     extra_options: CString,
     dev_null: CString,
+    names: Option<(CString, CString)>,
     filter: Vec<seccomp::Insn>,
     uid: u32,
     gid: u32,
@@ -131,6 +139,11 @@ pub fn start(job: &Job, weak: Weak) -> Step<Started> {
         extra: cstr("/etc")?,
         extra_options: cstr("size=64k,mode=0777")?,
         dev_null: cstr("/dev/null")?,
+        names: if Path::new(NAMES.0).exists() && Path::new(NAMES.1).exists() {
+            Some((cstr(NAMES.0)?, cstr(NAMES.1)?))
+        } else {
+            None
+        },
         filter: seccomp::program(),
         uid: job.uid,
         gid: job.gid,
@@ -245,6 +258,14 @@ unsafe fn child(
     let private = libc::MS_REC | libc::MS_PRIVATE;
     let r = libc::mount(null(), p.root.as_ptr(), null(), private, null());
     must(At::Mounts, r.into());
+    if let Some((from, to)) = &p.names {
+        let (from, to) = (from.as_ptr(), to.as_ptr());
+        let r = libc::mount(from, to, null(), libc::MS_BIND, null());
+        must(At::Names, r.into());
+        let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | QUIET;
+        let r = libc::mount(null(), to, null(), flags, null());
+        must(At::Names, r.into());
+    }
     let scratch = if p.weak.has(weak::MOUNTS) {
         libc::MS_NOSUID | libc::MS_NODEV
     } else {

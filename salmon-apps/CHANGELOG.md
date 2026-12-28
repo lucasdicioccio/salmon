@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-machine` (new): the supervisor of a small machine, or an interface of any Linux machine.
+* `salmon-minimal-image config image --supervisor FILE` (new): the image run by such a supervisor. `config machine --nameserver` (new).
 * `salmon-minimal-image` (new): the disk of a virtual machine that holds a kernel, `salmon-init`, a supervisor and one
   stateless job, and the small disk that gives a machine its address and secrets (`SreBox.MinimalImage`).
   `config programs` builds only its static programs, a static `salmon-init` among them.

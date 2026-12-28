@@ -9,6 +9,7 @@ machine its address and secrets. Unprivileged: rootless podman, no sudo.
 > t=$(cabal list-bin salmon-minimal-image)
 > $t config image --out DIR | $t run up                       # the stand-in job; from the checkout, or --source DIR
 > $t config image --out DIR --declaration job.json | $t run up
+> $t config image --out DIR --supervisor salmon-machine | $t run up      # the same, with salmon as the supervisor
 > $t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
 > $t config programs --out DIR | $t run up                    # only the static programs, salmon-init among them
 
@@ -40,7 +41,7 @@ import Salmon.Builtin.Nodes.Debian.Package (packagesKeptTrack)
 import Salmon.Op.Configure (Configure (..))
 import Salmon.Op.Track (Track (..))
 import Salmon.Reporter (reportPrint)
-import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), ImageFile (..), Machine (..), decl_files, image, machineDisk, machineProblems, problems, programs, standIn)
+import SreBox.MinimalImage (Build (..), Declaration, Flavour (Serving), ImageFile (..), Machine (..), Supervisor (RunBySalmon), decl_files, image, imageWith, machineDisk, machineProblems, problems, programs, standIn)
 
 main :: IO ()
 main = do
@@ -56,6 +57,7 @@ data Seed
         { seedSource :: Maybe FilePath
         , seedOut :: FilePath
         , seedDeclaration :: Maybe FilePath
+        , seedSupervisor :: Maybe FilePath
         }
     | SeedPrograms
         { seedSource :: Maybe FilePath
@@ -66,6 +68,7 @@ data Seed
         , seedAddress :: Text
         , seedGateway :: Maybe Text
         , seedSecrets :: [Text]
+        , seedNameservers :: [Text]
         }
 
 instance ParseRecord Seed where
@@ -81,6 +84,7 @@ instance ParseRecord Seed where
                 <$> source
                 <*> out
                 <*> optional (strOption (long "declaration" <> metavar "FILE" <> Opt.help "the image's declaration, as JSON (default: the stand-in job)"))
+                <*> optional (strOption (long "supervisor" <> metavar "FILE" <> Opt.help "a machine that salmon runs: a static salmon-machine (default: the small supervisor)"))
         progs = SeedPrograms <$> source <*> out
         source = optional (strOption (long "source" <> metavar "DIR" <> Opt.help "the repository checkout (default: the current directory)"))
         out = strOption (long "out" <> metavar "DIR" <> Opt.help "where everything is built")
@@ -90,9 +94,12 @@ instance ParseRecord Seed where
                 <*> strOption (long "address" <> metavar "A.B.C.D/N" <> Opt.help "the machine's address")
                 <*> optional (strOption (long "gateway" <> metavar "A.B.C.D" <> Opt.help "where other networks are reached"))
                 <*> many (strOption (long "secret" <> metavar "NAME=FILE" <> Opt.help "a file the job finds at /secrets/NAME (repeatable); read at run up, and in no directive"))
+                <*> many (strOption (long "nameserver" <> metavar "A.B.C.D" <> Opt.help "whom to ask for names (up to three); only for a machine that salmon runs"))
 
 data Spec
     = Image Build Declaration
+    | -- | the same, run by salmon ('RunBySalmon'), from this program
+      ImageRunBySalmon Build Declaration FilePath
     | MachineDisk FilePath Machine
     | Programs Build
     deriving (Eq, Show, Generic)
@@ -102,17 +109,17 @@ instance ToJSON Spec
 
 configure :: Configure IO Seed Spec
 configure = Configure $ \seed -> case seed of
-    SeedImage source out declaration -> do
+    SeedImage source out declaration supervisor -> do
         b <- checkout source out
         d <- maybe (pure (standIn b)) (\f -> either (fail . ((f <> ": ") <>)) pure =<< eitherDecodeFileStrict f) declaration
         files <- mapM (\f -> (\p -> f{file_from = p}) <$> makeAbsolute (file_from f)) (decl_files d)
         let d' = d{decl_files = files}
         refuse (problems d')
-        pure (Image b d')
+        maybe (pure (Image b d')) (fmap (ImageRunBySalmon b d') . makeAbsolute) supervisor
     SeedPrograms source out -> Programs <$> checkout source out
-    SeedMachine disk address gateway secrets -> do
+    SeedMachine disk address gateway secrets nameservers -> do
         named <- mapM secret secrets
-        let m = Machine address gateway named
+        let m = Machine address gateway named nameservers
         refuse (machineProblems m)
         path <- makeAbsolute disk
         pure (MachineDisk path m)
@@ -130,5 +137,6 @@ configure = Configure $ \seed -> case seed of
 program :: Track' Spec
 program = packagesKeptTrack $ Track $ \spec -> case spec of
     Image b d -> image reportPrint Debian.podman Serving b d
+    ImageRunBySalmon b d f -> imageWith (RunBySalmon f) reportPrint Debian.podman Serving b d
     MachineDisk path m -> machineDisk path m
     Programs b -> programs reportPrint Debian.podman b

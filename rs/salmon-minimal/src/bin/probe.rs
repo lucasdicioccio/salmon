@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
 
 use salmon_minimal::http::{self, Get};
+use salmon_minimal::netlink;
 
 static HUNG: AtomicBool = AtomicBool::new(false);
 
@@ -44,6 +45,11 @@ fn handle(get: &Get) -> String {
         "/status" => read("/proc/self/status"),
         "/mounts" => read("/proc/self/mountinfo"),
         "/cmdline" => read("/proc/cmdline"),
+        "/names" => read("/etc/resolv.conf"),
+        "/unaddress" => unaddress(
+            get.arg("address").unwrap_or(""),
+            number("later").unwrap_or(0),
+        ),
         "/files" => files(),
         "/write" => write_everywhere(),
         "/exec" => execute(),
@@ -215,6 +221,35 @@ fn processes() -> String {
         }
     }
     out + "end\n"
+}
+
+/// Takes an address (`A.B.C.D/N`) off the card, now, or in so many
+/// milliseconds, as the answer could not leave after that.
+fn unaddress(address: &str, later: usize) -> String {
+    let Some((a, prefix)) = salmon_minimal::spec::address_and_prefix(address) else {
+        return "not an address\n".into();
+    };
+    let act = move || {
+        // SAFETY: a NUL-terminated name.
+        let index = unsafe { libc::if_nametoindex(c"eth0".as_ptr()) };
+        let mut body = vec![2, prefix, 0, 0];
+        body.extend(index.to_ne_bytes());
+        body.extend(netlink::attr(2, &a.octets()));
+        // RTM_DELADDR; request and acknowledge
+        let bytes = netlink::message(21, 1 | 4, 1, &body);
+        salmon_minimal::os::talk(libc::NETLINK_ROUTE, &bytes, &[1])
+    };
+    if later == 0 {
+        return match act() {
+            Ok(()) => "unaddress ok\n".into(),
+            Err(e) => format!("unaddress {e}\n"),
+        };
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(later as u64));
+        println!("unaddress: {:?}", act());
+    });
+    "later\n".into()
 }
 
 /// Ways back to more rights than a job has.

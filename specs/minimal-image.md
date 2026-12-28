@@ -146,6 +146,104 @@ nothing in the image looks for updates, so somebody has to watch the kernel's re
 - **Secrets** are files under `/secrets`, read-only. Its port is 1024 or above.
 - It is one program. Two jobs are two machines.
 
+## A machine that salmon runs
+
+Card `46209409`. The same kernel and `salmon-init`, with salmon itself as the supervisor: the first step to
+a small general machine that runs the programs it is told to. The nodes are `Nodes/NetInterface.hs`, the
+role is `SreBox.SmallMachine`, its binary `salmon-machine`; `salmon-minimal-image config image --supervisor FILE`
+makes the image. Without `--supervisor` everything above stays as it was.
+
+    /sbin/salmon-init                  PID 1
+    /sbin/salmon-machine               salmon, as the role supervisor: static, Haskell
+    /sbin/salmon-minimal-run           holds one program in its limits (the Rust supervisor, told to `run`)
+    /etc/salmon-init.json              the boot document, two seeds: `network`; `program --file ...`
+    /etc/salmon-programs/NAME.json     what it runs: the same declaration as above
+    /job/...                           the program
+
+**The machine and what it runs are two declarations.** `network` knows no program. `program` is a file with the
+user, port, limits and addresses of one program; its directive carries the whole of it, so it could as well
+come from outside the image. Its nodes: the declaration written to `/run`, and a service of PID 1's that
+stands on it and on the network. Both seeds declare the same network nodes, which fold to one.
+
+**The nodes talk to the kernel themselves**, over a netlink socket, and start no program. The image has neither
+`ip` nor a shell, and carrying them would add two programs a taken-over job could use, and a text output to
+parse. What is needed is six kinds of message, about 200 lines without C, and the same code runs on a
+Debian. The price: salmon itself must be root there (or have `CAP_NET_ADMIN`), where `Nodes/Routes.hs` borrows
+the right through `capsh`; and it is for little-endian machines.
+
+**An interface is named** by its name or by its hardware address. No match, or two, is a failure that says what is
+there; `up` waits for a card that is still coming, ten seconds by default.
+
+| node | `check` reads | `up` | `down` |
+|---|---|---|---|
+| `link` | up, and the MTU if one is declared | sets both | nothing: they are settings, and what they were is not known any more |
+| `address` | the address with its prefix is on the interface | adds it, with salmon's mark | removes it if it has the mark |
+| `defaultRoute` | the default route goes through this gateway and interface | sets it, with the mark | removes it if it has the mark |
+| `resolver` | the file's bytes | writes it, with a first line that says so | removes it if it has that line, and puts back what was there |
+
+**The mark is the kernel's own**: addresses and routes have a field for who made them (`IFA_PROTO`, Linux 5.18;
+`rtm_protocol`), and salmon writes 83 there. No file has to remember it, and it is gone when the address is.
+An address that was there before is left without the mark, and so stays after `down`.
+
+**One's own login.** Nothing here flushes, and nothing without the mark is ever removed. On top of that an
+interface is `Careful` unless it is declared `TakeOver`:
+
+- an interface that has an address salmon did not put there is somebody's: no address is added, its MTU is not changed;
+- a default route salmon did not set is not replaced, nor one added beside it;
+- an address with an SSH session on it, and the route of its interface, are not removed. Sessions are seen on port 22 and in
+  `SSH_CONNECTION`: a server on another port, seen through `sudo`, is missed;
+- a `resolv.conf` that is not salmon's, a link to systemd's included, is not touched.
+
+**Static IPv4 only.** DHCP would take: the exchange over UDP from an interface without an address (a raw packet socket,
+which this kernel has not, or `SO_BINDTODEVICE` and broadcast), a lease kept and renewed by a managed node, and
+address, route and resolver declared from an answer that comes after the graph is built. IPv6 would take the same
+messages with longer addresses, and waiting for duplicate address detection.
+
+### What shows it
+
+In a virtual machine (`Test.SmallMachineVmSpec`), unless another place is named:
+
+| property | shown by |
+|---|---|
+| the network by the nodes, the service from outside | power-on to a right answer over the forwarded port; the console has link, address, route, rules, program in this order |
+| the service comes back | it ends, is killed for its memory and hangs; salmon has it started again each time, as the counts of the status say |
+| the address comes back | the machine's own program deletes it, in the image for tests, just after power-on and after 45 s of calm |
+| two machines from one image | with 10.0.2.15 and 10.0.2.16 on a switch, each connects to the other |
+| the program is held as before | the checks of the other image, all empty here; it cannot open a netlink socket, and can with its rights left |
+| name servers | the file the program sees has those of the machine disk, and it cannot write it |
+| up, twice, down; somebody's address, route and other addresses stay; login; found by hardware address; missing and late interfaces; deleted interface and address under `serve` | `Test.SmallMachineNetworkSpec`, on a Debian in a network namespace |
+| what is decided from what there is; the bytes | `Test.NetInterfaceSpec`, `Test.SmallMachineSpec`: unit tests and properties |
+
+### Threats: what changes
+
+The program is held exactly as in the other image, by the same code: limits, user, filter, hidden processes,
+packet rules, secrets. What changes is above it:
+
+- **the supervisor is large**: a Haskell program with an HTTP client, TLS and the whole of salmon in it runs as root, for one of half
+  a megabyte that did only this. The program reaches it through nothing: no file, no process, no socket (`/run` is
+  hidden). It reads the machine disk and the boot document, and PID 1's answers;
+- **the serve socket** `/run/salmon-machine/serve.sock` takes commands from root. The program cannot see it;
+- **the rules come with the program, after the address**: for a moment the card has an address and no rules. Nothing listens
+  then, but the kernel answers. A machine without a program has no rules at all;
+- **the name server** may come from the machine disk. It adds no right: the program's declaration must allow the packets.
+
+### What is missing to fetch the programs
+
+For a machine that follows a signed declaration and fetches what it names:
+
+- **following**: `salmon-machine` with `--follow` in its serve flags. The registry's address, and the keys it trusts, belong on
+  the machine disk or in the image; an HTTPS registry needs the authorities' certificates in the image, and names a
+  resolver that works in a static binary (`getaddrinfo` of a static glibc loads libraries that are not there);
+- **a place for programs**: every place that can be written runs nothing, by the mount options and the look at them
+  (`mount_problems`). A fetched program needs a place in memory or on a disk of its own that is not `noexec`, read-only for the
+  program itself, and its digest compared before it is started;
+- **a node that fetches** by digest, and removes what nothing names any more;
+- **more than one program**: the runner has one cgroup, one rule set and one lock, and refuses a second program. Each needs a
+  cgroup and rules of its own, in a table that is changed by parts, and the ports must not collide;
+- **secrets per program**: the machine disk has one set, given to the one program;
+- **rules before the network**: a node for the rules of the machine itself, on which the network stands;
+- **a clock** that is right enough for signatures and certificates: today it is the host's, read at boot.
+
 ## Measured
 
 On a build machine's virtual machine (so nested KVM; one processor and 256 MB for the guest), 2026-12-28:
@@ -157,4 +255,12 @@ On a build machine's virtual machine (so nested KVM; one processor and 256 MB fo
 | the stand-in | 400 sieves up to 2,000,000 asked by eight clients in 4.2 s |
 | first build | 7.5 minutes on four processors, most of it the kernel; 1.3 s for another image after that |
 
-What was run and what was not is in the section of `resources/module-notes.md`.
+The image that salmon runs, next to it, same program and virtual machine, 25 starts each:
+
+| | small supervisor | salmon |
+|---|---|---|
+| the image | 12.6 MB | 22.0 MB; `salmon-machine` is 45.3 MB before compression, stripped |
+| power-on to the first answer | 2.8 to 3.7 s, median 3.0 | 3.2 to 4.0 s, median 3.5 |
+| the deleted address is back | | after 0.7 s just after power-on, 18 s on a machine left alone for 45 s; at most about a minute |
+
+What was run and what was not is in the two sections of `resources/module-notes.md`.
