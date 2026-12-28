@@ -12,6 +12,9 @@
 //! Anything that fails before the job starts ends the supervisor with a line
 //! on the console, and PID 1 tries again: no step is skipped.
 //!
+//! Where salmon is the supervisor it starts this program for each program it
+//! runs (`run`, or `program` for one of several, [`place`]).
+//!
 //! Only [`os`] and [`launch`] have `unsafe` in them; the rest is pure.
 
 pub mod http;
@@ -19,6 +22,7 @@ pub mod launch;
 pub mod machine;
 pub mod netlink;
 pub mod os;
+pub mod place;
 pub mod report;
 pub mod rules;
 pub mod seccomp;

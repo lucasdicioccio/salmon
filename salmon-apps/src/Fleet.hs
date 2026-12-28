@@ -90,6 +90,8 @@ import qualified Salmon.Builtin.Platform as Platform
 
 data Command
     = Status FilePath (Maybe String) Double Bool (Maybe Bool)
+    | -- | what the machines that run declared programs say of them
+      Programs FilePath
     | Keygen FilePath Signature.KeyKind
     | Sign FilePath (Maybe FilePath) (Maybe String) [FilePath] (Maybe Text)
     | Describe
@@ -135,6 +137,10 @@ main = do
                             Text.putStrLn Fleet.renderHeader
                             forM_ rows (Text.putStrLn . Fleet.renderRow)
             reportStatusOutcome docs rows rejected label
+        Programs dir -> do
+            (docs, rejected) <- Fleet.readStatusDir dir
+            forM_ rejected $ \(path, why) -> hPutStrLn stderr ("salmon-fleet: skipping " <> path <> ": " <> why)
+            mapM_ Text.putStrLn (Fleet.renderPrograms docs)
         Describe ->
             LByteString.putStr (encode describeValue <> "\n")
         Run dir label stale -> do
@@ -339,6 +345,7 @@ commandP :: Parser Command
 commandP =
     hsubparser $
         command "status" (info statusP (progDesc "One line per host from the status documents in DIR."))
+            <> command "programs" (info (Programs <$> strArgument (metavar "DIR" <> help "A directory of *.json status sink documents (one per host).") <**> helper) (progDesc "One line per program that the general machines among them run, or were told to."))
             <> command "keygen" (info keygenP (progDesc "Write a fresh signing key pair (Ed25519 unless --alg): FILE (private, 0600) and FILE.pub (public, for --follow-key)."))
             <> command "sign" (info signP (progDesc "Wrap the document on standard input in a signed envelope, on standard output (or --out FILE)."))
             <> command "describe" (info (pure Describe) (progDesc "Print the agents-exe bash-toolbox JSON description of this tool (wraps `status` only)."))

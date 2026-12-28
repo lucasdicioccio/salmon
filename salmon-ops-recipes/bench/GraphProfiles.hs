@@ -876,6 +876,7 @@ renderBenches =
                     , StatusSink.docLastFollow = Nothing
                     , StatusSink.docBinary = Nothing
                     , StatusSink.docCertificates = []
+                    , StatusSink.docMachine = Nothing
                     }
     ]
 

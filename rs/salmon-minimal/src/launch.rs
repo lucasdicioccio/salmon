@@ -14,10 +14,18 @@ use std::ptr::null;
 
 use crate::os::{cstr, last, Step};
 use crate::seccomp;
-use crate::spec::{Job, SCRATCH_DIR};
+use crate::spec::{Job, FILES_DIR, SCRATCH_DIR, SECRETS_DIR};
 use crate::weak::{self, Weak};
 
 pub const CGROUP: &str = "/sys/fs/cgroup/job";
+
+/// Where one of several programs has its things ([`crate::place`]).
+pub struct Own<'a> {
+    pub cgroup: &'a str,
+    /// Its files and its secrets, shown to it as `/job` and `/secrets`; and it
+    /// may listen on its declared port alone. `None`: they are there already.
+    pub shown: Option<(&'a str, &'a str)>,
+}
 
 /// The name servers salmon wrote, if this is a machine of its, and where the
 /// job looks for them: an empty file of the image, which cannot be written.
@@ -39,6 +47,7 @@ enum At {
     Cgroup,
     Mounts,
     Names,
+    Files,
     Scratch,
     Proc,
     Hide,
@@ -50,15 +59,17 @@ enum At {
     Output,
     Parent,
     Directory,
+    Ports,
     Filter,
     Program,
 }
 
-const AT: [(At, &str); 17] = [
+const AT: [(At, &str); 19] = [
     (At::Session, "session"),
     (At::Cgroup, "cgroup"),
     (At::Mounts, "private mounts"),
     (At::Names, "/etc/resolv.conf"),
+    (At::Files, "/job and /secrets"),
     (At::Scratch, "scratch space"),
     (At::Proc, "/proc"),
     (At::Hide, "hiding /sys and /run"),
@@ -70,6 +81,7 @@ const AT: [(At, &str); 17] = [
     (At::Output, "output"),
     (At::Parent, "parent's death"),
     (At::Directory, "working directory"),
+    (At::Ports, "listening on one port only (Landlock)"),
     (At::Filter, "system call filter"),
     (At::Program, "the program"),
 ];
@@ -101,6 +113,9 @@ struct Prepared {
     extra_options: CString,
     dev_null: CString,
     names: Option<(CString, CString)>,
+    shown: Vec<(CString, CString, libc::c_ulong)>,
+    /// `Some`: the one port to listen on, if any.
+    ports: Option<Option<u16>>,
     filter: Vec<seccomp::Insn>,
     uid: u32,
     gid: u32,
@@ -111,13 +126,13 @@ fn strings<'a>(all: impl IntoIterator<Item = &'a str>) -> Step<Vec<CString>> {
     all.into_iter().map(cstr).collect()
 }
 
-pub fn start(job: &Job, weak: Weak) -> Step<Started> {
+pub fn start(job: &Job, own: &Own, weak: Weak) -> Step<Started> {
     let env: Vec<String> = job.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
     let owner = format!("mode=0700,uid={},gid={}", job.uid, job.gid);
     let p = Prepared {
         argv: strings(job.argv.iter().map(String::as_str))?,
         env: strings(env.iter().map(String::as_str))?,
-        procs: cstr(&format!("{CGROUP}/cgroup.procs"))?,
+        procs: cstr(&format!("{}/cgroup.procs", own.cgroup))?,
         root: cstr("/")?,
         scratch: cstr(SCRATCH_DIR)?,
         scratch_options: cstr(&if weak.has(weak::MOUNTS) {
@@ -144,6 +159,14 @@ pub fn start(job: &Job, weak: Weak) -> Step<Started> {
         } else {
             None
         },
+        shown: match own.shown {
+            Some((files, secrets)) => vec![
+                (cstr(files)?, cstr(FILES_DIR)?, 0),
+                (cstr(secrets)?, cstr(SECRETS_DIR)?, libc::MS_NOEXEC),
+            ],
+            None => Vec::new(),
+        },
+        ports: (own.shown.is_some() && !weak.has(weak::PORTS)).then_some(job.port),
         filter: seccomp::program(),
         uid: job.uid,
         gid: job.gid,
@@ -219,6 +242,39 @@ const SECUREBITS: libc::c_ulong = 0x01 | 0x02 | 0x08 | 0x20 | 0x40 | 0x80;
 
 const QUIET: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 
+/// Landlock: of all ports the process may listen on this one, and it reaches no
+/// abstract Unix socket and signals no process but its own and its children's.
+/// These are the kernel's `struct landlock_ruleset_attr` and
+/// `landlock_net_port_attr`.
+unsafe fn only_port(port: Option<u16>) -> libc::c_long {
+    const BIND_TCP: u64 = 1;
+    const SOCKETS_AND_SIGNALS: u64 = 1 | 2;
+    const NET_PORT: libc::c_int = 2;
+    let handled: [u64; 3] = [0, BIND_TCP, SOCKETS_AND_SIGNALS];
+    let size = std::mem::size_of_val(&handled);
+    let set = libc::syscall(
+        libc::SYS_landlock_create_ruleset,
+        handled.as_ptr(),
+        size,
+        0u32,
+    );
+    if set < 0 {
+        return set;
+    }
+    let set = set as libc::c_int;
+    if let Some(port) = port {
+        let rule: [u64; 2] = [BIND_TCP, u64::from(port)];
+        let add = libc::SYS_landlock_add_rule;
+        let r = libc::syscall(add, set, NET_PORT, rule.as_ptr(), 0u32);
+        if r < 0 {
+            return r;
+        }
+    }
+    let r = libc::syscall(libc::SYS_landlock_restrict_self, set, 0u32);
+    libc::close(set);
+    r
+}
+
 unsafe fn child(
     p: &Prepared,
     argv: &[*const libc::c_char],
@@ -265,6 +321,16 @@ unsafe fn child(
         let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | QUIET;
         let r = libc::mount(null(), to, null(), flags, null());
         must(At::Names, r.into());
+    }
+    // before /run, where they are, is hidden
+    for (from, to, more) in &p.shown {
+        let (from, to) = (from.as_ptr(), to.as_ptr());
+        let r = libc::mount(from, to, null(), libc::MS_BIND, null());
+        must(At::Files, r.into());
+        let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        let flags = flags | libc::MS_NOSUID | libc::MS_NODEV | more;
+        let r = libc::mount(null(), to, null(), flags, null());
+        must(At::Files, r.into());
     }
     let scratch = if p.weak.has(weak::MOUNTS) {
         libc::MS_NOSUID | libc::MS_NODEV
@@ -389,6 +455,11 @@ unsafe fn child(
             At::Filter,
             libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0, 0, 0).into(),
         );
+    }
+    if let Some(port) = p.ports {
+        must(At::Ports, only_port(port));
+    }
+    if !p.weak.has(weak::RIGHTS) {
         let filter = libc::sock_fprog {
             len: p.filter.len() as libc::c_ushort,
             filter: p.filter.as_ptr() as *mut libc::sock_filter,

@@ -141,6 +141,8 @@ import qualified Test.InitBootVmSpec as InitBootVmSpec
 import qualified Test.InitReattachVmSpec as InitReattachVmSpec
 import qualified Test.MinimalImageSpec as MinimalImageSpec
 import qualified Test.MinimalImageVmSpec as MinimalImageVmSpec
+import qualified Test.GeneralMachineSpec as GeneralMachineSpec
+import qualified Test.GeneralMachineVmSpec as GeneralMachineVmSpec
 import qualified Test.SmallMachineSpec as SmallMachineSpec
 import qualified Test.SmallMachineVmSpec as SmallMachineVmSpec
 import qualified Test.RoleSupervisorSpec as RoleSupervisorSpec
@@ -366,6 +368,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
                         , NetfilterVmsSpec.vmTests
                         , MinimalImageVmSpec.tests
                         , SmallMachineVmSpec.tests
+                        , GeneralMachineVmSpec.tests
                         ]
                 ]
               ]
@@ -513,6 +516,7 @@ main = JWTSigningSpec.unlessSigningChild . AccountOrderingSpec.unlessAccountChil
               InitReattachVmSpec.tests
             , MinimalImageSpec.tests
             , SmallMachineSpec.tests
+            , GeneralMachineSpec.tests
             , FollowSwitchVmSpec.tests
             , RoleSupervisorSpec.tests
             , OrderedShutdownSpec.tests

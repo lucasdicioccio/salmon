@@ -4,21 +4,28 @@
 //! (`SreBox.SmallMachine`): the same, for the program FILE declares, but the
 //! network is not its to set up, and it ends when the program does. Whoever
 //! started it decides whether there is another.
+//!
+//! On a machine that follows a declaration there are several, and this is
+//! started for each: `program SPEC FILES VERSION [SECRET...]`. `guard
+//! [A.B.C.D:PORT...]` comes before all of them, and before the network: the
+//! mounts, and rules under which salmon talks to these addresses and nobody
+//! else to any. `forget NAME` takes away what a program left.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use salmon_init::backoff::{Policy, Slot};
 use salmon_init::sys::ExitStatus;
-use salmon_minimal::launch::{self, CGROUP};
+use salmon_minimal::launch;
 use salmon_minimal::machine::{self, Machine, Secret};
 use salmon_minimal::os::{self, Step};
+use salmon_minimal::place::{self, Place, Several};
 use salmon_minimal::report::{self, HealthState, JobState, Lines, Numbers, Quota, Seen};
-use salmon_minimal::spec::{self, Health, Job, Sink, Spec, SECRETS_DIR};
+use salmon_minimal::spec::{self, Health, Job, Sink, Spec};
 use salmon_minimal::{http, rules, weak};
 
 const TICK: Duration = Duration::from_millis(50);
@@ -27,9 +34,24 @@ const SAMPLE: Duration = Duration::from_millis(500);
 const GRACE: Duration = Duration::from_secs(3);
 const ASK: Duration = Duration::from_secs(2);
 
+/// Which program this process is for. Set once, before anything is done.
+static PLACE: OnceLock<Place> = OnceLock::new();
+
+fn place() -> &'static Place {
+    PLACE.get_or_init(Place::only)
+}
+
 /// One line on the console, in one write, so that two threads do not mix.
 fn say(line: &str) {
-    let _ = std::io::stderr().write_all(format!("salmon-minimal: {line}\n").as_bytes());
+    let who = match place() {
+        Place {
+            several: Some(_),
+            job,
+            ..
+        } => format!("salmon-minimal: {job}"),
+        _ => "salmon-minimal".to_string(),
+    };
+    let _ = std::io::stderr().write_all(format!("{who}: {line}\n").as_bytes());
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -47,7 +69,10 @@ fn main() {
     let booted = match args[..] {
         [] => boot(spec::PATH, None),
         ["run", path] => take_turn().and_then(|turn| boot(path, Some(turn))),
-        _ => Err("usage: salmon-minimal-supervisor [run FILE]".into()),
+        ["program", path, files, version, ref wants @ ..] => program(path, files, version, wants),
+        ["guard", ref to @ ..] => done(guard(to)),
+        ["forget", name] => done(forget(name)),
+        _ => Err("usage: salmon-minimal-supervisor [run FILE | program SPEC FILES VERSION [SECRET...] | guard [A.B.C.D:PORT...] | forget NAME]".into()),
     };
     match booted {
         Ok(up) => run(up),
@@ -56,6 +81,136 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+fn done(r: Step<()>) -> Step<Up> {
+    r.map(|()| std::process::exit(0))
+}
+
+/// One of several.
+fn program(path: &str, files: &str, version: &str, wants: &[&str]) -> Step<Up> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let spec = spec::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let own = Place::of(&spec.name, files, version, wants).ok_or("the name could be a path")?;
+    let _ = PLACE.set(own);
+    let turn = take_turn()?;
+    let up = boot(path, Some(turn));
+    if let Err(why) = &up {
+        let seen = Seen {
+            job: JobState::Waiting,
+            starts: 0,
+            last_end: Some(format!("could not be started: {why}")),
+            health: HealthState::Unknown,
+            oom_kills: 0,
+            scratch_full: false,
+        };
+        let name = &place().job;
+        tell(&report::status(name, "", &seen, &Numbers::default()));
+        leave();
+    }
+    up
+}
+
+/// Held for as long as the file is open.
+fn lock(path: &str) -> Step<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+    // SAFETY: a descriptor of this process.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!("{path}: {}", std::io::Error::last_os_error()));
+    }
+    Ok(file)
+}
+
+/// The rules of the machine and of every program that has some, written anew,
+/// after `change` to the files they are made from.
+fn reload(machine: &Machine, change: impl FnOnce(&[Spec]) -> Step<()>) -> Step<usize> {
+    let _held = lock(place::LOCK)?;
+    let loaded = || -> Step<Vec<Spec>> {
+        let dir = std::fs::read_dir(place::LOADED).map_err(|e| format!("rules: {e}"))?;
+        dir.map(|e| {
+            let bytes = e.and_then(|e| std::fs::read(e.path()));
+            spec::parse(&bytes.map_err(|e| format!("rules: {e}"))?)
+        })
+        .collect()
+    };
+    change(&loaded()?)?;
+    let text = std::fs::read_to_string(place::ROOTS)
+        .map_err(|e| format!("{}: {e}; `guard` comes first", place::ROOTS))?;
+    let open = machine.weak.has(weak::PORTS);
+    let all = rules::several(&place::addresses(&text)?, &loaded()?, open);
+    if machine.weak.has(weak::RULES) {
+        say("!!! no packet rules");
+        os::drop_rules()?;
+        return Ok(0);
+    }
+    os::load_rules(&all)?;
+    Ok(all.len())
+}
+
+/// For a directory that is read whole: the new file is not in it.
+fn write_whole_beside(path: &str, bytes: &[u8]) -> Step<()> {
+    let new = format!("{}/loading", place::DIR);
+    std::fs::write(&new, bytes)
+        .and_then(|()| std::fs::rename(&new, path))
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+fn write_whole(path: &str, bytes: &[u8]) -> Step<()> {
+    let new = format!("{path}.new");
+    std::fs::write(&new, bytes)
+        .and_then(|()| std::fs::rename(&new, path))
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+fn guard(to: &[&str]) -> Step<()> {
+    let text: String = to.iter().map(|a| format!("{a}\n")).collect();
+    place::addresses(&text)?;
+    let machine = machine::parse(&os::machine_document()?)?;
+    close_mounts(&machine)?;
+    harden(&machine)?;
+    cgroups()?;
+    std::fs::create_dir_all(place::LOADED).map_err(|e| format!("{}: {e}", place::LOADED))?;
+    let n = reload(&machine, |_| write_whole(place::ROOTS, text.as_bytes()))?;
+    say(&format!("packet rules of the machine in place: {n}"));
+    Ok(())
+}
+
+/// The program is not running any more: no rule, no secret, no process.
+fn leave() {
+    let own = place();
+    let Some(Several { loaded, .. }) = &own.several else {
+        return;
+    };
+    kill_job();
+    let without = os::machine_document()
+        .and_then(|d| machine::parse(&d))
+        .and_then(|m| {
+            reload(&m, |_| {
+                let _ = std::fs::remove_file(loaded);
+                Ok(())
+            })
+        });
+    if let Err(why) = without {
+        say(&format!("!!! its rules are still there: {why}"));
+    }
+    os::unmount(&own.secrets);
+    let _ = std::fs::remove_dir(&own.secrets);
+}
+
+fn forget(name: &str) -> Step<()> {
+    let own = Place::of(name, "", "", &[]).ok_or("not a program's name")?;
+    let own = PLACE.get_or_init(|| own);
+    // whoever has the turn is running it
+    let turn = lock(&own.turn)?;
+    leave();
+    let _ = std::fs::remove_dir(&own.cgroup);
+    if let Some(s) = &own.several {
+        let _ = std::fs::remove_file(&s.status);
+    }
+    let _ = std::fs::remove_file(&own.turn);
+    drop(turn);
+    Ok(())
 }
 
 struct Up {
@@ -72,12 +227,11 @@ struct Turn {
     last_end: Option<String>,
 }
 
-const TURN: &str = "/run/salmon-minimal-run";
-
 /// The console is where the lines go: what PID 1 gives a service is a file in
 /// `/run`, which has no room for them. Then the one place, or none.
 fn take_turn() -> Step<Turn> {
     use std::os::fd::AsRawFd;
+    let path = &place().turn;
     let console = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/console")
@@ -91,15 +245,19 @@ fn take_turn() -> Step<Turn> {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(TURN)
-        .map_err(|e| format!("{TURN}: {e}"))?;
+        .open(path)
+        .map_err(|e| format!("{path}: {e}"))?;
     // SAFETY: a descriptor of this process.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err("another program is running: this machine runs one".into());
+        return Err(if place().several.is_some() {
+            "it is running already".into()
+        } else {
+            "another program is running: this machine runs one".into()
+        });
     }
     let mut text = String::new();
     file.read_to_string(&mut text)
-        .map_err(|e| format!("{TURN}: {e}"))?;
+        .map_err(|e| format!("{path}: {e}"))?;
     let (starts, last_end) = report::read_turn(&text);
     Ok(Turn {
         file,
@@ -123,6 +281,9 @@ fn boot(path: &str, turn: Option<Turn>) -> Step<Up> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let spec = spec::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let machine = machine::parse(&os::machine_document()?)?;
+    if place().several.is_none() && machine.follows {
+        return Err("the machine disk: this image has its program, and follows nothing".into());
+    }
     if turn.is_none() && !machine.nameservers.is_empty() {
         return Err("the machine disk: this image has no use for nameservers".into());
     }
@@ -131,11 +292,24 @@ fn boot(path: &str, turn: Option<Turn>) -> Step<Up> {
     }
     close_mounts(&machine)?;
     harden(&machine)?;
+    if let Some(s) = &place().several {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|e| format!("/proc/self/mountinfo: {e}"))?;
+        if let Some(why) = place::sealed_problem(&mounts, &s.files) {
+            return Err(why);
+        }
+    }
     cgroup(&spec.job, &machine)?;
     secrets(&spec.job, &machine)?;
 
     let all = rules::rules(&spec);
-    if machine.weak.has(weak::RULES) {
+    if let Some(s) = &place().several {
+        let n = reload(&machine, |others| match place::beside(&spec, others) {
+            Some(why) => Err(why),
+            None => write_whole_beside(&s.loaded, &bytes),
+        })?;
+        say(&format!("packet rules in place: {n}"));
+    } else if machine.weak.has(weak::RULES) {
         say("!!! no packet rules");
     } else {
         os::load_rules(&all)?;
@@ -200,22 +374,30 @@ fn harden(machine: &Machine) -> Step<()> {
     Ok(())
 }
 
-fn cgroup(job: &Job, machine: &Machine) -> Step<()> {
-    let root = "/sys/fs/cgroup";
-    if !os::is_mounted(root) {
+const CGROUPS: &str = "/sys/fs/cgroup";
+
+/// `guard` does it on a machine of several programs: two runners that start at
+/// once would both find it missing, and one would fail.
+fn cgroups() -> Step<()> {
+    if !os::is_mounted(CGROUPS) {
         let quiet = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
-        os::mount("cgroup2", root, "cgroup2", quiet, "")?;
-    }
-    // what a supervisor before this one may have left
-    if Path::new(CGROUP).exists() {
-        kill_job();
+        os::mount("cgroup2", CGROUPS, "cgroup2", quiet, "")?;
     }
     os::write(
-        &format!("{root}/cgroup.subtree_control"),
+        &format!("{CGROUPS}/cgroup.subtree_control"),
         "+memory +pids +cpu",
-    )?;
-    if !Path::new(CGROUP).exists() {
-        std::fs::create_dir(CGROUP).map_err(|e| format!("{CGROUP}: {e}"))?;
+    )
+}
+
+fn cgroup(job: &Job, machine: &Machine) -> Step<()> {
+    cgroups()?;
+    let own = &place().cgroup;
+    // what a supervisor before this one may have left
+    if Path::new(own).exists() {
+        kill_job();
+    }
+    if !Path::new(own).exists() {
+        std::fs::create_dir(own).map_err(|e| format!("{own}: {e}"))?;
     }
     let mut limits = vec![("memory.oom.group", "1".to_string())];
     if !machine.weak.has(weak::LIMITS) {
@@ -226,7 +408,7 @@ fn cgroup(job: &Job, machine: &Machine) -> Step<()> {
         limits.push(("cpu.max", format!("{} 100000", percent * 1000)));
     }
     for (file, value) in limits {
-        os::write(&format!("{CGROUP}/{file}"), &value)?;
+        os::write(&format!("{own}/{file}"), &value)?;
     }
     Ok(())
 }
@@ -237,14 +419,29 @@ fn secrets(job: &Job, machine: &Machine) -> Step<()> {
     let open = machine.weak.has(weak::SECRETS);
     let (dir_mode, mode) = if open { (0o755, 0o444) } else { (0o500, 0o400) };
     let options = format!("size=2m,mode={dir_mode:o},uid={},gid={}", job.uid, job.gid);
-    if os::is_mounted(SECRETS_DIR) {
-        // a supervisor before this one: the same disk, the same secrets
-        return Ok(());
-    }
-    os::mount("tmpfs", SECRETS_DIR, "tmpfs", quiet, &options)?;
-    for s in &machine.secrets {
+    let own = place();
+    let dir = &own.secrets;
+    let given: Vec<&Secret> = match &own.several {
+        None if os::is_mounted(dir) => {
+            // a supervisor before this one: the same disk, the same secrets
+            return Ok(());
+        }
+        None => machine.secrets.iter().collect(),
+        Some(s) => {
+            // another version may have had others, or another user
+            os::unmount(dir);
+            std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+            let find = |w: &String| machine.secrets.iter().find(|s| s.name == *w);
+            s.wants
+                .iter()
+                .map(|w| find(w).ok_or_else(|| format!("secret {w}: not on the machine disk")))
+                .collect::<Step<_>>()?
+        }
+    };
+    os::mount("tmpfs", dir, "tmpfs", quiet, &options)?;
+    for s in &given {
         use std::os::unix::fs::{chown, PermissionsExt};
-        let path = format!("{SECRETS_DIR}/{}", s.name);
+        let path = format!("{dir}/{}", s.name);
         // the name is in the machine disk: said, as it helps, and no secret
         let err = |e: std::io::Error| format!("secret {}: {e}", s.name);
         std::fs::write(&path, &s.bytes).map_err(err)?;
@@ -252,14 +449,14 @@ fn secrets(job: &Job, machine: &Machine) -> Step<()> {
         chown(&path, Some(job.uid), Some(job.gid)).map_err(err)?;
     }
     let read_only = quiet | libc::MS_REMOUNT | libc::MS_RDONLY;
-    os::mount("tmpfs", SECRETS_DIR, "tmpfs", read_only, &options)?;
-    say(&format!("secrets in place: {}", machine.secrets.len()));
+    os::mount("tmpfs", dir, "tmpfs", read_only, &options)?;
+    say(&format!("secrets in place: {}", given.len()));
     Ok(())
 }
 
 /// Every process of the job, whatever it did to get away.
 fn kill_job() {
-    let _ = os::write(&format!("{CGROUP}/cgroup.kill"), "1");
+    let _ = os::write(&format!("{}/cgroup.kill", place().cgroup), "1");
 }
 
 // ---- the job's lines ------------------------------------------------------
@@ -287,7 +484,7 @@ impl Console {
         } else {
             report::clean(&report::redact(line, &self.secrets))
         };
-        let _ = std::io::stderr().write_all(format!("job: {text}\n").as_bytes());
+        let _ = std::io::stderr().write_all(format!("{}: {text}\n", place().job).as_bytes());
     }
 
     fn follow(&self, mut from: std::fs::File) {
@@ -416,7 +613,7 @@ fn run(up: Up) -> ! {
         std::thread::spawn(move || post(&newest, &sink));
     }
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    let events = format!("{CGROUP}/memory.events");
+    let events = format!("{}/memory.events", place().cgroup);
     let oom_kills = || report::oom_kills(&std::fs::read_to_string(&events).unwrap_or_default());
 
     let mut slot = Slot::new(Policy {
@@ -471,7 +668,10 @@ fn run(up: Up) -> ! {
             if let Some(turn) = &mut turn {
                 say(&format!("the job (pid {pid}) {end}"));
                 seen.last_end = Some(end);
+                seen.job = JobState::Waiting;
                 turn.remember(&seen);
+                tell(&report::status(&spec.name, boot_id.trim(), &seen, &numbers));
+                leave();
                 std::process::exit(i32::from(status != ExitStatus::Exited(0)));
             }
             let next = slot.exited(now);
@@ -489,7 +689,14 @@ fn run(up: Up) -> ! {
         }
         if slot.due(now) {
             kills_at_start = oom_kills();
-            match launch::start(job, weak) {
+            let own = launch::Own {
+                cgroup: &place().cgroup,
+                shown: place()
+                    .several
+                    .as_ref()
+                    .map(|s| (s.files.as_str(), place().secrets.as_str())),
+            };
+            match launch::start(job, &own, weak) {
                 Ok(started) => {
                     slot.started(started.pid, now);
                     seen.starts += 1;
@@ -512,6 +719,9 @@ fn run(up: Up) -> ! {
                 }
                 Err(why) if turn.is_some() => {
                     say(&format!("!!! the job could not be started: {why}"));
+                    seen.last_end = Some(format!("could not be started: {why}"));
+                    tell(&report::status(&spec.name, boot_id.trim(), &seen, &numbers));
+                    leave();
                     std::process::exit(1);
                 }
                 Err(why) => {
@@ -543,7 +753,7 @@ fn run(up: Up) -> ! {
             seen.oom_kills = oom_kills();
             numbers = Numbers {
                 uptime_s: now.as_secs(),
-                memory_used: os::read_number(&format!("{CGROUP}/memory.current")),
+                memory_used: os::read_number(&format!("{}/memory.current", place().cgroup)),
                 memory_limit: job.memory_bytes,
                 scratch_used: 0,
                 scratch_limit: job.scratch_bytes,
@@ -571,6 +781,7 @@ fn run(up: Up) -> ! {
         if news {
             let s = report::status(&spec.name, boot_id.trim(), &seen, &numbers);
             say(&format!("status {s}"));
+            tell(&s);
             if let Ok(mut slot) = newest.0.lock() {
                 *slot = Some(s);
                 newest.1.notify_one();
@@ -578,6 +789,16 @@ fn run(up: Up) -> ! {
             told = Some((seen.clone(), now));
         }
         std::thread::sleep(TICK);
+    }
+}
+
+/// For salmon, where it is the one that reports.
+fn tell(status: &str) {
+    if let Some(s) = &place().several {
+        let text = place::status_file(&s.version, status);
+        if let Err(why) = write_whole(&s.status, text.as_bytes()) {
+            say(&why);
+        }
     }
 }
 
@@ -601,5 +822,6 @@ fn stand_down(pid: Option<i32>) -> ! {
         }
         kill_job();
     }
+    leave();
     std::process::exit(0)
 }

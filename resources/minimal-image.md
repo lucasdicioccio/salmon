@@ -77,7 +77,7 @@ does not matter.
 
 The same kernel and the same program, with salmon in place of the small supervisor: salmon brings the network
 up with its nodes, has PID 1 start the program in its limits, and puts back what goes missing. It is a first
-step to a machine that runs what it is told to; today that is one program, declared in the image. It is
+step to [a machine that runs what it is told to](#a-machine-that-runs-what-it-is-told-to): here it is one program, declared in the image. It is
 larger and starts later, and more code runs as root:
 [the spec](../specs/minimal-image.md#a-machine-that-salmon-runs) says what that changes.
 
@@ -133,6 +133,115 @@ salmon-machine config network --interface eth1 --address 10.0.0.2/24 | sudo salm
 it added. An interface with an address of somebody else's, a default route or a `resolv.conf` that salmon did not make, and an
 address with an SSH session on it are refused, unless `--take-over` is given. In a graph of one's own the nodes
 are in `Salmon.Builtin.Nodes.NetInterface`.
+
+## A machine that runs what it is told to
+
+One image for any program: it holds the kernel, `salmon-init` and salmon, and no program. A machine disk says whom to
+listen to, a declaration that you sign says what to run. The machine asks for it every few seconds, fetches the
+programs it names, checks each against its digest before it can run, and runs each as its own user in its own limits.
+What protects what, and what is not protected:
+[the spec](../specs/minimal-image.md#a-machine-that-runs-what-a-declaration-names).
+
+The static supervisor is that of the section above. With it, `salmon-minimal-image` and `salmon-fleet`:
+
+```sh
+cabal build salmon-minimal-image salmon-fleet
+t=$(cabal list-bin salmon-minimal-image)
+f=$(cabal list-bin salmon-fleet)
+m=$PWD/salmon-machine
+```
+
+Once, from the checkout: the image, the key that signs, the machine's disk with the public half of it, and an
+empty disk on which the machine keeps its programs over a restart. The registry and the status sink are given as
+addresses: the machine looks up no names.
+
+```sh
+$t config general --out ~/general --supervisor "$m" | $t run up
+$t config programs --out ~/general | $t run up          # the stand-in program, to have one to publish
+$f keygen --out ~/general/key
+$t config machine --disk ~/general/one.img --address 10.0.2.15/24 --gateway 10.0.2.2 \
+  --follow http://10.0.2.2:8090 --label web --follow-key ~/general/key.pub \
+  --name one --status-sink http://10.0.2.2:8090/status | $t run up
+$t config store --disk ~/general/store.img | $t run up
+```
+
+The registry is a directory behind any HTTP server; the sink is anything that takes a `POST` of JSON. For a try,
+both in one, which keeps the newest status of each machine in `~/general/statuses`:
+
+```sh
+mkdir -p ~/general/registry ~/general/statuses
+cd ~/general/registry
+exec python3 -c '
+import http.server, json, os
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        name = "".join(c for c in json.loads(body)["host"] if c.isalnum())
+        with open("../statuses/new", "wb") as f: f.write(body)
+        os.replace("../statuses/new", "../statuses/" + name + ".json")
+        self.send_response(204); self.end_headers()
+http.server.ThreadingHTTPServer(("127.0.0.1", 8090), H).serve_forever()'
+```
+
+A program is one static executable, or a folder with its libraries: `files` says where each file comes from and
+where the program finds it, below `/job`. `run` is the `decl_spec` of the first section, without a sink of its own.
+User, port and name must be its own among the programs of a machine. Save this as `~/general/primes.json`:
+
+```json
+{ "version": "1.0",
+  "files": [ { "path": "/job/standin", "from": "PROGRAM", "executable": true } ],
+  "run": {
+    "salmon-minimal": 1, "name": "primes",
+    "job": { "argv": ["/job/standin", "8081"], "env": {}, "uid": 10001, "gid": 10001, "port": 8081,
+             "memory_bytes": 67108864, "scratch_bytes": 8388608, "processes": 32, "cpu_percent": 50,
+             "health": { "path": "/health", "every_ms": 1000, "failures": 3 } },
+    "outgoing": [],
+    "status": { "every_ms": 60000, "sink": null } },
+  "secrets": [],
+  "healthy_within_ms": 10000 }
+```
+
+Publish it. Each `--program` is one program: a declaration names all that the machines of its label run, and a
+program that is not in the next one is stopped and its files go. `run up` copies the files, by their digests, and
+then signs the declaration and puts it in place.
+
+```sh
+sed -i "s|PROGRAM|$HOME/general/programs/salmon-standin-job|" ~/general/primes.json
+$t config publish --registry ~/general/registry --label web --key ~/general/key --program ~/general/primes.json | $t run up
+```
+
+Start the machine:
+
+```sh
+cd ~/general
+exec qemu-system-x86_64 -name one -machine q35 -m 512 -smp 1 -enable-kvm -cpu host \
+  -nodefaults -display none -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
+  -bios kernel-general/OVMF.fd \
+  -drive if=none,id=image,format=raw,readonly=on,file=general/image.raw \
+  -device virtio-blk-pci,drive=image,bootindex=0 \
+  -drive if=none,id=machine,format=raw,readonly=on,file=one.img \
+  -device virtio-blk-pci,drive=machine \
+  -drive if=none,id=store,format=raw,file=store.img \
+  -device virtio-blk-pci,drive=store \
+  -netdev user,id=net,hostfwd=tcp:127.0.0.1:8081-:8081 \
+  -device virtio-net-pci,netdev=net,romfile= \
+  -device virtio-rng-pci -serial stdio
+```
+
+Then `curl localhost:8081/primes?upto=1000`, and what the machine says of itself:
+
+```sh
+$f programs ~/general/statuses
+```
+
+To update, change `version` and the file, and publish again: only the programs that changed are started anew. A
+version that is not healthy within `healthy_within_ms`, or ends before that, is given up for the one before it, and
+the table says why until another version is declared; one with none before it is tried again, less and less often. A declaration that the machine
+does not take as a whole (another key, older than the one in force, larger than `--space-mb`) changes nothing, and is a line of the
+table too. While the registry does not answer, everything goes on, over a restart too if there is a store.
+
+A program's secrets are the machine's: `--secret NAME=FILE` of the machine disk, and `"secrets": ["NAME"]` lets a
+program have it, in `/secrets/NAME`. No secret belongs in a declaration: who can read the registry can read it.
 
 ## Look after it
 

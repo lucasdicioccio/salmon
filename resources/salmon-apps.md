@@ -646,6 +646,9 @@ The controller's side of pull mode (see the
   documents that each host's `run serve --status-sink` writes into `DIR`, one
   line per host. Tab-separated when piped; a bordered table on a terminal
   (`--pretty`/`--no-pretty` force either).
+- `programs DIR` prints one tab-separated line per program that the machines
+  among them run or were told to run (`salmon-minimal-image general`), and why
+  one is not what was declared.
 - `keygen --out FILE [--alg KIND]` writes a key pair as JWK files: `FILE`
   (mode 0600) and `FILE.pub`, which hosts are given as `--follow-key`. It
   refuses to overwrite an existing key. `KIND` is `ed25519` (the default),
@@ -1250,6 +1253,8 @@ t=$(cabal list-bin salmon-minimal-image)
 $t config image --out DIR | $t run up        # the stand-in job; --declaration FILE for another
 $t config machine --disk one.img --address 10.0.2.15/24 --gateway 10.0.2.2 --secret token=./token | $t run up
 $t config programs --out DIR | $t run up     # only DIR/programs: a static salmon-init and the others
+$t config general --out DIR --supervisor salmon-machine | $t run up   # no program in it: a signed declaration names them
+$t config publish --registry DIR --label L --key KEY --program p.json | $t run up   # and this publishes one
 ```
 
 The guide is [`minimal-image.md`](minimal-image.md). Code:
@@ -1257,7 +1262,8 @@ The guide is [`minimal-image.md`](minimal-image.md). Code:
 
 ### salmon-machine
 
-The supervisor of a small machine that salmon runs: brings an interface up and has PID 1 start one program. On another Linux
+The supervisor of a small machine that salmon runs: brings an interface up and has PID 1 start one program, or those that a
+signed declaration names. On another Linux
 machine its `network` sets up an interface, without `ip`:
 
 ```sh

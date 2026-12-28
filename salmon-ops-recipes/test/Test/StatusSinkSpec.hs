@@ -66,6 +66,7 @@ tests =
         , testCase "an unwritable sink path is reported once and the loop keeps serving" unwritableSink
         , testCase "the sink stops when its body returns even with the writer mid-write, and the cancel is no failed write" cancelledMidWrite
         , testCase "the fold: both hosts, the label filter, the stale flag, the node counts" pureFold
+        , testCase "the programs of the machines that say so: one line each, and why one is not what was declared" programTable
         , testCase "a URL sink POSTs the same document to a server, after each trigger and on the interval" postedSink
         , testCase "a URL sink that is refused is reported once, the loop keeps serving, and a later answer of 2xx resumes it" refusedPostSink
         , testCase "the address's shape chooses the writer" sinkShape
@@ -483,6 +484,31 @@ sinkShape :: IO ()
 sinkShape = do
     assertEqual "" [True, True, False, False, False] (fmap StatusSink.isUrl ["http://h/x", "https://h:8443/status", "/var/lib/salmon/status.json", "relative/status.json", "httpx://not"])
 
+programTable :: IO ()
+programTable = do
+    let doc host machine = StatusSink.Document host (read "2026-09-24 10:00:00 UTC") "following" [] Null Nothing Nothing Nothing [] machine
+        version v = object ["version" .= (v :: Text), "id" .= ("x" :: Text)]
+        job = object ["health" .= ("good" :: Text), "starts" .= (1 :: Int)]
+        entry name wanted running problem refused =
+            object ["name" .= (name :: Text), "wanted" .= version wanted, "running" .= fmap version running, "job" .= (job <$ running), "problem" .= (problem :: Maybe Text), "refused" .= fmap (\v -> object ["version" .= (v :: Text), "why" .= ("it ended:\tstatus 3" :: Text)]) refused]
+        machine refusal ps = Just (object ["programs" .= ps, "refused_declaration" .= fmap (\w -> object ["why" .= (w :: Text)]) refusal])
+    assertEqual
+        "the table"
+        [ "host\tprogram\tdeclared\truns\thealth\tstarts\twhy"
+        , "one\t-\t-\t-\t-\t-\ta declaration was refused: too large"
+        , "one\ta\t2\t1\tgood\t1\t3: it ended: status 3"
+        , "one\tb\t1\t-\t-\t-\tits sha256 is x"
+        , "two\ta\t1\t1\tgood\t1\t-"
+        ]
+        ( Fleet.renderPrograms
+            [ ("/s/2.json", doc "two" (machine Nothing [entry "a" "1" (Just "1") Nothing Nothing]))
+            , ("/s/3.json", doc "no-machine" Nothing)
+            , ("/s/1.json", doc "one" (machine (Just "too large") [entry "a" "2" (Just "1") Nothing (Just "3"), entry "b" "1" Nothing (Just "its sha256 is x") Nothing]))
+            ]
+        )
+    assertEqual "the member is read as it was written" (Right (Just (object ["programs" .= ([] :: [Value])]))) (StatusSink.docMachine <$> eitherDecode (encode (doc "x" (Just (object ["programs" .= ([] :: [Value])])))))
+    assertBool "and left out without one" (not ("machine" `Text.isInfixOf` Text.pack (show (encode (doc "x" Nothing)))))
+
 {- | The fold on documents built by hand: no loop, no clock but the one
 given. -}
 pureFold :: IO ()
@@ -503,6 +529,7 @@ pureFold = do
                 , StatusSink.docLastFollow = Nothing
                 , StatusSink.docBinary = Nothing
                 , StatusSink.docCertificates = []
+                , StatusSink.docMachine = Nothing
                 }
         docs =
             [ ("/sinks/web-2.json", doc "web-2" (at (-5)) [applied "web" "web@42", applied "canary" "canary@7"] ["converged", "converged", "errored"])

@@ -24,7 +24,10 @@ pub const EXTRA: Weak = Weak(1 << 7);
 /// Not a protection: the supervisor kills itself once, ten seconds in.
 pub const DIES: Weak = Weak(1 << 8);
 
-pub const NAMES: [(&str, Weak); 9] = [
+/// A program may listen on any port, and talk to any over the loopback.
+pub const PORTS: Weak = Weak(1 << 9);
+
+pub const NAMES: [(&str, Weak); 10] = [
     ("mounts", MOUNTS),
     ("rights", RIGHTS),
     ("processes", PROCESSES),
@@ -34,6 +37,7 @@ pub const NAMES: [(&str, Weak); 9] = [
     ("limits", LIMITS),
     ("extra", EXTRA),
     ("dies", DIES),
+    ("ports", PORTS),
 ];
 
 impl Weak {

@@ -560,6 +560,7 @@ sinkDocumentGolden = do
                 , StatusSink.docLastFollow = Just (toJSON (Tagged.FromFollow (Follow.Backoff 2 60000000)))
                 , StatusSink.docBinary = Nothing
                 , StatusSink.docCertificates = []
+                , StatusSink.docMachine = Nothing
                 }
         expectedText = sinkDocumentText
     expected <- case eitherDecode (LText.encodeUtf8 (LText.fromStrict expectedText)) of

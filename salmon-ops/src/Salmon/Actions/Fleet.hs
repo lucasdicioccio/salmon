@@ -33,17 +33,21 @@ module Salmon.Actions.Fleet (
 
     -- * Rendering
     renderRow,
+    renderPrograms,
     renderHeader,
     rowValue,
 ) where
 
 import Control.Exception (SomeException, try)
-import Data.Aeson (ToJSON (..), Value (..), eitherDecode, object, (.=))
+import Data.Foldable (toList)
+import Data.Aeson (ToJSON (..), Value (..), eitherDecode, encode, object, (.=))
+import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (isSuffixOf, sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -170,6 +174,46 @@ renderRow r =
   where
     labelText :: AppliedDocument -> Text
     labelText a = a.appliedDocLabel <> "=" <> a.appliedDocId <> "@" <> Text.take 12 a.appliedDocDigest
+
+{- | What the machines that run declared programs say of them
+(@specs\/minimal-image.md@), below a line of names: host, program, the version
+that is declared, the one that runs, its health and how often it was started,
+and why that is not what was declared, or @-@. A declaration that was refused
+is a line of its own; a host whose document has no programs has none. Tabs and line ends in what a machine says become spaces.
+-}
+renderPrograms :: [(FilePath, Document)] -> [Text]
+renderPrograms docs =
+    "host\tprogram\tdeclared\truns\thealth\tstarts\twhy"
+        : concat [refused d m <> map (one d) (list (at ["programs"] m)) | (_, d) <- sortOn (\(f, d) -> (d.docHost, f)) docs, Just m <- [d.docMachine]]
+  where
+    one :: Document -> Value -> Text
+    one d p =
+        line
+            [ d.docHost
+            , text (at ["name"] p)
+            , text (at ["wanted", "version"] p)
+            , text (at ["running", "version"] p)
+            , text (at ["job", "health"] p)
+            , text (at ["job", "starts"] p)
+            , case (at ["problem"] p, at ["refused"] p) of
+                (Null, Null) -> "-"
+                (Null, r) -> text (at ["version"] r) <> ": " <> text (at ["why"] r)
+                (why, _) -> text why
+            ]
+    refused :: Document -> Value -> [Text]
+    refused d m = case at ["refused_declaration"] m of
+        Null -> []
+        r -> [line [d.docHost, "-", "-", "-", "-", "-", "a declaration was refused: " <> text (at ["why"] r)]]
+    line = Text.intercalate "\t" . map (Text.map (\c -> if c < ' ' then ' ' else c))
+    list v = case v of Array vs -> toList vs; _ -> []
+    text v = case v of
+        String t -> t
+        Null -> "-"
+        _ -> Text.decodeUtf8 (LByteString.toStrict (encode v))
+    at ks v = case (ks, v) of
+        ([], _) -> v
+        (k : rest, Object o) -> maybe Null (at rest) (KeyMap.lookup (Key.fromText k) o)
+        _ -> Null
 
 -- | The row as @--json@ prints it.
 rowValue :: Row -> Value

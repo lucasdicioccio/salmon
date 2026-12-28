@@ -227,9 +227,9 @@ packet rules, secrets. What changes is above it:
   then, but the kernel answers. A machine without a program has no rules at all;
 - **the name server** may come from the machine disk. It adds no right: the program's declaration must allow the packets.
 
-### What is missing to fetch the programs
+### What was missing to fetch the programs
 
-For a machine that follows a signed declaration and fetches what it names:
+Written before the next section, which does all of it but name resolution. For a machine that follows a signed declaration and fetches what it names:
 
 - **following**: `salmon-machine` with `--follow` in its serve flags. The registry's address, and the keys it trusts, belong on
   the machine disk or in the image; an HTTPS registry needs the authorities' certificates in the image, and names a
@@ -243,6 +243,138 @@ For a machine that follows a signed declaration and fetches what it names:
 - **secrets per program**: the machine disk has one set, given to the one program;
 - **rules before the network**: a node for the rules of the machine itself, on which the network stands;
 - **a clock** that is right enough for signatures and certificates: today it is the host's, read at boot.
+
+## A machine that runs what a declaration names
+
+Card `70968d14`. The image holds the kernel, `salmon-init` and `salmon-machine`, and no program. Which programs run is in
+a signed declaration outside the machine. The code: `SreBox.SmallMachine` (the role), `SreBox.SmallMachine.Programs` (what a
+declaration says and what follows from it, pure), `.Store` (the disk that is kept), `.Keeper` (what is done), `rs/salmon-minimal`
+(`salmon-minimal-run program`, which holds each program).
+
+    signer ──signs──▶ registry (any HTTP server of files)     LABEL.json, programs/SHA256
+                          ▲ GET, every 10 s                    ┌──────────────┐
+    status sink ◀──POST── salmon-machine ──────────────────────│ store (disk) │
+                          │ asks PID 1                         └──────────────┘
+                          ├─ salmon-minimal-run: program a, its user, cgroup, port, rules, secrets
+                          └─ salmon-minimal-run: program b
+
+**Pull mode as it is.** `salmon-machine` is a role supervisor with `--follow`, `--follow-key`, `--follow-cache`, `--status-sink` and
+`--follow-refuse-older`. Nothing of the scheduler, the envelope, the verification or the cache is written a second time. A document of the
+registry is one label's; its seeds are one directive per program.
+
+### The declaration
+
+What is signed is the pull mode's document. Each program is a seed:
+
+```json
+{ "salmon": 1, "id": "web@43", "label": "web", "published": "2026-12-28T20:00:00Z",
+  "seeds": [ { "directive": {
+    "salmon-program": 1, "version": "1.4",
+    "files": [ { "path": "/job/hello", "sha256": "<64 hex>", "size": 412345, "executable": true } ],
+    "run": { "salmon-minimal": 1, "name": "hello", "job": { ... }, "outgoing": [ ... ], "status": { ... } },
+    "secrets": [ "token" ], "healthy_within_ms": 10000 } } ] }
+```
+
+`run` is the declaration of the image for one job, field by field: user, port, memory, processes, processor, scratch space, health check,
+addresses. The whole document is looked at before anything of it is done, and refused whole, the one before staying in force, when a field
+is missing or unknown, a file is outside `/job`, two programs share a name, a user or a port, the programs are larger than the machine
+allows, or their memory together is more than the machine has.
+
+**Who signs, and who is believed.** The signature is over the document, with its label, so over the digests, so over the programs' bytes.
+The public keys are on the machine disk, beside the address, the registry, the label and the sink. Neither the registry nor the network is
+trusted, nor the store.
+
+**An address, not a name.** The registry and the sink are `http://A.B.C.D[:port][/path]`. A static glibc cannot resolve names: `getaddrinfo` loads
+shared libraries that are not there. A resolver of our own would be some code, one more answer from the network to believe, and packets
+to a name server from the one process that is root; HTTPS would need the authorities' certificates in the image, and a clock. All of that would protect
+what the signature and the digests protect already. The price: a registry that moves needs new machine disks, and who listens on the way sees
+which programs run. The clock is used for nothing that decides.
+
+**A program has no address in the declaration.** It is fetched from the registry, at `programs/SHA256`. So a program is uploaded once, never
+changes under its name, and salmon talks to two addresses, which are the only ones its packets may go to.
+
+### From the registry to a running program
+
+1. The document's signature, label, age and content are checked (`Follow`'s verifier, then `declarationProblems`).
+2. Each file is read from the store, or fetched: no longer than the declared size, into a file system in memory of this version's own, as large as
+   the declared sizes, mounted `noexec`.
+3. That file system is made read-only. **Then** its files are read back and hashed. Only if each is the declared one is it mounted again
+   without `noexec`, still read-only. There is no moment at which a place can be written and run, and nothing changes after the look.
+4. The version running until now is stopped, the new one started. Until here a failure disturbs nothing.
+5. The new version is on trial: it must answer its health check within `healthy_within_ms` (without a check: still run by then). If it ends or does
+   not answer, it is stopped, remembered as refused with the reason, and the one before is started again. It is tried again when the
+   declaration says something else about that program (another `version` is enough). With none before it, the same version is tried again, after
+   10 s and then less and less often, up to every five minutes: nothing is lost by it, and a dependency may have come back.
+6. Once it is healthy, the files of the version before go.
+
+**Four parts a program.** `program NAME` is a one-shot node: steps 1 to 3, then "this is wanted". Its check hashes the files again. `program-keeper NAME` is a
+managed node, whose text never changes, so a new version does not restart it: it does steps 4 to 6 (`Programs.choose` and
+`Programs.after`, pure). PID 1 holds the runner, the runner holds the program. A program that is no longer declared is stopped, and its files go.
+
+**The runner** does for each what it does for the one job of the other images, and to that: a cgroup, a file of secrets and a set of rules by name; the
+program sees its files at `/job`, and those of no other; it is refused if they lie on a mount that can be written. The rules are one table, written anew from
+the declarations of the programs that run, in one transaction. Two things are new because there are several:
+
+- the loopback is for a program's own port only, and for the runner's health check. Programs that talk to themselves over other ports must
+  use a Unix socket in `/tmp`;
+- a program can only listen on its own port (Landlock): it could otherwise take another's while that one is being replaced. Landlock also keeps
+  abstract Unix sockets apart. The kernel of this image has it in addition; the other images' kernel is as it was.
+
+### What is kept over a restart
+
+Memory is the only place programs are run from. A second, optional disk, the store, keeps the signed document, the programs it names and which version of each
+was good, so a machine that starts while its registry is away runs what it ran. It has no file system, as the kernel has none that can be
+written: a header, two copies of an index, and the files one after the other. An index is written after the files it names, over the older copy, so that
+a power cut leaves the other one. Salmon takes only a disk that begins with the store's mark. Nothing on it is believed: the document's signature is verified again,
+the programs hashed again, and "this version was good" counts only with the signed document that named it.
+
+| the machine starts | with a store | without |
+|---|---|---|
+| the registry answers | what it says now | the same |
+| it does not | what ran last, `mode: replay` in the status; the registry is asked again and again | nothing runs until it does |
+
+While it runs, a registry that is away changes nothing. A document older than the last applied one is refused, over a restart too when there is a store.
+
+### Status
+
+The pull mode's status document, posted at every change and every 10 s, has a member more, `machine`: for each program the version wanted
+and the one that runs, its state, health and starts, how it ended last, and why a version was refused or could not be fetched; and why the last declaration was
+refused. `salmon-fleet programs DIR` makes a table of it.
+
+### Like a kubelet, and not
+
+| | |
+|---|---|
+| like | it follows a declaration and keeps to it; limits, health checks, restarts; a user and secrets of its own for each; it reports what runs; it goes on when the source is away |
+| not | nobody decides what runs where: the declaration names machines by a label. No containers, images, layers or registry protocol. No network between machines, no service names, no volumes. No API on the machine: nobody can ask it for anything, no `exec`, no logs but the console. A version that fails goes back by itself, on each machine alone |
+
+### Threats: what changes
+
+*Nothing executable outside the image* is given up. In its place: nothing runs that was not named by its digest in a document signed with a key the
+machine was started with; what runs was read-only before it was hashed and stays so; and no place can be written and run, in the machine or
+in a program's view.
+
+**Who holds the registry, without the key**, can: withhold a new declaration or a program, for good, which shows in the status (`id`, `published`) and not on the machine;
+offer an older declaration, which is refused unless the machine lost its memory of the newer (no store, and a restart); see who asks; answer slowly
+or without end (each download has a size and a time). They cannot make it run anything, or stop what runs.
+
+**Who holds the key too** decides what runs, and so has the programs, their secrets, and what the rules allow a declaration to allow, which is any address. They do not have the machine:
+a declaration cannot run anything as root, write outside `/tmp`, reach another program or salmon, or change the kernel, the keys or the registry. Bind keys to machines
+by label and disk; a stolen key is taken away with new machine disks.
+
+**Who holds the status sink** learns names, versions and failures. It is plain HTTP and can be forged on the way.
+
+**Who controls one program** has what the threats above say, and beside that shares a kernel with the others: a fault in it reaches them. It cannot see their
+files, processes, secrets or sockets, take their port, or use more than its share of memory. It can compete for the processor, up to its `cpu_percent`.
+
+**The supervisor** now reads bytes from the network as root: the HTTP client's parser, JSON and the signature's come before any check. That is the largest new surface.
+The bodies are bounded and the language is one in which a parser's fault is rarely a way in.
+
+### What containers would need later
+
+Not built. A runtime (or the runner taught the image format: layers to unpack, users, entry points), a writable file system with room for layers (ext4 or erofs in the kernel
+and a disk with it), network namespaces and a bridge, the registry protocol with its names, TLS and tokens. Attack surface: unpacking
+archives as root, a file system that parses what others wrote, and some 50 MB of runtime. A folder with its libraries covers a good part of what containers are used for.
 
 ## Measured
 
@@ -263,4 +395,15 @@ The image that salmon runs, next to it, same program and virtual machine, 25 sta
 | power-on to the first answer | 2.8 to 3.7 s, median 3.0 | 3.2 to 4.0 s, median 3.5 |
 | the deleted address is back | | after 0.7 s just after power-on, 18 s on a machine left alone for 45 s; at most about a minute |
 
-What was run and what was not is in the two sections of `resources/module-notes.md`.
+The general machine, same virtual machine, 512 MB for the guest, two programs of 0.4 MB each, a registry and a sink on the host, the registry
+asked every 5 s (the default is 10):
+
+| | |
+|---|---|
+| the image | 22.0 MB, as the one before; `salmon-machine` is 45.9 MB before compression |
+| power-on to both programs answering, empty store, fetched | 4.2 to 5.3 s |
+| the same without the registry, from the store | 4.2 to 5.2 s; 4.4 to 5.4 s after a reset |
+| publishing a version to its first answer | 4.4 to 9.6 s, median 5.7, thirty updates; most of it is the wait until the registry is asked |
+| a registry that was away for some twenty seconds is back, to its new version answering | 12.9 to 16.8 s: a round that failed is tried again less and less often |
+
+What was run and what was not is in the three sections of `resources/module-notes.md`.

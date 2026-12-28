@@ -7,14 +7,14 @@ use std::time::Duration;
 use proptest::prelude::*;
 use salmon_init::json::{self, Json};
 use salmon_minimal::machine::{self, base64, Secret, MAGIC};
-use salmon_minimal::netlink::{attr, configure, error_code, messages, replace_rules};
+use salmon_minimal::netlink::{attr, configure, error_code, messages, no_rules, replace_rules};
 use salmon_minimal::report::{
     clean, is_full, mount_problems, oom_kills, read_turn, redact, status, write_turn, HealthState,
     JobState, Lines, Numbers, Quota, Seen, MAX_LINE, MIN_REDACTED,
 };
-use salmon_minimal::rules::{allows, rules, Chain, Packet, ROOT};
-use salmon_minimal::spec::{self, Network, Outgoing, Protocol, Sink, Spec};
-use salmon_minimal::{http, seccomp};
+use salmon_minimal::rules::{allows, collision, rules, several, Chain, Packet, ROOT};
+use salmon_minimal::spec::{self, Network, Outgoing, Protocol, Sink, Spec, Status};
+use salmon_minimal::{http, place, seccomp};
 
 const FIXTURE: &[u8] = include_bytes!("../../fixtures/minimal-image.json");
 
@@ -78,6 +78,16 @@ fn the_fixtures_machines_are_read() {
     let naming = machine::parse(all[2].render().as_bytes()).unwrap();
     let servers = [Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(192, 0, 2, 53)];
     assert_eq!(naming.nameservers, servers);
+    // whom salmon follows is salmon's to read
+    let follower = machine::parse(all[3].render().as_bytes()).unwrap();
+    assert!(follower.follows && !bare.follows);
+}
+
+#[test]
+fn no_rules_is_one_transaction_too() {
+    let (bytes, acks) = no_rules();
+    let kinds: Vec<u16> = messages(&bytes).iter().map(|(k, _, _)| *k).collect();
+    assert_eq!((kinds, acks), (vec![16, 0xa00, 0xa02, 17], vec![1, 2]));
 }
 
 #[test]
@@ -552,4 +562,143 @@ fn each_bad_mount_is_seen() {
             mount_problems(&bad)
         );
     }
+}
+
+// ---- several programs -----------------------------------------------------
+
+/// Two programs that may be on one machine, and whom salmon talks to.
+fn pair() -> impl Strategy<Value = (Spec, Spec)> {
+    (declared(), declared()).prop_filter_map("they collide", |(a, mut b)| {
+        b.name = "other".into();
+        b.job.uid = 10001;
+        b.status.sink = None;
+        let a = Spec {
+            status: Status {
+                sink: None,
+                ..a.status.clone()
+            },
+            ..a
+        };
+        collision(&a, &b).is_none().then_some((a, b))
+    })
+}
+
+const REGISTRY: (Ipv4Addr, u16) = (Ipv4Addr::new(10, 0, 0, 9), 1027);
+
+proptest! {
+    /// Each program has what it declared and nothing of the other's; salmon
+    /// has its two addresses.
+    #[test]
+    fn several_programs_have_their_own_rules((a, b) in pair(), p in packet()) {
+        let p = Packet { known: false, ..p };
+        let to = |s: &Spec| s.outgoing.iter().any(|o| {
+            o.network.contains(p.to) && o.protocol == p.protocol && o.port == p.port
+        });
+        let tcp = p.protocol == Protocol::Tcp;
+        let wanted = match (p.chain, p.sender) {
+            (Chain::Input, _) => tcp && [a.job.port, b.job.port].contains(&Some(p.port)),
+            (_, ROOT) => tcp && REGISTRY == (p.to, p.port),
+            (_, 10000) => to(&a),
+            (_, 10001) => to(&b),
+            _ => false,
+        };
+        prop_assert_eq!(allows(&several(&[REGISTRY], &[a, b], false), &p), wanted);
+    }
+
+    /// On the loopback a program reaches its own port and no other, declared
+    /// addresses aside; root, which asks for its health, any.
+    #[test]
+    fn the_loopback_is_for_ones_own_port((a, b) in pair(), p in packet()) {
+        let p = Packet { chain: Chain::Output, loopback: true, known: false, to: Ipv4Addr::LOCALHOST, ..p };
+        let own = |s: &Spec| (p.protocol == Protocol::Tcp && s.job.port == Some(p.port))
+            || s.outgoing.iter().any(|o| {
+                o.network.contains(p.to) && o.protocol == p.protocol && o.port == p.port
+            });
+        let wanted = match p.sender {
+            ROOT => true,
+            10000 => own(&a),
+            10001 => own(&b),
+            _ => false,
+        };
+        let programs = [a, b];
+        prop_assert_eq!(allows(&several(&[REGISTRY], &programs, false), &p), wanted);
+        prop_assert!(allows(&several(&[REGISTRY], &programs, true), &p));
+    }
+
+    #[test]
+    fn answers_pass((a, b) in pair(), p in packet()) {
+        let p = Packet { known: true, ..p };
+        prop_assert!(allows(&several(&[], &[a, b], false), &p));
+    }
+}
+
+#[test]
+fn programs_that_share_a_user_or_a_port_do_not_run_together() {
+    let a = example(0);
+    let mut b = Spec {
+        name: "b".into(),
+        ..a.clone()
+    };
+    assert!(place::beside(&a, &[b.clone()]).is_some());
+    b.job.uid += 1;
+    assert!(place::beside(&a, &[b.clone()]).is_some());
+    b.job.port = Some(8081);
+    assert_eq!(place::beside(&a, &[b.clone()]), None);
+    b.job.port = None;
+    assert_eq!(place::beside(&a, &[b]), None);
+    // the version before of the same program
+    assert_eq!(place::beside(&a, &[a.clone()]), None);
+}
+
+const SEALED: &str = "\
+40 25 0:20 / /run/salmon-programs/a/1 rw,nosuid,nodev,noexec - tmpfs tmpfs rw,size=10k
+41 40 0:21 / /run/salmon-programs/a/1 ro,nosuid,nodev - tmpfs tmpfs ro,size=10k
+";
+
+#[test]
+fn a_program_is_not_run_from_where_it_can_be_written() {
+    let at = "/run/salmon-programs/a/1";
+    assert_eq!(place::sealed_problem(SEALED, at), None);
+    for (from, to) in [
+        ("tmpfs ro,size", "tmpfs rw,size"),
+        ("ro,nosuid,nodev - ", "rw,nosuid,nodev - "),
+        ("ro,nosuid,nodev - ", "ro,nodev - "),
+        ("ro,nosuid,nodev - ", "ro,nosuid - "),
+    ] {
+        let bad = SEALED.replace(from, to);
+        assert_ne!(bad, SEALED);
+        assert!(place::sealed_problem(&bad, at).is_some(), "{from}");
+    }
+    assert!(place::sealed_problem(SEALED, "/run/salmon-programs/a/2").is_some());
+    assert!(place::sealed_problem("", at).is_some());
+    // what can be run is not something to stop a boot for, once sealed
+    let mounts = GOOD.to_string() + SEALED.lines().last().unwrap() + "\n";
+    assert_eq!(mount_problems(&mounts), Vec::<String>::new());
+}
+
+#[test]
+fn places_are_apart_and_names_are_no_paths() {
+    let of = |n: &str| place::Place::of(n, "/f", "v", &["token"]);
+    let (a, b) = (of("a").unwrap(), of("b").unwrap());
+    assert!(a.cgroup != b.cgroup && a.secrets != b.secrets && a.turn != b.turn);
+    for bad in ["", "..", "a/b", "A", "a.b"] {
+        assert_eq!(of(bad), None, "{bad}");
+    }
+    assert_eq!(place::Place::only().cgroup, "/sys/fs/cgroup/job");
+}
+
+#[test]
+fn whom_salmon_talks_to() {
+    let good = place::addresses("10.0.0.9:1027\n10.0.0.8:80\n").unwrap();
+    assert_eq!(good, vec![REGISTRY, (Ipv4Addr::new(10, 0, 0, 8), 80)]);
+    assert_eq!(place::addresses(""), Ok(vec![]));
+    for bad in ["10.0.0.9", "example.com:80", "10.0.0.9:0", "10.0.0.9:80 x"] {
+        assert!(place::addresses(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn salmon_reads_the_version_and_the_status() {
+    let s = place::status_file("1 \"x\"", "{}");
+    assert_eq!(s, r#"{"version":"1 \"x\"","status":{}}"#);
 }

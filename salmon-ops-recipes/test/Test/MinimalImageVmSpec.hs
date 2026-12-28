@@ -25,6 +25,7 @@ module Test.MinimalImageVmSpec (
     Protection (..),
     buildFor,
     built,
+    showing,
     probe,
     weakProbe,
     setup,
@@ -37,6 +38,7 @@ module Test.MinimalImageVmSpec (
     until',
     says,
     latest,
+    field,
     note,
     seconds,
     comesBack,
@@ -59,7 +61,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as Text
-import GHC.Clock (getMonotonicTime)
+import GHC.Clock (getMonotonicTime, getMonotonicTimeNSec)
 import qualified Network.Socket as Socket
 import qualified Network.Socket.ByteString as SocketBS
 import System.Directory (createDirectoryIfMissing, findExecutable, makeAbsolute, removePathForcibly)
@@ -73,6 +75,7 @@ import Test.Tasty (DependencyType (..), TestTree, sequentialTestGroup, testGroup
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Actions.UpDown as UpDown
+import Salmon.Builtin.Extension (Op)
 import Salmon.Builtin.Nodes.Binary (detachedStdin)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
 import qualified Salmon.Builtin.Nodes.Podman as Podman
@@ -146,13 +149,17 @@ buildFor supervisor make = do
     port = read . Text.unpack <$> freeTcpPort
 
 built :: Built -> Flavour -> Declaration -> IO ()
-built b flavour d = do
+built b flavour d = showing d.decl_spec.image_name (\said -> imageWith b.b_supervisor said podmanTrack flavour b.b_build d)
+
+-- | Builds a disk, saying what it does.
+showing :: Text -> (Reporter Report -> Op) -> IO ()
+showing name make = do
     begun <- getMonotonicTime
-    trace <- runUpCapturing (imageWith b.b_supervisor said podmanTrack flavour b.b_build d)
+    trace <- runUpCapturing (make said)
     ended <- getMonotonicTime
     let failures = [Text.unpack act.shorthand <> ": " <> show e | UpDown.Failed act e <- trace]
-    unless (null failures) $ assertFailure ("not built: " <> Text.unpack d.decl_spec.image_name <> ": " <> unlines failures)
-    note (d.decl_spec.image_name <> " built in " <> seconds (ended - begun))
+    unless (null failures) $ assertFailure ("not built: " <> Text.unpack name <> ": " <> unlines failures)
+    note (name <> " built in " <> seconds (ended - begun))
   where
     said = reportBoth $ \r -> case r of
         Made p size digest -> note (Text.pack p <> ": " <> Text.pack (show size) <> " bytes, sha256 " <> digest)
@@ -240,35 +247,43 @@ data Setup = Setup
     -- ^ what becomes of qemu's arguments
     , s_host :: Bool
     -- ^ with the host's ports served, which one machine alone can have
+    , s_boots :: Maybe (FilePath, FilePath)
+    -- ^ another disk and its firmware than the image of that name
+    , s_follow :: Maybe Following
+    , s_store :: Maybe FilePath
+    , s_guest_ports :: (Int, Int, Int)
+    , s_memory_mb :: Int
     }
 
 setup :: Text -> Disk -> Setup
-setup name disk = Setup name disk "10.0.2.15" [] id True
+setup name disk = Setup name disk "10.0.2.15" [] id True Nothing Nothing Nothing (8080, 9090, 22) 256
 
 withSetup :: Built -> Setup -> (Guest -> IO a) -> IO a
 withSetup b s act = withSocketDir $ \dir -> do
     let name = s.s_name
         disk = s.s_disk
-        img = imageDirWith b.b_supervisor b.b_build name </> "image.raw"
+        (img, firmware) = maybe (imageDirWith b.b_supervisor b.b_build name </> "image.raw", kernelDir b.b_build </> "OVMF.fd") id s.s_boots
+        (guest1, guest2, guest3) = s.s_guest_ports
         machinePath = dir </> "machine.img"
-        document = renderMachineDocument (Machine (s.s_address <> "/24") (Just "10.0.2.2") [("token", "")] s.s_nameservers) [("token", Text.encodeUtf8 secretText)]
+        document = renderMachineDocument (Machine (s.s_address <> "/24") (Just "10.0.2.2") [("token", "")] s.s_nameservers s.s_follow) [("token", Text.encodeUtf8 secretText)]
         weakened names = case document of
             Aeson.Object o | not (null names) -> Aeson.Object (KeyMap.insert "weaken" (Aeson.toJSON names) o)
             v -> v
     case disk of
         NoDisk -> pure ()
         DiskWith names -> either (assertFailure . Text.unpack) (ByteString.writeFile machinePath) (renderMachineDisk (weakened names))
-    [job, second, ssh] <- sequence [read . Text.unpack <$> freeTcpPort | _ <- [1 :: Int .. 3]]
+    [job, second, ssh] <- quietPorts 3
     kvm <- kvmUsable
     statuses <- newIORef []
     let start =
             Start
                 { start_name = name
                 , start_image = img
-                , start_firmware = kernelDir b.b_build </> "OVMF.fd"
+                , start_firmware = firmware
                 , start_machine_disk = case disk of NoDisk -> Nothing; DiskWith _ -> Just machinePath
-                , start_memory_mb = 256
-                , start_forward = [(job, 8080), (second, 9090), (ssh, 22)]
+                , start_store = s.s_store
+                , start_memory_mb = s.s_memory_mb
+                , start_forward = [(job, guest1), (second, guest2), (ssh, guest3)]
                 , start_kvm = kvm
                 , start_console = "chardev:con"
                 }
@@ -309,6 +324,22 @@ withSetup b s act = withSocketDir $ \dir -> do
                     text <- readConsole
                     note ("the console of " <> name <> ":\n" <> decode (ByteString.takeEnd 12000 text))
                     throwIO e
+
+{- | Free ports for qemu to listen on in a moment, below those the kernel gives
+to outgoing connections: one of these was once taken in that moment.
+-}
+quietPorts :: Int -> IO [Int]
+quietPorts n = do
+    now <- getMonotonicTimeNSec
+    let begin = fromIntegral (now `div` 1000 `mod` 11000)
+    go n [20000 + begin .. 32000]
+  where
+    go 0 _ = pure []
+    go k (p : ps) = do
+        r <- try . bracket (Socket.socket Socket.AF_INET Socket.Stream 0) Socket.close $ \s ->
+            Socket.bind s (Socket.SockAddrInet (fromIntegral p) (Socket.tupleToHostAddress (127, 0, 0, 1)))
+        either (\(_ :: IOException) -> go k ps) (const ((p :) <$> go (k - 1) ps)) r
+    go _ [] = assertFailure "no free port below 32000"
 
 serving :: (Built -> Guest -> Assertion) -> Built -> Assertion
 serving act b = withMachine b "probe" (DiskWith []) $ \g -> up g >> act b g
@@ -482,7 +513,8 @@ secretFiles _ g = do
 lines' :: Built -> Guest -> IO [Text]
 lines' _ g = do
     _ <- job' g "/print"
-    says g "the job's line" 10 "job: printed"
+    -- under the program's name where there are several
+    until' "the job's line" 10 ((\t -> any (`ByteString.isInfixOf` t) ["job: printed", "\nprobe: printed"]) <$> g.g_console)
     text <- g.g_console
     pure $
         ["the secret is on the console" | Text.encodeUtf8 secretText `ByteString.isInfixOf` text]

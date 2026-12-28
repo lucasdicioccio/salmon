@@ -51,6 +51,7 @@ module Salmon.Builtin.RoleSupervisor (
     personality,
     roleMain,
     roleMainWith,
+    roleMainHooked,
     usageText,
 
     -- * The supervisor
@@ -261,7 +262,22 @@ roleMainWith ::
     Configure IO seed directive ->
     (SalmonInit.Client -> Track' directive) ->
     IO ()
-roleMainWith role serveR r rewrites configure mkProgram = do
+roleMainWith = roleMainHooked id
+
+{- | 'roleMainWith' for a role that changes how the supervisor's loop runs:
+what it gets is what every role's supervisor has.
+-}
+roleMainHooked ::
+    (ToJSON directive, FromJSON directive, ParseRecord seed) =>
+    (CLI.ServeHooks -> CLI.ServeHooks) ->
+    Role ->
+    Reporter Serve.Report ->
+    Reporter (UpDown.Report Extension) ->
+    [Rewrite Extension] ->
+    Configure IO seed directive ->
+    (SalmonInit.Client -> Track' directive) ->
+    IO ()
+roleMainHooked change role serveR r rewrites configure mkProgram = do
     -- before argv is read, and once for every personality: UTF-8 whatever
     -- the locale ("Salmon.Builtin.Console")
     Console.setupConsole
@@ -292,7 +308,7 @@ roleMainWith role serveR r rewrites configure mkProgram = do
                 Right (P.AnswerSlots slots) -> "PID 1's channel answers, " <> tshow (length slots) <> " slot(s)"
                 Right a -> "PID 1's channel answers: " <> tshow a
             asked <- installStandDown
-            superviseRoleWith [standDownProducer role asked] role serveR r rewrites configure (mkProgram client)
+            superviseRoleHooked change [standDownProducer role asked] role serveR r rewrites configure (mkProgram client)
 
 -------------------------------------------------------------------------------
 -- the supervisor
@@ -327,7 +343,20 @@ superviseRoleWith ::
     Configure IO seed directive ->
     Track' directive ->
     IO ()
-superviseRoleWith producers role serveR r rewrites configure program = do
+superviseRoleWith = superviseRoleHooked id
+
+superviseRoleHooked ::
+    (ToJSON directive, FromJSON directive, ParseRecord seed) =>
+    (CLI.ServeHooks -> CLI.ServeHooks) ->
+    [Serve.Producer] ->
+    Role ->
+    Reporter Serve.Report ->
+    Reporter (UpDown.Report Extension) ->
+    [Rewrite Extension] ->
+    Configure IO seed directive ->
+    Track' directive ->
+    IO ()
+superviseRoleHooked change producers role serveR r rewrites configure program = do
     mapM_ consoleByLine [stdout, stderr]
     -- the console is not this process's to read, and no child may inherit it
     CLI.stdinOnDevNull
@@ -339,7 +368,7 @@ superviseRoleWith producers role serveR r rewrites configure program = do
             else readBoot role
     say role (bootMessage role boot)
     CLI.execCommandOrSeedHooked
-        CLI.ServeHooks
+        ( change CLI.ServeHooks
             { CLI.hookFirstLines = bootLines boot
             , CLI.hookEnding = Just Serve.QuitRefused
             , CLI.hookReadStdin = False
@@ -353,7 +382,10 @@ superviseRoleWith producers role serveR r rewrites configure program = do
             , CLI.hookCheckArgs = Just (\nonce -> ["serve-check", nonce])
             , CLI.hookHangupFetches = True
             , CLI.hookCertificates = Nothing
+            , CLI.hookVerifier = id
+            , CLI.hookMachine = Nothing
             }
+        )
         serveR
         r
         rewrites

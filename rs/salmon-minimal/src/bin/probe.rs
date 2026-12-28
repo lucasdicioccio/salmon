@@ -20,9 +20,11 @@ static HUNG: AtomicBool = AtomicBool::new(false);
 fn main() {
     let port = std::env::args().nth(1).and_then(|p| p.parse::<u16>().ok());
     let Some(port) = port else {
-        eprintln!("usage: salmon-probe-job PORT");
+        eprintln!("usage: salmon-probe-job PORT [WORD]");
         std::process::exit(2);
     };
+    // a version that starts and is never well
+    HUNG.store(word() == "sick", SeqCst);
     println!("probe: listening on {port}");
     let served = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
         .and_then(|l| http::serve(l, 4, |g| (200, handle(g))));
@@ -30,6 +32,11 @@ fn main() {
         eprintln!("probe: {e}");
         std::process::exit(1);
     }
+}
+
+/// What this version of the program answers with.
+fn word() -> String {
+    std::env::args().nth(2).unwrap_or_default()
 }
 
 fn handle(get: &Get) -> String {
@@ -42,6 +49,7 @@ fn handle(get: &Get) -> String {
             }
             "good\n".into()
         }
+        "/word" => word() + "\n",
         "/status" => read("/proc/self/status"),
         "/mounts" => read("/proc/self/mountinfo"),
         "/cmdline" => read("/proc/cmdline"),
