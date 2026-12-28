@@ -35,6 +35,12 @@ which this builtin only /owns/ (@chown@ to the service user, mode @0600@) and
 bake a secret transport into a builtin. Etcd is the v3 API only, with its TLS
 files as pre-provisioned paths.
 
+__@pat_pg_hba@ must admit Patroni itself__, from @127.0.0.1@, for a replication
+connection, or a leader that was cut off does not rejoin
+('localReplicationAdmitted' says why). A declaration that lacks the line renders
+what it always did, and is told in the report of the pass that sets the member up or
+reloads its configuration.
+
 __The check__ is @GET \/patroni@ and @GET \/health@ on the member's own REST
 address ('interpretMember'): @running@ with a healthy @\/health@ is satisfied,
 a transitional state (@starting@, @restarting@, ...) or an uninitialised member
@@ -79,8 +85,9 @@ module Salmon.Builtin.Nodes.Patroni where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, IOException, SomeException, throwIO, try)
-import Control.Monad (unless, when)
-import Data.Char (isAlphaNum)
+import Control.Monad (forM_, unless, when)
+import Data.Bits (shiftR, (.&.))
+import Data.Char (isAlphaNum, isDigit)
 import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict, encode, withObject, (.!=), (.:?))
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.Aeson.Key as Key
@@ -159,7 +166,9 @@ data PatroniConfig
     , pat_pg_connect_address :: Text
     -- ^ @host:port@ clients and other members reach this Postgres by
     , pat_pg_hba :: [Text]
-    -- ^ @pg_hba.conf@ lines, the whole file, written by Patroni on every member
+    -- ^ @pg_hba.conf@ lines, the whole file, written by Patroni on every member. One of them has to let
+    -- Patroni's own replication connection to its own Postgres in, or a member that got ahead of the
+    -- cluster never rejoins it: 'localReplicationAdmitted'
     , pat_bootstrap_parameters :: [(Text, Text)]
     -- ^ @postgresql.parameters@ at /bootstrap/ only; afterwards the DCS is
     -- owned by whoever patches @\/config@
@@ -184,6 +193,131 @@ data PatroniConfig
     -- already holds data, either way.
     }
     deriving (Show)
+
+{- | Where Patroni connects to ask its /own/ Postgres for its timeline, as a
+replication connection ('localReplicationAdmitted'):
+@localhost@ when Postgres listens on every address or on the loopback one, else the
+first address of 'pat_pg_listen' (Patroni 4.0.7, @postgresql\/config.py@,
+@_get_tcp_local_address@; 'renderPatroni' writes no @use_unix_socket_repl@).
+-}
+localReplicationHost :: PatroniConfig -> Text
+localReplicationHost c
+    | any (`elem` ["*", "localhost", "0.0.0.0", "127.0.0.1"]) hosts = "localhost"
+    | otherwise = Text.concat (take 1 hosts)
+  where
+    hosts = Text.toLower . Text.strip <$> Text.splitOn "," (Text.dropWhileEnd (== ':') (fst (Text.breakOnEnd ":" c.pat_pg_listen)))
+
+{- | Whether 'pat_pg_hba' lets Patroni's replication connection to its own
+Postgres in ('localReplicationHost'); 'Nothing' when the lines alone do not say.
+
+__What the line is for.__ A leader that is cut off may have committed writes that no
+other member received. When it comes back, its history has diverged from the new
+leader's, and it can follow only after @pg_rewind@. Patroni finds that out by comparing
+timelines, and asks the member's own running Postgres for its timeline over a
+replication connection (@postgresql\/rewind.py@, @_get_local_timeline_lsn@). When
+@pg_hba.conf@ refuses that connection the comparison is given up without a verdict, at
+every cycle: no rewind, no clone, and a member that says it is a running replica and
+never receives anything again (seen on qemu guests, @Test\/PatroniPartitionSpec.hs@). The
+other members' lines do not cover it: it comes from @127.0.0.1@, not from the member's
+address on the network. The rewind drops the writes that only this member had, which
+is what @use_pg_rewind@ asks for ('renderPatroni' sets it when a cluster is made).
+
+@pg_hba.conf@ is read as Postgres does, the first matching line decides. What cannot be
+told is 'Nothing' at the line where it matters: a named role on a matching line (which
+role replicates is in the secrets fragment, which salmon does not read), @hostssl@, a
+host name, a file reference, an address of ours that is not IPv4, and an empty
+'pat_pg_hba' (Patroni then leaves @pg_hba.conf@ alone).
+
+This only judges. Nothing is added to a declaration: who may connect is the operator's
+to say. 'patroniMember' says it in its report ('localReplicationWarning').
+-}
+localReplicationAdmitted :: PatroniConfig -> Maybe Bool
+localReplicationAdmitted c = do
+    ours <- ipv4 (if host == "localhost" then "127.0.0.1" else host)
+    if null c.pat_pg_hba then Nothing else go ours (filter (not . null) (hbaFields <$> c.pat_pg_hba))
+  where
+    host = localReplicationHost c
+    go _ [] = Just False
+    go ours (l : ls) = case hbaMatches ours l of
+        Just False -> go ours ls
+        Just True -> Just (hbaMethod l /= Just "reject")
+        Nothing -> Nothing
+
+-- | The fields of a @pg_hba.conf@ line, its comment dropped.
+hbaFields :: Text -> [Text]
+hbaFields = Text.words . Text.takeWhile (/= '#')
+
+-- | The authentication method of a TCP line: the field after the address, or after the mask written apart.
+hbaMethod :: [Text] -> Maybe Text
+hbaMethod fields = case drop 3 fields of
+    (addr : mask : m : _) | Just _ <- ipv4 addr, Just _ <- ipv4 mask -> Just m
+    (_ : m : _) -> Just m
+    _ -> Nothing
+
+-- | Does this line apply to a replication connection over TCP from this IPv4 address? 'Nothing': the line alone does not say.
+hbaMatches :: Integer -> [Text] -> Maybe Bool
+hbaMatches ours fields = case fields of
+    ("local" : _) -> Just False
+    (kind : dbs : users : addr : rest)
+        | kind `elem` ["host", "hostssl", "hostnossl", "hostgssenc", "hostnogssenc"] ->
+            allOf
+                [ database (Text.splitOn "," dbs)
+                , address addr rest
+                , if "all" `elem` Text.splitOn "," users then Just True else Nothing
+                , if kind `elem` ["hostssl", "hostgssenc"] then Nothing else Just True
+                ]
+    _ -> Nothing
+  where
+    -- one part that does not match settles it, whatever the others are
+    allOf ps
+        | Just False `elem` ps = Just False
+        | all (== Just True) ps = Just True
+        | otherwise = Nothing
+    -- "all" does not include replication connections
+    database ds
+        | "replication" `elem` ds = Just True
+        | any ("@" `Text.isPrefixOf`) ds = Nothing
+        | otherwise = Just False
+    address a rest
+        | a `elem` ["all", "samehost", "samenet"] = Just True
+        | Just net <- ipv4 a = case rest of
+            (m : _) | Just mask <- ipv4 m -> Just (ours .&. mask == net .&. mask)
+            _ -> Nothing
+        | (n, slash) <- Text.breakOn "/" a
+        , Just net <- ipv4 n
+        , Just bits <- readBits (Text.drop 1 slash) =
+            Just (ours `shiftR` (32 - bits) == net `shiftR` (32 - bits))
+        | ":" `Text.isInfixOf` a = Just False -- IPv6
+        | otherwise = Nothing
+    readBits t = case reads (Text.unpack t) of
+        [(n, "")] | n >= 0 && n <= (32 :: Int) -> Just n
+        _ -> Nothing
+
+-- | A dotted IPv4 address as a number.
+ipv4 :: Text -> Maybe Integer
+ipv4 t = case Text.splitOn "." t of
+    ps@[_, _, _, _] -> foldl (\acc n -> acc * 256 + n) 0 <$> traverse octet ps
+    _ -> Nothing
+  where
+    octet p
+        | not (Text.null p), Text.length p <= 3, Text.all isDigit p, n <= 255 = Just n
+        | otherwise = Nothing
+      where
+        n = read (Text.unpack p)
+
+-- | What 'patroniMember' says when 'pat_pg_hba' surely refuses the connection of 'localReplicationAdmitted', and the line to declare.
+localReplicationWarning :: PatroniConfig -> Maybe Text
+localReplicationWarning c
+    | localReplicationAdmitted c == Just False =
+        Just $
+            "WARNING: pat_pg_hba refuses Patroni's replication connection to its own Postgres ("
+                <> addr
+                <> "). A member that was cut off while it led, with writes nobody else received, will not rejoin by itself: Patroni cannot see that it must run pg_rewind (which drops those writes). To let it, declare \"host replication all "
+                <> addr
+                <> "/32 scram-sha-256\" (or the replication role's name for all); salmon adds nothing to pg_hba by itself."
+    | otherwise = Nothing
+  where
+    addr = let h = localReplicationHost c in if h == "localhost" then "127.0.0.1" else h
 
 {- | A continuous WAL archive, as far as Patroni is concerned: commands, as one
 shell string each. Which tool they belong to is not this module's business
@@ -705,12 +839,14 @@ patroniMemberWith opts r systemctl patroniBin c =
         actions
             { help = "a Patroni cluster member, answering on its REST API"
             , notes = ["role is reported, never judged", "etcd v3 only", "Postgres layout: postgresql-common"]
-            , ref = mkRef "patroni-member" (c.pat_scope, c.pat_name)
+            , ref = memberRef
             , check = checkMember c
-            , up = waitReady opts c
+            , up = sayLocalReplication memberRef c >> waitReady opts c
             , down = pure ()
             }
   where
+    memberRef = mkRef "patroni-member" (c.pat_scope, c.pat_name)
+
     service :: Op
     service = Systemd.systemdServiceWatching [c.pat_secrets_file] r systemctl (Track $ \_ -> prereqs) (unitConfig c)
 
@@ -734,6 +870,10 @@ patroniMemberWith opts r systemctl patroniBin c =
     secrets = FS.ownedFile (FS.FileOwnership c.pat_secrets_file (Just c.pat_user) Nothing (0o600 :: Posix.FileMode)) `inject` justInstall patroniBin
 
     mask = Systemd.maskedUnit r systemctl Systemd.System (debianClusterUnit c)
+
+-- | Says 'localReplicationWarning' as a line of the given node; nothing when there is none.
+sayLocalReplication :: Ref -> PatroniConfig -> IO ()
+sayLocalReplication r c = forM_ (localReplicationWarning c) (NodeLog.say r)
 
 {- | Has the running Patroni read the @patroni.yml@ on disk? If not, a reload:
 @SIGHUP@ to Patroni's main process (@systemctl kill --kill-whom=main@), what
@@ -818,7 +958,7 @@ configReload r systemctl c service =
                 , ref = reloadRef
                 , check = checkReload c
                 , up =
-                    reloadAtConfirming
+                    sayLocalReplication reloadRef c >> reloadAtConfirming
                         (patroniFile c)
                         (reloadMarkerFile c)
                         (confirmReloadAt reloadConfirmSeconds reloadSettleMicros (pgConfigDir c </> "postgresql.conf") (askPending c) (NodeLog.say reloadRef))

@@ -7,12 +7,15 @@ node it leans on: rendering, the REST verdict, and what the check reads from
 module Test.PatroniSpec (tests) where
 
 import Data.ByteString (ByteString)
+import Control.Monad (forM_)
 import Data.List (isInfixOf)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Test.Tasty (TestTree, testGroup)
+import Test.QuickCheck (chooseInt, conjoin, counterexample, elements, forAll, listOf, oneof, vectorOf, (=/=), (===), (==>))
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.QuickCheck (testProperty)
 
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Nodes.Etcd (TlsFiles (..))
@@ -23,8 +26,10 @@ import qualified Salmon.Builtin.Nodes.Systemd as Systemd
 import Salmon.Builtin.Nodes.Systemd (interpretIsEnabled)
 import Salmon.Builtin.Extension (Extension (..), Op, evalDeps, ignoreTrack)
 import qualified Salmon.Builtin.Nodes.Binary as Binary
-import Salmon.Op.Actions (Act (..))
+import qualified Salmon.Builtin.NodeLog as NodeLog
+import Salmon.Op.Actions (Act (..), Actions (..))
 import qualified Salmon.Op.Dag as Dag
+import Salmon.Op.OpGraph (OpGraph (..))
 import Salmon.Op.Ref (mkRef)
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (IOException, SomeException, displayException, try)
@@ -37,7 +42,7 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process.ListLike (CmdSpec (..), CreateProcess (..))
-import Salmon.Reporter (silent)
+import Salmon.Reporter (ReporterM (..), silent)
 import Test.SharedDirSpec (assertOnSharedDir)
 import Test.SystemdSpec (authoredServiceNotes)
 
@@ -75,6 +80,7 @@ tests =
         , testCase "bootstrap parameters carry wal_log_hints and the hba lines" $ do
             has "wal_log_hints: \"on\""
             has "- \"host replication repl 10.0.0.0/24 scram-sha-256\""
+        , localReplicationTests
         , testCase "pg_hba is local configuration, which a replica reads too, not bootstrap's" $ do
             let (bootstrap, local) = breakOn "\npostgresql:\n" rendered
             assertBool bootstrap (not ("pg_hba" `isInfixOf` bootstrap))
@@ -501,6 +507,93 @@ startSettingsTests =
     stateOf r
         | r `elem` ["leader", "replica"] = if r == "leader" then "running" else "streaming"
         | otherwise = r
+
+{- | Whether a declaration lets Patroni's replication connection to its own
+Postgres in, without which a cut-off leader never rejoins ("Test.PatroniPartitionSpec").
+-}
+localReplicationTests :: TestTree
+localReplicationTests =
+    testGroup
+        "pg_hba and Patroni's own replication connection"
+        [ testCase "the network's lines do not admit it: the connection comes from 127.0.0.1" $ do
+            judged (Just False) network
+            judged (Just False) ["host all all 127.0.0.1/32 scram-sha-256"]
+            judged (Just False) ["local all all peer", "local replication all peer", "host replication all ::1/128 md5"]
+        , testCase "the forms that admit it" $
+            forM_ ["127.0.0.1/32", "127.0.0.0/8", "0.0.0.0/0", "all", "samehost", "127.0.0.1 255.255.255.255", "127.0.0.0 255.0.0.0"] $ \a ->
+                judged (Just True) (network <> ["host replication all " <> a <> " scram-sha-256"])
+        , testCase "the first line that matches decides" $ do
+            judged (Just False) ["host replication all 127.0.0.1/32 reject", "host replication all all scram-sha-256"]
+            judged (Just False) ["host replication all 127.0.0.0 255.0.0.0 reject", "host replication all all scram-sha-256"]
+            judged (Just True) ["host replication all 127.0.0.1/32 scram-sha-256", "host all,replication all all reject"]
+        , testCase "what the lines alone do not say is not judged" $ do
+            judged Nothing []
+            forM_
+                [ "host replication replicator 127.0.0.1/32 scram-sha-256"
+                , "hostssl replication all 127.0.0.1/32 scram-sha-256"
+                , "host replication all localhost scram-sha-256"
+                , "host @dbs all 127.0.0.1/32 scram-sha-256"
+                , "include more.conf"
+                ]
+                (\l -> judged Nothing [l])
+        , testCase "comments and blank lines are passed over" $
+            judged (Just False) ["", "# host replication all 127.0.0.1/32 md5", "host all all all md5 # replication"]
+        , testCase "where Patroni connects: localhost, or the only address Postgres listens on" $ do
+            assertEqual "" ["localhost", "localhost", "localhost", "10.0.0.2", "::1"] [localReplicationHost cfg{pat_pg_listen = l} | l <- ["0.0.0.0:5432", "*:5432", "10.0.0.2,127.0.0.1:5432", "10.0.0.2:5432", "::1:5432"]]
+            assertEqual "the network's line covers it then" (Just True) (localReplicationAdmitted cfg{pat_pg_listen = "10.0.0.2:5432", pat_pg_hba = ["host replication all 10.0.0.0/24 md5"]})
+            assertEqual "not IPv4" Nothing (localReplicationAdmitted cfg{pat_pg_listen = "::1:5432", pat_pg_hba = network})
+        , testProperty "a network admits exactly the addresses that share its first bits" $
+            forAll (vectorOf 4 (chooseInt (0, 255))) $ \net -> forAll (chooseInt (0, 32)) $ \bits -> forAll (vectorOf 4 (chooseInt (0, 255))) $ \other ->
+                let dotted = Text.intercalate "." . fmap (Text.pack . show)
+                    binary = concatMap (\o -> [odd (o `div` (2 ^ k)) | k <- [7, 6 .. 0 :: Int]])
+                    -- half the time an address that shares some bits, so that both answers are seen
+                    ours = take 2 net <> drop 2 other
+                 in conjoin
+                        [ localReplicationAdmitted cfg{pat_pg_listen = dotted a <> ":5432", pat_pg_hba = ["host replication all " <> dotted net <> "/" <> Text.pack (show bits) <> " md5"]}
+                            === Just (take bits (binary a) == take bits (binary net))
+                        | a <- [ours, other]
+                        , dotted a `notElem` ["0.0.0.0", "127.0.0.1"]
+                        ]
+        , testProperty "lines that do not match change nothing, before or after" $
+            forAll unrelated $ \before -> forAll unrelated $ \after -> forAll (elements [[], admitting, ["host replication all 127.0.0.1/32 reject"], ["host replication r 127.0.0.1/32 md5"]]) $ \ls ->
+                not (null (before <> after <> ls)) ==>
+                    localReplicationAdmitted cfg{pat_pg_hba = before <> ls <> after}
+                        === (if null ls then Just False else localReplicationAdmitted cfg{pat_pg_hba = ls})
+        , testProperty "the warning is there exactly when the connection is surely refused, and the line it names cures it" $
+            forAll (oneof [unrelated, (<> admitting) <$> unrelated]) $ \ls ->
+                let c = cfg{pat_pg_hba = ls}
+                 in case localReplicationWarning c of
+                        Nothing -> localReplicationAdmitted c =/= Just False
+                        Just w ->
+                            conjoin
+                                [ localReplicationAdmitted c === Just False
+                                , counterexample (Text.unpack w) (Text.isInfixOf (Text.concat admitting) w)
+                                , localReplicationAdmitted c{pat_pg_hba = ls <> admitting} === Just True
+                                ]
+        , testCase "bringing a member up says it, in the member's own report, and still waits for the member" $ do
+            let c = cfg{pat_scope = "says-local-replication", pat_rest_connect_address = "127.0.0.1:1", pat_ready_timeout_seconds = 1}
+            (r, said) <- upSaying c
+            assertBool ("no member there: " <> show r) (either (("did not become healthy" `isInfixOf`) . show) (const False) r)
+            assertEqual "the warning" (maybe [] pure (localReplicationWarning c)) said
+            (_, quiet) <- upSaying c{pat_pg_hba = c.pat_pg_hba <> admitting}
+            assertEqual "nothing to say" [] quiet
+        ]
+  where
+    -- the sinks are the process's, and other tests run beside this one: only this member's lines
+    upSaying :: PatroniConfig -> IO (Either NotRunning (), [Text])
+    upSaying c = do
+        seen <- newIORef []
+        r <- NodeLog.withSink (ReporterM (\l -> modifyIORef' seen (l :))) $ try $ case (patroniMember silent ignoreTrack ignoreTrack c).node of
+            Actions a -> a.extension.up
+            Actionless -> pure ()
+        ls <- readIORef seen
+        pure (r, [l.lineText | l <- reverse ls, l.lineRef == mkRef "patroni-member" (c.pat_scope, c.pat_name)])
+    judged expected ls = assertEqual (show ls) expected (localReplicationAdmitted cfg{pat_pg_hba = ls})
+    network = ["local all all peer", "host all all 10.0.0.0/24 scram-sha-256", "host replication replicator 10.0.0.0/24 scram-sha-256"]
+    admitting = ["host replication all 127.0.0.1/32 scram-sha-256"]
+    unrelated =
+        listOf . elements $
+            network <> ["host replication all 192.168.0.0/16 reject", "host all all all md5", "hostssl replication all 10.1.2.3/32 cert", "host sameuser all samehost md5", "host replication all fe80::/10 md5"]
 
 foldOf :: Op -> Dag.Dag Extension
 foldOf = Dag.foldDag Dag.sameRepresentative . evalDeps
