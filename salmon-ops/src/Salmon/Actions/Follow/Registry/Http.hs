@@ -17,7 +17,8 @@ What is what: @200@ is a document, @304@ is 'Unchanged', @404@ is 'Absent'
 (the registry answered; not a failed round), and everything else — a @5xx@,
 a @403@, a connection refused, a timeout — throws and is a failed round on
 the scheduler's ladder. Redirects are followed by @http-client@'s default.
-Bytes that do not parse are the fetcher's 'Salmon.Actions.Follow.Malformed',
+A body longer than 'maxDocument' is a failed round too, and is not read to
+its end. Bytes that do not parse are the fetcher's 'Salmon.Actions.Follow.Malformed',
 not this module's concern.
 -}
 module Salmon.Actions.Follow.Registry.Http (
@@ -27,17 +28,22 @@ module Salmon.Actions.Follow.Registry.Http (
     httpRegistry,
     addressFor,
     fetchUrl,
+    maxDocument,
+    readUpTo,
     HttpFailed (..),
 ) where
 
 import Control.Exception (Exception, throwIO)
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Network.HTTP.Client (Manager, httpLbs, parseRequest, requestHeaders, responseBody, responseHeaders, responseStatus, responseTimeoutMicro)
+import Network.HTTP.Client (BodyReader, Manager, brRead, parseRequest, requestHeaders, responseBody, responseHeaders, responseStatus, responseTimeoutMicro, withResponse)
 import qualified Network.HTTP.Client as HTTP
 import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types (statusCode)
+import System.Timeout (timeout)
 
 import Salmon.Actions.Follow (Digest (..), Fetch (..), Label, Registry (..), Stamp (..), digestOf, labelText)
 
@@ -76,6 +82,22 @@ httpRegistry mgr template =
         , registryFetch = \lbl previous -> fetchUrl mgr (addressFor template lbl) previous
         }
 
+-- | Sixteen MiB: far more than a document has, and an end to what a registry
+-- can make a host hold in memory.
+maxDocument :: Int
+maxDocument = 16 * 1024 * 1024
+
+-- | A whole body, or 'Nothing' as soon as it is longer than this.
+readUpTo :: Int -> BodyReader -> IO (Maybe LByteString.ByteString)
+readUpTo most body = go 0 []
+  where
+    go n got = do
+        chunk <- brRead body
+        let n' = n + ByteString.length chunk
+        if ByteString.null chunk
+            then pure (Just (LByteString.fromChunks (reverse got)))
+            else if n' > most then pure Nothing else go n' (chunk : got)
+
 -- | A status this module has no answer for.
 data HttpFailed = HttpFailed
     { httpFailedUrl :: Text
@@ -101,15 +123,16 @@ fetchUrl mgr url previous = do
                 | Just lm <- Text.stripPrefix lastModifiedPrefix s -> [("If-Modified-Since", Text.encodeUtf8 lm)]
             _ -> []
         req = req0{requestHeaders = ("Accept", "application/json") : conditional ++ requestHeaders req0}
-    resp <- httpLbs req mgr
-    case statusCode (responseStatus resp) of
+    whole . withResponse req mgr $ \resp -> case statusCode (responseStatus resp) of
         200 -> do
-            let bytes = responseBody resp
+            bytes <- maybe (throwIO (userError ("GET " <> Text.unpack url <> ": longer than " <> show maxDocument <> " bytes"))) pure =<< readUpTo maxDocument (responseBody resp)
             pure (Found (stampOf (responseHeaders resp)) (digestOf bytes) bytes)
         304 -> pure Unchanged
         404 -> pure Absent
         code -> throwIO (HttpFailed url code)
   where
+    -- the manager's own timeout ends with the headers
+    whole act = maybe (throwIO (userError ("GET " <> Text.unpack url <> ": not whole after two minutes"))) pure =<< timeout 120000000 act
     etagPrefix = "etag:"
     lastModifiedPrefix = "last-modified:"
     stampOf headers =

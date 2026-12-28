@@ -39,6 +39,14 @@ pub fn mount(source: &str, target: &str, kind: &str, flags: libc::c_ulong, data:
     }
 }
 
+/// If it is one; whatever still uses it keeps it until it ends.
+pub fn unmount(target: &str) {
+    if let Ok(t) = cstr(target) {
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::umount2(t.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) };
+    }
+}
+
 pub fn is_mounted(target: &str) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|m| m.lines().any(|l| l.split(' ').nth(4) == Some(target)))
@@ -147,6 +155,12 @@ pub fn talk(protocol: libc::c_int, bytes: &[u8], acks: &[u32]) -> Step<()> {
 
 pub fn load_rules(rules: &[crate::rules::Rule]) -> Step<()> {
     let (bytes, acks) = netlink::replace_rules(rules);
+    talk(libc::NETLINK_NETFILTER, &bytes, &acks).map_err(|e| format!("packet rules: {e}"))
+}
+
+/// For a machine told to have none.
+pub fn drop_rules() -> Step<()> {
+    let (bytes, acks) = netlink::no_rules();
     talk(libc::NETLINK_NETFILTER, &bytes, &acks).map_err(|e| format!("packet rules: {e}"))
 }
 

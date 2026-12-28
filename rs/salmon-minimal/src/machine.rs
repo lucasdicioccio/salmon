@@ -26,6 +26,8 @@ pub struct Machine {
     pub secrets: Vec<Secret>,
     /// Whom to ask for names. Only a machine that salmon runs has a use for it.
     pub nameservers: Vec<Ipv4Addr>,
+    /// It is for a machine that follows a declaration.
+    pub follows: bool,
     pub weak: Weak,
 }
 
@@ -75,6 +77,16 @@ pub fn parse(document: &[u8]) -> Result<Machine, String> {
     #[cfg(not(feature = "weaken"))]
     let weak = Weak::default();
     let (j, nameservers) = take_nameservers(j)?;
+    // whom salmon follows: salmon reads it and is strict about it
+    let (j, follows) = match j {
+        Json::Obj(kvs) => {
+            let all = kvs.len();
+            let rest: Vec<_> = kvs.into_iter().filter(|(k, _)| k != "follow").collect();
+            let there = rest.len() < all;
+            (Json::Obj(rest), there)
+        }
+        other => (other, false),
+    };
     let [address, gateway, secrets] =
         fields(&j, "the machine disk", ["address", "gateway", "secrets"])
             .map_err(|_| "the machine disk: its fields are not address, gateway and secrets")?;
@@ -116,6 +128,7 @@ pub fn parse(document: &[u8]) -> Result<Machine, String> {
         gateway,
         secrets,
         nameservers,
+        follows,
         weak,
     })
 }

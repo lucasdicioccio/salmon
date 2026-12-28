@@ -63,7 +63,8 @@ and the HTTP @/status@ answers; @last.converge@ and @last.follow@ are the
 tagged report objects exactly as @--json@ prints them (@stream@ included),
 @null@ until there has been one. A loop that may replace its own binary
 (@--follow-switch@) adds @"binary"@: which one runs, which one a document
-wants, and why that one is not running.
+wants, and why that one is not running. A machine that runs programs for a
+declaration ("SreBox.SmallMachine") adds @"machine"@ ('sinkMachine').
 -}
 module Salmon.Actions.Serve.StatusSink (
     -- * Configuration
@@ -76,6 +77,8 @@ module Salmon.Actions.Serve.StatusSink (
     withSink,
     sinkReporter,
     sinkCertificates,
+    sinkMachine,
+    MachineStatus (..),
     sinkObserver,
     writeNow,
 
@@ -88,7 +91,7 @@ module Salmon.Actions.Serve.StatusSink (
 ) where
 
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.STM (atomically, newTVarIO, readTVar, registerDelay, retry, writeTVar)
+import Control.Concurrent.STM (STM, atomically, newTVarIO, orElse, readTVar, registerDelay, retry, writeTVar)
 import Control.Concurrent.STM.TVar (TVar)
 import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
 import Control.Monad (forever, join, unless, when)
@@ -161,6 +164,9 @@ data Document = Document
     , docCertificates :: [Value]
     -- ^ 'certificateValue' of each, from a server that gets its own
     -- certificates; the member is left out otherwise
+    , docMachine :: !(Maybe Value)
+    -- ^ 'machineStatus', from a machine that has one; the member is left
+    -- out otherwise
     }
     deriving (Show, Eq)
 
@@ -177,6 +183,7 @@ instance ToJSON Document where
             ]
                 <> ["binary" .= b | Just b <- [d.docBinary]]
                 <> ["certificates" .= d.docCertificates | not (null d.docCertificates)]
+                <> ["machine" .= m | Just m <- [d.docMachine]]
 
 instance FromJSON Document where
     parseJSON = withObject "salmon status document" $ \o -> do
@@ -197,6 +204,7 @@ instance FromJSON Document where
             <*> pure lf
             <*> o .:? "binary"
             <*> o .:? "certificates" .!= []
+            <*> o .:? "machine"
 
 -------------------------------------------------------------------------------
 
@@ -213,12 +221,22 @@ data Sink = Sink
     -- ^ last converge-stop, last follow report
     , sinkCertificateStatuses :: IORef (IO [CertificateStatus])
     -- ^ 'sinkCertificates' sets it
+    , sinkMachineStatus :: TVar (Maybe MachineStatus)
+    -- ^ 'sinkMachine' sets it
     , sinkWake :: TVar Bool
     -- ^ a trigger happened: write as soon as possible
     , sinkComplained :: IORef Bool
     -- ^ the current run of failures has been reported
     , sinkManager :: Maybe Manager
     -- ^ for a URL target; 'Nothing' for a file
+    }
+
+-- | What a binary says of its machine beside the loop's own status.
+data MachineStatus = MachineStatus
+    { machineStatus :: IO Value
+    , machineChanged :: STM ()
+    -- ^ blocks until there is something new to say, and takes note that it
+    -- is being said
     }
 
 {- | Run a sink for the body's lifetime. The writer thread is cancelled
@@ -239,6 +257,7 @@ withSink cfg followed own body = do
             <$> newIORef Nothing
             <*> newIORef (Nothing, Nothing)
             <*> newIORef (pure [])
+            <*> newTVarIO Nothing
             <*> newTVarIO False
             <*> newIORef False
             <*> pure manager
@@ -247,11 +266,13 @@ withSink cfg followed own body = do
     writer sink = forever $ do
         timer <- registerDelay cfg.configInterval
         atomically $ do
-            woken <- readTVar sink.sinkWake
+            news <- (maybe retry machineChanged =<< readTVar sink.sinkMachineStatus) `seen` False
+            woken <- (|| news) <$> readTVar sink.sinkWake
             due <- readTVar timer
             unless (woken || due) retry
             writeTVar sink.sinkWake False
         writeNow sink
+    seen act no = (act >> pure True) `orElse` pure no
 
 {- | What to hand 'Serve.serveObserved': installs the world accessor the
 status object is read through. Combine with another observer (the HTTP
@@ -268,6 +289,10 @@ sinkObserver sink readWorld =
 -- | Where the document reads its @certificates@ from; without this call it has none.
 sinkCertificates :: Sink -> IO [CertificateStatus] -> IO ()
 sinkCertificates sink = writeIORef sink.sinkCertificateStatuses
+
+-- | Where the document reads its @machine@ from; without this call it has none.
+sinkMachine :: Sink -> MachineStatus -> IO ()
+sinkMachine sink = atomically . writeTVar sink.sinkMachineStatus . Just
 
 {- | The reporter to compose beside the loop's own. It keeps the last
 converge-stop and the last follow report, and wakes the writer on a pass
@@ -308,6 +333,7 @@ writeNow sink = do
                 labels <- maybe (pure []) followedApplied sink.sinkFollowed
                 binary <- maybe (pure Nothing) followedBinary sink.sinkFollowed
                 certificates <- join (readIORef sink.sinkCertificateStatuses)
+                machine <- traverse machineStatus =<< atomically (readTVar sink.sinkMachineStatus)
                 (lastConverge, lastFollow) <- readIORef sink.sinkLast
                 let doc =
                         Document
@@ -320,6 +346,7 @@ writeNow sink = do
                             , docLastFollow = lastFollow
                             , docBinary = binaryValue <$> binary
                             , docCertificates = certificateValue <$> certificates
+                            , docMachine = machine
                             }
                 case sink.sinkManager of
                     Just manager -> postDocument manager sink.sinkConfig.configPath (encode doc)

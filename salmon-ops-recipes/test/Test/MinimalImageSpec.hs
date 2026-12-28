@@ -31,6 +31,7 @@ import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.QuickCheck (testProperty)
 
+import qualified Salmon.Actions.Follow as Follow
 import Salmon.Actions.UpDown (CheckResult (..))
 import Salmon.Builtin.Extension (Extension (..), Op, evalDeps)
 import Salmon.Op.Actions (Act (..))
@@ -61,6 +62,7 @@ tests =
         , testCase "PID 1 is told of a supervisor and of no console" confPinned
         , testCase "qemu gets both disks read-only" bothReadOnly
         , testCase "the guide starts it with these arguments, and its declaration is one" guide
+        , testCase "the images of one program render what they did" pinnedRendering
         , testCase "the disk is made without a network; the graph has no conflict" graph
         ]
 
@@ -107,13 +109,13 @@ fixtureMachines = do
                 _ -> []
             text (String t) = Just t
             text _ = Nothing
-            m = Machine (maybe "" id (text (field "address" v))) (text (field "gateway" v)) [(n, "/x") | (n, _) <- secrets] (case field "nameservers" v of Array a -> [t | String t <- toList a]; _ -> [])
+            m = Machine (maybe "" id (text (field "address" v))) (text (field "gateway" v)) [(n, "/x") | (n, _) <- secrets] (case field "nameservers" v of Array a -> [t | String t <- toList a]; _ -> []) (case fromJSON (field "follow" v) of Aeson.Success f -> Just f; _ -> Nothing)
         assertEqual "no problem" [] (machineProblems m)
         assertEqual "the same document" v (renderMachineDocument m secrets)
 
 machineRefusals :: Assertion
 machineRefusals = do
-    let good = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", "/t")] []
+    let good = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", "/t")] [] Nothing
         bad why m = assertEqual why 1 (length (machineProblems m))
     assertEqual "good" [] (machineProblems good)
     bad "no prefix" good{machine_address = "10.0.2.15", machine_gateway = Nothing}
@@ -240,7 +242,7 @@ listings = do
 
 propDisk :: Property
 propDisk = forAll (ByteString.pack <$> listOf arbitrary) $ \secret ->
-    let document = renderMachineDocument (Machine "10.0.0.2/24" Nothing [("s", "/s")] []) [("s", secret)]
+    let document = renderMachineDocument (Machine "10.0.0.2/24" Nothing [("s", "/s")] [] Nothing) [("s", secret)]
      in case renderMachineDisk document of
             Left e -> counterexample (show e) (property False)
             Right d ->
@@ -253,7 +255,7 @@ machineDiskNode :: Assertion
 machineDiskNode = withTempDir $ \dir -> do
     let secret = "correct horse battery" :: Text
         path = dir </> "machines" </> "one.img"
-        m = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", dir </> "token")] []
+        m = Machine "10.0.2.15/24" (Just "10.0.2.2") [("token", dir </> "token")] [] Nothing
         node = machineDisk path m
         checked = mapM (.check) [e | e <- nodes node, "one.img" `Text.isInfixOf` e.help]
     ByteString.writeFile (dir </> "token") (Text.encodeUtf8 secret)
@@ -303,7 +305,7 @@ confPinned = assertEqual "conf" "[slot.console]\ncommand = none\n[slot.superviso
 
 bothReadOnly :: Assertion
 bothReadOnly = do
-    let args = startArgs (Start "n" "/i.raw" "/fw" (Just "/m.img") 256 [(8081, 8080)] True "stdio")
+    let args = startArgs (Start "n" "/i.raw" "/fw" (Just "/m.img") Nothing 256 [(8081, 8080)] True "stdio")
         drives = [a | ("-drive", a) <- zip args (drop 1 args)]
     assertEqual "two" 2 (length drives)
     assertBool "read-only" (all ("readonly=on" `Text.isInfixOf`) drives)
@@ -314,8 +316,9 @@ guide = do
     text <- Text.decodeUtf8 <$> ByteString.readFile "../resources/minimal-image.md"
     let blocks lang = [fst (Text.breakOn "```" b) | b <- drop 1 (Text.splitOn ("```" <> lang <> "\n") text)]
         shown = [drop 1 (Text.words (Text.replace "\\\n" " " b)) | b <- blocks "sh", "qemu-system-x86_64" `Text.isPrefixOf` b]
-    assertEqual "qemu" [startArgs (Start "standin" "images/standin/image.raw" "kernel/OVMF.fd" (Just "one.img") 256 [(8080, 8080)] True "stdio")] shown
-    case map (Aeson.eitherDecodeStrict . Text.encodeUtf8) (blocks "json") of
+    assertEqual "qemu" [startArgs (Start "standin" "images/standin/image.raw" "kernel/OVMF.fd" (Just "one.img") Nothing 256 [(8080, 8080)] True "stdio")] shown
+    -- the second is a program's, for "Test.GeneralMachineSpec"
+    case map (Aeson.eitherDecodeStrict . Text.encodeUtf8) (take 1 (blocks "json")) of
         [Right d] -> assertEqual "no problem" [] (problems d)
         other -> assertFailure (show other)
 
@@ -328,3 +331,22 @@ graph = do
     assertEqual "the same nodes for tests" (kinds Serving) (kinds ForTests)
     let notes' f = concat [(n.extension).notes | n <- Map.elems (Dag.dagNodes (dag f))]
     assertBool "one says so" (any ("FOR TESTS" `Text.isPrefixOf`) (notes' ForTests) && not (any ("FOR TESTS" `Text.isPrefixOf`) (notes' Serving)))
+
+{- | Another text is another representative, so a machine that is built already
+would be built again. The digests are of what was rendered before there was a
+general image; a change of the kernel or the programs' script is theirs to change.
+-}
+pinnedRendering :: Assertion
+pinnedRendering =
+    assertEqual
+        "every node, by kind, text and notes"
+        [ "4198c6d2cfeb6cafa1527bb00cc6063a337a1e48746a6aa367f905b674524ef8"
+        , "4a75a7880032b5c264bb935858f0b36680125601e417d17ba77ed30fa642821d"
+        , "9cdf343aae607f78825f7aaca0ccdd9d0c01c22bec5475c7842918e8515adaa3"
+        , "314a09755f245db95b0abc60c30d5dc75a56d30b9899e7ec766dec335f1ec800"
+        ]
+        [ Follow.unDigest (Follow.digestOf (LByteString.fromStrict (Text.encodeUtf8 (Text.unlines (concat [act.shorthand : act.extension.help : act.extension.notes | act <- Map.elems (Dag.dagNodes (Dag.foldDag Dag.sameRepresentative (evalDeps g)))])))))
+        | s <- [Small, RunBySalmon "/salmon-machine"]
+        , f <- [Serving, ForTests]
+        , let g = imageWith s silent podmanTrack f (Build "/src" "/out") (standIn (Build "/src" "/out"))
+        ]

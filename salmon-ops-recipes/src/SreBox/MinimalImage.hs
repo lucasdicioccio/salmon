@@ -29,6 +29,11 @@ module SreBox.MinimalImage (
     ImageFile (..),
     problems,
     specProblems,
+    placeProblems,
+    ipv4,
+    within,
+    validName,
+    strict,
     standIn,
 
     -- * A machine
@@ -40,6 +45,9 @@ module SreBox.MinimalImage (
     MachineDocument (..),
     machineDocumentLength,
     parseMachineDocument,
+    Following (..),
+    followingProblems,
+    plainHttp,
 
     -- * Starting it
     Start (..),
@@ -54,10 +62,16 @@ module SreBox.MinimalImage (
     imageWith,
     imageDir,
     imageDirWith,
+    generalImage,
+    generalImageDir,
+    generalFiles,
+    generalMounts,
     programsDir,
     kernelDir,
+    generalKernelDir,
     programs,
     kernel,
+    generalKernel,
     toolsImage,
 
     -- * The files of an image
@@ -81,11 +95,13 @@ module SreBox.MinimalImage (
     kernelVersion,
     kernelSha256,
     kernelOptions,
+    generalKernelOptions,
     kernelCommandLine,
     toolsContainerfile,
     toolsTag,
     programsScript,
     kernelScript,
+    kernelScriptWith,
     diskScript,
     podmanArgs,
     supervisorConf,
@@ -390,13 +406,19 @@ fileProblems d =
         ]
   where
     one f =
-        ["file " <> Text.pack f.file_path <> ": " <> why | why <- placeProblems f.file_path]
+        ["file " <> Text.pack f.file_path <> ": " <> why | why <- placeProblems ["/etc/ssl/certs/ca-certificates.crt", "/etc/localtime", "/etc/resolv.conf"] f.file_path]
             <> ["file " <> Text.pack f.file_path <> ": no origin" | Text.all isSpace f.file_origin]
-    placeProblems p = case InitImage.guestPath p of
-        Right q | q == p, all fine p -> ["only below /job, or one of " <> Text.intercalate ", " (map Text.pack outside) | not (take 5 p == "/job/" || p `elem` outside)]
-        _ -> ["not a plain absolute path"]
+
+-- | Below @\/job@, or one of these.
+placeProblems :: [FilePath] -> FilePath -> [Text]
+placeProblems outside p = case InitImage.guestPath p of
+    Right q
+        | q == p
+        , all fine p ->
+            ["only below /job" <> foldMap (", or one of " <>) [Text.intercalate ", " (map Text.pack outside) | not (null outside)] | not (take 5 p == "/job/" || p `elem` outside)]
+    _ -> ["not a plain absolute path"]
+  where
     fine c = isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ("/._+-" :: String)
-    outside = ["/etc/ssl/certs/ca-certificates.crt", "/etc/localtime", "/etc/resolv.conf"]
 
 -- | Every directory above a path but the root, the outermost first.
 parents :: FilePath -> [FilePath]
@@ -458,8 +480,71 @@ data Machine = Machine
     -- ^ the job finds each at @\/secrets\/NAME@
     , machine_nameservers :: [Text]
     -- ^ whom to ask for names; only for an image that salmon runs ('RunBySalmon')
+    , machine_follow :: Maybe Following
+    -- ^ for a 'generalImage': whose declaration says what it runs
     }
     deriving (Eq, Show)
+
+{- | Whom a machine follows, and whom it believes. It is with the machine and
+not in the declaration, which cannot change it.
+-}
+data Following = Following
+    { follow_registry :: Text
+    -- ^ @http:\/\/A.B.C.D[:PORT][\/PATH]@: an address, as nothing here
+    -- resolves names. What comes from it is believed for its signature alone
+    , follow_label :: Text
+    , follow_keys :: [Aeson.Value]
+    -- ^ public keys, as JWK
+    , follow_sink :: Maybe Text
+    -- ^ where the status goes, an address too
+    , follow_name :: Text
+    -- ^ what the machine calls itself there
+    , follow_every_s :: Int
+    , follow_space_bytes :: Int
+    -- ^ how large the programs of a declaration may be together
+    }
+    deriving (Eq, Show, Generic)
+
+instance ToJSON Following where
+    toJSON f =
+        object
+            [ "registry" .= f.follow_registry
+            , "label" .= f.follow_label
+            , "keys" .= f.follow_keys
+            , "sink" .= f.follow_sink
+            , "name" .= f.follow_name
+            , "every_s" .= f.follow_every_s
+            , "space_bytes" .= f.follow_space_bytes
+            ]
+
+instance FromJSON Following where
+    parseJSON = strict "follow" ["registry", "label", "keys", "sink", "name", "every_s", "space_bytes"] $ \o ->
+        Following <$> o .: "registry" <*> o .: "label" <*> o .: "keys" <*> o .: "sink" <*> o .: "name" <*> o .: "every_s" <*> o .: "space_bytes"
+
+followingProblems :: Following -> [Text]
+followingProblems f =
+    concat
+        [ [what <> ": " <> url <> " is not http://A.B.C.D[:PORT][/PATH]" | (what, Just url) <- [("registry", Just f.follow_registry), ("sink", f.follow_sink)], isNothing (plainHttp url)]
+        , either (\why -> ["label: " <> why]) (const []) (Follow.mkLabel f.follow_label)
+        , ["keys: without one, nothing could be believed" | null f.follow_keys]
+        , ["the machine's name: a-z, 0-9 and -, at most 40" | not (validName f.follow_name)]
+        , within "every_s" 1 86400 f.follow_every_s
+        , within "space_bytes" 4096 (2 ^ (40 :: Int)) f.follow_space_bytes
+        ]
+
+-- | The address and port behind a URL that names no host, and its path
+-- without a slash at its end.
+plainHttp :: Text -> Maybe (Text, Int, Text)
+plainHttp url = do
+    rest <- Text.stripPrefix "http://" url
+    let (authority, path) = Text.breakOn "/" rest
+        (address, port) = Text.breakOn ":" authority
+    _ <- ipv4 address
+    n <- case Text.stripPrefix ":" port of
+        Nothing -> Just 80
+        Just p | Right (n, "") <- Text.decimal p, n >= 1, n <= (65535 :: Int), Text.length p <= 5 -> Just n
+        _ -> Nothing
+    if Text.all (\c -> isAsciiLower c || isAsciiUpper c || isDigit c || c `elem` ("/._~-" :: String)) path then Just (address, n, Text.dropWhileEnd (== '/') path) else Nothing
 
 -- | Without the name servers when there are none, as before there were any.
 instance ToJSON Machine where
@@ -467,10 +552,11 @@ instance ToJSON Machine where
         object $
             ["machine_address" .= m.machine_address, "machine_gateway" .= m.machine_gateway, "machine_secrets" .= m.machine_secrets]
                 <> ["machine_nameservers" .= m.machine_nameservers | not (null m.machine_nameservers)]
+                <> ["machine_follow" .= f | Just f <- [m.machine_follow]]
 
 instance FromJSON Machine where
     parseJSON = withObject "Machine" $ \o ->
-        Machine <$> o .: "machine_address" <*> o .:? "machine_gateway" <*> o .: "machine_secrets" <*> o .:? "machine_nameservers" .!= []
+        Machine <$> o .: "machine_address" <*> o .:? "machine_gateway" <*> o .: "machine_secrets" <*> o .:? "machine_nameservers" .!= [] <*> o .:? "machine_follow"
 
 machineProblems :: Machine -> [Text]
 machineProblems m =
@@ -484,6 +570,7 @@ machineProblems m =
         , ["name server: " <> n <> " is not A.B.C.D" | n <- m.machine_nameservers, isNothing (ipv4 n)]
         , ["at most three name servers" | length m.machine_nameservers > 3]
         , ["two secrets of one name" | Map.size (Map.fromList m.machine_secrets) /= length m.machine_secrets]
+        , foldMap followingProblems m.machine_follow
         ]
   where
     at = addressAndPrefix m.machine_address
@@ -499,6 +586,7 @@ renderMachineDocument m secrets =
         , "secrets" .= KeyMap.fromList [(Key.fromText n, Text.decodeUtf8 (Base64.encode b)) | (n, b) <- secrets]
         ]
             <> ["nameservers" .= m.machine_nameservers | not (null m.machine_nameservers)]
+            <> ["follow" .= f | Just f <- [m.machine_follow]]
 
 {- | What salmon reads off a machine disk when it is the supervisor
 ("SreBox.SmallMachine"). That there are secrets is the runner's business: here
@@ -508,6 +596,7 @@ data MachineDocument = MachineDocument
     { document_address :: Text
     , document_gateway :: Maybe Text
     , document_nameservers :: [Text]
+    , document_follow :: Maybe Following
     }
     deriving (Eq, Show)
 
@@ -532,10 +621,10 @@ No error quotes what it read: there are secrets in it.
 parseMachineDocument :: ByteString.ByteString -> Either Text MachineDocument
 parseMachineDocument bytes = case Aeson.decodeStrict bytes of
     Just (Aeson.Object o)
-        | any (`notElem` ["address", "gateway", "secrets", "nameservers", "weaken"]) (map Key.toText (KeyMap.keys o)) || not (KeyMap.member "secrets" o) ->
+        | any (`notElem` ["address", "gateway", "secrets", "nameservers", "follow", "weaken"]) (map Key.toText (KeyMap.keys o)) || not (KeyMap.member "secrets" o) ->
             Left "the machine disk: its fields are not address, gateway, secrets and maybe nameservers"
         | Just d <- parseMaybe fields o
-        , ps@(_ : _) <- machineProblems (Machine d.document_address d.document_gateway [] d.document_nameservers) ->
+        , ps@(_ : _) <- machineProblems (Machine d.document_address d.document_gateway [] d.document_nameservers d.document_follow) ->
             Left ("the machine disk: " <> Text.intercalate "; " (map (Text.takeWhile (/= ':')) ps) <> " is not as it should be")
         | Just d <- parseMaybe fields o
         , not (KeyMap.member "nameservers" o && null d.document_nameservers) ->
@@ -543,7 +632,7 @@ parseMachineDocument bytes = case Aeson.decodeStrict bytes of
         | otherwise -> Left "the machine disk: a field is not of its kind"
     _ -> Left "the machine disk: not JSON as expected"
   where
-    fields o = MachineDocument <$> o .: "address" <*> o .: "gateway" <*> o .:? "nameservers" .!= []
+    fields o = MachineDocument <$> o .: "address" <*> o .: "gateway" <*> o .:? "nameservers" .!= [] <*> o .:? "follow"
 
 {- | The disk: 16 bytes that name it, the length, the JSON, zeros up to a
 sector. @Left@ when the supervisor would find it too large.
@@ -573,6 +662,7 @@ machineDisk path m =
                 ]
                     <> ["secret " <> n <> " from " <> Text.pack p | (n, p) <- m.machine_secrets]
                     <> ["name servers " <> Text.unwords m.machine_nameservers | not (null m.machine_nameservers)]
+                    <> ["follows " <> Text.decodeUtf8 (LByteString.toStrict (Aeson.encode f)) | Just f <- [m.machine_follow]]
             , ref = mkRef "minimal-image-machine-disk" path
             , check = do
                 r <- try (sameAsThere =<< wanted)
@@ -615,6 +705,8 @@ data Start = Start
     , start_firmware :: FilePath
     -- ^ UEFI, e.g. the @OVMF.fd@ in 'kernelDir'
     , start_machine_disk :: Maybe FilePath
+    , start_store :: Maybe FilePath
+    -- ^ the one disk the guest can write ("SreBox.SmallMachine.Store")
     , start_memory_mb :: Int
     , start_forward :: [(Int, Int)]
     -- ^ ports of @127.0.0.1@ here, and the guest's behind them
@@ -624,8 +716,8 @@ data Start = Start
     }
     deriving (Eq, Show)
 
-{- | qemu's arguments. Both disks are read-only for the guest: not even its
-root can change them.
+{- | qemu's arguments. The image and the machine disk are read-only for the
+guest: not even its root can change them.
 -}
 startArgs :: Start -> [Text]
 startArgs s =
@@ -634,8 +726,9 @@ startArgs s =
         , if s.start_kvm then ["-enable-kvm", "-cpu", "host"] else ["-cpu", "max"]
         , ["-nodefaults", "-display", "none", "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
         , ["-bios", Text.pack s.start_firmware]
-        , disk "image" (Just 0) s.start_image
-        , foldMap (disk "machine" Nothing) s.start_machine_disk
+        , disk "image" ",readonly=on" (Just 0) s.start_image
+        , foldMap (disk "machine" ",readonly=on" Nothing) s.start_machine_disk
+        , foldMap (disk "store" "" Nothing) s.start_store
         ,
             [ "-netdev"
             , Text.intercalate "," ("user,id=net" : ["hostfwd=tcp:127.0.0.1:" <> tshow here <> "-:" <> tshow there | (here, there) <- s.start_forward])
@@ -648,9 +741,9 @@ startArgs s =
             ]
         ]
   where
-    disk name boot path =
+    disk name how boot path =
         [ "-drive"
-        , "if=none,id=" <> name <> ",format=raw,readonly=on,file=" <> Text.pack path
+        , "if=none,id=" <> name <> ",format=raw" <> how <> ",file=" <> Text.pack path
         , "-device"
         , "virtio-blk-pci,drive=" <> name <> foldMap ((",bootindex=" <>) . tshow) (boot :: Maybe Int)
         ]
@@ -752,6 +845,13 @@ kernelOptions =
     yes = map (,"y") . Text.words
     no = map (,"n") . Text.words
 
+{- | For a machine with several programs: Landlock on top, which keeps one from
+listening on another's port. A kernel of its own, so that the others' stays as
+it is.
+-}
+generalKernelOptions :: [(Text, Text)]
+generalKernelOptions = kernelOptions <> map (,"y") ["SECURITY", "SECURITY_NETWORK", "SECURITY_PATH", "SECURITY_LANDLOCK"] <> [("LSM", "\"landlock\"")]
+
 -------------------------------------------------------------------------------
 -- Scripts
 
@@ -789,7 +889,10 @@ programsScript =
 
 -- | Builds the kernel, and lays the firmware for qemu beside it.
 kernelScript :: Text
-kernelScript =
+kernelScript = kernelScriptWith kernelOptions
+
+kernelScriptWith :: [(Text, Text)] -> Text
+kernelScriptWith options =
     Text.unlines $
         [ "set -eu"
         , "export LC_ALL=C TZ=UTC KBUILD_BUILD_TIMESTAMP=1970-01-01 KBUILD_BUILD_USER=salmon KBUILD_BUILD_HOST=minimal KBUILD_BUILD_VERSION=1"
@@ -802,7 +905,7 @@ kernelScript =
         , "mkdir -p /build && cd /build && tar xJf $tarball --strip-components=1"
         , "cat > wanted <<'WANTED'"
         ]
-            <> [line o | o <- kernelOptions]
+            <> [line o | o <- options]
             <> [ "WANTED"
                , "make -s ARCH=x86_64 tinyconfig"
                , "scripts/kconfig/merge_config.sh -m .config wanted > /dev/null"
@@ -919,9 +1022,10 @@ data Supervisor
 instance FromJSON Supervisor
 instance ToJSON Supervisor
 
-programsDir, kernelDir :: Build -> FilePath
+programsDir, kernelDir, generalKernelDir :: Build -> FilePath
 programsDir b = b.build_out </> "programs"
 kernelDir b = b.build_out </> "kernel"
+generalKernelDir b = b.build_out </> "kernel-general"
 
 imageDir :: Build -> Text -> FilePath
 imageDir = imageDirWith Small
@@ -996,12 +1100,15 @@ digestTree base path = do
         else (\d -> [d <> " " <> Text.pack path]) <$> sha256File (base </> path)
 
 -- | The kernel of 'kernelOptions', and qemu's firmware.
-kernel :: Reporter Report -> Track' (Binary "podman") -> Build -> Op
-kernel r podman b =
+kernel, generalKernel :: Reporter Report -> Track' (Binary "podman") -> Build -> Op
+kernel r podman b = kernelIn (kernelDir b) kernelScript r podman b
+generalKernel r podman b = kernelIn (generalKernelDir b) (kernelScriptWith generalKernelOptions) r podman b
+
+kernelIn :: FilePath -> Text -> Reporter Report -> Track' (Binary "podman") -> Build -> Op
+kernelIn dir script r podman b =
     madeBy r podman "kernel" [toolsImage r podman, FS.sharedDir (FS.Directory downloads)] dir ["bzImage", "config", "OVMF.fd"] (pure []) $
-        podmanArgs True [(downloads, "/downloads"), (dir, "/out")] toolsTag ["sh", "-c", kernelScript]
+        podmanArgs True [(downloads, "/downloads"), (dir, "/out")] toolsTag ["sh", "-c", script]
   where
-    dir = kernelDir b
     downloads = b.build_out </> "downloads"
 
 {- | The image of a declaration: @image.raw@, a disk that boots by itself on a
@@ -1018,36 +1125,96 @@ image = imageWith Small
 -- | 'image' with the supervisor of one's choice.
 imageWith :: Supervisor -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Declaration -> Op
 imageWith supervisor r podman flavour b d =
+    diskOf
+        Disk
+            { disk_name = d.decl_spec.image_name
+            , disk_dir = imageDirWith supervisor b d.decl_spec.image_name
+            , disk_kernel = (kernelDir b, kernel r podman b)
+            , disk_files = guestFilesWith supervisor flavour b d
+            , disk_mounts = mountPoints
+            , disk_notes = ["declaration: " <> Text.decodeUtf8 (LByteString.toStrict (Aeson.encode d.decl_spec))]
+            , disk_problems = problems d <> supervisorProblems supervisor d
+            }
+        r
+        podman
+        flavour
+        b
+
+{- | The image of a machine that is told what to run ("SreBox.SmallMachine"):
+the kernel, PID 1, the static @salmon-machine@ of this path, and the runner. No
+program, and no word of whom it follows: that is the machine disk's.
+-}
+generalImage :: FilePath -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Op
+generalImage program r podman flavour b =
+    diskOf
+        Disk
+            { disk_name = "general"
+            , disk_dir = generalImageDir flavour b
+            , disk_kernel = (generalKernelDir b, generalKernel r podman b)
+            , disk_files = generalFiles program flavour b
+            , disk_mounts = generalMounts
+            , disk_notes = []
+            , disk_problems = []
+            }
+        r
+        podman
+        flavour
+        b
+
+generalImageDir :: Flavour -> Build -> FilePath
+generalImageDir flavour b = b.build_out </> (if flavour == ForTests then "general-for-tests" else "general")
+
+generalFiles :: FilePath -> Flavour -> Build -> [GuestFile]
+generalFiles program flavour b =
+    salmonsFiles program flavour b <> [written "/etc/resolv.conf" "" "empty: a place to mount on"]
+
+-- | A place more than the others have: each program finds its files there.
+generalMounts :: [FilePath]
+generalMounts = "/job" : mountPoints
+
+-- | What differs between the disks 'diskOf' makes.
+data Disk = Disk
+    { disk_name :: Text
+    , disk_dir :: FilePath
+    , disk_kernel :: (FilePath, Op)
+    , disk_files :: [GuestFile]
+    , disk_mounts :: [FilePath]
+    , disk_notes :: [Text]
+    , disk_problems :: [Text]
+    }
+
+diskOf :: Disk -> Reporter Report -> Track' (Binary "podman") -> Flavour -> Build -> Op
+diskOf x r podman flavour b =
     Binary.withBinaryWith Binary.streamed podman podmanRun (Run args) $ \build ->
-        op "minimal-image" (deps [programs r podman b, kernel r podman b, FS.sharedDir (FS.Directory dir)]) $ \actions ->
+        op "minimal-image" (deps [programs r podman b, snd x.disk_kernel, FS.sharedDir (FS.Directory dir)]) $ \actions ->
             actions
                 { help = "makes the disk image " <> Text.pack (dir </> "image.raw") <> " and the list of all it holds"
                 , notes =
                     ["kernel " <> kernelVersion, "script content-hash: " <> sha256Text diskScript]
                         <> ["file " <> Text.pack (g_path g) <> " from " <> g_origin g | g <- files]
-                        <> ["declaration: " <> Text.decodeUtf8 (LByteString.toStrict (Aeson.encode d.decl_spec))]
+                        <> x.disk_notes
                         <> ["FOR TESTS: its supervisor can be told to leave protections out" | flavour == ForTests]
                 , ref = mkRef "minimal-image" dir
                 , check = checkImage
                 , up = do
-                    failWith (problems d <> supervisorProblems supervisor d)
+                    failWith x.disk_problems
                     removePathForcibly work
                     createDirectoryIfMissing True tree
-                    let dirs = treeDirs files
+                    let dirs = treeDirs x.disk_mounts files
                     forM_ dirs $ \p -> do
                         createDirectoryIfMissing True (tree <> p)
                         Posix.setFileMode (tree <> p) 0o755
                     Posix.setFileMode tree 0o755
                     forM_ files $ InitImage.applyPlacement silent tree . g_placement
-                    ByteString.writeFile (work </> "bzImage") =<< ByteString.readFile (kernelDir b </> "bzImage")
-                    wanted <- declaredEntries files (kernelDir b </> "bzImage")
+                    ByteString.writeFile (work </> "bzImage") =<< ByteString.readFile bzImage
+                    wanted <- declaredEntries x.disk_mounts files bzImage
                     build (contramap (Ran "image") r)
                     found <- readFound (work </> "found")
                     let bad = compareEntries wanted found
-                    failWith ["the disk is not what was declared: " <> describeDifference x | x <- bad]
+                    failWith ["the disk is not what was declared: " <> describeDifference y | y <- bad]
                     digest <- sha256File (work </> "image.raw")
                     size <- fromIntegral . Posix.fileSize <$> Posix.getFileStatus (work </> "image.raw")
-                    let manifest = Manifest{manifest_name = d.decl_spec.image_name, manifest_image_sha256 = digest, manifest_image_bytes = size, manifest_made_with = madeWith, manifest_entries = wanted}
+                    let manifest = Manifest{manifest_name = x.disk_name, manifest_image_sha256 = digest, manifest_image_bytes = size, manifest_made_with = madeWith, manifest_entries = wanted}
                     removePathForcibly (dir </> "manifest.json")
                     renameFile (work </> "image.raw") (dir </> "image.raw")
                     LByteString.writeFile (work </> "manifest.json") (Aeson.encode manifest)
@@ -1057,16 +1224,17 @@ imageWith supervisor r podman flavour b d =
                 , down = mapM_ removePathForcibly [work, dir </> "image.raw", dir </> "manifest.json"]
                 }
   where
-    dir = imageDirWith supervisor b d.decl_spec.image_name
+    dir = x.disk_dir
+    bzImage = fst x.disk_kernel </> "bzImage"
     work = dir </> "work"
     tree = work </> "tree"
-    files = guestFilesWith supervisor flavour b d
+    files = x.disk_files
     args = podmanArgs False [(work, "/work")] toolsTag ["sh", "-c", diskScript]
     madeWith = sha256Text (toolsTag <> diskScript)
     checkImage = do
         r' <- try $ do
             m <- readManifest (dir </> "manifest.json")
-            wanted <- declaredEntries files (kernelDir b </> "bzImage")
+            wanted <- declaredEntries x.disk_mounts files bzImage
             digest <- sha256File (dir </> "image.raw")
             pure $
                 if m.manifest_entries /= wanted || m.manifest_made_with /= madeWith
@@ -1098,28 +1266,42 @@ guestFilesWith supervisor flavour b d =
     ours = case supervisor of
         Small ->
             [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
-            , GuestFile (host supervisorPath runner 0o755) ("rs/salmon-minimal, " <> with)
+            , GuestFile (host supervisorPath (runnerFrom flavour b) 0o755) ("rs/salmon-minimal, " <> with)
             , written "/etc/salmon-init.conf" supervisorConf "written by SreBox.MinimalImage"
             , written "/etc/salmon-minimal.json" spec "the declaration"
             ]
         RunBySalmon program ->
-            [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
-            , GuestFile (host salmonPath program 0o755) "salmon-machine, from this repository, static"
-            , GuestFile (host runnerPath runner 0o755) ("rs/salmon-minimal, " <> with)
-            , written "/etc/salmon-init.conf" salmonConf "written by SreBox.MinimalImage"
-            , written "/etc/salmon-init.json" (asText (salmonBootDocument d.decl_spec.image_name)) "written by SreBox.MinimalImage"
-            , written (programFile d.decl_spec.image_name) spec "the declaration"
-            ]
+            salmonsFiles program flavour b
+                <> [ written "/etc/salmon-init.json" (asText (salmonBootDocument d.decl_spec.image_name)) "written by SreBox.MinimalImage"
+                   , written (programFile d.decl_spec.image_name) spec "the declaration"
+                   ]
                 -- where the runner mounts the name servers of the machine
                 <> [written resolvConf "" "empty: a place to mount on" | resolvConf `notElem` map (.file_path) d.decl_files]
     resolvConf = "/etc/resolv.conf"
-    written path text origin = GuestFile (InitImage.Placement (InitImage.Literal text) path 0o644) origin
-    host path from = InitImage.Placement (InitImage.FromHostFile from) path
-    with = "static, built with " <> rustImage
     spec = asText d.decl_spec
     asText :: (ToJSON a) => a -> Text
     asText = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
-    runner = programsDir b </> (if flavour == ForTests then "for-tests/salmon-minimal-supervisor" else "salmon-minimal-supervisor")
+
+-- | Of every image that salmon runs.
+salmonsFiles :: FilePath -> Flavour -> Build -> [GuestFile]
+salmonsFiles program flavour b =
+    [ GuestFile (InitImage.initPlacement (programsDir b </> "salmon-init")) ("rs/salmon-init, " <> with)
+    , GuestFile (host salmonPath program 0o755) "salmon-machine, from this repository, static"
+    , GuestFile (host runnerPath (runnerFrom flavour b) 0o755) ("rs/salmon-minimal, " <> with)
+    , written "/etc/salmon-init.conf" salmonConf "written by SreBox.MinimalImage"
+    ]
+
+written :: FilePath -> Text -> Text -> GuestFile
+written path text = GuestFile (InitImage.Placement (InitImage.Literal text) path 0o644)
+
+host :: FilePath -> FilePath -> FileMode -> InitImage.Placement
+host path from = InitImage.Placement (InitImage.FromHostFile from) path
+
+with :: Text
+with = "static, built with " <> rustImage
+
+runnerFrom :: Flavour -> Build -> FilePath
+runnerFrom flavour b = programsDir b </> (if flavour == ForTests then "for-tests/salmon-minimal-supervisor" else "salmon-minimal-supervisor")
 
 -- | PID 1 takes the job's name as a slot's.
 supervisorProblems :: Supervisor -> Declaration -> [Text]
@@ -1169,8 +1351,8 @@ confOf path =
 mountPoints :: [FilePath]
 mountPoints = ["/dev", "/proc", "/run", "/secrets", "/sys", "/tmp"]
 
-treeDirs :: [GuestFile] -> [FilePath]
-treeDirs files = Map.keys (Map.fromList [(p, ()) | p <- mountPoints <> concatMap (parents . g_path) files])
+treeDirs :: [FilePath] -> [GuestFile] -> [FilePath]
+treeDirs mounts files = Map.keys (Map.fromList [(p, ()) | p <- mounts <> concatMap (parents . g_path) files])
 
 data Kind = Directory | Regular
     deriving (Eq, Ord, Show)
@@ -1242,8 +1424,8 @@ readManifest :: FilePath -> IO Manifest
 readManifest path = either (ioError . userError . ((path <> ": ") <>)) pure . Aeson.eitherDecodeStrict =<< ByteString.readFile path
 
 -- | What must be in the disk, with the digests of the sources.
-declaredEntries :: [GuestFile] -> FilePath -> IO [Entry]
-declaredEntries files bzImage = do
+declaredEntries :: [FilePath] -> [GuestFile] -> FilePath -> IO [Entry]
+declaredEntries mounts files bzImage = do
     regular <- forM files $ \g -> do
         bytes <- case g.g_placement.placementSource of
             InitImage.FromHostFile p -> ByteString.readFile p
@@ -1251,7 +1433,7 @@ declaredEntries files bzImage = do
         pure (file (Text.pack (g_path g)) (modeText g.g_placement.placementMode) "0/0" bytes g.g_origin)
     kernelBytes <- ByteString.readFile bzImage
     pure . sortOn (.entry_path) $
-        [Entry (Text.pack p) Directory "drwxr-xr-x" "0/0" Nothing Nothing "SreBox.MinimalImage" | p <- "/" : treeDirs files]
+        [Entry (Text.pack p) Directory "drwxr-xr-x" "0/0" Nothing Nothing "SreBox.MinimalImage" | p <- "/" : treeDirs mounts files]
             <> regular
             <> [Entry p Directory "" "" Nothing Nothing "SreBox.MinimalImage" | p <- ["boot:/EFI", "boot:/EFI/BOOT"]]
             <> [file "boot:/EFI/BOOT/BOOTX64.EFI" "" "" kernelBytes ("Linux " <> kernelVersion <> " from kernel.org, built with " <> toolsTag)]

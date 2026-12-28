@@ -12,6 +12,8 @@ use salmon_init::json::{self, Json};
 pub const PATH: &str = "/etc/salmon-minimal.json";
 /// Where the job finds its secrets, one file each.
 pub const SECRETS_DIR: &str = "/secrets";
+/// Where one of several programs finds its files.
+pub const FILES_DIR: &str = "/job";
 /// The job's writable space, and its working directory.
 pub const SCRATCH_DIR: &str = "/tmp";
 /// The least memory a job may be given.
@@ -182,10 +184,14 @@ fn url_path(j: &Json, what: &str) -> Result<String, String> {
 }
 
 /// `[a-z0-9-]{1,40}`: it is printed in every status.
+pub fn valid_name(s: &str) -> bool {
+    let fine = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=40).contains(&s.len()) && s.bytes().all(fine)
+}
+
 fn name(j: &Json) -> Result<String, String> {
     let s = text(j, "name")?;
-    let fine = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-    if (1..=40).contains(&s.len()) && s.bytes().all(fine) {
+    if valid_name(&s) {
         Ok(s)
     } else {
         Err("name: a-z, 0-9 and - only, at most 40".into())

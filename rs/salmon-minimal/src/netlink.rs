@@ -183,6 +183,17 @@ pub fn replace_rules(rules: &[Rule]) -> (Vec<u8>, Vec<u32>) {
     (out, acked)
 }
 
+/// One transaction that leaves no table of ours.
+pub fn no_rules() -> (Vec<u8>, Vec<u32>) {
+    let mut out = nf(BATCH_BEGIN, 0, 0, 0, NFT >> 8, &[]);
+    for (seq, kind, flags) in [(1, NEWTABLE, NLM_F_CREATE), (2, DELTABLE, 0)] {
+        let table = [text(1, TABLE)];
+        out.extend(nf(kind, flags | NLM_F_ACK, seq, AF_INET, 0, &table));
+    }
+    out.extend(nf(BATCH_END, 0, 3, 0, NFT >> 8, &[]));
+    (out, vec![1, 2])
+}
+
 fn expression(name: &str, data: &[Vec<u8>]) -> Vec<u8> {
     nested(1, &[text(1, name), nested(2, data)])
 }

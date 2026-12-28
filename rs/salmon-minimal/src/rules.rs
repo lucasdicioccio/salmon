@@ -95,6 +95,77 @@ pub fn rules(spec: &Spec) -> Vec<Rule> {
     out
 }
 
+/// The rules of a machine that runs several programs: `root` is whom salmon may
+/// talk to. Each program has its port, its addresses, and of the loopback only
+/// its own port: the others' are none of its business. Answers pass.
+pub fn several(root: &[(Ipv4Addr, u16)], programs: &[Spec], ports_open: bool) -> Vec<Rule> {
+    let mut out = vec![
+        Rule {
+            chain: Chain::Input,
+            matches: vec![Match::FromLoopback],
+        },
+        Rule {
+            chain: Chain::Input,
+            matches: vec![Match::Known],
+        },
+        Rule {
+            chain: Chain::Output,
+            matches: vec![Match::Known],
+        },
+        Rule {
+            chain: Chain::Output,
+            matches: if ports_open {
+                vec![Match::ToLoopback]
+            } else {
+                vec![Match::ToLoopback, Match::Sender(ROOT)]
+            },
+        },
+    ];
+    for (address, port) in root {
+        out.push(Rule {
+            chain: Chain::Output,
+            matches: vec![
+                Match::Sender(ROOT),
+                Match::To(Network {
+                    address: *address,
+                    prefix: 32,
+                }),
+                Match::Protocol(Protocol::Tcp),
+                Match::Port(*port),
+            ],
+        });
+    }
+    let loopback = |r: &Rule| matches!(r.matches[..], [Match::ToLoopback | Match::FromLoopback]);
+    let known = |r: &Rule| matches!(r.matches[..], [Match::Known]);
+    for p in programs {
+        out.extend(rules(p).into_iter().filter(|r| !loopback(r) && !known(r)));
+        if let Some(port) = p.job.port {
+            out.push(Rule {
+                chain: Chain::Output,
+                matches: vec![
+                    Match::ToLoopback,
+                    Match::Sender(p.job.uid),
+                    Match::Protocol(Protocol::Tcp),
+                    Match::Port(port),
+                ],
+            });
+        }
+    }
+    out
+}
+
+/// Why two programs cannot be on one machine: the rules tell them apart by
+/// user and port.
+pub fn collision(a: &Spec, b: &Spec) -> Option<String> {
+    if a.job.uid == b.job.uid {
+        Some(format!("{} has the user {} too", b.name, b.job.uid))
+    } else if a.job.port.is_some() && a.job.port == b.job.port {
+        Some(format!("{} has the same port", b.name))
+    } else {
+        None
+    }
+}
+
 /// A packet, as far as the rules look at it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Packet {

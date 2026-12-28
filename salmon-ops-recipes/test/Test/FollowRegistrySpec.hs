@@ -22,7 +22,7 @@ import Data.Aeson (FromJSON, ToJSON, encode)
 import qualified Data.ByteString.Char8 as C8
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -38,6 +38,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.Process (readCreateProcessWithExitCode, proc)
 import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.QuickCheck (Property, chooseInt, conjoin, counterexample, forAll, ioProperty, listOf, testProperty, (===))
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 import qualified Salmon.Actions.Follow as Follow
@@ -74,6 +75,7 @@ tests =
             ]
         , testCase "git: a commit is applied; a commit that leaves the file alone injects nothing; a second commit is diffed; the repository gone is a failed round" gitRegistry
         , testCase "http: a document is applied; 304 injects nothing and moves no bytes; 404 is absent; 500 climbs the ladder" httpRegistry
+        , testProperty "http: a body is had whole, or not read much past what is allowed" propReadUpTo
         , testCase "dns: the record's digest is the stamp; the store disagreeing with the index is refused; no record is absent" dnsRegistry
         , testCase "bucket: an s3:// address under an endpoint is the HTTP backend at BUCKET/PREFIX/<label>.json" bucketRegistry
         , testCase "verify: a refused document is a failed round, reaches neither the loop nor the cache; a refused cache entry is not replayed" verifyHook
@@ -560,3 +562,15 @@ verifyHook =
         assertEqual "the refusal named the cache's digest" [Follow.digestOf evilBytes] [dg | Follow.Rejected _ dg _ <- freports2]
   where
     evilBytes = document "web@evil" [["evil"]]
+
+propReadUpTo :: Property
+propReadUpTo = forAll ((,) <$> listOf (chooseInt (1, 50)) <*> chooseInt (0, 300)) $ \(sizes, most) -> ioProperty $ do
+    left <- newIORef (map (`C8.replicate` 'x') sizes)
+    taken <- newIORef (0 :: Int)
+    got <- Http.readUpTo most $ do
+        chunk <- atomicModifyIORef' left (\cs -> case cs of [] -> ([], ""); c : rest -> (rest, c))
+        modifyIORef' taken (+ C8.length chunk)
+        pure chunk
+    n <- readIORef taken
+    pure . counterexample (show n) $
+        conjoin [got === (if sum sizes <= most then Just (LByteString.fromStrict (C8.replicate (sum sizes) 'x')) else Nothing), (n <= most + 50) === True]

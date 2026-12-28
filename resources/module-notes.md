@@ -1504,6 +1504,51 @@ Design, what is refused and what is missing: `specs/minimal-image.md`, "A machin
 - The interface that is missing at power-on and comes later was a dummy on Debian, not a card of the small machine.
 - IPv6 and DHCP do not exist here. Nothing follows a registry, and a document that names another program was not tried.
 
+## `SreBox.SmallMachine.{Programs,Store,Sealed,Keeper,Publish}`, `salmon-minimal-run program`: a machine that runs what a declaration names (feature `70968d14`)
+
+Design and threats: `specs/minimal-image.md`, "A machine that runs what a declaration names". Guide: `resources/minimal-image.md`,
+"A machine that runs what it is told to".
+
+**Load-bearing**
+
+- **The order in `Sealed.sealed`**: written on a `noexec` mount, made read-only, *then* read back and hashed, then mounted runnable. A look before
+  it is read-only shows nothing about what runs. `Mounts` is a record so that the order is tested without root.
+- **The keeper's node says the same for every version** (`help`, `notes`, `ref`), or a new version would restart it, and with it the program,
+  before the new one is known to be there. The version is in the files' node beside it, on which the keeper does not stand: a fetch that
+  fails must leave what runs alone.
+- **`tried`, not `try`, in the keeper.** A `try` for `SomeException` around the store swallowed the cancel of the supervisor, and the program was started again by a
+  keeper that had been let go. Found by a Layer 0 test that hung one time in some.
+- **`Store.save` writes files beside everything the index on the disk names, waits for the disk, then writes the older of the two index slots.**
+  Anything less is lost to a power cut; a property cuts it at every block.
+- **Nothing off the store is believed**: `newEnv` verifies the kept documents again, and "this version was good" counts only for a version such a document names.
+- **`guard` mounts the cgroups, before any program.** Each runner did it for itself, and of two that started at once one failed; a first start is a trial, so it
+  cost ten seconds. Found by the first boots, which asserted only the end; `Test.GeneralMachineVmSpec` now asserts the first start.
+- **`Programs.choose` and `after` are the whole decision** which version runs. A version that was well once is `Settled`: when it ends it is started again, and does not go back.
+- **`newClient (connectControl controlPath)`** for the keeper: fd 3 is the role's channel, and only one can have it.
+- **The runner keeps one set of rules for all programs** in `/run/salmon-minimal`, under a lock, written anew from the declarations that are loaded.
+- **`kernel-general` is a kernel of its own** (Landlock), since the other images must stay what they are byte for byte.
+- `Http.maxDocument` (16 MiB) and two minutes a fetch hold for every `--follow` over HTTP. A document longer than 128 KiB is refused by this machine alone.
+- `ServeHooks.hookVerifier` sees a document after `--follow-key` was satisfied, replayed ones too; `hookMachine` is the status's `machine` member, left out without it.
+
+**Run (2026-12-28, in the containers and throwaway virtual machines of `scripts/remote-build.sh`):**
+
+- Layer 0: `Test.GeneralMachineSpec` (29 cases, 9 of them QuickCheck), the new cases of `Test.StatusSinkSpec`, `Test.FollowRegistrySpec` and
+  `Test.MinimalImageAppSpec`, and the runner's own tests (`cargo test`, by `Test.MinimalImageVmSpec`). With one protection taken out at a time a case failed: read-only
+  before the look, the look itself, files beside the declared ones, the size of a download, of a declaration, an older document, the signature, the
+  refusal that is remembered, the digest of what the store gives, the older index slot, a place not in use, the version that was good, the version of a
+  runner from before, the digest at publishing, the cancel. Two of these (the index slot, the good version) went unnoticed at first; the
+  property now tears single sectors of the index.
+- Layer 3: `Test.GeneralMachineVmSpec` (13 cases, `--vm --qemu-tests --init-tests machine`), twice; without `mounts`, `extra`, `rights`, `processes`, `rules`, `ports`, `secrets`, `logs` and
+  `limits` the check of each fails. Times and sizes are in the spec.
+
+**Not run, or shown by less:**
+
+- No hypervisor but qemu, no real network card, no registry but a small server on the host; "away" is a server that hangs up, and a machine started without it.
+- A power cut is a `system_reset` and a cut in the store's file, not a disk that lies about what it has written.
+- Salmon that dies while programs run, and takes them over: with a stand-in for PID 1 only (Layer 0).
+- A folder with its libraries was `sleep` with its loader and libc, nothing larger.
+- The runner's rules under many programs: two at a time.
+
 ## `Nodes/InitImage.hs`: salmon-init image assembly, and its boot test (feature `c174f970`)
 
 `specs/salmon-as-init.md` Milestone 1 / Testing 1-2: the place the cargo and the cabal build meet,

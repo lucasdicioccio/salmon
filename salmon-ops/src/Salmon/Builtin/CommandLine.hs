@@ -1083,10 +1083,15 @@ data ServeHooks = ServeHooks
     , hookCertificates :: !(Maybe Certificate.Provider)
     -- ^ who orders the certificates of the @--acme-*@ options; 'Nothing'
     -- refuses them
+    , hookVerifier :: !(Follow.Verifier -> Follow.Verifier)
+    -- ^ more to ask of a document of the @--follow@ registry once
+    -- @--follow-key@ is satisfied, fetched and replayed alike
+    , hookMachine :: !(Maybe StatusSink.MachineStatus)
+    -- ^ what the @--status-sink@ says of this machine beside the rest
     }
 
 defaultServeHooks :: ServeHooks
-defaultServeHooks = ServeHooks [] Nothing True [] Nothing Nothing Nothing False Nothing
+defaultServeHooks = ServeHooks [] Nothing True [] Nothing Nothing Nothing False Nothing id Nothing
 
 {- | Where @--follow-switch@ keeps binaries, if these are the flags of a @run
 serve@ that has it; a reason when it is given with flags it cannot go with.
@@ -1350,7 +1355,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
                         Right a -> pure a
                     keys <- loadFollowKeys followOptions
                     let legacy = if followOptions.followAcceptUnlabelled then Signature.AcceptUnlabelled else Signature.RefuseUnlabelled
-                        verifier = if null keys then Follow.noVerifier else Signature.signedVerifier legacy keys
+                        verifier = hooks.hookVerifier (if null keys then Follow.noVerifier else Signature.signedVerifier legacy keys)
                     registry <-
                         Registry.open
                             Registry.defaultOptions
@@ -1419,6 +1424,7 @@ execCommandOrSeedHooked hooks serveR r rewrites0 genBase traceBase cmd = do
             -- reporter with the sink beside it; the sink's own complaints
             -- go to the loop's own alone.
             withMaybe sinkOptions.sinkPath (\path -> StatusSink.withSink (sinkConfig path) onFetch own) $ \msink -> do
+              sequence_ (StatusSink.sinkMachine <$> msink <*> hooks.hookMachine)
               let tagged = maybe own (reportBoth own . StatusSink.sinkReporter) msink
                   -- with a socket to talk to, the process must outlive
                   -- whatever started it (`< /dev/null &` is the ordinary way

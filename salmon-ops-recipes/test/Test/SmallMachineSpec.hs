@@ -84,7 +84,7 @@ genMachine = do
     let at n = Text.intercalate "." (map (Text.pack . show) [10, a, b, n])
     servers <- chooseInt (0, 3) >>= \n -> vectorOf n (at <$> octet)
     gateway <- elements [Nothing, Just (at 1)]
-    pure (Machine (at c <> "/24") gateway [("token", "/t")] servers)
+    pure (Machine (at c <> "/24") gateway [("token", "/t")] servers Nothing)
   where
     octet = chooseInt (1, 254)
 
@@ -100,7 +100,7 @@ propDocument = forAll genMachine $ \m ->
     conjoin
         [ machineProblems m === []
         , fmap fromDisk (renderMachineDisk (renderMachineDocument m [("token", secret)]))
-            === Right (Just (Right (MachineDocument m.machine_address m.machine_gateway m.machine_nameservers)))
+            === Right (Just (Right (MachineDocument m.machine_address m.machine_gateway m.machine_nameservers Nothing)))
         ]
 
 propBrokenDocument :: Property
@@ -129,7 +129,7 @@ fixtureRefusals = do
 
 networks :: Assertion
 networks = do
-    let document = MachineDocument "10.0.2.15/24" (Just "10.0.2.2") ["10.0.2.3"]
+    let document = MachineDocument "10.0.2.15/24" (Just "10.0.2.2") ["10.0.2.3"] Nothing
         n = networkOf bare (Just document)
     assertEqual "no problem" [] (networkProblems n)
     assertEqual "address and gateway" (["10.0.2.15/24"], Just "10.0.2.2") (n.network_addresses, n.network_gateway)
@@ -181,7 +181,7 @@ both :: Client -> ImageSpec -> Op
 both client p = op "both" (deps [run' (NetworkSpec n), run' (ProgramSpec n p)]) id
   where
     n = networkOf here Nothing
-    run' = run (program silent silent client)
+    run' = run (program Nothing silent silent client)
 
 graph :: Assertion
 graph = do
