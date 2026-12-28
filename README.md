@@ -275,6 +275,7 @@ above, where this project's own conventions get enforced:
 | `Postgrest` | PostgREST service configuration |
 | `Recipes` | files, services, containers and web sites a document alone can declare |
 | `SsoFront` | a single sign-on front (Google, GitHub, OpenID Connect) for a service |
+| `ThrowawayVms` | a machine that gives out throwaway virtual machines, each gone with its caller's connection |
 | `WireGuardMesh` | a WireGuard mesh declared once, unfolded into one directive per host |
 | `WireGuardVpn` | a full static-server/dynamic-client WireGuard VPN, transport-agnostic on key exchange |
 | `Gcp.CloudRunDeploy` | build a podman image, push it to Artifact Registry, deploy it to Cloud Run |
@@ -312,6 +313,7 @@ command line and what of it has been run:
 | `salmon-init-locally` | the salmon setup of a machine (sudoers, the salmon user and group), this one or another over ssh; then, with `--follow`, a service that follows a registry, whose documents can declare files, services, containers and web sites — see [`resources/salmon-apps.md`](resources/salmon-apps.md#what-a-machine-runs-from-a-document-alone) |
 | `salmon-control-plane` | a Postgres pair or a Patroni cluster with its bouncers, application instances, load balancers and DNS, from one JSON file — see [`resources/patroni.md`](resources/patroni.md) for the Patroni one |
 | `salmon-microdns-zone` | microdns serving one delegated DNS zone on a machine's public address |
+| `salmon-throwaway-vms` | makes a machine give out throwaway virtual machines for builds and tests — see [`resources/remote-build.md`](resources/remote-build.md) |
 | `salmon-gcp-toy` | a tiered, throwaway exercise of the GCP builtins against a real project — see [`resources/gcp-toy-validation.md`](resources/gcp-toy-validation.md) |
 | `salmon-cloudrun` | Cloud Run services, their environment and secret bindings, and a load balancer in front, from one declarative JSON file (run once against a real project, without the load balancer; the rest is Layer 0 only) |
 | `salmon-gpu-train`, `salmon-buckette-gate` | a disposable GPU training run on a GCE instance, and the budget gate it can ask (Layer 0 only: never run against GCP) |

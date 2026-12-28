@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `salmon-throwaway-vms` (new): a machine that gives out throwaway virtual machines for builds and tests
+  (`SreBox.ThrowawayVms`).
 * `salmon-pg-backup`: a dump is readable by its owner alone, and a failed one no longer counts (`SreBox.PostgresBackup`).
   `--over USER@HOST --fetch-into` with a login that is not root now runs `rsync` there under `sudo`, without a password.
 * `salmon-fleet sign --binary FILE --binary-url TEMPLATE` (new): the document names the binary that applies it.

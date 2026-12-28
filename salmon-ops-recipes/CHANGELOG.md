@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* `SreBox.ThrowawayVms` (new): a machine that gives out virtual machines over a unix socket, each gone with its caller's
+  connection, a fixed number at once, with limits and a network that reaches public addresses only.
 * `SreBox.PostgresBackup`: a dump that failed halfway kept a dump's name and counted as a recent backup. The script now
   writes under another name and renames the file once it is whole. **Dumps are for their owner alone** (`0600`, in a folder
   created `0700`), those already there included: a reader under another account needs `sudo`. The script of existing
