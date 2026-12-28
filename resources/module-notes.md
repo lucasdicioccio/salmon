@@ -11772,8 +11772,47 @@ login that is not root and `--fetch-into`, an old `0755` folder and `0644` dump 
 new folder and its script run as `postgres`. **Not run**: the Layer 3 case (`Test/PgBackupSpec.hs` in this package), an
 upload to a real bucket, a real cron firing, a folder on NFS or with ACLs.
 
-- Seen on the way, not changed: `defaultBackupConfig` runs the job as `postgres` and the script calls `sudo -u postgres`,
-  which Debian's and Ubuntu's sudoers refuse to `postgres` itself. `salmon-pg-backup`'s own default (`root`) works.
+- Seen on the way then, fixed since (next section): `defaultBackupConfig`'s scheduled job could not use sudo.
+
+## `SreBox.PostgresBackup`: the job's own account, and failures that show (card `73896026`)
+
+`defaultBackupConfig` runs the job (`/etc/cron.d`, not a systemd timer) as `postgres`, and the script said
+`sudo -u postgres pg_dump`. Debian's sudoers give `postgres` nothing, so **no scheduled run ever dumped**; the first
+dump, taken by root during `run up`, made it look installed. Reproduced in a `debian:trixie` container with its own cron
+daemon before the change.
+
+**Rendered files.** `pgb_scriptPath` of every declaration without `pgb_fixedTimestamp` changes, and the next `run up`
+rewrites it: the failure mark (all jobs) and, only when `pgb_sudoUser` names `pgb_osUser`, the sudo lines. The script of a
+fixed timestamp (driven one-off dumps) is byte for byte what it was. The cron entry, `help`, `ref` and `notes` of the
+older nodes are unchanged; the one new node, `pg-backup-job-folder`, is absent when the job is `root`.
+
+- **sudo only as somebody else**: `AS_DUMP_USER=(sudo -u U)`, emptied when `id -un` is `U`. One script, because root runs
+  it at `up` and `U` runs it from cron. Nobody is given sudo rights. A job run by `root` keeps the plain line.
+- **The folder** (`jobFolder`, `folderToHandOver`): a folder an older salmon made is root's `0755`, and `privateDumps`
+  closes it to `0700`, so the job could write nothing there. It is given to the job's account when salmon is root, the
+  folder is root's and not a link, holds only dumps, partial files, marks and `lost+found`, is not sticky and nobody else
+  may write it. The dumps keep their owner (root's are still pruned: the folder's owner may delete them; a partial file of
+  a killed root run is only removed by another root run). This is the one place an owner changes.
+- **Failures.** cron drops the exit status, and without a mail system the output. The script's `EXIT` trap leaves an empty
+  `.salmon-failed-PREFIX_` (`failedRunMark`, `noclobber`) and calls `logger -p user.err -t salmon-pg-backup`; a finished
+  run removes it. `checkBackupFreshness` fails while the mark is as new as the newest dump, so `run serve` sees it and
+  `up` runs the script again. A failed upload marks too; each retry then takes another local dump (retention prunes only
+  after a finished run). No mark for: `kill -9`, power cut, a folder the job cannot write, a script it cannot read. Those
+  show when `pgb_maxAge` passes.
+- The recipe has no restore drill. Its retention (`find`) and upload (`gcloud`) use no sudo.
+- The stand-in `pg_dump` of a stopped or killed run no longer outlives the suite (the group is killed, and the stand-in
+  ends when its directory goes).
+- Seen, not changed: sudo's `env_reset` drops the `PG*` variables of `pgb_credentials` when a root run goes through it;
+  `salmon-pg-backup --action dump` writes its fixed-timestamp script at the same default path as a schedule's.
+
+**Run (2026-12-28), on a build machine, in a throwaway virtual machine.** `Test/PostgresBackupRunSpec.hs`'s Layer 2
+cases (`debian:trixie`, a real Postgres, the container's cron daemon, `salmon-pg-backup run up` inside it) failed on
+the unfixed code in both ways: `postgres is not in the sudoers file` in a folder of its own, `mktemp: ... Permission
+denied` in a folder of root's. With the fix the job dumps as `postgres`, a run failed by closing the database to
+connections shows as a failed check, and the next run clears it. Layer 0: the rendered script, the script under a real
+`bash` with stand-in `pg_dump`, `id`, `sudo` and `gcloud`, QuickCheck on the sudo lines, the mark and the folder rule.
+**Not run**: a real upload, a system log receiving the `logger` line, `jobFolder` outside that container, a folder on
+NFS or with ACLs, an Ubuntu cron.
 
 ## `SreBox.MicroDNS` (self-signed cert lifetime and restarts)
 

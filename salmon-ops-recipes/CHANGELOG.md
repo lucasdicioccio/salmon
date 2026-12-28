@@ -4,6 +4,13 @@
 
 * `SreBox.ThrowawayVms` (new): a machine that gives out virtual machines over a unix socket, each gone with its caller's
   connection, a fixed number at once, with limits and a network that reaches public addresses only.
+* `SreBox.PostgresBackup`: **with the defaults the scheduled dump never worked**: the job runs as `postgres` and its script
+  called `sudo -u postgres`, which `postgres` may not use. The script now uses sudo only when it runs as somebody else
+  (no sudo rights are given to anybody). A folder of dumps that root made, and that holds nothing else, is given to the
+  job's account (new node, only when `pgb_osUser` is not `root`). A scheduled run that fails now shows: it leaves a mark
+  in the folder that the freshness check reports, and a `salmon-pg-backup` line in the system log. **The next `run up`
+  rewrites `backup-DATABASE.sh` of every scheduled declaration** (root's jobs too, for the mark); the cron entry is the
+  same, and the script of a one-off dump of a fixed timestamp renders what it did.
 * `SreBox.PostgresBackup`: a dump that failed halfway kept a dump's name and counted as a recent backup. The script now
   writes under another name and renames the file once it is whole. **Dumps are for their owner alone** (`0600`, in a folder
   created `0700`), those already there included: a reader under another account needs `sudo`. The script of existing

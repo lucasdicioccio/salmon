@@ -61,8 +61,28 @@ scriptTests =
         -- password for -- the most common way a backup job on the database
         -- host fails.
         let s = script plain
-        assertBool s ("sudo -u 'postgres' pg_dump" `isInfixOf` s)
+        assertBool s ("AS_DUMP_USER=(sudo -u 'postgres')" `isInfixOf` s)
+        assertBool s ("\"${AS_DUMP_USER[@]}\" pg_dump" `isInfixOf` s)
         assertBool s (not ("-h " `isInfixOf` s))
+    , testCase "a job run by root keeps the plain sudo line" $ do
+        let s = script plain{Backup.pgb_osUser = "root"}
+        assertBool s ("\nsudo -u 'postgres' pg_dump " `isInfixOf` s)
+        assertBool s (not ("AS_DUMP_USER" `isInfixOf` s))
+    , testCase "a one-off dump of a fixed name renders as it did: no mark" $ do
+        let s = script plain{Backup.pgb_osUser = "root", Backup.pgb_fixedTimestamp = Just "7"}
+        assertBool s (not ("salmon-failed" `isInfixOf` s))
+        assertBool s ("trap 'rm -f -- \"$PARTIAL\"' EXIT" `isInfixOf` s)
+        assertBool s ("\ntrap - EXIT\nexec 9>&-" `isInfixOf` s)
+        assertBool s ("-delete\n" `isSuffixOf` s)
+    , testProperty "sudo is skipped exactly when the job is the account to dump as" $
+        forAll ((,) <$> genAccount <*> genAccount) $ \(job, dumper) ->
+            let s = script plain{Backup.pgb_osUser = job, Backup.pgb_sudoUser = Just dumper}
+             in counterexample s $
+                    ("AS_DUMP_USER" `isInfixOf` s) === (job == dumper)
+                        .&&. (("sudo -u " <> Text.unpack (Backup.shellQuote dumper)) `isInfixOf` s) === True
+    , testProperty "no sudo user, no sudo, whoever the job is" $
+        forAll genAccount $ \job ->
+            not ("sudo " `isInfixOf` script plain{Backup.pgb_osUser = job, Backup.pgb_sudoUser = Nothing})
     , testCase "a TCP server and role are passed when asked for" $ do
         let s = script plain{Backup.pgb_server = Just (Postgres.Server "db.example" 5433), Backup.pgb_sudoUser = Nothing}
         assertBool s ("-h 'db.example'" `isInfixOf` s)
@@ -141,8 +161,26 @@ freshnessTests =
                 assertBool (show msg) ("/b/db_1.sql.gz" `Text.isInfixOf` msg)
                 assertBool (show msg) ("72h" `Text.isInfixOf` msg)
             other -> assertBool (show other) False
+    , testCase "a failed run since the newest dump is a failure, however recent the dump" $
+        assertBool "" (isFailure (failedAt (-60) (Just (-3600))))
+    , testCase "a failed run with no dump at all is one" $
+        assertBool "" (isFailure (failedAt (-60) Nothing))
+    , testCase "a dump written after the failed run answers for it" $
+        assertEqual "" Success (failedAt (-3600) (Just (-60)))
+    , testProperty "the mark fails the check exactly when no dump is newer, and otherwise changes nothing" $
+        forAll ((,) <$> arbitrary <*> arbitrary) $ \(mark, dump) ->
+            let at = fmap (\s -> addUTCTime (fromIntegral (s :: Int)) now)
+                newest = (,) "/b/db_1.sql.gz" <$> at dump
+                age = Backup.interpretBackupAge day now newest
+                verdict = Backup.interpretFailedRun "/s.sh" (at mark) newest age
+             in if maybe False (\m -> maybe True (<= m) (at dump)) (at mark)
+                    then counterexample (show verdict) (isFailure verdict)
+                    else verdict === age
     ]
   where
+    failedAt mark dump =
+        let newest = (\s -> ("/b/db_1.sql.gz", addUTCTime s now)) <$> dump
+         in Backup.interpretFailedRun "/s.sh" (Just (addUTCTime mark now)) newest (Backup.interpretBackupAge day now newest)
     day = 86400
     now = UTCTime (fromGregorian 2026 9 19) (secondsToDiffTime 0)
 
@@ -183,6 +221,15 @@ goldenScript =
     , "[ -d \"$BACKUP_DIR\" ] || mkdir -p -m 0700 \"$BACKUP_DIR\""
     , "umask 077"
     , ""
+    , "# A run that does not finish leaves a mark, which the freshness check reads."
+    , "FAILED=\"${BACKUP_DIR}/.salmon-failed-newco_api_\""
+    , "failed() {"
+    , "    rm -f -- \"$FAILED\" 2>/dev/null || true"
+    , "    (set -o noclobber; : >\"$FAILED\") 2>/dev/null || true"
+    , "    logger -p user.err -t salmon-pg-backup -- \"backup of $DATABASE failed\" 2>/dev/null || true"
+    , "}"
+    , "trap failed EXIT"
+    , ""
     , "# Partial dumps of runs that were killed; one whose run is going is locked."
     , "find \"$BACKUP_DIR/\" -maxdepth 1 -type f -name '.salmon-partial-newco_api_*' -mmin +1 -print0 2>/dev/null |"
     , "    while IFS= read -r -d '' old; do"
@@ -194,16 +241,21 @@ goldenScript =
     , "set -o noclobber"
     , "exec 9>\"$PARTIAL\""
     , "set +o noclobber"
-    , "trap 'rm -f -- \"$PARTIAL\"' EXIT"
+    , "trap 'rm -f -- \"$PARTIAL\"; failed' EXIT"
     , "flock -n 9 2>/dev/null || true"
-    , "sudo -u 'postgres' pg_dump -U 'newco_api_owner' -d \"$DATABASE\" | gzip >&9"
+    , "# sudo is for root's runs: the job is this account and may not use sudo."
+    , "AS_DUMP_USER=(sudo -u 'postgres')"
+    , "[ \"$(id -un)\" != 'postgres' ] || AS_DUMP_USER=()"
+    , "\"${AS_DUMP_USER[@]}\" pg_dump -U 'newco_api_owner' -d \"$DATABASE\" | gzip >&9"
     , "sync \"$PARTIAL\""
     , "mv -fT -- \"$PARTIAL\" \"$BACKUP_FILE\""
-    , "trap - EXIT"
+    , "trap failed EXIT"
     , "exec 9>&-"
     , "echo \"backup completed: $BACKUP_FILE\""
     , ""
     , "find \"$BACKUP_DIR\" -name 'newco_api_*.sql.gz' -mtime +7 -delete"
+    , "trap - EXIT"
+    , "rm -f -- \"$FAILED\""
     ]
 
 -------------------------------------------------------------------------------
@@ -216,6 +268,14 @@ partialTests =
                 (start, end) = Backup.backupFilePattern plain{Backup.pgb_naming = policy}
                 name = Text.unpack (Backup.partialDumpPrefix policy) <> random
              in counterexample name (not (start `isPrefixOf` name && end `isSuffixOf` name))
+    , testProperty "nor is the mark of a failed run, which no partial dump's cleanup matches" $
+        forAll ((,) <$> genText <*> genText) $ \(prefix, suffix) ->
+            let policy = Backup.NamingPolicy (Text.pack prefix) "%Y" (Text.pack suffix)
+                (start, end) = Backup.backupFilePattern plain{Backup.pgb_naming = policy}
+                name = Backup.failedRunMark policy
+             in counterexample name $
+                    not (start `isPrefixOf` name && end `isSuffixOf` name)
+                        && not (Text.unpack (Backup.partialDumpPrefix policy) `isPrefixOf` name)
     , testProperty "a dump always is" $
         forAll ((,,) <$> genText <*> genText <*> genText) $ \(prefix, suffix, stamp) ->
             let policy = Backup.NamingPolicy (Text.pack prefix) "%Y" (Text.pack suffix)
@@ -233,6 +293,9 @@ partialTests =
                         code === ExitSuccess
                             .&&. (substringIndex "\numask 077\n" s < substringIndex "\nexec 9>" s) === True
     ]
+
+genAccount :: Gen Text.Text
+genAccount = elements ["postgres", "root", "backup", "o'brien"]
 
 genText :: Gen String
 genText = listOf (elements "abX.~_- '\"`$*?[]\\!#%&;(){}|<>é")
@@ -256,9 +319,27 @@ folderTests =
             not (closes facts{Backup.folderNames = "notes.txt" : facts.folderNames})
                 && not (closes facts{Backup.folderMode = 0o1000 + facts.folderMode .&. 0o777})
     , testProperty "closing never takes the folder from a job that could write in it" prop_jobKeepsTheFolder
+    , testCase "root's folder of dumps goes to a job that is not root" $ do
+        assertEqual "" True (hands usual{Backup.folderJob = Just 105})
+        assertEqual "once closed too" True (hands usual{Backup.folderJob = Just 105, Backup.folderMode = 0o700})
+        assertEqual "an empty one too" True (hands usual{Backup.folderJob = Just 105, Backup.folderNames = []})
+    , testCase "with the mark of a failed run, still a folder of dumps" $
+        assertEqual "" True (hands usual{Backup.folderJob = Just 105, Backup.folderNames = [".salmon-failed-app_"]})
+    , testCase "root's own job takes nothing" $
+        assertEqual "" False (hands usual)
+    , testProperty "only root's, unshared folders of dumps are handed over, and only once" $
+        forAll genFacts $ \facts ->
+            let expected =
+                    facts.folderOwner == 0
+                        && maybe False (/= 0) facts.folderJob
+                        && facts.folderMode .&. 0o1022 == 0
+                        && "README" `notElem` facts.folderNames
+             in hands facts === expected
+                    .&&. maybe True (\uid -> uid == 0 || not (hands facts{Backup.folderOwner = uid})) facts.folderJob === True
     ]
   where
     closes = Backup.folderToClose (Backup.defaultNamingPolicy "app")
+    hands = Backup.folderToHandOver (Backup.defaultNamingPolicy "app")
     usual = Backup.FolderFacts{Backup.folderMode = 0o755, Backup.folderOwner = 0, Backup.folderJob = Just 0, Backup.folderNames = ["app_1.sql.gz", "other_2.sql.gz", ".salmon-partial-app_x", "lost+found"]}
 
     prop_jobKeepsTheFolder :: Property
