@@ -4,6 +4,7 @@
 
 * `salmon-minimal-image` (new): the disk of a virtual machine that holds a kernel, `salmon-init`, a supervisor and one
   stateless job, and the small disk that gives a machine its address and secrets (`SreBox.MinimalImage`).
+  `config programs` builds only its static programs, a static `salmon-init` among them.
 * `salmon-throwaway-vms` (new): a machine that gives out throwaway virtual machines for builds and tests
   (`SreBox.ThrowawayVms`).
 * `salmon-pg-backup`: a dump is readable by its owner alone, and a failed one no longer counts (`SreBox.PostgresBackup`).

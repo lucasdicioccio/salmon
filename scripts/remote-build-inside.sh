@@ -79,6 +79,13 @@ work() {
   fi
   # an image of the throwaway machines wants the suites built, not run
   if [ -n "${SALMON_REMOTE_BUILD_ONLY:-}" ]; then return 0; fi
+  # what the tests that boot salmon-init need, made in the machine
+  if [ -n "${SALMON_REMOTE_BUILD_INIT_TESTS:-}" ]; then
+    stage init-tests bash scripts/throwaway-vm/init-tests.sh "$SALMON_REMOTE_BUILD_INIT_TESTS" "$SALMON_REMOTE_BUILD_GUEST_PROGRAMS" \
+      "$WORK/init-tests.env" -j"$JOBS" "--index-state=$INDEX" || return
+    # shellcheck disable=SC1091
+    . "$WORK/init-tests.env"
+  fi
   # One test at a time, each naming itself: that is how a skipped test is told from its neighbours.
   export SALMON_TEST_NAMED_RUNS=1 TASTY_NUM_THREADS=1
   local options=()

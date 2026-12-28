@@ -105,6 +105,7 @@ The exit code, the summary, the log and the list of what is left out are the sam
   says so; it does not wait.
 - **The tests that need podman or systemd run**, against the machine's own. With `--qemu-tests` so do those that start virtual machines
   (`SALMON_TEST_VMS=1`; nested KVM). All of them take two and a half hours more: name the ones wanted with `-p`.
+  Those that boot `salmon-init` want `--init-tests` too, [see below](#what-boots-salmon-init).
 - **Its size is set there**, not by the caller: 4 processors, 10 GB of memory, 9 GB of disk for what the run writes, four hours. `--cpus`, `--memory` and `--store` are refused with `--vm`.
 - **Its end is the caller's end.** Ctrl-C, a killed script, a killed `ssh`: the machine is gone within seconds. A caller that goes silent (a lost
   network, a laptop asleep) loses it after two minutes.
@@ -164,13 +165,29 @@ rest takes 11. For one of them use `-p`: a machine is ready in ten seconds.
 The image: 59 min to make (dependencies 11, `build all` and suites 13, root file systems 11, toolchain and system 3, containers 1, saving 1; two other
 machines were at work), 7.1 GB, and as much again for the one before.
 
+### What boots salmon-init
+
+The image has no static `salmon-init` and no tree for it. `--init-tests` makes them in the machine of the run, before the tests
+(`scripts/throwaway-vm/init-tests.sh`), and puts the guests' consoles in the log:
+
+```sh
+# a Debian tree boots on salmon-init to a login: about 9 minutes, 3 of them for salmon-init and the tree
+scripts/remote-build.sh --vm --qemu-tests --init-tests boot -p '/salmon-init boot/'
+# and: the supervisor killed, and replaced by what its document names: about 16 minutes
+scripts/remote-build.sh --vm --qemu-tests --init-tests all \
+  -p '$0 ~ /salmon-init boot/ || $0 ~ /services survive/ || $0 ~ /the supervisor replaced by/'
+```
+
+The programs that `all` adds are linked statically against the machine's glibc, not musl as `salmon-guest-fixtures --static` does: that one
+brings a GHC of its own, for which the machine's disk is too small.
+
 ### Still left out in a machine
 
 As in any ordinary run, for want of a variable: the 41 tests that start virtual machines (`--qemu-tests`), PeerDB, Patroni behind HAProxy, the notifier's
 build, `pg_textsearch`'s download, the build without the `http-server` flag, the big graph, rsync over a shim, `salmon-init` under `--pretend`. For want of something the
 image does not have:
 
-- with `--qemu-tests`, 8 of its 41: the seven of `salmon-init` (a static build of it, and its root file system) and the arm64 one (its root file system);
+- with `--qemu-tests`, 8 of its 41: the seven of `salmon-init` (without `--init-tests`) and the arm64 one (its root file system);
 - `Debootstrap`: root (it is done by the image's making instead);
 - `Cabal, Git, Npm, Spago take an Invoker`, `RunAs.Env`, `RunAs.Cwd`: the image `localhost/salmon-guest-builder`;
 - `SelfUploadSpec` and `Bootstrap` over ssh: the image `localhost/salmon-self-upload-l2-ssh`;

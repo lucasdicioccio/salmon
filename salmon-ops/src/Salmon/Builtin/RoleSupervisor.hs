@@ -56,6 +56,7 @@ module Salmon.Builtin.RoleSupervisor (
     -- * The supervisor
     superviseRole,
     superviseRoleWith,
+    consoleByLine,
     standDownOrigin,
     standDownProducer,
     standDownMessage,
@@ -107,7 +108,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getProgName, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (takeDirectory, takeFileName)
-import System.IO (BufferMode (LineBuffering), hFlush, hPutStr, hPutStrLn, hSetBuffering, stderr, stdout)
+import System.IO (BufferMode (LineBuffering), Handle, hFlush, hPutStr, hPutStrLn, hSetBuffering, stderr, stdout)
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (Handler (CatchOnce), installHandler, sigTERM)
 
@@ -327,7 +328,7 @@ superviseRoleWith ::
     Track' directive ->
     IO ()
 superviseRoleWith producers role serveR r rewrites configure program = do
-    hSetBuffering stdout LineBuffering
+    mapM_ consoleByLine [stdout, stderr]
     -- the console is not this process's to read, and no child may inherit it
     CLI.stdinOnDevNull
     cmd <- serveCommandOrExit role
@@ -363,6 +364,13 @@ superviseRoleWith producers role serveR r rewrites configure program = do
     following = \case
         CLI.RunServe _ _ _ _ (Just _) _ _ _ _ _ _ _ _ _ _ _ _ _ -> True
         _ -> False
+
+{- | Every line written to this handle is one @write@. The console is
+@salmon-init@'s too, and a Haskell @stderr@ is unbuffered: one @write@ for
+each character, so a line of PID 1's lands in the middle of the supervisor's.
+-}
+consoleByLine :: Handle -> IO ()
+consoleByLine h = hSetBuffering h LineBuffering
 
 {- | The origin a stand-down is handled under (what @history@ and a
 socket client's attribution say).

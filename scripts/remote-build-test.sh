@@ -260,6 +260,9 @@ echo 3 >"$STATE/code"; call --vm; expect "the exit code comes back" 3 $code; ech
 call --qemu-tests; expect "--qemu-tests without --vm" 64 $code
 call --vm; expect "the qemu tests are not asked for" "" "$(cat "$STATE/got/vars")"
 call --vm --qemu-tests; expect "and then said to the suite" SALMON_TEST_VMS=1 "$(cat "$STATE/got/vars")"
+call --vm --qemu-tests --init-tests boot; expect "what the tests of salmon-init need is asked for" "SALMON_TEST_VMS=1 SALMON_REMOTE_BUILD_INIT_TESTS=boot" "$(paste -sd' ' "$STATE/got/vars")"
+call --vm --init-tests boot; expect "but not without the qemu tests" 64 $code
+call --vm --qemu-tests --init-tests x; expect "nor something else" 64 $code
 call --vm --cpus 2; expect "its size is not the caller's" 64 $code
 (exec 8>"$STATE/slots/slot-1" 9>"$STATE/slots/slot-2"; flock 8; flock 9; call --vm 8>&- 9>&-; expect "every slot taken" 75 $code; holds "is said" "all 2 machines are in use"; exit $failures); failures=$?
 (exec 8>"$STATE/slots/slot-1"; flock 8; call --vm 8>&-; expect "the second slot is taken when the first is" 0 $code; exit $failures); failures=$?

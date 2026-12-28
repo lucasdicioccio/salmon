@@ -2,14 +2,17 @@
 
 {- | Layer 3: boots a qemu guest with @init=\/sbin\/salmon-init@ and drives it
 over its serial console (@specs/salmon-as-init.md@, Milestone 1; Testing
-1-2): salmon-init's own console lines are there, its getty leads to a shell,
-that shell runs under PID 1 @salmon-init@, and a @SIGUSR2@ to PID 1 powers
+1-2): salmon-init's own console lines are there, its getty leads to Debian's
+login and a root shell on @ttyS0@, that shell runs under PID 1 @salmon-init@,
+leaving it leads to another getty and login, and a @SIGUSR2@ to PID 1 powers
 the guest off, which is observed on qemu's monitor socket
 ('Qemu.poweredOff': @-no-shutdown@ keeps qemu there in the @shutdown@ state).
+All of it twice: the second boot is of the tree the first one wrote to.
 
-__This test has never run.__ It was written on a machine without qemu; until
-it has passed once somewhere, read it as a description of the boot, not as
-evidence of one.
+@SALMON_INIT_VM_TRANSCRIPT=1@ prints what was on the console. In a throwaway
+machine, with everything it needs made there (@resources\/remote-build.md@):
+
+> scripts/remote-build.sh --vm --qemu-tests --init-tests boot -p '/salmon-init boot/'
 
 The guest is started with 'Qemu.consoleBootArgs', not 'Qemu.setup': no
 systemd unit, no bridge, no network device at all, the serial port and the
@@ -44,7 +47,7 @@ module Test.InitBootVmSpec (
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, bracket, finally, try)
-import Control.Monad (forever, unless, void)
+import Control.Monad (forever, unless, void, when)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as C8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -52,6 +55,7 @@ import qualified Data.Text as Text
 import Network.Socket (Family (AF_UNIX), SockAddr (SockAddrUnix), Socket, SocketType (Stream), close, connect, defaultProtocol, setCloseOnExecIfNeeded, socket, withFdSocket)
 import qualified Network.Socket.ByteString as SocketBS
 import System.Directory (doesFileExist, findExecutable)
+import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO (hClose, hPutStrLn, stderr)
 import System.Posix.Files (fileAccess)
@@ -70,8 +74,8 @@ import Test.Harness (vmRootfs, hasCapability, vmTierOptInSkip, vmTierOptedIn, wi
 tests :: TestTree
 tests =
     testGroup
-        "salmon-init boot (Layer 3, qemu, serial console; never run so far)"
-        [testCase "boots init=/sbin/salmon-init to a shell over serial, then powers off" bootsToShell]
+        "salmon-init boot (Layer 3, qemu, serial console)"
+        [testCase "boots init=/sbin/salmon-init to a login over serial, logs in, out and in again, powers off; twice" bootsToShell]
 
 -- | Where "salmon-qemu-init-rootfs-fixture" builds it.
 initRootfs :: FilePath
@@ -87,12 +91,12 @@ bootsToShell = do
     hasInit <- doesFileExist (initRootfs </> "sbin/salmon-init")
     case qemu of
         _ | not optedIn -> skip vmTierOptInSkip
-        Nothing -> skip "qemu-system-x86_64 not found on PATH (the salmon-init boot test has never run)"
+        Nothing -> skip "qemu-system-x86_64 not found on PATH"
         Just bin
             | not (isRoot || capable) -> skip "needs root, or qemu-system-x86_64 setcap'd with cap_dac_override (see Test.Harness.hasVmPrivileges)"
             | not hasTree -> skip ("no init rootfs at " <> initRootfs <> " (build it with salmon-qemu-init-rootfs-fixture, see Test.InitBootVmSpec)")
             | not hasInit -> skip ("no " <> initRootfs <> "/sbin/salmon-init (rerun salmon-qemu-init-rootfs-fixture with a built salmon-init)")
-            | otherwise -> boot bin
+            | otherwise -> boot bin >> boot bin
   where
     skip msg = hPutStrLn stderr ("SKIPPED: " <> msg)
 
@@ -127,22 +131,37 @@ boot qemu = withVmTrees [initRootfs] $ withSocketDir $ \dir -> do
         flip finally (killThread reader >> close serial) $ do
             let send line = SocketBS.sendAll serial (C8.pack (line <> "\r"))
                 expect = waitFor ph qemuLog transcript
-            atLogin <- expect "login: " 0 300
-            _ <- expect "salmon-init: console: started /sbin/agetty" 0 1
-            send "root"
-            atShell <- expect "# " atLogin 60
-            -- typed again until a shell has answered: input typed while
-            -- login hands over may be flushed
-            _ <- retrying 6 $ do
-                send "echo pid1=$(cat /proc/1/comm) sum=$((6*7))"
-                try (expect "pid1=salmon-init sum=42" atShell 10)
-            send "kill -USR2 1"
-            off <- waitPoweredOff ph qemuLog transcript monitorPath (120 :: Int)
-            assertBool "the guest powered itself off" off
-            _ <- expect "salmon-init: sync, then" atShell 1
-            pure ()
+                -- from a login prompt to a shell that has answered; the offset past the answer
+                logIn from = do
+                    atLogin <- expect "login: " from 300
+                    send "root"
+                    atShell <- expect "# " atLogin 60
+                    -- typed again until a shell has answered: input typed while
+                    -- login hands over may be flushed
+                    retrying 6 $ do
+                        send "echo pid1=$(cat /proc/1/comm) sum=$((6*7))"
+                        try (expect "pid1=salmon-init sum=42" atShell 10)
+            flip finally (dumpTranscript transcript) $ do
+                atShell <- logIn 0
+                _ <- expect "salmon-init: console: started /sbin/agetty" 0 1
+                send "echo os=$(. /etc/os-release; echo $ID) tty=$(tty) user=$(id -un) root=$(findmnt -no FSTYPE /)"
+                atOut <- expect "os=debian tty=/dev/ttyS0 user=root root=9p" atShell 10
+                -- PID 1 keeps the getty: leaving the shell leads to another login
+                send "exit"
+                atAgain <- expect "salmon-init: console: started /sbin/agetty" atOut 30
+                again <- logIn atAgain
+                send "kill -USR2 1"
+                off <- waitPoweredOff ph qemuLog transcript monitorPath (120 :: Int)
+                assertBool "the guest powered itself off" off
+                _ <- expect "salmon-init: sync, then" again 1
+                pure ()
   where
     orElse act dflt = either (\(_ :: SomeException) -> dflt) id <$> try act
+
+    -- also when the case fails: that is when it is wanted
+    dumpTranscript ref = do
+        verbose <- lookupEnv "SALMON_INIT_VM_TRANSCRIPT"
+        when (verbose == Just "1") $ readIORef ref >>= \acc -> hPutStrLn stderr ("--- serial ---\n" <> C8.unpack acc)
 
     retrying :: Int -> IO (Either SomeException a) -> IO a
     retrying n act = do

@@ -1135,8 +1135,7 @@ policyScenario tree g = do
     and tended afresh: top (Never) was started again and the crasher looped
     and gave up a second time. The owner's answer (2026-12-20): a bug; the
     latch and the failure count are carried across the command, so neither
-    starts again. Asserted since, and not yet run in a VM (the Layer 0 half
-    is "Test.ServeLatchSpec"). -}
+    starts again. Asserted since (the Layer 0 half is "Test.ServeLatchSpec"). -}
     threadDelay 6000000
     afterCommand <- g.linesAfter at6
     assertEqual "top (Never) was not started again by ctl status" [] (startsOf "top" afterCommand)

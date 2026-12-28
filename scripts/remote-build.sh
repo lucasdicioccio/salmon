@@ -28,6 +28,10 @@ With --vm they run: a virtual machine has all three, and starts with a recent ma
   --vm                a throwaway virtual machine, not the container. Its size is set there
   --qemu-tests        with --vm: also the tests that start virtual machines of their own (long)
 
+  --init-tests WHAT   with --qemu-tests: first make there what the tests that boot salmon-init need.
+                      boot: for Test.InitBootVmSpec; all: for Test.InitReattachVmSpec and
+                      Test.FollowSwitchVmSpec too (long)
+
   --suite PACKAGE     test this package (repeatable; default: salmon-ops-recipes)
   --no-tests          build only
   -p PATTERN          only the tests matching this tasty pattern
@@ -226,7 +230,10 @@ vm_request() { # vm_request ARG...: the arguments of remote-build-inside.sh
     image=" $(date -u +%Y%m%dT%H%M)-${commit:0:12} $BASE_URL $BASE_SHA512"
   else
     cp "$HERE/throwaway-vm/entry-run.sh" "$dir/entry.sh" || return
-    if [ $QEMU_TESTS = 1 ]; then echo SALMON_TEST_VMS=1; fi >"$dir/vars"
+    {
+      if [ $QEMU_TESTS = 1 ]; then echo SALMON_TEST_VMS=1; fi
+      if [ -n "$INIT_TESTS" ]; then echo "SALMON_REMOTE_BUILD_INIT_TESTS=$INIT_TESTS"; fi
+    } >"$dir/vars"
   fi
   tar cf "$scratch/request.tar" -C "$dir" . &&
     { echo "salmon-vm 1 $RUN $(stat -c %s "$scratch/request.tar")$image"; cat "$scratch/request.tar"; } >"$scratch/payload"
@@ -312,12 +319,12 @@ run_build() {
 # ---- arguments -------------------------------------------------------------------------------
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-VM="" VM_SOCKET=/run/salmon-vm.sock QEMU_TESTS=0
+VM="" VM_SOCKET=/run/salmon-vm.sock QEMU_TESTS=0 INIT_TESTS=""
 COMMIT="" SUITES=() TESTS=1 PATTERN="" KEEP_TREE=1 STORE=main CPUS=$MAX_CPUS MEMORY=16g
 INDEX=2026-12-15T00:00:00Z LOGS="" VERBOSE=0 WORDS=() SIZED=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --suite | -p | --store | --cpus | --memory | --index-state | --logs)
+    --suite | -p | --store | --cpus | --memory | --index-state | --logs | --init-tests)
       [ -n "${2:-}" ] || die 64 "$1 needs a value"
       case "$1" in --store | --cpus | --memory) SIZED=$1 ;; esac
       case "$1" in
@@ -328,6 +335,7 @@ while [ $# -gt 0 ]; do
         --memory) MEMORY=$2 ;;
         --index-state) INDEX=$2 ;;
         --logs) LOGS=$2 ;;
+        --init-tests) INIT_TESTS=$2 ;;
       esac
       shift ;;
     --vm) VM=run ;;
@@ -348,6 +356,8 @@ if [ "${WORDS[0]:-}" = vm-image ]; then
   VM=image VM_SOCKET=/run/salmon-vm-image.sock SUITES=(salmon-ops-recipes salmon-apps)
 fi
 [ $QEMU_TESTS = 0 ] || { [ "$VM" = run ] && [ $TESTS = 1 ]; } || die 64 "--qemu-tests is for --vm, and for tests"
+case "$INIT_TESTS" in "" | boot | all) ;; *) die 64 "--init-tests is boot or all" ;; esac
+[ -z "$INIT_TESTS" ] || [ $QEMU_TESTS = 1 ] || die 64 "--init-tests is for --qemu-tests"
 [ -z "$VM" ] || [ -z "$SIZED" ] || die 64 "$SIZED is for the container: a virtual machine has its own store and size"
 if [ $TESTS = 0 ]; then
   [ ${#SUITES[@]} = 0 ] && [ -z "$PATTERN" ] || die 64 "--no-tests with --suite or -p"
